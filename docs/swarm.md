@@ -10,13 +10,13 @@ On 2026-12-24 the owner asked for threads that queue each other until everything
 2. **Start clean.** `git fetch`, reset your worktree branch to `origin/main`. Your block is the one in your first message. The orchestrator marks it `busy`.
 3. **Build it.** Follow its plan, tests first. Read the help pages in the feature map for its rows. If the plan turns out wrong, fix the plan in the same branch. Anything on screen follows [ui.md](ui.md).
 4. **Prove it.**
-   - `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` pass in WSL.
+   - `scripts/cargo.sh test --workspace`, `scripts/cargo.sh clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` pass in WSL. Build through `scripts/cargo.sh` everywhere, also for one test. Plain `cargo` in a new worktree compiles GPUI and OpenSSL again, which takes minutes and slows down everyone else.
    - `scripts/win.sh test --workspace` passes.
    - The feature works in the running Windows app against the test site, and you looked at a screenshot in light and dark.
    - Use the normal build. A release build is only for the end of a part, because the owner doesn't want to wait for one per block.
-5. **Get it reviewed** by a fresh agent (`delegate_task`, role `review`). Give it the plan and the diff, not your opinion. A block with a screen also gets the design review in [ui.md](ui.md). Fix what holds up. Have it check again after a serious fix.
+5. **Get it reviewed** by a fresh agent (`delegate_task`, role `review`). Start it as soon as the tests pass in WSL, and do the rest of step 4 while it works. Give it the plan and the diff, not your opinion, and tell it to build with `scripts/cargo.sh`. A block with a screen also gets the design review in [ui.md](ui.md). Fix what holds up. Have it check again after a serious fix.
 6. **Merge.** Rebase on `origin/main`, run step 4's tests again, set the block and its feature map rows to `done`, and push to `main` as one commit named after the feature. A row is `done` only when all of step 4 is true for it. The exception is a row that the design of its part names as impossible to show on the test site: there, tests against the fake Jira are enough, and the block's notes say so.
-7. **Clean up.** Run `cargo clean` in your worktree and settle your own thread (`t3_thread_organize`, `settle`). Leave it open if your block is `blocked` or `owner`.
+7. **Clean up.** Run `cargo clean` if your worktree has a `target` folder, and settle your own thread (`t3_thread_organize`, `settle`). Leave it open if your block is `blocked` or `owner`.
 8. **Report.** Send the orchestrator `B07 is done. Act as the orchestrator, following ~/jirst/docs/swarm.md.` (or `blocked`, or `owner`) with `t3_thread_send`, `mode: queue`, `freshContext: true`. Don't launch workers yourself. End with two lines: what works now, and what you left out.
 
 Stuck after three real attempts: push the branch, set the block to `blocked` with the reason, then do steps 7 and 8. Something only the owner can do: the same, with `owner` as the status.
@@ -29,7 +29,7 @@ A planning block writes a design in `docs/superpowers/specs` and a plan in `docs
 2. Settle `Check` rows from the official API docs. If the API can't do it, change the source to Local, Jirst setting or Browser and say why. Browser is the last resort: the goal is full parity.
 3. Design it to behave like Jira. Where Jira's behaviour answers a question, that is the answer.
 4. A fresh reviewer approves the design and plan in the owner's place. It checks that every row in scope is covered.
-5. Add the build blocks to blocks.md. Each is one thread's work and lists its rows and Needs. Blocks that can run side by side touch different files. A block with a screen needs B09 and names the skills from [ui.md](ui.md) it uses. End the part with one polish block for all its screens together: `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`. Add the new blocks to the Needs of the final check.
+5. Add the build blocks to blocks.md. Each is one thread's work and lists its rows and Needs. Blocks that can run side by side touch different files. A block with a screen needs B09 and names the skills from [ui.md](ui.md) it uses. End the part with one polish block for all its screens together: `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`. Add the new blocks to the Needs of the final check. Needs name only blocks whose code this one uses or whose files it rewrites. Never let a block wait for a polish block or a whole part: every extra link makes the whole build longer.
 
 Planning blocks can run at the same time. Read what the others have pushed, and reuse their parts instead of planning them twice. New blocks are numbered from B46 for part 3, B100 for part 4 and B200 for part 5.
 
