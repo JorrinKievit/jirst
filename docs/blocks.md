@@ -9,7 +9,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B02 | 1 | Plan JQL and boards | F006, F007, F016-F022, F126 | B01 | done |  |
 | B03 | 1 | Plan the work item panel, dragging, comments, search and pending edits. With the shortcuts (F012): the sidebar as one tab stop with arrow keys, Enter to open and a key to star, because Tab can't reach boards below the visible part now. Its last block is the polish block for all part 1 screens | F008, F011, F012, F023, F024, F034-F036, F038, F039, F044, F068, F069 | B02 | done |  |
 | B04 | 2 | Design and plan part 2 | all part 2 rows | B03 | done |  |
-| B05 | 3 | Design and plan part 3 | all part 3 rows | B04 | todo | |
+| B05 | 3 | Design and plan part 3 | all part 3 rows | B04 | busy |  |
 | B06 | 4 | Design and plan part 4 | all part 4 rows | B05 | todo | |
 | B07 | 5 | Design and plan part 5 | all part 5 rows | B06 | todo | |
 | B08 | 5 | Final check: try every row in the Windows app, compare with Jira's help pages, go through the whole app with `emil-prep-for-prod` and `emil-unslop-design`, and add blocks for whatever is missing or wrong. `done` when a full pass finds nothing | all | B07 and every build block | todo | |
@@ -28,7 +28,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B22 | 1 | Command palette and search: task 8 of the same plan. Skills are listed there | F011, F068, F069 | B19 | todo | |
 | B23 | 1 | Keyboard shortcuts, and the sidebar as one tab stop: task 9 of the same plan. Skills are listed there | F012 | B20, B21, B22 | todo | |
 | B24 | 1 | Polish all part 1 screens, and the end of part 1: task 10 of the same plan. Skills are listed there | none | B23 | todo | |
-| B25 | 2 | The document while you edit it: task 1 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F060 | B15 | todo | |
+| B25 | 2 | The document while you edit it: task 1 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F060 | B15 | busy |  |
 | B26 | 2 | Pending edits for fields: task 2 of the same plan | part of F041, F042, F057-F059 | B24 | todo | |
 | B27 | 2 | The editor on screen: task 4 of the same plan. Skills are listed there | part of F060 | B25, B26 | todo | |
 | B28 | 2 | Edit all fields: task 6 of the same plan. Skills are listed there | F042, F057-F059 | B42 | todo | |
