@@ -15,7 +15,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B08 | 5 | Final check: try every row in the Windows app, compare with Jira's help pages, go through the whole app with `emil-prep-for-prod` and `emil-unslop-design`, and add blocks for whatever is missing or wrong. `done` when a full pass finds nothing | all | B05-B07 and every build block | todo | |
 | B10 | 1 | The local copy knows what JQL asks for: task 1 of [JQL and boards](superpowers/plans/2026-12-24-2-jql-and-boards.md) | part of F006 | B02 | done |  |
 | B11 | 1 | JQL engine: task 2 of the same plan | F006, F007 | B10 | done |  |
-| B12 | 1 | What is on a board: task 3 of the same plan | part of F016-F022 | B11 | todo | |
+| B12 | 1 | What is on a board: task 3 of the same plan | part of F016-F022 | B11 | busy |  |
 | B13 | 1 | The board on screen: task 4 of the same plan. Skills are listed there. From the review of B09: keep the sideways scrollbar of the board visible, because at rest nothing shows there are more columns | F016-F018 | B09, B12 | todo | |
 | B14 | 1 | Filters, swimlanes and card colours: task 5 of the same plan. Skills are listed there | F019-F022, F126 | B13 | todo | |
 | B15 | 1 | Rich text: task 1 of [work items and edits](superpowers/plans/2026-12-24-3-work-items-and-edits.md) | part of F034, F038 | B03 | done |  |
