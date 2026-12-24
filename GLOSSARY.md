@@ -94,6 +94,29 @@ _Avoid_: Widget
 Something that happened to work you are involved in, done by someone else. **Direct** ones ask for your attention, the others are about work you **watch**.
 _Avoid_: Alert
 
+**Dependency**:
+A "blocks" link between two work items: the second can start when the first is done.
+
+**Plan**:
+A view of work from several boards, spaces and filters over time. It belongs to Jirst, on this computer. Jira has plans too, but Jirst can't read what is in them.
+_Avoid_: Roadmap
+
+**Scenario**:
+One version of the changes in a plan that aren't saved to Jira yet. A plan has one or more.
+
+**Period**:
+The time a team plans in: one of its sprints, or a week. A program board has periods of its own, of a few weeks each.
+_Avoid_: Iteration, increment
+
+**Program board**:
+The part of a plan with teams as rows and periods as columns.
+
+**Goal**:
+Something the company wants to reach, from Atlassian Goals, that work items can be linked to.
+
+**Format rule**:
+A condition that colours a row or cell of a list.
+
 **Local copy**:
 Everything Jirst has stored from a site on this computer.
 _Avoid_: Cache

@@ -106,8 +106,9 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F061 | Arrange fields on the work item | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/personalize-the-fields-layout-on-your-work-view/) |
 | F062 | Branches, commits and pull requests | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-development-information-for-an-issue/) |
 | F063 | Smart links and Confluence pages | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-a-confluence-page-to-an-epic/) |
-| F064 | Goals | 5 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues-to-goals-in-the-issue-view/) |
-| F065 | Synced blocks and block templates | 5 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-manage-synced-blocks/) |
+| F064 | Goals | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues-to-goals-in-the-issue-view/) |
+| F204 | Atlassian project field | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-the-atlassian-project-field-in-jira/) |
+| F065 | Synced blocks and block templates | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-manage-synced-blocks/) |
 | F129 | Reply in a comment's thread | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F130 | Reactions on comments | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F131 | Download all attachments | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |
@@ -201,14 +202,18 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 
 | ID | Feature | Part | Source | Status | Jira help |
 |---|---|---|---|---|---|
-| F109 | List | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-list-view/) |
+| F109 | List | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-list-view/) |
+| F200 | Saved views of a list, timeline or plan | 5 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/save-and-share-views-from-your-list/) |
 | F110 | Format rules | 5 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-format-rules/) |
-| F111 | Calendar | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-calendar/) |
-| F112 | Timeline | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-timeline-and-how-do-i-use-it/) |
+| F111 | Calendar | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-calendar/) |
+| F112 | Timeline | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-timeline-and-how-do-i-use-it/) |
 | F113 | Dependencies on the timeline | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-or-remove-dependencies-on-your-timeline/) |
-| F114 | Plans | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-advanced-roadmaps/) |
-| F115 | Plan scenarios, capacity and auto-schedule | 5 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-scenarios-in-advanced-roadmaps/) |
-| F116 | Program board | 5 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-does-the-program-board-show/) |
+| F201 | Picture of a timeline or plan | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-static-image-of-your-plan/) |
+| F114 | Plans | 5 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-advanced-roadmaps/) |
+| F115 | Plan scenarios, capacity and auto-schedule | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-scenarios-in-advanced-roadmaps/) |
+| F116 | Program board | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-does-the-program-board-show/) |
+| F202 | Summary, calendar, dependencies and releases of a plan | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-summary-view-of-your-plan/) |
+| F203 | Capacity per person across the site | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/plan-individual-capacity-for-your-team/) |
 | F117 | Docs in a space | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/use-docs-in-jira-cloud/) |
 | F118 | Forms | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-forms-and-what-can-they-do/) |
 | F119 | Development and deployments pages | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-development-in-jira-cloud/) |

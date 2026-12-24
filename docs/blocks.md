@@ -11,7 +11,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B04 | 2 | Design and plan part 2 | all part 2 rows | B03 | done |  |
 | B05 | 3 | Design and plan part 3 | all part 3 rows | B04 | done |  |
 | B06 | 4 | Design and plan part 4 | all part 4 rows | B04 | done |  |
-| B07 | 5 | Design and plan part 5 | all part 5 rows | B04 | busy |  |
+| B07 | 5 | Design and plan part 5 | all part 5 rows | B04 | done |  |
 | B08 | 5 | Final check: try every row in the Windows app, compare with Jira's help pages, go through the whole app with `emil-prep-for-prod` and `emil-unslop-design`, and add blocks for whatever is missing or wrong. `done` when a full pass finds nothing | all | B05-B07 and every build block | todo | |
 | B10 | 1 | The local copy knows what JQL asks for: task 1 of [JQL and boards](superpowers/plans/2026-12-24-2-jql-and-boards.md) | part of F006 | B02 | done |  |
 | B11 | 1 | JQL engine: task 2 of the same plan | F006, F007 | B10 | done |  |
@@ -85,3 +85,21 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B113 | 4 | What to tell you: task 1 of [notifications](superpowers/plans/2026-12-24-22-notifications.md) | part of F106, F107 | B108 | todo | |
 | B114 | 4 | The list and the desktop: task 2 of the same plan. Skills are listed there | F106, F107 | B112, B113 | todo | |
 | B115 | 4 | Polish all part 4 screens, and the end of part 4: task 3 of the same plan. Skills are listed there | none | B65, B100-B114 | todo | |
+| B200 | 5 | Rows, dates and tabs of a space: task 1 of [views of a space](superpowers/plans/2026-12-24-30-views-of-a-space.md) | part of F015, F109-F114 | B49 | todo | |
+| B201 | 5 | Space summary: task 2 of the same plan. Skills are listed there | F015 | B103, B202 | todo | |
+| B202 | 5 | List: task 3 of the same plan. Skills are listed there | F109, part of F200 | B60, B200 | todo | |
+| B203 | 5 | Format rules: task 4 of the same plan. Skills are listed there | F110 | B202 | todo | |
+| B204 | 5 | Calendar: task 5 of the same plan. Skills are listed there | F111 | B60, B200 | todo | |
+| B205 | 5 | Synced blocks and templates: task 6 of the same plan. Skills are listed there. The test site has no synced block made by Jira, so the design says how to test this | F065 | B200 | todo | |
+| B206 | 5 | Goals and Atlassian projects: task 7 of the same plan. Skills are listed there | F064, F204 | B202, B210 | owner | The owner opens `/goals` and `/projects` on the test site once, signed in as the test account, makes one of each, and then sets this to `todo`. One visit together with B37 |
+| B207 | 5 | Bars, dependencies and drags: task 1 of [timeline](superpowers/plans/2026-12-24-31-timeline.md) | part of F112, F113 | B57, B200 | todo | |
+| B208 | 5 | The timeline on screen: task 2 of the same plan. Skills are listed there | F112, part of F200 | B202, B207 | todo | |
+| B209 | 5 | Dependencies and pictures: task 3 of the same plan. Skills are listed there | F113, part of F201 | B208 | todo | |
+| B210 | 5 | What is in a plan: task 1 of [plans](superpowers/plans/2026-12-24-32-plans.md). Copying a plan from Jira is tested against the fake Jira only, as the design says | part of F114, F115 | B205, B207 | todo | |
+| B211 | 5 | Teams, capacity and the schedule: task 2 of the same plan | part of F115, F116 | B210 | todo | |
+| B212 | 5 | A plan on screen: task 3 of the same plan. Skills are listed there | part of F114, F115 | B209, B210 | todo | |
+| B213 | 5 | Teams, capacity and schedule on screen: task 5 of the same plan. Skills are listed there | F115 | B211, B217 | todo | |
+| B214 | 5 | Program board: task 6 of the same plan. Skills are listed there | F116 | B213 | todo | |
+| B215 | 5 | Overview, calendar, dependencies and releases of a plan: task 7 of the same plan. Skills are listed there | F114, F202 | B53, B201, B204, B214, B217 | todo | |
+| B216 | 5 | Polish all part 5 screens, and the end of part 5: task 8 of the same plan. Skills are listed there | none | B56, B200-B205, B207-B215, B217 | todo | |
+| B217 | 5 | Views, filters and export of a plan: task 4 of the same plan. Skills are listed there | F200, F201, part of F114 | B212 | todo | |
