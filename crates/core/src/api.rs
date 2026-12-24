@@ -93,11 +93,17 @@ impl Client {
     /// The account the token belongs to. The only call that reports a bad token:
     /// searches answer it with an empty list.
     pub fn myself(&self) -> Result<Account, ApiError> {
+        Ok(self.myself_and_time_zone()?.0)
+    }
+
+    /// Also gives the name of the time zone in which Jira reads dates in JQL.
+    pub fn myself_and_time_zone(&self) -> Result<(Account, Option<String>), ApiError> {
         let answer = self.get("/rest/api/3/myself", &[])?;
-        Ok(Account {
+        let account = Account {
             account_id: text(&answer, "accountId")?,
             display_name: text(&answer, "displayName")?,
-        })
+        };
+        Ok((account, answer["timeZone"].as_str().map(String::from)))
     }
 
     pub fn search(
@@ -187,6 +193,24 @@ impl Client {
         answer["count"].as_u64().ok_or_else(missing)
     }
 
+    /// Which of these work items each query finds. A query that Jira can't read finds nothing.
+    /// Jira takes at most 50 work items and 10 queries.
+    pub fn matches(&self, ids: &[u64], queries: &[String]) -> Result<Vec<Vec<u64>>, ApiError> {
+        let body = json!({"issueIds": ids, "jqls": queries});
+        let mut answer = self.post("/rest/api/3/jql/match", &body)?;
+        let answers = list(&mut answer, "matches")?;
+        if answers.len() != queries.len() {
+            return Err(ApiError::Unexpected("not one answer per query".into()));
+        }
+        let ids = |found: Value| {
+            let found = found["matchedIssues"].as_array()?;
+            found.iter().map(Value::as_u64).collect()
+        };
+        let answers: Option<_> = answers.into_iter().map(ids).collect();
+        answers.ok_or_else(|| ApiError::Unexpected("no matches".into()))
+    }
+
+    /// A list of the whole site, one of [`RefKind::OF_SITE`].
     pub fn references(&self, kind: RefKind) -> Result<Vec<Reference>, ApiError> {
         let all = match kind {
             RefKind::Space => self.pages("/rest/api/3/project/search", "values", 50, &[])?,
@@ -199,22 +223,29 @@ impl Client {
             RefKind::Field => self.whole_list("/rest/api/3/field")?,
             RefKind::WorkType => self.whole_list("/rest/api/3/issuetype")?,
             RefKind::Priority => self.whole_list("/rest/api/3/priority")?,
+            RefKind::Version | RefKind::Component | RefKind::Sprint => {
+                return Err(ApiError::Unexpected("not a list of the whole site".into()));
+            }
         };
-        all.into_iter()
-            .map(|json| {
-                let id = match &json["id"] {
-                    Value::Number(id) => id.to_string(),
-                    _ => text(&json, "id")?,
-                };
-                let name = text(&json, "name")?;
-                Ok(Reference {
-                    kind,
-                    id,
-                    name,
-                    json,
-                })
-            })
-            .collect()
+        all.into_iter().map(|json| reference(kind, json)).collect()
+    }
+
+    pub fn versions(&self, space_id: &str) -> Result<Vec<Reference>, ApiError> {
+        let path = format!("/rest/api/3/project/{space_id}/version");
+        let all = self.pages(&path, "values", 50, &[])?;
+        let version = |json| reference(RefKind::Version, json);
+        all.into_iter().map(version).collect()
+    }
+
+    pub fn components(&self, space_id: &str) -> Result<Vec<Reference>, ApiError> {
+        let all = self.whole_list(&format!("/rest/api/3/project/{space_id}/components"))?;
+        let component = |json| reference(RefKind::Component, json);
+        all.into_iter().map(component).collect()
+    }
+
+    pub fn sprint(&self, id: &str) -> Result<Reference, ApiError> {
+        let json = self.get(&format!("/rest/agile/1.0/sprint/{id}"), &[])?;
+        reference(RefKind::Sprint, json)
     }
 
     fn whole_list(&self, path: &str) -> Result<Vec<Value>, ApiError> {
@@ -315,6 +346,20 @@ fn connection_error(error: ureq::Error) -> ApiError {
         }
         _ => ApiError::Offline,
     }
+}
+
+fn reference(kind: RefKind, json: Value) -> Result<Reference, ApiError> {
+    let id = match &json["id"] {
+        Value::Number(id) => id.to_string(),
+        _ => text(&json, "id")?,
+    };
+    let name = text(&json, "name")?;
+    Ok(Reference {
+        kind,
+        id,
+        name,
+        json,
+    })
 }
 
 fn text(value: &Value, name: &str) -> Result<String, ApiError> {

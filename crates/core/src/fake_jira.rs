@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, TimeZone, Utc, Weekday};
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -31,6 +31,11 @@ struct Failure {
 
 #[derive(Default)]
 struct State {
+    time_zone: Option<String>,
+    /// The first day of the week. Sunday when not set.
+    week_start: Option<Weekday>,
+    now: Option<DateTime<Utc>>,
+    matches_fail: bool,
     items: Vec<Value>,
     references: HashMap<RefKind, Vec<Value>>,
     token_invalid: bool,
@@ -106,6 +111,20 @@ impl FakeJira {
 
     pub fn set_references(&self, kind: RefKind, all: Vec<Value>) {
         self.state.lock().unwrap().references.insert(kind, all);
+    }
+
+    pub fn fail_matches(&self, fail: bool) {
+        self.state.lock().unwrap().matches_fail = fail;
+    }
+
+    /// For `Europe/Amsterdam` only.
+    pub fn set_week(&self, start: Weekday, now: DateTime<Utc>) {
+        let mut state = self.state.lock().unwrap();
+        (state.week_start, state.now) = (Some(start), Some(now));
+    }
+
+    pub fn set_time_zone(&self, name: &str) {
+        self.state.lock().unwrap().time_zone = Some(name.into());
     }
 
     pub fn set_token_valid(&self, valid: bool) {
@@ -225,15 +244,34 @@ impl State {
                 true => self.references.get(&kind).unwrap_or(&none),
                 false => &none,
             };
+            let not_found = (404, json!({"errorMessages": ["Not found"]}));
+            let id = |at| json!(path.split('/').nth(at).unwrap().parse::<u64>().unwrap());
             return match kind {
                 RefKind::Space | RefKind::Board | RefKind::Filter => (200, page(all, query, 50)),
+                RefKind::Version | RefKind::Component if !known => not_found,
+                RefKind::Version | RefKind::Component => {
+                    let mut all = all.clone();
+                    all.retain(|one| one["projectId"] == id(5));
+                    match kind {
+                        RefKind::Version => (200, page(&all, query, 50)),
+                        _ => (200, json!(all)),
+                    }
+                }
+                RefKind::Sprint => {
+                    let mut all = all.iter();
+                    let sprint = all.find(|one| one["id"] == id(5));
+                    sprint.map_or(not_found, |sprint| (200, sprint.clone()))
+                }
                 _ => (200, json!(all)),
             };
         }
         match (method, path) {
             (Method::Get, "/rest/api/3/myself") if known => (
                 200,
-                json!({"accountId": ACCOUNT_ID, "displayName": "Sam Sample"}),
+                json!({
+                    "accountId": ACCOUNT_ID, "displayName": "Sam Sample",
+                    "timeZone": self.time_zone.as_deref().unwrap_or("Europe/Amsterdam"),
+                }),
             ),
             (Method::Get, "/rest/api/3/myself") => (
                 401,
@@ -265,6 +303,22 @@ impl State {
                 let found = self.find(body["jql"].as_str().unwrap(), known).len() as u64;
                 (200, json!({"count": self.count.unwrap_or(found)}))
             }
+            (Method::Post, "/rest/api/3/jql/match") if self.matches_fail => (400, json!({})),
+            (Method::Post, "/rest/api/3/jql/match") => {
+                let (ids, queries) = (&body["issueIds"], body["jqls"].as_array().unwrap());
+                assert!(ids.as_array().unwrap().len() <= 50 && queries.len() <= 10);
+                let matches = queries.iter().map(|jql| {
+                    let found = self.items.iter().filter(|item| {
+                        let id: u64 = item["id"].as_str().unwrap().parse().unwrap();
+                        known
+                            && ids.as_array().unwrap().contains(&json!(id))
+                            && self.after_week_start(item, jql.as_str().unwrap())
+                    });
+                    let ids = found.map(|item| item["id"].as_str().unwrap().parse::<u64>());
+                    json!({"matchedIssues": ids.map(Result::unwrap).collect::<Vec<_>>(), "errors": []})
+                });
+                (200, json!({"matches": matches.collect::<Vec<_>>()}))
+            }
             (Method::Post, "/rest/api/3/issue/bulkfetch") => {
                 let ids = body["issueIdsOrKeys"].as_array().unwrap();
                 assert!(ids.len() <= 100, "Jira takes at most 100 ids");
@@ -290,6 +344,21 @@ impl State {
             }
             _ => (404, json!({"errorMessages": ["Not found"]})),
         }
+    }
+
+    /// Answers `created >= startOfWeek("3d")`.
+    fn after_week_start(&self, item: &Value, jql: &str) -> bool {
+        let days = jql.strip_prefix("created >= startOfWeek(\"").unwrap();
+        let days: i64 = days.strip_suffix("d\")").unwrap().parse().unwrap();
+        let zone = chrono_tz::Europe::Amsterdam;
+        let now = self.now.unwrap_or_else(Utc::now).with_timezone(&zone);
+        let today = now.date_naive();
+        let first = self.week_start.unwrap_or(Weekday::Sun);
+        let start = today - Duration::days(today.weekday().days_since(first).into());
+        let start = (start + Duration::days(days)).and_hms_opt(0, 0, 0).unwrap();
+        let created = item["fields"]["created"].as_str().unwrap();
+        let created = DateTime::parse_from_str(created, "%Y-%m-%dT%H:%M:%S%.3f%z").unwrap();
+        created >= zone.from_local_datetime(&start).unwrap()
     }
 
     fn find(&self, jql: &str, known: bool) -> Vec<&Value> {
@@ -320,6 +389,10 @@ fn kind(path: &str) -> Option<RefKind> {
         "/rest/api/3/field" => Some(RefKind::Field),
         "/rest/api/3/issuetype" => Some(RefKind::WorkType),
         "/rest/api/3/priority" => Some(RefKind::Priority),
+        path if path.starts_with("/rest/agile/1.0/sprint/") => Some(RefKind::Sprint),
+        path if !path.starts_with("/rest/api/3/project/") => None,
+        path if path.ends_with("/version") => Some(RefKind::Version),
+        path if path.ends_with("/components") => Some(RefKind::Component),
         _ => None,
     }
 }

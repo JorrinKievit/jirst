@@ -138,7 +138,7 @@ impl Index {
     pub fn children(&self, id: u64) -> &[u64];
     pub fn iter(&self) -> impl Iterator<Item = &Facts>;
     /// Every id that some work item has in this field, such as all its sprints.
-    pub fn ids_in(&self, field: &str) -> &HashSet<Arc<str>>;          // sprint, fixVersions, versions
+    pub fn ids_in(&self, field: &str) -> impl Iterator<Item = &Arc<str>>;   // by field id, for any field with items
 }
 
 // sync.rs
@@ -151,48 +151,61 @@ impl Syncer {
 // store.rs
 impl Store {
     pub fn references_in_order(&self, kind: RefKind) -> Result<Vec<Reference>, StoreError>;  // Jira's order
-    /// Adds or updates these, and leaves all others alone.
-    pub fn save_references(&mut self, some: &[Reference]) -> Result<(), StoreError>;
+    /// Adds or updates these, and leaves all others alone. Tells whether that changed anything.
+    pub fn save_references(&mut self, some: &[Reference]) -> Result<bool, StoreError>;
     /// Replaces the versions or components of one space, and leaves other spaces alone.
-    pub fn replace_in_space(&mut self, kind: RefKind, space_id: &str, all: &[Reference]) -> Result<(), StoreError>;
+    /// Tells whether that changed anything.
+    pub fn replace_in_space(&mut self, kind: RefKind, space_id: &str, all: &[Reference]) -> Result<bool, StoreError>;
     pub fn time_zone(&self) -> Result<Option<chrono_tz::Tz>, StoreError>;
     pub fn week_start(&self) -> Result<Option<chrono::Weekday>, StoreError>;
 }
+
+// api.rs
+impl Client {
+    pub fn versions(&self, space_id: &str) -> Result<Vec<Reference>, ApiError>;
+    pub fn components(&self, space_id: &str) -> Result<Vec<Reference>, ApiError>;
+    pub fn sprint(&self, id: &str) -> Result<Reference, ApiError>;
+    /// Which of these work items each query finds. A query that Jira can't read finds nothing.
+    pub fn matches(&self, ids: &[u64], queries: &[String]) -> Result<Vec<Vec<u64>>, ApiError>;
+}
 ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
 | `facts_by_shape` | `"2026-12-24"` is a `Date`, `"2026-12-24T20:59:18.731+0100"` a `Time`, `5.5` a `Number`, a user `Items([accountId, displayName])`, an option `Items([id, value])`, `["a","b"]` two `Items`, and a document or a text over 255 bytes `Long`. `summary` is always `Text`, also when it is `2026-12-24` or 90 Japanese characters |
 | `empty_is_absent` | `null`, `[]` and `""` give `None` |
 | `comments_stay_out` | a work item with 200 comments has no fact for `comment`, `worklog`, `subtasks` or `issuelinks` |
-| `old_copy_gets_facts` | a file with layout 1 opens as layout 2, with facts for every stored work item, the closed sprints of those work items in the list, and nothing else changed |
+| `old_copy_gets_facts` | a file with layout 1 opens as layout 2, with facts for every stored work item, the sprints, versions and components of those work items in the lists (what a list already has wins), and nothing else changed |
 | `facts_follow_the_work_item` | saving a newer version changes the facts, an older version doesn't, and removing it removes them |
 | `reload_moves_and_forgets` | after a key change the old key finds nothing; after a removal `children` of its parent is shorter |
 | `references_keep_jiras_order` | priorities come back as Jira listed them, `references` still sorts by name |
 | `released_version_is_noticed` | a version is released, no work item changes, and the next `refresh_references` stores `released: true` |
 | `started_sprint_is_noticed` | the same for a sprint that goes from `future` to `active` |
-| `new_sprint_is_known_at_once` | after the first copy, and after a change that brings an unknown sprint or version, the lists have it in the same round |
-| `unknown_id_is_asked_once` | a version that stays unknown causes one extra request per hour, not one per round |
-| `closed_sprints_are_not_asked_for` | a sprint that is `closed` in a work item is in the list as `closed`, without a request; if the list already has it, the list wins |
+| `new_sprint_and_version_are_known_at_once` | after the first copy, and after a change that brings an unknown sprint, version or component, the lists have it in the same round, without a request |
+| `closed_sprints_are_not_asked_for` | a sprint that is `closed` in a work item is in the list as `closed`, without a request |
+| `reopened_sprint_is_noticed` | a work item brings a sprint as `active` that the list has as `closed`: the list says `active`, and it is asked for again |
+| `many_lists_are_fetched_in_parts` | 50 spaces take three rounds, a 429 repeats only that part, a 500 skips only that list, and a new refresh waits |
+| `failing_list_or_check_leaves_the_other_lists_alone` | the lists before and after a failing one are stored, also when the check for changes fails |
+| `slow_lists_dont_hold_up_removals` | a 429 on a list comes after the removals of that round |
 | `one_space_at_a_time` | replacing the versions of one space leaves those of the others |
 | `lists_tell_when_they_change` | `refresh_space_lists` sends `ReferencesChanged` when a version, component or sprint changed, and nothing otherwise |
 | `missing_sprint_is_no_error` | a 404 for one sprint leaves the others and the round intact |
 | `finds_the_week_start` | for a fake that starts on Sunday, and one on Monday, `week_start` is right, on every weekday passed as `now`, also for a work item of a year ago |
 | `remembers_the_time_zone` | `Europe/Amsterdam` from `myself` is in the store after one round; an unknown name gives `None` |
 
-- [ ] **Step 2: Implement facts.** Decide by the shape of the JSON, not by the field's type. Ids come from `id`, `accountId` or `key`, names from `name`, `displayName` or `value`. For `parent` the name is its key. Leave out `lastViewed`, `votes`, `watches`, `comment`, `worklog`, `subtasks`, `issuelinks`, `timetracking`, `progress` and `aggregateprogress`. Share equal strings, so 10,000 work items take under 100 MB.
+- [x] **Step 2: Implement facts.** Decide by the shape of the JSON, not by the field's type. Ids come from `id`, `accountId` or `key`, names from `name`, `displayName` or `value`. For `parent` the name is its key. Leave out `lastViewed`, `votes`, `watches`, `comment`, `worklog`, `subtasks`, `issuelinks`, `timetracking`, `progress` and `aggregateprogress`. Share equal strings, so 10,000 work items take under 100 MB.
 
-- [ ] **Step 3: Implement layout 2.** Table `facts(id INTEGER PRIMARY KEY, data TEXT NOT NULL)`, written in the transaction that writes the work item. Column `position INTEGER NOT NULL DEFAULT 0` in `reference`. Going from layout 1 to 2 fills `facts` and adds the closed sprints in one transaction. `Index::load` reads only `facts`, so it never decrypts descriptions. A change to what `Facts::of` keeps needs a new layout number.
+- [x] **Step 3: Implement layout 2.** Table `facts(id INTEGER PRIMARY KEY, data TEXT NOT NULL)`, written in the transaction that writes the work item. Column `position INTEGER NOT NULL DEFAULT 0` in `reference`. Going from layout 1 to 2 fills `facts` and the lists of step 4 in one transaction. This happens when the app opens and took 1.3 s for 25,000 work items. `Index::load` reads only `facts`, so it never decrypts descriptions. A change to what `Facts::of` keeps needs a new layout number.
 
-- [ ] **Step 4: Implement the new lists** in `refresh_space_lists`. Versions and components: `GET /rest/api/3/project/{id}/version` and `/components` for each copied space. Closed sprints come from the work items, which hold their id, name and state: saving a work item adds those that the list doesn't have, and then sends `ReferencesChanged`. Sprints: `GET /rest/agile/1.0/sprint/{id}` for each sprint that a stored work item or the stored list has as `active` or `future`. A 403 or 404 for one of them skips it. Call it at the end of the first copy, and in the same round when a saved work item names a sprint or version that the lists don't have.
+- [x] **Step 4: Implement the new lists** in `refresh_space_lists`. Versions and components: `GET /rest/api/3/project/{id}/version` and `/components` for each copied space. Jira puts whole sprints, versions and components in a work item, as they are at that moment. So saving a work item adds those that the lists don't have, and then sends `ReferencesChanged`. That is where all sprints come from, and it needs no request. `projectId` is added from the space of the work item. A sprint from a work item has `boardId`, and one from `/sprint/{id}` has `originBoardId`. Sprints: `GET /rest/agile/1.0/sprint/{id}` for each one in the list that isn't `closed`. A 403 or 404 for a sprint or a space skips it and keeps what is stored. If a work item says that a closed sprint is open, the list takes that over, because sync doesn't ask for closed sprints. Do this after the first copy too. A site with hundreds of spaces needs a thousand requests, so `Syncer::round` fetches and stores at most 40 lists, after the removals, and the next round goes on where it stopped. `refresh_space_lists` does all of them at once. After a 429 it repeats that part. After another error it stores what it has and skips only the list that failed, until the next refresh. A new refresh waits until the last one is done.
 
-- [ ] **Step 5: Implement time zone and first day of the week.** `check_sign_in` stores `timeZone` as setting `me.time_zone`. For the week, take one stored work item, created on day D in that time zone. For i = 0 to 6, ask `created >= startOfWeek("Nd")` with N = D minus (today minus i), in days, all in one `POST /rest/api/3/jql/match` (at most 10 queries and 50 ids). The week started on today minus the highest i that matches. If i = 0 doesn't match, something is off and the day stays unknown. Store it as `me.week_start`, once per 24 hours. Without a stored work item, or after an error, leave it unknown.
+- [x] **Step 5: Implement time zone and first day of the week.** `check_sign_in` stores `timeZone` as setting `me.time_zone`. For the week, take one stored work item, created on day D in that time zone. For i = 0 to 7, ask `created >= startOfWeek("Nd")` with N = D minus (today minus i), in days, all in one `POST /rest/api/3/jql/match` (at most 10 queries and 50 ids). The week started on today minus the highest i that matches. If i = 7 matches, or i = 0 doesn't, our clock is wrong and the day stays unknown. Take a work item that was created between 2:00 and 22:00, because a clock change in between can shift midnight by an hour. Store it as `me.week_start`, once per 24 hours. An error here isn't shown. A new time zone or first day sends `ReferencesChanged`. Without a stored work item, or after an error, leave it unknown.
 
-- [ ] **Step 6: Give `make_site.rs` real boards.** Work items get a status, work type, priority, assignee (12 people and none), up to 3 labels, a parent, a rank and dates. One in ten is a sub-task. Board 1 finds all 10,000. Statuses, priorities and work types get references.
+- [x] **Step 6: Give `make_site.rs` real boards.** Work items get a status, work type, priority, assignee (12 people and none), up to 3 labels, a parent, a rank and dates. One in ten is a sub-task. Board 1 finds all 10,000. Statuses, priorities and work types get references.
 
-- [ ] **Step 7: Run all tests. Commit:** `feat: facts for JQL in the local copy`.
+- [x] **Step 7: Run all tests. Commit:** `feat: facts for JQL in the local copy`.
 
 ---
 

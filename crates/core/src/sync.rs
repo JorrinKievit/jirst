@@ -11,12 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Days, Timelike, Utc};
 
 use crate::{
     api::{ApiError, Client},
     model::{Account, RefKind, WorkItem},
-    store::{Store, StoreError},
+    store::{Store, StoreError, TIME_ZONE, WEEK_START},
 };
 
 /// Work items per page. Jira gives no more than 100 when asked for all fields.
@@ -32,6 +32,10 @@ const IDS_EVERY: Duration = Duration::from_secs(10 * 60);
 const REFERENCES_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How long the lists or the removals wait after they failed.
 const RETRY_PART: Duration = Duration::from_secs(5 * 60);
+const WEEK_START_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How many versions, components and sprints to ask for before checking for changes again.
+/// A site with hundreds of spaces needs a thousand requests.
+const LISTS_PER_ROUND: usize = 40;
 const RETRY_AFTER: [u64; 4] = [5, 10, 20, 60];
 
 // Settings that sync keeps in the local copy.
@@ -45,6 +49,7 @@ const CHANGES_SINCE: &str = "sync.changes_since";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SyncEvent {
+    /// A list, the time zone or the first day of the week changed.
     ReferencesChanged,
     WorkItemsChanged {
         keys: Vec<String>,
@@ -89,6 +94,9 @@ pub struct Syncer {
     stop: Arc<AtomicBool>,
     ids_due: Instant,
     references_due: Instant,
+    week_start_due: Instant,
+    /// What the last refresh of the lists still has to fetch.
+    lists_left: Vec<(RefKind, String)>,
 }
 
 /// Limits the local copy to these spaces. Needs the list of spaces in the store.
@@ -154,6 +162,8 @@ impl Syncer {
             stop: Arc::default(),
             ids_due: Instant::now(),
             references_due: Instant::now(),
+            week_start_due: Instant::now(),
+            lists_left: Vec::new(),
         }
     }
 
@@ -166,10 +176,14 @@ impl Syncer {
         }
         // A part that keeps failing must not keep the others from running.
         let mut failed = or_stop(self.fetch_changes(Utc::now()))?;
-        if self.references_due <= Instant::now() {
+        // A refresh that is still going on comes first.
+        if self.references_due <= Instant::now() && self.lists_left.is_empty() {
             self.references_due = Instant::now() + RETRY_PART;
-            match or_stop(self.refresh_references())? {
-                None => self.references_due = Instant::now() + REFERENCES_EVERY,
+            match or_stop(self.refresh_site_lists())? {
+                None => {
+                    self.references_due = Instant::now() + REFERENCES_EVERY;
+                    self.lists_left = self.space_lists()?;
+                }
                 error => failed = failed.or(error),
             }
         }
@@ -180,13 +194,33 @@ impl Syncer {
                 error => failed = failed.or(error),
             }
         }
+        // Last, because Jira is most likely to ask us to slow down here.
+        let offline = matches!(failed, Some(SyncError::Api(ApiError::Offline)));
+        if !offline && !self.lists_left.is_empty() {
+            failed = failed.or(or_stop(self.fetch_some_lists())?);
+        }
+        if self.week_start_due <= Instant::now() {
+            self.week_start_due = Instant::now() + RETRY_PART;
+            // Not worth a message: without it, Jira answers the few queries that need it.
+            if or_stop(self.find_week_start(Utc::now()))?.is_none()
+                && self.store.week_start()?.is_some()
+            {
+                self.week_start_due = Instant::now() + WEEK_START_EVERY;
+            }
+        }
         failed.map_or(Ok(()), Err)
     }
 
-    /// Fetches spaces, boards, filters, statuses, fields, work types and priorities.
+    /// Fetches all lists: those of the site and those of its spaces.
     pub fn refresh_references(&mut self) -> Result<(), SyncError> {
+        self.refresh_site_lists()?;
+        self.refresh_space_lists()
+    }
+
+    /// Fetches spaces, boards, filters, statuses, fields, work types and priorities.
+    fn refresh_site_lists(&mut self) -> Result<(), SyncError> {
         let mut fetched = Vec::new();
-        for kind in RefKind::ALL {
+        for kind in RefKind::OF_SITE {
             self.check_stop()?;
             match self.client.references(kind) {
                 Ok(all) => fetched.push((kind, all)),
@@ -206,9 +240,118 @@ impl Syncer {
         Ok(())
     }
 
+    /// Fetches versions, components and sprints. Jira doesn't mark work items as changed when
+    /// a version is released or a sprint starts.
+    pub fn refresh_space_lists(&mut self) -> Result<(), SyncError> {
+        self.lists_left = self.space_lists()?;
+        while !self.lists_left.is_empty() {
+            self.fetch_some_lists()?;
+        }
+        Ok(())
+    }
+
+    /// Every open sprint by its id, and the versions and components by the id of their space.
+    fn space_lists(&self) -> Result<Vec<(RefKind, String)>, SyncError> {
+        let mut lists = Vec::new();
+        // Closed ones hardly ever change, and a site can have thousands.
+        for sprint in self.store.references(RefKind::Sprint)? {
+            if sprint.json["state"] != "closed" {
+                lists.push((RefKind::Sprint, sprint.id));
+            }
+        }
+        let spaces = match chosen_spaces(&self.store)? {
+            Some(ids) => ids,
+            None => {
+                let spaces = self.store.references(RefKind::Space)?;
+                spaces.into_iter().map(|space| space.id).collect()
+            }
+        };
+        for space in spaces {
+            lists.push((RefKind::Version, space.clone()));
+            lists.push((RefKind::Component, space));
+        }
+        Ok(lists)
+    }
+
+    /// Fetches and stores the next lists that are left. When one fails, the ones before it are
+    /// stored, and it waits for the next refresh so it can't hold up the rest.
+    fn fetch_some_lists(&mut self) -> Result<(), SyncError> {
+        let mut fetched = Vec::new();
+        let mut failed = None;
+        let mut done = 0;
+        for (kind, id) in self.lists_left.iter().take(LISTS_PER_ROUND) {
+            self.check_stop()?;
+            let answer = match kind {
+                RefKind::Version => self.client.versions(id),
+                RefKind::Component => self.client.components(id),
+                _ => self.client.sprint(id).map(|sprint| vec![sprint]),
+            };
+            done += 1;
+            match answer {
+                Ok(all) => fetched.push((*kind, id.clone(), all)),
+                // Gone or hidden. What we know about it stays.
+                Err(ApiError::NotAllowed | ApiError::NotFound) => {}
+                // No more requests now, so this part starts again later.
+                Err(error @ (ApiError::SignIn | ApiError::SlowDown { .. })) => {
+                    return Err(error.into());
+                }
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
+            }
+        }
+        // A dead token also gives "not found".
+        self.check_sign_in()?;
+        let mut changed = false;
+        for (kind, id, all) in fetched {
+            changed |= match kind {
+                RefKind::Sprint => self.store.save_references(&all)?,
+                _ => self.store.replace_in_space(kind, &id, &all)?,
+            };
+        }
+        self.lists_left.drain(..done);
+        if changed {
+            self.send(SyncEvent::ReferencesChanged);
+        }
+        failed.map_or(Ok(()), |error| Err(error.into()))
+    }
+
+    /// Finds out on which day a week starts. Jira doesn't tell, so this asks about one work item
+    /// whether it was created after the start of this week, shifted by some days.
+    pub fn find_week_start(&mut self, now: DateTime<Utc>) -> Result<(), SyncError> {
+        let Some(zone) = self.store.time_zone()? else {
+            return Ok(());
+        };
+        // Not close to midnight, because the clock may have changed since.
+        let created = self.store.newest_created(|time| {
+            let hour = time.with_timezone(&zone).hour();
+            (2..22).contains(&hour)
+        })?;
+        let Some((id, created)) = created else {
+            return Ok(());
+        };
+        let today = now.with_timezone(&zone).date_naive();
+        let created = created.with_timezone(&zone).date_naive();
+        // Query n finds it when the week started n days ago or earlier.
+        let start = |ago: u64| today - Days::new(ago);
+        let query = |ago| {
+            let days = (created - start(ago)).num_days();
+            format!("created >= startOfWeek(\"{days}d\")")
+        };
+        let queries: Vec<String> = (0..=7).map(query).collect();
+        let answers = self.client.matches(&[id], &queries)?;
+        let found = answers.iter().take_while(|ids| ids.contains(&id)).count() as u64;
+        // None or all of them: the work item is gone, or our clock is wrong.
+        if (1..=7).contains(&found) {
+            self.remember(WEEK_START, &start(found - 1).weekday().to_string())?;
+        }
+        Ok(())
+    }
+
     /// Copies all work items, last changed first. Continues where an earlier try stopped.
     pub fn first_copy(&mut self, now: impl Fn() -> DateTime<Utc>) -> Result<(), SyncError> {
-        self.refresh_references()?;
+        self.refresh_site_lists()?;
         if self.time(CHANGES_SINCE)?.is_none() {
             if chosen_spaces(&self.store)?.is_none() && self.client.count(EVERYTHING)? > LARGE_SITE
             {
@@ -234,8 +377,12 @@ impl Syncer {
             let items = self.complete(page.items)?;
             if let Some(oldest) = items.iter().map(|item| item.updated).min() {
                 let oldest = oldest.to_rfc3339();
-                self.store
-                    .save_page(&items, &[(FIRST_COPY_OLDEST, &oldest)])?;
+                let page = self
+                    .store
+                    .save_page(&items, &[(FIRST_COPY_OLDEST, &oldest)]);
+                if page? {
+                    self.send(SyncEvent::ReferencesChanged);
+                }
                 let keys = items.into_iter().map(|item| item.key).collect();
                 self.send(SyncEvent::WorkItemsChanged { keys });
                 self.send_progress(total)?;
@@ -248,6 +395,7 @@ impl Syncer {
         // Without this, a token that stopped working halfway looks like a small site.
         self.check_sign_in()?;
         self.store.set_setting(FIRST_COPY_DONE, "yes")?;
+        self.lists_left = self.space_lists()?;
         self.send(SyncEvent::Synced { at: now() });
         Ok(())
     }
@@ -343,7 +491,9 @@ impl Syncer {
             }
         }
         if !changed.is_empty() {
-            self.store.save_work_items(&changed)?;
+            if self.store.save_work_items(&changed)? {
+                self.send(SyncEvent::ReferencesChanged);
+            }
             let keys = changed.into_iter().map(|item| item.key).collect();
             self.send(SyncEvent::WorkItemsChanged { keys });
         }
@@ -351,11 +501,24 @@ impl Syncer {
     }
 
     /// Searches answer a dead token with an empty list, so this asks who we are.
-    fn check_sign_in(&self) -> Result<(), SyncError> {
-        match self.client.myself()?.account_id == self.account.account_id {
-            true => Ok(()),
-            false => Err(ApiError::SignIn.into()),
+    fn check_sign_in(&mut self) -> Result<(), SyncError> {
+        let (account, time_zone) = self.client.myself_and_time_zone()?;
+        if account.account_id != self.account.account_id {
+            return Err(ApiError::SignIn.into());
         }
+        match time_zone {
+            Some(zone) => self.remember(TIME_ZONE, &zone),
+            None => Ok(()),
+        }
+    }
+
+    /// Stores something that changes what queries mean.
+    fn remember(&mut self, setting: &str, value: &str) -> Result<(), SyncError> {
+        if self.store.setting(setting)?.as_deref() != Some(value) {
+            self.store.set_setting(setting, value)?;
+            self.send(SyncEvent::ReferencesChanged);
+        }
+        Ok(())
     }
 
     /// The query for everything we copy.
@@ -778,7 +941,8 @@ mod tests {
 
             // The lists fail.
             let mut s = setup(hourly(3));
-            s.syncer.first_copy(Utc::now).unwrap();
+            s.syncer.round().unwrap();
+            (s.syncer.references_due, s.syncer.ids_due) = (Instant::now(), Instant::now());
             s.fake.remove_item(2);
             s.fake
                 .before_references(RefKind::Filter, move |fake| fake.fail_next(status, &[]));
@@ -976,5 +1140,383 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(drain(&s.events), []);
         sync.stop();
+    }
+
+    fn version(id: &str, space: u64, released: bool) -> serde_json::Value {
+        json!({"id": id, "name": format!("Version {id}"), "projectId": space, "released": released})
+    }
+
+    fn sprint(id: u64, state: &str) -> serde_json::Value {
+        json!({"id": id, "name": format!("Sprint {id}"), "state": state, "originBoardId": 3})
+    }
+
+    /// A work item with these versions and sprints, with the JSON that work items have.
+    fn planned(id: u64, versions: &[&str], sprints: &[(u64, &str)]) -> serde_json::Value {
+        let mut item = item(id, Age::zero());
+        let versions = versions.iter().map(|id| {
+            json!({"id": id, "name": format!("Version {id}"), "archived": false, "released": false})
+        });
+        let sprints = sprints.iter().map(|(id, state)| {
+            json!({"id": id, "name": format!("Sprint {id}"), "state": state, "boardId": 3})
+        });
+        item["fields"]["fixVersions"] = versions.collect();
+        item["fields"]["customfield_10020"] = sprints.collect();
+        item
+    }
+
+    fn list(s: &Setup, kind: RefKind, field: &str) -> Vec<(String, serde_json::Value)> {
+        let all = s.syncer.store.references(kind).unwrap();
+        let all = all.into_iter().map(|one| (one.id, one.json[field].clone()));
+        all.collect()
+    }
+
+    fn count(s: &Setup, path: &str) -> usize {
+        let requests = s.fake.requests();
+        requests.iter().filter(|line| line.contains(path)).count()
+    }
+
+    fn references_changed(events: &Receiver<SyncEvent>) -> usize {
+        let events = drain(events).into_iter();
+        events
+            .filter(|event| *event == SyncEvent::ReferencesChanged)
+            .count()
+    }
+
+    #[test]
+    fn released_version_and_started_sprint_are_noticed() {
+        let mut s = setup(vec![planned(1, &["10"], &[(6, "future")])]);
+        let set = |released, state| {
+            let versions = vec![version("10", 1, released), version("11", 2, false)];
+            s.fake.set_references(RefKind::Version, versions);
+            s.fake
+                .set_references(RefKind::Sprint, vec![sprint(6, state)]);
+        };
+        set(false, "future");
+        s.syncer.round().unwrap();
+        let released = |id: &str, yes: bool| (id.to_string(), json!(yes));
+        let versions = list(&s, RefKind::Version, "released");
+        assert_eq!(versions, [released("10", false), released("11", false)]);
+        assert_eq!(
+            list(&s, RefKind::Sprint, "state"),
+            [("6".into(), json!("future"))]
+        );
+
+        set(true, "active");
+        s.syncer.refresh_references().unwrap();
+        let versions = list(&s, RefKind::Version, "released");
+        assert_eq!(versions, [released("10", true), released("11", false)]);
+        assert_eq!(
+            list(&s, RefKind::Sprint, "state"),
+            [("6".into(), json!("active"))]
+        );
+    }
+
+    #[test]
+    fn new_sprint_and_version_are_known_at_once() {
+        let mut s = setup(vec![planned(1, &[], &[(6, "active")])]);
+        s.syncer.first_copy(Utc::now).unwrap();
+        assert_eq!(
+            list(&s, RefKind::Sprint, "state"),
+            [("6".into(), json!("active"))]
+        );
+        s.fake.forget_requests();
+        drain(&s.events);
+
+        let mut changed = planned(1, &["12"], &[(6, "active"), (7, "future")]);
+        changed["fields"]["components"] = json!([{"id": "20", "name": "Editor"}]);
+        s.fake.put_item(changed);
+        s.syncer.fetch_changes(Utc::now()).unwrap();
+        let sprints = [("6".into(), json!("active")), ("7".into(), json!("future"))];
+        assert_eq!(list(&s, RefKind::Sprint, "state"), sprints);
+        assert_eq!(
+            list(&s, RefKind::Version, "projectId"),
+            [("12".into(), json!(1))]
+        );
+        assert_eq!(
+            list(&s, RefKind::Component, "projectId"),
+            [("20".into(), json!(1))]
+        );
+        assert_eq!(references_changed(&s.events), 1);
+        // The work item brought them, so there was nothing more to ask.
+        assert_eq!(count(&s, "/sprint/") + count(&s, "/project/"), 0);
+    }
+
+    #[test]
+    fn closed_sprints_are_not_asked_for() {
+        let mut s = setup(vec![planned(1, &[], &[(5, "closed"), (6, "active")])]);
+        s.fake
+            .set_references(RefKind::Sprint, vec![sprint(6, "active")]);
+        s.syncer.round().unwrap();
+        s.syncer.refresh_references().unwrap();
+        assert_eq!((count(&s, "/sprint/5"), count(&s, "/sprint/6")), (0, 2));
+        let closed = |id: &str| (id.to_string(), json!("closed"));
+        assert_eq!(list(&s, RefKind::Sprint, "state")[0], closed("5"));
+
+        s.fake
+            .set_references(RefKind::Sprint, vec![sprint(6, "closed")]);
+        s.syncer.refresh_references().unwrap();
+        s.syncer.refresh_references().unwrap();
+        assert_eq!(count(&s, "/sprint/6"), 3);
+        let sprints = list(&s, RefKind::Sprint, "state");
+        assert_eq!(sprints, [closed("5"), closed("6")]);
+    }
+
+    #[test]
+    fn reopened_sprint_is_noticed() {
+        let mut s = setup(vec![planned(1, &[], &[(6, "closed")])]);
+        s.syncer.round().unwrap();
+        s.fake
+            .set_references(RefKind::Sprint, vec![sprint(6, "active")]);
+        drain(&s.events);
+        s.fake.put_item(planned(2, &[], &[(6, "active")]));
+        s.syncer.fetch_changes(Utc::now()).unwrap();
+        let active = [("6".to_string(), json!("active"))];
+        assert_eq!(list(&s, RefKind::Sprint, "state"), active);
+        assert_eq!(references_changed(&s.events), 1);
+        // It's asked for again from now on.
+        s.syncer.refresh_references().unwrap();
+        assert_eq!(count(&s, "/sprint/6"), 1);
+    }
+
+    #[test]
+    fn many_lists_are_fetched_in_parts() {
+        let mut s = setup(vec![]);
+        let spaces = (1..=50).map(|id: u64| {
+            let name = format!("S{id}");
+            json!({"id": id.to_string(), "key": name, "name": name})
+        });
+        s.fake.set_references(RefKind::Space, spaces.collect());
+        // The spaces are fetched by name, so S9 comes last.
+        let versions = vec![version("1", 1, false), version("9", 9, false)];
+        s.fake.set_references(RefKind::Version, versions);
+        let asked = |s: &Setup| count(s, "/version") + count(s, "/components");
+        s.syncer.round().unwrap();
+        assert_eq!(asked(&s), LISTS_PER_ROUND);
+        assert_eq!(list(&s, RefKind::Version, "projectId").len(), 1);
+
+        // Jira asks to slow down. The next round starts with the same part.
+        s.fake
+            .before_references(RefKind::Version, |fake| fake.fail_next(429, &[]));
+        assert!(s.syncer.round().is_err());
+        assert_eq!(asked(&s), LISTS_PER_ROUND + 1);
+        s.syncer.round().unwrap();
+        s.syncer.round().unwrap();
+        s.syncer.round().unwrap();
+        assert_eq!(asked(&s), 101);
+        assert_eq!(list(&s, RefKind::Version, "projectId").len(), 2);
+
+        // Only the list that Jira can't give is skipped.
+        s.syncer.references_due = Instant::now();
+        s.fake
+            .before_references(RefKind::Version, |fake| fake.fail_next(500, &[]));
+        assert!(s.syncer.round().is_err());
+        assert_eq!(s.syncer.lists_left.len(), 99);
+
+        // A new refresh waits until this one is done.
+        s.syncer.references_due = Instant::now();
+        s.fake.forget_requests();
+        for left in [59, 19, 0] {
+            s.syncer.round().unwrap();
+            assert_eq!(s.syncer.lists_left.len(), left);
+        }
+        assert_eq!(count(&s, "/project/search"), 0);
+        s.syncer.round().unwrap();
+        assert_eq!(count(&s, "/project/search"), 1);
+    }
+
+    #[test]
+    fn failing_list_or_check_leaves_the_other_lists_alone() {
+        let mut s = setup(vec![planned(1, &[], &[(6, "future")])]);
+        s.fake
+            .set_references(RefKind::Sprint, vec![sprint(6, "future")]);
+        s.syncer.round().unwrap();
+
+        // The versions of the first space fail.
+        s.fake
+            .set_references(RefKind::Sprint, vec![sprint(6, "active")]);
+        s.fake
+            .set_references(RefKind::Version, vec![version("9", 2, false)]);
+        s.syncer.references_due = Instant::now();
+        s.fake
+            .before_references(RefKind::Version, |fake| fake.fail_next(500, &[]));
+        assert!(s.syncer.round().is_err());
+        let active = [("6".to_string(), json!("active"))];
+        assert_eq!(list(&s, RefKind::Sprint, "state"), active);
+        s.syncer.round().unwrap();
+        let versions = list(&s, RefKind::Version, "projectId");
+        assert_eq!(versions, [("9".to_string(), json!(2))]);
+
+        // The check for changes fails, and Jira is there.
+        s.fake
+            .set_references(RefKind::Version, vec![version("9", 2, true)]);
+        s.syncer.references_due = Instant::now();
+        s.fake.before_page(1, |fake| fake.fail_next(400, &[]));
+        assert!(s.syncer.round().is_err());
+        let versions = list(&s, RefKind::Version, "released");
+        assert_eq!(versions, [("9".to_string(), json!(true))]);
+    }
+
+    #[test]
+    fn slow_lists_dont_hold_up_removals() {
+        let mut s = setup(hourly(3));
+        s.syncer.round().unwrap();
+        s.fake.remove_item(2);
+        s.syncer.references_due = Instant::now();
+        s.syncer.ids_due = Instant::now();
+        s.fake
+            .before_references(RefKind::Version, |fake| fake.fail_next(429, &[]));
+        assert!(s.syncer.round().is_err());
+        assert_eq!(s.syncer.store.work_item_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn lists_tell_when_they_change() {
+        let mut s = setup(vec![]);
+        s.syncer.first_copy(Utc::now).unwrap();
+        for (all, changes) in [
+            (vec![version("10", 1, false)], 1),
+            (vec![version("10", 1, false)], 0),
+            (vec![version("10", 1, true)], 1),
+            (vec![], 1),
+            (vec![], 0),
+        ] {
+            drain(&s.events);
+            s.fake.set_references(RefKind::Version, all);
+            s.syncer.refresh_space_lists().unwrap();
+            assert_eq!(references_changed(&s.events), changes);
+        }
+    }
+
+    #[test]
+    fn missing_sprint_or_space_is_no_error() {
+        let mut s = setup(vec![planned(1, &[], &[(6, "active"), (7, "future")])]);
+        s.fake
+            .set_references(RefKind::Sprint, vec![sprint(7, "active")]);
+        s.fake
+            .set_references(RefKind::Version, vec![version("10", 1, false)]);
+        s.syncer.round().unwrap();
+        let sprints = [("6".into(), json!("active")), ("7".into(), json!("active"))];
+        assert_eq!(list(&s, RefKind::Sprint, "state"), sprints);
+
+        for status in [403, 404] {
+            s.fake
+                .before_references(RefKind::Version, move |fake| fake.fail_next(status, &[]));
+            s.syncer.refresh_space_lists().unwrap();
+            assert_eq!(list(&s, RefKind::Version, "projectId").len(), 1, "{status}");
+        }
+    }
+
+    #[test]
+    fn dead_token_keeps_the_lists() {
+        let mut s = setup(vec![planned(1, &["10"], &[(6, "active")])]);
+        s.fake
+            .set_references(RefKind::Version, vec![version("10", 1, false)]);
+        s.syncer.round().unwrap();
+        s.fake.answer_as_anonymous(true);
+        assert!(is_sign_in(s.syncer.refresh_space_lists()));
+        assert_eq!(
+            s.syncer.store.references(RefKind::Version).unwrap().len(),
+            1
+        );
+        assert_eq!(s.syncer.store.references(RefKind::Sprint).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_lists_of_chosen_spaces() {
+        let mut s = setup(vec![]);
+        s.syncer.refresh_references().unwrap();
+        choose_spaces(&mut s.syncer.store, &["AB".into()]).unwrap();
+        s.fake.forget_requests();
+        s.syncer.refresh_references().unwrap();
+        assert_eq!(count(&s, "/project/1/"), 2);
+        assert_eq!(count(&s, "/project/2/"), 0);
+    }
+
+    #[test]
+    fn finds_the_week_start() {
+        use chrono::Weekday::{Fri, Mon, Sat, Sun};
+        // Both sides of midnight in Amsterdam, and the day that the clock changes.
+        let nows = [
+            "2026-12-20T12:00:00Z",
+            "2026-12-20T22:59:00Z",
+            "2026-03-29T12:00:00Z",
+        ];
+        for (start, created) in [
+            (Sun, "2026-12-14T12:00:00.000+0100"),
+            (Mon, "2025-11-30T12:00:00.000+0100"),
+            (Sat, "2025-07-04T21:59:00.000+0200"),
+            (Fri, "2026-12-14T02:00:00.000+0100"),
+        ] {
+            for (now, day) in nows
+                .iter()
+                .flat_map(|now| (0..7).map(move |day| (now, day)))
+            {
+                let now = now.parse::<DateTime<Utc>>().unwrap() + Age::days(day);
+                let mut old = item(1, Age::zero());
+                old["fields"]["created"] = json!(created);
+                // Too close to midnight to trust.
+                let mut late = item(2, Age::zero());
+                late["fields"]["created"] = json!("2026-12-14T23:59:00.000+0100");
+                let mut s = setup(vec![old, late]);
+                s.syncer.first_copy(Utc::now).unwrap();
+                s.fake.set_week(start, now);
+                s.syncer.find_week_start(now).unwrap();
+                assert_eq!(s.syncer.store.week_start().unwrap(), Some(start), "{now}");
+                assert_eq!(count(&s, "jql/match"), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn week_start_stays_unknown_without_a_clear_answer() {
+        let now: DateTime<Utc> = "2026-12-20T12:00:00Z".parse().unwrap();
+        // Our clock is a day behind and a week ahead.
+        for wrong in [Age::days(-1), Age::days(7)] {
+            let mut old = item(1, Age::zero());
+            old["fields"]["created"] = json!("2026-12-14T12:00:00.000+0100");
+            let mut s = setup(vec![old]);
+            s.syncer.first_copy(Utc::now).unwrap();
+            s.fake.set_week(chrono::Weekday::Sun, now);
+            s.syncer.find_week_start(now + wrong).unwrap();
+            assert_eq!(s.syncer.store.week_start().unwrap(), None, "{wrong}");
+        }
+        // Nothing to ask about.
+        let mut s = setup(vec![]);
+        s.syncer.round().unwrap();
+        assert_eq!(s.syncer.store.week_start().unwrap(), None);
+        assert_eq!(count(&s, "jql/match"), 0);
+    }
+
+    #[test]
+    fn failing_week_start_is_not_a_failed_round() {
+        let mut old = item(1, Age::zero());
+        old["fields"]["created"] = json!("2026-12-14T12:00:00.000+0100");
+        let mut s = setup(vec![old]);
+        s.fake.fail_matches(true);
+        s.syncer.round().unwrap();
+        assert_eq!(s.syncer.store.week_start().unwrap(), None);
+        s.fake.fail_matches(false);
+        // Not again right away, and once a day after it worked.
+        for asked in [1, 2, 2] {
+            s.syncer.round().unwrap();
+            assert_eq!(count(&s, "jql/match"), asked);
+            if asked == 1 {
+                s.syncer.week_start_due = Instant::now();
+            }
+        }
+        assert!(s.syncer.store.week_start().unwrap().is_some());
+    }
+
+    #[test]
+    fn remembers_the_time_zone() {
+        let mut s = setup(vec![]);
+        s.syncer.round().unwrap();
+        let zone = s.syncer.store.time_zone().unwrap();
+        assert_eq!(zone, Some(chrono_tz::Europe::Amsterdam));
+        drain(&s.events);
+        s.fake.set_time_zone("Mars/Olympus");
+        s.syncer.fetch_changes(Utc::now()).unwrap();
+        assert_eq!(s.syncer.store.time_zone().unwrap(), None);
+        assert_eq!(references_changed(&s.events), 1);
     }
 }

@@ -1,0 +1,573 @@
+//! The fields that JQL and cards need, per work item, and all of them together in memory.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    sync::Arc,
+};
+
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    model::{RefKind, Reference, WorkItem},
+    store::{Store, StoreError},
+};
+
+/// Longer texts are only for reading, and Jira finds them in its own way.
+const LONGEST_TEXT: usize = 255;
+
+/// Fields that JQL can't answer from here, or that are lists of their own.
+const LEFT_OUT: [&str; 10] = [
+    "aggregateprogress",
+    "comment",
+    "issuelinks",
+    "lastViewed",
+    "progress",
+    "subtasks",
+    "timetracking",
+    "votes",
+    "watches",
+    "worklog",
+];
+
+/// Something with an id: a status, person, sprint or option. A label has its text in both.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Named {
+    #[serde(rename = "i")]
+    pub id: Arc<str>,
+    #[serde(rename = "n")]
+    pub name: Arc<str>,
+}
+
+/// The value of one field. Changing what is kept here needs a new layout of the store.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub enum Fact {
+    #[serde(rename = "s")]
+    Text(Arc<str>),
+    /// There is a value, but not one we keep.
+    #[serde(rename = "l")]
+    Long,
+    #[serde(rename = "n")]
+    Number(f64),
+    #[serde(rename = "t")]
+    Time(DateTime<Utc>),
+    #[serde(rename = "d")]
+    Date(NaiveDate),
+    #[serde(rename = "i")]
+    Items(Box<[Named]>),
+}
+
+/// Without what is in it, so Jira content can't end up in a log.
+impl fmt::Debug for Fact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Fact::Text(_) => "Text",
+            Fact::Long => "Long",
+            Fact::Number(_) => "Number",
+            Fact::Time(_) => "Time",
+            Fact::Date(_) => "Date",
+            Fact::Items(_) => "Items",
+        })
+    }
+}
+
+impl Fact {
+    /// Goes by the shape of the value, not by the type of the field. `None` when it is empty.
+    fn of(field: &str, value: &Value) -> Option<Fact> {
+        Some(match value {
+            Value::Null => return None,
+            Value::Bool(_) => Fact::Long,
+            Value::Number(number) => number.as_f64().map_or(Fact::Long, Fact::Number),
+            Value::String(text) if text.is_empty() => return None,
+            Value::String(text) if field == "summary" => Fact::Text((&**text).into()),
+            Value::String(text) => {
+                if let Some(date) = date(text) {
+                    Fact::Date(date)
+                } else if let Some(time) = time(text) {
+                    Fact::Time(time)
+                } else if text.len() > LONGEST_TEXT {
+                    Fact::Long
+                } else {
+                    Fact::Text((&**text).into())
+                }
+            }
+            Value::Array(list) if list.is_empty() => return None,
+            Value::Array(list) => {
+                let items: Option<_> = list.iter().map(|value| Named::of(field, value)).collect();
+                items.map_or(Fact::Long, Fact::Items)
+            }
+            Value::Object(_) => {
+                Named::of(field, value).map_or(Fact::Long, |one| Fact::Items([one].into()))
+            }
+        })
+    }
+}
+
+impl Named {
+    fn of(field: &str, value: &Value) -> Option<Named> {
+        if let Some(text) = value.as_str() {
+            let text: Arc<str> = text.into();
+            return Some(Named {
+                id: text.clone(),
+                name: text,
+            });
+        }
+        let first = |names: [&str; 3]| -> Option<Arc<str>> {
+            names.iter().find_map(|name| match &value[*name] {
+                Value::String(text) => Some((&**text).into()),
+                Value::Number(number) => Some(number.to_string().into()),
+                _ => None,
+            })
+        };
+        Some(Named {
+            id: first(["id", "accountId", "key"])?,
+            name: match field {
+                "parent" => value["key"].as_str()?.into(),
+                _ => first(["name", "displayName", "value"])?,
+            },
+        })
+    }
+}
+
+fn date(text: &str) -> Option<NaiveDate> {
+    // Without the length, a single digit for the month would be a date too.
+    let date = (text.len() == 10).then(|| NaiveDate::parse_from_str(text, "%Y-%m-%d"));
+    date?.ok()
+}
+
+fn time(text: &str) -> Option<DateTime<Utc>> {
+    let time = DateTime::parse_from_rfc3339(text)
+        .or_else(|_| DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f%z"));
+    Some(time.ok()?.to_utc())
+}
+
+/// What JQL and cards need to know about one work item.
+#[derive(Clone, PartialEq)]
+pub struct Facts {
+    pub id: u64,
+    pub key: Arc<str>,
+    /// By field id, sorted.
+    pub(crate) fields: Box<[(Arc<str>, Fact)]>,
+}
+
+impl fmt::Debug for Facts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Facts({})", self.key)
+    }
+}
+
+impl Facts {
+    pub fn of(item: &WorkItem) -> Facts {
+        let fields = item.fields.as_object().into_iter().flatten();
+        let mut fields: Vec<(Arc<str>, Fact)> = fields
+            .filter(|(field, _)| !LEFT_OUT.contains(&field.as_str()))
+            .filter_map(|(field, value)| Some((field.as_str().into(), Fact::of(field, value)?)))
+            .collect();
+        fields.sort_by(|(a, _), (b, _)| a.cmp(b));
+        Facts {
+            id: item.id,
+            key: item.key.as_str().into(),
+            fields: fields.into(),
+        }
+    }
+
+    /// The value of a field, by its id, such as `customfield_10019`. `None` when it is empty.
+    pub fn get(&self, field: &str) -> Option<&Fact> {
+        let found = self.fields.binary_search_by(|(id, _)| (**id).cmp(field));
+        found.ok().map(|at| &self.fields[at].1)
+    }
+
+    /// The only or first item of a field such as status, issuetype, priority, assignee or parent.
+    pub fn first(&self, field: &str) -> Option<&Named> {
+        match self.get(field)? {
+            Fact::Items(items) => items.first(),
+            _ => None,
+        }
+    }
+
+    fn parent(&self) -> Option<u64> {
+        self.first("parent")?.id.parse().ok()
+    }
+
+    /// Every id in every field that has them.
+    fn ids(&self) -> impl Iterator<Item = (&Arc<str>, &Arc<str>)> {
+        self.fields.iter().flat_map(|(field, fact)| {
+            let items: &[Named] = match fact {
+                Fact::Items(items) => items,
+                _ => &[],
+            };
+            items.iter().map(move |item| (field, &item.id))
+        })
+    }
+}
+
+/// The sprints, versions and components in a work item, as Jira had them when it gave the item.
+pub(crate) fn references_in(item: &WorkItem) -> Vec<Reference> {
+    let space: Option<u64> = item.fields["project"]["id"]
+        .as_str()
+        .and_then(|id| id.parse().ok());
+    let mut found = Vec::new();
+    for (field, value) in item.fields.as_object().into_iter().flatten() {
+        let values = match value {
+            Value::Array(list) => list.as_slice(),
+            one => std::slice::from_ref(one),
+        };
+        for value in values {
+            let kind = if value["boardId"].is_number() && value["state"].is_string() {
+                RefKind::Sprint
+            } else if value["released"].is_boolean() {
+                RefKind::Version
+            } else if field == "components" {
+                RefKind::Component
+            } else {
+                continue;
+            };
+            let Some(Named { id, name }) = Named::of(field, value) else {
+                continue;
+            };
+            let mut json = value.clone();
+            if kind != RefKind::Sprint {
+                // The lists of a space have this, and work items don't.
+                let Some(space) = space else { continue };
+                json["projectId"] = space.into();
+            }
+            found.push(Reference {
+                kind,
+                id: id.to_string(),
+                name: name.to_string(),
+                json,
+            });
+        }
+    }
+    found
+}
+
+/// The facts of every work item in the local copy, in memory.
+#[derive(Default)]
+pub struct Index {
+    items: HashMap<u64, Facts>,
+    keys: HashMap<Arc<str>, u64>,
+    /// By parent, lowest id first.
+    children: HashMap<u64, Vec<u64>>,
+    /// Per field, how many times an id is used.
+    uses: HashMap<Arc<str>, HashMap<Arc<str>, u32>>,
+    /// One copy of every id and name.
+    // ponytail: texts nobody uses any more stay until the next start.
+    texts: HashSet<Arc<str>>,
+}
+
+impl Index {
+    pub fn load(store: &Store) -> Result<Index, StoreError> {
+        let mut index = Index::default();
+        store.each_facts(|facts| index.put(facts))?;
+        Ok(index)
+    }
+
+    /// Reads these work items again. Forgets the ones that are gone.
+    pub fn reload(&mut self, store: &Store, keys: &[String]) -> Result<(), StoreError> {
+        for key in keys {
+            match store.facts(key)? {
+                Some(facts) => self.put(facts),
+                None => {
+                    if let Some(&id) = self.keys.get(&**key) {
+                        self.forget(id);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn item(&self, id: u64) -> Option<&Facts> {
+        self.items.get(&id)
+    }
+
+    pub fn by_key(&self, key: &str) -> Option<&Facts> {
+        self.item(*self.keys.get(key)?)
+    }
+
+    pub fn children(&self, id: u64) -> &[u64] {
+        self.children.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Facts> {
+        self.items.values()
+    }
+
+    /// Every id that some work item has in this field, such as all its sprints.
+    pub fn ids_in(&self, field: &str) -> impl Iterator<Item = &Arc<str>> {
+        self.uses.get(field).into_iter().flat_map(HashMap::keys)
+    }
+
+    fn put(&mut self, mut facts: Facts) {
+        self.forget(facts.id);
+        // Another work item had this key before.
+        if let Some(&id) = self.keys.get(&facts.key) {
+            self.forget(id);
+        }
+        for (field, fact) in &mut facts.fields {
+            share(&mut self.texts, field);
+            if let Fact::Items(items) = fact {
+                for item in items {
+                    share(&mut self.texts, &mut item.id);
+                    share(&mut self.texts, &mut item.name);
+                }
+            }
+        }
+        for (field, id) in facts.ids() {
+            let ids = self.uses.entry(field.clone()).or_default();
+            *ids.entry(id.clone()).or_default() += 1;
+        }
+        if let Some(parent) = facts.parent() {
+            let children = self.children.entry(parent).or_default();
+            let at = children.partition_point(|child| *child < facts.id);
+            children.insert(at, facts.id);
+        }
+        self.keys.insert(facts.key.clone(), facts.id);
+        self.items.insert(facts.id, facts);
+    }
+
+    fn forget(&mut self, id: u64) {
+        let Some(facts) = self.items.remove(&id) else {
+            return;
+        };
+        self.keys.remove(&facts.key);
+        if let Some(parent) = facts.parent()
+            && let Some(children) = self.children.get_mut(&parent)
+        {
+            children.retain(|child| *child != id);
+        }
+        for (field, id) in facts.ids() {
+            if let Some(ids) = self.uses.get_mut(field)
+                && let Some(count) = ids.get_mut(id)
+            {
+                *count -= 1;
+                if *count == 0 {
+                    ids.remove(id);
+                }
+            }
+        }
+    }
+}
+
+/// Makes equal texts use the same memory.
+fn share(texts: &mut HashSet<Arc<str>>, text: &mut Arc<str>) {
+    match texts.get(text) {
+        Some(known) => *text = known.clone(),
+        None => drop(texts.insert(text.clone())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::store::DbKey;
+
+    fn item(id: u64, key: &str, fields: Value) -> WorkItem {
+        WorkItem {
+            id,
+            key: key.into(),
+            space_key: "AB".into(),
+            updated: DateTime::from_timestamp(id as i64, 0).unwrap(),
+            fields,
+        }
+    }
+
+    fn fact(field: &str, value: Value) -> Option<Fact> {
+        let facts = Facts::of(&item(1, "AB-1", json!({ field: value })));
+        facts.get(field).cloned()
+    }
+
+    fn items(all: &[(&str, &str)]) -> Option<Fact> {
+        let named = |(id, name): &(&str, &str)| Named {
+            id: (*id).into(),
+            name: (*name).into(),
+        };
+        Some(Fact::Items(all.iter().map(named).collect()))
+    }
+
+    fn new_store() -> (TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let key = DbKey::random().unwrap();
+        let store = Store::open(&dir.path().join("copy.db"), &key).unwrap();
+        (dir, store)
+    }
+
+    // Compared with `==`, because the debug output says only which kind it is.
+    #[test]
+    fn facts_by_shape() {
+        let text = |text: &str| Some(Fact::Text(text.into()));
+        let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        assert!(fact("duedate", json!("2026-12-24")) == Some(Fact::Date(date)));
+        let time = "2026-12-24T19:59:18.731Z".parse().unwrap();
+        assert!(fact("created", json!("2026-12-24T20:59:18.731+0100")) == Some(Fact::Time(time)));
+        assert!(fact("points", json!(5.5)) == Some(Fact::Number(5.5)));
+        assert!(fact("colour", json!("dark_orange")) == text("dark_orange"));
+        assert!(fact("almost", json!("2026-1-5")) == text("2026-1-5"));
+
+        let user = json!({"self": "x", "accountId": "70121:kim", "displayName": "Kim"});
+        assert!(fact("assignee", user) == items(&[("70121:kim", "Kim")]));
+        let option = json!({"self": "x", "id": "10016", "value": "To Do"});
+        assert!(fact("option", option) == items(&[("10016", "To Do")]));
+        let sprint = json!([{"id": 7, "name": "Sprint 7", "state": "active", "boardId": 3}]);
+        assert!(fact("sprint", sprint) == items(&[("7", "Sprint 7")]));
+        let parent = json!({"id": "9", "key": "AB-9", "fields": {"summary": "Parent"}});
+        assert!(fact("parent", parent) == items(&[("9", "AB-9")]));
+        assert!(fact("labels", json!(["a", "b"])) == items(&[("a", "a"), ("b", "b")]));
+
+        assert!(fact("description", json!({"type": "doc", "content": []})) == Some(Fact::Long));
+        assert!(fact("notes", json!("x".repeat(256))) == Some(Fact::Long));
+        assert!(fact("notes", json!("x".repeat(255))) == text(&"x".repeat(255)));
+        assert!(fact("mixed", json!([{"id": "1", "name": "One"}, 5])) == Some(Fact::Long));
+
+        let japanese = "顧".repeat(90);
+        for summary in ["2026-12-24", &japanese] {
+            assert!(fact("summary", json!(summary)) == text(summary));
+        }
+    }
+
+    #[test]
+    fn empty_is_absent() {
+        for empty in [json!(null), json!([]), json!("")] {
+            assert!(fact("labels", empty.clone()).is_none(), "{empty}");
+        }
+    }
+
+    #[test]
+    fn comments_stay_out() {
+        let comments: Vec<_> = (0..200).map(|id| json!({"id": id, "name": "x"})).collect();
+        let one = json!([{"id": "1", "name": "x"}]);
+        let facts = Facts::of(&item(
+            1,
+            "AB-1",
+            json!({
+                "comment": {"comments": comments, "total": 200}, "worklog": {"worklogs": []},
+                "subtasks": one, "issuelinks": one, "summary": "Kept",
+            }),
+        ));
+        let fields: Vec<&str> = facts.fields.iter().map(|(field, _)| &**field).collect();
+        assert_eq!(fields, ["summary"]);
+    }
+
+    #[test]
+    fn jira_content_never_in_debug() {
+        let facts = Facts::of(&item(1, "AB-1", json!({"summary": "Secret"})));
+        assert_eq!(
+            format!("{facts:?} {:?}", facts.get("summary")),
+            "Facts(AB-1) Some(Text)"
+        );
+    }
+
+    #[test]
+    fn index_equals_the_facts() {
+        let (_dir, mut store) = new_store();
+        let all = [
+            item(
+                1,
+                "AB-1",
+                json!({"labels": ["a"], "points": 0.1, "duedate": "2026-12-24"}),
+            ),
+            item(
+                2,
+                "AB-2",
+                json!({"created": "2026-12-24T20:59:18.731+0100", "x": {"y": 1}}),
+            ),
+        ];
+        store.save_work_items(&all).unwrap();
+        let index = Index::load(&store).unwrap();
+        assert_eq!(index.iter().count(), 2);
+        for item in &all {
+            assert!(index.item(item.id) == Some(&Facts::of(item)));
+            assert!(index.by_key(&item.key) == Some(&Facts::of(item)));
+        }
+    }
+
+    #[test]
+    fn reload_moves_and_forgets() {
+        let (_dir, mut store) = new_store();
+        let child = |id: u64, key: &str, sprint: u64| {
+            let sprint = json!([{"id": sprint, "name": "Sprint"}]);
+            item(
+                id,
+                key,
+                json!({"parent": {"id": "1", "key": "AB-1"}, "sprint": sprint}),
+            )
+        };
+        store
+            .save_work_items(&[
+                item(1, "AB-1", json!({})),
+                child(3, "AB-3", 7),
+                child(2, "AB-2", 7),
+            ])
+            .unwrap();
+        let mut index = Index::load(&store).unwrap();
+        assert_eq!(index.children(1), [2, 3]);
+        let sprints = |index: &Index| -> Vec<String> {
+            let mut ids: Vec<_> = index.ids_in("sprint").map(|id| id.to_string()).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(sprints(&index), ["7"]);
+
+        // 2 moves to another space and sprint.
+        store.save_work_items(&[child(2, "CD-1", 8)]).unwrap();
+        index.reload(&store, &["CD-1".into()]).unwrap();
+        assert!(index.by_key("AB-2").is_none());
+        assert_eq!(index.by_key("CD-1").unwrap().id, 2);
+        assert_eq!(index.children(1), [2, 3]);
+        assert_eq!(sprints(&index), ["7", "8"]);
+
+        let gone = store.remove_work_items(&[3]).unwrap();
+        index.reload(&store, &gone).unwrap();
+        assert!(index.item(3).is_none() && index.by_key("AB-3").is_none());
+        assert_eq!(index.children(1), [2]);
+        assert_eq!(sprints(&index), ["8"]);
+
+        // Another work item takes over a key.
+        store
+            .save_work_items(&[item(9, "CD-1", json!({}))])
+            .unwrap();
+        index.reload(&store, &["CD-1".into()]).unwrap();
+        assert_eq!(index.by_key("CD-1").unwrap().id, 9);
+        assert!(index.item(2).is_none());
+        assert_eq!(index.children(1), Vec::<u64>::new());
+    }
+
+    /// Run with `--release -- --ignored`.
+    #[test]
+    #[ignore = "measures time, so it needs a release build"]
+    fn ten_thousand_in_time() {
+        let (_dir, mut store) = new_store();
+        let all = (1..=10_000).map(|id| {
+            let person = id % 12;
+            let person = json!({"accountId": format!("70121:{person}"), "displayName": "Kim"});
+            let mut fields = json!({
+                "summary": format!("Made-up work item {id}"), "assignee": person,
+                "reporter": person, "creator": person, "labels": ["one", "two"],
+                "project": {"id": "1", "key": "AB", "name": "Space"},
+                "status": {"id": (id % 6).to_string(), "name": "To Do"},
+                "issuetype": {"id": "1", "name": "Bug"}, "priority": {"id": "3", "name": "High"},
+                "created": "2026-12-24T20:59:18.731+0100", "duedate": "2026-12-24",
+                "updated": "2026-12-24T20:59:18.731+0100",
+                "description": {"type": "doc", "content": ["Made-up text. ".repeat(100)]},
+            });
+            for custom in 0..15 {
+                let value = json!({"id": "10016", "value": "To Do"});
+                fields[format!("customfield_{custom}")] = value;
+            }
+            item(id, &format!("AB-{id}"), fields)
+        });
+        store.save_work_items(&all.collect::<Vec<_>>()).unwrap();
+        let start = std::time::Instant::now();
+        let index = Index::load(&store).unwrap();
+        let time = start.elapsed();
+        assert_eq!(index.iter().count(), 10_000);
+        println!("read in {time:?}");
+        assert!(time.as_millis() < 300, "{time:?}");
+    }
+}

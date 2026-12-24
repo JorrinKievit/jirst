@@ -9,6 +9,7 @@ use std::{collections::HashMap, env, error::Error, fs, time::Instant};
 use chrono::Utc;
 use jirst_core::{
     api::Client,
+    facts::Index,
     model::{Credentials, RefKind, Token},
     site::SiteUrl,
     store::{DbKey, Store},
@@ -33,14 +34,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
     let result = syncer.first_copy(Utc::now);
     let time = start.elapsed();
-    drop(syncer);
     result?;
+    syncer.refresh_space_lists()?;
+    syncer.find_week_start(Utc::now())?;
+    drop(syncer);
 
     let store = Store::open(&path, &key)?;
     println!("Jira counts {} work items", client.count(EVERYTHING)?);
     let count = store.work_item_count()?;
     println!("copied {count} in {:.1} s", time.as_secs_f32());
-    for kind in RefKind::ALL {
+    for kind in RefKind::OF_SITE.into_iter().chain(RefKind::OF_SPACES) {
         println!("{kind:?}: {}", store.references(kind)?.len());
     }
     let size = fs::metadata(&path)?.len() as f64 / 1e6;
@@ -48,6 +51,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         "{size:.1} MB, {:.1} MB per 1,000",
         size * 1000.0 / count.max(1) as f64
     );
+
+    let (zone, week) = (store.time_zone()?, store.week_start()?);
+    println!("time zone {zone:?}, the week starts on {week:?}");
+    let start = Instant::now();
+    let index = Index::load(&store)?;
+    let time = start.elapsed().as_millis();
+    println!("read the facts of {} in {time} ms", index.iter().count());
 
     let mut sizes: HashMap<String, usize> = HashMap::new();
     for item in store.work_items()? {

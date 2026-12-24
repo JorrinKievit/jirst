@@ -2,14 +2,34 @@
 
 use std::{collections::HashSet, fmt, fmt::Write, path::Path};
 
-use chrono::DateTime;
+use chrono::{DateTime, Utc, Weekday};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
 use serde_json::Value;
 
-use crate::model::{RefKind, Reference, WorkItem};
+use crate::{
+    facts::{self, Fact, Facts},
+    model::{RefKind, Reference, WorkItem},
+};
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 1;
+const LAYOUT: i64 = 2;
+
+const LAYOUT_1: &str = "
+    CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
+        space_key TEXT NOT NULL, updated INTEGER NOT NULL, fields TEXT NOT NULL);
+    CREATE TABLE reference (kind TEXT NOT NULL, id TEXT NOT NULL,
+        name TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (kind, id));
+    CREATE TABLE setting (name TEXT PRIMARY KEY, value TEXT NOT NULL);";
+
+/// Facts per work item, and the order in which Jira lists references.
+const LAYOUT_2: &str = "
+    CREATE TABLE facts (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+    ALTER TABLE reference ADD COLUMN position INTEGER NOT NULL DEFAULT 0;";
+
+/// The time zone of the account, such as `Europe/Amsterdam`.
+pub(crate) const TIME_ZONE: &str = "me.time_zone";
+/// The first day of the week on this site, such as `Mon`.
+pub(crate) const WEEK_START: &str = "me.week_start";
 
 /// The key of the local copy. It lives in the keychain and never in debug output.
 #[derive(Clone, PartialEq, Eq)]
@@ -85,25 +105,26 @@ impl Store {
         db.execute_batch(
             "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;",
         )?;
-        if found == 0 {
+        if found < LAYOUT {
             let change = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            if layout(&change)? == 0 {
-                change.execute_batch(
-                    "CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
-                         space_key TEXT NOT NULL, updated INTEGER NOT NULL, fields TEXT NOT NULL);
-                     CREATE TABLE reference (kind TEXT NOT NULL, id TEXT NOT NULL,
-                         name TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (kind, id));
-                     CREATE TABLE setting (name TEXT PRIMARY KEY, value TEXT NOT NULL);",
-                )?;
-                change.pragma_update(None, "user_version", LAYOUT)?;
+            // Read again, because another connection can have done it in the meantime.
+            let found = layout(&change)?;
+            if found < 1 {
+                change.execute_batch(LAYOUT_1)?;
             }
+            if found < 2 {
+                change.execute_batch(LAYOUT_2)?;
+                add_facts(&change)?;
+            }
+            change.pragma_update(None, "user_version", LAYOUT)?;
             change.commit()?;
         }
         Ok(Store { db })
     }
 
     /// Saves work items. A version older than the stored one is skipped.
-    pub fn save_work_items(&mut self, items: &[WorkItem]) -> Result<(), StoreError> {
+    /// Tells whether that changed the lists of sprints, versions or components.
+    pub fn save_work_items(&mut self, items: &[WorkItem]) -> Result<bool, StoreError> {
         self.save_page(items, &[])
     }
 
@@ -112,15 +133,17 @@ impl Store {
         &mut self,
         items: &[WorkItem],
         settings: &[(&str, &str)],
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let change = self.db.transaction()?;
+        let mut lists_changed = false;
         for item in items {
-            save_work_item(&change, item)?;
+            lists_changed |= save_work_item(&change, item)?;
         }
         for (name, value) in settings {
             set_setting(&change, name, value)?;
         }
-        Ok(change.commit()?)
+        change.commit()?;
+        Ok(lists_changed)
     }
 
     pub fn work_item(&self, key: &str) -> Result<Option<WorkItem>, StoreError> {
@@ -139,6 +162,45 @@ impl Store {
             .query_map([], |row| Ok(read_work_item(row)))?
             .map(|row| row?)
             .collect()
+    }
+
+    /// The facts of one work item.
+    pub(crate) fn facts(&self, key: &str) -> Result<Option<Facts>, StoreError> {
+        let sql = "SELECT id, data FROM facts WHERE id = (SELECT id FROM work_item WHERE key = ?1)";
+        let mut query = self.db.prepare_cached(sql)?;
+        let row = query
+            .query_row([key], |row| Ok(read_facts(row)))
+            .optional()?;
+        row.transpose()
+    }
+
+    /// Goes over the facts of all work items, without reading the work items themselves.
+    pub(crate) fn each_facts(&self, mut f: impl FnMut(Facts)) -> Result<(), StoreError> {
+        let mut query = self.db.prepare_cached("SELECT id, data FROM facts")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            f(read_facts(row)?);
+        }
+        Ok(())
+    }
+
+    /// The newest work item for which `wanted` accepts the time it was created.
+    pub(crate) fn newest_created(
+        &self,
+        wanted: impl Fn(DateTime<Utc>) -> bool,
+    ) -> Result<Option<(u64, DateTime<Utc>)>, StoreError> {
+        let sql = "SELECT id, data FROM facts ORDER BY id DESC";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let facts = read_facts(row)?;
+            if let Some(Fact::Time(created)) = facts.get("created")
+                && wanted(*created)
+            {
+                return Ok(Some((facts.id, *created)));
+            }
+        }
+        Ok(None)
     }
 
     pub fn work_item_ids(&self) -> Result<HashSet<u64>, StoreError> {
@@ -164,6 +226,8 @@ impl Store {
                 .prepare_cached(sql)?
                 .query_row([*id as i64], |row| row.get(0));
             keys.extend(key.optional()?);
+            let sql = "DELETE FROM facts WHERE id = ?1";
+            change.prepare_cached(sql)?.execute([*id as i64])?;
         }
         change.commit()?;
         Ok(keys)
@@ -176,21 +240,73 @@ impl Store {
     ) -> Result<(), StoreError> {
         let change = self.db.transaction()?;
         change.execute("DELETE FROM reference WHERE kind = ?1", [kind.name()])?;
-        for reference in all {
-            let Reference { id, name, json, .. } = reference;
-            change.execute(
-                "INSERT OR REPLACE INTO reference (kind, id, name, json) VALUES (?1, ?2, ?3, ?4)",
-                params![kind.name(), id, name, json.to_string()],
-            )?;
-        }
+        insert_references(&change, all)?;
         Ok(change.commit()?)
+    }
+
+    /// Replaces the versions or components of one space, and leaves other spaces alone.
+    /// Tells whether that changed anything.
+    pub fn replace_in_space(
+        &mut self,
+        kind: RefKind,
+        space_id: &str,
+        all: &[Reference],
+    ) -> Result<bool, StoreError> {
+        let in_space = |reference: &Reference| match &reference.json["projectId"] {
+            Value::String(id) => id == space_id,
+            Value::Number(id) => id.to_string() == space_id,
+            _ => false,
+        };
+        let mut old = self.references_in_order(kind)?;
+        old.retain(in_space);
+        if old == all {
+            return Ok(false);
+        }
+        let change = self.db.transaction()?;
+        for Reference { id, .. } in &old {
+            let sql = "DELETE FROM reference WHERE kind = ?1 AND id = ?2";
+            change.prepare_cached(sql)?.execute([kind.name(), id])?;
+        }
+        insert_references(&change, all)?;
+        change.commit()?;
+        Ok(true)
+    }
+
+    /// Adds or updates these, and leaves all others alone. Tells whether that changed anything.
+    pub fn save_references(&mut self, some: &[Reference]) -> Result<bool, StoreError> {
+        let change = self.db.transaction()?;
+        let mut changed = false;
+        for reference in some {
+            let Reference {
+                kind,
+                id,
+                name,
+                json,
+            } = reference;
+            let sql = "UPDATE reference SET name = ?3, json = ?4
+                       WHERE kind = ?1 AND id = ?2 AND (name <> ?3 OR json <> ?4)";
+            let values = params![kind.name(), id, name, json.to_string()];
+            changed |= change.prepare_cached(sql)?.execute(values)? > 0;
+            changed |= add_reference(&change, reference)?;
+        }
+        change.commit()?;
+        Ok(changed)
     }
 
     /// All references of one kind, by name.
     pub fn references(&self, kind: RefKind) -> Result<Vec<Reference>, StoreError> {
-        let sql = "SELECT id, name, json FROM reference WHERE kind = ?1
-                   ORDER BY name COLLATE NOCASE, id";
-        let mut query = self.db.prepare_cached(sql)?;
+        self.sorted_references(kind, "name COLLATE NOCASE, id")
+    }
+
+    /// All references of one kind, in Jira's order. Versions and components are in order
+    /// within their space.
+    pub fn references_in_order(&self, kind: RefKind) -> Result<Vec<Reference>, StoreError> {
+        self.sorted_references(kind, "position, id")
+    }
+
+    fn sorted_references(&self, kind: RefKind, order: &str) -> Result<Vec<Reference>, StoreError> {
+        let sql = format!("SELECT id, name, json FROM reference WHERE kind = ?1 ORDER BY {order}");
+        let mut query = self.db.prepare_cached(&sql)?;
         let rows = query.query_map([kind.name()], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
         })?;
@@ -216,6 +332,16 @@ impl Store {
     pub fn set_setting(&mut self, name: &str, value: &str) -> Result<(), StoreError> {
         set_setting(&self.db, name, value)
     }
+
+    /// The time zone in which Jira reads dates in JQL, once sync knows it.
+    pub fn time_zone(&self) -> Result<Option<chrono_tz::Tz>, StoreError> {
+        Ok(self.setting(TIME_ZONE)?.and_then(|zone| zone.parse().ok()))
+    }
+
+    /// The first day of the week on this site, once sync knows it.
+    pub fn week_start(&self) -> Result<Option<Weekday>, StoreError> {
+        Ok(self.setting(WEEK_START)?.and_then(|day| day.parse().ok()))
+    }
 }
 
 impl RefKind {
@@ -228,11 +354,15 @@ impl RefKind {
             RefKind::Field => "field",
             RefKind::WorkType => "work_type",
             RefKind::Priority => "priority",
+            RefKind::Version => "version",
+            RefKind::Component => "component",
+            RefKind::Sprint => "sprint",
         }
     }
 }
 
-fn save_work_item(change: &Transaction, item: &WorkItem) -> Result<(), StoreError> {
+/// Tells whether that changed the lists of sprints, versions or components.
+fn save_work_item(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
     let (id, updated) = (item.id as i64, item.updated.timestamp_millis());
     let sql = "SELECT updated > ?2 FROM work_item WHERE id = ?1";
     let mut newer = change.prepare_cached(sql)?;
@@ -240,16 +370,95 @@ fn save_work_item(change: &Transaction, item: &WorkItem) -> Result<(), StoreErro
         .query_row([id, updated], |row| row.get(0))
         .optional()?;
     if newer == Some(true) {
-        return Ok(());
+        return Ok(false);
     }
     // A moved work item keeps its id and gets a new key, so an old row can still hold this key.
-    let sql = "DELETE FROM work_item WHERE key = ?1 AND id <> ?2";
-    change.prepare_cached(sql)?.execute(params![item.key, id])?;
+    for sql in [
+        "DELETE FROM facts WHERE id = (SELECT id FROM work_item WHERE key = ?1 AND id <> ?2)",
+        "DELETE FROM work_item WHERE key = ?1 AND id <> ?2",
+    ] {
+        change.prepare_cached(sql)?.execute(params![item.key, id])?;
+    }
     let sql = "INSERT OR REPLACE INTO work_item (id, key, space_key, updated, fields)
                VALUES (?1, ?2, ?3, ?4, ?5)";
     let fields = item.fields.to_string();
     let values = params![id, item.key, item.space_key, updated, fields];
     change.prepare_cached(sql)?.execute(values)?;
+    derive(change, item)
+}
+
+/// Stores what follows from a work item: its facts, and the sprints, versions and components
+/// it names. The lists win when they already have one, unless it is a sprint that was reopened.
+fn derive(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
+    let Facts { id, key, fields } = Facts::of(item);
+    let data = serde_json::to_string(&(key, fields)).map_err(|_| StoreError::Damaged)?;
+    let sql = "INSERT OR REPLACE INTO facts (id, data) VALUES (?1, ?2)";
+    change
+        .prepare_cached(sql)?
+        .execute(params![id as i64, data])?;
+    let mut added = false;
+    for reference in facts::references_in(item) {
+        added |= add_reference(change, &reference)?;
+    }
+    Ok(added)
+}
+
+fn add_facts(change: &Transaction) -> Result<(), StoreError> {
+    let sql = "SELECT id, key, space_key, updated, fields FROM work_item";
+    let mut query = change.prepare(sql)?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        derive(change, &read_work_item(row)?)?;
+    }
+    Ok(())
+}
+
+/// Adds a reference at the end, unless it is there already. Tells whether it changed anything.
+fn add_reference(change: &Transaction, reference: &Reference) -> Result<bool, StoreError> {
+    let Reference {
+        kind,
+        id,
+        name,
+        json,
+    } = reference;
+    let sql = "SELECT json FROM reference WHERE kind = ?1 AND id = ?2";
+    let known: Option<String> = change
+        .prepare_cached(sql)?
+        .query_row([kind.name(), id], |row| row.get(0))
+        .optional()?;
+    if let Some(known) = known {
+        // Sync doesn't ask for closed sprints, so only a work item tells that one is open again.
+        // If that is old news, the next refresh of the lists puts it right.
+        let reopened = *kind == RefKind::Sprint
+            && json["state"] != "closed"
+            && parse(&known)?["state"] == "closed";
+        if reopened {
+            let sql = "UPDATE reference SET name = ?3, json = ?4 WHERE kind = ?1 AND id = ?2";
+            let values = params![kind.name(), id, name, json.to_string()];
+            change.prepare_cached(sql)?.execute(values)?;
+        }
+        return Ok(reopened);
+    }
+    let sql = "INSERT INTO reference (kind, id, name, json, position) VALUES (?1, ?2, ?3, ?4,
+                   (SELECT ifnull(max(position), -1) + 1 FROM reference WHERE kind = ?1))";
+    let values = params![kind.name(), id, name, json.to_string()];
+    change.prepare_cached(sql)?.execute(values)?;
+    Ok(true)
+}
+
+fn insert_references(change: &Transaction, all: &[Reference]) -> Result<(), StoreError> {
+    let sql = "INSERT OR REPLACE INTO reference (kind, id, name, json, position)
+               VALUES (?1, ?2, ?3, ?4, ?5)";
+    for (position, reference) in all.iter().enumerate() {
+        let Reference {
+            kind,
+            id,
+            name,
+            json,
+        } = reference;
+        let values = params![kind.name(), id, name, json.to_string(), position as i64];
+        change.prepare_cached(sql)?.execute(values)?;
+    }
     Ok(())
 }
 
@@ -267,6 +476,16 @@ fn read_work_item(row: &Row) -> Result<WorkItem, StoreError> {
         space_key: row.get(2)?,
         updated,
         fields: parse(&row.get::<_, String>(4)?)?,
+    })
+}
+
+fn read_facts(row: &Row) -> Result<Facts, StoreError> {
+    let data = row.get_ref(1)?.as_str().map_err(|_| StoreError::Damaged)?;
+    let (key, fields) = serde_json::from_str(data).map_err(|_| StoreError::Damaged)?;
+    Ok(Facts {
+        id: row.get::<_, i64>(0)? as u64,
+        key,
+        fields,
     })
 }
 
@@ -414,6 +633,173 @@ mod tests {
             .unwrap();
         assert_eq!(store.remove_work_items(&[2, 3]).unwrap(), ["AB-2"]);
         assert_eq!(store.work_item_count().unwrap(), 1);
+    }
+
+    /// The time in these is their name, so a later one is a later version.
+    fn with_fields(id: u64, updated: &str, fields: Value) -> WorkItem {
+        let mut item = item(id, &format!("AB-{id}"), updated);
+        item.fields = fields;
+        item
+    }
+
+    fn reference(kind: RefKind, id: &str, name: &str, json: Value) -> Reference {
+        Reference {
+            kind,
+            id: id.into(),
+            name: name.into(),
+            json,
+        }
+    }
+
+    fn ids(references: Vec<Reference>) -> Vec<String> {
+        references.into_iter().map(|one| one.id).collect()
+    }
+
+    #[test]
+    fn old_copy_gets_facts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.db");
+        let key = DbKey::random().unwrap();
+        let sprints = json!([
+            {"id": 5, "name": "Done", "state": "closed", "boardId": 3},
+            {"id": 6, "name": "Now", "state": "active", "boardId": 3},
+        ]);
+        let version = json!([{"id": "10", "name": "1.0", "released": true}]);
+        let items = [
+            with_fields(1, TEN, json!({"summary": "One", "customfield_1": sprints})),
+            with_fields(
+                2,
+                TEN,
+                json!({"project": {"id": "7"}, "fixVersions": version}),
+            ),
+        ];
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))
+            .unwrap();
+        old.execute_batch(LAYOUT_1).unwrap();
+        old.execute_batch(
+            r#"INSERT INTO reference VALUES ('space', '7', 'Made up', '{"key":"AB"}');
+               INSERT INTO reference VALUES ('sprint', '6', 'From the list', '{"state":"future"}');
+               INSERT INTO setting VALUES ('last', '1');
+               PRAGMA user_version = 1;"#,
+        )
+        .unwrap();
+        for item in &items {
+            let updated = item.updated.timestamp_millis();
+            let values = params![item.id as i64, item.key, updated, item.fields.to_string()];
+            old.execute(
+                "INSERT INTO work_item VALUES (?1, ?2, 'AB', ?3, ?4)",
+                values,
+            )
+            .unwrap();
+        }
+        drop(old);
+
+        for _ in 0..2 {
+            let store = Store::open(&path, &key).unwrap();
+            for item in &items {
+                assert_eq!(store.work_item(&item.key).unwrap().as_ref(), Some(item));
+                assert!(store.facts(&item.key).unwrap() == Some(Facts::of(item)));
+            }
+            assert_eq!(store.work_item_count().unwrap(), 2);
+            assert_eq!(store.setting("last").unwrap().as_deref(), Some("1"));
+            assert_eq!(store.references(RefKind::Space).unwrap()[0].name, "Made up");
+            let sprints = store.references(RefKind::Sprint).unwrap();
+            let sprints: Vec<_> = sprints.iter().map(|s| (&*s.id, &*s.name)).collect();
+            assert_eq!(sprints, [("5", "Done"), ("6", "From the list")]);
+            let versions = store.references(RefKind::Version).unwrap();
+            assert_eq!(versions[0].json["projectId"], 7);
+        }
+    }
+
+    #[test]
+    fn facts_follow_the_work_item() {
+        let (_dir, _path, _key, mut store) = new_store();
+        let summary = |store: &Store, key: &str| match store.facts(key).unwrap()?.get("summary") {
+            Some(Fact::Text(text)) => Some(text.to_string()),
+            _ => None,
+        };
+        let version = |updated, summary| with_fields(1, updated, json!({"summary": summary}));
+        store.save_work_items(&[version(TEN, "First")]).unwrap();
+        store.save_work_items(&[version(ELEVEN, "Newer")]).unwrap();
+        assert_eq!(summary(&store, "AB-1").as_deref(), Some("Newer"));
+        store.save_work_items(&[version(TEN, "Older")]).unwrap();
+        assert_eq!(summary(&store, "AB-1").as_deref(), Some("Newer"));
+
+        // Another work item takes over the key.
+        store.save_work_items(&[item(2, "AB-1", TEN)]).unwrap();
+        let mut found = Vec::new();
+        store.each_facts(|facts| found.push(facts.id)).unwrap();
+        assert_eq!(found, [2]);
+        store.remove_work_items(&[2]).unwrap();
+        store.each_facts(|_| panic!("nothing is left")).unwrap();
+    }
+
+    #[test]
+    fn references_keep_jiras_order() {
+        let (_dir, _path, _key, mut store) = new_store();
+        let priority = |id: &str, name: &str| reference(RefKind::Priority, id, name, json!({}));
+        let all = [
+            priority("9", "High"),
+            priority("1", "Medium"),
+            priority("5", "Low"),
+        ];
+        store.replace_references(RefKind::Priority, &all).unwrap();
+        assert_eq!(store.references_in_order(RefKind::Priority).unwrap(), all);
+        assert_eq!(
+            ids(store.references(RefKind::Priority).unwrap()),
+            ["9", "5", "1"]
+        );
+
+        // An update stays where it is, and a new one comes last.
+        let some = [priority("1", "Normal"), priority("0", "None")];
+        assert!(store.save_references(&some).unwrap());
+        assert!(!store.save_references(&some).unwrap());
+        let now = store.references_in_order(RefKind::Priority).unwrap();
+        assert_eq!(now[1].name, "Normal");
+        assert_eq!(ids(now), ["9", "1", "5", "0"]);
+    }
+
+    #[test]
+    fn one_space_at_a_time() {
+        let (_dir, _path, _key, mut store) = new_store();
+        let version = |id: &str, space: Value| {
+            reference(RefKind::Version, id, id, json!({"projectId": space}))
+        };
+        let (kind, ab) = (
+            RefKind::Version,
+            [version("3", json!(1)), version("2", json!(1))],
+        );
+        assert!(store.replace_in_space(kind, "1", &ab).unwrap());
+        assert!(
+            store
+                .replace_in_space(kind, "11", &[version("4", json!("11"))])
+                .unwrap()
+        );
+        assert!(!store.replace_in_space(kind, "1", &ab).unwrap());
+        // Only the order changed.
+        let turned = [ab[1].clone(), ab[0].clone()];
+        assert!(store.replace_in_space(kind, "1", &turned).unwrap());
+        assert!(store.replace_in_space(kind, "1", &turned[..1]).unwrap());
+        assert_eq!(ids(store.references(kind).unwrap()), ["2", "4"]);
+        assert!(store.replace_in_space(kind, "1", &[]).unwrap());
+        assert_eq!(ids(store.references(kind).unwrap()), ["4"]);
+    }
+
+    #[test]
+    fn unknown_time_zone_is_none() {
+        let (_dir, _path, _key, mut store) = new_store();
+        assert_eq!(store.time_zone().unwrap(), None);
+        assert_eq!(store.week_start().unwrap(), None);
+        store.set_setting(TIME_ZONE, "Mars/Olympus").unwrap();
+        assert_eq!(store.time_zone().unwrap(), None);
+        store.set_setting(TIME_ZONE, "Europe/Amsterdam").unwrap();
+        store.set_setting(WEEK_START, "Sun").unwrap();
+        assert_eq!(
+            store.time_zone().unwrap(),
+            Some(chrono_tz::Europe::Amsterdam)
+        );
+        assert_eq!(store.week_start().unwrap(), Some(Weekday::Sun));
     }
 
     #[test]

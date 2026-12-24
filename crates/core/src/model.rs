@@ -67,10 +67,17 @@ pub enum RefKind {
     Field,
     WorkType,
     Priority,
+    /// Of one space. Its JSON has `projectId` and `released`.
+    Version,
+    /// Of one space. Its JSON has `projectId`.
+    Component,
+    /// Its JSON has `state`: `future`, `active` or `closed`.
+    Sprint,
 }
 
 impl RefKind {
-    pub const ALL: [RefKind; 7] = [
+    /// The kinds that Jira gives as one list for the whole site.
+    pub const OF_SITE: [RefKind; 7] = [
         RefKind::Space,
         RefKind::Board,
         RefKind::Filter,
@@ -79,6 +86,9 @@ impl RefKind {
         RefKind::WorkType,
         RefKind::Priority,
     ];
+
+    /// The kinds that Jira gives per space, or one by one.
+    pub const OF_SPACES: [RefKind; 3] = [RefKind::Version, RefKind::Component, RefKind::Sprint];
 }
 
 #[derive(Clone, PartialEq)]
