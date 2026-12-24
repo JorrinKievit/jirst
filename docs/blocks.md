@@ -8,7 +8,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B09 | 1 | Design system: `DESIGN.md`, the light and dark theme, and one page that shows every component in its states. Restyle the sign-in and main window with it, and draw a sample board and work item panel with made-up data. Give Jirst its own icon. Skills: `emil-design-system-setup`, `emil-prototype`, `emil-color`, `emil-typography`, `emil-surfaces`, `emil-unslop-design`, `emil-kitchen-sink`, `emil-design-system-review`. From the review of B01, contrast to fix: error text in light (3.76:1), the "Sign out" button in light (2.9:1), empty stars in light (2.2:1, `opacity(0.35)` in `shell.rs`). In dark, menus have the same background as the page. Space headings in the sidebar need more room above them | none | B01 | done |  |
 | B02 | 1 | Plan JQL and boards | F006, F007, F016-F022, F126 | B01 | done |  |
 | B03 | 1 | Plan the work item panel, dragging, comments, search and pending edits. With the shortcuts (F012): the sidebar as one tab stop with arrow keys, Enter to open and a key to star, because Tab can't reach boards below the visible part now. Its last block is the polish block for all part 1 screens | F008, F011, F012, F023, F024, F034-F036, F038, F039, F044, F068, F069 | B02 | done |  |
-| B04 | 2 | Design and plan part 2 | all part 2 rows | B03 | busy |  |
+| B04 | 2 | Design and plan part 2 | all part 2 rows | B03 | done |  |
 | B05 | 3 | Design and plan part 3 | all part 3 rows | B04 | todo | |
 | B06 | 4 | Design and plan part 4 | all part 4 rows | B05 | todo | |
 | B07 | 5 | Design and plan part 5 | all part 5 rows | B06 | todo | |
@@ -28,3 +28,24 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B22 | 1 | Command palette and search: task 8 of the same plan. Skills are listed there | F011, F068, F069 | B19 | todo | |
 | B23 | 1 | Keyboard shortcuts, and the sidebar as one tab stop: task 9 of the same plan. Skills are listed there | F012 | B20, B21, B22 | todo | |
 | B24 | 1 | Polish all part 1 screens, and the end of part 1: task 10 of the same plan. Skills are listed there | none | B23 | todo | |
+| B25 | 2 | The document while you edit it: task 1 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F060 | B15 | todo | |
+| B26 | 2 | Pending edits for fields: task 2 of the same plan | part of F041, F042, F057-F059 | B24 | todo | |
+| B27 | 2 | The editor on screen: task 4 of the same plan. Skills are listed there | part of F060 | B25, B26 | todo | |
+| B28 | 2 | Edit all fields: task 6 of the same plan. Skills are listed there | F042, F057-F059 | B42 | todo | |
+| B29 | 2 | Create work items: task 7 of the same plan. Skills are listed there | F030, F040 | B28, B45 | todo | |
+| B30 | 2 | Pending edits for links, time and people: task 1 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F045, F046, F048-F051 | B45 | todo | |
+| B31 | 2 | Attachments: task 4 of the same plan. Skills are listed there | F043, F131 | B29, B43 | todo | |
+| B32 | 2 | Links, child items and parent: task 5 of the same plan. Skills are listed there | F045-F047 | B29, B30 | todo | |
+| B33 | 2 | Activity and logged time: task 6 of the same plan. Skills are listed there | F048, F049, F129, F135, F136 | B29, B30 | todo | |
+| B34 | 2 | Watch, vote, share and development: task 7 of the same plan. Skills are listed there | F050, F051, F062 | B29, B30 | todo | |
+| B35 | 2 | Clone, move, archive and delete: task 8 of the same plan. Skills are listed there | F052-F055 | B33, B44 | todo | |
+| B36 | 2 | Arrange fields and personal settings: task 9 of the same plan. Skills are listed there | F013, F061 | B29, B44 | todo | |
+| B37 | 2 | Service spaces and Confluence: task 10 of the same plan | F037, F063 | B41 | owner | The owner adds Jira Service Management and Confluence (both have a free plan) to the test site, and then sets this to `todo` |
+| B38 | 2 | What a card shows: task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md). Skills are listed there | F025-F027, F132 | B34, B44 | todo | |
+| B39 | 2 | Profile pictures: task 2 of the same plan. Skills are listed there | F127 | B43 | todo | |
+| B40 | 2 | Flags and several cards at once: task 3 of the same plan. Skills are listed there | F028, F029, F056 | B35, B38 | todo | |
+| B41 | 2 | Polish all part 2 screens, and the end of part 2: task 4 of the same plan. Skills are listed there | none | B25-B36, B38-B40, B42-B45 | todo | |
+| B42 | 2 | Write descriptions, comments and summaries with the editor: task 5 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Skills are listed there | F041, F060 | B27, B45 | todo | |
+| B43 | 2 | Pending edits for files: task 2 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F043 | B30 | todo | |
+| B44 | 2 | Pending edits for moving, archiving and deleting: task 3 of the same plan | part of F052-F055 | B43 | todo | |
+| B45 | 2 | New work items and edits that wait: task 3 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F030, F040 | B26 | todo | |

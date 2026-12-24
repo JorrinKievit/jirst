@@ -15,7 +15,7 @@ On 2026-12-24 the owner asked for threads that queue each other until everything
    - The feature works in the running Windows app against the test site, and you looked at a screenshot in light and dark.
    - Use the normal build. A release build is only for the end of a part, because the owner doesn't want to wait for one per block.
 5. **Get it reviewed** by a fresh agent (`delegate_task`, role `review`). Give it the plan and the diff, not your opinion. A block with a screen also gets the design review in [ui.md](ui.md). Fix what holds up. Have it check again after a serious fix.
-6. **Merge.** Rebase on `origin/main`, run step 4's tests again, set the block and its feature map rows to `done`, and push to `main` as one commit named after the feature. A row is `done` only when all of step 4 is true for it.
+6. **Merge.** Rebase on `origin/main`, run step 4's tests again, set the block and its feature map rows to `done`, and push to `main` as one commit named after the feature. A row is `done` only when all of step 4 is true for it. The exception is a row that the design of its part names as impossible to show on the test site: there, tests against the fake Jira are enough, and the block's notes say so.
 7. **Clean up.** Run `cargo clean` in your worktree and settle your own thread (`t3_thread_organize`, `settle`). Leave it open if your block is `blocked` or `owner`.
 8. **Report.** Send the orchestrator `B07 is done. Act as the orchestrator, following ~/jirst/docs/swarm.md.` (or `blocked`, or `owner`) with `t3_thread_send`, `mode: queue`, `freshContext: true`. Don't launch workers yourself. End with two lines: what works now, and what you left out.
 

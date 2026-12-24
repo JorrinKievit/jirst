@@ -40,6 +40,19 @@ _Avoid_: Row, group
 A named JQL query on a board that narrows the cards shown. It belongs to the board. Jira called this a quick filter, and its API still does.
 _Avoid_: Quick filter
 
+**Parent**:
+The work item one level up, such as the epic of a story or the story of a sub-task. The one below is its **child item**.
+_Avoid_: Epic link, main task
+
+**Linked work item**:
+A work item with a named relation to another one, such as "blocks". A **web link** goes to an address outside the site.
+
+**Flag**:
+A mark that something is important or blocked. Everyone sees it.
+
+**Work log**:
+The time people logged on a work item. One **entry** is by one person for one stretch of time.
+
 **Rank**:
 The manual order of work items, shared by everyone on the site.
 _Avoid_: Priority, position
@@ -49,4 +62,4 @@ Everything Jirst has stored from a site on this computer.
 _Avoid_: Cache
 
 **Pending edit**:
-A change made in Jirst that Jira has not confirmed yet.
+A change made in Jirst that Jira has not confirmed yet. That includes a new work item, which has no key until then.

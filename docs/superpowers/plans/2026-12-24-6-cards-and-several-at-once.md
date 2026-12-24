@@ -1,0 +1,222 @@
+# Cards and several work items at once implementation plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Cards that show what you want to see, and changing many work items at once from the board. Then all of part 2 is polished and measured.
+
+**Architecture:** What a card shows is part of `BoardView`, and `board::build` works it out, so drawing stays cheap. Days in a column come from the status changes of each work item, which sync keeps for the open board. Several work items at once are a selection on the board, and every action gives one ordinary pending edit per work item.
+
+**Tech stack:** As in [plan 5](2026-12-24-5-the-rest-of-a-work-item.md).
+
+**Spec:** [2026-12-24-part-2-creating-and-editing-design.md](../specs/2026-12-24-part-2-creating-and-editing-design.md)
+
+This is the last of three plans for part 2. It covers feature map rows F025 to F029, F056, F127 and F132. Each task is one block in [blocks.md](../../blocks.md).
+
+## Global constraints
+
+- The global constraints of plans 1 to 5 hold here too.
+- `board::build` stays under 20 ms and dragging at 60 frames per second with 10,000 cards, with everything on the card turned on.
+- At most 1,000 work items at once, as in Jira.
+- Pictures of people come from the site or from a host that ends in `.atl-paas.net`, over https. No other host is asked, also not after a redirect.
+
+## Review focus
+
+1. A card goes back to a column it was in before. Its dots count both stays together, as in Jira. (Task 1)
+2. Of 40 selected cards, 3 may not go to the new status. The 37 move, and the 3 stay with a reason. (Task 3)
+3. Sync takes a selected card off the board just before "Delete" is confirmed. Only what the question named is deleted. (Task 3)
+4. A profile picture address goes to Gravatar. Nothing is requested, and the initials stay. (Task 2)
+5. Forty edits are waiting, and the person signs out. The warning of plan 3 counts them all. (Task 3)
+
+## What Jira really does
+
+Measured on the test site on 2026-12-24.
+
+- `POST /rest/api/3/changelog/bulkfetch` with `fieldIds: ["status"]` gives only the status changes, for up to 1,000 work items in one request. 25 of them took 0.2 seconds. One that never changed status isn't in the answer.
+- The flag is the field with custom type `multicheckboxes` and the English name "Flagged". Its one option is called "Impediment". `PUT /issue` sets it, also in BFOA, where the create form doesn't have it.
+- The configuration of a scrum board has `estimation.field.fieldId`. A kanban board has none.
+- `avatarUrls` of an account without a picture of its own is on `secure.gravatar.com`, with Atlassian's initials as fallback. The examples in the API descriptions are on `avatar-management--avatars.server-location.prod.public.atl-paas.net`. No uploaded picture was seen on the test site.
+- Jira's help gives the dots for days in a column: 1, 2, 3, 5, 8, 12 and 20 days or more. It is on for kanban boards and off for scrum boards.
+
+## Different from Jira
+
+- **A cover is only yours**, because the API can't read or set Jira's (F026). It can be a colour or a picture that is attached. Gradients and photos from Unsplash aren't there.
+- **An email per work item.** Jira's own bulk change can turn those off. The API of a single edit only lets admins do that.
+- **Different forms in one selection** are filled in one after the other, grouped by transition.
+
+## Files
+
+| File | Holds |
+|---|---|
+| `crates/core/src/board/time_in_column.rs` | Status changes to days per column |
+| `crates/core/src/board/face.rs` | What a card shows |
+| `crates/core/src/avatars.rs` | Fetching and keeping profile pictures |
+| `crates/app/src/board/{face,cover}.rs` | Drawing it, and choosing a cover |
+| `crates/app/src/board/selection.rs` | Several cards |
+| `crates/app/src/edit/many.rs` | Changing several work items |
+
+---
+
+### Task 1: What a card shows (B38)
+
+**Files:** Create `crates/core/src/board/{time_in_column,face}.rs`, `crates/app/src/board/{face,cover}.rs`. Modify `crates/core/src/{board,store,sync,api,facts,fake_jira}.rs`, `crates/core/src/board/refresh.rs`, `crates/app/src/board/{card,view_settings}.rs`
+
+**Interfaces:**
+- Consumes: `BoardView`, `BoardSettings::estimate`, `Card`, `build`, `Shown` and `details` of plan 3, `Unlink`, `development::read` of plan 5 task 7, `Field` for the flag.
+- Produces:
+
+```rust
+pub struct BoardView { /* as before */ pub fields: Vec<String> /* at most 3 */, pub days: Option<bool> /* None: on for kanban */,
+    pub estimate: bool, pub links: bool, pub covers: bool, pub development: bool }
+pub struct Card { /* as before */ pub face: Face }
+pub struct Face { pub fields: Vec<(Arc<str>, Shown)>, pub estimate: Option<Arc<str>>, pub days: Option<u16>, pub links: u16, pub flagged: bool, pub cover: Option<Cover>,
+    pub development: Option<Development> }
+pub enum Cover { Colour(CardColour), Picture { attachment: String } }            // setting `app.cover.<work item id>`, also in `real_id_takes_over`
+pub fn dots(days: u16) -> u8;
+pub fn days_in_column(created: DateTime<Utc>, changes: &[StatusChange], column: &Column, now: DateTime<Utc>) -> u16;
+pub struct StatusChange { pub at: DateTime<Utc>, pub from: String, pub to: String }
+```
+
+Skills: `emil-surfaces`, `emil-typography`, `emil-color` for the flag, `emil-performance`, `emil-unslop-design`.
+
+- [ ] **Step 1: Write the failing core tests**
+
+| Test | Asserts |
+|---|---|
+| `days_add_up` | the example in Jira's help: two days, away, one day back gives 3; a column with two statuses counts both; never changed counts from `created`; a change during a daylight saving switch |
+| `dots_like_jira` | 0 days 0 dots, 1, 2, 3, 5, 8, 12 and 20 give 1 to 7, 4 gives 3 |
+| `status_changes_stay_fresh` | asked for the open board only, 1,000 per request, for cards without them or whose `updated` is later than the stored ones; another board stops it |
+| `moved_here_just_now` | a status edit that waits starts at 0 days in the new column |
+| `days_need_an_answer` | unknown changes give `None`, not 0 |
+| `fields_on_a_card` | text, number, date, person, tags and a duration, in short form; an empty one takes no room |
+| `flag_field` | found by its type and English name, also when the site's language has another name; without such a field there are no flags |
+| `old_view_still_loads` | `BoardView` from before this block |
+| `still_fast` | `big_board_in_time` with three fields, days, links and covers on: under 20 ms |
+
+- [ ] **Step 2: Implement.** Layout 10 adds `status_change(item PRIMARY KEY, list, updated)`. Reports in part 4 can use the same table. The facts get the number of links and the flag, so the layout step also fills them for a stored copy.
+
+- [ ] **Step 3: Write the failing screen tests**
+
+| Test | Asserts |
+|---|---|
+| `view_settings` | "Show fields": up to three, chosen from every field some card on this board has a value for; switches for estimate, days in column, linked work items, development and covers; "Only you see these settings" |
+| `order_on_the_card` | cover, summary, fields, parent, then type, key, dots, estimate, links, priority and person, in one place for every card |
+| `days_say_a_number` | the dots have "5 days in this column" as tooltip and for a screen reader |
+| `links_on_a_card` | a click on the icon lists relation, key, summary and status in the card, with "Unlink", which asks first |
+| `flagged` | yellow in light and dark with at least 4.5:1 for every text on it, and a flag icon; it wins from the colour strip, and the strip stays |
+| `cover` | "Select cover" in the card's menu: nine colours or a picture that is attached; the height is there before the picture; "Remove cover" |
+| `development_on_a_card` | an icon for the furthest of branch, commit and pull request, with the number in words as tooltip; a click opens the work item in the browser; nothing when it can't be read |
+| `long_values` | a field of 300 characters is one line with a tooltip; twelve labels show three and "+9" |
+
+- [ ] **Step 4: Build it, and try it on Windows** on boards 2, 7 and 8 and with `make_site`: everything on and everything off, light and dark. Compare the days with the changelog that Jira's API gives.
+
+- [ ] **Step 5: Commit:** `feat: choose what cards show`. Set F025, F026, F027 and F132 to `done`.
+
+---
+
+### Task 2: Profile pictures (B39)
+
+**Files:** Create `crates/core/src/avatars.rs`. Modify `crates/core/src/{files,lib}.rs`, `crates/app/src/ui.rs`, `crates/app/src/main.rs`
+
+**Interfaces:**
+- Consumes: `Files`, `avatarUrls` inside people.
+- Produces: `pub fn allowed(url: &str, site: &SiteUrl) -> bool`, `Avatars::picture(&self, account_id: &str) -> Option<Arc<Image>>`, which `ui::person` uses everywhere.
+
+Skills: `emil-surfaces`, `emil-fix-layout-shift`, `emil-performance`.
+
+- [ ] **Step 1: Write the failing tests**
+
+| Test | Asserts |
+|---|---|
+| `only_atlassian` | allowed: the site and `x.atl-paas.net`; not: `secure.gravatar.com`, `atl-paas.net.example.com`, `http:`, a user name in the address, and a redirect to another host |
+| `no_token_goes_along` | a request to `atl-paas.net` has no `Authorization`; one to the site has |
+| `kept` | a picture is stored under its address, so a new one replaces it; asked again after 30 days; at most 20 MB, longest unused first |
+| `one_request_per_person` | 500 cards of 12 people give 12 requests, at most 4 at a time |
+| `falls_back` | initials at once, the picture when it is there, without anything moving; an error is tried again after a day |
+| `odd_pictures` | over 1 MB, not a picture, or more than 1024 pixels wide: initials |
+
+- [ ] **Step 2: Build it.** Ask for the 48 pixel version and draw it at the size of the initials. The pictures of spaces in the sidebar work the same way.
+
+- [ ] **Step 3: Try it on Windows.** The test account has only a Gravatar address. Check with the network log of the app that no request leaves for it, and use a made-up copy with a picture on the site itself, such as that of a space, for how it looks.
+
+- [ ] **Step 4: Commit:** `feat: profile pictures`. Set F127 to `done`.
+
+---
+
+### Task 3: Flags and several cards at once (B40)
+
+**Files:** Create `crates/app/src/board/selection.rs`, `crates/app/src/edit/many.rs`. Modify `crates/app/src/{board,shortcuts,palette}.rs`, `crates/app/src/board/{card,drag}.rs`, `crates/app/src/edit/{form,pending,remove,move_item}.rs`, `crates/core/src/{edits,store}.rs`
+
+**Interfaces:**
+- Consumes: `add_chain`, `FieldEditor`, `Shell::{move_item, archive, delete}`, `Watch`, `targets`, the forms per space and work type.
+- Produces:
+
+```rust
+// core
+pub fn shared_fields(forms: &[&Form]) -> Vec<FormField>;                         // in all of them, editable, with only the choices they share
+pub fn shared_moves(items: &[(u64, &[Transition])]) -> Vec<Move>;                // per status: which can go there, and which can't
+pub struct Move { pub to: StatusRef, pub can: Vec<(u64, Transition)>, pub cannot: Vec<u64> }
+// app
+impl BoardArea { pub fn selected(&self) -> &[u64]; }
+impl Shell { pub fn flag(&mut self, items: Vec<u64>, on: bool, note: Option<Value>, cx: &mut Context<Self>); }
+```
+
+Skills: `emil-gestures`, `emil-interaction-details`, `emil-forms-and-inputs`, `emil-interrupt-ui`, `emil-touch-and-accessibility`.
+
+- [ ] **Step 1: Write the failing core tests**
+
+| Test | Asserts |
+|---|---|
+| `fields_in_common` | a field missing from one form is left out; versions of two spaces have none in common; assignee, labels, priority and due date stay; summary, description, environment, attachments, resolution and time tracking are never offered, as in Jira |
+| `moves_in_common` | statuses that at least one can reach, with who can't; two workflows with the same status join |
+
+- [ ] **Step 2: Write the failing screen tests**
+
+| Test | Asserts |
+|---|---|
+| `select` | Ctrl+click adds and removes, Shift+click takes the cards between in this column, Shift+`J` and Shift+`K` do it from the keyboard, Escape clears; the panel stays on the last one; "4 selected" shows with the actions |
+| `selection_and_sync` | a card that leaves the board leaves the selection; filters do the same |
+| `over_a_thousand` | "You can change 1,000 at once" |
+| `drag_several` | the cards go as a stack with a number; a column says "3 of 4 can go here"; those that can't stay, with a message; they keep their order when dropped between two cards |
+| `form_for_several` | one form per transition, "for 12 work items"; Cancel leaves only that group where it was |
+| `edit_fields` | a panel with the fields they share; each starts at "Keep as it is"; labels, components and versions have "Add", "Remove" and "Replace with"; before saving it says "Change priority and labels of 12 work items" |
+| `everything_from_the_menu` | right-click or Shift+F10 on a selected card: "Change status", "Edit fields", "Assign to", "Comment", "Add flag", "Watch", "Stop watching", "Move", "Archive" and "Delete"; on a card outside the selection it is about that card |
+| `delete_several` | names the number, the first five keys and how many sub-tasks go along, with "Show all"; deletes exactly the ones it named |
+| `comment_on_several` | one comment for all of them; work items in a service space are left out, and it says how many |
+| `progress` | "Saving 84 of 100" in the status bar; the list groups them as one, opens to each, and has "Discard the rest" |
+| `some_refused` | one message for all of them, with the reasons grouped: "3 work items weren't changed" |
+| `flag` | "Add flag" and "Remove flag" for cards and in the panel, with an optional comment that waits for the flag; the comment starts with "Flag added" or "Flag removed" and a flag emoji; no comment in a service space |
+| `already_flagged` | adding a flag to a mix changes only the ones without |
+
+- [ ] **Step 3: Build it.** Actions for several are the same code as for one. The question before deleting or moving keeps the ids it named, whatever happens on the board.
+
+- [ ] **Step 4: Try it on Windows** in BFOA with 40 work items labelled with your block id: drag, a form, edit two fields, flag, move ten to BFOB, delete there. Then with `make_site`: select 1,000 and change the priority, and measure until it shows. Write the debug number here.
+
+- [ ] **Step 5: Commit:** `feat: change several work items at once`. Set F028, F029 and F056 to `done`.
+
+---
+
+### Task 4: Polish and measure part 2 (B41)
+
+**Files:** Any file in `crates/app`, `DESIGN.md`
+
+- [ ] **Step 1: All screens together.** Go through the editor, every field, create dialog and dock, attachments, links and child items, activity, log time, share, clone, move, delete, settings, cards and several at once with `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`, one skill at a time. Fix what they find. The same thing must look and be called the same everywhere, also in part 1.
+
+- [ ] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "Privacy and safety" of the [spec](../specs/2026-12-24-part-2-creating-and-editing-design.md) in the running Windows app. Anything missing that isn't under "Different from Jira" of one of the plans gets fixed, or a row in the feature map and a block. Internal notes and Confluence come later, in B37. Do all of part 2 once with only the keyboard.
+
+- [ ] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here, together with those of part 1 again:
+
+| Action | Target | Measured |
+|---|---|---|
+| Open the create dialog, or a field to edit it | under 100 ms | |
+| A keypress in the editor, 30,000 characters | under 16 ms | |
+| Change a field of 100 work items at once, until it shows | under 200 ms | |
+| Start the app and see the last board, five starts | under 1 second | |
+| Switch board, apply a filter, open a work item | under 100 ms | |
+| Search results after a keypress | under 50 ms | |
+| Drag a card | 60 frames per second | |
+
+A target that isn't met is fixed here.
+
+- [ ] **Step 4: Mac.** Run the workflow of plan 1 by hand once. Expected: green.
+
+- [ ] **Step 5: Commit:** `feat: polish part 2`.

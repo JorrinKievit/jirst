@@ -57,7 +57,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F023 | Drag to another status | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/transition-an-issue/) |
 | F024 | Drag to change rank | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/rank-an-issue/) |
 | F025 | Extra fields on cards | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
-| F026 | Card covers | 2 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-card-covers/) |
+| F026 | Card covers | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-card-covers/) |
 | F027 | Days in column | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
 | F028 | Flag a work item | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/flag-an-issue/) |
 | F029 | Move several cards at once | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/change-the-status-of-multiple-issues/) |
@@ -77,7 +77,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F034 | View a work item | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-a-work-item/) |
 | F035 | Change status, with required fields | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/transition-an-issue/) |
 | F036 | Change assignee | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/edit-the-assignee-of-an-issue-with-your-keyboard/) |
-| F037 | Comments in service spaces | 2 | Check | todo |  |
+| F037 | Comments in service spaces | 2 | API | todo |  |
 | F038 | Comments and mentions | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F039 | View images and attachments | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |
 | F040 | Create a work item or sub-task | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-work-item-and-a-subtask/) |
@@ -99,16 +99,21 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F056 | Edit several at once | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/edit-multiple-issues-at-the-same-time/) |
 | F057 | Estimate | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/estimate-an-issue/) |
 | F058 | Security level | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-change-a-work-items-security-level/) |
-| F059 | Classification | 2 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/classify-an-issue/) |
+| F059 | Classification | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/classify-an-issue/) |
 | F060 | Rich text editor shortcuts and Markdown | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/markdown-and-keyboard-shortcuts/) |
 | F061 | Arrange fields on the work item | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/personalize-the-fields-layout-on-your-work-view/) |
-| F062 | Branches, commits and pull requests | 2 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-development-information-for-an-issue/) |
-| F063 | Smart links and Confluence pages | 2 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-a-confluence-page-to-an-epic/) |
+| F062 | Branches, commits and pull requests | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-development-information-for-an-issue/) |
+| F063 | Smart links and Confluence pages | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-a-confluence-page-to-an-epic/) |
 | F064 | Goals | 5 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues-to-goals-in-the-issue-view/) |
 | F065 | Synced blocks and block templates | 5 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-manage-synced-blocks/) |
-| F129 | Reply in a comment's thread | 2 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
-| F130 | Reactions on comments | 2 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F129 | Reply in a comment's thread | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F130 | Reactions on comments | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F131 | Download all attachments | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |
+| F133 | Split a work item | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-work-item-and-a-subtask/) |
+| F134 | Rename an attachment | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/add-an-attachment-to-an-issue/) |
+| F135 | Edit and delete comments of others | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F136 | Copy a link to a comment or work log entry | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F137 | List of archived work items | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/archive-an-issue/) |
 | F066 | Approvals | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-approvals/) |
 | F067 | Live editing with others | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/collaborate-in-real-time/) |
 
