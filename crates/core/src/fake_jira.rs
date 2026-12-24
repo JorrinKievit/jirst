@@ -1,7 +1,12 @@
 //! A small Jira on 127.0.0.1 for tests. It only knows the JQL that sync sends.
 
+mod writing;
+
+pub use writing::comment;
+
 use std::{
     collections::{HashMap, VecDeque},
+    io::Write,
     sync::{Arc, Mutex},
 };
 
@@ -29,8 +34,33 @@ struct Failure {
     body: String,
 }
 
+/// What goes wrong with a request that changes something.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trouble {
+    /// Jira does nothing, and answers with this.
+    Refuse(u16, &'static str),
+    /// Jira does it, and answers with this.
+    DoAndAnswer(u16),
+    /// The connection is lost before Jira does it.
+    LoseBefore,
+    /// Jira does it, and the connection is lost before the answer.
+    LoseAfter,
+}
+
 #[derive(Default)]
 struct State {
+    /// By the id of the status they start from.
+    transitions: HashMap<String, Vec<Value>>,
+    /// For the next requests that change something.
+    troubles: VecDeque<Trouble>,
+    /// What always goes wrong with paths that hold this.
+    broken: Option<(String, u16)>,
+    write_hook: Option<Hook>,
+    /// Method, path and body of every request that wanted to change something.
+    writes: Vec<(String, Value)>,
+    /// The properties of comments, by comment.
+    properties: HashMap<String, Value>,
+    last_id: u64,
     time_zone: Option<String>,
     /// The first day of the week. Sunday when not set.
     week_start: Option<Weekday>,
@@ -205,6 +235,7 @@ impl FakeJira {
             header.field.equiv("Authorization") && header.value.as_str() == AUTHORIZATION
         });
 
+        let is_write = is_write(&method, &path);
         let hook = {
             let mut state = self.state.lock().unwrap();
             let mut line = format!("{method} {path}");
@@ -214,7 +245,14 @@ impl FakeJira {
                 line += &format!(" {name}={}", query[name]);
             }
             state.requests.push(line);
-            if path == "/rest/api/3/search/jql" {
+            if is_write {
+                state
+                    .writes
+                    .push((format!("{method} {path}"), body.clone()));
+            }
+            if is_write && state.write_hook.is_some() {
+                state.write_hook.take()
+            } else if path == "/rest/api/3/search/jql" {
                 state.pages += 1;
                 let page = state.pages;
                 state.hooks.remove(&page)
@@ -243,11 +281,47 @@ impl FakeJira {
             let _ = request.respond(response);
             return;
         }
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         let known = authorized && !state.token_invalid && !state.anonymous;
-        let (status, answer) = state.route(&method, &path, &query, &body, known);
+        let trouble = match is_write {
+            true => state.troubles.pop_front(),
+            false => None,
+        };
+        let broken = state.broken.clone().filter(|(part, _)| path.contains(part));
+        let (status, answer) = match (trouble, broken) {
+            (_, Some((_, status))) => (status, json!({})),
+            (Some(Trouble::Refuse(status, message)), _) => {
+                (status, json!({"errorMessages": [message]}))
+            }
+            (Some(Trouble::LoseBefore), _) => (0, Value::Null),
+            (trouble, _) => {
+                // What someone without an account sees of a work item in a public space.
+                let answer = state.answers.get(&path).cloned();
+                let seen_by_all = answer.filter(|_| !known && !is_write);
+                let answer = match state.issue(&method, &path, &query, &body, known) {
+                    Some(answer) => seen_by_all.unwrap_or(answer),
+                    None => state.route(&method, &path, &query, &body, known),
+                };
+                match trouble {
+                    Some(Trouble::LoseAfter) => (0, Value::Null),
+                    Some(Trouble::DoAndAnswer(status)) => (status, json!({})),
+                    _ => answer,
+                }
+            }
+        };
         drop(state);
-        let _ = request.respond(Response::from_string(answer.to_string()).with_status_code(status));
+        if status == 0 {
+            // Not an answer at all, so to the client the connection is broken.
+            let mut connection = request.into_writer();
+            let _ = connection.write_all(b"lost\r\n\r\n");
+            let _ = connection.flush();
+            return;
+        }
+        let text = match answer {
+            Value::Null => String::new(),
+            answer => answer.to_string(),
+        };
+        let _ = request.respond(Response::from_string(text).with_status_code(status));
     }
 }
 
@@ -369,18 +443,6 @@ impl State {
                     .collect();
                 (200, json!({"issues": items, "issueErrors": []}))
             }
-            (Method::Get, path) if path.ends_with("/comment") => {
-                let key = path.split('/').nth(5).unwrap();
-                match self.items.iter().find(|item| item["key"] == key) {
-                    Some(item) if known => {
-                        let comments = item["fields"]["comment"]["comments"].as_array().unwrap();
-                        let mut answer = page(comments, query, 100);
-                        answer["comments"] = answer["values"].take();
-                        (200, answer)
-                    }
-                    _ => (404, json!({"errorMessages": ["Not found"]})),
-                }
-            }
             _ => (404, json!({"errorMessages": ["Not found"]})),
         }
     }
@@ -417,6 +479,17 @@ impl State {
         }
         found
     }
+}
+
+/// Whether a request changes something. The others only ask, whatever their method.
+fn is_write(method: &Method, path: &str) -> bool {
+    let asks = [
+        "/bulkfetch",
+        "/approximate-count",
+        "/match",
+        "/comment/list",
+    ];
+    *method != Method::Get && !asks.iter().any(|end| path.ends_with(end))
 }
 
 /// What an answer is stored under.

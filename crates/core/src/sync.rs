@@ -17,7 +17,7 @@ use crate::{
     api::{ApiError, Client},
     board::refresh::Boards,
     model::{Account, RefKind, WorkItem},
-    store::{Store, StoreError, TIME_ZONE, WEEK_START},
+    store::{MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, WEEK_START},
 };
 
 /// Work items per page. Jira gives no more than 100 when asked for all fields.
@@ -112,9 +112,13 @@ pub(crate) type OpenSlot = Arc<Mutex<Option<Option<OpenBoard>>>>;
 pub struct Syncer {
     pub(crate) client: Client,
     pub(crate) store: Store,
-    account: Account,
+    pub(crate) account: Account,
     events: async_channel::Sender<SyncEvent>,
     stop: Arc<AtomicBool>,
+    /// There is an edit that sync hasn't looked at.
+    new_edit: Arc<AtomicBool>,
+    /// The edits that an earlier sync left halfway wait again.
+    edits_released: bool,
     ids_due: Instant,
     pub(crate) references_due: Instant,
     /// When we last asked for the lists of the site.
@@ -193,6 +197,8 @@ impl Syncer {
             account,
             events,
             stop: Arc::default(),
+            new_edit: Arc::default(),
+            edits_released: false,
             ids_due: Instant::now(),
             references_due: Instant::now(),
             lists_asked: None,
@@ -206,6 +212,7 @@ impl Syncer {
     /// Does whatever is due.
     pub(crate) fn round(&mut self) -> Result<(), SyncError> {
         self.boards.start_round();
+        self.send_edits(Utc::now())?;
         if self.store.setting(FIRST_COPY_DONE)?.is_none() {
             self.first_copy(Utc::now)?;
             self.ids_due = Instant::now() + IDS_EVERY;
@@ -257,6 +264,40 @@ impl Syncer {
             self.visit_board()?;
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// The round after the time that Jira asked us to wait.
+    #[cfg(test)]
+    pub(crate) fn next_round(&mut self) -> Result<(), SyncError> {
+        self.client.forget_wait();
+        self.round()
+    }
+
+    /// For between two requests of something that takes long.
+    fn do_what_someone_waits_for(&mut self) -> Result<(), SyncError> {
+        self.send_edits(Utc::now())?;
+        self.visit_board()
+    }
+
+    /// Sends the edits that can go now.
+    pub fn send_edits(&mut self, now: DateTime<Utc>) -> Result<(), SyncError> {
+        self.new_edit.store(false, Ordering::Relaxed);
+        if !self.edits_released {
+            self.store.release_edits()?;
+            self.remember_me(&self.account.clone())?;
+            self.edits_released = true;
+        }
+        self.send_all(now)
+    }
+
+    /// Edits show who made them.
+    fn remember_me(&mut self, me: &Account) -> Result<(), SyncError> {
+        for (setting, value) in [(MY_ID, &me.account_id), (MY_NAME, &me.display_name)] {
+            if self.store.setting(setting)?.as_ref() != Some(value) {
+                self.store.set_setting(setting, value)?;
+            }
+        }
+        Ok(())
     }
 
     /// Fetches all lists: those of the site and those of its spaces.
@@ -331,7 +372,7 @@ impl Syncer {
         let mut done = 0;
         for (kind, id) in self.lists_left.iter().take(LISTS_PER_ROUND) {
             self.check_stop()?;
-            if done > 0 && self.boards.someone_waits() {
+            if done > 0 && (self.boards.someone_waits() || self.new_edit.load(Ordering::Relaxed)) {
                 break;
             }
             let answer = match kind {
@@ -440,7 +481,7 @@ impl Syncer {
         let mut next = None;
         loop {
             self.check_stop()?;
-            self.visit_board()?;
+            self.do_what_someone_waits_for()?;
             let page = self.client.search(&jql, "*all", PAGE, next.as_deref())?;
             let items = self.complete(page.items)?;
             if let Some(oldest) = items.iter().map(|item| item.updated).min() {
@@ -482,7 +523,7 @@ impl Syncer {
             let items = self.complete(page.items)?;
             self.save(items)?;
             // After weeks offline this can take a while.
-            self.visit_board()?;
+            self.do_what_someone_waits_for()?;
             next = page.next;
             if next.is_none() {
                 break;
@@ -516,7 +557,7 @@ impl Syncer {
         let new: Vec<u64> = there.difference(&here).copied().collect();
         for ids in new.chunks(PAGE as usize) {
             self.check_stop()?;
-            self.visit_board()?;
+            self.do_what_someone_waits_for()?;
             let items = self.client.work_items(ids)?;
             self.save(items)?;
         }
@@ -556,7 +597,7 @@ impl Syncer {
     fn save(&mut self, items: Vec<WorkItem>) -> Result<(), SyncError> {
         let mut changed = Vec::new();
         for item in items {
-            let stored = self.store.work_item(&item.key)?;
+            let stored = self.store.work_item_in_jira(item.id)?;
             let same = stored.is_some_and(|old| old == item || old.updated > item.updated);
             if !same {
                 changed.push(item);
@@ -574,7 +615,7 @@ impl Syncer {
     }
 
     /// Remembers whether the lists of the site miss something that these work items have.
-    fn check_lists(&mut self, items: &[WorkItem]) -> Result<(), SyncError> {
+    pub(crate) fn check_lists(&mut self, items: &[WorkItem]) -> Result<(), SyncError> {
         for item in items {
             if self.lists_incomplete {
                 break;
@@ -590,6 +631,7 @@ impl Syncer {
         if account.account_id != self.account.account_id {
             return Err(ApiError::SignIn.into());
         }
+        self.remember_me(&account)?;
         match time_zone {
             Some(zone) => self.remember(TIME_ZONE, &zone),
             None => Ok(()),
@@ -654,6 +696,8 @@ pub enum Command {
     Focused(bool),
     /// Check for changes right now.
     Now,
+    /// There is a new edit, or one that has to go again.
+    Send,
     Stop,
 }
 
@@ -661,6 +705,7 @@ pub enum Command {
 pub struct SyncHandle {
     commands: mpsc::Sender<Command>,
     stop: Arc<AtomicBool>,
+    new_edit: Arc<AtomicBool>,
     open: OpenSlot,
     thread: JoinHandle<()>,
 }
@@ -668,20 +713,36 @@ pub struct SyncHandle {
 impl SyncHandle {
     pub fn start(syncer: Syncer) -> SyncHandle {
         let (commands, receiver) = mpsc::channel();
-        let stop = syncer.stop.clone();
+        let (stop, new_edit) = (syncer.stop.clone(), syncer.new_edit.clone());
         let open = syncer.boards.slot.clone();
         let thread = std::thread::spawn(move || run(syncer, receiver));
         SyncHandle {
             commands,
             stop,
+            new_edit,
             open,
             thread,
         }
     }
 
+    /// A thread that only gets the commands, for tests of the app.
+    #[doc(hidden)]
+    pub fn stand_in(run: impl FnOnce(mpsc::Receiver<Command>) + Send + 'static) -> SyncHandle {
+        let (commands, receiver) = mpsc::channel();
+        SyncHandle {
+            commands,
+            stop: Arc::default(),
+            new_edit: Arc::default(),
+            open: OpenSlot::default(),
+            thread: std::thread::spawn(move || run(receiver)),
+        }
+    }
+
     pub fn send(&self, command: Command) {
-        if command == Command::Stop {
-            self.stop.store(true, Ordering::Relaxed);
+        match command {
+            Command::Stop => self.stop.store(true, Ordering::Relaxed),
+            Command::Send => self.new_edit.store(true, Ordering::Relaxed),
+            Command::Focused(_) | Command::Now => {}
         }
         // Sync may have stopped by itself after a sign-in error.
         let _ = self.commands.send(command);
@@ -704,18 +765,38 @@ impl SyncHandle {
 fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
     let mut focused = true;
     let mut failures = 0;
+    // Only the edits, because it's not yet time for the rest.
+    let mut only_edits = false;
+    let mut started = Instant::now();
+    let mut wait = None;
     loop {
-        let result = syncer.round();
+        let result = match only_edits {
+            true => syncer.send_edits(Utc::now()),
+            false => syncer.round(),
+        };
         let retry = Duration::from_secs(RETRY_AFTER[failures.min(RETRY_AFTER.len() - 1)]);
+        let had_failed = failures > 0;
         failures = if result.is_ok() { 0 } else { failures + 1 };
-        let mut wait = Some(match focused {
-            true => CHANGES_FOCUSED,
-            false => CHANGES_IN_BACKGROUND,
-        });
-        // Whether focus or "Sync now" may cut the wait short.
+        // Whether focus, "Sync now" or a new edit may cut the wait short.
         let mut patient = false;
+        // After an error, the edits go with the next round.
+        let edits_wait = result.is_ok();
+        if !only_edits || result.is_err() {
+            started = Instant::now();
+        }
         match result {
-            Ok(()) => {}
+            // The rest goes on as planned, or at once when Jira is back.
+            Ok(()) if only_edits => {
+                if had_failed {
+                    wait = Some(Duration::ZERO);
+                }
+            }
+            Ok(()) => {
+                wait = Some(match focused {
+                    true => CHANGES_FOCUSED,
+                    false => CHANGES_IN_BACKGROUND,
+                });
+            }
             Err(SyncError::Stopped) => return,
             Err(SyncError::Api(ApiError::SlowDown { wait: asked })) => {
                 let until = Utc::now() + asked;
@@ -742,20 +823,36 @@ fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
             }
         }
 
-        let started = Instant::now();
+        only_edits = false;
         loop {
-            let command = match wait {
-                Some(wait) => commands.recv_timeout(wait.saturating_sub(started.elapsed())),
+            let mut left = wait.map(|wait| wait.saturating_sub(started.elapsed()));
+            let edits_due = match edits_wait {
+                true => syncer.edits_due(Utc::now()),
+                false => None,
+            };
+            let edits_first = edits_due.is_some_and(|due| left.is_none_or(|left| due < left));
+            if edits_first {
+                left = edits_due;
+            }
+            let command = match left {
+                Some(left) => commands.recv_timeout(left),
                 None => commands
                     .recv()
                     .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
             };
             match command {
                 Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    only_edits = edits_first;
+                    break;
+                }
                 Ok(Command::Focused(now)) => focused = now,
                 Ok(Command::Now) if !patient => break,
-                Ok(Command::Now) => continue,
+                Ok(Command::Send) if !patient => {
+                    only_edits = true;
+                    break;
+                }
+                Ok(Command::Now | Command::Send) => continue,
             }
             if focused && !patient {
                 break;
@@ -1225,10 +1322,12 @@ mod tests {
 
     #[test]
     fn focus_and_now_check_at_once() {
-        let s = setup(vec![]);
+        let mut s = setup(vec![]);
+        // The first round says "synced" twice, the others once.
+        s.syncer.round().unwrap();
+        drain(&s.events);
         let sync = SyncHandle::start(s.syncer);
         for command in [None, Some(Command::Now), Some(Command::Focused(true))] {
-            drain(&s.events);
             if let Some(command) = command {
                 sync.send(command);
             }
@@ -1390,18 +1489,18 @@ mod tests {
         let versions = vec![version("1", 1, false), version("9", 9, false)];
         s.fake.set_references(RefKind::Version, versions);
         let asked = |s: &Setup| count(s, "/version") + count(s, "/components");
-        s.syncer.round().unwrap();
+        s.syncer.next_round().unwrap();
         assert_eq!(asked(&s), LISTS_PER_ROUND);
         assert_eq!(list(&s, RefKind::Version, "projectId").len(), 1);
 
         // Jira asks to slow down. The next round starts with the same part.
         s.fake
             .before_references(RefKind::Version, |fake| fake.fail_next(429, &[]));
-        assert!(s.syncer.round().is_err());
+        assert!(s.syncer.next_round().is_err());
         assert_eq!(asked(&s), LISTS_PER_ROUND + 1);
-        s.syncer.round().unwrap();
-        s.syncer.round().unwrap();
-        s.syncer.round().unwrap();
+        s.syncer.next_round().unwrap();
+        s.syncer.next_round().unwrap();
+        s.syncer.next_round().unwrap();
         assert_eq!(asked(&s), 101);
         assert_eq!(list(&s, RefKind::Version, "projectId").len(), 2);
 
@@ -1409,18 +1508,18 @@ mod tests {
         s.syncer.references_due = Instant::now();
         s.fake
             .before_references(RefKind::Version, |fake| fake.fail_next(500, &[]));
-        assert!(s.syncer.round().is_err());
+        assert!(s.syncer.next_round().is_err());
         assert_eq!(s.syncer.lists_left.len(), 99);
 
         // A new refresh waits until this one is done.
         s.syncer.references_due = Instant::now();
         s.fake.forget_requests();
         for left in [59, 19, 0] {
-            s.syncer.round().unwrap();
+            s.syncer.next_round().unwrap();
             assert_eq!(s.syncer.lists_left.len(), left);
         }
         assert_eq!(count(&s, "/project/search"), 0);
-        s.syncer.round().unwrap();
+        s.syncer.next_round().unwrap();
         assert_eq!(count(&s, "/project/search"), 1);
     }
 

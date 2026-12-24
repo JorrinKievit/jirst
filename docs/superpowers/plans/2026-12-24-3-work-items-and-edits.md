@@ -54,6 +54,7 @@ Measured on the test site on 2026-12-24. Space BTHR there belongs to this plan. 
 - `updated` changes with a status, assignee, rank, or a comment that is added, edited or deleted. `bulkfetch` and search gave the new version right after each edit.
 - With a dead token, `PUT`, `POST` and `DELETE` on a work item give 404 "does not exist", the same as for a deleted one. Only rank gives 401.
 - Assigning and ranking answer 204 without a body. Rank can also answer 207 with an error per work item.
+- An empty `fields` for a transition with a required field gives 400 with the name of the field, and the work item stays where it is.
 - `rankBeforeIssue` with a deleted work item gives 400. Ranking a sub-task among other work items is accepted, but its place on screen doesn't change.
 - `user/assignable/search` without `query` gives people too. `user/viewissue/search` with an empty `query` gives nobody.
 
@@ -62,9 +63,11 @@ Measured on the test site on 2026-12-24. Space BTHR there belongs to this plan. 
 - `POST /issue/{key}/comment` accepts `properties`. They aren't in the comment of a work item, but `POST /comment/list?expand=properties` gives them for a list of comment ids.
 - Jira replaces the text of a mention with the person's real name, and adds `accessLevel: ""`.
 - An empty comment gives 400. Rich text Jira doesn't know gives 400 `INVALID_INPUT`.
-- A reply has `parentId`. The documentation doesn't mention it, so Jirst shows replies under their comment but can't send one.
+- A reply has `parentId`, a number. The documentation doesn't mention it. Only `GET /issue/{key}/comment` and `/comment/{id}` give it: search and `bulkfetch` leave it out, so Jirst has to ask for the comments of the work item that is open.
+- `POST /issue/{key}/comment` takes `parentId` as text, and gives 400 for a number. A reply to a restricted comment needs the same `visibility`, or it gives 400. Replying is still F129, because none of this is documented.
 - Deleting a comment keeps its replies.
-- According to the documentation, the visibility of a reply can't be changed: sending one gives 400.
+- According to the documentation, the visibility of a reply can't be changed: sending one gives 400. The site takes the same one, and also keeps the restriction of any comment when none is sent.
+- `visibility` comes in with both `value` and `identifier`, and sending both gives 400. For a role, `identifier` is its name. You can only name a role that you are in.
 - Jira sorts comments by recent activity: the thread with the newest reply first.
 
 **Attachments and rich text**
@@ -196,7 +199,7 @@ pub enum EditState { Waiting, Sending, Sent /* arrived, new version not here yet
 pub struct Edit { pub id: i64, pub item: u64, pub key: String, pub summary: String, pub change: Change,
     pub state: EditState, pub made: DateTime<Utc>, pub may_have_arrived: bool,
     pub next_try: Option<DateTime<Utc>> }                                        // Debug without texts
-pub enum EditError { BeingSent, Store(StoreError) }
+pub enum EditError { BeingSent, Gone /* the work item isn't here any more */, Store(StoreError) }
 
 // store.rs
 impl Store {
@@ -219,14 +222,15 @@ pub struct Transition { pub id: String, pub name: String, pub to: StatusRef, pub
 pub fn between(above: Option<&str>, below: Option<&str>) -> String;
 
 // api.rs
-pub enum ApiError { /* as before */ Broken { status: u16 } }                    // a 5xx without Retry-After. Reading treats it as Offline
+impl Client { pub fn transitions(&self, id: u64) -> Result<Vec<Transition>, ApiError>; }
 // sync.rs
-pub enum Command { /* as before */ Send }                                       // there is a new edit
+pub enum Command { /* as before */ Send }                                       // there is a new edit, or one that has to go again
+impl Syncer { pub fn send_edits(&mut self, now: DateTime<Utc>) -> Result<(), SyncError>; }
 ```
 
 There is no new `SyncEvent`: an edit that changes state sends `WorkItemsChanged` with the key of its work item, and the app reads `edits` again then.
 
-- [ ] **Step 1: Write the failing store tests**
+- [x] **Step 1: Write the failing store tests**
 
 | Test | Asserts |
 |---|---|
@@ -236,6 +240,7 @@ There is no new `SyncEvent`: an edit that changes state sends `WorkItemsChanged`
 | `sync_compares_with_jira` | a work item with an edit that comes in unchanged sends no `WorkItemsChanged` |
 | `one_edit_per_field` | A to B, then to C is one edit from A to C; back to A leaves none. Unless the first is untouched, the second is an edit of its own behind it, also when it goes back to A. An `Action` is never merged or dropped, and neither is a rank: A before B, C before A, A before D stay three edits |
 | `new_choice_replaces_a_refused_one` | a refused status goes away when someone picks another status. What was filled in and its comment come back in the next form, or stay in the list when there is no form |
+| `new_choice_counts_from_now` | a new choice in the place of an old one has the time of the new one. One that goes back to where it was stays when it has a filled form |
 | `refused_edit_is_undone` | `Refused` isn't applied to the work item, and stays in `edits` with everything that was typed; every other state is applied |
 | `discard_while_sending` | gives `false` and changes nothing while the edit is `Sending` or `Sent`; one that is `Waiting` and may have arrived can be discarded |
 | `comment_that_isnt_sent_yet` | while it is untouched, changing it changes the same edit and deleting it removes the edit. Otherwise both give `EditError::BeingSent`, so the text can stay in the field |
@@ -245,11 +250,11 @@ There is no new `SyncEvent`: an edit that changes state sends `WorkItemsChanged`
 | `transitions_belong_to_a_status` | after the status changes, `transitions` gives `None`; with a waiting status edit it still gives those of the status in Jira |
 | `rank_between` | the result sorts between its neighbours for real ranks such as `0\|i000z8:` and `0\|i000ze:`, neighbours that start the same, no neighbour above, none below, and 1,000 times in a row at the same spot |
 
-- [ ] **Step 2: Implement the store.** Layout 4 adds `edit(id INTEGER PRIMARY KEY AUTOINCREMENT, item, key, summary, change, state, made, may_have_arrived, tries, first_try, last_try, next_try, marker)`, `transitions(item INTEGER PRIMARY KEY, status, list, at)` and `draft(item INTEGER PRIMARY KEY, text)`. The connection goes to `synchronous = FULL`: with `NORMAL`, a power cut can undo the last commits, and with them the mark that a comment may have arrived. `facts` are always those of the work item with its edits, written in the transaction that changes either. Every transaction that writes becomes `Immediate`: with two writers, one that starts by reading fails at once with "database is locked". `Syncer::save` compares with `work_item_in_jira`. `marker` is 16 random bytes as hex.
+- [x] **Step 2: Implement the store.** Layout 4 adds `edit(id INTEGER PRIMARY KEY AUTOINCREMENT, item, key, summary, change, state, made, may_have_arrived, tries, first_try, last_try, next_try, marker)`, `transitions(item INTEGER PRIMARY KEY, status, list, at)` and `draft(item INTEGER PRIMARY KEY, text)`. The connection goes to `synchronous = FULL`: with `NORMAL`, a power cut can undo the last commits, and with them the mark that a comment may have arrived. `facts` are always those of the work item with its edits, written in the transaction that changes either. Every transaction that writes becomes `Immediate`: with two writers, one that starts by reading fails at once with "database is locked". `Syncer::save` compares with `work_item_in_jira`. `marker` is 16 random bytes as hex.
 
   An added comment shows as a comment with id `edit-<id>` and the signed-in person as author, so the person's name and account id go in settings `me.name` and `me.id`.
 
-- [ ] **Step 3: Write the failing tests for sending**
+- [x] **Step 3: Write the failing tests for sending**
 
 | Test | Asserts |
 |---|---|
@@ -265,6 +270,9 @@ There is no new `SyncEvent`: an edit that changes state sends `WorkItemsChanged`
 | `form_turns_up_later` | the transition has a form now and the edit has no answers: `NeedsForm` |
 | `refused_with_reason` | 400 "Set a due date first" gives `Refused` with that text, the old status shows again, and the next edit is sent |
 | `dead_token_refuses_nothing` | 404 while `myself` says we aren't signed in: the edit stays as it was and `SignInNeeded` is sent; the same edits go out after a new token |
+| `dead_token_in_a_public_space` | with a dead token, Jira still gives the work item, without its moves, assignee and restricted comments: the edit stays as it was, and goes out after a new token |
+| `earlier_try_can_still_arrive` | a comment or move of which the first try may have arrived, and the second was refused: Jirst still looks whether Jira has it, so it isn't sent twice or refused |
+| `never_left_without_dns` | without a connection, an action stays `Waiting`, and a comment can still be changed and goes out as soon as there is one |
 | `deleted_work_item` | 404 while signed in: `Refused` with "This work item is gone, or you can't see it any more" |
 | `hidden_by_the_edit` | the edit went through and the work item can't be fetched any more while signed in: edit and work item are removed, and nothing keeps asking |
 | `deleted_comment_arrived` | the connection drops after a delete: 404 on the comment while the work item is there means done |
@@ -281,12 +289,13 @@ There is no new `SyncEvent`: an edit that changes state sends `WorkItemsChanged`
 | `waits_when_asked` | after a 429 nothing is sent until the time has passed, and the edit isn't counted as tried. A wait that a question of task 3 got counts for sync too, and the other way round |
 | `during_the_first_copy` | an edit goes out between two pages |
 | `edits_in_order` | two edits of the same field of a work item go out in the order they were made, and all rank edits in the order they were made, across work items, so one that keeps failing holds up the later ones. A conflict on the status doesn't hold up a comment |
+| `use_theirs_with_a_later_edit` | A to B gives a conflict with D while B to C waits: after "use theirs" the second goes on from D, without a conflict |
 | `after_a_refusal` | A to B is refused while B to C waits: the second goes on from the status in Jira, without a conflict |
 | `rank_answers` | 204, and 207 with an error for our work item, which gives `Refused` |
 | `keeps_the_restriction` | editing a comment sends the `visibility` it has in Jira right before sending, also when it was restricted while the edit waited, but none for a reply |
 | `old_sync_is_gone_first` | after "Sign in again", the new sync starts only when the old one has stopped |
 
-- [ ] **Step 4: Implement sending** in `send_edits`, which runs at the start of each round, on `Command::Send`, and between pages of the first copy. Per edit: claim it by setting `Waiting` to `Sending` in one transaction, look at Jira's current value, send, fetch the work item with `work_items`, and save it together with the removal of the edit. `may_have_arrived` goes on just before the request that changes something. The look at the current value answers it for everything but a new comment and an action.
+- [x] **Step 4: Implement sending** in `send_edits`, which runs at the start of each round, on `Command::Send`, and between pages of the first copy. Per edit: claim it by setting `Waiting` to `Sending` in one transaction, look at Jira's current value, send, fetch the work item with `work_items`, and save it together with the removal of the edit. `may_have_arrived` goes on just before the request that changes something. The look at the current value answers it for everything but a new comment and an action.
 
 | Change | First looks at | Sends |
 |---|---|---|
@@ -295,15 +304,15 @@ There is no new `SyncEvent`: an edit that changes state sends `WorkItemsChanged`
 | Assignee | `GET /rest/api/3/issue/{id}?fields=assignee` | `PUT /rest/api/3/issue/{id}/assignee` |
 | Rank | nothing: it is a place, not a value | `PUT /rest/agile/1.0/issue/rank` with `rankCustomFieldId` |
 | Add comment | only when it may have arrived: `GET /rest/api/3/issue/{id}/comment?orderBy=-created`, page by page until the comments are a day older than the first try, then `POST /rest/api/3/comment/list?expand=properties` with our own ones for the marker. "Not there" counts only 2 minutes after the last try, because Jira can still be working on it | `POST /rest/api/3/issue/{id}/comment` with property `jirst.edit` = `{"id": marker}` |
-| Edit or delete comment | `GET /rest/api/3/issue/{id}/comment/{comment}`, compared with `from` and `to` with `adf::same` | `PUT` with the `visibility` that just came in, or `DELETE`, on the same address |
+| Edit or delete comment | `GET /rest/api/3/issue/{id}/comment/{comment}`, compared with `from` and `to` with `adf::same` | `PUT` with the `visibility` that just came in, as `type` and `identifier`, or `DELETE`, on the same address |
 
-  A 400, 403 or 404 becomes `Refused` only after `check_sign_in`. A lost connection or a 5xx puts the edit back to `Waiting`, with `may_have_arrived` still on. Every other end, such as a 302, unreadable JSON, a 429 or a stop halfway, also puts it back to `Waiting`, and so does the start of sync for every edit that is still `Sending`. The exception is an `Action` that may have arrived: that becomes `Unsure`. A 4xx on the request that changes something turns `may_have_arrived` off, and a request that never got a connection doesn't turn it on. `Client` gets `put` and `delete`, an empty answer with a 2xx status is fine for writes, and its copies share one "wait until": while it lasts, a call gives `SlowDown` with the time that is left, without a request. `Offline`, `SlowDown` and `SignIn` end the round as before; `Broken` ends only this edit when `myself` works.
+  A 400, 403 or 404 becomes `Refused` only after `check_sign_in`, and so does everything that ends with the look at Jira: in a public space, a dead token gives what everyone can see. A lost connection or a 5xx puts the edit back to `Waiting`, with `may_have_arrived` still on. Both look the same, so then Jirst asks `myself`: when that fails too, the round ends as `Offline`, and otherwise only this edit waits, so one that always times out can't stop sync. Every other end, such as a 302, unreadable JSON, a 429 or a stop halfway, also puts it back to `Waiting`, and so does the start of sync for every edit that is still `Sending`. The exception is an `Action` that may have arrived: that becomes `Unsure`. A 4xx on the request that changes something turns `may_have_arrived` off, unless an earlier try turned it on, and a request that never got a connection doesn't turn it on. `ureq` gives a failed name lookup and a lost connection the same kind of error, so `Client` has its own resolver and connector that tell them apart. `Client` gets `put` and `delete`, an empty answer with a 2xx status is fine for writes, and its copies share one "wait until": while it lasts, a call gives `SlowDown` with the time that is left, without a request. `SlowDown` and `SignIn` end the round as before.
 
-- [ ] **Step 5: Warn before deleting the local copy.** With edits that Jira doesn't have, the question becomes "Sign out and lose 3 edits?" with "Jira doesn't have these changes yet: ABC-1, ABC-2 and ABC-3." The count is read again after sync stopped, and the question comes back when it went up. The screen "The local copy can't be opened" says "Changes that Jira doesn't have yet will be lost", asks before "Copy again", and has "Try again" as its main button unless the reason is `WrongKey`. Tests: `sign_out_counts_edits`, `copy_again_asks_first`.
+- [x] **Step 5: Warn before deleting the local copy.** With edits that Jira doesn't have, the question becomes "Sign out and lose 3 edits?" with "Jira doesn't have these changes to ABC-1, ABC-2 and ABC-3 yet." The count is read again after sync stopped, and the question comes back when it went up. The screen "The local copy can't be opened" says "Changes that Jira doesn't have yet will be lost", asks before "Copy again", and has "Try again" as its main button unless the reason is `WrongKey`. A copy from a newer Jirst has its own reason, because updating opens it. Tests: `sign_out_counts_edits`, `copy_again_asks_first`, `copy_from_a_newer_version`.
 
-- [ ] **Step 6: Try it on the test site** with an example `send_edits.rs`: every kind of edit on a work item in BTHR, an action that keeps the status, a conflict, the form on Done, and a comment while the network of the example is cut off. For `keeps_the_restriction`, make a comment that only a role you are in can see, edit it, and check that the restriction is still there. Do the same with a reply to it. Write what Jira did under "What Jira really does".
+- [x] **Step 6: Try it on the test site** with an example `send_edits.rs`: every kind of edit on a work item in BTHR, an action that keeps the status, a conflict, the form on Done, and a comment while the network of the example is cut off. For `keeps_the_restriction`, make a comment that only a role you are in can see, edit it, and check that the restriction is still there. Do the same with a reply to it. Write what Jira did under "What Jira really does".
 
-- [ ] **Step 7: Run all tests. Commit:** `feat: pending edits`.
+- [x] **Step 7: Run all tests. Commit:** `feat: pending edits`.
 
 ---
 
@@ -420,7 +429,7 @@ Skills: `emil-design-foundations`, `emil-typography`, `emil-surfaces`, `emil-ui-
 | `huge_picture` | a picture of more than 50 million pixels isn't decoded, and has "Open" instead |
 | `attachments` | name, size and date, previews for pictures; a click on a picture shows it large, with arrow keys to the next and Escape to close; other files follow `may_open`; "Download" saves in Downloads, as `name (1).pdf` when the name is taken |
 | `download_fails` | offline: "This file needs a connection", with "Try again" |
-| `comments` | by recent activity, newest or oldest first, which is remembered, and recent activity at the start as in Jira; 20 at a time with "Show older comments"; replies under their comment; "Edited"; a restricted comment names who can see it; in a service space "Internal note" or "Reply to customer" |
+| `comments` | by recent activity, newest or oldest first, which is remembered, and recent activity at the start as in Jira; 20 at a time with "Show older comments"; replies under their comment, for which the panel asks Jira for the comments of the open work item (see "Comments" above); "Edited"; a restricted comment names who can see it; in a service space "Internal note" or "Reply to customer" |
 
 - [ ] **Step 4: Build the panel.** From the top: parent and key with "Copy link", "Open in browser", "Full width" and "Close"; summary; status; description; attachments; child items; linked work items; details; comments. With enough width, details are a column on the right, as in Jira. Status and assignee are plain until task 5. Draw rich text with `SelectableText::with_handle` and one handle per document; mentions, dates and statuses are styled parts of the text. Links open only when `is_safe_link`.
 

@@ -36,6 +36,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     api::Client,
+    edits::EditState,
     model::Credentials,
     session::{self, Keychain, Secrets, Session, SessionError},
     store::{Store, StoreError},
@@ -83,6 +84,8 @@ impl Services {
 pub enum Screen {
     SignIn,
     ChooseSpaces,
+    /// The next session waits until the sync of the one before it stopped.
+    Opening,
     Main,
     Unreadable,
     SigningOut,
@@ -91,6 +94,12 @@ pub enum Screen {
 enum State {
     SignIn(Entity<SignIn>),
     ChooseSpaces(Entity<ChooseSpaces>),
+    Opening {
+        /// Stays in view while we wait.
+        behind: Option<Entity<Shell>>,
+        #[allow(dead_code, reason = "dropping it would stop the work")]
+        work: Task<()>,
+    },
     Main(Entity<Shell>),
     /// The local copy can't be opened.
     Unreadable {
@@ -104,6 +113,9 @@ enum State {
 pub struct Jirst {
     services: Services,
     state: State,
+    /// Sync that has to stop before anything else uses the local copy. It can be sending an edit,
+    /// and a second one would send that again.
+    closing: Option<SyncHandle>,
     _screen: Option<Subscription>,
     _renewing: Option<Subscription>,
     _appearance: Subscription,
@@ -115,6 +127,7 @@ impl Jirst {
             services,
             // Replaced below, before anything is drawn.
             state: State::SigningOut(Task::ready(())),
+            closing: None,
             _screen: None,
             _renewing: None,
             _appearance: cx.observe_window_appearance(window, |_, window, cx| {
@@ -133,6 +146,7 @@ impl Jirst {
         match self.state {
             State::SignIn(_) => Screen::SignIn,
             State::ChooseSpaces(_) => Screen::ChooseSpaces,
+            State::Opening { .. } => Screen::Opening,
             State::Main(_) => Screen::Main,
             State::Unreadable { .. } => Screen::Unreadable,
             State::SigningOut(_) => Screen::SigningOut,
@@ -155,6 +169,33 @@ impl Jirst {
             }),
         );
         self.state = State::SignIn(view);
+        cx.notify();
+    }
+
+    /// Closes the main window. Its sync goes on until its last request is done.
+    fn close(&mut self, shell: &Entity<Shell>, cx: &mut Context<Self>) {
+        let sync = shell.update(cx, |shell, _| shell.close());
+        self.closing = sync.or(self.closing.take());
+    }
+
+    /// Opens a session as soon as the sync that was closed has stopped.
+    fn open_next(
+        &mut self,
+        session: Session,
+        behind: Option<Entity<Shell>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sync) = self.closing.take() else {
+            return self.open(session, window, cx);
+        };
+        let stopping = cx.background_spawn(async move { sync.stop() });
+        self._screen = None;
+        let work = cx.spawn_in(window, async move |this, cx| {
+            stopping.await;
+            let _ = this.update_in(cx, |this, window, cx| this.open(session, window, cx));
+        });
+        self.state = State::Opening { behind, work };
         cx.notify();
     }
 
@@ -194,10 +235,9 @@ impl Jirst {
     }
 
     fn ask_spaces(&mut self, shell: &Entity<Shell>, window: &mut Window, cx: &mut Context<Self>) {
-        let (session, spaces) = shell.update(cx, |shell, _| {
-            shell.close();
-            (shell.session().clone(), shell.spaces().to_vec())
-        });
+        self.close(shell, cx);
+        let shell = shell.read(cx);
+        let (session, spaces) = (shell.session().clone(), shell.spaces().to_vec());
         let view = cx.new(|cx| ChooseSpaces::new(&spaces, window, cx));
         let chosen = move |this: &mut Jirst,
                            _: &Entity<ChooseSpaces>,
@@ -216,7 +256,7 @@ impl Jirst {
                 let error = Notification::error(error.to_string());
                 return window.push_notification(error, cx);
             }
-            this.open(session.clone(), window, cx);
+            this.open_next(session.clone(), None, window, cx);
         };
         self._screen = Some(cx.subscribe_in(&view, window, chosen));
         self.state = State::ChooseSpaces(view);
@@ -235,8 +275,8 @@ impl Jirst {
                               window: &mut Window,
                               cx: &mut Context<Jirst>| {
             window.close_dialog(cx);
-            shell.update(cx, |shell, _| shell.close());
-            this.open(session.clone(), window, cx);
+            this.close(&shell, cx);
+            this.open_next(session.clone(), Some(shell.clone()), window, cx);
         };
         self._renewing = Some(cx.subscribe_in(&view, window, signed_in));
         window.open_dialog(cx, move |dialog, _, cx| {
@@ -260,24 +300,44 @@ impl Jirst {
         cx: &mut Context<Self>,
     ) {
         let this = cx.weak_entity();
+        let unsent = unsent_edits(&session).ok();
+        let count = unsent.as_ref().map(Vec::len);
+        let title: SharedString = match count {
+            None | Some(0) => "Sign out?".into(),
+            Some(1) => "Sign out and lose 1 edit?".into(),
+            Some(count) => format!("Sign out and lose {count} edits?").into(),
+        };
+        let deletes = "deletes the local copy and your token from this computer.";
+        let description: SharedString = match &unsent {
+            None => format!("{LOST_EDITS} This {deletes}").into(),
+            Some(keys) if keys.is_empty() => {
+                format!("This {deletes} Nothing changes in Jira.").into()
+            }
+            Some(keys) => {
+                let these = if keys.len() == 1 {
+                    "this change"
+                } else {
+                    "these changes"
+                };
+                let keys = list_keys(keys);
+                format!("Jira doesn't have {these} to {keys} yet. This also {deletes}").into()
+            }
+        };
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let (this, session, shell) = (this.clone(), session.clone(), shell.clone());
             dialog
                 .bg(cx.roles().menu)
-                .title("Sign out?")
-                .description(
-                    "This deletes the local copy and your token from this computer. \
-                     Nothing changes in Jira.",
-                )
+                .title(title.clone())
+                .description(description.clone())
                 .ok_text("Sign out")
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
-                        let sync = shell
-                            .as_ref()
-                            .and_then(|shell| shell.update(cx, |shell, _| shell.close()));
-                        this.sign_out(session.clone(), sync, window, cx);
+                        if let Some(shell) = &shell {
+                            this.close(shell, cx);
+                        }
+                        this.sign_out(session.clone(), count, window, cx);
                     });
                     true
                 })
@@ -285,27 +345,43 @@ impl Jirst {
     }
 
     /// Deletes everything of this session. Its local copy must be closed, except by sync.
+    /// `agreed` is how many edits the person knows will be lost.
     fn sign_out(
         &mut self,
         session: Session,
-        sync: Option<SyncHandle>,
+        agreed: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (dir, secrets) = (self.services.dir.clone(), self.services.secrets.clone());
         let old = session.clone();
+        let sync = self.closing.take();
         let signing_out = cx.background_spawn(async move {
             // Sync has the file open until its last request is done.
             if let Some(sync) = sync {
                 sync.stop();
             }
-            session::sign_out(&dir, &*secrets, old)
+            // Something can have been added since the question.
+            if let (Some(agreed), Ok(unsent)) = (agreed, unsent_edits(&old))
+                && unsent.len() > agreed
+            {
+                return Ok(false);
+            }
+            session::sign_out(&dir, &*secrets, old).map(|()| true)
         });
         self._screen = None;
         self.state = State::SigningOut(cx.spawn_in(window, async move |this, cx| {
             let result = signing_out.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(()) => this.show_sign_in(None, window, cx),
+                Ok(true) => this.show_sign_in(None, window, cx),
+                Ok(false) => {
+                    this.open(session.clone(), window, cx);
+                    let shell = match &this.state {
+                        State::Main(shell) => Some(shell.clone()),
+                        _ => None,
+                    };
+                    this.ask_sign_out(session, shell, window, cx);
+                }
                 Err(error) => {
                     this.open(session, window, cx);
                     let error = format!("Signing out didn't work. {error}");
@@ -323,8 +399,29 @@ impl Jirst {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let (retry, copy) = (session.clone(), session.clone());
-        let explanation = "Copying again gets everything from Jira. Nothing changes in Jira.";
-        let muted = cx.roles().text_muted;
+        let explanation = format!("Copying again gets everything from Jira. {LOST_EDITS}");
+        // Trying again can only help when it isn't about the key.
+        let can_help = !reason.is_empty();
+        let copy_again = Button::new("copy-again")
+            .label("Copy again")
+            .when(!can_help, Button::primary)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.ask_copy_again(copy.clone(), window, cx);
+            }));
+        let try_again = Button::new("try-again")
+            .label("Try again")
+            .when(can_help, Button::primary)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open(retry.clone(), window, cx);
+                if matches!(this.state, State::Unreadable { .. }) {
+                    let error = Notification::error("The local copy still can't be opened.");
+                    window.push_notification(error, cx);
+                }
+            }));
+        let buttons = match can_help {
+            true => [try_again, copy_again],
+            false => [copy_again, try_again],
+        };
         v_flex()
             .gap_4()
             .w(px(400.))
@@ -332,30 +429,66 @@ impl Jirst {
             .when(!reason.is_empty(), |view| {
                 view.child(div().text_sm().child(reason.clone()))
             })
-            .child(div().text_sm().text_color(muted).child(explanation))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("copy-again")
-                            .primary()
-                            .label("Copy again")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Err(error) = session::delete_copy(&copy.db_path) {
-                                    let error = Notification::error(error.to_string());
-                                    return window.push_notification(error, cx);
-                                }
-                                this.open(copy.clone(), window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("try-again")
-                            .label("Try again")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open(retry.clone(), window, cx)
-                            })),
-                    ),
-            )
+            .child(div().text_sm().child(explanation))
+            .child(h_flex().gap_2().children(buttons))
+    }
+
+    fn ask_copy_again(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let description: SharedString = format!(
+            "This deletes the local copy and gets everything from Jira again. {LOST_EDITS}"
+        )
+        .into();
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let (this, session) = (this.clone(), session.clone());
+            dialog
+                .bg(cx.roles().menu)
+                .title("Copy again?")
+                .description(description.clone())
+                .ok_text("Copy again")
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if let Err(error) = session::delete_copy(&session.db_path) {
+                            let error = Notification::error(error.to_string());
+                            return window.push_notification(error, cx);
+                        }
+                        this.open(session.clone(), window, cx);
+                    });
+                    true
+                })
+        });
+    }
+}
+
+const LOST_EDITS: &str = "Changes that Jira doesn't have yet will be lost.";
+
+/// The key of the work item of every edit that Jira doesn't have.
+fn unsent_edits(session: &Session) -> Result<Vec<String>, StoreError> {
+    let edits = Store::open(&session.db_path, &session.db_key)?.edits()?;
+    let unsent = edits.into_iter().filter(|it| it.state != EditState::Sent);
+    Ok(unsent.map(|edit| edit.key).collect())
+}
+
+/// `ABC-1, ABC-2 and ABC-3`, each of them once and at most five.
+fn list_keys(keys: &[String]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for key in keys {
+        if !names.contains(&&**key) {
+            names.push(key);
+        }
+    }
+    let more = names.len().saturating_sub(5);
+    names.truncate(5);
+    let more = format!("{more} more");
+    if more != "0 more" {
+        names.push(&more);
+    }
+    match names.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, others)) => format!("{} and {last}", others.join(", ")),
+        None => String::new(),
     }
 }
 
@@ -368,6 +501,15 @@ impl Render for Jirst {
         let centered = v_flex().size_full().items_center().pt(top).pb_4();
         match &self.state {
             State::Main(shell) => window.child(shell.clone()),
+            State::Opening {
+                behind: Some(shell),
+                ..
+            } => window
+                .relative()
+                .child(shell.clone())
+                // Its sync has stopped, so it doesn't take clicks any more.
+                .child(div().absolute().inset_0().occlude()),
+            State::Opening { behind: None, .. } => window.child(centered.child("Opening…")),
             State::SignIn(view) => window.child(centered.child(view.clone())),
             State::ChooseSpaces(view) => window.child(centered.child(view.clone())),
             State::SigningOut(_) => window.child(centered.child("Signing out…")),
@@ -499,8 +641,14 @@ impl gpui_kit::Global for RunningLock {}
 
 #[cfg(test)]
 mod tests {
+    use chrono::Utc;
     use gpui_kit::{TestAppContext, test::TestWindowExt};
-    use jirst_core::{store::DbKey, sync::SyncEvent};
+    use jirst_core::{
+        edits::Change,
+        model::WorkItem,
+        store::DbKey,
+        sync::{Command, SyncEvent},
+    };
 
     use super::*;
     use crate::testing::{TestApp, space};
@@ -586,7 +734,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn unreadable_copy_can_be_made_again(cx: &mut TestAppContext) {
+    fn copy_again_asks_first(cx: &mut TestAppContext) {
         let mut app = TestApp::signed_in(cx, vec![]);
         app.quit();
         let is_copy = |path: &PathBuf| path.extension().is_some_and(|end| end == "db");
@@ -596,7 +744,101 @@ mod tests {
 
         app.start_again();
         assert_eq!(app.screen(), Screen::Unreadable);
+        app.click("try-again");
+        assert_eq!(app.screen(), Screen::Unreadable);
         app.click("copy-again");
+        app.window(|window, cx| window.press("escape", cx));
+        app.settle();
+        assert_eq!(app.screen(), Screen::Unreadable);
+        app.click("copy-again");
+        app.click("ok");
         assert_eq!(app.screen(), Screen::Main);
+    }
+
+    /// Adds a comment to each of these work items, as if there was no connection.
+    fn comment_on(app: &mut TestApp, keys: &[&str]) {
+        let shell = app.shell();
+        let session = app.cx.read(|cx| shell.read(cx).session().clone());
+        let mut store = Store::open(&session.db_path, &session.db_key).unwrap();
+        for key in keys {
+            let id = key.split_once('-').unwrap().1.parse().unwrap();
+            let item = WorkItem {
+                id,
+                key: (*key).into(),
+                space_key: "AB".into(),
+                updated: Utc::now(),
+                fields: serde_json::json!({"summary": "Made up"}),
+            };
+            store.save_work_items(&[item]).unwrap();
+            let body = jirst_core::adf::from_markdown("Hello");
+            let change = Change::AddComment { body, after: None };
+            store.add_edit(id, change, Utc::now()).unwrap();
+        }
+    }
+
+    fn ask_sign_out(app: &mut TestApp) {
+        app.shell()
+            .update(app.cx, |_, cx| cx.emit(shell::ShellEvent::SignOut));
+        app.settle();
+    }
+
+    #[gpui_kit::test]
+    fn sign_out_counts_edits(cx: &mut TestAppContext) {
+        let mut app = TestApp::signed_in(cx, vec![]);
+        comment_on(&mut app, &["AB-1", "AB-2"]);
+        ask_sign_out(&mut app);
+        // One more while the question is there, so it comes back.
+        comment_on(&mut app, &["AB-1"]);
+        app.click("ok");
+        assert_eq!(app.screen(), Screen::Main);
+        assert!(!app.files().is_empty());
+        app.click("ok");
+        assert_eq!(app.screen(), Screen::SignIn);
+        assert_eq!(app.files(), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn names_what_gets_lost() {
+        let list = |keys: &[&str]| {
+            let keys: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
+            list_keys(&keys)
+        };
+        assert_eq!(list(&["A-1"]), "A-1");
+        assert_eq!(list(&["A-1", "A-2", "A-1"]), "A-1 and A-2");
+        assert_eq!(list(&["A-1", "A-2", "A-3"]), "A-1, A-2 and A-3");
+        let many = ["A-1", "A-2", "A-3", "A-4", "A-5", "A-6", "A-7"];
+        assert_eq!(list(&many), "A-1, A-2, A-3, A-4, A-5 and 2 more");
+    }
+
+    #[gpui_kit::test]
+    fn old_sync_is_gone_first(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let running = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(AtomicUsize::new(0));
+        let start_sync: StartSync = {
+            let (running, started) = (running.clone(), started.clone());
+            Arc::new(move |_, _| {
+                started.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(running.fetch_add(1, Ordering::SeqCst), 0, "two at once");
+                let running = running.clone();
+                Ok(Some(SyncHandle::stand_in(move |commands| {
+                    while commands.recv().is_ok_and(|it| it != Command::Stop) {}
+                    // Its last request takes a moment.
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    running.fetch_sub(1, Ordering::SeqCst);
+                })))
+            })
+        };
+        let mut app = TestApp::with_sync(cx, start_sync);
+        app.shell()
+            .update(app.cx, |_, cx| cx.emit(shell::ShellEvent::SignInAgain));
+        app.settle();
+        app.window(|window, cx| {
+            window.input("another token", cx);
+            window.press("enter", cx);
+        });
+        app.settle();
+        assert_eq!(app.screen(), Screen::Main);
+        assert_eq!(started.load(Ordering::SeqCst), 2);
     }
 }

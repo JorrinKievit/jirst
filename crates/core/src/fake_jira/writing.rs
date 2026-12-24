@@ -1,0 +1,241 @@
+//! The part of the fake that knows one work item at a time: its status, person, rank and comments.
+
+use std::collections::HashMap;
+
+use chrono::Utc;
+use serde_json::{Value, json};
+use tiny_http::Method;
+
+use super::{ACCOUNT_ID, FakeJira, State, Trouble, page};
+
+impl FakeJira {
+    /// The moves that the workflow allows from a status.
+    pub fn set_transitions(&self, status: &str, all: Vec<Value>) {
+        let mut state = self.state.lock().unwrap();
+        state.transitions.insert(status.into(), all);
+    }
+
+    /// For the next request that changes something.
+    pub fn trouble(&self, trouble: Trouble) {
+        self.state.lock().unwrap().troubles.push_back(trouble);
+    }
+
+    /// From now on, every path with this in it answers with an error. `None` ends it.
+    pub fn break_path(&self, part: Option<(&str, u16)>) {
+        self.state.lock().unwrap().broken = part.map(|(part, status)| (part.into(), status));
+    }
+
+    /// Runs `f` just before the next request that changes something is answered.
+    pub fn before_write(&self, f: impl FnOnce(&FakeJira) + Send + 'static) {
+        self.state.lock().unwrap().write_hook = Some(Box::new(f));
+    }
+
+    /// Method, path and body of every request that wanted to change something.
+    pub fn writes(&self) -> Vec<(String, Value)> {
+        self.state.lock().unwrap().writes.clone()
+    }
+
+    /// A work item as it is in Jira now.
+    pub fn get_item(&self, id: u64) -> Value {
+        let state = self.state.lock().unwrap();
+        state.items[state.place(&id.to_string()).unwrap()].clone()
+    }
+
+    /// Changes a field, as someone else would.
+    pub fn set_field(&self, id: u64, field: &str, value: Value) {
+        let mut state = self.state.lock().unwrap();
+        let at = state.place(&id.to_string()).unwrap();
+        state.items[at]["fields"][field] = value;
+        state.touch(at);
+    }
+
+    /// Saves what the last request asked for after all, as a slow Jira does.
+    pub fn do_last_write(&self) {
+        let mut state = self.state.lock().unwrap();
+        let (line, body) = state.writes.last().unwrap().clone();
+        let (method, path) = line.split_once(' ').unwrap();
+        let method: Method = method.parse().unwrap();
+        state
+            .issue(&method, path, &HashMap::new(), &body, true)
+            .unwrap();
+    }
+}
+
+impl State {
+    fn place(&self, id_or_key: &str) -> Option<usize> {
+        let mut items = self.items.iter();
+        items.position(|item| item["id"] == id_or_key || item["key"] == id_or_key)
+    }
+
+    fn touch(&mut self, at: usize) {
+        let now = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3f%z").to_string();
+        self.items[at]["fields"]["updated"] = json!(now);
+    }
+
+    /// Answers anything about one work item or its comments. `None` for other paths.
+    pub(super) fn issue(
+        &mut self,
+        method: &Method,
+        path: &str,
+        query: &HashMap<String, String>,
+        body: &Value,
+        known: bool,
+    ) -> Option<(u16, Value)> {
+        let not_found = (
+            404,
+            json!({"errorMessages": ["Issue does not exist or you do not have permission to see it."]}),
+        );
+        if path == "/rest/agile/1.0/issue/rank" {
+            return Some(match known {
+                true => self.rank(body),
+                false => (401, json!({})),
+            });
+        }
+        if path == "/rest/api/3/comment/list" {
+            let ids = body["ids"].as_array().unwrap();
+            assert!(!ids.is_empty() && ids.len() <= 1000);
+            let found = ids.iter().filter_map(|id| {
+                let id = id.to_string();
+                let properties = self.properties.get(&id).cloned().unwrap_or(json!([]));
+                known.then(|| json!({"id": id, "properties": properties}))
+            });
+            return Some((200, json!({"values": found.collect::<Vec<_>>()})));
+        }
+        let rest = path.strip_prefix("/rest/api/3/issue/")?;
+        if rest == "bulkfetch" {
+            return None;
+        }
+        let parts: Vec<&str> = rest.split('/').collect();
+        let Some(at) = self.place(parts[0]).filter(|_| known) else {
+            return Some(not_found);
+        };
+        let answer = match (method, &parts[1..]) {
+            (Method::Get, []) => {
+                let item = &self.items[at];
+                let field = &query["fields"];
+                let mut answer = json!({"id": item["id"], "key": item["key"]});
+                answer["fields"][field] = item["fields"][field].clone();
+                if query.get("expand").is_some_and(|it| it == "transitions") {
+                    let status = item["fields"]["status"]["id"].as_str().unwrap_or_default();
+                    answer["transitions"] = json!(self.transitions.get(status));
+                }
+                (200, answer)
+            }
+            (Method::Post, ["transitions"]) => {
+                let status = self.items[at]["fields"]["status"]["id"].clone();
+                let all = self.transitions.get(status.as_str().unwrap());
+                let mut all = all.into_iter().flatten();
+                let Some(chosen) = all.find(|it| it["id"] == body["transition"]["id"]) else {
+                    return Some((400, json!({"errorMessages": ["This move isn't there"]})));
+                };
+                let to = chosen["to"].clone();
+                self.items[at]["fields"]["status"] = to;
+                for (field, value) in body["fields"].as_object().into_iter().flatten() {
+                    self.items[at]["fields"][field] = value.clone();
+                }
+                self.touch(at);
+                (204, Value::Null)
+            }
+            (Method::Put, ["assignee"]) => {
+                let id = body["accountId"].as_str();
+                self.items[at]["fields"]["assignee"] = id.map_or(
+                    Value::Null,
+                    |id| json!({"accountId": id, "displayName": id}),
+                );
+                self.touch(at);
+                (204, Value::Null)
+            }
+            (Method::Get, ["comment"]) => {
+                let comments = &self.items[at]["fields"]["comment"]["comments"];
+                let mut comments = comments.as_array().unwrap().clone();
+                if query
+                    .get("orderBy")
+                    .is_some_and(|order| order == "-created")
+                {
+                    comments.reverse();
+                }
+                let mut answer = page(&comments, query, 100);
+                answer["comments"] = answer["values"].take();
+                (200, answer)
+            }
+            (Method::Post, ["comment"]) => {
+                self.last_id += 1;
+                let id = (100_000 + self.last_id).to_string();
+                let comment = comment(&id, ACCOUNT_ID, body["body"].clone());
+                self.properties.insert(id, body["properties"].clone());
+                self.comments(at).push(comment.clone());
+                self.touch(at);
+                (201, comment)
+            }
+            (_, ["comment", id]) => {
+                let all = self.comments(at);
+                let Some(place) = all.iter().position(|comment| comment["id"] == *id) else {
+                    return Some((404, json!({"errorMessages": ["Can not find a comment"]})));
+                };
+                match method {
+                    Method::Get => (200, all[place].clone()),
+                    Method::Put => {
+                        let visibility = &body["visibility"];
+                        if visibility["value"].is_string() && visibility["identifier"].is_string() {
+                            return Some((400, json!({"errorMessages": ["One of them"]})));
+                        }
+                        all[place]["body"] = body["body"].clone();
+                        // Like the real one: what isn't sent is gone.
+                        all[place]["visibility"] = body["visibility"].clone();
+                        let comment = all[place].clone();
+                        self.touch(at);
+                        (200, comment)
+                    }
+                    Method::Delete => {
+                        all.remove(place);
+                        self.touch(at);
+                        (204, Value::Null)
+                    }
+                    other => panic!("the fake doesn't know {other} for a comment"),
+                }
+            }
+            (method, _) => panic!("the fake doesn't know {method} {path}"),
+        };
+        Some(answer)
+    }
+
+    fn comments(&mut self, at: usize) -> &mut Vec<Value> {
+        let comments = &mut self.items[at]["fields"]["comment"]["comments"];
+        comments.as_array_mut().unwrap()
+    }
+
+    /// The rank says next to which work item it was put.
+    fn rank(&mut self, body: &Value) -> (u16, Value) {
+        let place = ["rankBeforeIssue", "rankAfterIssue"]
+            .iter()
+            .find_map(|side| Some(format!("{side} {}", body[side].as_str()?)));
+        let place = place.unwrap();
+        let next_to = place.split_once(' ').unwrap().1;
+        if self.place(next_to).is_none() {
+            return (
+                400,
+                json!({"errorMessages": ["The issue to rank by is gone"]}),
+            );
+        }
+        let field = format!("customfield_{}", body["rankCustomFieldId"]);
+        for id in body["issues"].as_array().unwrap() {
+            let id = id.as_str().unwrap();
+            let Some(at) = self.place(id) else {
+                let entry = json!({"issueId": id, "status": 404, "errors": ["It can't be ranked"]});
+                return (207, json!({"entries": [entry]}));
+            };
+            self.items[at]["fields"][&field] = json!(place);
+            self.touch(at);
+        }
+        (204, Value::Null)
+    }
+}
+
+/// A comment made now.
+pub fn comment(id: &str, author: &str, body: Value) -> Value {
+    let now = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3f%z").to_string();
+    json!({
+        "id": id, "body": body, "created": now, "updated": now,
+        "author": {"accountId": author, "displayName": author},
+    })
+}

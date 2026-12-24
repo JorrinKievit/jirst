@@ -1,19 +1,29 @@
 //! The local copy: an encrypted SQLite file per site and account.
 
-use std::{collections::HashSet, fmt, fmt::Write, path::Path};
+use std::{
+    collections::HashSet,
+    fmt,
+    fmt::Write,
+    path::Path,
+    sync::atomic::{AtomicI64, Ordering},
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc, Weekday};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, params};
+use rusqlite::{
+    Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde_json::Value;
 
 use crate::{
     board::{Answer, Answers, BoardSettings, BoardView},
+    edits::with_edits,
     facts::{self, Fact, Facts},
     model::{RefKind, Reference, WorkItem},
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 3;
+const LAYOUT: i64 = 4;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -33,6 +43,18 @@ const LAYOUT_3: &str = "
     CREATE TABLE answer (board_id TEXT NOT NULL, jql TEXT NOT NULL, ids TEXT, message TEXT,
         at INTEGER NOT NULL, PRIMARY KEY (board_id, jql));";
 
+/// Changes that Jira doesn't have yet, the moves it allows, and comments someone is still writing.
+const LAYOUT_4: &str = "
+    CREATE TABLE edit (id INTEGER PRIMARY KEY AUTOINCREMENT, item INTEGER NOT NULL,
+        key TEXT NOT NULL, summary TEXT NOT NULL, change TEXT NOT NULL, state TEXT NOT NULL,
+        made INTEGER NOT NULL, may_have_arrived INTEGER NOT NULL DEFAULT 0,
+        tries INTEGER NOT NULL DEFAULT 0, first_try INTEGER, last_try INTEGER, next_try INTEGER,
+        marker TEXT NOT NULL);
+    CREATE INDEX edit_item ON edit (item);
+    CREATE TABLE transitions (item INTEGER PRIMARY KEY, status TEXT NOT NULL,
+        list TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE draft (item INTEGER PRIMARY KEY, text TEXT NOT NULL);";
+
 /// Jira's order of references.
 const IN_ORDER: &str = "position, id";
 
@@ -40,6 +62,9 @@ const IN_ORDER: &str = "position, id";
 pub(crate) const TIME_ZONE: &str = "me.time_zone";
 /// The first day of the week on this site, such as `Mon`.
 pub(crate) const WEEK_START: &str = "me.week_start";
+/// The account that is signed in.
+pub(crate) const MY_ID: &str = "me.id";
+pub(crate) const MY_NAME: &str = "me.name";
 
 /// The key of the local copy. It lives in the keychain and never in debug output.
 #[derive(Clone, PartialEq, Eq)]
@@ -79,12 +104,14 @@ impl fmt::Debug for DbKey {
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
-    /// Another key, a damaged file, or a layout from a newer Jirst.
-    #[error("the local copy can't be opened")]
+    /// Another key, or a damaged file.
+    #[error("The local copy can't be opened")]
     WrongKey,
-    #[error("the local copy gave an error: {0}")]
+    #[error("This copy was made by a newer Jirst. Update Jirst to open it.")]
+    NewerLayout,
+    #[error("The local copy gave an error: {0}")]
     Sqlite(rusqlite::Error),
-    #[error("the local copy holds something unreadable")]
+    #[error("The local copy holds something unreadable")]
     Damaged,
 }
 
@@ -97,26 +124,35 @@ impl From<rusqlite::Error> for StoreError {
     }
 }
 
+/// When a connection last had to wait for another one that was writing.
+static LAST_WAIT: AtomicI64 = AtomicI64::new(0);
+
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 impl Store {
     pub fn open(path: &Path, key: &DbKey) -> Result<Store, StoreError> {
         let mut db = Connection::open(path)?;
+        db.busy_handler(Some(|tries| {
+            LAST_WAIT.store(Utc::now().timestamp_millis(), Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(2));
+            // About 5 seconds.
+            tries < 2500
+        }))?;
         db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))?;
         // The first read is what tells whether the key fits.
         let layout =
             |db: &Connection| db.pragma_query_value(None, "user_version", |row| row.get(0));
         let found: i64 = layout(&db)?;
         if found > LAYOUT {
-            return Err(StoreError::WrongKey);
+            return Err(StoreError::NewerLayout);
         }
-        db.execute_batch(
-            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;",
-        )?;
+        // With `synchronous = NORMAL`, a power cut can undo the last commits, and with them the
+        // mark that a comment may have arrived.
+        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;")?;
         if found < LAYOUT {
-            let change = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Read again, because another connection can have done it in the meantime.
             let found = layout(&change)?;
             if found < 1 {
@@ -124,15 +160,34 @@ impl Store {
             }
             if found < 2 {
                 change.execute_batch(LAYOUT_2)?;
-                add_facts(&change)?;
             }
             if found < 3 {
                 change.execute_batch(LAYOUT_3)?;
+            }
+            if found < 4 {
+                change.execute_batch(LAYOUT_4)?;
+            }
+            // Last, because it needs all tables.
+            if found < 2 {
+                add_facts(&change)?;
             }
             change.pragma_update(None, "user_version", LAYOUT)?;
             change.commit()?;
         }
         Ok(Store { db })
+    }
+
+    /// Starts a change. It waits for another connection that is writing. One that would start
+    /// with reading fails at once when someone else wrote in the meantime.
+    pub(crate) fn change(&mut self) -> rusqlite::Result<Transaction<'_>> {
+        // Whoever writes one change after another would take the lock back before a connection
+        // that waits for it notices, over and over, until that one gives up.
+        let waited = Utc::now().timestamp_millis() - LAST_WAIT.load(Ordering::Relaxed);
+        if (0..20).contains(&waited) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
     }
 
     /// Whether the lists of the site have everything that this work item refers to.
@@ -165,7 +220,7 @@ impl Store {
         items: &[WorkItem],
         settings: &[(&str, &str)],
     ) -> Result<bool, StoreError> {
-        let change = self.db.transaction()?;
+        let change = self.change()?;
         let mut lists_changed = false;
         for item in items {
             lists_changed |= save_work_item(&change, item)?;
@@ -177,21 +232,33 @@ impl Store {
         Ok(lists_changed)
     }
 
+    /// A work item with its pending edits, as people see it.
     pub fn work_item(&self, key: &str) -> Result<Option<WorkItem>, StoreError> {
+        // Both from the same moment. Otherwise an edit can be gone when its result isn't here yet.
+        let now = self.db.unchecked_transaction()?;
         let sql = "SELECT id, key, space_key, updated, fields FROM work_item WHERE key = ?1";
-        let mut query = self.db.prepare_cached(sql)?;
-        let row = query
+        let row = now
+            .prepare_cached(sql)?
             .query_row([key], |row| Ok(read_work_item(row)))
             .optional()?;
-        row.transpose()
+        row.transpose()?
+            .map(|item| with_edits(&now, item))
+            .transpose()
     }
 
+    /// A work item as Jira last gave it.
+    pub fn work_item_in_jira(&self, id: u64) -> Result<Option<WorkItem>, StoreError> {
+        work_item_in_jira(&self.db, id)
+    }
+
+    /// All work items with their pending edits.
     pub fn work_items(&self) -> Result<Vec<WorkItem>, StoreError> {
+        let now = self.db.unchecked_transaction()?;
         let sql = "SELECT id, key, space_key, updated, fields FROM work_item";
-        let mut query = self.db.prepare_cached(sql)?;
+        let mut query = now.prepare_cached(sql)?;
         query
             .query_map([], |row| Ok(read_work_item(row)))?
-            .map(|row| row?)
+            .map(|row| with_edits(&now, row??))
             .collect()
     }
 
@@ -250,7 +317,7 @@ impl Store {
     /// Gives the keys of the work items it removed.
     pub fn remove_work_items(&mut self, ids: &[u64]) -> Result<Vec<String>, StoreError> {
         let mut keys = Vec::new();
-        let change = self.db.transaction()?;
+        let change = self.change()?;
         for id in ids {
             let sql = "DELETE FROM work_item WHERE id = ?1 RETURNING key";
             let key = change
@@ -269,7 +336,7 @@ impl Store {
         kind: RefKind,
         all: &[Reference],
     ) -> Result<(), StoreError> {
-        let change = self.db.transaction()?;
+        let change = self.change()?;
         change.execute("DELETE FROM reference WHERE kind = ?1", [kind.name()])?;
         insert_references(&change, all)?;
         Ok(change.commit()?)
@@ -283,7 +350,7 @@ impl Store {
         space_id: &str,
         all: &[Reference],
     ) -> Result<bool, StoreError> {
-        let change = self.db.transaction()?;
+        let change = self.change()?;
         let changed = replace_in_space(&change, kind, space_id, all)?;
         change.commit()?;
         Ok(changed)
@@ -291,7 +358,7 @@ impl Store {
 
     /// Adds or updates these, and leaves all others alone. Tells whether that changed anything.
     pub fn save_references(&mut self, some: &[Reference]) -> Result<bool, StoreError> {
-        let change = self.db.transaction()?;
+        let change = self.change()?;
         let changed = save_references(&change, some)?;
         change.commit()?;
         Ok(changed)
@@ -340,7 +407,7 @@ impl Store {
     ) -> Result<(bool, bool), StoreError> {
         let json = serde_json::to_string(settings).map_err(|_| StoreError::Damaged)?;
         let old = self.board_settings(&settings.id)?;
-        let change = self.db.transaction()?;
+        let change = self.change()?;
         // Jira answers within the filter of the board, so another one makes them all wrong.
         if old.is_none_or(|old| old.filter != settings.filter) {
             change.execute("DELETE FROM answer WHERE board_id = ?1", [&settings.id])?;
@@ -381,7 +448,7 @@ impl Store {
         id: &str,
         answers: &[(String, Answer)],
     ) -> Result<(), StoreError> {
-        let change = self.db.transaction()?;
+        let change = self.change()?;
         let sql = "INSERT OR REPLACE INTO answer (board_id, jql, ids, message, at)
                    VALUES (?1, ?2, ?3, ?4, ?5)";
         for (jql, answer) in answers {
@@ -421,9 +488,7 @@ impl Store {
     }
 
     pub fn setting(&self, name: &str) -> Result<Option<String>, StoreError> {
-        let sql = "SELECT value FROM setting WHERE name = ?1";
-        let mut query = self.db.prepare_cached(sql)?;
-        Ok(query.query_row([name], |row| row.get(0)).optional()?)
+        read_setting(&self.db, name)
     }
 
     pub fn set_setting(&mut self, name: &str, value: &str) -> Result<(), StoreError> {
@@ -459,7 +524,7 @@ impl RefKind {
 }
 
 /// Tells whether that changed the lists of sprints, versions or components.
-fn save_work_item(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
+pub(crate) fn save_work_item(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
     let (id, updated) = (item.id as i64, item.updated.timestamp_millis());
     let sql = "SELECT updated > ?2 FROM work_item WHERE id = ?1";
     let mut newer = change.prepare_cached(sql)?;
@@ -484,10 +549,20 @@ fn save_work_item(change: &Transaction, item: &WorkItem) -> Result<bool, StoreEr
     derive(change, item)
 }
 
-/// Stores what follows from a work item: its facts, and the sprints, versions and components
-/// it names. The lists win when they already have one, unless it is a sprint that was reopened.
-fn derive(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
-    let Facts { id, key, fields } = Facts::of(item);
+pub(crate) fn work_item_in_jira(db: &Connection, id: u64) -> Result<Option<WorkItem>, StoreError> {
+    let sql = "SELECT id, key, space_key, updated, fields FROM work_item WHERE id = ?1";
+    let row = db
+        .prepare_cached(sql)?
+        .query_row([id as i64], |row| Ok(read_work_item(row)))
+        .optional()?;
+    row.transpose()
+}
+
+/// Stores what follows from a work item as Jira gave it: its facts, with its pending edits, and
+/// the sprints, versions and components it names. The lists win when they already have one,
+/// unless it is a sprint that was reopened.
+pub(crate) fn derive(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
+    let Facts { id, key, fields } = Facts::of(&with_edits(change, item.clone())?);
     let data = serde_json::to_string(&(key, fields)).map_err(|_| StoreError::Damaged)?;
     let sql = "INSERT OR REPLACE INTO facts (id, data) VALUES (?1, ?2)";
     change
@@ -622,6 +697,12 @@ fn insert_references(change: &Transaction, all: &[Reference]) -> Result<(), Stor
         change.prepare_cached(sql)?.execute(values)?;
     }
     Ok(())
+}
+
+pub(crate) fn read_setting(db: &Connection, name: &str) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT value FROM setting WHERE name = ?1";
+    let mut query = db.prepare_cached(sql)?;
+    Ok(query.query_row([name], |row| row.get(0)).optional()?)
 }
 
 fn set_setting(db: &Connection, name: &str, value: &str) -> Result<(), StoreError> {
@@ -815,6 +896,80 @@ mod tests {
 
     fn ids(references: Vec<Reference>) -> Vec<String> {
         references.into_iter().map(|one| one.id).collect()
+    }
+
+    #[test]
+    fn copy_from_a_newer_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.db");
+        let key = DbKey::random().unwrap();
+        let store = Store::open(&path, &key).unwrap();
+        store
+            .db
+            .pragma_update(None, "user_version", LAYOUT + 1)
+            .unwrap();
+        drop(store);
+        let error = Store::open(&path, &key).err();
+        assert!(matches!(error, Some(StoreError::NewerLayout)));
+    }
+
+    #[test]
+    fn copy_with_layout_3() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.db");
+        let key = DbKey::random().unwrap();
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))
+            .unwrap();
+        for layout in [LAYOUT_1, LAYOUT_2, LAYOUT_3] {
+            old.execute_batch(layout).unwrap();
+        }
+        old.execute_batch(
+            r#"INSERT INTO reference (kind, id, name, json) VALUES ('space', '7', 'Made up', '{}');
+               INSERT INTO setting VALUES ('last', '1');
+               INSERT INTO work_item VALUES (1, 'AB-1', 'AB', 5, '{"summary":"One"}');
+               INSERT INTO facts VALUES (1, '{}');
+               INSERT INTO board VALUES ('1', '{}');
+               INSERT INTO answer VALUES ('1', 'a = b', '[1]', NULL, 5);
+               PRAGMA user_version = 3;"#,
+        )
+        .unwrap();
+        let before = everything(&old);
+        assert!(before.iter().all(|(_, rows)| rows.len() == 1), "{before:?}");
+        drop(old);
+
+        let store = Store::open(&path, &key).unwrap();
+        let mut after = everything(&store.db);
+        after.retain(|(name, _)| !["edit", "transitions", "draft"].contains(&&**name));
+        assert_eq!(after, before);
+        assert_eq!(store.edits().unwrap(), []);
+        let layout = store
+            .db
+            .pragma_query_value(None, "user_version", |row| row.get(0));
+        assert_eq!(layout, Ok(LAYOUT));
+    }
+
+    /// Every table with its rows.
+    fn everything(db: &Connection) -> Vec<(String, Vec<String>)> {
+        let sql = "SELECT name FROM sqlite_schema WHERE type = 'table'
+                   AND name NOT LIKE 'sqlite_%' ORDER BY name";
+        let mut query = db.prepare(sql).unwrap();
+        let names = query.query_map([], |row| row.get(0)).unwrap();
+        let rows = |name: &String| {
+            let mut query = db.prepare(&format!("SELECT * FROM {name}")).unwrap();
+            let columns = query.column_count();
+            let row = |row: &rusqlite::Row| {
+                let values = (0..columns).map(|at| format!("{:?}", row.get_ref(at).unwrap()));
+                Ok(values.collect::<Vec<_>>().join(", "))
+            };
+            let rows = query.query_map([], row).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        let names: Vec<String> = names.map(Result::unwrap).collect();
+        names
+            .into_iter()
+            .map(|name| (name.clone(), rows(&name)))
+            .collect()
     }
 
     #[test]

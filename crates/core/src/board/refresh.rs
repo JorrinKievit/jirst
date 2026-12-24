@@ -1051,23 +1051,23 @@ mod tests {
     fn slow_board_lets_the_rest_go_first() {
         let mut s = setup(1);
         s.add_board(2, "kanban");
-        s.syncer.round().unwrap();
+        s.syncer.next_round().unwrap();
         s.fake.set_answer(&issues(2, "a"), 200, found(&[1]));
         s.fake.set_answer(&issues(2, "b"), 429, json!({}));
         s.open(2, &["a", "b"], &[]);
         s.fake.put_item(item(5, chrono::Duration::zero()));
         s.fake.forget_requests();
-        assert!(s.syncer.round().is_err());
+        assert!(s.syncer.next_round().is_err());
         assert_eq!(s.count("search/jql"), 0);
-        assert!(s.syncer.round().is_err());
+        assert!(s.syncer.next_round().is_err());
         assert_eq!(s.syncer.store.work_item_count().unwrap(), 2);
         assert_eq!((s.count("jql=a"), s.count("jql=b")), (1, 2));
         // When the rest is refused, the board comes first again.
         s.fake.before_page(1, |fake| fake.fail_next(429, &[]));
-        assert!(s.syncer.round().is_err());
+        assert!(s.syncer.next_round().is_err());
         assert_eq!(s.count("jql=b"), 2);
         s.fake.set_answer(&issues(2, "b"), 200, found(&[5]));
-        s.syncer.round().unwrap();
+        s.syncer.next_round().unwrap();
         assert_eq!((s.ids(2, "a"), s.ids(2, "b")), (vec![1], vec![5]));
         assert_eq!((s.count("jql=a"), s.count("jql=b")), (1, 3));
         // The first answer is from before the change.
@@ -1082,7 +1082,7 @@ mod tests {
         s.fake.set_answer(&issues(2, "a"), 429, json!({}));
         s.open(2, &["a"], &[]);
         for copied in [0, 250] {
-            assert!(s.syncer.round().is_err());
+            assert!(s.syncer.next_round().is_err());
             assert_eq!(s.syncer.store.work_item_count().unwrap(), copied);
         }
     }
@@ -1161,21 +1161,21 @@ mod tests {
     fn lists_of_many_spaces_dont_hold_up_sync() {
         let mut s = setup(1);
         s.add_board(2, "kanban");
-        s.syncer.round().unwrap();
+        s.syncer.next_round().unwrap();
         assert!(s.syncer.references_due > Instant::now());
         let spaces: Vec<_> = (1..=100).map(|id| id.to_string()).collect();
         let spaces: Vec<_> = spaces.iter().map(|id| &**id).collect();
         s.open(2, &[], &spaces);
         s.fake.forget_requests();
-        s.syncer.round().unwrap();
+        s.syncer.next_round().unwrap();
         let lists = |s: &Setup| s.count("/version") + s.count("/components");
         assert_eq!((lists(&s), s.count("search/jql")), (40, 1));
         s.fake
             .before_references(RefKind::Version, |fake| fake.fail_next(429, &[]));
-        assert!(s.syncer.round().is_err());
+        assert!(s.syncer.next_round().is_err());
         assert_eq!(s.count("search/jql"), 2);
         for _ in 0..4 {
-            s.syncer.round().unwrap();
+            s.syncer.next_round().unwrap();
         }
         // Everything once, and once more what Jira refused.
         assert_eq!(lists(&s), 201);
@@ -1231,18 +1231,18 @@ mod tests {
     fn waits_with_the_rest() {
         let mut s = setup(0);
         s.add_board(2, "kanban");
-        s.syncer.round().unwrap();
+        s.syncer.next_round().unwrap();
         s.fake.forget_requests();
         s.fake.set_answer(&issues(2, "summary ~ x"), 429, json!({}));
         s.open(2, &["summary ~ x"], &[]);
         assert!(matches!(
-            s.syncer.round(),
+            s.syncer.next_round(),
             Err(SyncError::Api(ApiError::SlowDown { .. }))
         ));
         assert_eq!(s.count("search/jql"), 0, "the rest waits too");
         s.fake
             .set_answer(&issues(2, "summary ~ x"), 200, found(&[1]));
-        s.syncer.round().unwrap();
+        s.syncer.next_round().unwrap();
         assert_eq!(s.ids(2, "summary ~ x"), [1]);
 
         s.fake.fail_next(429, &[("Retry-After", "60")]);

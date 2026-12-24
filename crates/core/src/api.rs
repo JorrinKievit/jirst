@@ -1,12 +1,26 @@
 //! The Jira client. It makes one attempt per call; sync decides when to try again.
 
-use std::{collections::HashSet, fmt, time::Duration};
+use std::{
+    collections::HashSet,
+    fmt,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use chrono::DateTime;
 use serde_json::{Value, json};
-use ureq::{Agent, Body, http::Response};
+use ureq::{
+    Agent, Body, Timeout,
+    config::Config,
+    http::{Method, Request, Response, Uri},
+    unversioned::{
+        resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+        transport::{ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport},
+    },
+};
 
+use crate::edits::Transition;
 use crate::model::{Account, Credentials, RefKind, Reference, WorkItem};
 
 /// How long to wait when Jira says to slow down without saying how long.
@@ -42,6 +56,13 @@ impl fmt::Debug for ApiError {
     }
 }
 
+/// Why a request failed.
+pub(crate) struct Failed {
+    pub error: ApiError,
+    /// Jira may have done what we asked anyway.
+    pub may_have_arrived: bool,
+}
+
 /// One page of search results.
 #[derive(Clone)]
 pub struct Page {
@@ -60,6 +81,8 @@ pub struct Client {
     agent: Agent,
     base: String,
     authorization: String,
+    /// When Jira wants to hear from us again. All copies of a client wait together.
+    wait_until: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Client {
@@ -84,10 +107,21 @@ impl Client {
             .user_agent(concat!("Jirst/", env!("CARGO_PKG_VERSION")))
             .build();
         Client {
-            agent: config.into(),
+            agent: Agent::with_parts(
+                config,
+                Connecting(DefaultConnector::default()),
+                Connecting(DefaultResolver::default()),
+            ),
             base: site.to_string(),
             authorization: format!("Basic {login}"),
+            wait_until: Arc::default(),
         }
+    }
+
+    /// Asks again at once, although Jira wanted us to wait.
+    #[cfg(test)]
+    pub(crate) fn forget_wait(&self) {
+        *self.wait_until.lock().unwrap() = None;
     }
 
     /// The account the token belongs to. The only call that reports a bad token:
@@ -175,6 +209,13 @@ impl Client {
             updated: updated.to_utc(),
             fields,
         })
+    }
+
+    /// The moves that the workflow allows from the status a work item has now.
+    pub fn transitions(&self, id: u64) -> Result<Vec<Transition>, ApiError> {
+        let mut answer = self.get(&format!("/rest/api/3/issue/{id}/transitions"), &[])?;
+        let all = list(&mut answer, "transitions")?;
+        Ok(all.iter().filter_map(Transition::of).collect())
     }
 
     fn comments(&self, key: &str) -> Result<Vec<Value>, ApiError> {
@@ -333,27 +374,104 @@ impl Client {
         }
     }
 
-    fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, ApiError> {
+    pub(crate) fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, ApiError> {
         let request = self
             .agent
             .get(format!("{}{path}", self.base))
             .query_pairs(query.iter().copied())
             .header("Authorization", &self.authorization)
             .header("Accept", "application/json");
-        read(request.call())
+        for_reading(self.ask(|| request.call()))
     }
 
-    fn post(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
+    /// A question that is too long for an address.
+    pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
         let request = self
             .agent
             .post(format!("{}{path}", self.base))
             .header("Authorization", &self.authorization)
             .header("Accept", "application/json");
-        read(request.send_json(body))
+        for_reading(self.ask(|| request.send_json(body)))
+    }
+
+    /// A request that changes something. The answer can be empty. Any 4xx is `Refused`, with
+    /// what Jira says about it.
+    pub(crate) fn change(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, Failed> {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", self.base))
+            .header("Authorization", &self.authorization)
+            .header("Accept", "application/json");
+        let not_sent = |_| Failed {
+            error: ApiError::Unexpected("a request we can't send".into()),
+            may_have_arrived: false,
+        };
+        let answer = match body {
+            Some(body) => {
+                let request = request.header("Content-Type", "application/json");
+                let request = request.body(body.to_string()).map_err(not_sent)?;
+                self.ask(|| self.agent.run(request))?
+            }
+            None => {
+                let request = request.body(()).map_err(not_sent)?;
+                self.ask(|| self.agent.run(request))?
+            }
+        };
+        if answer.iter().all(u8::is_ascii_whitespace) {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&answer).map_err(|_| Failed {
+            error: ApiError::Unexpected("not JSON".into()),
+            may_have_arrived: true,
+        })
+    }
+
+    /// Sends a request, unless Jira asked us to wait, and reads the answer.
+    fn ask(
+        &self,
+        send: impl FnOnce() -> Result<Response<Body>, ureq::Error>,
+    ) -> Result<Vec<u8>, Failed> {
+        let until = *self.lock_wait();
+        let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+        if let Some(wait) = left.filter(|wait| !wait.is_zero()) {
+            return Err(Failed {
+                error: ApiError::SlowDown { wait },
+                may_have_arrived: false,
+            });
+        }
+        let answer = read(send());
+        if let Err(Failed {
+            error: ApiError::SlowDown { wait },
+            ..
+        }) = &answer
+        {
+            *self.lock_wait() = Instant::now().checked_add(*wait);
+        }
+        answer
+    }
+
+    fn lock_wait(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
+        self.wait_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-fn read(answer: Result<Response<Body>, ureq::Error>) -> Result<Value, ApiError> {
+fn for_reading(answer: Result<Vec<u8>, Failed>) -> Result<Value, ApiError> {
+    let answer = answer.map_err(|failed| match failed.error {
+        ApiError::Refused { status: 403, .. } => ApiError::NotAllowed,
+        ApiError::Refused { status: 404, .. } => ApiError::NotFound,
+        error => error,
+    })?;
+    serde_json::from_slice(&answer).map_err(|_| ApiError::Unexpected("not JSON".into()))
+}
+
+fn read(answer: Result<Response<Body>, ureq::Error>) -> Result<Vec<u8>, Failed> {
     let mut answer = answer.map_err(connection_error)?;
     let status = answer.status().as_u16();
     let wait = answer.headers().get("Retry-After");
@@ -362,42 +480,103 @@ fn read(answer: Result<Response<Body>, ureq::Error>) -> Result<Value, ApiError> 
         .map(Duration::from_secs);
     let mut body = || {
         let body = answer.body_mut().with_config().limit(MAX_ANSWER);
-        body.read_to_vec().map_err(connection_error)
+        body.read_to_vec()
     };
-    match (status, wait) {
+    let error = match (status, wait) {
         (200..=299, _) => {
-            serde_json::from_slice(&body()?).map_err(|_| ApiError::Unexpected("not JSON".into()))
+            return body().map_err(|error| Failed {
+                may_have_arrived: true,
+                ..connection_error(error)
+            });
         }
-        (401, _) => Err(ApiError::SignIn),
-        (403, _) => Err(ApiError::NotAllowed),
-        (404, _) => Err(ApiError::NotFound),
-        (429, wait) => Err(ApiError::SlowDown {
+        (401, _) => ApiError::SignIn,
+        (429, wait) => ApiError::SlowDown {
             wait: wait.unwrap_or(DEFAULT_WAIT),
-        }),
-        (503, Some(wait)) => Err(ApiError::SlowDown { wait }),
-        (500..=599, _) => Err(ApiError::Offline),
+        },
+        (503, Some(wait)) => ApiError::SlowDown { wait },
+        (500..=599, _) => ApiError::Offline,
         (400..=499, _) => {
-            let body: Value = serde_json::from_slice(&body()?).unwrap_or_default();
-            let general = body["errorMessages"].as_array().into_iter().flatten();
-            let per_field = body["errors"]
-                .as_object()
-                .into_iter()
-                .flat_map(|e| e.values());
-            let messages = general.chain(per_field).filter_map(Value::as_str);
-            let messages = messages.map(String::from).collect();
-            Err(ApiError::Refused { status, messages })
+            let body = body().unwrap_or_default();
+            let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+            ApiError::Refused {
+                status,
+                messages: messages(&body),
+            }
         }
-        _ => Err(ApiError::Unexpected(format!("status {status}"))),
+        _ => ApiError::Unexpected(format!("status {status}")),
+    };
+    Err(Failed {
+        error,
+        may_have_arrived: !(400..=499).contains(&status),
+    })
+}
+
+/// What Jira says is wrong, in general and per field.
+pub(crate) fn messages(answer: &Value) -> Vec<String> {
+    let general = answer["errorMessages"].as_array().into_iter().flatten();
+    let per_field = answer["errors"]
+        .as_object()
+        .into_iter()
+        .flat_map(|errors| errors.values());
+    let messages = general.chain(per_field).filter_map(Value::as_str);
+    messages.map(String::from).collect()
+}
+
+/// Gives everything that goes wrong before there is a connection its own error. Otherwise it
+/// looks the same as a connection that was lost while Jira was at work.
+#[derive(Debug)]
+struct Connecting<T>(T);
+
+fn no_connection(error: ureq::Error) -> ureq::Error {
+    match error {
+        ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::HostNotFound => {
+            ureq::Error::ConnectionFailed
+        }
+        error => error,
     }
 }
 
-fn connection_error(error: ureq::Error) -> ApiError {
-    match error {
-        ureq::Error::BodyExceedsLimit(_) => ApiError::Unexpected("too much data".into()),
+impl Resolver for Connecting<DefaultResolver> {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        self.0.resolve(uri, config, timeout).map_err(no_connection)
+    }
+}
+
+impl Connector for Connecting<DefaultConnector> {
+    type Out = Box<dyn Transport>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        self.0.connect(details, chained).map_err(no_connection)
+    }
+}
+
+fn connection_error(error: ureq::Error) -> Failed {
+    let never_connected = matches!(
+        error,
+        ureq::Error::ConnectionFailed
+            | ureq::Error::ConnectProxyFailed(_)
+            | ureq::Error::Tls(_)
+            | ureq::Error::Timeout(Timeout::Resolve | Timeout::Connect)
+    );
+    let (error, never_sent) = match error {
+        ureq::Error::BodyExceedsLimit(_) => (ApiError::Unexpected("too much data".into()), false),
         ureq::Error::RequireHttpsOnly(_) | ureq::Error::BadUri(_) | ureq::Error::Http(_) => {
-            ApiError::Unexpected("a request we can't send".into())
+            (ApiError::Unexpected("a request we can't send".into()), true)
         }
-        _ => ApiError::Offline,
+        _ => (ApiError::Offline, never_connected),
+    };
+    Failed {
+        error,
+        may_have_arrived: !never_sent,
     }
 }
 

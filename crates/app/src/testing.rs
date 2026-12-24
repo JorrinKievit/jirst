@@ -23,7 +23,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use crate::{
-    Jirst, Screen, Services, State,
+    Jirst, Screen, Services, StartSync, State,
     shell::Shell,
     sign_in::{Problem, SignIn},
     theme,
@@ -113,11 +113,30 @@ impl<'a> TestApp<'a> {
         TestApp::start(cx, dir, secrets, |_| Err(ApiError::SignIn.into()))
     }
 
+    /// Signed in with this in the place of sync. Jira accepts every new token.
+    pub fn with_sync(cx: &'a mut TestAppContext, start_sync: StartSync) -> TestApp<'a> {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Memory::default();
+        let session = remember(&dir, &secrets);
+        let connect = move |_| Ok(session.clone());
+        TestApp::start_with(cx, dir, secrets, connect, Some(start_sync))
+    }
+
     fn start(
         cx: &'a mut TestAppContext,
         dir: TempDir,
         secrets: Memory,
         connect: impl Fn(Credentials) -> Result<Session, SessionError> + Send + Sync + 'static,
+    ) -> TestApp<'a> {
+        TestApp::start_with(cx, dir, secrets, connect, None)
+    }
+
+    fn start_with(
+        cx: &'a mut TestAppContext,
+        dir: TempDir,
+        secrets: Memory,
+        connect: impl Fn(Credentials) -> Result<Session, SessionError> + Send + Sync + 'static,
+        start_sync: Option<StartSync>,
     ) -> TestApp<'a> {
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -129,9 +148,11 @@ impl<'a> TestApp<'a> {
             dir: dir.path().into(),
             secrets: Arc::new(secrets),
             connect: Arc::new(connect),
-            start_sync: Arc::new(move |_, sender| {
-                *to_sync.lock().unwrap() = Some(sender);
-                Ok(None)
+            start_sync: start_sync.unwrap_or_else(|| {
+                Arc::new(move |_, sender| {
+                    *to_sync.lock().unwrap() = Some(sender);
+                    Ok(None)
+                })
             }),
         };
         let (handle, jirst) = open(cx, &services);
