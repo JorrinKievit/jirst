@@ -17,7 +17,7 @@ On 2026-12-24 the owner asked for threads that queue each other until everything
 5. **Get it reviewed** by a fresh agent (`delegate_task`, role `review`). Give it the plan and the diff, not your opinion. A block with a screen also gets the design review in [ui.md](ui.md). Fix what holds up. Have it check again after a serious fix.
 6. **Merge.** Rebase on `origin/main`, run step 4's tests again, set the block and its feature map rows to `done`, and push to `main` as one commit named after the feature. A row is `done` only when all of step 4 is true for it.
 7. **Clean up.** Run `cargo clean` in your worktree and settle your own thread (`t3_thread_organize`, `settle`). Leave it open if your block is `blocked` or `owner`.
-8. **Report.** Send the orchestrator `B07 is done.` (or `blocked`, or `owner`) with `t3_thread_send`, `mode: queue`, `freshContext: true`. Don't launch workers yourself. End with two lines: what works now, and what you left out.
+8. **Report.** Send the orchestrator `B07 is done. Act as the orchestrator, following ~/jirst/docs/swarm.md.` (or `blocked`, or `owner`) with `t3_thread_send`, `mode: queue`, `freshContext: true`. Don't launch workers yourself. End with two lines: what works now, and what you left out.
 
 Stuck after three real attempts: push the branch, set the block to `blocked` with the reason, then do steps 7 and 8. Something only the owner can do: the same, with `owner` as the status.
 
@@ -37,7 +37,7 @@ Rows missing from the feature map get added there and to a block.
 
 Thread It wakes when a worker reports, and every hour in case one stalled. Each time it starts without memory, so everything it needs to know is in blocks.md and the thread list. It builds nothing itself, and it is the only one that hands out blocks. Each time:
 
-1. `STOP` exists: end.
+1. `STOP` exists: end. Otherwise run `git -C ~/jirst pull --ff-only` and reset your own worktree to `origin/main`. Change blocks.md only there.
 2. **Watch.** For each `busy` block, look up its thread. Still working or waiting on a delegate: leave it. Stopped before the block was `done`: send that thread `Continue your block, following docs/swarm.md.` If blocks.md shows it was already resumed twice, set the block to `todo` so a new thread takes it, or to `blocked` if that happened before. Note each resume in blocks.md.
 3. **Settle.** For each worker whose block is `done` and whose turn has ended: settle its thread if it's still open, then remove its worktree if everything in it is merged.
 4. **Queue.** While fewer than three blocks are `busy`, take the first `todo` block whose Needs are all `done`. If the thread list has no open thread for it yet, launch one: `t3_thread_launch`, title such as `B07 Plan part 5`, message `Build block B07, following docs/swarm.md as a worker thread.`, worktree from `origin/main` with `startFromOrigin: true`. Set the block to `busy` with the thread id, commit `start: B07` and push to `main`.
