@@ -1,0 +1,524 @@
+//! The Jira client. It makes one attempt per call; sync decides when to try again.
+
+use std::{collections::HashSet, fmt, time::Duration};
+
+use base64::{Engine, prelude::BASE64_STANDARD};
+use chrono::DateTime;
+use serde_json::{Value, json};
+use ureq::{Agent, Body, http::Response};
+
+use crate::model::{Account, Credentials, RefKind, Reference, WorkItem};
+
+/// How long to wait when Jira says to slow down without saying how long.
+const DEFAULT_WAIT: Duration = Duration::from_secs(30);
+/// A page of 100 work items with long descriptions can be tens of megabytes.
+const MAX_ANSWER: u64 = 512 * 1024 * 1024;
+/// The most work items Jira gives in one bulk fetch.
+const BATCH: usize = 100;
+
+#[derive(Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ApiError {
+    #[error("Jira didn't accept this email and token")]
+    SignIn,
+    #[error("Jira doesn't allow this")]
+    NotAllowed,
+    #[error("Jira can't find this")]
+    NotFound,
+    #[error("Jira asked us to wait {} s", wait.as_secs())]
+    SlowDown { wait: Duration },
+    #[error("Can't reach Jira")]
+    Offline,
+    /// The messages come from Jira. Show them, but keep them out of logs.
+    #[error("Jira refused this ({status})")]
+    Refused { status: u16, messages: Vec<String> },
+    #[error("Jira gave an unexpected answer: {0}")]
+    Unexpected(String),
+}
+
+/// Without what Jira wrote, so it can't end up in a log.
+impl fmt::Debug for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ApiError({self})")
+    }
+}
+
+/// One page of search results.
+#[derive(Clone)]
+pub struct Page {
+    pub items: Vec<Value>,
+    pub next: Option<String>,
+}
+
+impl fmt::Debug for Page {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Page({} items)", self.items.len())
+    }
+}
+
+#[derive(Clone)]
+pub struct Client {
+    agent: Agent,
+    base: String,
+    authorization: String,
+}
+
+impl Client {
+    pub fn new(credentials: Credentials) -> Client {
+        Client::build(credentials, true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_tests(credentials: Credentials) -> Client {
+        Client::build(credentials, false)
+    }
+
+    fn build(credentials: Credentials, https_only: bool) -> Client {
+        let Credentials { site, email, token } = credentials;
+        let login = BASE64_STANDARD.encode(format!("{email}:{}", token.secret()));
+        let config = Agent::config_builder()
+            .https_only(https_only)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(60)))
+            .user_agent(concat!("Jirst/", env!("CARGO_PKG_VERSION")))
+            .build();
+        Client {
+            agent: config.into(),
+            base: site.to_string(),
+            authorization: format!("Basic {login}"),
+        }
+    }
+
+    /// The account the token belongs to. The only call that reports a bad token:
+    /// searches answer it with an empty list.
+    pub fn myself(&self) -> Result<Account, ApiError> {
+        let answer = self.get("/rest/api/3/myself", &[])?;
+        Ok(Account {
+            account_id: text(&answer, "accountId")?,
+            display_name: text(&answer, "displayName")?,
+        })
+    }
+
+    pub fn search(
+        &self,
+        jql: &str,
+        fields: &str,
+        max: u32,
+        next: Option<&str>,
+    ) -> Result<Page, ApiError> {
+        let max = max.to_string();
+        let mut query = vec![("jql", jql), ("fields", fields), ("maxResults", &max)];
+        query.extend(next.map(|token| ("nextPageToken", token)));
+        let mut answer = self.get("/rest/api/3/search/jql", &query)?;
+        Ok(Page {
+            items: list(&mut answer, "issues")?,
+            next: answer["nextPageToken"].as_str().map(String::from),
+        })
+    }
+
+    /// Leaves out work items that are gone or not visible.
+    pub fn work_items(&self, ids: &[u64]) -> Result<Vec<WorkItem>, ApiError> {
+        let mut items = Vec::with_capacity(ids.len());
+        for batch in ids.chunks(BATCH) {
+            let ids: Vec<String> = batch.iter().map(u64::to_string).collect();
+            let body = json!({"issueIdsOrKeys": ids, "fields": ["*all"]});
+            let mut answer = self.post("/rest/api/3/issue/bulkfetch", &body)?;
+            for raw in list(&mut answer, "issues")? {
+                items.push(self.complete(raw)?);
+            }
+        }
+        Ok(items)
+    }
+
+    /// Turns a work item from a search into ours. Jira includes only the 20 newest
+    /// comments, so this fetches the list when some are missing.
+    pub fn complete(&self, mut raw: Value) -> Result<WorkItem, ApiError> {
+        let key = text(&raw, "key")?;
+        let mut fields = raw["fields"].take();
+        let comment = &fields["comment"];
+        let included = comment["comments"].as_array().map_or(0, Vec::len);
+        if comment["total"].as_u64().unwrap_or(0) > included as u64 {
+            match self.comments(&key) {
+                Ok(all) => fields["comment"] = json!({"total": all.len(), "comments": all}),
+                // Deleted or hidden since the search, and the next check for removals handles it.
+                // Or the token just stopped working. Then this must not be saved.
+                Err(ApiError::NotFound | ApiError::NotAllowed) => drop(self.myself()?),
+                Err(error) => return Err(error),
+            }
+        }
+        drop_empty(&mut fields);
+
+        let unexpected = |what: &str| ApiError::Unexpected(format!("a work item without {what}"));
+        let updated = fields["updated"].as_str().unwrap_or_default();
+        let updated = DateTime::parse_from_str(updated, "%Y-%m-%dT%H:%M:%S%.f%z")
+            .map_err(|_| unexpected("a valid updated time"))?;
+        let space_key = match fields["project"]["key"].as_str() {
+            Some(space) => space.to_string(),
+            None => key
+                .rsplit_once('-')
+                .ok_or_else(|| unexpected("a space"))?
+                .0
+                .into(),
+        };
+        let id = text(&raw, "id")?;
+        Ok(WorkItem {
+            id: id.parse().map_err(|_| unexpected("a valid id"))?,
+            key,
+            space_key,
+            updated: updated.to_utc(),
+            fields,
+        })
+    }
+
+    fn comments(&self, key: &str) -> Result<Vec<Value>, ApiError> {
+        let mut seen = HashSet::new();
+        let path = format!("/rest/api/3/issue/{key}/comment");
+        let mut all = self.pages(&path, "comments", 100, &[])?;
+        all.retain(|comment| seen.insert(comment["id"].to_string()));
+        Ok(all)
+    }
+
+    /// About how many work items a query finds.
+    pub fn count(&self, jql: &str) -> Result<u64, ApiError> {
+        let path = "/rest/api/3/search/approximate-count";
+        let answer = self.post(path, &json!({"jql": jql}))?;
+        let missing = || ApiError::Unexpected("no count".into());
+        answer["count"].as_u64().ok_or_else(missing)
+    }
+
+    pub fn references(&self, kind: RefKind) -> Result<Vec<Reference>, ApiError> {
+        let all = match kind {
+            RefKind::Space => self.pages("/rest/api/3/project/search", "values", 50, &[])?,
+            RefKind::Board => self.pages("/rest/agile/1.0/board", "values", 50, &[])?,
+            RefKind::Filter => {
+                let query = [("expand", "jql")];
+                self.pages("/rest/api/3/filter/search", "values", 50, &query)?
+            }
+            RefKind::Status => self.whole_list("/rest/api/3/status")?,
+            RefKind::Field => self.whole_list("/rest/api/3/field")?,
+            RefKind::WorkType => self.whole_list("/rest/api/3/issuetype")?,
+            RefKind::Priority => self.whole_list("/rest/api/3/priority")?,
+        };
+        all.into_iter()
+            .map(|json| {
+                let id = match &json["id"] {
+                    Value::Number(id) => id.to_string(),
+                    _ => text(&json, "id")?,
+                };
+                let name = text(&json, "name")?;
+                Ok(Reference {
+                    kind,
+                    id,
+                    name,
+                    json,
+                })
+            })
+            .collect()
+    }
+
+    fn whole_list(&self, path: &str) -> Result<Vec<Value>, ApiError> {
+        match self.get(path, &[])? {
+            Value::Array(all) => Ok(all),
+            _ => Err(ApiError::Unexpected("no list".into())),
+        }
+    }
+
+    fn pages(
+        &self,
+        path: &str,
+        name: &str,
+        max: usize,
+        query: &[(&str, &str)],
+    ) -> Result<Vec<Value>, ApiError> {
+        let mut all = Vec::new();
+        loop {
+            let (start, max) = (all.len().to_string(), max.to_string());
+            let mut query = query.to_vec();
+            query.extend([("startAt", &*start), ("maxResults", &*max)]);
+            let mut answer = self.get(path, &query)?;
+            let page = list(&mut answer, name)?;
+            let empty = page.is_empty();
+            all.extend(page);
+            let total = answer["total"].as_u64();
+            let last = answer["isLast"].as_bool().unwrap_or(false)
+                || total.is_some_and(|total| all.len() as u64 >= total);
+            if empty || last {
+                return Ok(all);
+            }
+        }
+    }
+
+    fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, ApiError> {
+        let request = self
+            .agent
+            .get(format!("{}{path}", self.base))
+            .query_pairs(query.iter().copied())
+            .header("Authorization", &self.authorization)
+            .header("Accept", "application/json");
+        read(request.call())
+    }
+
+    fn post(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
+        let request = self
+            .agent
+            .post(format!("{}{path}", self.base))
+            .header("Authorization", &self.authorization)
+            .header("Accept", "application/json");
+        read(request.send_json(body))
+    }
+}
+
+fn read(answer: Result<Response<Body>, ureq::Error>) -> Result<Value, ApiError> {
+    let mut answer = answer.map_err(connection_error)?;
+    let status = answer.status().as_u16();
+    let wait = answer.headers().get("Retry-After");
+    let wait = wait
+        .and_then(|value| value.to_str().ok()?.trim().parse().ok())
+        .map(Duration::from_secs);
+    let mut body = || {
+        let body = answer.body_mut().with_config().limit(MAX_ANSWER);
+        body.read_to_vec().map_err(connection_error)
+    };
+    match (status, wait) {
+        (200..=299, _) => {
+            serde_json::from_slice(&body()?).map_err(|_| ApiError::Unexpected("not JSON".into()))
+        }
+        (401, _) => Err(ApiError::SignIn),
+        (403, _) => Err(ApiError::NotAllowed),
+        (404, _) => Err(ApiError::NotFound),
+        (429, wait) => Err(ApiError::SlowDown {
+            wait: wait.unwrap_or(DEFAULT_WAIT),
+        }),
+        (503, Some(wait)) => Err(ApiError::SlowDown { wait }),
+        (500..=599, _) => Err(ApiError::Offline),
+        (400..=499, _) => {
+            let body: Value = serde_json::from_slice(&body()?).unwrap_or_default();
+            let general = body["errorMessages"].as_array().into_iter().flatten();
+            let per_field = body["errors"]
+                .as_object()
+                .into_iter()
+                .flat_map(|e| e.values());
+            let messages = general.chain(per_field).filter_map(Value::as_str);
+            let messages = messages.map(String::from).collect();
+            Err(ApiError::Refused { status, messages })
+        }
+        _ => Err(ApiError::Unexpected(format!("status {status}"))),
+    }
+}
+
+fn connection_error(error: ureq::Error) -> ApiError {
+    match error {
+        ureq::Error::BodyExceedsLimit(_) => ApiError::Unexpected("too much data".into()),
+        ureq::Error::RequireHttpsOnly(_) | ureq::Error::BadUri(_) | ureq::Error::Http(_) => {
+            ApiError::Unexpected("a request we can't send".into())
+        }
+        _ => ApiError::Offline,
+    }
+}
+
+fn text(value: &Value, name: &str) -> Result<String, ApiError> {
+    let missing = || ApiError::Unexpected(format!("no {name}"));
+    value[name].as_str().map(String::from).ok_or_else(missing)
+}
+
+fn list(value: &mut Value, name: &str) -> Result<Vec<Value>, ApiError> {
+    match value[name].take() {
+        Value::Array(list) => Ok(list),
+        _ => Err(ApiError::Unexpected(format!("no {name}"))),
+    }
+}
+
+/// Removes empty fields, and every size of someone's picture but one.
+fn drop_empty(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            if let Some(Value::Object(sizes)) = fields.get_mut("avatarUrls") {
+                sizes.retain(|size, _| size == "48x48");
+            }
+            fields.retain(|_, value| !value.is_null());
+            fields.values_mut().for_each(drop_empty);
+        }
+        Value::Array(list) => list.iter_mut().for_each(drop_empty),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use chrono::Duration as Age;
+    use serde_json::json;
+
+    use super::*;
+    use crate::{
+        fake_jira::{ACCOUNT_ID, FakeJira, TOKEN, item},
+        model::{RefKind, Reference},
+        site::SiteUrl,
+    };
+
+    #[test]
+    fn sends_basic_auth() {
+        let account = FakeJira::start().client().myself().unwrap();
+        assert_eq!(account.account_id, ACCOUNT_ID);
+        assert_eq!(account.display_name, "Sam Sample");
+    }
+
+    #[test]
+    fn bad_token_is_sign_in_error() {
+        let fake = FakeJira::start();
+        fake.set_token_valid(false);
+        assert_eq!(fake.client().myself(), Err(ApiError::SignIn));
+    }
+
+    #[test]
+    fn rate_limit_gives_wait_time() {
+        let fake = FakeJira::start();
+        for (headers, seconds) in [(&[("Retry-After", "7")][..], 7), (&[][..], 30)] {
+            fake.fail_next(429, headers);
+            let wait = Duration::from_secs(seconds);
+            assert_eq!(fake.client().myself(), Err(ApiError::SlowDown { wait }));
+        }
+    }
+
+    #[test]
+    fn server_error_is_offline() {
+        let fake = FakeJira::start();
+        fake.fail_next(503, &[]);
+        assert_eq!(fake.client().myself(), Err(ApiError::Offline));
+
+        // A port that was free a moment ago. Low ports can hang instead of refusing.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let mut credentials = fake.credentials();
+        credentials.site = SiteUrl::for_tests(&address);
+        let nobody = Client::for_tests(credentials);
+        assert_eq!(nobody.myself(), Err(ApiError::Offline));
+    }
+
+    #[test]
+    fn refusal_keeps_jiras_reason() {
+        let fake = FakeJira::start();
+        let body = r#"{"errorMessages":["No such field"],"errors":{"duedate":"Not a date"}}"#;
+        fake.fail_next_with(400, &[], body);
+        let messages = vec!["No such field".to_string(), "Not a date".to_string()];
+        let expected = ApiError::Refused {
+            status: 400,
+            messages,
+        };
+        assert_eq!(fake.client().myself(), Err(expected));
+    }
+
+    #[test]
+    fn does_not_follow_redirects() {
+        let (fake, elsewhere) = (FakeJira::start(), FakeJira::start());
+        let target = format!("{}/rest/api/3/myself", elsewhere.address());
+        fake.fail_next(302, &[("Location", &target)]);
+        assert!(matches!(
+            fake.client().myself(),
+            Err(ApiError::Unexpected(_))
+        ));
+        assert_eq!(elsewhere.requests(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn gets_all_comments() {
+        let fake = FakeJira::start();
+        let mut raw = item(1, Age::zero());
+        let comments: Vec<_> = (1..=120).map(|id| json!({"id": id.to_string()})).collect();
+        raw["fields"]["comment"] = json!({"comments": comments});
+        fake.set_items(vec![raw]);
+
+        let items = fake.client().work_items(&[1]).unwrap();
+        let comments = items[0].fields["comment"]["comments"].as_array().unwrap();
+        let ids: Vec<_> = comments.iter().map(|c| c["id"].as_str().unwrap()).collect();
+        let expected: Vec<_> = (1..=120).map(|id| id.to_string()).collect();
+        assert_eq!(ids, expected);
+    }
+
+    #[test]
+    fn missing_comments_are_only_accepted_while_signed_in() {
+        let fake = FakeJira::start();
+        let mut raw = item(1, Age::zero());
+        raw["fields"]["comment"] = json!({"comments": [{"id": "9"}], "total": 50});
+        // Deleted since the search: nothing more to get.
+        let short = fake.client().complete(raw.clone()).unwrap();
+        assert_eq!(
+            short.fields["comment"]["comments"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        // A dead token gets the same 404.
+        fake.set_token_valid(false);
+        assert_eq!(fake.client().complete(raw), Err(ApiError::SignIn));
+    }
+
+    #[test]
+    fn jira_content_never_in_debug() {
+        let fake = FakeJira::start();
+        let item = fake.client().complete(item(1, Age::zero())).unwrap();
+        let reference = Reference {
+            kind: RefKind::Space,
+            id: "1".into(),
+            name: "Made-up space".into(),
+            json: json!({"name": "Made-up space"}),
+        };
+        let page = Page {
+            items: vec![item.fields.clone()],
+            next: None,
+        };
+        let refused = ApiError::Refused {
+            status: 400,
+            messages: vec!["Made-up reason".into()],
+        };
+        let text = format!("{item:?} {reference:?} {page:?} {refused:?}");
+        assert!(!text.contains("Made-up"), "{text}");
+        assert!(text.contains("AB-1") && text.contains("400"), "{text}");
+    }
+
+    #[test]
+    fn drops_empty_fields() {
+        let mut raw = item(1, Age::zero());
+        raw["fields"]["duedate"] = json!(null);
+        raw["fields"]["assignee"] = json!({
+            "displayName": "Kim", "timeZone": null,
+            "avatarUrls": {"16x16": "small", "48x48": "big"},
+        });
+        let item = FakeJira::start().client().complete(raw).unwrap();
+        assert!(item.fields.get("duedate").is_none());
+        assert_eq!(
+            item.fields["assignee"],
+            json!({"displayName": "Kim", "avatarUrls": {"48x48": "big"}})
+        );
+    }
+
+    #[test]
+    fn reads_all_pages_of_boards() {
+        let fake = FakeJira::start();
+        let boards = (1..=120).map(|id| json!({"id": id, "name": format!("Board {id}")}));
+        fake.set_references(RefKind::Board, boards.collect());
+        let boards = fake.client().references(RefKind::Board).unwrap();
+        assert_eq!(boards.len(), 120);
+        assert_eq!((&*boards[119].id, &*boards[119].name), ("120", "Board 120"));
+        assert_eq!(fake.requests().len(), 3);
+    }
+
+    #[test]
+    fn fetches_work_items_per_hundred() {
+        let fake = FakeJira::start();
+        fake.set_items((1..=250).map(|id| item(id, Age::zero())).collect());
+        let ids: Vec<u64> = (1..=250).collect();
+        assert_eq!(fake.client().work_items(&ids).unwrap().len(), 250);
+        assert_eq!(fake.requests().len(), 3);
+    }
+
+    #[test]
+    fn token_never_in_debug() {
+        let text = format!("{:?}", FakeJira::start().credentials());
+        assert!(!text.contains(TOKEN), "{text}");
+    }
+}

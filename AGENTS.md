@@ -7,4 +7,5 @@ Native Jira client in Rust and GPUI. `jirst-core` holds everything without a scr
 - Working on a block, planning one, or keeping the swarm going: follow [docs/swarm.md](docs/swarm.md).
 - Building, changing or reviewing anything on screen: follow [docs/ui.md](docs/ui.md).
 - Windows: `scripts/win.sh <cargo arguments>` builds and runs there from WSL.
+- Try the Windows app: `scripts/drive.sh` types, clicks and takes screenshots without taking focus.
 - Jira test site: `scripts/test-jira.sh <method> <path> [json]`.

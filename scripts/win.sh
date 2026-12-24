@@ -3,7 +3,7 @@
 # Up to three can run at once, each in its own folder with its own build output.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-home=$(cd /mnt/c && wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")
+home=$(cd /mnt/c && wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null </dev/null | tr -d '\r')")
 mkdir -p "$home/jirst-build" "$HOME/.cache/jirst"
 slot=
 for n in 1 2 3; do

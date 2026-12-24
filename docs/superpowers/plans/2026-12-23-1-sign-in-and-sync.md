@@ -31,6 +31,21 @@ This is the first of three plans for part 1. It covers feature map rows F001 to 
 4. A work item changes while the first copy is running. The local copy must end with the newest version. (Task 4)
 5. The app is started twice. The second one says Jirst is already running and closes. (Task 6)
 
+## Changed while building
+
+- **Every check asks Jira who we are before `changes_since` moves.** Jira answers a search with a dead token with an empty list, so an empty answer proves nothing.
+- **The account is checked after reading, not before**, in `refresh_references`, `first_copy` and `compare_ids`. That also covers a token that stops working halfway. When Jira lists no work items at all while the local copy has some, `compare_ids` asks a second time before it removes them.
+- **A part of sync that fails doesn't stop the others.** Changes, lists and removals each run, and the first error is reported. Lists and removals wait 5 minutes after a failure. A sign-in error or a request to slow down still ends the round.
+- **Large sites:** sync itself counts the site before the first copy and sends `ChooseSpaces`. That works the same after signing in, after "Copy again" and after a restart. Chosen spaces are stored and queried by id: a space can get another key, and Jira finds nothing for an unknown key without giving an error.
+- **Rows in the sidebar stay under the pointer** when a click adds rows above them, as far as the list can scroll. A double-click counts once. For the same reason a starred board stays listed under its space.
+- **On a large site the sidebar lists only the chosen spaces**, because boards of the others would be empty.
+- **Extra event `Failed { reason }`** for errors that aren't about the connection or the sign-in.
+- **`remove_work_items` gives back the keys** it removed, so the event can name them.
+- **Boards without permission** count as empty, for people without a licence for software spaces. For the other lists it is an error, and the old list stays.
+- **`JIRST_DIR`** points Jirst to another data folder. `scripts/drive.sh` uses it to try the Windows app without touching the owner's data.
+- **OpenSSL makes the first Windows build of each slot slow** (17 minutes). After that it is seconds, so don't clean `%USERPROFILE%\jirst-build`.
+- **Known limits:** if Windows deletes the token but then refuses to delete the key of the local copy, signing out can't be finished after a restart. The encrypted copy stays until the same account signs in again. A work item that was hidden, changed and shown again within 10 minutes keeps its old version until its next change. A page of 100 work items has to arrive within 60 seconds. On a site with few boards the sidebar can't scroll, so rows still move when you open or star a board. If one of the lists keeps failing, the first copy doesn't start. After starting without a connection, lists and removals wait 5 minutes.
+
 ## Files
 
 | File | Holds |
@@ -47,6 +62,9 @@ This is the first of three plans for part 1. It covers feature map rows F001 to 
 | `crates/app/src/main.rs` | Startup and the window |
 | `crates/app/src/sign_in.rs` | Sign-in and space choice screens |
 | `crates/app/src/shell.rs` | Main window: sidebar, empty board area, status bar |
+| `crates/app/src/testing.rs` | What the screen tests share |
+| `crates/core/examples/copy_site.rs`, `make_site.rs` | Copy a real site and print sizes; make a large made-up copy |
+| `scripts/drive.sh` | Drives the Windows app: input and screenshots |
 
 ---
 
@@ -61,11 +79,11 @@ This is the first of three plans for part 1. It covers feature map rows F001 to 
 
 - [x] **Step 2: Rust and the GPUI packages in WSL.** Installed on 2026-12-24.
 
-- [ ] **Step 3: Create the workspace.** `rust-toolchain.toml` pins channel `1.100.1` with rustfmt and clippy. Workspace lints forbid `unsafe_code`. `crates/core` uses rusqlite with `bundled-sqlcipher` on Mac and `bundled-sqlcipher-vendored-openssl` elsewhere. `crates/app` uses `gpui-kit = "=1.1.0"`, with `test-support` as a dev-dependency.
+- [x] **Step 3: Create the workspace.** `rust-toolchain.toml` pins channel `1.100.1` with rustfmt and clippy. Workspace lints forbid `unsafe_code`. `crates/core` uses rusqlite with `bundled-sqlcipher` on Mac and `bundled-sqlcipher-vendored-openssl` elsewhere. `crates/app` uses `gpui-kit = "=1.1.0"`, with `test-support` as a dev-dependency.
 
 - [x] **Step 4: `scripts/win.sh`** exists. Fix it here if it doesn't hold up.
 
-- [ ] **Step 5: Write the failing test** in `crates/app/src/main.rs`
+- [x] **Step 5: Write the failing test** in `crates/app/src/main.rs`
 
 ```rust
 #[gpui_kit::test]
@@ -78,15 +96,14 @@ fn window_shows_the_app_name(cx: &mut TestAppContext) {
 
 Run: `cargo test -p jirst`. Expected: fails, `EmptyWindow` not found.
 
-- [ ] **Step 6: Implement `EmptyWindow`** with `title(&self) -> &'static str`, drawn in the centre. Open it with `gpui_kit::application().with_assets(..)`, `gpui_kit::init` and `gpui_kit::open_window`. Window title "Jirst", size 1280 by 800. No console window in release builds.
+- [x] **Step 6: Implement `EmptyWindow`** with `title(&self) -> &'static str`, drawn in the centre. Open it with `gpui_kit::application().with_assets(..)`, `gpui_kit::init` and `gpui_kit::open_window`. Window title "Jirst", size 1280 by 800. No console window in release builds.
 
-- [ ] **Step 7: Verify on both systems**
+- [x] **Step 7: Verify on both systems**
 
 Run: `cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings`. Expected: passes.
 Run: `scripts/win.sh run -p jirst`. Expected: a Windows window titled "Jirst". Take a screenshot.
-Run: `scripts/win.sh build --release -p jirst`. Expected: `target/release/jirst.exe` exists in the build folder.
 
-- [ ] **Step 8: Commit** `feat: empty window on Windows`. Set F001 to `done` in the feature map.
+- [x] **Step 8: Commit** `feat: empty window on Windows`. Set F001 to `done` in the feature map.
 
 ---
 
@@ -126,7 +143,7 @@ impl Client {
 }
 ```
 
-- [ ] **Step 1: Write the failing site tests**
+- [x] **Step 1: Write the failing site tests**
 
 ```rust
 #[test] fn accepts_what_people_paste() {
@@ -143,9 +160,9 @@ impl Client {
 }
 ```
 
-- [ ] **Step 2: Implement `SiteUrl::parse`.** The result is always `https`. Allowed hosts are exactly one name before `.atlassian.net`.
+- [x] **Step 2: Implement `SiteUrl::parse`.** The result is always `https`. Allowed hosts are exactly one name before `.atlassian.net`.
 
-- [ ] **Step 3: Write `fake_jira.rs`** (only under `#[cfg(test)]`), a `tiny_http` server on 127.0.0.1:
+- [x] **Step 3: Write `fake_jira.rs`** (only under `#[cfg(test)]`), a `tiny_http` server on 127.0.0.1:
 
 ```rust
 FakeJira::start() -> FakeJira
@@ -159,7 +176,7 @@ fake.requests() -> Vec<String>                       // method, path and decoded
 
 It understands only the JQL that sync sends: `project in (..)`, `created >=`, `updated >= "-Nm"`, `updated <= "-Nm"` and `ORDER BY updated DESC`.
 
-- [ ] **Step 4: Write the failing client tests**
+- [x] **Step 4: Write the failing client tests**
 
 | Test | Asserts |
 |---|---|
@@ -174,7 +191,7 @@ It understands only the JQL that sync sends: `project in (..)`, `created >=`, `u
 | `reads_all_pages_of_boards` | 120 boards over 3 pages give 120 references |
 | `token_never_in_debug` | `format!("{credentials:?}")` doesn't contain the token |
 
-- [ ] **Step 5: Implement `Client`.** It makes one attempt per call and never sleeps; sync decides when to try again. Timeouts: 10 s to connect, 60 s in total. Redirects are off. Endpoints:
+- [x] **Step 5: Implement `Client`.** It makes one attempt per call and never sleeps; sync decides when to try again. Timeouts: 10 s to connect, 60 s in total. Redirects are off. Endpoints:
 
 | Call | Endpoint |
 |---|---|
@@ -187,7 +204,7 @@ It understands only the JQL that sync sends: `project in (..)`, `created >=`, `u
 | Status, Field, WorkType, Priority | `GET /rest/api/3/status`, `/field`, `/issuetype`, `/priority` |
 | Board | `GET /rest/agile/1.0/board` |
 
-- [ ] **Step 6: Run `cargo test -p jirst-core`.** Expected: all pass. **Commit:** `feat: Jira client`.
+- [x] **Step 6: Run `cargo test -p jirst-core`.** Expected: all pass. **Commit:** `feat: Jira client`.
 
 ---
 
@@ -225,7 +242,7 @@ pub fn resume(dir: &Path, secrets: &dyn Secrets) -> Result<Option<Session>, Sess
 pub fn sign_out(dir: &Path, secrets: &dyn Secrets, session: Session) -> Result<(), SessionError>;
 ```
 
-- [ ] **Step 1: Write the failing tests**, with an in-memory `Secrets`:
+- [x] **Step 1: Write the failing tests**, with an in-memory `Secrets`:
 
 | Test | Asserts |
 |---|---|
@@ -239,11 +256,11 @@ pub fn sign_out(dir: &Path, secrets: &dyn Secrets, session: Session) -> Result<(
 | `sign_out_removes_everything` | no database files, no session file, no secrets |
 | `no_keychain_stores_nothing` | failing `Secrets` gives `SessionError::NoKeychain` and leaves no files |
 
-- [ ] **Step 2: Implement `Store`.** Tables: `work_item(id INTEGER PRIMARY KEY, key TEXT UNIQUE, space_key, updated INTEGER, fields TEXT)`, `reference(kind, id, name, json, PRIMARY KEY(kind, id))`, `setting(name PRIMARY KEY, value)`. The key goes in as `PRAGMA key = "x'<64 hex>'"` before anything else. Then `journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 5000`. `PRAGMA user_version = 1` marks the layout. A moved work item keeps its id and gets a new key, so saving has to free an old row that still holds that key.
+- [x] **Step 2: Implement `Store`.** Tables: `work_item(id INTEGER PRIMARY KEY, key TEXT UNIQUE, space_key, updated INTEGER, fields TEXT)`, `reference(kind, id, name, json, PRIMARY KEY(kind, id))`, `setting(name PRIMARY KEY, value)`. The key goes in as `PRAGMA key = "x'<64 hex>'"` before anything else. Then `journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 5000`. `PRAGMA user_version = 1` marks the layout. A moved work item keeps its id and gets a new key, so saving has to free an old row that still holds that key.
 
-- [ ] **Step 3: Implement `session.rs`.** The data folder is `dirs::data_local_dir()/Jirst`. `session.json` there holds site, email, account id and display name, no secrets. The database is `<host>-<account id>.db`. Secrets are named `<host>/<account id>/token` and `/db-key`.
+- [x] **Step 3: Implement `session.rs`.** The data folder is `dirs::data_local_dir()/Jirst`. `session.json` there holds site, email, account id and display name, no secrets. The database is `<host>-<account id>.db`. Secrets are named `<host>/<account id>/token` and `/db-key`.
 
-- [ ] **Step 4: Run `cargo test -p jirst-core` here and with `scripts/win.sh test -p jirst-core`.** Expected: all pass on both; the Windows run proves the encrypted database builds there. **Commit:** `feat: encrypted local copy`.
+- [x] **Step 4: Run `cargo test -p jirst-core` here and with `scripts/win.sh test -p jirst-core`.** Expected: all pass on both; the Windows run proves the encrypted database builds there. **Commit:** `feat: encrypted local copy`.
 
 ---
 
@@ -268,7 +285,7 @@ impl Syncer {
 pub fn choose_spaces(store: &mut Store, keys: &[String]) -> Result<(), StoreError>;
 ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
@@ -281,17 +298,17 @@ pub fn choose_spaces(store: &mut Store, keys: &[String]) -> Result<(), StoreErro
 
 `change_during_the_copy_is_not_lost` stays `#[ignore]` until Task 5.
 
-- [ ] **Step 2: Implement.** References first, then work items with `fields=*all`, 100 at a time.
+- [x] **Step 2: Implement.** References first, then work items with `fields=*all`, 100 at a time.
   - Query: `<scope> ORDER BY updated DESC`. Scope is `created >= "1970-01-02"`, or `project in ("AB", "CD")` when spaces were chosen. Jira refuses queries without any restriction.
   - Save each page in one transaction, together with setting `first_copy_oldest`.
   - Continue with `<scope> AND updated <= "-Nm"`. N is the whole minutes since `first_copy_oldest`, minus 1, and at least 0. Relative times avoid Jira reading a date in the user's time zone.
   - Save the start time as setting `changes_since` before the first page. Set `first_copy_done` at the end.
 
-- [ ] **Step 3: Try it on the test site.** Add `crates/core/examples/copy_site.rs`, which reads `JIRST_SITE`, `JIRST_EMAIL` and `JIRST_TOKEN_FILE`, copies to a temporary folder, and prints counts, duration and file size. It prints no Jira content. Create at least 120 work items on the test site first with `scripts/test-jira.sh`, so there is more than one page.
+- [x] **Step 3: Try it on the test site.** Add `crates/core/examples/copy_site.rs`, which reads `JIRST_SITE`, `JIRST_EMAIL` and `JIRST_TOKEN_FILE`, copies to a temporary folder, and prints counts, duration and file size. It prints no Jira content. Create at least 120 work items on the test site first with `scripts/test-jira.sh`, so there is more than one page.
 
 Expected: the count equals what Jira shows for the site.
 
-- [ ] **Step 4: Run all tests. Commit:** `feat: first copy of a site`.
+- [x] **Step 4: Run all tests. Commit:** `feat: first copy of a site`.
 
 ---
 
@@ -313,7 +330,7 @@ pub struct SyncHandle { /* command sender, thread */ }
 impl SyncHandle { pub fn start(syncer: Syncer) -> SyncHandle; pub fn send(&self, command: Command); pub fn stop(self); }
 ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 #[test] fn asks_for_the_whole_gap_plus_two_minutes() {
@@ -336,14 +353,14 @@ impl SyncHandle { pub fn start(syncer: Syncer) -> SyncHandle; pub fn send(&self,
 | `waits_as_long_as_jira_asks` | after `Retry-After: 2`, no request for 2 s, and `Stop` still works at once |
 | `sign_in_error_stops_asking` | after a 401, one `SignInNeeded` and no more requests |
 
-- [ ] **Step 2: Implement.**
+- [x] **Step 2: Implement.**
   - `fetch_changes` asks `<scope> AND updated >= "-Nm" ORDER BY updated DESC` and moves `changes_since` only after every page is saved.
   - `compare_ids` first calls `myself()` and checks the account id. Then it reads all ids with `fields=id`, 5000 per page. It removes nothing unless every page arrived. If Jira returns no ids at all while we have some, it removes nothing and sends `SignInNeeded`.
   - Remove `#[ignore]` from the Task 4 test.
 
-- [ ] **Step 3: Implement the loop.** Changes every 15 s with the window in front, every 60 s otherwise. Ids every 10 minutes. References every 60 minutes. `Focused(true)` and `Now` check at once. `Offline` retries after 5, 10, 20, then every 60 s. It waits on the command channel with a timeout, so commands always get through.
+- [x] **Step 3: Implement the loop.** Changes every 15 s with the window in front, every 60 s otherwise. Ids every 10 minutes. References every 60 minutes. `Focused(true)` and `Now` check at once. `Offline` retries after 5, 10, 20, then every 60 s. It waits on the command channel with a timeout, so commands always get through.
 
-- [ ] **Step 4: Run all tests. Commit:** `feat: keep the local copy up to date`. Set F003, F004 and F005 to `done`.
+- [x] **Step 4: Run all tests. Commit:** `feat: keep the local copy up to date`. Set F003, F004 and F005 to `done`.
 
 ---
 
@@ -355,7 +372,7 @@ impl SyncHandle { pub fn start(syncer: Syncer) -> SyncHandle; pub fn send(&self,
 - Consumes: `session::{sign_in, resume, sign_out}`, `Client::count`, `sync::choose_spaces`, `SyncHandle`.
 - Produces: `SignIn` and `ChooseSpaces` views. `App` with `enum Screen { SignIn, ChooseSpaces, Main }` and `pub fn screen(&self) -> Screen`.
 
-- [ ] **Step 1: Write the failing screen tests**, with an in-memory `Secrets` and a stubbed sign-in function:
+- [x] **Step 1: Write the failing screen tests**, with an in-memory `Secrets` and a stubbed sign-in function:
 
 | Test | Asserts |
 |---|---|
@@ -366,15 +383,15 @@ impl SyncHandle { pub fn start(syncer: Syncer) -> SyncHandle; pub fn send(&self,
 | `large_site_asks_for_spaces` | a count of 50,001 goes to `ChooseSpaces`; 50,000 goes to `Main` |
 | `sign_out_asks_first` | the first click shows a question, and data goes only after confirming |
 
-- [ ] **Step 2: Build the sign-in screen.** Fields: Site, Email, API token (hidden characters). The link "Create an API token" opens `https://id.atlassian.com/manage-profile/security/api-tokens`. Enter submits. Network calls run on a background thread. With no internet it says "Can't reach Jira. Check your connection." With no keychain it says "Jirst can't reach this computer's keychain, so it can't store your sign-in safely."
+- [x] **Step 2: Build the sign-in screen.** Fields: Site, Email, API token (hidden characters). The link "Create an API token" opens `https://id.atlassian.com/manage-profile/security/api-tokens`. Enter submits. Network calls run on a background thread. With no internet it says "Can't reach Jira. Check your connection." With no keychain it says "Jirst can't reach this computer's keychain, so it can't store your sign-in safely."
 
-- [ ] **Step 3: Handle a database that can't be opened.** On `StoreError::WrongKey`, show "The local copy can't be opened." with a "Copy again" button that deletes only the database file and starts over.
+- [x] **Step 3: Handle a database that can't be opened.** On `StoreError::WrongKey`, show "The local copy can't be opened." with a "Copy again" button that deletes only the database file and starts over.
 
-- [ ] **Step 4: Allow one running app.** Hold `File::try_lock` on `jirst.lock` in the data folder. If it's taken, show "Jirst is already running." and quit. Test `second_start_is_refused` in core as `session::lock(dir: &Path) -> Result<Lock, AlreadyRunning>`.
+- [x] **Step 4: Allow one running app.** Hold `File::try_lock` on `jirst.lock` in the data folder. If it's taken, show "Jirst is already running." and quit. Test `second_start_is_refused` in core as `session::lock(dir: &Path) -> Result<Lock, AlreadyRunning>`.
 
-- [ ] **Step 5: Try it on Windows** with the test site: sign in, close, open again (no sign-in), start a second one (refused), sign out (data folder empty). Take a screenshot of each screen in light and dark.
+- [x] **Step 5: Try it on Windows** with the test site: sign in, close, open again (no sign-in), start a second one (refused), sign out (data folder empty). Take a screenshot of each screen in light and dark.
 
-- [ ] **Step 6: Commit:** `feat: sign in and out`. Set F002 to `done`.
+- [x] **Step 6: Commit:** `feat: sign in and out`. Set F002 to `done`.
 
 ---
 
@@ -386,28 +403,32 @@ impl SyncHandle { pub fn start(syncer: Syncer) -> SyncHandle; pub fn send(&self,
 - Consumes: `Store::references`, `Store::setting`, `SyncEvent`, `SyncHandle`.
 - Produces: `Shell` with `pub fn open_board(&mut self, board_id: &str, cx: &mut Context<Self>)` and `pub fn current_board(&self) -> Option<&str>`. Plan 2 fills the board area.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
 | `boards_are_listed_under_their_space` | board locations decide the group; boards without a space come under "Other boards" |
-| `starred_boards_come_first_and_stay` | starring moves a board to Starred, also after a restart |
+| `starred_boards_come_first_and_stay` | starring adds a board to Starred, also after a restart; it stays under its space too |
 | `opens_on_the_last_board` | after a restart, `current_board()` is the last opened one |
 | `last_board_was_deleted` | nothing is selected and nothing crashes |
-| `recent_shows_the_last_five` | newest first, without duplicates |
+| `recent_shows_the_last_five` | newest first, without duplicates; opening one that is listed already only moves it at the next start |
 | `business_board_opens_the_browser` | a board in a space whose type isn't `software` calls the open-link function and doesn't become current |
-| `status_bar_texts` | "Copying 1,200 of 8,393", "Synced just now", "Synced 4 min ago", "Offline. Showing what's stored.", "Jira asked us to wait 30 s", "Sign in again to keep syncing" |
+| `status_bar_texts` | "Copying 1,200 of 8,393 work items", "Synced just now", "Synced 4 min ago", "Offline. Showing what's stored.", "Jira asked us to wait 30 s", "Sign in again to keep syncing" |
 
-- [ ] **Step 2: Build the window** as sketched in the spec: sidebar with Starred, Recent and Spaces, the board's name above an empty board area, status bar at the bottom. The sidebar can be resized and scrolls with 500 boards. It follows the system's light or dark setting. A menu under your name has "Sync now" and "Sign out". Clicking "Sign in again" asks only for a new token.
+- [x] **Step 2: Build the window** as sketched in the spec: sidebar with Starred, Recent and Spaces, the board's name above an empty board area, status bar at the bottom. The sidebar can be resized and scrolls with 500 boards. It follows the system's light or dark setting. A menu under your name has "Sync now" and "Sign out". Clicking "Sign in again" asks only for a new token.
 
-- [ ] **Step 3: Connect sync.** Start it after sign-in. Send `Focused` when the window gets or loses focus. Stop it when the app closes.
+- [x] **Step 3: Connect sync.** Start it after sign-in. Send `Focused` when the window gets or loses focus. Stop it when the app closes.
 
-- [ ] **Step 4: Measure starting.** `make_site.rs` creates a local copy with 10,000 made-up work items, 40 spaces and 200 boards. In release builds, `JIRST_TIMING=1` prints the time from process start to the first drawn sidebar.
+- [x] **Step 4: Measure starting.** `make_site.rs` creates a local copy with 10,000 made-up work items, 40 spaces and 200 boards. In release builds, `JIRST_TIMING=1` prints the time from process start to the first drawn sidebar.
 
-Run on Windows, five starts. Expected: each under 1 second.
+Run on Windows, five starts. Expected: each under 1 second. The release build is measured at the end of part 1.
 
-- [ ] **Step 5: Try it on the test site.** Check that all spaces and boards are there, the count matches Jira, and an edit made with `scripts/test-jira.sh` arrives within 20 seconds. Write down how long the first copy took and the file size per 1,000 work items. Over 25 MB per 1,000 breaks the owner's limit on disk space: find out which fields cause it before going on.
+Measured on 2026-12-24 with a debug build: 976, 842, 847, 815 and 817 ms.
 
-- [ ] **Step 6: Commit:** `feat: main window with spaces and boards`. Set F009 and F010 to `done`.
+- [x] **Step 5: Try it on the test site.** Check that all spaces and boards are there, the count matches Jira, and an edit made with `scripts/test-jira.sh` arrives within 20 seconds. Write down how long the first copy took and the file size per 1,000 work items. Over 25 MB per 1,000 breaks the owner's limit on disk space: find out which fields cause it before going on.
 
-- [ ] **Step 7: Check Mac.** Add `.github/workflows/ci.yml`, which builds and tests on Mac once a week and by hand (`workflow_dispatch`). Windows and Linux are tested on this computer. Run it once. Expected: green.
+Measured on 2026-12-24: all 135 work items in 2.4 seconds, 4.8 MB per 1,000. An edit arrived after 16 seconds.
+
+- [x] **Step 6: Commit:** `feat: main window with spaces and boards`. Set F009 and F010 to `done`.
+
+- [x] **Step 7: Check Mac.** Add `.github/workflows/ci.yml`, which builds and tests on Mac once a week and by hand (`workflow_dispatch`). Windows and Linux are tested on this computer. Run it once. Expected: green.

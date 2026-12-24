@@ -13,6 +13,7 @@ On 2026-12-24 the owner asked for threads that queue each other until everything
    - `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` pass in WSL.
    - `scripts/win.sh test --workspace` passes.
    - The feature works in the running Windows app against the test site, and you looked at a screenshot in light and dark.
+   - Use the normal build. A release build is only for the end of a part, because the owner doesn't want to wait for one per block.
 5. **Get it reviewed** by a fresh agent (`delegate_task`, role `review`). Give it the plan and the diff, not your opinion. A block with a screen also gets the design review in [ui.md](ui.md). Fix what holds up. Have it check again after a serious fix.
 6. **Merge.** Rebase on `origin/main`, run step 4's tests again, set the block and its feature map rows to `done`, and push to `main` as one commit named after the feature. A row is `done` only when all of step 4 is true for it.
 7. **Queue.** Launch workers until three blocks are running or no block is ready: `t3_thread_launch`, title `Jirst worker`, message `Follow docs/swarm.md as a worker thread.`, worktree from `origin/main` with `startFromOrigin: true`.
@@ -54,4 +55,4 @@ Report only what changed: finished parts, and blocks that are `blocked` or `owne
 
 ## End of a part
 
-The thread that finishes the last block of a part builds the release and copies it to `%USERPROFILE%\Jirst\jirst.exe`, so the owner can use it. If that file is in use, name it `jirst-new.exe`.
+The thread that finishes the last block of a part builds the release and copies it to `%USERPROFILE%\Jirst\jirst.exe`, so the owner can use it. It also measures the targets of that part's design in that build. If that file is in use, name it `jirst-new.exe`.

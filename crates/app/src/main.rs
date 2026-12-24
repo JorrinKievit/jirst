@@ -1,0 +1,573 @@
+// No console window next to the app. Debug builds keep it for error output.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod shell;
+mod sign_in;
+#[cfg(test)]
+mod testing;
+
+use std::{
+    env,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Instant,
+};
+
+use async_channel::Sender;
+use gpui_kit::{
+    Bounds, Context, Entity, IntoElement, Render, SharedString, Subscription, Task,
+    TitlebarOptions, Window, WindowBounds, WindowOptions,
+    component::{
+        ActiveTheme, Theme, WindowExt,
+        button::{Button, ButtonVariant, ButtonVariants},
+        h_flex,
+        notification::Notification,
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px, size,
+};
+use jirst_core::{
+    api::Client,
+    model::Credentials,
+    session::{self, Keychain, Secrets, Session, SessionError},
+    store::{Store, StoreError},
+    sync::{SyncEvent, SyncHandle, Syncer, choose_spaces},
+};
+
+use shell::{Shell, ShellEvent};
+use sign_in::{ChooseSpaces, SignIn, SignedIn, SpaceChoice, title};
+
+pub type Connect = Arc<dyn Fn(Credentials) -> Result<Session, SessionError> + Send + Sync>;
+pub type StartSync =
+    Arc<dyn Fn(&Session, Sender<SyncEvent>) -> Result<Option<SyncHandle>, StoreError>>;
+
+/// Everything outside the window. Tests replace it.
+#[derive(Clone)]
+pub struct Services {
+    pub dir: PathBuf,
+    pub secrets: Arc<dyn Secrets>,
+    pub connect: Connect,
+    pub start_sync: StartSync,
+}
+
+impl Services {
+    fn real(dir: PathBuf) -> Services {
+        let folder = dir.clone();
+        Services {
+            dir,
+            secrets: Arc::new(Keychain),
+            connect: Arc::new(move |credentials| {
+                let client = Client::new(credentials.clone());
+                session::sign_in(&folder, &Keychain, &client, credentials)
+            }),
+            start_sync: Arc::new(|session, events| {
+                let store = Store::open(&session.db_path, &session.db_key)?;
+                let client = Client::new(session.credentials.clone());
+                let syncer = Syncer::new(client, store, session.account.clone(), events);
+                Ok(Some(SyncHandle::start(syncer)))
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    SignIn,
+    ChooseSpaces,
+    Main,
+    Unreadable,
+    SigningOut,
+}
+
+enum State {
+    SignIn(Entity<SignIn>),
+    ChooseSpaces(Entity<ChooseSpaces>),
+    Main(Entity<Shell>),
+    /// The local copy can't be opened.
+    Unreadable {
+        session: Session,
+        reason: SharedString,
+    },
+    SigningOut(#[allow(dead_code, reason = "dropping it would stop the work")] Task<()>),
+}
+
+/// The whole window: decides which screen is shown.
+pub struct Jirst {
+    services: Services,
+    state: State,
+    _screen: Option<Subscription>,
+    _renewing: Option<Subscription>,
+    _appearance: Subscription,
+}
+
+impl Jirst {
+    pub fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Jirst {
+        let mut jirst = Jirst {
+            services,
+            // Replaced below, before anything is drawn.
+            state: State::SigningOut(Task::ready(())),
+            _screen: None,
+            _renewing: None,
+            _appearance: cx.observe_window_appearance(window, |_, window, cx| {
+                Theme::sync_system_appearance(Some(window), cx);
+            }),
+        };
+        match session::resume(&jirst.services.dir, &*jirst.services.secrets) {
+            Ok(Some(session)) => jirst.open(session, window, cx),
+            Ok(None) => jirst.show_sign_in(None, window, cx),
+            Err(error) => jirst.show_sign_in(Some(error.to_string()), window, cx),
+        }
+        jirst
+    }
+
+    pub fn screen(&self) -> Screen {
+        match self.state {
+            State::SignIn(_) => Screen::SignIn,
+            State::ChooseSpaces(_) => Screen::ChooseSpaces,
+            State::Main(_) => Screen::Main,
+            State::Unreadable { .. } => Screen::Unreadable,
+            State::SigningOut(_) => Screen::SigningOut,
+        }
+    }
+
+    fn show_sign_in(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let connect = self.services.connect.clone();
+        let view = cx.new(|cx| {
+            let view = SignIn::new(connect, None, window, cx);
+            match error {
+                Some(error) => view.with_error(error),
+                None => view,
+            }
+        });
+        self._screen = Some(
+            cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+                let SignedIn(session) = event;
+                this.open(session.clone(), window, cx);
+            }),
+        );
+        self.state = State::SignIn(view);
+        cx.notify();
+    }
+
+    /// Opens the local copy of a session and starts syncing it.
+    fn open(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
+        let (sender, events) = async_channel::unbounded();
+        let opened = Store::open(&session.db_path, &session.db_key)
+            .and_then(|store| Ok((store, (self.services.start_sync)(&session, sender)?)));
+        let (store, sync) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                let reason = match error {
+                    StoreError::WrongKey => "".into(),
+                    error => error.to_string().into(),
+                };
+                self._screen = None;
+                self.state = State::Unreadable { session, reason };
+                return cx.notify();
+            }
+        };
+        let shell = cx.new(|cx| Shell::new(session, store, sync, events, window, cx));
+        self._screen =
+            Some(cx.subscribe_in(
+                &shell,
+                window,
+                |this, shell, event, window, cx| match event {
+                    ShellEvent::SignOut => {
+                        let session = shell.read(cx).session().clone();
+                        this.ask_sign_out(session, Some(shell.clone()), window, cx)
+                    }
+                    ShellEvent::SignInAgain => this.ask_token(shell, window, cx),
+                    ShellEvent::ChooseSpaces => this.ask_spaces(shell, window, cx),
+                },
+            ));
+        self.state = State::Main(shell);
+        cx.notify();
+    }
+
+    fn ask_spaces(&mut self, shell: &Entity<Shell>, window: &mut Window, cx: &mut Context<Self>) {
+        let (session, spaces) = shell.update(cx, |shell, _| {
+            shell.close();
+            (shell.session().clone(), shell.spaces().to_vec())
+        });
+        let view = cx.new(|cx| ChooseSpaces::new(&spaces, window, cx));
+        let chosen = move |this: &mut Jirst,
+                           _: &Entity<ChooseSpaces>,
+                           choice: &SpaceChoice,
+                           window: &mut Window,
+                           cx: &mut Context<Jirst>| {
+            let keys = match choice {
+                SpaceChoice::Copy(keys) => keys,
+                SpaceChoice::SignOut => {
+                    return this.ask_sign_out(session.clone(), None, window, cx);
+                }
+            };
+            let saved = Store::open(&session.db_path, &session.db_key)
+                .and_then(|mut store| choose_spaces(&mut store, keys));
+            if let Err(error) = saved {
+                let error = Notification::error(error.to_string());
+                return window.push_notification(error, cx);
+            }
+            this.open(session.clone(), window, cx);
+        };
+        self._screen = Some(cx.subscribe_in(&view, window, chosen));
+        self.state = State::ChooseSpaces(view);
+        cx.notify();
+    }
+
+    /// Asks only for a new token. The local copy stays readable behind it.
+    fn ask_token(&mut self, shell: &Entity<Shell>, window: &mut Window, cx: &mut Context<Self>) {
+        let old = shell.read(cx).session().credentials.clone();
+        let connect = self.services.connect.clone();
+        let view = cx.new(|cx| SignIn::new(connect, Some(old), window, cx));
+        let shell = shell.clone();
+        let signed_in = move |this: &mut Jirst,
+                              _: &Entity<SignIn>,
+                              SignedIn(session): &SignedIn,
+                              window: &mut Window,
+                              cx: &mut Context<Jirst>| {
+            window.close_dialog(cx);
+            shell.update(cx, |shell, _| shell.close());
+            this.open(session.clone(), window, cx);
+        };
+        self._renewing = Some(cx.subscribe_in(&view, window, signed_in));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("Sign in again")
+                // Enter belongs to the form. It would close the dialog before Jira answered.
+                .on_ok(|_, _, _| false)
+                // Coming back from the browser with a token often starts with a click here.
+                .overlay_closable(false)
+                .w(px(408.))
+                .child(view.clone())
+        });
+    }
+
+    fn ask_sign_out(
+        &mut self,
+        session: Session,
+        shell: Option<Entity<Shell>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (this, session, shell) = (this.clone(), session.clone(), shell.clone());
+            dialog
+                .title("Sign out?")
+                .description(
+                    "This deletes the local copy and your token from this computer. \
+                     Nothing changes in Jira.",
+                )
+                .ok_text("Sign out")
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        let sync = shell
+                            .as_ref()
+                            .and_then(|shell| shell.update(cx, |shell, _| shell.close()));
+                        this.sign_out(session.clone(), sync, window, cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    /// Deletes everything of this session. Its local copy must be closed, except by sync.
+    fn sign_out(
+        &mut self,
+        session: Session,
+        sync: Option<SyncHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (dir, secrets) = (self.services.dir.clone(), self.services.secrets.clone());
+        let old = session.clone();
+        let signing_out = cx.background_spawn(async move {
+            // Sync has the file open until its last request is done.
+            if let Some(sync) = sync {
+                sync.stop();
+            }
+            session::sign_out(&dir, &*secrets, old)
+        });
+        self._screen = None;
+        self.state = State::SigningOut(cx.spawn_in(window, async move |this, cx| {
+            let result = signing_out.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(()) => this.show_sign_in(None, window, cx),
+                Err(error) => {
+                    this.open(session, window, cx);
+                    let error = format!("Signing out didn't work. {error}");
+                    window.push_notification(Notification::error(error), cx);
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn unreadable(
+        &self,
+        session: &Session,
+        reason: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (retry, copy) = (session.clone(), session.clone());
+        let explanation = "Copying again gets everything from Jira. Nothing changes in Jira.";
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_4()
+            .w(px(400.))
+            .child(title("The local copy can't be opened"))
+            .when(!reason.is_empty(), |view| {
+                view.child(div().text_sm().child(reason.clone()))
+            })
+            .child(div().text_sm().text_color(muted).child(explanation))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("copy-again")
+                            .primary()
+                            .label("Copy again")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Err(error) = session::delete_copy(&copy.db_path) {
+                                    let error = Notification::error(error.to_string());
+                                    return window.push_notification(error, cx);
+                                }
+                                this.open(copy.clone(), window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("try-again")
+                            .label("Try again")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open(retry.clone(), window, cx)
+                            })),
+                    ),
+            )
+    }
+}
+
+impl Render for Jirst {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let top = window.viewport_size().height * 0.16;
+        let window = div()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground);
+        // From the top, so nothing jumps when a message appears below a field.
+        let centered = v_flex().size_full().items_center().pt(top).pb_4();
+        match &self.state {
+            State::Main(shell) => window.child(shell.clone()),
+            State::SignIn(view) => window.child(centered.child(view.clone())),
+            State::ChooseSpaces(view) => window.child(centered.child(view.clone())),
+            State::SigningOut(_) => window.child(centered.child("Signing out…")),
+            State::Unreadable { session, reason } => {
+                window.child(centered.child(self.unreadable(session, reason, cx)))
+            }
+        }
+    }
+}
+
+/// A window with one sentence, for when Jirst can't start.
+struct Message(SharedString);
+
+impl Render for Message {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .p_4()
+            .gap_4()
+            .items_center()
+            .justify_center()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(self.0.clone())
+            .child(
+                Button::new("close")
+                    .primary()
+                    .label("Close")
+                    .on_click(|_, _, cx| cx.quit()),
+            )
+    }
+}
+
+static STARTED: OnceLock<Instant> = OnceLock::new();
+static MEASURED: OnceLock<()> = OnceLock::new();
+
+/// With `JIRST_TIMING=1`, prints once how long it took until the sidebar was drawn.
+fn print_start_time() {
+    if MEASURED.set(()).is_ok()
+        && env::var_os("JIRST_TIMING").is_some()
+        && let Some(started) = STARTED.get()
+    {
+        println!("sidebar drawn after {} ms", started.elapsed().as_millis());
+    }
+}
+
+fn main() {
+    let _ = STARTED.set(Instant::now());
+    let dir = session::data_dir().ok_or("Jirst can't find a folder for its files.".to_string());
+    let locked = dir.and_then(|dir| match session::lock(&dir) {
+        Ok(lock) => Ok((dir, lock)),
+        Err(error) => Err(error.to_string()),
+    });
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let window_size = match &locked {
+                Ok(_) => size(px(1280.), px(800.)),
+                Err(_) => size(px(420.), px(160.)),
+            };
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    window_size,
+                    cx,
+                ))),
+                window_min_size: locked.is_ok().then_some(size(px(720.), px(480.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Jirst".into()),
+                    ..TitlebarOptions::default()
+                }),
+                ..WindowOptions::default()
+            };
+            match locked {
+                Ok((dir, lock)) => {
+                    // Held until the app quits.
+                    cx.set_global(RunningLock(lock));
+                    gpui_kit::open_window(options, cx, move |window, cx| {
+                        Theme::sync_system_appearance(Some(window), cx);
+                        cx.new(|cx| Jirst::new(Services::real(dir), window, cx))
+                    })
+                    .detach_and_log_err(cx);
+                }
+                Err(message) => {
+                    gpui_kit::open_window(options, cx, move |window, cx| {
+                        Theme::sync_system_appearance(Some(window), cx);
+                        cx.new(|_| Message(message.into()))
+                    })
+                    .detach_and_log_err(cx);
+                }
+            }
+        });
+}
+
+struct RunningLock(#[allow(dead_code, reason = "held, never read")] session::Lock);
+
+impl gpui_kit::Global for RunningLock {}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{TestAppContext, test::TestWindowExt};
+    use jirst_core::{store::DbKey, sync::SyncEvent};
+
+    use super::*;
+    use crate::testing::{TestApp, space};
+
+    #[gpui_kit::test]
+    fn starts_on_the_main_screen_when_signed_in(cx: &mut TestAppContext) {
+        let mut app = TestApp::signed_in(cx, vec![]);
+        assert_eq!(app.screen(), Screen::Main);
+    }
+
+    #[gpui_kit::test]
+    fn starts_on_the_sign_in_screen_without_a_session(cx: &mut TestAppContext) {
+        let mut app = TestApp::signed_out(cx, |_| panic!("nobody signs in"));
+        assert_eq!(app.screen(), Screen::SignIn);
+    }
+
+    #[gpui_kit::test]
+    fn large_site_asks_for_spaces(cx: &mut TestAppContext) {
+        let spaces = vec![space("1", "AB", "Alpha"), space("2", "CD", "Beta")];
+        let mut app = TestApp::signed_in(cx, spaces);
+        app.sync_says(SyncEvent::ChooseSpaces);
+        assert_eq!(app.screen(), Screen::ChooseSpaces);
+        app.window(|window, cx| {
+            assert!(window.find("copy-spaces").disabled().unwrap());
+            window.input("bet", cx);
+            assert!(window.try_find("space-AB").is_none());
+        });
+        app.click("space-CD");
+        app.click("copy-spaces");
+        assert_eq!(app.screen(), Screen::Main);
+        let shell = app.shell();
+        app.cx
+            .read(|cx| assert_eq!(shell.read(cx).chosen_spaces(), Some(&["2".into()][..])));
+    }
+
+    #[gpui_kit::test]
+    fn choosing_spaces_fits_in_a_small_window(cx: &mut TestAppContext) {
+        let spaces = (1..=50).map(|id| space(&id.to_string(), &format!("S{id}"), "Space"));
+        let mut app = TestApp::signed_in(cx, spaces.collect());
+        app.sync_says(SyncEvent::ChooseSpaces);
+        for (width, height) in [(1920., 1000.), (1280., 640.), (720., 480.)] {
+            app.cx
+                .simulate_window_resize(app.handle, size(px(width), px(height)));
+            app.window(|window, _| {
+                let button = window.find("copy-spaces").bounds();
+                let first = window.find("space-S1").bounds();
+                assert!(button.bottom() <= px(height), "{height}: {button:?}");
+                assert!(first.bottom() < button.top(), "{height}: {first:?}");
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn choosing_spaces_can_be_left_by_signing_out(cx: &mut TestAppContext) {
+        let mut app = TestApp::signed_in(cx, vec![]);
+        app.sync_says(SyncEvent::ChooseSpaces);
+        app.click("sign-out");
+        assert_eq!(app.screen(), Screen::ChooseSpaces);
+        app.click("ok");
+        assert_eq!(app.screen(), Screen::SignIn);
+        assert_eq!(app.files(), Vec::<PathBuf>::new());
+    }
+
+    #[gpui_kit::test]
+    fn sign_out_asks_first(cx: &mut TestAppContext) {
+        let mut app = TestApp::signed_in(cx, vec![]);
+        app.shell()
+            .update(app.cx, |_, cx| cx.emit(shell::ShellEvent::SignOut));
+        app.settle();
+        assert_eq!(app.screen(), Screen::Main);
+        assert!(!app.files().is_empty());
+
+        app.window(|window, cx| window.press("escape", cx));
+        app.settle();
+        assert!(!app.files().is_empty());
+
+        app.shell()
+            .update(app.cx, |_, cx| cx.emit(shell::ShellEvent::SignOut));
+        app.settle();
+        app.click("ok");
+        assert_eq!(app.screen(), Screen::SignIn);
+        assert_eq!(app.files(), Vec::<PathBuf>::new());
+    }
+
+    #[gpui_kit::test]
+    fn unreadable_copy_can_be_made_again(cx: &mut TestAppContext) {
+        let mut app = TestApp::signed_in(cx, vec![]);
+        app.quit();
+        let is_copy = |path: &PathBuf| path.extension().is_some_and(|end| end == "db");
+        let path = app.files().into_iter().find(is_copy).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        drop(Store::open(&path, &DbKey::random().unwrap()).unwrap());
+
+        app.start_again();
+        assert_eq!(app.screen(), Screen::Unreadable);
+        app.click("copy-again");
+        assert_eq!(app.screen(), Screen::Main);
+    }
+}

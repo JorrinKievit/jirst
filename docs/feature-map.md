@@ -22,11 +22,11 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 
 | ID | Feature | Part | Source | Status | Jira help |
 |---|---|---|---|---|---|
-| F001 | Empty window that builds and runs on Windows | 1 | Local | todo |  |
-| F002 | Sign in with an API token | 1 | API | todo |  |
-| F003 | Encrypted local copy | 1 | Local | todo |  |
-| F004 | First copy of a site | 1 | API | todo |  |
-| F005 | Fetch changes and remove what is gone | 1 | API | todo |  |
+| F001 | Empty window that builds and runs on Windows | 1 | Local | done |  |
+| F002 | Sign in with an API token | 1 | API | done |  |
+| F003 | Encrypted local copy | 1 | Local | done |  |
+| F004 | First copy of a site | 1 | API | done |  |
+| F005 | Fetch changes and remove what is gone | 1 | API | done |  |
 | F006 | JQL engine | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/jql-operators/) |
 | F007 | Compare JQL answers with Jira | 1 | API | todo |  |
 | F008 | Pending edits, conflicts and undo | 1 | Local | todo |  |
@@ -35,8 +35,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 
 | ID | Feature | Part | Source | Status | Jira help |
 |---|---|---|---|---|---|
-| F009 | Sidebar with spaces and boards | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/switch-between-projects-and-boards/) |
-| F010 | Starred and recent boards | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/navigate-to-your-work/) |
+| F009 | Sidebar with spaces and boards | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/switch-between-projects-and-boards/) |
+| F010 | Starred and recent boards | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/navigate-to-your-work/) |
 | F011 | Command palette | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-command-palette/) |
 | F012 | Keyboard shortcuts | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-keyboard-shortcuts/) |
 | F013 | Personal settings | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-your-jira-personal-settings/) |

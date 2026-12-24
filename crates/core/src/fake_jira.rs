@@ -1,0 +1,428 @@
+//! A small Jira on 127.0.0.1 for tests. It only knows the JQL that sync sends.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+};
+
+use chrono::{DateTime, Duration, Utc};
+use serde_json::{Value, json};
+use tiny_http::{Header, Method, Request, Response, Server};
+
+use crate::{
+    api::Client,
+    model::{Credentials, RefKind, Token},
+    site::SiteUrl,
+};
+
+pub const EMAIL: &str = "sam@example.com";
+pub const TOKEN: &str = "made-up-token";
+pub const ACCOUNT_ID: &str = "70121:sam";
+/// `sam@example.com:made-up-token` in base64.
+const AUTHORIZATION: &str = "Basic c2FtQGV4YW1wbGUuY29tOm1hZGUtdXAtdG9rZW4=";
+
+type Hook = Box<dyn FnOnce(&FakeJira) + Send>;
+
+struct Failure {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+#[derive(Default)]
+struct State {
+    items: Vec<Value>,
+    references: HashMap<RefKind, Vec<Value>>,
+    token_invalid: bool,
+    anonymous: bool,
+    failures: VecDeque<Failure>,
+    hooks: HashMap<usize, Hook>,
+    reference_hooks: HashMap<RefKind, Hook>,
+    pages: usize,
+    count: Option<u64>,
+    requests: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct FakeJira {
+    address: String,
+    state: Arc<Mutex<State>>,
+}
+
+impl FakeJira {
+    pub fn start() -> FakeJira {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.server_addr());
+        let fake = FakeJira {
+            address,
+            state: Arc::default(),
+        };
+        let answering = fake.clone();
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                answering.answer(request);
+            }
+        });
+        fake
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn credentials(&self) -> Credentials {
+        Credentials {
+            site: SiteUrl::for_tests(&self.address),
+            email: EMAIL.into(),
+            token: Token::new(TOKEN),
+        }
+    }
+
+    pub fn client(&self) -> Client {
+        Client::for_tests(self.credentials())
+    }
+
+    pub fn set_items(&self, items: Vec<Value>) {
+        self.state.lock().unwrap().items = items;
+    }
+
+    /// Adds the item, or replaces the one with the same id.
+    pub fn put_item(&self, item: Value) {
+        let mut state = self.state.lock().unwrap();
+        state.items.retain(|old| old["id"] != item["id"]);
+        state.items.push(item);
+    }
+
+    /// Pretends that every query finds this many work items.
+    pub fn count_as(&self, count: u64) {
+        self.state.lock().unwrap().count = Some(count);
+    }
+
+    pub fn remove_item(&self, id: u64) {
+        let id = id.to_string();
+        let mut state = self.state.lock().unwrap();
+        state.items.retain(|item| item["id"] != id.as_str());
+    }
+
+    pub fn set_references(&self, kind: RefKind, all: Vec<Value>) {
+        self.state.lock().unwrap().references.insert(kind, all);
+    }
+
+    pub fn set_token_valid(&self, valid: bool) {
+        self.state.lock().unwrap().token_invalid = !valid;
+    }
+
+    /// Does what Jira does with a bad token: searches find nothing, without an error.
+    pub fn answer_as_anonymous(&self, anonymous: bool) {
+        self.state.lock().unwrap().anonymous = anonymous;
+    }
+
+    pub fn fail_next(&self, status: u16, headers: &[(&str, &str)]) {
+        self.fail_next_with(status, headers, "");
+    }
+
+    pub fn fail_next_with(&self, status: u16, headers: &[(&str, &str)], body: &str) {
+        let headers = headers.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+        self.state.lock().unwrap().failures.push_back(Failure {
+            status,
+            headers: headers.collect(),
+            body: body.into(),
+        });
+    }
+
+    /// Runs `f` just before the nth search page from now is answered, counting from 1.
+    pub fn before_page(&self, n: usize, f: impl FnOnce(&FakeJira) + Send + 'static) {
+        let mut state = self.state.lock().unwrap();
+        let page = state.pages + n;
+        state.hooks.insert(page, Box::new(f));
+    }
+
+    /// Runs `f` just before the next request for this kind is answered.
+    pub fn before_references(&self, kind: RefKind, f: impl FnOnce(&FakeJira) + Send + 'static) {
+        let mut state = self.state.lock().unwrap();
+        state.reference_hooks.insert(kind, Box::new(f));
+    }
+
+    /// Method, path and decoded query of every request.
+    pub fn requests(&self) -> Vec<String> {
+        self.state.lock().unwrap().requests.clone()
+    }
+
+    pub fn forget_requests(&self) {
+        self.state.lock().unwrap().requests.clear();
+    }
+
+    fn answer(&self, mut request: Request) {
+        let (path, query) = match request.url().split_once('?') {
+            Some((path, query)) => (path.to_string(), parse_query(query)),
+            None => (request.url().to_string(), HashMap::new()),
+        };
+        let mut body = String::new();
+        request.as_reader().read_to_string(&mut body).unwrap();
+        let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let method = request.method().clone();
+        let authorized = request.headers().iter().any(|header| {
+            header.field.equiv("Authorization") && header.value.as_str() == AUTHORIZATION
+        });
+
+        let hook = {
+            let mut state = self.state.lock().unwrap();
+            let mut line = format!("{method} {path}");
+            let mut names: Vec<_> = query.keys().collect();
+            names.sort();
+            for name in names {
+                line += &format!(" {name}={}", query[name]);
+            }
+            state.requests.push(line);
+            if path == "/rest/api/3/search/jql" {
+                state.pages += 1;
+                let page = state.pages;
+                state.hooks.remove(&page)
+            } else {
+                kind(&path).and_then(|kind| state.reference_hooks.remove(&kind))
+            }
+        };
+        if let Some(hook) = hook {
+            hook(self);
+        }
+
+        let failure = self.state.lock().unwrap().failures.pop_front();
+        if let Some(failure) = failure {
+            let mut response = Response::from_string(failure.body).with_status_code(failure.status);
+            for (name, value) in failure.headers {
+                response.add_header(Header::from_bytes(name, value).unwrap());
+            }
+            let _ = request.respond(response);
+            return;
+        }
+        let state = self.state.lock().unwrap();
+        let known = authorized && !state.token_invalid && !state.anonymous;
+        let (status, answer) = state.route(&method, &path, &query, &body, known);
+        drop(state);
+        let _ = request.respond(Response::from_string(answer.to_string()).with_status_code(status));
+    }
+}
+
+impl State {
+    fn route(
+        &self,
+        method: &Method,
+        path: &str,
+        query: &HashMap<String, String>,
+        body: &Value,
+        known: bool,
+    ) -> (u16, Value) {
+        if let Some(kind) = kind(path) {
+            // The real one gives empty lists for the others.
+            if !known && matches!(kind, RefKind::Board | RefKind::Priority) {
+                return (
+                    401,
+                    json!("Client must be authenticated to access this resource."),
+                );
+            }
+            let none = Vec::new();
+            let all = match known {
+                true => self.references.get(&kind).unwrap_or(&none),
+                false => &none,
+            };
+            return match kind {
+                RefKind::Space | RefKind::Board | RefKind::Filter => (200, page(all, query, 50)),
+                _ => (200, json!(all)),
+            };
+        }
+        match (method, path) {
+            (Method::Get, "/rest/api/3/myself") if known => (
+                200,
+                json!({"accountId": ACCOUNT_ID, "displayName": "Sam Sample"}),
+            ),
+            (Method::Get, "/rest/api/3/myself") => (
+                401,
+                json!("Client must be authenticated to access this resource."),
+            ),
+            (Method::Get, "/rest/api/3/search/jql") => {
+                let found = self.find(&query["jql"], known);
+                let ids_only = query["fields"] == "id";
+                let limit = if ids_only { 5000 } else { 100 };
+                let max = query["maxResults"].parse::<usize>().unwrap().min(limit);
+                let start = query
+                    .get("nextPageToken")
+                    .map_or(0, |token| token.parse::<usize>().unwrap());
+                let end = (start + max).min(found.len());
+                let issues: Vec<Value> = found[start.min(end)..end]
+                    .iter()
+                    .map(|item| match ids_only {
+                        true => json!({"id": item["id"]}),
+                        false => with_newest_comments(item),
+                    })
+                    .collect();
+                let mut answer = json!({"issues": issues, "isLast": end == found.len()});
+                if end < found.len() {
+                    answer["nextPageToken"] = json!(end.to_string());
+                }
+                (200, answer)
+            }
+            (Method::Post, "/rest/api/3/search/approximate-count") => {
+                let found = self.find(body["jql"].as_str().unwrap(), known).len() as u64;
+                (200, json!({"count": self.count.unwrap_or(found)}))
+            }
+            (Method::Post, "/rest/api/3/issue/bulkfetch") => {
+                let ids = body["issueIdsOrKeys"].as_array().unwrap();
+                assert!(ids.len() <= 100, "Jira takes at most 100 ids");
+                let items: Vec<Value> = self
+                    .items
+                    .iter()
+                    .filter(|item| known && ids.contains(&item["id"]))
+                    .map(with_newest_comments)
+                    .collect();
+                (200, json!({"issues": items, "issueErrors": []}))
+            }
+            (Method::Get, path) if path.ends_with("/comment") => {
+                let key = path.split('/').nth(5).unwrap();
+                match self.items.iter().find(|item| item["key"] == key) {
+                    Some(item) if known => {
+                        let comments = item["fields"]["comment"]["comments"].as_array().unwrap();
+                        let mut answer = page(comments, query, 100);
+                        answer["comments"] = answer["values"].take();
+                        (200, answer)
+                    }
+                    _ => (404, json!({"errorMessages": ["Not found"]})),
+                }
+            }
+            _ => (404, json!({"errorMessages": ["Not found"]})),
+        }
+    }
+
+    fn find(&self, jql: &str, known: bool) -> Vec<&Value> {
+        if !known {
+            return Vec::new();
+        }
+        let (conditions, order) = jql.split_once(" ORDER BY ").unwrap_or((jql, ""));
+        let mut found: Vec<&Value> = self
+            .items
+            .iter()
+            .filter(|item| conditions.split(" AND ").all(|part| matches(item, part)))
+            .collect();
+        match order {
+            "updated DESC" => found.sort_by_key(|item| std::cmp::Reverse(updated(item))),
+            "" | "created ASC" => {}
+            other => panic!("the fake doesn't know this order: {other}"),
+        }
+        found
+    }
+}
+
+fn kind(path: &str) -> Option<RefKind> {
+    match path {
+        "/rest/api/3/project/search" => Some(RefKind::Space),
+        "/rest/agile/1.0/board" => Some(RefKind::Board),
+        "/rest/api/3/filter/search" => Some(RefKind::Filter),
+        "/rest/api/3/status" => Some(RefKind::Status),
+        "/rest/api/3/field" => Some(RefKind::Field),
+        "/rest/api/3/issuetype" => Some(RefKind::WorkType),
+        "/rest/api/3/priority" => Some(RefKind::Priority),
+        _ => None,
+    }
+}
+
+fn matches(item: &Value, condition: &str) -> bool {
+    if let Some(ids) = condition.strip_prefix("project in (") {
+        // Like the real one, it says nothing about ids that don't exist.
+        let space = item["fields"]["project"]["id"].as_str().unwrap();
+        return ids.trim_end_matches(')').split(", ").any(|id| id == space);
+    }
+    if condition.starts_with("created >= ") {
+        return true;
+    }
+    let minutes = |text: &str| -> DateTime<Utc> {
+        let minutes = text.trim_matches('"').trim_matches(['-', 'm']);
+        Utc::now() - Duration::minutes(minutes.parse().unwrap())
+    };
+    if let Some(since) = condition.strip_prefix("updated >= ") {
+        return updated(item) >= minutes(since);
+    }
+    if let Some(until) = condition.strip_prefix("updated <= ") {
+        return updated(item) <= minutes(until);
+    }
+    panic!("the fake doesn't know this condition: {condition}")
+}
+
+fn updated(item: &Value) -> DateTime<Utc> {
+    let text = item["fields"]["updated"].as_str().unwrap();
+    DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.3f%z")
+        .unwrap()
+        .to_utc()
+}
+
+/// Search and bulk fetch include only the 20 newest comments.
+fn with_newest_comments(item: &Value) -> Value {
+    let mut item = item.clone();
+    if let Some(comments) = item["fields"]["comment"]["comments"].as_array().cloned() {
+        let start = comments.len().saturating_sub(20);
+        item["fields"]["comment"] = json!({
+            "comments": comments[start..], "total": comments.len(),
+            "startAt": start, "maxResults": 20,
+        });
+    }
+    item
+}
+
+fn page(all: &[Value], query: &HashMap<String, String>, limit: usize) -> Value {
+    let number = |name: &str| query.get(name).and_then(|text| text.parse::<usize>().ok());
+    let max = number("maxResults").unwrap_or(limit).min(limit);
+    let start = number("startAt").unwrap_or(0).min(all.len());
+    let end = (start + max).min(all.len());
+    json!({
+        "values": all[start..end], "startAt": start, "maxResults": max,
+        "total": all.len(), "isLast": end == all.len(),
+    })
+}
+
+fn parse_query(query: &str) -> HashMap<String, String> {
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (decode(name), decode(value)))
+        .collect()
+}
+
+fn decode(text: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        match first {
+            b'%' => {
+                let hex = std::str::from_utf8(&tail[..2]).unwrap();
+                bytes.push(u8::from_str_radix(hex, 16).unwrap());
+                rest = &tail[2..];
+            }
+            b'+' => {
+                bytes.push(b' ');
+                rest = tail;
+            }
+            other => {
+                bytes.push(other);
+                rest = tail;
+            }
+        }
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
+/// A made-up work item `AB-<id>` in space 1, last changed `age` ago.
+pub fn item(id: u64, age: Duration) -> Value {
+    item_in("AB", id, age)
+}
+
+pub fn item_in(space: &str, id: u64, age: Duration) -> Value {
+    let updated = (Utc::now() - age).format("%Y-%m-%dT%H:%M:%S%.3f%z");
+    json!({
+        "id": id.to_string(),
+        "key": format!("{space}-{id}"),
+        "fields": {
+            "summary": format!("Made-up work item {id}"),
+            "project": {"id": if space == "AB" { "1" } else { "2" }, "key": space},
+            "updated": updated.to_string(),
+            "comment": {"comments": [], "total": 0},
+        },
+    })
+}
