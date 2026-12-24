@@ -27,8 +27,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F003 | Encrypted local copy | 1 | Local | done |  |
 | F004 | First copy of a site | 1 | API | done |  |
 | F005 | Fetch changes and remove what is gone | 1 | API | done |  |
-| F006 | JQL engine | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/jql-operators/) |
-| F007 | Compare JQL answers with Jira | 1 | API | todo |  |
+| F006 | JQL engine | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/jql-operators/) |
+| F007 | Compare JQL answers with Jira | 1 | API | done |  |
 | F008 | Pending edits, conflicts and undo | 1 | Local | todo |  |
 
 ## Navigation

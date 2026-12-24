@@ -1,0 +1,224 @@
+//! Copies a site to a temporary folder and compares our answers to JQL with Jira's, for the
+//! queries of the tests and for every saved filter, sub-filter and custom filter on the site.
+//! Only reads from Jira, and prints no Jira content.
+//!
+//! JIRST_SITE=example JIRST_EMAIL=me@example.com JIRST_TOKEN_FILE=token.txt \
+//!     cargo run -p jirst-core --example compare_jql
+
+use std::{collections::HashSet, env, error::Error, fs, thread, time::Duration};
+
+use chrono::Utc;
+use jirst_core::{
+    api::{ApiError, Client},
+    facts::Index,
+    jql::{self, Names},
+    model::{Account, Credentials, RefKind, Token},
+    site::SiteUrl,
+    store::{DbKey, Store},
+    sync::Syncer,
+};
+use serde_json::Value;
+
+/// What Jira takes in one request.
+const ITEMS: usize = 50;
+const QUERIES: usize = 10;
+/// The newest work items. More of them would take minutes.
+const COMPARED: usize = 200;
+
+struct Query {
+    /// Tells where it comes from, without its text if that is from the site.
+    title: String,
+    jql: String,
+    /// The tests say that we can answer it.
+    ours: bool,
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let credentials = Credentials {
+        site: SiteUrl::parse(&env::var("JIRST_SITE")?)?,
+        email: env::var("JIRST_EMAIL")?,
+        token: Token::new(fs::read_to_string(env::var("JIRST_TOKEN_FILE")?)?),
+    };
+    let client = Client::new(credentials);
+    let account = client.myself()?;
+    let dir = env::temp_dir().join(format!("jirst-compare-jql-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let result = compare(&client, account, &dir);
+    fs::remove_dir_all(dir)?;
+    match result? {
+        0 => Ok(()),
+        wrong => Err(format!("{wrong} queries are wrong").into()),
+    }
+}
+
+fn compare(client: &Client, me: Account, dir: &std::path::Path) -> Result<usize, Box<dyn Error>> {
+    let (path, key) = (dir.join("copy.db"), DbKey::random()?);
+    let (events, _) = async_channel::unbounded();
+    let store = Store::open(&path, &key)?;
+    let mut syncer = Syncer::new(client.clone(), store, me.clone(), events);
+    syncer.first_copy(Utc::now)?;
+    syncer.refresh_space_lists()?;
+    syncer.find_week_start(Utc::now())?;
+    drop(syncer);
+
+    let store = Store::open(&path, &key)?;
+    let index = Index::load(&store)?;
+    let names = Names::load(&store, &me.account_id)?;
+    let mut ids: Vec<u64> = index.iter().map(|item| item.id).collect();
+    ids.sort_by_key(|id| std::cmp::Reverse(*id));
+    ids.truncate(COMPARED);
+
+    // Jira leaves a field out of work items that don't use it, but still finds its old value.
+    let fields = store.references(RefKind::Field)?.into_iter();
+    let filled = fields.filter_map(|field| {
+        let jql = format!(
+            "cf[{}] is not EMPTY",
+            field.id.strip_prefix("customfield_")?
+        );
+        let title = field.id;
+        let ours = false;
+        Some(Query { title, jql, ours })
+    });
+    let filled = ask_all(client, &filled.collect::<Vec<_>>(), &ids, &names, &index)?;
+    let hidden: HashSet<u64> = filled.into_iter().flatten().flatten().collect();
+    ids.retain(|id| !hidden.contains(id));
+    println!(
+        "left out {} work items with a value that Jira hides",
+        hidden.len()
+    );
+
+    let queries = queries(client, &store, &index, &me)?;
+    let (mut same, mut to_jira, mut wrong) = (0, 0, 0);
+    let answers = ask_all(client, &queries, &ids, &names, &index)?;
+    for (query, different) in queries.iter().zip(answers) {
+        let (count, answer) = match different {
+            Some(ids) if ids.is_empty() => (&mut same, "same".into()),
+            Some(ids) => (&mut wrong, format!("{} DIFFERENCES", ids.len())),
+            None if query.ours => (&mut wrong, "goes to Jira, but NOT IN THE TESTS".into()),
+            None => (&mut to_jira, "goes to Jira".into()),
+        };
+        *count += 1;
+        println!("{}: {answer}", query.title);
+    }
+    println!(
+        "{} work items: {same} the same, {to_jira} go to Jira, {wrong} wrong",
+        ids.len()
+    );
+    Ok(wrong)
+}
+
+fn queries(
+    client: &Client,
+    store: &Store,
+    index: &Index,
+    me: &Account,
+) -> Result<Vec<Query>, Box<dyn Error>> {
+    let mut all = Vec::new();
+    // The queries of the tests name work items that only the test site has.
+    if index.by_key("BELV-1").is_some() {
+        let tests: Value = serde_json::from_str(include_str!("../src/jql/answers.json"))?;
+        for answer in tests["answers"].as_array().into_iter().flatten() {
+            let title = answer[0].as_str().unwrap_or_default().to_string();
+            let jql = title.replace("$ME", &me.account_id);
+            let jql = jql.replace("$NAME", &me.display_name);
+            let ours = true;
+            all.push(Query { title, jql, ours });
+        }
+    }
+    let mut add = |title: String, jql: &str| {
+        let (jql, ours) = (jql.to_string(), false);
+        all.push(Query { title, jql, ours });
+    };
+    for filter in store.references(RefKind::Filter)? {
+        if let Some(jql) = filter.json["jql"].as_str() {
+            add(format!("filter {}", filter.id), jql);
+        }
+    }
+    for board in store.references(RefKind::Board)? {
+        match patiently(|| client.board_queries(&board.id)) {
+            Ok(queries) => {
+                for (at, jql) in queries.iter().enumerate() {
+                    add(format!("board {}, query {}", board.id, at + 1), jql);
+                }
+            }
+            Err(error) => println!("board {}: {error}", board.id),
+        }
+    }
+    Ok(all)
+}
+
+/// Per query the work items that differ, or `None` if we can't answer it.
+type Differences = Vec<Option<Vec<u64>>>;
+
+/// Asks a few batches at a time. Jira refuses more.
+fn ask_all(
+    client: &Client,
+    queries: &[Query],
+    ids: &[u64],
+    names: &Names,
+    index: &Index,
+) -> Result<Differences, ApiError> {
+    let batches: Vec<_> = queries.chunks(QUERIES).collect();
+    let mut all = Vec::new();
+    for batches in batches.chunks(3) {
+        let answers = thread::scope(|scope| {
+            let asked = batches.iter();
+            let asked = asked.map(|batch| scope.spawn(|| ask(client, batch, ids, names, index)));
+            let asked: Vec<_> = asked.collect();
+            let answers = asked.into_iter().map(|asked| asked.join().unwrap());
+            answers.collect::<Result<Vec<_>, _>>()
+        })?;
+        all.extend(answers.into_iter().flatten());
+    }
+    Ok(all)
+}
+
+fn ask(
+    client: &Client,
+    queries: &[Query],
+    ids: &[u64],
+    names: &Names,
+    index: &Index,
+) -> Result<Differences, ApiError> {
+    let now = Utc::now();
+    let bound = queries.iter().map(|query| {
+        let parsed = jql::parse(&query.jql).ok()?;
+        parsed.bind(names, index, now).ok()
+    });
+    let bound: Vec<_> = bound.collect();
+    let texts = queries.iter().zip(&bound);
+    let texts = texts.filter(|(_, bound)| bound.is_some());
+    let texts: Vec<String> = texts.map(|(query, _)| query.jql.clone()).collect();
+    let mut theirs = vec![HashSet::new(); texts.len()];
+    if !texts.is_empty() {
+        for ids in ids.chunks(ITEMS) {
+            let found = patiently(|| client.matches(ids, &texts))?;
+            for (all, found) in theirs.iter_mut().zip(found) {
+                all.extend(found);
+            }
+        }
+    }
+    let mut theirs = theirs.into_iter();
+    let differences = bound.iter().map(|bound| {
+        let (bound, theirs) = (bound.as_ref()?, theirs.next()?);
+        let items = ids.iter().filter_map(|id| index.item(*id));
+        let wrong = items.filter(|item| bound.matches(item) != theirs.contains(&item.id));
+        Some(wrong.map(|item| item.id).collect())
+    });
+    Ok(differences.collect())
+}
+
+/// Waits as long as Jira says, and tries a few times when it can't be reached.
+fn patiently<T>(mut request: impl FnMut() -> Result<T, ApiError>) -> Result<T, ApiError> {
+    let mut tries = 0;
+    loop {
+        match request() {
+            Err(ApiError::SlowDown { wait }) => thread::sleep(wait),
+            Err(ApiError::Offline) if tries < 3 => {
+                tries += 1;
+                thread::sleep(Duration::from_secs(2));
+            }
+            answer => return answer,
+        }
+    }
+}

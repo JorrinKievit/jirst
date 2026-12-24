@@ -248,6 +248,21 @@ impl Client {
         reference(RefKind::Sprint, json)
     }
 
+    /// The queries that a board adds to its filter: its sub-filter and its custom filters.
+    pub fn board_queries(&self, board_id: &str) -> Result<Vec<String>, ApiError> {
+        let board = format!("/rest/agile/1.0/board/{board_id}");
+        let configuration = self.get(&format!("{board}/configuration"), &[])?;
+        let filters = self.pages(&format!("{board}/quickfilter"), "values", 50, &[])?;
+        let queries = filters.iter().map(|filter| &filter["jql"]);
+        let queries = [&configuration["subQuery"]["query"]]
+            .into_iter()
+            .chain(queries);
+        Ok(queries
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect())
+    }
+
     fn whole_list(&self, path: &str) -> Result<Vec<Value>, ApiError> {
         match self.get(path, &[])? {
             Value::Array(all) => Ok(all),
@@ -550,6 +565,19 @@ mod tests {
         assert_eq!(boards.len(), 120);
         assert_eq!((&*boards[119].id, &*boards[119].name), ("120", "Board 120"));
         assert_eq!(fake.requests().len(), 3);
+    }
+
+    #[test]
+    fn reads_the_queries_of_a_board() {
+        let fake = FakeJira::start();
+        let configuration = r#"{"type": "kanban", "subQuery": {"query": "a = 1"}}"#;
+        let filters = r#"{"total": 1, "values": [{"id": 1, "name": "Mine", "jql": "b = 2"}]}"#;
+        fake.fail_next_with(200, &[], configuration);
+        fake.fail_next_with(200, &[], filters);
+        assert_eq!(
+            fake.client().board_queries("2").unwrap(),
+            ["a = 1", "b = 2"]
+        );
     }
 
     #[test]

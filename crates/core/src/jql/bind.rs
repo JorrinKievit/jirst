@@ -1,0 +1,919 @@
+//! Looks up the names, dates and functions of a query.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    sync::Arc,
+};
+
+use chrono::{DateTime, Utc, Weekday};
+use chrono_tz::Tz;
+use serde_json::Value as Json;
+
+use super::{
+    Clause, DEEPEST, Op, Order, Query, Value,
+    dates::Clock,
+    eval::{Bound, Comparison, Condition, Point, SortBy, split_key},
+    parse,
+};
+use crate::{
+    facts::{Facts, Index},
+    model::RefKind,
+    store::{Store, StoreError},
+};
+
+/// Filters in filters can multiply. More than this in one query is Jira's work.
+const MOST_FILTERS: usize = 100;
+
+/// What names in a query refer to. Made from the references in the store.
+pub struct Names {
+    fields: List,
+    statuses: List,
+    work_types: List,
+    priorities: List,
+    spaces: List,
+    versions: List,
+    components: List,
+    sprints: List,
+    filters: List,
+    account_id: Arc<str>,
+    zone: Option<Tz>,
+    week_start: Option<Weekday>,
+}
+
+/// Jirst can't answer this.
+#[derive(Clone, PartialEq, Eq, thiserror::Error)]
+#[error("only Jira can answer this")]
+pub struct NotLocal {
+    /// The piece that Jira has to look at, such as `membersOf()`. Show it, but don't log it.
+    pub part: String,
+}
+
+/// Without the part, because it can hold a name from Jira.
+impl fmt::Debug for NotLocal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NotLocal(***)")
+    }
+}
+
+/// Things of one kind, in Jira's order.
+struct List {
+    all: Vec<Thing>,
+    by_id: HashMap<Arc<str>, usize>,
+}
+
+struct Thing {
+    id: Arc<str>,
+    /// What JQL calls it, in lower case.
+    names: Vec<String>,
+    /// The first of those as Jira writes it.
+    name: String,
+    /// What the screen calls it.
+    shown: String,
+    json: Json,
+}
+
+impl List {
+    fn load(store: &Store, kind: RefKind) -> Result<List, StoreError> {
+        let mut all = Vec::new();
+        for reference in store.references_in_order(kind)? {
+            let json = reference.json;
+            let names = match kind {
+                RefKind::Field => {
+                    let names = json["clauseNames"].as_array().into_iter().flatten();
+                    names.filter_map(Json::as_str).collect::<Vec<_>>()
+                }
+                // JQL doesn't know the names that Jira translates for the screen.
+                _ => vec![json["untranslatedName"].as_str().unwrap_or(&reference.name)],
+            };
+            let key = json["key"].as_str().filter(|_| kind == RefKind::Space);
+            let name = names.first().unwrap_or(&"").to_string();
+            let names = names.into_iter().chain(key).map(str::to_lowercase);
+            all.push(Thing {
+                id: reference.id.into(),
+                names: names.collect(),
+                name,
+                shown: reference.name,
+                json,
+            });
+        }
+        let by_id = all.iter().enumerate().map(|(at, it)| (it.id.clone(), at));
+        let by_id = by_id.collect();
+        Ok(List { all, by_id })
+    }
+
+    fn by_id(&self, id: &str) -> Option<&Thing> {
+        Some(&self.all[*self.by_id.get(id)?])
+    }
+
+    /// Everything with this id or name. Several things can have the same name.
+    /// `None` without any, and when it is the id of one and the name of another. Also when
+    /// several have this name in other capitals: then Jira sometimes finds only one of them.
+    fn find(&self, text: &str) -> Option<Vec<&Thing>> {
+        let name = text.to_lowercase();
+        let named: Vec<_> = self
+            .all
+            .iter()
+            .filter(|it| it.names.contains(&name))
+            .collect();
+        match self.by_id(text) {
+            None if named.is_empty() => None,
+            None if named.len() > 1 && named.iter().any(|it| it.name != text) => None,
+            None => Some(named),
+            Some(one) if named.iter().all(|it| it.id == one.id) => Some(vec![one]),
+            Some(_) => None,
+        }
+    }
+
+    fn find_one(&self, text: &str) -> Option<&Thing> {
+        match self.find(text)?.as_slice() {
+            [one] => Some(one),
+            _ => None,
+        }
+    }
+}
+
+impl Names {
+    pub fn load(store: &Store, account_id: &str) -> Result<Names, StoreError> {
+        let list = |kind| List::load(store, kind);
+        Ok(Names {
+            fields: list(RefKind::Field)?,
+            statuses: list(RefKind::Status)?,
+            work_types: list(RefKind::WorkType)?,
+            priorities: list(RefKind::Priority)?,
+            spaces: list(RefKind::Space)?,
+            versions: list(RefKind::Version)?,
+            components: list(RefKind::Component)?,
+            sprints: list(RefKind::Sprint)?,
+            filters: list(RefKind::Filter)?,
+            account_id: account_id.into(),
+            zone: store.time_zone()?,
+            week_start: store.week_start()?,
+        })
+    }
+
+    /// The id of a field and how to compare it. `None` when two fields have this name.
+    fn field(&self, name: &str) -> Option<(Arc<str>, Kind)> {
+        let name = name.to_lowercase();
+        let mut found = self.fields.all.iter().filter(|it| it.names.contains(&name));
+        let first = found.next();
+        if found.next().is_some() {
+            return None;
+        }
+        let Some(field) = first else {
+            // Jira knows these, but doesn't list them.
+            let kind = match &*name {
+                "filter" | "savedfilter" | "request" | "searchrequest" => Kind::Filter,
+                "parentepic" => Kind::ParentEpic,
+                "hierarchylevel" => Kind::Level,
+                _ => return None,
+            };
+            return Some((name.into(), kind));
+        };
+        let custom = field.json["schema"]["custom"].as_str();
+        let kind = match (&*field.id, custom) {
+            ("status", _) => Kind::Status,
+            ("statusCategory", _) => Kind::Category,
+            ("issuetype", _) => Kind::WorkType,
+            ("priority", _) => Kind::Priority,
+            ("resolution", _) => Kind::Resolution,
+            ("project", _) => Kind::Space,
+            ("assignee" | "reporter" | "creator", _) => Kind::Person,
+            ("fixVersions" | "versions", _) => Kind::Version { custom: false },
+            ("components", _) => Kind::Component,
+            ("labels", _) => Kind::Label,
+            ("created" | "updated" | "resolutiondate", _) => Kind::Time,
+            ("duedate", _) => Kind::Day,
+            ("parent", _) => Kind::Parent,
+            ("issuekey", _) => Kind::Key,
+            ("summary", _) => Kind::Summary,
+            (_, Some(custom)) => custom_kind(custom)?,
+            _ => return None,
+        };
+        Some((field.id.clone(), kind))
+    }
+}
+
+/// Other custom fields can have values that Jira finds in another way than it shows them.
+fn custom_kind(custom: &str) -> Option<Kind> {
+    let greenhopper = custom.strip_prefix("com.pyxis.greenhopper.jira:");
+    let system = custom.strip_prefix("com.atlassian.jira.plugin.system.customfieldtypes:");
+    Some(match (system, greenhopper) {
+        (Some("userpicker"), _) => Kind::Person,
+        (Some("version" | "multiversion"), _) => Kind::Version { custom: true },
+        (Some("labels"), _) => Kind::Label,
+        (Some("select" | "radiobuttons" | "multiselect" | "multicheckboxes"), _) => Kind::Option,
+        (Some("float"), _) => Kind::Number,
+        (Some("datepicker"), _) => Kind::Day,
+        (Some("datetime"), _) => Kind::Time,
+        (_, Some("gh-sprint")) => Kind::Sprint,
+        (_, Some("gh-epic-status")) => Kind::Option,
+        (_, Some("jsw-story-points")) => Kind::Number,
+        (_, Some("gh-lexo-rank")) => Kind::Rank,
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Status,
+    Category,
+    WorkType,
+    Level,
+    Priority,
+    Resolution,
+    Space,
+    Person,
+    Version {
+        custom: bool,
+    },
+    Component,
+    Label,
+    Option,
+    Number,
+    Time,
+    Day,
+    Sprint,
+    Parent,
+    ParentEpic,
+    Key,
+    Filter,
+    /// Only for sorting.
+    Summary,
+    /// Only for sorting.
+    Rank,
+}
+
+impl Query {
+    pub fn bind(
+        &self,
+        names: &Names,
+        index: &Index,
+        now: DateTime<Utc>,
+    ) -> Result<Bound, NotLocal> {
+        let clock = names.zone.map(|zone| Clock {
+            now,
+            zone,
+            week_start: names.week_start,
+        });
+        let mut binder = Binder {
+            names,
+            index,
+            clock,
+            depth: 0,
+            open_filters: Vec::new(),
+            filters: 0,
+            lent: Vec::new(),
+        };
+        let condition = match &self.clause {
+            Some(clause) => binder.clause(clause, false)?,
+            None => Condition::All(Vec::new()),
+        };
+        let lent = std::mem::take(&mut binder.lent);
+        let order = match self.order.as_slice() {
+            [] => binder.lent_order(&lent)?,
+            order => order,
+        };
+        let order = order.iter().map(|order| {
+            let (by, down) = binder.sort_by(&order.field)?;
+            Ok((by, order.descending.unwrap_or(down)))
+        });
+        let order = order.collect::<Result<_, _>>()?;
+        Ok(Bound { condition, order })
+    }
+}
+
+struct Binder<'a> {
+    names: &'a Names,
+    index: &'a Index,
+    /// `None` while the time zone is unknown.
+    clock: Option<Clock>,
+    depth: usize,
+    /// The filters we are inside of.
+    open_filters: Vec<Arc<str>>,
+    filters: usize,
+    /// The different `ORDER BY`s of the filters in the query.
+    lent: Vec<Vec<Order>>,
+}
+
+fn not_local<T>(part: impl Into<String>) -> Result<T, NotLocal> {
+    Err(NotLocal { part: part.into() })
+}
+
+/// What to call a value in a message.
+fn part(value: &Value) -> String {
+    match value {
+        Value::Word(text) | Value::Quoted(text) => text.clone(),
+        Value::Empty => "EMPTY".into(),
+        Value::List(_) => "()".into(),
+        Value::Function { name, .. } => format!("{name}()"),
+    }
+}
+
+/// The values of a term, without lists in lists.
+fn flat<'v>(value: &'v Value, all: &mut Vec<&'v Value>) {
+    match value {
+        Value::List(list) => list.iter().for_each(|value| flat(value, all)),
+        value => all.push(value),
+    }
+}
+
+impl<'a> Binder<'a> {
+    /// `not` is what the `NOT`s around it add up to. Jira turns operators around instead of
+    /// the result, so an empty field doesn't match `NOT labels = a` either.
+    fn clause(&mut self, clause: &Clause, not: bool) -> Result<Condition, NotLocal> {
+        if self.depth == DEEPEST {
+            return not_local("()");
+        }
+        self.depth += 1;
+        let mut each = |parts: &[Clause]| -> Result<Vec<_>, _> {
+            parts.iter().map(|part| self.clause(part, not)).collect()
+        };
+        let bound = match clause {
+            Clause::And(parts) if not => Condition::Any(each(parts)?),
+            Clause::Or(parts) if not => Condition::All(each(parts)?),
+            Clause::And(parts) => Condition::All(each(parts)?),
+            Clause::Or(parts) => Condition::Any(each(parts)?),
+            Clause::Not(part) => self.clause(part, !not)?,
+            Clause::History { word, .. } => return not_local(*word),
+            Clause::Term { field, op, value } => self.term(field, *op, value, not)?,
+        };
+        self.depth -= 1;
+        Ok(bound)
+    }
+
+    fn term(
+        &mut self,
+        name: &str,
+        op: Op,
+        value: &Value,
+        not: bool,
+    ) -> Result<Condition, NotLocal> {
+        let Some((field, kind)) = self.names.field(name) else {
+            return not_local(name);
+        };
+        if matches!(kind, Kind::Summary | Kind::Rank) {
+            return not_local(name);
+        }
+        let without = match op {
+            Op::Like => return not_local("~"),
+            Op::NotLike => return not_local("!~"),
+            Op::Less | Op::More | Op::AtMost | Op::AtLeast => {
+                return self.compare(field, kind, turned(op, not), value);
+            }
+            Op::Equal | Op::In | Op::Is => false,
+            Op::NotEqual | Op::NotIn | Op::IsNot => true,
+        };
+        let mut values = Vec::new();
+        match (op, value) {
+            (Op::Is | Op::IsNot, Value::Empty) => values.push(value),
+            (Op::Is | Op::IsNot, _) => return not_local("IS"),
+            (Op::Equal | Op::NotEqual, Value::List(_)) => return not_local("()"),
+            _ => flat(value, &mut values),
+        }
+        // Jira is picky about these: `sprint = openSprints()` finds nothing.
+        if matches!(op, Op::Equal | Op::NotEqual)
+            && let Value::Function { name, .. } = value
+            && LISTS.iter().any(|list| list.eq_ignore_ascii_case(name))
+        {
+            return not_local(part(value));
+        }
+        if kind == Kind::Filter {
+            return self.filters(&values, without, not);
+        }
+        let not = without != not;
+
+        let or_empty = values.iter().any(|value| match value {
+            Value::Empty => true,
+            // Another name for an empty resolution.
+            Value::Word(text) | Value::Quoted(text) => {
+                kind == Kind::Resolution && text.eq_ignore_ascii_case("unresolved")
+            }
+            _ => false,
+        });
+        let empty_is_odd = matches!(
+            kind,
+            Kind::Key | Kind::ParentEpic | Kind::Space | Kind::Level
+        );
+        if or_empty && empty_is_odd {
+            return not_local("EMPTY");
+        }
+        values.retain(|value| match value {
+            Value::Empty => false,
+            Value::Word(text) | Value::Quoted(text) => {
+                kind != Kind::Resolution || !text.eq_ignore_ascii_case("unresolved")
+            }
+            _ => true,
+        });
+
+        if matches!(kind, Kind::Time | Kind::Day | Kind::Number) {
+            let by = match not {
+                true => Comparison::NotEqual,
+                false => Comparison::Equal,
+            };
+            let mut parts = Vec::new();
+            for value in &values {
+                let with = self.point(kind, value)?;
+                let field = field.clone();
+                parts.push(Condition::Compare { field, by, with });
+            }
+            if or_empty || values.is_empty() {
+                let ids = HashSet::new();
+                parts.push(Condition::Has {
+                    field,
+                    ids,
+                    or_empty,
+                    not,
+                });
+            }
+            return Ok(match not {
+                true => Condition::All(parts),
+                false => Condition::Any(parts),
+            });
+        }
+        if matches!(kind, Kind::Key | Kind::ParentEpic) {
+            let mut ids = HashSet::new();
+            for value in &values {
+                let item = self.work_item(value)?;
+                ids.insert(item.id);
+                if kind == Kind::ParentEpic {
+                    ids.extend(
+                        self.family(item)
+                            .ok_or_else(|| NotLocal { part: part(value) })?,
+                    );
+                }
+            }
+            return Ok(Condition::Item { ids, not });
+        }
+
+        let mut ids = HashSet::new();
+        for value in &values {
+            match self.ids(&field, kind, value) {
+                Some(found) => ids.extend(found),
+                None => return not_local(part(value)),
+            }
+        }
+        // These two are kept by what they follow from, so a change to that counts at once.
+        let field = match kind {
+            Kind::Category => "status".into(),
+            Kind::Level => "issuetype".into(),
+            _ => field,
+        };
+        Ok(Condition::Has {
+            field,
+            ids,
+            or_empty,
+            not,
+        })
+    }
+
+    /// `<`, `>`, `<=` and `>=`.
+    fn compare(
+        &self,
+        field: Arc<str>,
+        kind: Kind,
+        by: Comparison,
+        value: &Value,
+    ) -> Result<Condition, NotLocal> {
+        let unknown = || NotLocal { part: part(value) };
+        let has = |field: &str, ids| Condition::Has {
+            field: field.into(),
+            ids,
+            or_empty: false,
+            not: false,
+        };
+        Ok(match kind {
+            Kind::Time | Kind::Day | Kind::Number => {
+                let with = self.point(kind, value)?;
+                Condition::Compare { field, by, with }
+            }
+            Kind::Key => {
+                let (space, number) = split_key(&self.work_item(value)?.key);
+                let space = space.into();
+                Condition::Key { space, by, number }
+            }
+            Kind::Priority => {
+                let list = self.known(&self.names.priorities, &field);
+                let one = text(value).and_then(|text| list?.find_one(text));
+                let place = self.names.priorities.by_id[&one.ok_or_else(unknown)?.id];
+                // Jira lists the highest priority first.
+                let all = self.names.priorities.all.iter().enumerate();
+                let found = all.filter(|(at, _)| by.accepts(place.cmp(at)));
+                has(&field, found.map(|(_, it)| it.id.clone()).collect())
+            }
+            Kind::Level => {
+                let ids = self.types_at(by, value).ok_or_else(unknown)?;
+                has("issuetype", ids)
+            }
+            _ => return not_local("<, >"),
+        })
+    }
+
+    /// The list, if it has everything that work items have in this field.
+    fn known<'l>(&self, list: &'l List, field: &str) -> Option<&'l List> {
+        let mut used = self.index.ids_in(field);
+        used.all(|id| list.by_id.contains_key(id)).then_some(list)
+    }
+
+    /// The ids that a value stands for. `None` when only Jira can tell.
+    fn ids(&self, field: &str, kind: Kind, value: &Value) -> Option<Vec<Arc<str>>> {
+        let names = self.names;
+        let ids = |found: Vec<&Thing>| Some(found.iter().map(|it| it.id.clone()).collect());
+        let which = |list: &List, wanted: &dyn Fn(&Thing) -> bool| {
+            let found = list.all.iter().filter(|it| wanted(it));
+            Some(found.map(|it| it.id.clone()).collect())
+        };
+        if let Value::Function { name, args } = value {
+            let name = name.to_ascii_lowercase();
+            return match (kind, &*name) {
+                (Kind::Person, "currentuser") if args.is_empty() => {
+                    Some(vec![names.account_id.clone()])
+                }
+                (
+                    Kind::WorkType,
+                    "standardissuetypes" | "standardworktypes" | "subtaskissuetypes"
+                    | "subtaskworktypes",
+                ) if args.is_empty() => {
+                    let list = self.known(&names.work_types, field)?;
+                    which(list, &|it| is_subtask(it) == name.starts_with("subtask"))
+                }
+                (Kind::Sprint, "opensprints" | "closedsprints" | "futuresprints")
+                    if args.is_empty() =>
+                {
+                    let state = match &*name {
+                        "opensprints" => "active",
+                        "closedsprints" => "closed",
+                        _ => "future",
+                    };
+                    let list = self.known(&names.sprints, field)?;
+                    which(list, &|it| it.json["state"] == state)
+                }
+                // On custom fields Jira finds nothing, or only sometimes.
+                (Kind::Version { custom: false }, "releasedversions" | "unreleasedversions") => {
+                    let spaces = args.iter().map(|arg| names.spaces.find_one(arg));
+                    let spaces: Vec<_> = spaces.collect::<Option<_>>()?;
+                    let list = self.known(&names.versions, field)?;
+                    let released = name == "releasedversions";
+                    which(list, &|it| {
+                        let space = &it.json["projectId"];
+                        let space = space.as_u64().map(|id| id.to_string());
+                        let space = space.as_deref().or(it.json["projectId"].as_str());
+                        it.json["released"] == released
+                            && it.json["archived"] != true
+                            && (spaces.is_empty() || spaces.iter().any(|it| Some(&*it.id) == space))
+                    })
+                }
+                _ => None,
+            };
+        }
+        let text = text(value)?;
+        match kind {
+            Kind::Status => ids(self.known(&names.statuses, field)?.find(text)?),
+            Kind::Category => {
+                let lower = text.to_lowercase();
+                let key = match &*lower {
+                    "2" | "new" | "to do" => "new",
+                    "4" | "indeterminate" | "in progress" => "indeterminate",
+                    "3" | "done" => "done",
+                    _ => return None,
+                };
+                let list = self.known(&names.statuses, "status")?;
+                which(list, &|it| it.json["statusCategory"]["key"] == key)
+            }
+            Kind::WorkType => ids(self.known(&names.work_types, field)?.find(text)?),
+            Kind::Level => self.types_at(Comparison::Equal, value).map(Vec::from_iter),
+            Kind::Priority => ids(self.known(&names.priorities, field)?.find(text)?),
+            Kind::Version { .. } => ids(self.known(&names.versions, field)?.find(text)?),
+            Kind::Component => ids(self.known(&names.components, field)?.find(text)?),
+            Kind::Space => {
+                let one = self.known(&names.spaces, field)?.find_one(text)?;
+                Some(vec![one.id.clone()])
+            }
+            // The names of these are only here in the language of the account.
+            Kind::Resolution => {
+                let mut used = self.index.ids_in(field);
+                Some(vec![used.find(|id| &***id == text)?.clone()])
+            }
+            // In quotes, Jira also looks for the number in the names.
+            Kind::Sprint => {
+                let id = matches!(value, Value::Word(_)).then_some(text)?;
+                Some(vec![
+                    self.known(&names.sprints, field)?.by_id(id)?.id.clone(),
+                ])
+            }
+            // Labels can't be renamed, so one that nobody uses finds nothing.
+            Kind::Label => {
+                let text = text.to_lowercase();
+                let used = self.index.ids_in(field);
+                Some(
+                    used.filter(|id| id.to_lowercase() == text)
+                        .cloned()
+                        .collect(),
+                )
+            }
+            Kind::Person => {
+                if text == &*names.account_id {
+                    return Some(vec![names.account_id.clone()]);
+                }
+                let found = self.used(&[field, "assignee", "reporter", "creator"], text);
+                match found {
+                    Some(found) => (found.len() == 1).then_some(found),
+                    // Someone without work items, so nothing has them.
+                    None if is_account_id(text) => Some(Vec::new()),
+                    None => None,
+                }
+            }
+            // Whatever the option is, nothing has it.
+            Kind::Option if self.index.ids_in(field).next().is_none() => Some(Vec::new()),
+            Kind::Option => self.used(&[field], text),
+            Kind::Parent => {
+                let item = self.work_item(value).ok()?;
+                Some(vec![item.id.to_string().into()])
+            }
+            _ => None,
+        }
+    }
+
+    /// Finds an id or a name among the work items. `None` without any, when it is the id of one
+    /// and the name of another, and when the name was changed: old work items still have the
+    /// old one.
+    fn used(&self, fields: &[&str], text: &str) -> Option<Vec<Arc<str>>> {
+        let lower = text.to_lowercase();
+        let all = || fields.iter().flat_map(|field| self.index.named_in(field));
+        let by_id = all().find(|it| &*it.id == text).map(|it| &it.id);
+        let named = all().filter(|it| it.name.to_lowercase() == lower);
+        let ids: HashSet<&Arc<str>> = named.map(|it| &it.id).chain(by_id).collect();
+        let sure = match by_id {
+            Some(_) => ids.len() == 1,
+            None => {
+                let mut names = all().filter(|it| ids.contains(&it.id));
+                !ids.is_empty() && names.all(|it| it.name.to_lowercase() == lower)
+            }
+        };
+        sure.then(|| ids.into_iter().cloned().collect())
+    }
+
+    /// The work types on this level.
+    fn types_at(&self, by: Comparison, value: &Value) -> Option<HashSet<Arc<str>>> {
+        let wanted: i64 = whole_number(text(value)?)?;
+        let list = self.known(&self.names.work_types, "issuetype")?;
+        let mut found = HashSet::new();
+        for it in &list.all {
+            if by.accepts(it.json["hierarchyLevel"].as_i64()?.cmp(&wanted)) {
+                found.insert(it.id.clone());
+            }
+        }
+        Some(found)
+    }
+
+    /// A work item by key or id. One that isn't here can have another key now, or isn't copied.
+    fn work_item(&self, value: &Value) -> Result<&'a Facts, NotLocal> {
+        let found = text(value).and_then(|text| {
+            let by_key = self.index.by_key(&text.to_uppercase());
+            by_key.or_else(|| {
+                let id: u64 = text.parse().ok()?;
+                // Jira doesn't take `010139` or `+10139` for an id.
+                self.index.item(id).filter(|_| id.to_string() == text)
+            })
+        });
+        found.ok_or_else(|| NotLocal { part: part(value) })
+    }
+
+    /// The children of an epic and their sub-tasks. `None` above the level of epics, because
+    /// we haven't seen what Jira does there.
+    fn family(&self, item: &Facts) -> Option<Vec<u64>> {
+        let kind = self.names.work_types.by_id(&item.first("issuetype")?.id)?;
+        if kind.json["hierarchyLevel"].as_i64()? > 1 {
+            return None;
+        }
+        let children = self.index.children(item.id);
+        let all = children.iter().flat_map(|child| {
+            let below = self.index.children(*child).iter().copied();
+            below.chain([*child])
+        });
+        Some(all.collect())
+    }
+
+    /// A number, time or day to compare with.
+    fn point(&self, kind: Kind, value: &Value) -> Result<Point, NotLocal> {
+        let point = || {
+            if kind == Kind::Number {
+                let text = text(value)?;
+                // `parse` would also take `1e6`, `inf` and `+1`.
+                let plain = text
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'.' | b'-'));
+                return plain
+                    .then(|| text.parse().ok())
+                    .flatten()
+                    .map(Point::Number);
+            }
+            let clock = self.clock.as_ref()?;
+            let (at, timed) = match value {
+                Value::Function { name, args } => (clock.function(name, args)?, false),
+                value => {
+                    let moment = clock.written(text(value)?)?;
+                    (moment.at, moment.timed)
+                }
+            };
+            match kind {
+                Kind::Time => Some(Point::Time(at)),
+                _ if timed => None,
+                _ => Some(Point::Day(clock.day(at))),
+            }
+        };
+        point().ok_or_else(|| NotLocal { part: part(value) })
+    }
+
+    /// `NOT filter = a` turns the query of the filter around, and `filter != a` its result.
+    fn filters(
+        &mut self,
+        values: &[&Value],
+        without: bool,
+        not: bool,
+    ) -> Result<Condition, NotLocal> {
+        let turned = not && !without;
+        let lent = self.lent.len();
+        let mut parts = Vec::new();
+        for value in values {
+            let unknown = || NotLocal { part: part(value) };
+            let names = self.names;
+            let filter = text(value).and_then(|text| names.filters.find_one(text));
+            let filter = filter.ok_or_else(unknown)?;
+            self.filters += 1;
+            if self.open_filters.contains(&filter.id) || self.filters > MOST_FILTERS {
+                return Err(unknown());
+            }
+            let query = filter.json["jql"].as_str().and_then(|jql| parse(jql).ok());
+            let query = query.ok_or_else(unknown)?;
+            self.open_filters.push(filter.id.clone());
+            parts.push(match &query.clause {
+                Some(clause) => self.clause(clause, turned)?,
+                None if turned => Condition::Any(Vec::new()),
+                None => Condition::All(Vec::new()),
+            });
+            self.open_filters.pop();
+            if !query.order.is_empty() && !self.lent.contains(&query.order) {
+                self.lent.push(query.order);
+            }
+        }
+        if without {
+            self.lent.truncate(lent);
+        }
+        Ok(match (without, not) {
+            (false, false) | (true, true) => Condition::Any(parts),
+            (false, true) => Condition::All(parts),
+            (true, false) => Condition::Without(Box::new(Condition::Any(parts))),
+        })
+    }
+
+    /// A query without `ORDER BY` takes over that of its filters, if they all have the same or
+    /// none.
+    fn lent_order<'o>(&self, lent: &'o [Vec<Order>]) -> Result<&'o [Order], NotLocal> {
+        let [first, others @ ..] = lent else {
+            return Ok(&[]);
+        };
+        if others.is_empty() {
+            return Ok(first);
+        }
+        // We haven't seen whether `Rank` and `rank ASC` are the same to Jira.
+        let meaning = |order: &[Order]| -> Result<Vec<_>, NotLocal> {
+            let each = order.iter().map(|order| {
+                let (_, down) = self.sort_by(&order.field)?;
+                let field = self.names.field(&order.field).map(|(id, _)| id);
+                Ok((field, order.descending.unwrap_or(down)))
+            });
+            each.collect()
+        };
+        for other in others {
+            if meaning(first)? != meaning(other)? {
+                return Ok(&[]);
+            }
+        }
+        not_local("ORDER BY")
+    }
+
+    /// Also tells whether it goes down when the query doesn't say.
+    fn sort_by(&self, name: &str) -> Result<(SortBy, bool), NotLocal> {
+        self.sorting(name)
+            .ok_or_else(|| NotLocal { part: name.into() })
+    }
+
+    fn sorting(&self, name: &str) -> Option<(SortBy, bool)> {
+        let names = self.names;
+        let (field, kind) = names.field(name)?;
+        let places = |list: &List, sign: i64| {
+            let list = self.known(list, &field)?;
+            let places = list.all.iter().zip(0..);
+            let places = places.map(|(it, at)| (it.id.clone(), sign * at));
+            Some(SortBy::Place(field.clone(), places.collect()))
+        };
+        Some(match (&*field, kind) {
+            ("created" | "updated" | "resolutiondate" | "duedate", _) => {
+                (SortBy::Value(field), true)
+            }
+            (_, Kind::Priority) => (places(&names.priorities, -1)?, true),
+            (_, Kind::Status) => (places(&names.statuses, 1)?, true),
+            (_, Kind::WorkType) => (SortBy::Place(field, self.types_by_name()?), true),
+            (_, Kind::Key) => (SortBy::Key, false),
+            (_, Kind::Summary) => (SortBy::Value(field), false),
+            // We haven't seen how Jira sorts several people.
+            ("assignee", _) => {
+                let people = self.index.ids_in(&field).map(|id| (id.clone(), 0));
+                let people: HashMap<_, _> = people.collect();
+                if people.len() > 1 {
+                    return None;
+                }
+                (SortBy::Place(field, people), false)
+            }
+            (_, Kind::Rank) => {
+                let types = self.known(&names.work_types, "issuetype")?.all.iter();
+                let subtask_types = types.filter(|it| is_subtask(it)).map(|it| it.id.clone());
+                let subtask_types = subtask_types.collect();
+                let by = SortBy::Rank {
+                    field,
+                    subtask_types,
+                };
+                (by, false)
+            }
+            _ => return None,
+        })
+    }
+
+    /// The place of each work type by name. We haven't seen whether Jira takes the translated
+    /// name, so this is `None` when that makes a difference.
+    fn types_by_name(&self) -> Option<HashMap<Arc<str>, i64>> {
+        let used = self.index.ids_in("issuetype");
+        let used = used.map(|id| self.names.work_types.by_id(id));
+        let mut used: Vec<_> = used.collect::<Option<_>>()?;
+        used.sort_by_key(|it| &it.names);
+        let mut places = HashMap::new();
+        let mut place = 0;
+        for (at, it) in used.iter().enumerate() {
+            if let Some(before) = at.checked_sub(1).map(|at| used[at]) {
+                let order = before.names.cmp(&it.names);
+                if order != before.shown.to_lowercase().cmp(&it.shown.to_lowercase()) {
+                    return None;
+                }
+                place += i64::from(order.is_ne());
+            }
+            places.insert(it.id.clone(), place);
+        }
+        Some(places)
+    }
+}
+
+/// Functions that stand for several things.
+const LISTS: [&str; 9] = [
+    "openSprints",
+    "closedSprints",
+    "futureSprints",
+    "releasedVersions",
+    "unreleasedVersions",
+    "standardWorkTypes",
+    "subtaskWorkTypes",
+    "standardIssueTypes",
+    "subTaskIssueTypes",
+];
+
+fn is_subtask(work_type: &Thing) -> bool {
+    work_type.json["subtask"] == true
+}
+
+fn text(value: &Value) -> Option<&str> {
+    match value {
+        Value::Word(text) | Value::Quoted(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// Such as `5b10a2844c20165700ede21a` or `70121:00000000-0000-4000-8000-000000000000`.
+/// In capitals it can still be someone we know.
+fn is_account_id(text: &str) -> bool {
+    let plain = |text: &str, also: &str| {
+        let mut chars = text.chars();
+        chars.all(|c| matches!(c, '0'..='9' | 'a'..='f') || also.contains(c))
+    };
+    match text.split_once(':') {
+        None => text.len() == 24 && plain(text, ""),
+        Some((start, id)) => {
+            let number = !start.is_empty() && start.bytes().all(|byte| byte.is_ascii_digit());
+            number && id.len() == 36 && plain(id, "-")
+        }
+    }
+}
+
+/// `None` for `01` and `-0`: Jira finds nothing with those.
+fn whole_number(text: &str) -> Option<i64> {
+    let number: i64 = text.parse().ok()?;
+    (number.to_string() == text).then_some(number)
+}
+
+fn turned(op: Op, not: bool) -> Comparison {
+    match (op, not) {
+        (Op::Less, false) | (Op::AtLeast, true) => Comparison::Less,
+        (Op::More, false) | (Op::AtMost, true) => Comparison::More,
+        (Op::AtMost, false) | (Op::More, true) => Comparison::AtMost,
+        _ => Comparison::AtLeast,
+    }
+}

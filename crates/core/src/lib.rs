@@ -3,6 +3,7 @@
 pub mod adf;
 pub mod api;
 pub mod facts;
+pub mod jql;
 pub mod model;
 pub mod session;
 pub mod site;

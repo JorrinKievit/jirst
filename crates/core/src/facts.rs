@@ -33,7 +33,7 @@ const LEFT_OUT: [&str; 10] = [
 ];
 
 /// Something with an id: a status, person, sprint or option. A label has its text in both.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Named {
     #[serde(rename = "i")]
     pub id: Arc<str>,
@@ -191,14 +191,14 @@ impl Facts {
         self.first("parent")?.id.parse().ok()
     }
 
-    /// Every id in every field that has them.
-    fn ids(&self) -> impl Iterator<Item = (&Arc<str>, &Arc<str>)> {
+    /// Everything with an id, with the field it is in.
+    fn named(&self) -> impl Iterator<Item = (&Arc<str>, &Named)> {
         self.fields.iter().flat_map(|(field, fact)| {
             let items: &[Named] = match fact {
                 Fact::Items(items) => items,
                 _ => &[],
             };
-            items.iter().map(move |item| (field, &item.id))
+            items.iter().map(move |item| (field, item))
         })
     }
 }
@@ -251,8 +251,8 @@ pub struct Index {
     keys: HashMap<Arc<str>, u64>,
     /// By parent, lowest id first.
     children: HashMap<u64, Vec<u64>>,
-    /// Per field, how many times an id is used.
-    uses: HashMap<Arc<str>, HashMap<Arc<str>, u32>>,
+    /// Per field, how many times something is used.
+    uses: HashMap<Arc<str>, HashMap<Named, u32>>,
     /// One copy of every id and name.
     // ponytail: texts nobody uses any more stay until the next start.
     texts: HashSet<Arc<str>>,
@@ -296,9 +296,15 @@ impl Index {
         self.items.values()
     }
 
-    /// Every id that some work item has in this field, such as all its sprints.
-    pub fn ids_in(&self, field: &str) -> impl Iterator<Item = &Arc<str>> {
+    /// Everything that some work item has in this field, such as all its sprints. Something that
+    /// was renamed comes once per name, because old work items keep the old one.
+    pub fn named_in(&self, field: &str) -> impl Iterator<Item = &Named> {
         self.uses.get(field).into_iter().flat_map(HashMap::keys)
+    }
+
+    /// The ids of [`Index::named_in`].
+    pub fn ids_in(&self, field: &str) -> impl Iterator<Item = &Arc<str>> {
+        self.named_in(field).map(|named| &named.id)
     }
 
     fn put(&mut self, mut facts: Facts) {
@@ -316,9 +322,9 @@ impl Index {
                 }
             }
         }
-        for (field, id) in facts.ids() {
-            let ids = self.uses.entry(field.clone()).or_default();
-            *ids.entry(id.clone()).or_default() += 1;
+        for (field, named) in facts.named() {
+            let uses = self.uses.entry(field.clone()).or_default();
+            *uses.entry(named.clone()).or_default() += 1;
         }
         if let Some(parent) = facts.parent() {
             let children = self.children.entry(parent).or_default();
@@ -339,13 +345,13 @@ impl Index {
         {
             children.retain(|child| *child != id);
         }
-        for (field, id) in facts.ids() {
-            if let Some(ids) = self.uses.get_mut(field)
-                && let Some(count) = ids.get_mut(id)
+        for (field, named) in facts.named() {
+            if let Some(uses) = self.uses.get_mut(field)
+                && let Some(count) = uses.get_mut(named)
             {
                 *count -= 1;
                 if *count == 0 {
-                    ids.remove(id);
+                    uses.remove(named);
                 }
             }
         }

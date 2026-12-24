@@ -31,7 +31,7 @@ This is the second of three plans for part 1. It covers feature map rows F006, F
 
 ## What Jira really does
 
-Measured on the test site on 2026-12-24, with `jql/match`, `jql/parse` and `search/jql`. The spaces BTWO, BTWS, BTWT and BTWK there hold the made-up data of block B02. Leave them: the tests against Jira use them.
+Measured on the test site on 2026-12-24, with `jql/match`, `jql/parse` and `search/jql`. The spaces BTWO, BTWS, BTWT and BTWK there hold the made-up data of block B02, and BELV with the fields and filters that start with "B11" that of B11. Leave them: the tests against Jira use them. `crates/core/src/jql/answers.json` has Jira's answers to almost 700 queries.
 
 **Matching**
 
@@ -48,23 +48,28 @@ Measured on the test site on 2026-12-24, with `jql/match`, `jql/parse` and `sear
 - `sprint = "BTWS"` finds every sprint with that in its name.
 - `statusCategory` takes the ids 2, 4 and 3, the keys `new`, `indeterminate` and `done`, and the names `To Do`, `In Progress` and `Done`.
 - `resolution = Unresolved` is the same as `resolution is EMPTY`.
+- `fixVersion = 10000` finds the version with that id and the one with that name. `filter = 10001` takes the name first. `sprint = 2` takes only the id, and `sprint = "2"` also looks in the names.
+- With several statuses, work types or components of one name, other capitals sometimes find only one of them. `type = Bug` found one that `type = bug` missed.
+- `releasedVersions()` and `unreleasedVersions()` leave out archived versions. On custom version fields they often find nothing. `sprint = openSprints()` finds nothing either, only `in` works.
+- `filter != X` gives everything that X doesn't, also with empty fields. `NOT filter = X` turns the query of X around.
+- The API leaves a custom field out of a work item that doesn't use it. JQL still finds the value it had.
 
 **Dates**
 
 - Times are in the time zone of the account (`timeZone` in `myself`).
 - `"2026-12-24"` is midnight at the start of that day. Also valid: `/` for `-`, a time as `HH:mm`, and one digit for month, day or hour.
-- Relative: an optional sign and one or more of `w`, `d`, `h`, `m`, such as `-4w 2d`, with or without quotes. Other units are invalid.
+- Relative: an optional `-` and one or more of `w`, `d`, `h`, `m`, such as `"-4w 2d"`. The `-` counts for all of them. With `+` or without the space it is invalid. `-61d` is exactly 61 times 24 hours, also when the clock changed in between.
 - Date fields such as `due` compare whole days: `due <= "71h"` takes the day it is in 71 hours. A due date with a time in it is invalid.
-- `startOfDay("-1")` counts in its own unit. In functions, `M` is months and `m` is minutes, and `y` works too. `endOf...` is one millisecond before the next period.
+- `startOfDay("-1")` counts in its own unit, on the calendar. In functions, `M` is months and `m` is minutes, `y` and `"+1"` work too, and there is only one number. The start or end comes first: `startOfDay(20h)` is 20:00 today. `startOfHour` doesn't exist. `endOf...` is one millisecond before the next period.
 - The first day of the week is a site setting that the API doesn't give. It was Sunday on the test site.
 
 **Order**
 
 - Without a direction, `created`, `updated`, `resolved`, `due`, `priority`, `status` and `type` go down. `key`, `summary`, `assignee` and `Rank` go up.
 - Empty comes last going up and first going down.
-- Priority and status sort by their place in Jira's list, type and assignee by name. The last tiebreak is always the highest id first.
-- `Rank` puts sub-tasks right after their parent, in their own rank order.
-- An unknown field after `ORDER BY` is ignored. A query without `ORDER BY` gives the newest first.
+- Priority and status sort by their place in Jira's list, type by name. The site has only one person, so we don't know how several assignees sort. The last tiebreak is always the key, from high to low. Summaries sort by character without regard to case, so `é` comes after `z`.
+- `Rank` puts sub-tasks right after their parent, in their own rank order, also when the parent isn't in the results.
+- An unknown field after `ORDER BY` is ignored. A query without `ORDER BY` gives the highest key first, unless it uses a filter with one. Then it takes that order, if all filters in it that have an order have the same.
 
 **Boards**
 
@@ -79,9 +84,10 @@ Measured on the test site on 2026-12-24, with `jql/match`, `jql/parse` and `sear
 
 - **Rank isn't fetched again when a board opens.** A new rank changes `updated`, so sync already brings it in.
 - **A reopened sprint** counts as closed until its board is opened or one of its work items changes. Asking for every closed sprint would cost too many requests.
-- **A renamed option of a custom field** keeps its old name here until its work items change. The API has no single list of them.
+- **A renamed person or option of a custom field** keeps its old name here until its work items change. The API has no single list of them. While both names are around, the query goes to Jira.
 - **`space` works only where Jira knows it.** The design has it next to `project` everywhere. We take the names from the site, so we never answer a query that Jira itself wouldn't.
 - **Version order (`fixVersion < 2.0`), sprint names, resolution names, votes and time tracking go to Jira.** Ids, `openSprints()` and `Unresolved` are answered locally.
+- **Hidden values aren't found.** If a custom field isn't used for a work type any more, JQL still finds the old value. The API doesn't show it, so we can't know. `compare_jql` leaves such work items out and prints how many.
 - **"Only mine" and "Recently updated" are custom filters of the board**, as in Jira. Team-managed boards don't have them.
 - **Sub-tasks are shown in the card of their parent** on boards with one space, and as cards of their own on boards with several. Jira does this since the new board view. A setting per board changes it.
 - **Finished work is hidden 14 days after its last change**, as Jira's help describes for kanban boards. Any edit starts the 14 days again. Scrum boards don't hide it.
@@ -139,6 +145,8 @@ impl Index {
     pub fn iter(&self) -> impl Iterator<Item = &Facts>;
     /// Every id that some work item has in this field, such as all its sprints.
     pub fn ids_in(&self, field: &str) -> impl Iterator<Item = &Arc<str>>;   // by field id, for any field with items
+    /// The same with names. Something that was renamed comes once per name, in `ids_in` too.
+    pub fn named_in(&self, field: &str) -> impl Iterator<Item = &Named>;
 }
 
 // sync.rs
@@ -218,21 +226,28 @@ impl Client {
 - Produces:
 
 ```rust
-pub fn parse(text: &str) -> Result<Query, JqlError>;             // JqlError { at: usize, message: String }
+pub fn parse(text: &str) -> Result<Query, JqlError>;             // JqlError { at: usize, message: &'static str }
 pub struct Query { pub clause: Option<Clause>, pub order: Vec<Order> }
 /// What names in a query refer to. Made from the references in the store.
-pub struct Names { /* fields, statuses, work types, priorities, versions, components, sprints, filters, chosen spaces, account id, zone, week */ }
+pub struct Names { /* fields, statuses, work types, priorities, versions, components, sprints, filters, spaces, account id, zone, week */ }
 impl Names { pub fn load(store: &Store, account_id: &str) -> Result<Names, StoreError>; }
 /// Jirst can't answer this. `part` is the piece that Jira has to look at, such as `membersOf()`.
 pub struct NotLocal { pub part: String }
 impl Query { pub fn bind(&self, names: &Names, index: &Index, now: DateTime<Utc>) -> Result<Bound, NotLocal>; }
 impl Bound {
-    pub fn matches(&self, item: &Facts, index: &Index) -> bool;
-    pub fn compare(&self, a: &Facts, b: &Facts, index: &Index) -> Ordering;
+    pub fn matches(&self, item: &Facts) -> bool;
+    /// Going through all sort keys once is much faster than comparing two work items at a time.
+    pub fn sort(&self, items: &mut Vec<&Facts>, index: &Index);
+}
+
+// api.rs
+impl Client {
+    /// The sub-filter and custom filters of a board. For `compare_jql`; B12 reads all settings.
+    pub fn board_queries(&self, board_id: &str) -> Result<Vec<String>, ApiError>;
 }
 ```
 
-- [ ] **Step 1: Write the failing parser tests**
+- [x] **Step 1: Write the failing parser tests**
 
 ```rust
 #[test] fn binds_and_before_or() {
@@ -255,9 +270,9 @@ impl Bound {
 
 `reads_every_operator` covers `=`, `!=`, `<`, `>`, `<=`, `>=`, `~`, `!~`, `in`, `not in`, `is`, `is not`, `was`, `changed` and their predicates, field names in quotes, `cf[10041]`, `Name[Type]`, nested lists, functions with and without arguments, `null`, and `ORDER BY` alone. `EMPTY` in quotes is a normal value. `deep_nesting_is_an_error` gives 10,000 opening brackets and expects an error, not a crash.
 
-- [ ] **Step 2: Implement the parser** by hand, recursive descent, at most 200 levels deep. No parser library.
+- [x] **Step 2: Implement the parser** by hand, recursive descent, at most 100 levels deep, together with the filters in it. No parser library.
 
-- [ ] **Step 3: Write the failing matching tests.** One table test, `answers_like_jira`, with the queries and answers under "What Jira really does". Its data is a copy of the 18 made-up work items in BTWO and BTWS. Get the expected keys once from `jql/match` with a fixed list of at least 120 queries. Store the queries, the keys and the time of asking, which is `now` in the test. Replace the account id and name with a made-up person before anything goes into the repo. Next to it:
+- [x] **Step 3: Write the failing matching tests.** One table test, `answers_like_jira`, with the queries and answers under "What Jira really does". Its data is a copy of the 38 made-up work items in BTWO, BTWS and BELV. Get the expected keys once from `jql/match` with a fixed list of at least 120 queries. Store the queries, the keys and the time of asking, which is `now` in the test. Replace the account id and name with a made-up person before anything goes into the repo. Next to it:
 
 | Test | Asserts |
 |---|---|
@@ -272,31 +287,37 @@ impl Bound {
 | `renamed_component` | after a rename the new name matches and the old one is `NotLocal`, without a change to the work item |
 | `sorts_like_jira` | the orders under "Order", with empty fields, ties and sub-tasks |
 
-- [ ] **Step 4: Implement `bind`.** Move `NOT` inward first, as described above. `NotLocal` for:
+- [x] **Step 4: Implement `bind`.** Move `NOT` inward first, as described above. `NotLocal` for:
   - a field that isn't in `clauseNames` of `/field`, except `parentEpic`, `filter` with its aliases, and `hierarchyLevel`, which aren't listed there;
   - `~`, `!~`, `was`, `changed`, and every function outside `currentUser`, `now`, `startOf...`, `endOf...`, `openSprints`, `closedSprints`, `futureSprints`, `releasedVersions`, `unreleasedVersions`, `standardWorkTypes`, `subtaskWorkTypes` and the old names of the last two (`standardIssueTypes`, `subTaskIssueTypes`);
   - a status, work type, priority, space, version, component, person or option that we can't find; a person looked up by email; sprint and resolution names always;
   - anything with a date while the time zone is unknown, and `startOfWeek` and `endOfWeek` while the first day of the week is;
-  - a function about sprints or versions while `Index::ids_in` has an id that `Names` doesn't;
+  - any name or function of a status, work type, priority, space, version, component or sprint while `Index::ids_in` has an id that `Names` doesn't;
+  - a value that is the id of one and the name of another, and a name that several have in other capitals than the query;
+  - a person whose name changed or that two people have;
+  - `=` and `!=` with a function that stands for several, such as `openSprints()`, and any function on a custom version field;
+  - `is` with anything but `EMPTY`, and `=` with a list;
+  - `parentEpic` of something above the level of epics;
+  - `endOfMonth` with months that ends before the last day, and a time that the clock skips or has twice;
   - a key or id of a work item in `key`, `parent` or `parentEpic` that the index doesn't have: it can be an old key, or a work item that isn't copied;
   - `is EMPTY` and `is not EMPTY` on `parentEpic`, `project`, `key` and `hierarchyLevel`;
-  - `<` and `>` on anything but dates, numbers, keys and priorities;
+  - `<` and `>` on anything but dates, numbers, keys, priorities and `hierarchyLevel`;
   - two fields with the same name, unless `Name[Type]` picks one;
-  - a field type not in this list: status, statusCategory, issuetype, priority, resolution, project, assignee, reporter, creator, version, component, labels, created, updated, resolved, due, parent, key, hierarchyLevel, sprint, and custom fields of type user, version, label, option, option list, number, date and datetime. So `timespent` and the other time tracking fields, `votes`, `watchers` and `lastViewed` go to Jira;
+  - a field type not in this list: status, statusCategory, issuetype, priority, resolution, project, assignee, reporter, creator, version, component, labels, created, updated, resolved, due, parent, key, hierarchyLevel, sprint, and Jira's own custom fields of type user, version, label, option, option list, number, date and datetime. Custom fields of apps can have values that Jira finds in another way than it shows them. So `timespent` and the other time tracking fields, `votes`, `watchers` and `lastViewed` go to Jira;
   - an invalid date or an operator the field doesn't have;
-  - `ORDER BY` with a field outside `Rank`, `created`, `updated`, `resolved`, `due`, `priority`, `status`, `type`, `key`, `summary`, `assignee`.
+  - `ORDER BY` with a field outside `Rank`, `created`, `updated`, `resolved`, `due`, `priority`, `status`, `type`, `key`, `summary`, `assignee`, and `assignee` while several people have work items.
 
-  Labels need no lookup: they can't be renamed, so a label that no stored work item has matches nothing. Statuses, work types, priorities, spaces, versions and components are looked up in `Names` and compared by id, because the names inside work items can be old or translated. People and options are looked up in the index.
+  Labels need no lookup: they can't be renamed, so a label that no stored work item has matches nothing. Statuses, work types, priorities, spaces, versions and components are looked up in `Names` and compared by id, because the names inside work items can be old or translated. People and options are looked up in the index. An account id that isn't there finds nothing, and so does any option of a field that is empty everywhere.
 
-- [ ] **Step 5: Implement matching and sorting.** Sprint states and released versions come from `Names`, not from the work item, because the state in there can be old.
+- [x] **Step 5: Implement matching and sorting.** Sprint states and released versions come from `Names`, not from the work item, because the state in there can be old.
 
-- [ ] **Step 6: Compare with Jira.** `compare_jql.rs` opens a copy made by `copy_site.rs`, or makes one, and only reads from Jira. For every query of `answers_like_jira`, every saved filter, sub-filter and custom filter on the site, it asks `jql/match` about up to 200 work items: 50 ids and 10 queries per request, waiting when Jira says so. It puts the signed-in account in place of the made-up person. It prints per query "same", "goes to Jira", or the number of differences, never keys or text from Jira. It exits with an error if there is a difference, or if a query of `answers_like_jira` that we answer in the test goes to Jira here.
+- [x] **Step 6: Compare with Jira.** `compare_jql.rs` makes a copy in a temporary folder, as `copy_site.rs` does, and only reads from Jira. For every query of `answers_like_jira`, every saved filter, sub-filter and custom filter on the site, it asks `jql/match` about up to 200 work items: 50 ids and 10 queries per request, waiting when Jira says so. It puts the signed-in account in place of the made-up person. It prints per query "same", "goes to Jira", or the number of differences, never keys or text from Jira. It exits with an error if there is a difference, or if a query of `answers_like_jira` that we answer in the test goes to Jira here.
 
 Run: `JIRST_SITE=example JIRST_EMAIL="$(cat ~/.config/jirst/test-email)" JIRST_TOKEN_FILE=~/.config/jirst/test-token cargo run -p jirst-core --example compare_jql`. Expected: no differences.
 
-- [ ] **Step 7: Measure.** `cargo bench` isn't set up and isn't needed: an ignored test `ten_thousand_in_time` matches and sorts 10,000 generated work items with a query of five clauses. Run with `--release -- --ignored`. Expected: under 5 ms.
+- [x] **Step 7: Measure.** `cargo bench` isn't set up and isn't needed: an ignored test `ten_thousand_in_time` matches and sorts 10,000 generated work items with a query of five clauses. Run with `--release -- --ignored`. Expected: under 5 ms.
 
-- [ ] **Step 8: Run all tests. Commit:** `feat: JQL engine`. Set F006 and F007 to `done`.
+- [x] **Step 8: Run all tests. Commit:** `feat: JQL engine`. Set F006 and F007 to `done`.
 
 ---
 
@@ -346,7 +367,8 @@ pub struct Lane { pub id: String, pub title: String, pub item: Option<u64>, pub 
 pub struct Card { pub id: u64, pub subtasks: Vec<u64>, pub parent_key: Option<Arc<str>>, pub colour: Option<CardColour> }
 pub enum Note { AnsweredByJira { part: String, at: DateTime<Utc> }, BacklogUnknown,
     NeedsJira { jql: String, part: String }, Refused { jql: String, message: String },   // jql is "" for the board's own filter
-    EpicsLeftOut { count: usize }, OnlyCopiedSpaces, NotCopied { count: usize } }
+    EpicsLeftOut { count: usize }, OnlyCopiedSpaces, NotCopied { count: usize },
+    HiddenValues { field: String } }                             // a query looks at this custom field, see "Different from the design"
 
 pub enum CardColour { Red, Orange, Yellow, Green, Teal, Blue, LightBlue, Purple, Grey }
 pub enum Colours { Off }                                         // task 5 adds the rest
@@ -390,13 +412,14 @@ Only the sync thread talks to Jira. It already waits when Jira asks for that, st
 | `query_needs_jira` | an unknown part of the board's own filter gives `NeedsJira` and no cards; with a stored answer `AnsweredByJira` and those cards; a sub-filter, custom filter or swimlane query without an answer hides or groups nothing and gives `NeedsJira`; a filter that is off gives no note; a query that `parse` can't read goes to Jira too |
 | `query_that_jira_refuses` | `Refused` with Jira's message; the query hides nothing, and the other queries work |
 | `spaces_that_arent_copied` | with chosen spaces every board has `OnlyCopiedSpaces`; ids in an answer that the index doesn't have give `NotCopied` with their number |
+| `hidden_values` | one `HiddenValues` per custom field that a query on the board looks at, and none for Jira's own fields such as `status`. `Bound` has to tell which fields those are |
 | `asks` | every query that is on and that Jira has to answer is in `asks`, once, also when an answer is stored |
 | `unreadable_filter` | `filter: None` uses the answer for `""` |
 | `swimlanes` | each kind of lane, in the order below, with empty lanes left out |
 
 Lane order: assignees and spaces by name with "Unassigned" last; epics and stories by rank, then "Work items without parent" and "Other work items"; priorities high to low; queries as listed, each card in the first that matches, then "Everything else". For `Stories`, sub-tasks are cards and their parent is the title of the lane.
 
-- [ ] **Step 2: Implement `build`.** It is a pure function: no store, no clock. Bind each query once per call.
+- [ ] **Step 2: Implement `build`.** It is a pure function: no store, no clock. Bind each query once per call. `Names` doesn't have the chosen spaces yet. Add them for `OnlyCopiedSpaces`.
 
 - [ ] **Step 3: Write the failing tests for `refresh_board` and `ask_jira`**
 
