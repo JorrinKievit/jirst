@@ -2,7 +2,7 @@
 
 The owner wants Jirst to be pretty, built with Emil Kowalski's design skills. Jira decides the layout, words, shortcuts and behaviour. How it looks and feels is ours.
 
-The skills are in `~/.config/jirst/skills/<name>/SKILL.md`. Read them from there, including the ones marked for people only. They are paid course material: keep the files and quotes from them out of this repo.
+The skills are in `.agents/skills`, also reachable as `.claude/skills`. Some can only be started by a person: read their `SKILL.md` directly. They are paid course material, so before this repo goes public they have to be removed, from its history too.
 
 ## Per screen
 
