@@ -5,12 +5,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 home=$(cd /mnt/c && wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null </dev/null | tr -d '\r')")
 mkdir -p "$home/jirst-build" "$HOME/.cache/jirst"
+here=$PWD
 slot=
-for n in 1 2 3; do
-  exec 9>"$HOME/.cache/jirst/win-$n.lock"
-  if flock -n 9; then slot=$n; break; fi
+# A folder this worktree used last comes first, because its Jirst is still built there.
+for folders in mine all; do
+  for n in 1 2 3; do
+    [[ $folders == all || $(cat "$HOME/.cache/jirst/win-$n.worktree" 2>/dev/null) == "$here" ]] || continue
+    exec 9>"$HOME/.cache/jirst/win-$n.lock"
+    if flock -n 9; then slot=$n; break 2; fi
+  done
 done
 if [[ -z $slot ]]; then slot=1; exec 9>"$HOME/.cache/jirst/win-1.lock"; flock 9; fi
+echo "$here" >"$HOME/.cache/jirst/win-$slot.worktree"
 dest="$home/jirst-build/$slot"
 mkdir -p "$dest"
 # Compares contents and gives changed files a new time. Copying the old times would

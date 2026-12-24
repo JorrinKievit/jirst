@@ -962,28 +962,32 @@ mod tests {
 
     #[test]
     fn bad_board_during_the_first_copy() {
-        for status in [400, 403, 404, 500] {
-            for known in [false, true] {
-                let mut s = setup(250);
-                s.add_board(2, "kanban");
-                if known {
-                    s.syncer.refresh_board("2").unwrap();
-                    s.events();
+        std::thread::scope(|scope| {
+            for status in [400, 403, 404, 500] {
+                for known in [false, true] {
+                    scope.spawn(move || {
+                        let mut s = setup(250);
+                        s.add_board(2, "kanban");
+                        if known {
+                            s.syncer.refresh_board("2").unwrap();
+                            s.events();
+                        }
+                        s.fake
+                            .set_answer(&board(2, "configuration"), status, json!({}));
+                        let slot = s.syncer.boards.slot.clone();
+                        s.fake.before_page(1, move |_| {
+                            *slot.lock().unwrap() = Some(Some(open_board(2, &[], &[])));
+                        });
+                        s.fake.forget_requests();
+                        s.syncer.first_copy(Utc::now).unwrap();
+                        assert_eq!(s.syncer.store.work_item_count().unwrap(), 250);
+                        assert_eq!(s.events(), ["2 failed"], "{status}");
+                        assert_eq!(s.count("/configuration"), 1);
+                        assert_eq!(s.settings(2).is_some(), known);
+                    });
                 }
-                s.fake
-                    .set_answer(&board(2, "configuration"), status, json!({}));
-                let slot = s.syncer.boards.slot.clone();
-                s.fake.before_page(1, move |_| {
-                    *slot.lock().unwrap() = Some(Some(open_board(2, &[], &[])));
-                });
-                s.fake.forget_requests();
-                s.syncer.first_copy(Utc::now).unwrap();
-                assert_eq!(s.syncer.store.work_item_count().unwrap(), 250);
-                assert_eq!(s.events(), ["2 failed"], "{status}");
-                assert_eq!(s.count("/configuration"), 1);
-                assert_eq!(s.settings(2).is_some(), known);
             }
-        }
+        });
     }
 
     #[test]

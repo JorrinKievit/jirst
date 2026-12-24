@@ -1590,30 +1590,37 @@ mod tests {
             "2026-12-20T22:59:00Z",
             "2026-03-29T12:00:00Z",
         ];
-        for (start, created) in [
-            (Sun, "2026-12-14T12:00:00.000+0100"),
-            (Mon, "2025-11-30T12:00:00.000+0100"),
-            (Sat, "2025-07-04T21:59:00.000+0200"),
-            (Fri, "2026-12-14T02:00:00.000+0100"),
-        ] {
-            for (now, day) in nows
-                .iter()
-                .flat_map(|now| (0..7).map(move |day| (now, day)))
-            {
-                let now = now.parse::<DateTime<Utc>>().unwrap() + Age::days(day);
-                let mut old = item(1, Age::zero());
-                old["fields"]["created"] = json!(created);
-                // Too close to midnight to trust.
-                let mut late = item(2, Age::zero());
-                late["fields"]["created"] = json!("2026-12-14T23:59:00.000+0100");
-                let mut s = setup(vec![old, late]);
-                s.syncer.first_copy(Utc::now).unwrap();
-                s.fake.set_week(start, now);
-                s.syncer.find_week_start(now).unwrap();
-                assert_eq!(s.syncer.store.week_start().unwrap(), Some(start), "{now}");
-                assert_eq!(count(&s, "jql/match"), 1);
+        let check = |start, created: &str, now: DateTime<Utc>| {
+            let mut old = item(1, Age::zero());
+            old["fields"]["created"] = json!(created);
+            // Too close to midnight to trust.
+            let mut late = item(2, Age::zero());
+            late["fields"]["created"] = json!("2026-12-14T23:59:00.000+0100");
+            let mut s = setup(vec![old, late]);
+            s.syncer.first_copy(Utc::now).unwrap();
+            s.fake.set_week(start, now);
+            s.syncer.find_week_start(now).unwrap();
+            assert_eq!(s.syncer.store.week_start().unwrap(), Some(start), "{now}");
+            assert_eq!(count(&s, "jql/match"), 1);
+        };
+        // Side by side, because 84 local copies one by one take longer than all other tests.
+        std::thread::scope(|scope| {
+            for (start, created) in [
+                (Sun, "2026-12-14T12:00:00.000+0100"),
+                (Mon, "2025-11-30T12:00:00.000+0100"),
+                (Sat, "2025-07-04T21:59:00.000+0200"),
+                (Fri, "2026-12-14T02:00:00.000+0100"),
+            ] {
+                for now in nows {
+                    let now = now.parse::<DateTime<Utc>>().unwrap();
+                    scope.spawn(move || {
+                        for day in 0..7 {
+                            check(start, created, now + Age::days(day));
+                        }
+                    });
+                }
             }
-        }
+        });
     }
 
     #[test]

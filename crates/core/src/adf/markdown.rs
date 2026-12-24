@@ -1236,7 +1236,7 @@ mod tests {
             let times = 1_500;
             format!("{}end{}", open.repeat(times), close.repeat(times))
         };
-        for text in [
+        let texts = [
             "> ".repeat(100) + "end",
             "- ".repeat(100) + "end",
             "1. ".repeat(100) + "end",
@@ -1251,14 +1251,19 @@ mod tests {
             nested("> ", ""),
             nested("- ", ""),
             "**end** ".repeat(LONGEST),
-        ] {
-            let document = from_markdown(&text);
-            let json = document.to_string();
-            assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), document);
-            assert!(json.contains("end"));
-            super::super::read(&document);
-            to_markdown(&document);
-        }
+        ];
+        std::thread::scope(|scope| {
+            for text in texts {
+                scope.spawn(move || {
+                    let document = from_markdown(&text);
+                    let json = document.to_string();
+                    assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), document);
+                    assert!(json.contains("end"));
+                    super::super::read(&document);
+                    to_markdown(&document);
+                });
+            }
+        });
     }
 
     #[test]
