@@ -19,7 +19,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B13 | 1 | The board on screen: task 4 of the same plan. Skills are listed there. From the review of B09: keep the sideways scrollbar of the board visible, because at rest nothing shows there are more columns | F016-F018 | B09, B12 | done |  |
 | B14 | 1 | Filters, swimlanes and card colours: task 5 of the same plan. Skills are listed there | F019-F022, F126 | B13 | review | base B13 |
 | B15 | 1 | Rich text: task 1 of [work items and edits](superpowers/plans/2026-12-24-3-work-items-and-edits.md) | part of F034, F038 | B03 | done |  |
-| B16 | 1 | Pending edits: task 2 of the same plan | part of F008, F023, F024, F035, F036, F038 | B12, B15 | review |  |
+| B16 | 1 | Pending edits: task 2 of the same plan | part of F008, F023, F024, F035, F036, F038 | B12, B15 | review | When it is `done`, delete the old shared build folders `~/.cache/jirst/target-1` to `target-3` |
 | B17 | 1 | Questions to Jira: task 3 of the same plan | part of F023, F034, F035, F036, F038, F039 | B16 | busy | base B16 |
 | B18 | 1 | Work item panel: the rest of task 4 of the same plan. Skills are listed there | F034, F039, F044 | B17, B66, B67 | todo | |
 | B19 | 1 | Change status and assignee: task 5 of the same plan. Skills are listed there | F008, F035, F036 | B17 | todo | |
@@ -46,7 +46,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B34 | 2 | Watch, vote, share and development: task 7 of the same plan. Skills are listed there | F050, F051, F062 | B28, B30, B71 | todo | |
 | B35 | 2 | Clone, move, archive and delete: task 8 of the same plan. Skills are listed there | F052-F055 | B28, B29, B30, B43, B44 | todo | |
 | B36 | 2 | Arrange fields and personal settings: task 9 of the same plan. Skills are listed there | F013, F061 | B28, B30 | todo | |
-| B37 | 2 | Service spaces and Confluence: task 10 of the same plan | F037, F063 | B32, B33, B35, B40, B42 | owner | The owner adds Jira Service Management and Confluence (both have a free plan) to the test site, and then sets this to `todo` |
+| B37 | 2 | Service spaces and Confluence: task 10 of the same plan | F037, F063 | B32, B33, B35, B40, B42 | owner | Confluence is on the test site since 2026-12-25, on the Free plan. Jira Service Management isn't: Atlassian answered "already locked" (409) that night. The orchestrator tries again in the T3 browser, where the owner signed in, with https://www.atlassian.com/try/cloud/signup?bundle=service-collection&edition=free, and sets this to `todo` when it works. Only the Free plan: "Add app" in the administration starts a trial that becomes paid |
 | B71 | 2 | What a card shows, without a screen: steps 1 and 2 of task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md) | part of F025-F027, F028, F062, F077, F132 | B14, B26, B66 | todo | |
 | B38 | 2 | What a card shows: the rest of task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md). Skills are listed there | F025-F027, F132 | B19, B71 | todo | |
 | B39 | 2 | Profile pictures: task 2 of the same plan. Skills are listed there | F127 | B66 | todo | |
@@ -100,7 +100,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B203 | 5 | Format rules: task 4 of the same plan. Skills are listed there | F110 | B202 | todo | |
 | B204 | 5 | Calendar: task 5 of the same plan. Skills are listed there | F111 | B29, B49, B60, B200 | todo | |
 | B205 | 5 | Synced blocks and templates: task 6 of the same plan. Skills are listed there. The test site has no synced block made by Jira, so the design says how to test this | F065 | B42 | todo | |
-| B206 | 5 | Goals and Atlassian projects: task 7 of the same plan. Skills are listed there | F064, F204 | B28, B202 | owner | The owner opens `/goals` and `/projects` on the test site once, signed in as the test account, makes one of each, and then sets this to `todo`. One visit together with B37 |
+| B206 | 5 | Goals and Atlassian projects: task 7 of the same plan. Skills are listed there | F064, F204 | B28, B202 | todo | Goals and Projects are on since 2026-12-25, with "B206 goal" (NTJBTROF-2) and "B206 project" (NTJBTROF-1) |
 | B207 | 5 | Bars, dependencies and drags: task 1 of [timeline](superpowers/plans/2026-12-24-31-timeline.md) | part of F112, F113 | B30, B57, B200 | todo | |
 | B208 | 5 | The timeline on screen: task 2 of the same plan. Skills are listed there | F112, part of F200 | B46, B202, B207 | todo | |
 | B209 | 5 | Dependencies and pictures: task 3 of the same plan. Skills are listed there | F113, part of F201 | B208 | todo | |

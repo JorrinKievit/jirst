@@ -416,7 +416,7 @@ Skills: `emil-surfaces` for the frame, `emil-forms-and-inputs`, `emil-interactio
 
 ### Task 7: Goals and Atlassian projects (B206)
 
-This needs something only the owner can do: open `https://<test site>/goals` and `/projects` once, signed in as the test account, and create one goal and one project there, so the site has both. It is one visit together with what B37 asks. After that the block can start.
+The test site has Goals and Projects since 2026-12-25, with "B206 goal" and "B206 project". What that showed: an administrator turns them on under Apps, Platform experiences, and every person needs access to the apps Goals and Projects. Without access, `goals_goalTypes` gives an empty list and `projects_create` answers "Access Denied" with `success: false`, not an error. A new site has the goal types "Objective" and "Key result".
 
 **Files:** Create `crates/core/src/goals.rs`, `crates/app/src/fields/goals.rs`. Modify `crates/core/src/{api,ask,edits,facts,details,store,fake_jira,lib}.rs`, `crates/core/src/edits/send.rs`, `crates/app/src/fields.rs`
 
