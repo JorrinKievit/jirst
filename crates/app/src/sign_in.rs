@@ -3,10 +3,10 @@
 use std::{collections::BTreeSet, ops::Range};
 
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FontWeight, IntoElement, MouseButton, Render, SharedString,
-    Subscription, Task, UniformListScrollHandle, Window,
+    App, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, MouseButton, Render,
+    SharedString, Subscription, Task, UniformListScrollHandle, Window,
     component::{
-        ActiveTheme, Disableable, Icon, IconName, Sizable,
+        ActiveTheme, Disableable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         form, h_flex,
@@ -15,7 +15,7 @@ use gpui_kit::{
         scroll::ScrollableElement,
         v_flex,
     },
-    div,
+    div, img,
     prelude::*,
     px, uniform_list,
 };
@@ -27,7 +27,13 @@ use jirst_core::{
     sync::LARGE_SITE,
 };
 
-use crate::{Connect, shell::thousands};
+use crate::{
+    Connect,
+    assets::LOGO,
+    shell::thousands,
+    theme::ActiveRoles,
+    ui::{problem, wrong},
+};
 
 const TOKEN_PAGE: &str = "https://id.atlassian.com/manage-profile/security/api-tokens";
 
@@ -195,16 +201,23 @@ fn explain(error: &SessionError, site: &SiteUrl) -> Problem {
 }
 
 impl SignIn {
-    fn field(&self, place: Field) -> form::Field {
+    fn field(&self, place: Field, window: &Window, cx: &App) -> form::Field {
         let (id, name, input) = match place {
             Field::Site => ("site", "Site", &self.site),
             Field::Email => ("email", "Email", &self.email),
             Field::Token => ("token", "API token", &self.token),
         };
+        let problem = self.problem.clone();
+        let problem = problem.filter(|(at, _)| *at == Some(place));
         let control = Input::new(input)
             .id(id)
             .aria_label(name)
             .when(place == Field::Token, |control| control.mask_toggle());
+        let focused = input.focus_handle(cx).is_focused(window);
+        let control = match &problem {
+            Some(_) => wrong(control, focused, cx).into_any_element(),
+            None => control.into_any_element(),
+        };
         let input = input.clone();
         let label = move |_: &mut Window, _: &mut App| {
             let input = input.clone();
@@ -226,8 +239,6 @@ impl SignIn {
                 .child(name)
                 .when(place == Field::Token, |label| label.child(link))
         };
-        let problem = self.problem.clone();
-        let problem = problem.filter(|(at, _)| *at == Some(place));
         form::field()
             .label_fn(label)
             .child(control)
@@ -236,16 +247,16 @@ impl SignIn {
 }
 
 impl Render for SignIn {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let roles = cx.roles();
         let signing_in = self.signing_in.is_some();
         let general = self.problem.clone().filter(|(place, _)| place.is_none());
         let form = form::v_form()
             .when(self.renewing.is_none(), |form| {
-                form.child(self.field(Field::Site))
-                    .child(self.field(Field::Email))
+                form.child(self.field(Field::Site, window, cx))
+                    .child(self.field(Field::Email, window, cx))
             })
-            .child(self.field(Field::Token));
+            .child(self.field(Field::Token, window, cx));
         v_flex()
             .gap_4()
             .map(|view| match self.renewing {
@@ -254,24 +265,23 @@ impl Render for SignIn {
                 None => view.w(px(360.)),
             })
             .map(|view| match &self.renewing {
-                Some(old) => view.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{} on {}", old.email, old.site.host())),
+                Some(old) => {
+                    view.child(div().text_sm().text_color(roles.text_muted).child(format!(
+                        "{} on {}",
+                        old.email,
+                        old.site.host()
+                    )))
+                }
+                None => view.child(
+                    v_flex()
+                        .gap_4()
+                        .pb_2()
+                        .child(img(LOGO).size_10())
+                        .child(title("Sign in to Jira")),
                 ),
-                None => view.child(title("Sign in to Jira")),
             })
             .child(form)
-            .children(general.map(|(_, text)| {
-                h_flex()
-                    .items_start()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(theme.danger)
-                    .child(Icon::new(IconName::CircleAlert).small().mt_0p5())
-                    .child(div().flex_1().min_w_0().child(text))
-            }))
+            .children(general.map(|(_, text)| problem(text, cx)))
             .child(
                 Button::new("sign-in")
                     .primary()
@@ -357,11 +367,7 @@ impl ChooseSpaces {
                     .min_w_0()
                     .gap_2()
                     .child(div().flex_1().min_w_0().truncate().child(name))
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(key.clone()),
-                    ),
+                    .child(div().text_color(cx.roles().text_muted).child(key.clone())),
             )
             .checked(self.chosen.contains(&key))
             .on_change(cx.listener(move |this, checked, _, cx| {
@@ -377,7 +383,7 @@ impl ChooseSpaces {
 
 impl Render for ChooseSpaces {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let (roles, radius) = (cx.roles(), cx.theme().radius);
         let explanation = format!(
             "This site has more than {} work items, too many to copy all of them. \
              Search and boards will only cover the spaces you choose. \
@@ -410,7 +416,7 @@ impl Render for ChooseSpaces {
                 div()
                     .text_sm()
                     .flex_shrink_0()
-                    .text_color(theme.muted_foreground)
+                    .text_color(roles.text_muted)
                     .child(explanation),
             )
             .child(
@@ -428,15 +434,16 @@ impl Render for ChooseSpaces {
                             .min_h_0()
                             .py_1()
                             .border_1()
-                            .border_color(theme.border)
-                            .rounded(theme.radius)
+                            .border_color(roles.line)
+                            .bg(roles.raised)
+                            .rounded(radius)
                             .map(|area| match nothing {
                                 true => area.child(
                                     h_flex()
                                         .size_full()
                                         .justify_center()
                                         .text_sm()
-                                        .text_color(theme.muted_foreground)
+                                        .text_color(roles.text_muted)
                                         .child("No space has this name or key."),
                                 ),
                                 false => area

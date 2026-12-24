@@ -26,6 +26,7 @@ use crate::{
     Jirst, Screen, Services, State,
     shell::Shell,
     sign_in::{Problem, SignIn},
+    theme,
 };
 
 #[derive(Default)]
@@ -107,7 +108,10 @@ impl<'a> TestApp<'a> {
         secrets: Memory,
         connect: impl Fn(Credentials) -> Result<Session, SessionError> + Send + Sync + 'static,
     ) -> TestApp<'a> {
-        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(cx);
+        });
         let events = Arc::new(Mutex::new(None));
         let to_sync = events.clone();
         let services = Services {

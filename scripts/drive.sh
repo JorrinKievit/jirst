@@ -5,4 +5,4 @@
 set -euo pipefail
 : "${JIRST_DIR:?Set JIRST_DIR to a Windows folder for the test data}"
 export JIRST_DIR GPUI_KIT_DRIVER=stdin WSLENV="JIRST_DIR:GPUI_KIT_DRIVER:${WSLENV-}"
-exec "$(dirname "$0")/win.sh" run -q -p jirst --features driver
+exec "$(dirname "$0")/win.sh" run -q -p jirst --features driver -- "$@"

@@ -1,0 +1,410 @@
+//! The colours of Jirst, by the job they do. DESIGN.md explains them, and a test keeps the two equal.
+
+use std::{collections::BTreeMap, rc::Rc, sync::LazyLock};
+
+use gpui_kit::{
+    App, BoxShadow, Div, Hsla, Pixels, Rgba,
+    component::{ActiveTheme, Theme, ThemeConfig, ThemeMode, oklch},
+    div,
+    prelude::*,
+    px,
+};
+use serde_json::json;
+
+/// Lightness, chroma and hue.
+type Oklch = (f32, f32, f32);
+
+macro_rules! roles {
+    ($($name:ident: $light:expr, $dark:expr;)+) => {
+        /// One colour per job. Get them with `cx.roles()`.
+        pub struct Roles {
+            $(pub $name: Hsla,)+
+        }
+
+        /// Name, light and dark.
+        #[cfg(test)]
+        pub const ROLES: &[(&str, Oklch, Oklch)] = &[$((stringify!($name), $light, $dark),)+];
+
+        impl Roles {
+            fn new(dark_mode: bool) -> Roles {
+                let pick = |light: Oklch, dark: Oklch| {
+                    let (l, c, h) = if dark_mode { dark } else { light };
+                    oklch(l, c, h)
+                };
+                Roles { $($name: pick($light, $dark),)+ }
+            }
+
+            /// Every colour with its name, in the order of DESIGN.md.
+            pub fn all(&self) -> Vec<(&'static str, Hsla)> {
+                vec![$((stringify!($name), self.$name),)+]
+            }
+        }
+    };
+}
+
+roles! {
+    page: (0.985, 0.002, 215.), (0.215, 0.008, 215.);
+    chrome: (0.965, 0.004, 215.), (0.185, 0.008, 215.);
+    sunken: (0.95, 0.005, 215.), (0.18, 0.008, 215.);
+    raised: (1., 0., 0.), (0.265, 0.01, 215.);
+    raised_hover: (0.98, 0.004, 215.), (0.31, 0.012, 215.);
+    menu: (1., 0., 0.), (0.30, 0.012, 215.);
+    hover: (0.93, 0.007, 215.), (0.335, 0.013, 215.);
+    pressed: (0.90, 0.009, 215.), (0.37, 0.014, 215.);
+    selected: (0.925, 0.035, 205.), (0.32, 0.05, 205.);
+
+    text: (0.24, 0.015, 215.), (0.94, 0.005, 215.);
+    text_muted: (0.48, 0.018, 215.), (0.74, 0.012, 215.);
+    line: (0.90, 0.006, 215.), (0.32, 0.011, 215.);
+    line_input: (0.61, 0.015, 215.), (0.615, 0.014, 215.);
+
+    accent: (0.46, 0.078, 205.), (0.52, 0.088, 205.);
+    accent_hover: (0.41, 0.07, 205.), (0.55, 0.092, 205.);
+    accent_pressed: (0.36, 0.061, 205.), (0.48, 0.081, 205.);
+    on_accent: (1., 0., 0.), (1., 0., 0.);
+    accent_text: (0.46, 0.078, 205.), (0.76, 0.105, 205.);
+
+    danger: (0.52, 0.19, 25.), (0.73, 0.15, 22.);
+    danger_fill: (0.52, 0.19, 25.), (0.55, 0.19, 25.);
+    danger_hover: (0.48, 0.18, 25.), (0.51, 0.18, 25.);
+    danger_pressed: (0.44, 0.18, 25.), (0.47, 0.17, 25.);
+    warning: (0.52, 0.11, 70.), (0.80, 0.13, 78.);
+    star: (0.62, 0.13, 75.), (0.80, 0.13, 78.);
+
+    todo: (0.42, 0.02, 215.), (0.86, 0.01, 215.);
+    todo_tint: (0.91, 0.008, 215.), (0.35, 0.012, 215.);
+    in_progress: (0.44, 0.14, 255.), (0.83, 0.08, 250.);
+    in_progress_tint: (0.92, 0.035, 250.), (0.35, 0.08, 255.);
+    done: (0.42, 0.10, 152.), (0.84, 0.12, 155.);
+    done_tint: (0.92, 0.06, 152.), (0.34, 0.065, 155.);
+
+    epic: (0.55, 0.19, 305.), (0.72, 0.15, 305.);
+    story: (0.56, 0.13, 150.), (0.74, 0.14, 152.);
+    task: (0.56, 0.15, 250.), (0.72, 0.13, 250.);
+    bug: (0.57, 0.19, 25.), (0.70, 0.17, 25.);
+}
+
+static LIGHT: LazyLock<Roles> = LazyLock::new(|| Roles::new(false));
+static DARK: LazyLock<Roles> = LazyLock::new(|| Roles::new(true));
+
+pub trait ActiveRoles {
+    fn roles(&self) -> &'static Roles;
+}
+
+impl ActiveRoles for App {
+    fn roles(&self) -> &'static Roles {
+        if self.theme().is_dark() {
+            &DARK
+        } else {
+            &LIGHT
+        }
+    }
+}
+
+/// A card or button that lies on something. In dark a shadow can't be seen, so there it's a ring.
+pub fn raised_shadow(cx: &App) -> Vec<BoxShadow> {
+    if cx.theme().is_dark() {
+        return vec![ring(gpui_kit::white().alpha(0.07), 1.)];
+    }
+    let ink = |alpha| gpui_kit::black().alpha(alpha);
+    vec![
+        ring(ink(0.06), 1.),
+        BoxShadow::new(px(0.), px(1.), ink(0.07)).blur_radius(px(1.5)),
+    ]
+}
+
+/// A card in the hand.
+pub fn lifted_shadow(cx: &App) -> Vec<BoxShadow> {
+    let dark = cx.theme().is_dark();
+    let ink = |alpha: f32| gpui_kit::black().alpha(if dark { alpha * 3. } else { alpha });
+    let edge = if dark {
+        gpui_kit::white().alpha(0.12)
+    } else {
+        ink(0.06)
+    };
+    vec![
+        ring(edge, 1.),
+        BoxShadow::new(px(0.), px(4.), ink(0.08)).blur_radius(px(3.)),
+        BoxShadow::new(px(0.), px(12.), ink(0.14)).blur_radius(px(12.)),
+    ]
+}
+
+/// A line around something that takes no room.
+pub fn ring(color: Hsla, width: f32) -> BoxShadow {
+    BoxShadow::new(px(0.), px(0.), color).spread_radius(px(width))
+}
+
+/// Around an input with the focus on it, as GPUI Kit draws it. The input is see-through in dark,
+/// so this has a hole in it, and a shadow doesn't.
+pub fn focus_ring(color: Hsla, cx: &App) -> Div {
+    const WIDTH: Pixels = px(3.);
+    div()
+        .absolute()
+        .inset(-WIDTH)
+        .border(WIDTH)
+        .border_color(color.alpha(0.5))
+        .rounded(cx.theme().radius + WIDTH)
+}
+
+/// Gives the components of GPUI Kit the colours above. Call it once, after `gpui_kit::init`.
+pub fn init(cx: &mut App) {
+    let mode = cx.theme().mode;
+    Theme::update(cx, |theme| {
+        theme.light_theme = Rc::new(config(&LIGHT, ThemeMode::Light));
+        theme.dark_theme = Rc::new(config(&DARK, ThemeMode::Dark));
+    });
+    Theme::change(mode, None, cx);
+}
+
+/// What GPUI Kit calls each colour.
+fn colors(roles: &Roles, mode: ThemeMode) -> BTreeMap<&'static str, String> {
+    let hex = |color: Hsla| {
+        let Rgba { r, g, b, a } = color.into();
+        let [r, g, b, a] = [r, g, b, a].map(|part| (part * 255.).round() as u8);
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    };
+    let overlay = if mode.is_dark() { 0.5 } else { 0.2 };
+    let named = [
+        ("background", roles.page),
+        ("foreground", roles.text),
+        ("border", roles.line),
+        ("input.border", roles.line_input),
+        ("muted.background", roles.sunken),
+        ("muted.foreground", roles.text_muted),
+        ("accent.background", roles.hover),
+        ("accent.foreground", roles.text),
+        ("popover.background", roles.menu),
+        ("popover.foreground", roles.text),
+        ("sidebar.background", roles.chrome),
+        ("sidebar.foreground", roles.text),
+        ("sidebar.border", roles.line),
+        ("status_bar.background", roles.chrome),
+        ("status_bar.border", roles.line),
+        ("title_bar.background", roles.chrome),
+        ("title_bar.border", roles.line),
+        ("button.foreground", roles.text),
+        ("button.hover.background", roles.hover),
+        ("button.active.background", roles.pressed),
+        ("secondary.background", roles.hover),
+        ("secondary.foreground", roles.text),
+        ("secondary.hover.background", roles.pressed),
+        ("secondary.active.background", roles.selected),
+        ("primary.background", roles.accent),
+        ("primary.foreground", roles.on_accent),
+        ("primary.hover.background", roles.accent_hover),
+        ("primary.active.background", roles.accent_pressed),
+        ("danger.background", roles.danger),
+        ("danger.foreground", roles.on_accent),
+        ("button.danger.background", roles.danger_fill),
+        ("button.danger.foreground", roles.on_accent),
+        ("button.danger.hover.background", roles.danger_hover),
+        ("button.danger.active.background", roles.danger_pressed),
+        ("warning.background", roles.warning),
+        ("success.background", roles.done),
+        ("info.background", roles.in_progress),
+        ("link", roles.accent_text),
+        ("link.hover", roles.text),
+        ("link.active", roles.text),
+        ("ring", roles.accent_text),
+        ("caret", roles.text),
+        ("selection.background", roles.accent_text.alpha(0.3)),
+        ("drag.border", roles.accent_text),
+        ("drop_target.background", roles.accent_text.alpha(0.15)),
+        ("list.highlight.foreground", roles.accent_text),
+        ("progress.bar.background", roles.accent_text),
+        ("skeleton.background", roles.hover),
+        ("scrollbar.background", gpui_kit::transparent_black()),
+        ("scrollbar.thumb.background", roles.text_muted.alpha(0.4)),
+        (
+            "scrollbar.thumb.hover.background",
+            roles.text_muted.alpha(0.7),
+        ),
+        ("overlay", gpui_kit::black().alpha(overlay)),
+    ];
+    named.map(|(name, color)| (name, hex(color))).into()
+}
+
+fn config(roles: &Roles, mode: ThemeMode) -> ThemeConfig {
+    let config = json!({
+        "name": "Jirst",
+        "mode": mode,
+        "radius": 6,
+        "radius.lg": 10,
+        "colors": colors(roles, mode),
+    });
+    serde_json::from_value(config).expect("the theme has the right shape")
+}
+
+/// The contrast between two solid colours, from 1 to 21, as WCAG measures it.
+pub fn contrast(one: Hsla, other: Hsla) -> f32 {
+    let brightness = |color: Hsla| {
+        let color = Rgba::from(color);
+        let linear = |part: f32| match part {
+            ..=0.04045 => part / 12.92,
+            _ => ((part + 0.055) / 1.055).powf(2.4),
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    };
+    let (one, other) = (brightness(one), brightness(other));
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path};
+
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    #[test]
+    fn colors_can_be_read() {
+        for (mode, roles) in [("light", &*LIGHT), ("dark", &*DARK)] {
+            let at_least = |lowest: f32, front: &[&str], back: &[&str]| {
+                let all = roles.all();
+                let color = |name: &str| all.iter().find(|(at, _)| *at == name).unwrap().1;
+                for (front, back) in front.iter().flat_map(|f| back.iter().map(move |b| (f, b))) {
+                    let ratio = contrast(color(front), color(back));
+                    assert!(ratio >= lowest, "{mode}: {front} on {back} is {ratio:.2}");
+                }
+            };
+            let surfaces = [
+                "page",
+                "chrome",
+                "sunken",
+                "raised",
+                "raised_hover",
+                "menu",
+                "hover",
+                "selected",
+            ];
+            let texts = ["text", "text_muted", "accent_text", "danger", "warning"];
+            at_least(4.5, &texts, &surfaces);
+            at_least(4.5, &["text"], &["pressed"]);
+            let fills = ["accent", "accent_hover", "accent_pressed"];
+            at_least(4.5, &["on_accent"], &fills);
+            let fills = ["danger_fill", "danger_hover", "danger_pressed"];
+            at_least(4.5, &["on_accent"], &fills);
+            at_least(4.5, &["todo"], &["todo_tint"]);
+            at_least(4.5, &["in_progress"], &["in_progress_tint"]);
+            at_least(4.5, &["done"], &["done_tint"]);
+            // Icons and the edges of inputs.
+            at_least(3., &["epic", "story", "task", "bug"], &surfaces);
+            at_least(3., &["star"], &["chrome"]);
+            at_least(
+                3.,
+                &["line_input"],
+                &["page", "chrome", "raised", "menu", "hover"],
+            );
+        }
+    }
+
+    #[test]
+    fn design_md_has_the_same_colors() {
+        let text = include_str!("../../../DESIGN.md");
+        let row = |line: &str| {
+            let cells: Vec<_> = line.split('|').map(str::trim).collect();
+            let name = cells.get(1)?.strip_prefix('`')?.strip_suffix('`')?;
+            let color = |cell: &str| {
+                let parts: Vec<f32> = cell
+                    .split(' ')
+                    .filter_map(|part| part.parse().ok())
+                    .collect();
+                <[f32; 3]>::try_from(parts).ok().map(|[l, c, h]| (l, c, h))
+            };
+            Some((
+                name.to_string(),
+                color(cells.get(2)?)?,
+                color(cells.get(3)?)?,
+            ))
+        };
+        let written: Vec<_> = text.lines().filter_map(row).collect();
+        let real: Vec<_> = ROLES
+            .iter()
+            .map(|(name, light, dark)| (name.to_string(), *light, *dark))
+            .collect();
+        assert_eq!(written, real);
+    }
+
+    /// Colours come from the roles, so both themes and DESIGN.md stay right.
+    #[test]
+    fn screens_have_no_colors_of_their_own() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut paths = vec![folder];
+        while let Some(path) = paths.pop() {
+            if path.is_dir() {
+                paths.extend(fs::read_dir(path).unwrap().map(|file| file.unwrap().path()));
+                continue;
+            }
+            if path.ends_with("theme.rs") {
+                continue;
+            }
+            for (index, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
+                let loose = [
+                    "hsla(",
+                    "rgb(",
+                    "rgba(",
+                    "oklch(",
+                    "black()",
+                    "white()",
+                    ".opacity(",
+                    ".alpha(",
+                    "::red()",
+                    "::green()",
+                    "::blue()",
+                    "::yellow()",
+                ];
+                let found = loose.iter().find(|name| line.contains(**name));
+                let place = format!("{}:{}", path.display(), index + 1);
+                assert_eq!(found, None, "{place}: use a role from cx.roles()");
+                // Everything else in the theme of GPUI Kit is a colour.
+                let shape = ["radius", "motion_tokens", "is_dark", "mode"];
+                for part in line.split("theme().").skip(1) {
+                    let is_shape = shape.iter().any(|name| part.starts_with(name));
+                    assert!(is_shape, "{place}: use a role from cx.roles()");
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn components_follow_the_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            for (mode, roles) in [(ThemeMode::Dark, &*DARK), (ThemeMode::Light, &*LIGHT)] {
+                Theme::change(mode, None, cx);
+                assert_eq!(cx.roles().page, roles.page);
+                let theme = cx.theme();
+                let same = |one: Hsla, other: Hsla| {
+                    let (one, other) = (Rgba::from(one), Rgba::from(other));
+                    let near = |one: f32, other: f32| (one - other).abs() < 0.01;
+                    near(one.r, other.r) && near(one.g, other.g) && near(one.b, other.b)
+                };
+                let pairs = [
+                    ("page", theme.background, roles.page),
+                    ("menu", theme.popover, roles.menu),
+                    ("input", theme.input, roles.line_input),
+                    ("primary button", theme.button_primary, roles.accent),
+                    ("danger button", theme.button_danger, roles.danger_fill),
+                    ("ghost button, hovered", theme.button_hover, roles.hover),
+                    ("ghost button, on", theme.secondary_active, roles.selected),
+                    ("error", theme.danger, roles.danger),
+                    ("focus", theme.ring, roles.accent_text),
+                ];
+                for (name, real, wanted) in pairs {
+                    assert!(same(real, wanted), "{mode:?}: {name}");
+                }
+            }
+        });
+    }
+
+    /// GPUI Kit ignores a name it doesn't know, and then shows its own colour.
+    #[test]
+    fn gpui_kit_knows_every_name() {
+        let config = serde_json::to_value(config(&LIGHT, ThemeMode::Light)).unwrap();
+        for (name, color) in colors(&LIGHT, ThemeMode::Light) {
+            assert_eq!(config["colors"][name], color, "{name}");
+        }
+    }
+}

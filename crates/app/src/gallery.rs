@@ -1,0 +1,657 @@
+//! Every colour, text style and component on one page. Start it with `jirst gallery`.
+
+use std::time::Duration;
+
+use gpui_kit::{
+    Animation, AnimationExt, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, IntoElement,
+    Pixels, Render, SharedString, Subscription, Window,
+    assets::IconName,
+    component::{
+        ActiveTheme, Disableable, Icon, Theme, ThemeMode, WindowExt,
+        button::{Button, ButtonVariant, ButtonVariants},
+        checkbox::Checkbox,
+        empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+        form, h_flex,
+        input::{Input, InputState},
+        kbd::Kbd,
+        link::Link,
+        menu::{DropdownMenu, PopupMenuItem},
+        notification::Notification,
+        progress::Progress,
+        scroll::ScrollableElement,
+        v_flex,
+    },
+    div, img,
+    prelude::*,
+    px, relative,
+};
+
+use crate::{
+    assets::LOGO,
+    sample::{PEOPLE, SampleBoard},
+    sign_in::title,
+    theme::{ActiveRoles, contrast, lifted_shadow, raised_shadow},
+    ui::{
+        Card, CardContent, CardState, ColumnHeader, Limit, Lozenge, Priority, READING,
+        StatusCategory, TIGHT, WorkType, chosen, column, person, problem, section, wrong,
+    },
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Colors,
+    Type,
+    Shape,
+    Components,
+    Board,
+}
+
+const PAGES: [(Page, &str); 5] = [
+    (Page::Colors, "Colours"),
+    (Page::Type, "Type"),
+    (Page::Shape, "Shape, motion and icons"),
+    (Page::Components, "Components"),
+    (Page::Board, "Board"),
+];
+
+const LONG: &str = "Passengers who booked for a group want to send each ticket to the right \
+                    person, also when that person has no account";
+
+pub struct Gallery {
+    page: Page,
+    board: Entity<SampleBoard>,
+    empty_input: Entity<InputState>,
+    filled_input: Entity<InputState>,
+    wrong_input: Entity<InputState>,
+    checked: bool,
+    /// How often each motion tile was pressed.
+    played: [usize; 3],
+    _appearance: Subscription,
+}
+
+impl Gallery {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Gallery {
+        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
+            Theme::sync_system_appearance(Some(window), cx);
+        });
+        let mut input = |value: &'static str| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("example.atlassian.net")
+                    .default_value(value)
+            })
+        };
+        Gallery {
+            _appearance: appearance,
+            page: Page::Colors,
+            empty_input: input(""),
+            filled_input: input("ferry.atlassian.net"),
+            wrong_input: input("ferry.example.com"),
+            board: cx.new(|cx| SampleBoard::new(window, cx)),
+            checked: true,
+            played: [0; 3],
+        }
+    }
+
+    fn colors(&self, cx: &App) -> Div {
+        let roles = cx.roles();
+        let texts = [
+            ("text", roles.text),
+            ("text_muted", roles.text_muted),
+            ("accent_text", roles.accent_text),
+            ("danger", roles.danger),
+            ("warning", roles.warning),
+        ];
+        let surfaces = [
+            ("page", roles.page),
+            ("chrome", roles.chrome),
+            ("sunken", roles.sunken),
+            ("raised", roles.raised),
+            ("menu", roles.menu),
+            ("hover", roles.hover),
+            ("selected", roles.selected),
+        ];
+        let surfaces = surfaces.map(|(name, surface)| {
+            let lines = texts.map(|(name, text)| pair(name, "Boats after midnight", text, surface));
+            cell(name, cx)
+                .w(px(300.))
+                .child(swatch(surface, cx).p_3().children(lines))
+        });
+        let fills = [
+            ("accent", roles.on_accent, roles.accent),
+            ("accent_hover", roles.on_accent, roles.accent_hover),
+            ("accent_pressed", roles.on_accent, roles.accent_pressed),
+            ("danger_fill", roles.on_accent, roles.danger_fill),
+            ("todo", roles.todo, roles.todo_tint),
+            ("in_progress", roles.in_progress, roles.in_progress_tint),
+            ("done", roles.done, roles.done_tint),
+        ];
+        let fills = fills.map(|(name, text, fill)| {
+            swatch(fill, cx)
+                .w(px(220.))
+                .p_3()
+                .child(pair(name, "Sign in", text, fill))
+        });
+        let all = roles.all().into_iter().map(|(name, color)| {
+            v_flex()
+                .w(px(120.))
+                .gap_1()
+                .text_xs()
+                .child(swatch(color, cx).h_10())
+                .child(name)
+        });
+        v_flex()
+            .gap_8()
+            .child(group("Text on every surface, with its contrast", cx).child(wrap(surfaces)))
+            .child(group("Text on fills", cx).child(wrap(fills)))
+            .child(group("Every role", cx).child(wrap(all)))
+    }
+
+    fn text_styles(&self, cx: &App) -> Div {
+        let sample = |name: &'static str, text: Div| {
+            cell(name, cx)
+                .w(px(420.))
+                .child(text.child(SharedString::from(LONG)))
+        };
+        let semibold = FontWeight::SEMIBOLD;
+        let numbers = ["1,204", "87", "11,111", "940"].map(|number| div().child(number));
+        wrap([
+            sample(
+                "Title: 20 semibold",
+                div()
+                    .text_xl()
+                    .line_height(relative(1.3))
+                    .font_weight(semibold),
+            ),
+            sample("Heading: 16 semibold", div().font_weight(semibold)),
+            sample("Body: 14", div().text_sm().line_height(relative(READING))),
+            sample(
+                "Body on a card: 14, tight",
+                div().text_sm().line_height(relative(TIGHT)),
+            ),
+            sample(
+                "Body, strong: 14 semibold",
+                div().text_sm().font_weight(semibold),
+            ),
+            sample("Small: 12", div().text_xs()),
+            sample(
+                "Small, strong: 12 semibold",
+                div().text_xs().font_weight(semibold),
+            ),
+            cell("Numbers", cx)
+                .w(px(420.))
+                .child(v_flex().w(px(80.)).items_end().text_sm().children(numbers)),
+        ])
+    }
+
+    fn shape(&self, cx: &mut Context<Self>) -> Div {
+        let roles = cx.roles();
+        let radii = cx.theme().radius_tokens();
+        let radii = [
+            ("Small: labels", radii.sm),
+            ("Normal: buttons, inputs, cards", radii.md),
+            ("Large: columns, dialogs", radii.lg),
+        ];
+        let radii = radii.map(|(name, radius)| {
+            cell(name, cx).child(swatch(roles.raised, cx).size_20().rounded(radius))
+        });
+        let shadows = [
+            ("Raised: a card", raised_shadow(cx)),
+            ("Lifted: a card in the hand", lifted_shadow(cx)),
+        ];
+        let shadows = shadows.map(|(name, shadow)| {
+            cell(name, cx).child(
+                column(cx).p_4().child(
+                    div()
+                        .w(px(200.))
+                        .h_16()
+                        .rounded(cx.theme().radius)
+                        .bg(roles.raised)
+                        .shadow(shadow),
+                ),
+            )
+        });
+        let motion = cx.theme().motion_tokens();
+        let speeds = [
+            ("Fast: tooltips", motion.duration_fast),
+            ("Normal: dialogs", motion.duration_normal),
+            ("Slow: a card that lands", motion.duration_slow),
+        ];
+        let speeds: Vec<_> = speeds
+            .into_iter()
+            .enumerate()
+            .map(|(index, (name, duration))| {
+                let name = format!("{name}, {} ms", duration.as_millis());
+                cell(name, cx)
+                    .child(moving(
+                        index,
+                        self.played[index],
+                        duration,
+                        roles.accent,
+                        cx,
+                    ))
+                    .child(
+                        h_flex().child(Button::new(("play", index)).label("Play").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.played[index] += 1;
+                                cx.notify();
+                            }),
+                        )),
+                    )
+            })
+            .collect();
+        let types = [
+            ("Epic", WorkType::Epic),
+            ("Story", WorkType::Story),
+            ("Task", WorkType::Task),
+            ("Bug", WorkType::Bug),
+            ("Sub-task", WorkType::Subtask),
+            ("Any other", WorkType::Other),
+        ];
+        let priorities = [
+            Priority::Highest,
+            Priority::High,
+            Priority::Medium,
+            Priority::Low,
+            Priority::Lowest,
+        ];
+        let named =
+            |icon: Icon, name: &'static str| h_flex().gap_2().text_sm().child(icon).child(name);
+        let types = types.map(|(name, kind)| named(kind.icon(cx), name));
+        let priorities = priorities.map(|priority| named(priority.icon(cx), priority.name()));
+        v_flex()
+            .gap_8()
+            .child(group("Corners", cx).child(wrap(radii)))
+            .child(group("Shadows", cx).child(wrap(shadows)))
+            .child(group("Motion", cx).child(wrap(speeds)))
+            .child(
+                group("Icons", cx).child(wrap([
+                    cell("Work types", cx).children(types),
+                    cell("Priorities", cx).children(priorities),
+                    cell("The app", cx).child(
+                        h_flex()
+                            .items_end()
+                            .gap_3()
+                            .child(img(LOGO).size_16())
+                            .child(img(LOGO).size_8())
+                            .child(img(LOGO).size_4()),
+                    ),
+                ])),
+            )
+    }
+
+    fn components(&self, cx: &mut Context<Self>) -> Div {
+        let roles = cx.roles();
+        let buttons = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .child(Button::new("primary").primary().label("Sign in"))
+            .child(Button::new("default").label("Try again"))
+            .child(Button::new("ghost").ghost().label("Only mine"))
+            .child(
+                chosen(Button::new("ghost-on"), true, cx)
+                    .ghost()
+                    .label("Recently updated"),
+            )
+            .child(Button::new("danger").danger().label("Sign out"))
+            .child(Button::new("link").link().label("Try again"))
+            .child(
+                Button::new("icon")
+                    .ghost()
+                    .icon(IconName::X)
+                    .tooltip("Close"),
+            );
+        let waiting = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                Button::new("waiting")
+                    .primary()
+                    .loading(true)
+                    .label("Signing in…"),
+            )
+            .child(
+                Button::new("primary-off")
+                    .primary()
+                    .disabled(true)
+                    .label("Sign in"),
+            )
+            .child(Button::new("default-off").disabled(true).label("Try again"))
+            .child(
+                Button::new("ghost-off")
+                    .ghost()
+                    .disabled(true)
+                    .label("Only mine"),
+            );
+        let field = |name: &'static str, input: &Entity<InputState>| {
+            form::field().label(name).child(Input::new(input))
+        };
+        let inputs = form::v_form()
+            .child(field("Empty", &self.empty_input))
+            .child(field("Filled", &self.filled_input))
+            .child(
+                form::field()
+                    .label("Wrong")
+                    .child(wrong(Input::new(&self.wrong_input), false, cx))
+                    .error("Use your Atlassian address, like example.atlassian.net"),
+            )
+            .child(
+                form::field()
+                    .label("Wrong, and the focus is here")
+                    .child(wrong(Input::new(&self.wrong_input), true, cx))
+                    .error("Use your Atlassian address, like example.atlassian.net"),
+            )
+            .child(
+                form::field().label("Off").child(
+                    Input::new(&self.filled_input)
+                        .disabled(true)
+                        .bg(roles.sunken)
+                        .border_color(roles.line)
+                        .text_color(roles.text_muted),
+                ),
+            );
+        let beside = h_flex()
+            .gap_2()
+            .child(Input::new(&self.filled_input))
+            .child(Button::new("beside").label("Copy"));
+        let checks = v_flex()
+            .gap_2()
+            .child(
+                Checkbox::new("check")
+                    .label("Ferry app (FERRY)")
+                    .checked(self.checked)
+                    .on_change(cx.listener(|this, checked, _, cx| {
+                        this.checked = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Checkbox::new("check-off")
+                    .label("Harbour desk (DESK)")
+                    .disabled(true),
+            );
+        let lozenges = h_flex()
+            .gap_2()
+            .child(Lozenge::new("To do", StatusCategory::ToDo))
+            .child(Lozenge::new("In progress", StatusCategory::InProgress))
+            .child(Lozenge::new("Done", StatusCategory::Done))
+            .child(div().w(px(140.)).child(Lozenge::new(
+                "Waiting for the harbour master",
+                StatusCategory::InProgress,
+            )));
+        let people = h_flex()
+            .gap_1()
+            .children(PEOPLE.map(|name| person(Some(name.into()), cx)))
+            .child(person(None, cx));
+        let menu = Button::new("menu")
+            .label("Open a menu")
+            .dropdown_caret(true)
+            .dropdown_menu(|menu, _, _| {
+                menu.item(PopupMenuItem::new("Sync now"))
+                    .item(PopupMenuItem::new("Only mine").checked(true))
+                    .item(PopupMenuItem::new("Not now").disabled(true))
+                    .separator()
+                    .item(PopupMenuItem::new("Sign out"))
+            });
+        let dialog = Button::new("dialog")
+            .label("Open a dialog")
+            .on_click(|_, window, cx| {
+                window.open_alert_dialog(cx, |dialog, _, cx| {
+                    dialog
+                        .bg(cx.roles().menu)
+                        .title("Sign out?")
+                        .description(
+                            "This deletes the local copy and your token from this computer. \
+                             Nothing changes in Jira.",
+                        )
+                        .ok_text("Sign out")
+                        .ok_variant(ButtonVariant::Danger)
+                        .show_cancel(true)
+                });
+            });
+        let notify = Button::new("notify")
+            .label("Show an error")
+            .on_click(|_, window, cx| {
+                let text = "Signing out didn't work. The file is in use.";
+                window.push_notification(Notification::error(text), cx);
+            });
+        let content = |key: &'static str, summary: &'static str| CardContent {
+            key: key.into(),
+            summary: summary.into(),
+            work_type: WorkType::Story,
+            priority: Priority::Medium,
+            assignee: Some(PEOPLE[0].into()),
+            parent: Some((WorkType::Epic, "Tickets on your phone".into())),
+            is_done: false,
+        };
+        let short = |key| content(key, "Buy a return ticket in one go");
+        let done = CardContent {
+            is_done: true,
+            ..short("FERRY-5")
+        };
+        let bare = CardContent {
+            work_type: WorkType::Other,
+            assignee: None,
+            parent: None,
+            ..short("FERRY-6")
+        };
+        let cards = [
+            ("At rest", Card::new(short("FERRY-1"))),
+            (
+                "Keyboard is here",
+                Card::new(short("FERRY-2")).focused(true),
+            ),
+            (
+                "Open in the panel",
+                Card::new(short("FERRY-3")).state(CardState::Open),
+            ),
+            (
+                "Open, and the keyboard is here",
+                Card::new(short("FERRY-7"))
+                    .state(CardState::Open)
+                    .focused(true),
+            ),
+            (
+                "In the hand",
+                Card::new(short("FERRY-4")).state(CardState::Lifted),
+            ),
+            ("Done", Card::new(done)),
+            ("Nothing filled in", Card::new(bare)),
+            ("Long", Card::new(content("LONGSPACEKEY-1234567", LONG))),
+        ];
+        let cards = cards.map(|(name, card)| {
+            cell(name, cx)
+                .w(px(240.))
+                .child(column(cx).child(div().p_0p5().child(card)))
+        });
+        let limit = Limit {
+            min: Some(2),
+            max: Some(5),
+        };
+        let long = "Waiting for the harbour master to answer";
+        let headers = [
+            ("Without a limit", ColumnHeader::new("To do", 1204)),
+            ("Too many", ColumnHeader::new("In progress", 8).limit(limit)),
+            ("Too few", ColumnHeader::new("In review", 1).limit(limit)),
+            ("Long", ColumnHeader::new(long, 8).limit(limit)),
+        ];
+        let headers = headers.map(|(name, header)| {
+            cell(name, cx)
+                .w(px(240.))
+                .child(column(cx).h_16().child(header))
+        });
+        let nothing = EmptyHeader::new()
+            .title(EmptyTitle::new().child("No board open"))
+            .description(
+                EmptyDescription::new()
+                    .child("Choose one on the left. Jirst opens it again next time."),
+            );
+        v_flex()
+            .gap_8()
+            .child(
+                group("Controls", cx).child(wrap([
+                    cell("Buttons", cx).w(px(420.)).child(buttons),
+                    cell("Waiting and off", cx).w(px(420.)).child(waiting),
+                    cell("Inputs", cx).w(px(420.)).child(inputs),
+                    cell("Input beside a button", cx).w(px(420.)).child(beside),
+                    cell("Checkboxes", cx).w(px(420.)).child(checks),
+                    cell("Things that open", cx)
+                        .w(px(420.))
+                        .child(h_flex().gap_2().child(menu).child(dialog).child(notify)),
+                ])),
+            )
+            .child(
+                group("Labels and messages", cx).child(wrap([
+                    cell("Statuses", cx).w(px(420.)).child(lozenges),
+                    cell("People, and nobody", cx).w(px(420.)).child(people),
+                    cell("Something went wrong", cx)
+                        .w(px(420.))
+                        .child(problem("Can't reach Jira. Check your connection.", cx)),
+                    cell("Link and shortcut", cx).w(px(420.)).child(
+                        h_flex()
+                            .gap_4()
+                            .text_sm()
+                            .child(Link::new("a-link").child("Create an API token"))
+                            .child(Kbd::label("Ctrl+K")),
+                    ),
+                    cell("Progress", cx)
+                        .w(px(420.))
+                        .child(Progress::new("progress").value(40.)),
+                    cell("Title and section", cx)
+                        .w(px(420.))
+                        .child(title("Sign in to Jira"))
+                        .child(section("Starred", cx)),
+                    cell("Nothing to show", cx)
+                        .w(px(420.))
+                        .child(Empty::new().header(nothing)),
+                ])),
+            )
+            .child(group("Cards", cx).child(wrap(cards)))
+            .child(group("Column headers", cx).child(wrap(headers)))
+            .text_color(roles.text)
+    }
+}
+
+/// A sentence in this colour, and its contrast with what it lies on.
+fn pair(name: &'static str, text: &'static str, color: Hsla, on: Hsla) -> Div {
+    let ratio = contrast(color, on);
+    let mark = if ratio < 4.5 { " (too low)" } else { "" };
+    h_flex()
+        .gap_2()
+        .text_sm()
+        .text_color(color)
+        .child(div().flex_1().min_w_0().truncate().child(text))
+        .child(div().text_xs().child(format!("{name} {ratio:.1}{mark}")))
+}
+
+fn swatch(color: Hsla, cx: &App) -> Div {
+    v_flex()
+        .bg(color)
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.roles().line)
+}
+
+fn moving(
+    index: usize,
+    played: usize,
+    duration: Duration,
+    color: Hsla,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    const FAR: Pixels = px(180.);
+    let easing = cx.theme().motion_tokens().easing_move.clone();
+    let square = div().size_6().rounded(cx.theme().radius).bg(color);
+    // Goes to the other side and stays there until the next press.
+    let to_right = played % 2 == 1;
+    let square = square.with_animation(
+        SharedString::from(format!("motion-{index}-{played}")),
+        Animation::new(duration),
+        move |square, done| {
+            let done = if played == 0 { 1. } else { easing.sample(done) };
+            square.ml(FAR * if to_right { done } else { 1. - done })
+        },
+    );
+    div().w(FAR + px(24.)).child(square)
+}
+
+fn wrap<E: IntoElement>(children: impl IntoIterator<Item = E>) -> Div {
+    h_flex()
+        .flex_wrap()
+        .items_start()
+        .gap_6()
+        .children(children)
+}
+
+fn group(name: &'static str, _: &App) -> Div {
+    v_flex()
+        .gap_4()
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+}
+
+fn cell(name: impl Into<SharedString>, cx: &App) -> Div {
+    v_flex().gap_2().child(
+        div()
+            .text_xs()
+            .text_color(cx.roles().text_muted)
+            .child(name.into()),
+    )
+}
+
+impl Render for Gallery {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let roles = cx.roles();
+        let tabs = PAGES.map(|(page, name)| {
+            chosen(Button::new(name), self.page == page, cx)
+                .ghost()
+                .label(name)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page = page;
+                    cx.notify();
+                }))
+        });
+        let dark = cx.theme().is_dark();
+        let (icon, other, tooltip) = match dark {
+            true => (IconName::Sun, ThemeMode::Light, "Light"),
+            false => (IconName::Moon, ThemeMode::Dark, "Dark"),
+        };
+        let switch = Button::new("theme")
+            .ghost()
+            .icon(icon)
+            .tooltip(tooltip)
+            .on_click(move |_, window, cx| Theme::change(other, Some(window), cx));
+        let content: AnyElement = match self.page {
+            Page::Board => self.board.clone().into_any_element(),
+            page => {
+                let content = match page {
+                    Page::Colors => self.colors(cx),
+                    Page::Type => self.text_styles(cx),
+                    Page::Shape => self.shape(cx),
+                    _ => self.components(cx),
+                };
+                div()
+                    .size_full()
+                    .overflow_y_scrollbar()
+                    .child(content.p_6())
+                    .into_any_element()
+            }
+        };
+        v_flex()
+            .size_full()
+            .bg(roles.page)
+            .text_color(roles.text)
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .p_2()
+                    .gap_1()
+                    .bg(roles.chrome)
+                    .border_b_1()
+                    .border_color(roles.line)
+                    .children(tabs)
+                    .child(div().flex_1())
+                    .child(switch),
+            )
+            .child(div().flex_1().min_h_0().child(content))
+    }
+}

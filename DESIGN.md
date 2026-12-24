@@ -1,0 +1,132 @@
+# Design
+
+How Jirst looks. Jira decides the layout, words and behaviour, see [docs/ui.md](docs/ui.md). This file decides the rest.
+
+See it all with `scripts/win.sh run -p jirst -- gallery`: every colour, text style and component, and a sample board, in light and dark. A new shared component gets a place there.
+
+## The idea
+
+A board is a row of troughs with cards in them, and a card looks like something you can pick up. Everything around the cards is quiet, so that colour can mean something: a status, a work type, a priority, or "this is the one you have open".
+
+People look at this all day, so it is calm and dense: 14 pixel text, few lines, no decoration.
+
+## Colours
+
+The values are in [theme.rs](crates/app/src/theme.rs), and screens get them with `cx.roles()`. Never write a colour in a screen, and don't use `cx.theme()` for colours: that one is for GPUI Kit's own components, and is filled from these roles. Tests check that this list equals the code, that text has at least 4.5:1 on every surface (on `pressed` only `text` does), and that screens have no colours of their own.
+
+Values are OKLCH: lightness, chroma, hue. To repair contrast, change only the lightness. Changing a colour means changing it here and in `theme.rs`.
+
+### Surfaces, from low to high
+
+| Role | Light | Dark | Job |
+|---|---|---|---|
+| `page` | 0.985 0.002 215 | 0.215 0.008 215 | Behind everything: the board, the sign-in screen |
+| `chrome` | 0.965 0.004 215 | 0.185 0.008 215 | The frame around the work: sidebar, status bar |
+| `sunken` | 0.95 0.005 215 | 0.18 0.008 215 | Something that holds other things: a column, a code block |
+| `raised` | 1 0 0 | 0.265 0.01 215 | Something you can pick up or that lies on top: a card, the work item panel |
+| `raised_hover` | 0.98 0.004 215 | 0.31 0.012 215 | A card under the pointer. `hover` would make it darker than its column in light |
+| `menu` | 1 0 0 | 0.3 0.012 215 | What floats: menus, dialogs, tooltips, the command palette |
+| `hover` | 0.93 0.007 215 | 0.335 0.013 215 | A button or row under the pointer |
+| `pressed` | 0.9 0.009 215 | 0.37 0.014 215 | While pressed. Also behind the empty person |
+| `selected` | 0.925 0.035 205 | 0.32 0.05 205 | Chosen or open: the current board, the open card, a filter that is on |
+
+### Text and lines
+
+| Role | Light | Dark | Job |
+|---|---|---|---|
+| `text` | 0.24 0.015 215 | 0.94 0.005 215 | All text to read |
+| `text_muted` | 0.48 0.018 215 | 0.74 0.012 215 | Text next to the main thing: keys, counts, times, field names |
+| `line` | 0.9 0.006 215 | 0.32 0.011 215 | Between two areas. Decoration, so it may be faint |
+| `line_input` | 0.61 0.015 215 | 0.615 0.014 215 | The edge of something you type in or press, and an empty star. At least 3:1 |
+
+### Accent
+
+| Role | Light | Dark | Job |
+|---|---|---|---|
+| `accent` | 0.46 0.078 205 | 0.52 0.088 205 | The one main button of a screen, a checked box |
+| `accent_hover` | 0.41 0.07 205 | 0.55 0.092 205 | That button under the pointer |
+| `accent_pressed` | 0.36 0.061 205 | 0.48 0.081 205 | That button while pressed |
+| `on_accent` | 1 0 0 | 1 0 0 | Text on `accent` and `danger_fill` |
+| `accent_text` | 0.46 0.078 205 | 0.76 0.105 205 | Links, the focus ring, progress, the text of a button that is on |
+
+### Messages
+
+| Role | Light | Dark | Job |
+|---|---|---|---|
+| `danger` | 0.52 0.19 25 | 0.73 0.15 22 | Text and icon of an error, high priority |
+| `danger_fill` | 0.52 0.19 25 | 0.55 0.19 25 | A button that deletes something |
+| `danger_hover` | 0.48 0.18 25 | 0.51 0.18 25 | That button under the pointer |
+| `danger_pressed` | 0.44 0.18 25 | 0.47 0.17 25 | That button while pressed |
+| `warning` | 0.52 0.11 70 | 0.8 0.13 78 | Needs attention, nothing is lost: offline, a column over its limit |
+| `star` | 0.62 0.13 75 | 0.8 0.13 78 | A filled star |
+
+### Statuses. Jira gives every status one of these three
+
+| Role | Light | Dark | Job |
+|---|---|---|---|
+| `todo` | 0.42 0.02 215 | 0.86 0.01 215 | Text of a status in "To do" |
+| `todo_tint` | 0.91 0.008 215 | 0.35 0.012 215 | Behind it |
+| `in_progress` | 0.44 0.14 255 | 0.83 0.08 250 | Text of a status in "In progress" |
+| `in_progress_tint` | 0.92 0.035 250 | 0.35 0.08 255 | Behind it |
+| `done` | 0.42 0.1 152 | 0.84 0.12 155 | Text of a status in "Done" |
+| `done_tint` | 0.92 0.06 152 | 0.34 0.065 155 | Behind it |
+
+### Work types. Only for icons
+
+| Role | Light | Dark | Job |
+|---|---|---|---|
+| `epic` | 0.55 0.19 305 | 0.72 0.15 305 | Epic |
+| `story` | 0.56 0.13 150 | 0.74 0.14 152 | Story |
+| `task` | 0.56 0.15 250 | 0.72 0.13 250 | Task and Sub-task |
+| `bug` | 0.57 0.19 25 | 0.7 0.17 25 | Bug |
+
+## Text
+
+The font of the system: Segoe UI on Windows. It has every script Jira users write in, costs no start-up time, and its digits have one width, so numbers line up. Only two weights, normal and semibold. Medium doesn't exist in Segoe UI and would look like one of the other two.
+
+| Style | In code | For |
+|---|---|---|
+| Title | `text_xl`, semibold | The work item's summary in the panel, the title of a screen |
+| Heading | `text_base`, semibold | The name of the board |
+| Body | `text_sm` | Everything else. `READING` line height for paragraphs, `TIGHT` on cards |
+| Small | `text_xs` | Keys, counts, times, statuses, column names |
+
+Text that is cut off gets a tooltip with all of it. The exception is a card, because opening it shows the rest.
+
+## Space and shape
+
+- Spacing uses GPUI's steps of 4 pixels (`gap_1`, `p_2`), with half steps inside a card. Things that belong together sit closer than things that don't: a heading has more room above it than below.
+- Buttons and inputs are 32 pixels high, `small` ones in the sidebar 24 and `xsmall` ones in the status bar 20, rows in the sidebar 28, a space heading 38 with its extra room above it.
+- Corners: 3 for labels (`radius_tokens().sm`), 6 for buttons, inputs and cards (`radius`), 10 for columns and dialogs (`radius_lg`). A column has 4 of padding, so its cards follow its corner: 10 - 4 = 6.
+- A line separates areas, a shadow lifts. Never both on one thing, except what floats: there GPUI Kit uses both. `raised_shadow` is for a card, `lifted_shadow` for a card in the hand. In dark a shadow is a thin light ring.
+
+## Motion
+
+GPUI Kit's speeds, from `theme.motion_tokens()`: fast (120 ms) for tooltips, normal (180 ms) for dialogs, slow (280 ms) for a card that lands. What happens hundreds of times a day has none: switching boards, opening a work item or a menu, search, and everything from the keyboard.
+
+## Components
+
+Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
+
+- **Button**: one `primary` per screen. Next to it the default one. `ghost` for tools and filters, with `chosen()` for one that can be on, `danger` only to confirm deleting. An icon alone gets a tooltip. Not for opening a web page, because it looks like something will change: use GPUI Kit's `Link`.
+- **Input**: always a label above it, or `aria_label` in a toolbar. Wrong: `wrong()` for the edge, and a sentence that says how to fix it. Off: `sunken` background, `line` edge and `text_muted`, because GPUI Kit's own looks like another kind of input.
+- **Card**: the summary first, then the parent, then work type, key, priority and assignee, as in Jira. `Open` is the one in the panel, `Lifted` is in the hand, and `focused` is the keyboard, which can be on an open card too. Not for things outside a board, because it looks like something you can drag: use a row, as for child items.
+- **ColumnHeader**: name and count. The limit only shows when it is broken, with an icon. Not for other headings: use `section`.
+- **name**: a name on one line, with a tooltip when it may be cut off.
+- **Lozenge**: a status. Not for labels or counts, because its colours mean "To do", "In progress" and "Done": use small muted text.
+- **WorkType, Priority**: icons from Lucide, 2 pixel lines. Show the parent with its own work type, because a Sub-task has a Story above it. A work type we don't know gets a grey square, never a wrong icon.
+- **person**: a round avatar with initials, and an empty person for nobody.
+- **problem**: an error that belongs to no field. When one field is wrong, use the wrong state of that input, so people see where to fix it.
+
+## The icon
+
+A J made of cards on a board. The light card is the one being moved. The source is [logo.svg](crates/app/assets/logo.svg). `logo.ico` is made from it, at 16 to 256 pixels. At 16 the cards are moved 2 units up and left, so their edges fall on whole pixels.
+
+## Decided
+
+- **Board, 2026-12-24**: three versions, compared on screenshots with the same made-up board.
+  - Chosen: cards in troughs, with petrol as accent.
+  - Rejected: no cards, only lines between work items, with rust as accent. It read as a list, nothing looked draggable, and rust next to red bugs and high priorities looked like an error.
+  - Rejected: the key first, no parent, black as accent. It fits a third more on the screen, but Jira puts the summary first, and the open card was hard to find.
+- **Petrol**: the only hue that stays away from all colours with a meaning: red, amber, green, blue and purple. It is also not Jira's blue.
+- **Native title bar**: windows behave as people expect. The app starts below it.

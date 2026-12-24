@@ -1,0 +1,2 @@
+// Windows shows icon 1 for the file and the window. GPUI looks for that number too.
+1 ICON "logo.ico"

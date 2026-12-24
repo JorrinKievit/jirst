@@ -3,16 +3,17 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    rc::Rc,
     time::Duration,
 };
 
 use async_channel::Receiver;
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, EventEmitter, FontWeight, IntoElement, Render, SharedString,
-    Subscription, Task, UniformListScrollHandle, Window,
+    AnyElement, ClickEvent, Context, EventEmitter, FontWeight, IntoElement, Pixels, Render,
+    SharedString, Subscription, Task, Window,
     component::{
-        ActiveTheme, Icon, IconName, Selectable, Sizable,
+        Icon, IconName, Sizable, VirtualListScrollHandle,
         button::{Button, ButtonVariants},
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
@@ -21,11 +22,11 @@ use gpui_kit::{
         scroll::ScrollableElement,
         status_bar::StatusBar,
         tooltip::Tooltip,
-        v_flex,
+        v_flex, v_virtual_list,
     },
     div,
     prelude::*,
-    px, uniform_list,
+    px, size,
 };
 use jirst_core::{
     model::{RefKind, Reference},
@@ -34,15 +35,16 @@ use jirst_core::{
     sync::{Command, SyncEvent, SyncHandle, chosen_spaces},
 };
 
+use crate::{
+    theme::ActiveRoles,
+    ui::{LONG_NAME, chosen, person, section},
+};
+
 // Settings the app keeps in the local copy, as JSON lists of board ids.
 const STARRED: &str = "app.starred_boards";
 /// Newest first. The first one is the open board.
 const RECENT: &str = "app.recent_boards";
 const RECENT_COUNT: usize = 5;
-/// Names from this many bytes can be cut off in a narrow sidebar, so they get a tooltip.
-/// Bytes, because letters that take more of them, like Japanese, are wider too.
-const LONG_NAME: usize = 18;
-const ROW_HEIGHT: f32 = 30.;
 
 /// What the main window asks the app to do.
 pub enum ShellEvent {
@@ -70,6 +72,17 @@ pub(crate) enum Row {
         /// Its place in `Shell::boards`.
         index: usize,
     },
+}
+
+impl Row {
+    /// Headings are taller. The extra room is above them, so they belong to what follows.
+    fn height(&self) -> Pixels {
+        match self {
+            Row::Section(_) => px(40.),
+            Row::Space(_) => px(38.),
+            Row::Board { .. } => px(28.),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,7 +168,7 @@ pub struct Shell {
     status: Status,
     /// What the status bar shows now, to redraw only when it changes.
     status_text: String,
-    scroll: UniformListScrollHandle,
+    scroll: VirtualListScrollHandle,
     _tasks: [Task<()>; 2],
     _focus: Subscription,
 }
@@ -205,7 +218,7 @@ impl Shell {
             chosen_spaces: None,
             status: Status::Starting,
             status_text: Status::Starting.text(Utc::now()),
-            scroll: UniformListScrollHandle::new(),
+            scroll: VirtualListScrollHandle::new(),
             _tasks: [listening, ticking],
             _focus: focus,
         };
@@ -281,21 +294,21 @@ impl Shell {
     /// Does something that can add or remove rows, and keeps the clicked row in its place.
     /// Otherwise the next click lands on another board.
     fn keep_in_place(&mut self, section: &str, board_id: &str, act: impl FnOnce(&mut Self)) {
-        let place = |shell: &Self| {
-            shell.rows.iter().position(|row| match row {
+        let top = |shell: &Self| {
+            let index = shell.rows.iter().position(|row| match row {
                 Row::Board { section: at, index } => {
                     *at == section && shell.boards[*index].id == board_id
                 }
                 _ => false,
-            })
+            })?;
+            Some(shell.rows[..index].iter().map(Row::height).sum::<Pixels>())
         };
-        let before = place(self);
+        let before = top(self);
         act(self);
-        if let (Some(before), Some(after)) = (before, place(self)) {
-            let scroll = self.scroll.0.borrow().base_handle.clone();
-            let mut offset = scroll.offset();
-            offset.y -= px((after as f32 - before as f32) * ROW_HEIGHT);
-            scroll.set_offset(offset);
+        if let (Some(before), Some(after)) = (before, top(self)) {
+            let mut offset = self.scroll.offset();
+            offset.y -= after - before;
+            self.scroll.set_offset(offset);
         }
     }
 
@@ -472,22 +485,21 @@ impl Shell {
     }
 
     fn row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let line = h_flex().w_full().h(px(ROW_HEIGHT)).px_2();
+        let roles = cx.roles();
+        let line = h_flex().w_full().h(row.height()).px_2();
         match row {
             Row::Section(name) => line
                 .items_end()
                 .pb_1()
                 .px_4()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.muted_foreground)
-                .child(name)
+                .child(section(name, cx))
                 .into_any_element(),
             Row::Space(name) => line
+                .items_end()
+                .pb_0p5()
                 .px_4()
                 .text_sm()
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(FontWeight::SEMIBOLD)
                 .id(name.clone())
                 .when(name.len() >= LONG_NAME, |line| {
                     let name = name.clone();
@@ -501,13 +513,13 @@ impl Shell {
                 let starred = self.starred.contains(id);
                 let (to_open, to_star) = (id.clone(), id.clone());
                 let row_id = SharedString::from(format!("row-{section}-{id}"));
+                let is_open = self.current_board() == Some(id);
                 let open = Button::new(SharedString::from(format!("board-{section}-{id}")))
                     .ghost()
                     .small()
                     .flex_1()
                     .min_w_0()
                     .justify_start()
-                    .selected(self.current_board() == Some(id))
                     .accessibility_label(board.name.clone())
                     .child(
                         h_flex()
@@ -518,6 +530,7 @@ impl Shell {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
+                                    .line_height(px(20.))
                                     .child(board.name.clone()),
                             )
                             .when(!board.is_software, |name| {
@@ -543,9 +556,9 @@ impl Shell {
                     "Star this board"
                 };
                 let icon = if starred {
-                    IconName::StarFill
+                    Icon::new(IconName::StarFill).text_color(roles.star)
                 } else {
-                    IconName::Star
+                    Icon::new(IconName::Star).text_color(roles.line_input)
                 };
                 let star = Button::new(SharedString::from(format!("star-{section}-{id}")))
                     .ghost()
@@ -558,37 +571,38 @@ impl Shell {
                             this.keep_in_place(section, &to_star, |this| this.star(&to_star, cx));
                         }
                     }));
-                line.id(row_id.clone())
-                    .group(row_id.clone())
+                line.id(row_id)
                     .when(section == "spaces", |line| line.pl_4())
                     .gap_1()
-                    .child(open)
-                    .child(
-                        div()
-                            .when(!starred, |star| star.opacity(0.35))
-                            .group_hover(row_id, |star| star.opacity(1.))
-                            .child(star),
-                    )
+                    .child(chosen(open, is_open, cx))
+                    .child(star)
                     .into_any_element()
             }
         }
     }
 
     fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let roles = cx.roles();
         let (this, that) = (cx.weak_entity(), cx.weak_entity());
         let name = SharedString::from(self.session.account.display_name.clone());
         let can_sync = self.can_sync();
         let account = Button::new("account")
             .ghost()
-            .small()
             .w_full()
+            .px_2()
             .accessibility_label(name.clone())
             .child(
                 h_flex()
                     .w_full()
-                    .gap_1()
-                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .gap_2()
+                    .child(person(Some(name.clone()), cx))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .line_height(px(20.))
+                            .child(name.clone()),
+                    )
                     .child(Icon::new(IconName::ChevronDown).xsmall().flex_shrink_0()),
             )
             .when(name.len() >= LONG_NAME, |account| account.tooltip(name))
@@ -603,20 +617,21 @@ impl Shell {
                     let _ = that.update(cx, |_, cx| cx.emit(ShellEvent::SignOut));
                 }))
             });
-        let list = uniform_list(
+        let sizes = self.rows.iter().map(|row| size(px(0.), row.height()));
+        let list = v_virtual_list(
+            cx.entity(),
             "sidebar",
-            self.rows.len(),
-            cx.processor(|this, range: Range<usize>, _, cx| {
+            Rc::new(sizes.collect()),
+            |this, range: Range<usize>, _, cx| {
                 let rows = this.rows[range].to_vec();
                 rows.into_iter()
                     .map(|row| this.row(row, cx))
                     .collect::<Vec<_>>()
-            }),
+            },
         );
         v_flex()
             .size_full()
-            .bg(theme.sidebar)
-            .text_color(theme.sidebar_foreground)
+            .bg(roles.chrome)
             // Not a flex box: in one, the menu button would grow with a long name.
             .child(div().py_2().px_2().child(account))
             .child(
@@ -629,13 +644,13 @@ impl Shell {
     }
 
     fn board_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
+        let roles = cx.roles();
         let board = self.current_board().and_then(|id| self.board(id));
-        let area = v_flex().size_full().bg(theme.background);
+        let area = v_flex().size_full().bg(roles.page);
         match board {
             Some(board) => area.child(
                 h_flex()
-                    .h(px(44.))
+                    .h(px(48.))
                     .px_4()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child({
@@ -702,8 +717,9 @@ impl Shell {
         );
         let warning = Icon::new(IconName::TriangleAlert)
             .xsmall()
-            .text_color(cx.theme().warning);
+            .text_color(cx.roles().warning);
         StatusBar::new()
+            .px_4()
             .when(problem, |bar| bar.left(warning))
             .map(|bar| match self.status {
                 Status::SignInNeeded => bar.left(again),

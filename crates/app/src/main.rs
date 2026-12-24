@@ -1,10 +1,15 @@
 // No console window next to the app. Debug builds keep it for error output.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets;
+mod gallery;
+mod sample;
 mod shell;
 mod sign_in;
 #[cfg(test)]
 mod testing;
+mod theme;
+mod ui;
 
 use std::{
     env,
@@ -18,7 +23,7 @@ use gpui_kit::{
     Bounds, Context, Entity, IntoElement, Render, SharedString, Subscription, Task,
     TitlebarOptions, Window, WindowBounds, WindowOptions,
     component::{
-        ActiveTheme, Theme, WindowExt,
+        Theme, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
         h_flex,
         notification::Notification,
@@ -38,6 +43,7 @@ use jirst_core::{
 
 use shell::{Shell, ShellEvent};
 use sign_in::{ChooseSpaces, SignIn, SignedIn, SpaceChoice, title};
+use theme::ActiveRoles;
 
 pub type Connect = Arc<dyn Fn(Credentials) -> Result<Session, SessionError> + Send + Sync>;
 pub type StartSync =
@@ -232,8 +238,9 @@ impl Jirst {
             this.open(session.clone(), window, cx);
         };
         self._renewing = Some(cx.subscribe_in(&view, window, signed_in));
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
+                .bg(cx.roles().menu)
                 .title("Sign in again")
                 // Enter belongs to the form. It would close the dialog before Jira answered.
                 .on_ok(|_, _, _| false)
@@ -252,9 +259,10 @@ impl Jirst {
         cx: &mut Context<Self>,
     ) {
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
             let (this, session, shell) = (this.clone(), session.clone(), shell.clone());
             dialog
+                .bg(cx.roles().menu)
                 .title("Sign out?")
                 .description(
                     "This deletes the local copy and your token from this computer. \
@@ -315,7 +323,7 @@ impl Jirst {
     ) -> impl IntoElement + use<> {
         let (retry, copy) = (session.clone(), session.clone());
         let explanation = "Copying again gets everything from Jira. Nothing changes in Jira.";
-        let muted = cx.theme().muted_foreground;
+        let muted = cx.roles().text_muted;
         v_flex()
             .gap_4()
             .w(px(400.))
@@ -352,12 +360,9 @@ impl Jirst {
 
 impl Render for Jirst {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let roles = cx.roles();
         let top = window.viewport_size().height * 0.16;
-        let window = div()
-            .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground);
+        let window = div().size_full().bg(roles.page).text_color(roles.text);
         // From the top, so nothing jumps when a message appears below a field.
         let centered = v_flex().size_full().items_center().pt(top).pb_4();
         match &self.state {
@@ -377,15 +382,15 @@ struct Message(SharedString);
 
 impl Render for Message {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let roles = cx.roles();
         v_flex()
             .size_full()
             .p_4()
             .gap_4()
             .items_center()
             .justify_center()
-            .bg(theme.background)
-            .text_color(theme.foreground)
+            .bg(roles.page)
+            .text_color(roles.text)
             .child(self.0.clone())
             .child(
                 Button::new("close")
@@ -411,15 +416,19 @@ fn print_start_time() {
 
 fn main() {
     let _ = STARTED.set(Instant::now());
+    if env::args().nth(1).as_deref() == Some("gallery") {
+        return show_gallery();
+    }
     let dir = session::data_dir().ok_or("Jirst can't find a folder for its files.".to_string());
     let locked = dir.and_then(|dir| match session::lock(&dir) {
         Ok(lock) => Ok((dir, lock)),
         Err(error) => Err(error.to_string()),
     });
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -461,6 +470,25 @@ fn main() {
                     .detach_and_log_err(cx);
                 }
             }
+        });
+}
+
+/// The design system on one page, without a Jira site.
+fn show_gallery() {
+    gpui_kit::application()
+        .with_assets(assets::AppAssets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            theme::init(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
+                ..WindowOptions::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                Theme::sync_system_appearance(Some(window), cx);
+                cx.new(|cx| gallery::Gallery::new(window, cx))
+            })
+            .detach_and_log_err(cx);
         });
 }
 
