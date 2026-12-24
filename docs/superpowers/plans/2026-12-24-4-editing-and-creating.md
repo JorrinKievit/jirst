@@ -23,6 +23,7 @@ This is the first of three plans for part 2. It covers feature map rows F030, F0
 - Sending edits takes at most 20 seconds of a sync round. Then changes from Jira come in, and sending goes on in the next round, which starts at once.
 - Until block B37, no comment is sent to a work item in a service space, whatever screen it comes from: Jira would show it to the customer. The core refuses it.
 - New methods of `Questions` have a default that answers `ApiError::Offline`, and `Change::words` describes every kind of edit. So a block that adds kinds or questions in `jirst-core` doesn't have to touch the app, and can run next to a screen block.
+- Blocks of this plan run at the same time as others. The numbers of layouts here only show in which order the plan was written: take the next free number when you merge, and name the test after what it opens.
 - Screens follow [ui.md](../../ui.md) and use the names in `DESIGN.md`.
 
 ## Review focus
@@ -179,10 +180,16 @@ pub fn read_paste(plain: &str, html: Option<&str>) -> Vec<Node>;     // Markdown
 
 ### Task 2: Pending edits for fields (B26)
 
-**Files:** Create `crates/core/src/edits/fields.rs`, `crates/core/src/duration.rs`. Modify `crates/core/src/{edits,store,sync,api,ask,facts,search,board,fake_jira,lib}.rs`, `crates/core/src/edits/send.rs`, `crates/core/src/board/refresh.rs`, `crates/app/src/edit/{form,pending,assignee,comment}.rs`, `crates/app/src/testing.rs`
+**Files:** Create `crates/core/src/edits/fields.rs`, `crates/core/src/duration.rs`. Modify `crates/core/src/{edits,store,sync,api,ask,facts,search,board,fake_jira,lib}.rs`, `crates/core/src/edits/send.rs`, `crates/core/src/board/refresh.rs`, `crates/app/src/testing.rs`
+
+**With B19:** `edit/pending.rs` shows `Change::words` instead of a match of its own, and `edit/{form,assignee}.rs` use the new `FieldKind` and `Among`.
+
+**With B20:** `edit/comment.rs` keeps its draft under the place `comment`.
+
+**With B68:** search finds the new values too.
 
 **Interfaces:**
-- Consumes: `Change`, `Edit`, `add_edit`, `Questions`, `FormField`, `FieldKind` of plan 3; `BoardSettings` of plan 2; layout 5 of B22.
+- Consumes: `Change`, `Edit`, `add_edit`, `Questions`, `FormField`, `FieldKind` of plan 3; `BoardSettings` of plan 2.
 - Produces:
 
 ```rust
@@ -192,6 +199,8 @@ pub enum Change { /* as before */
     Items { field: String, name: String, add: Vec<Value>, remove: Vec<Value> },
     Estimate { board: String, field: String, from: Option<f64>, to: Option<f64> } }
 impl Change { pub fn words(&self) -> String; }                                  // "Priority: Low to High", for the list of pending edits
+/// The sprint a work item is in now: the one that isn't closed.
+pub fn open_sprint(item: &WorkItem, names: &Names) -> Option<u64>;
 pub enum EditError { /* as before */ ServiceSpace }                              // its Display is the sentence people see, so a later kind needs nothing in the app
 
 // store.rs
@@ -234,6 +243,8 @@ pub fn read(text: &str, time: &WorkTime) -> Option<i64>;                        
 pub fn write(seconds: i64, time: &WorkTime) -> String;
 ```
 
+A sprint is a `Field`. Its `from`, `to` and the look before sending are about the open sprint only. The closed sprints stay in the field while the edit waits and after it is applied, so `closedSprints()` keeps finding the work item.
+
 Permissions, from `GET /rest/api/3/mypermissions?projectId=&permissions=`: `CREATE_ISSUES`, `EDIT_ISSUES`, `ASSIGN_ISSUES`, `TRANSITION_ISSUES`, `SCHEDULE_ISSUES`, `DELETE_ISSUES`, `MOVE_ISSUES`, `LINK_ISSUES`, `CREATE_ATTACHMENTS`, `DELETE_OWN_ATTACHMENTS`, `DELETE_ALL_ATTACHMENTS`, `ADD_COMMENTS`, `EDIT_OWN_COMMENTS`, `EDIT_ALL_COMMENTS`, `DELETE_OWN_COMMENTS`, `DELETE_ALL_COMMENTS`, `WORK_ON_ISSUES`, `EDIT_OWN_WORKLOGS`, `EDIT_ALL_WORKLOGS`, `DELETE_OWN_WORKLOGS`, `DELETE_ALL_WORKLOGS`, `MANAGE_WATCHERS`, `VIEW_VOTERS_AND_WATCHERS`, `VIEW_DEV_TOOLS`, `SET_ISSUE_SECURITY`, `ARCHIVE_ISSUES`, `BULK_CHANGE` and `ADMINISTER`.
 
 - [ ] **Step 1: Write the failing store tests**
@@ -255,6 +266,7 @@ Permissions, from `GET /rest/api/3/mypermissions?projectId=&permissions=`: `CREA
 | `sends_each_field` | per kind the exact JSON: options, users, versions, priority, security and classification by id, sprint as a number, team as text, parent as `{"id"}` or `null`, a cascade with `child`, time as minutes such as `"210m"`, rich text whole |
 | `items_never_conflict` | someone added a label: ours is added too, with `add` and `remove` |
 | `field_conflict` | as `conflict` in plan 3; rich text compares with `adf::same`, time by its seconds, people and options by id |
+| `closed_sprints_dont_count` | an edit from "no sprint" isn't a conflict because Jira has a closed one; `from` a sprint that was closed meanwhile isn't either; with the edit waiting, and right after it arrived, `closedSprints()` still finds the work item |
 | `already_the_same` | Jira has the value already: nothing is sent and the edit is gone |
 | `field_that_is_gone` | 400 for a field that isn't on the screen any more gives `Refused` with Jira's reason, and the stored form is asked again |
 | `moved_to_a_service_space` | a comment waits while someone moves the work item to a service space: the look before sending sees that, nothing is sent, and it is `Refused` with "Jira would show this comment to the customer" |
@@ -263,7 +275,7 @@ Permissions, from `GET /rest/api/3/mypermissions?projectId=&permissions=`: `CREA
 
 - [ ] **Step 3: Write the failing tests for the questions:** `each_field_kind` per `schema`; `people_for_a_new_one` (`assignable` with `project`, `mentionable` with `projectKey`); `empty_sprints` (a future sprint without work items is offered; `GET /rest/agile/1.0/board/{id}/sprint?state=active,future` for each board of the space, also team-managed ones; a board that has no sprints gives 400 and counts as none, and one sprint on two boards shows once); `levels` (`GET /rest/api/3/classification-levels`, stored for a day, and an error gives no levels).
 
-- [ ] **Step 4: Implement.** Layout 6 adds tables `form(space, work_type, purpose, fields, statuses, at, PRIMARY KEY(space, work_type, purpose))` and `permission(space PRIMARY KEY, list, at)`, and replaces `draft` with `draft(item, place, format, body, PRIMARY KEY(item, place))`. The look before sending a comment asks for `project` too. The list of pending edits in the app shows `Change::words` instead of a match of its own.
+- [ ] **Step 4: Implement.** Layout 6 adds tables `form(space, work_type, purpose, fields, statuses, at, PRIMARY KEY(space, work_type, purpose))` and `permission(space PRIMARY KEY, list, at)`, and replaces `draft` with `draft(item, place, format, body, PRIMARY KEY(item, place))`. The look before sending a comment asks for `project` too.
 
 - [ ] **Step 5: Keep forms and permissions fresh** in sync: for the spaces of the open board, `create_form` per work type, `statuses` and `may`, once per day and after a refusal. `edit_form` is asked when a work item opens and the stored one is over an hour old.
 
@@ -275,7 +287,9 @@ Permissions, from `GET /rest/api/3/mypermissions?projectId=&permissions=`: `CREA
 
 ### Task 3: New work items and edits that wait (B45)
 
-**Files:** Create `crates/core/src/edits/create.rs`. Modify `crates/core/src/{edits,store,sync,api,facts,search,fake_jira,lib}.rs`, `crates/core/src/edits/send.rs`, `crates/app/src/edit/{pending,comment}.rs`, `crates/app/src/shell.rs`
+**Files:** Create `crates/core/src/edits/create.rs`. Modify `crates/core/src/{edits,store,sync,api,facts,search,fake_jira,lib}.rs`, `crates/core/src/edits/send.rs`, `crates/app/src/shell.rs`
+
+**With B19 and B20:** `edit/{pending,comment}.rs` use `Edit::after` in place of the `after` of a comment.
 
 **Interfaces:**
 - Consumes: task 2, `add_move`, `Place` of plan 3.
@@ -379,7 +393,11 @@ These places hold the id of a work item, and `real_id_takes_over` covers each: `
 
 ### Task 4: The editor on screen (B27)
 
-**Files:** Create `crates/app/src/editor.rs`, `crates/app/src/editor/{element,toolbar,insert,table}.rs`. Modify `crates/app/src/{gallery,shortcuts}.rs`
+**Files:** Create `crates/app/src/editor.rs`, `crates/app/src/editor/{element,toolbar,insert,table}.rs`. Modify `crates/app/src/gallery.rs`
+
+**With B26:** mentions in a work item that isn't made yet, with `Among::Space`.
+
+**With B23:** the shortcuts of the editor are in `shortcuts.rs`, so the dialog lists them.
 
 **Interfaces:**
 - Consumes: `Editor` and `read_paste` of task 1, `gpui_kit::base::text::editor_host`, `Questions::mentionable`, `Files`.
@@ -454,9 +472,13 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-fix-layout-sh
 
 ---
 
-### Task 6: Edit all fields (B28)
+### Task 6: Edit all fields (B72, B28)
 
-**Files:** Create `crates/app/src/fields.rs`, `crates/app/src/fields/{choice,people,date,text,time}.rs`, `crates/app/src/panel/{menu,top,parent,links,children,people,development,activity}.rs`. Modify `crates/app/src/{panel,palette,shortcuts}.rs`, `crates/app/src/panel/fields.rs`, `crates/app/src/board/card.rs`, `crates/app/src/edit/form.rs`, `crates/core/src/details.rs`
+B72 does steps 1 and 2: `FieldEditor` with everything in `fields/`, on a page of the gallery with made-up answers. It touches no panel, so the create dialog and several cards at once can start on it. B28 does the rest.
+
+**Files of B72:** Create `crates/app/src/fields.rs`, `crates/app/src/fields/{choice,people,date,text,time}.rs`. Modify `crates/app/src/gallery.rs`
+
+**Files of B28:** Create `crates/app/src/panel/{menu,top,parent,links,children,people,development,activity}.rs`. Modify `crates/app/src/{panel,palette,shortcuts}.rs`, `crates/app/src/panel/fields.rs`, `crates/app/src/board/card.rs`, `crates/app/src/edit/form.rs`, `crates/core/src/details.rs`
 
 **Interfaces:**
 - Consumes: `Store::{form, add_edit, may}`, `Questions::{edit_form, assignable, labels, groups, sprints, levels}`, `RichText`, `duration`, `BoardSettings::estimate`.
@@ -474,11 +496,11 @@ pub struct Entry { pub name: &'static str, pub group: Group, pub shown: fn(&Work
 pub fn entries() -> Vec<Entry>;
 ```
 
-`panel.rs` keeps the layout, the scroll position and what is open. Every part of the panel gets a file of its own with `pub fn render(...)`: move what B18 built for the parent, links and child items there, and let `people`, `development` and `activity` show nothing or only the comments for now. Then the blocks of plan 5 each change their own files. Do this first, with the tests of B18 still green, before anything new.
+`panel.rs` keeps the layout, the scroll position and what is open. Every part of the panel gets a file of its own with `pub fn render(...)`: move what B18 built for the parent, links and child items there, and let `people`, `development` and `activity` show nothing or only the comments for now. Then the blocks of plan 5 each change their own files. B28 does this first, with the tests of B18 still green, before anything new. A file that B42 made already stays.
 
 Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-details`, `emil-fix-layout-shift`, `emil-unslop-design`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [ ] **Step 1: Write the failing tests of the editors** (B72)
 
 | Test | Asserts |
 |---|---|
@@ -488,11 +510,19 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 | `reads_dates` | the calendar and typing, in the order of the system's language |
 | `estimates` | "1,5h" shows "1h 30m" before it is saved; original and remaining separately |
 | `labels` | labels you type are offered from the local copy at once and from Jira after 250 ms; a new one says "Create label"; a space ends a label, because Jira doesn't allow one inside |
-| `labels_key` | `L` opens the labels, as in Jira |
-| `every_action_in_the_palette` | each entry of `entries()` that is shown for the open or selected work item is in the palette by its name, and in the menu of its card |
 | `versions` | released and unreleased apart, archived ones left out; the same for components without a group |
 | `sprint` | active and future sprints of the boards of this space, also empty ones; not on a sub-task, which follows its parent |
 | `parent` | only work items one level up, by key or words; "None"; a sub-task has no "None" |
+
+- [ ] **Step 2: Build the editors** (B72). Lists open with the current value selected and take typing at once. Dates in Jira are stored without a time zone, so never convert a due date. **Commit:** `feat: field editors`.
+
+- [ ] **Step 3: Write the failing screen tests** (B28)
+
+| Test | Asserts |
+|---|---|
+| `every_field_in_the_panel` | each editor opens in its place in the panel, shows the new value at once and saves as `saves_when_you_leave` says |
+| `labels_key` | `L` opens the labels, as in Jira |
+| `every_action_in_the_palette` | each entry of `entries()` that is shown for the open or selected work item is in the palette by its name, and in the menu of its card |
 | `security` | a lock at the top, with the levels and "None"; a team-managed space with roles shows them; both only when the form of the work item has the field |
 | `classification` | the levels with their colour and description, and "Space default", which empties it; only when the form has the field. A value without a field in the form shows with "Edit in browser" |
 | `estimate` | on a scrum board and on its cards' panel, also when the field isn't on the screen; a work item that is on no scrum board shows the field only when the form has it |
@@ -502,11 +532,11 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 | `empty_fields` | under "Show 6 more fields", which opens in place and stays open for this work item |
 | `forms_use_them` | the form of a transition can now fill in every kind that `can_edit`; "Jirst can't fill in ... yet" is left for the rest |
 
-- [ ] **Step 2: Build it.** A field that opens doesn't move anything around it. Lists open with the current value selected and take typing at once. Dates in Jira are stored without a time zone, so never convert a due date.
+- [ ] **Step 4: Build it.** A field that opens doesn't move anything around it.
 
-- [ ] **Step 3: Try it on Windows** in BFOA and BFOB: every field there is, a text field and a cascade that you add to BFOA's screen through the API, a change from `scripts/test-jira.sh` in between, and offline. Security levels and classification can't be tried on the test site: check their JSON against the API description, and check that both are absent there.
+- [ ] **Step 5: Try it on Windows** in BFOA and BFOB: every field there is, a text field and a cascade that you add to BFOA's screen through the API, a change from `scripts/test-jira.sh` in between, and offline. Security levels and classification can't be tried on the test site: check their JSON against the API description, and check that both are absent there.
 
-- [ ] **Step 4: Commit:** `feat: edit all fields`. Set F042 and F057 to F059 to `done`, with "not tried on a real site" in the notes of the block for F058 and F059.
+- [ ] **Step 6: Commit:** `feat: edit all fields`. Set F042 and F057 to F059 to `done`, with "not tried on a real site" in the notes of the block for F058 and F059.
 
 ---
 

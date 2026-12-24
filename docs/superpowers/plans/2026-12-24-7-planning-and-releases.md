@@ -116,20 +116,18 @@ Measured on the test site on 2026-12-24.
 **Files:** Create `crates/core/src/edits/batch.rs`. Modify `crates/core/src/{edits,store,sync,api,fake_jira,lib}.rs`, `crates/core/src/edits/{send,fields}.rs`
 
 **Interfaces:**
-- Consumes: `Change::{Field, Rank}`, `add_chain`, `Edit::after` of plan 4.
+- Consumes: `Change::{Field, Rank}`, `open_sprint`, `add_chain`, `Edit::after` of plan 4.
 - Produces:
 
 ```rust
 pub enum Change { /* as before */
     OnBoard { board: String, on: bool },                         // team-managed board with a backlog and no sprints
     Epic { colour: Option<(String, String)>, done: Option<bool> } }   // from and to. Company-managed only
-/// The sprint a work item is in now: the one that isn't closed.
-pub fn open_sprint(item: &WorkItem, names: &Names) -> Option<u64>;
 /// Edits that can go in one request, with the first one first. Never more than 50.
 pub(crate) fn batch(waiting: &[Edit], first: usize) -> Vec<usize>;
 ```
 
-There is no new kind of edit for a sprint: it stays the `Field` of plan 4. Its `from`, `to` and the look before sending are about the open sprint only. The closed sprints stay in the field while the edit waits and after it is applied, so `closedSprints()` keeps finding the work item.
+There is no new kind of edit for a sprint: it stays the `Field` of plan 4, which is about the open sprint only.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -141,7 +139,6 @@ There is no new kind of edit for a sprint: it stays the `Field` of plan 4. Its `
 | `one_refused` | the request with 50 gives 400: they go one by one, 49 arrive and one is `Refused` with its own reason |
 | `lost_answer` | the connection drops: the look at the current values finds those that arrived, and only the rest goes again |
 | `conflict_in_a_batch` | one of them is in another open sprint by now: that one is a `Conflict`, the others go |
-| `closed_sprints_dont_count` | an edit from "no sprint" isn't a conflict because Jira has a closed one; `from` a sprint that was closed meanwhile isn't either; with the edit waiting, and right after it arrived, `closedSprints()` still finds the work item |
 | `ranks_of_one_drop` | `[a before x, b after a, c after b]` in one chain is one request with three `issues` and `rankBeforeIssue`; an answer 207 refuses only the ones it names; a rank of another drop in between ends the batch, so the order of plan 3 stays |
 | `sprint_and_rank` | dropping 50 between two rows in another sprint is two requests that change something |
 | `sub_tasks_follow` | the edit shows on the sub-tasks too, in `work_item`, `Facts` and JQL; after a sprint of a work item changed, by us or in sync, its sub-tasks are fetched again |
@@ -157,12 +154,14 @@ There is no new kind of edit for a sprint: it stays the `Field` of plan 4. Its `
 
 ---
 
-### Task 2: Change sprints, versions, components, filters and boards (B47)
+### Task 2: Change sprints, versions, components, filters and boards (B73, B47)
 
-**Files:** Create `crates/core/src/site_changes.rs`, `crates/core/src/sprints.rs`. Modify `crates/core/src/{api,ask,store,sync,fake_jira,lib}.rs`, `crates/core/src/board/refresh.rs`
+B73 does steps 1 to 3: `Ask::change` with every change that doesn't have to wait for edits, the table `unfinished` for making sprints and boards, and the lists that the screens need. It has all of `ChangeError`, `Unfinished` and `Features`, so dialogs can be built on it. B47 does the rest: the six changes under "Edits first", `go_on`, sync going through `unfinished`, and `sprints.rs`. Both build only their own kinds of `SiteChange`.
+
+**Files:** Create `crates/core/src/site_changes.rs` (B73), `crates/core/src/sprints.rs` (B47). Modify `crates/core/src/{api,ask,store,sync,fake_jira,lib}.rs`, `crates/core/src/board/refresh.rs`
 
 **Interfaces:**
-- Consumes: `Client`, `Ask`, `May`, `RefKind`, `save_references`, `add_chain`.
+- Consumes: `Client`, `Ask`, `May`, `RefKind`, `save_references`. B47 also `add_chain` and `open_sprint`.
 - Produces:
 
 ```rust
@@ -219,7 +218,7 @@ pub fn length(weeks: u8, start: DateTime<Utc>, zone: Tz) -> DateTime<Utc>;      
 
 **Going on.** Sync goes through `unfinished` in every round, after it sent the edits. It skips a row that a running `change` is working on, and one that is `stuck`. `go_on` takes a stuck row further: `NotCompleted` starts again from "Edits first", `EditsRefused` releases without looking at edits, and `Refused` sends the refused step again. A new `CompleteSprint` for the same sprint replaces the row that is there, and so does a new `ReleaseFinished` for a version with the same name. The new row takes over `before` and `made` when the new sprint or version has the same name, so it isn't made twice. `CompleteSprint` for a sprint that Jira has as closed, without an earlier row, sends nothing and gives `Refused` with "Sprint 12 is already completed". `Client`, `Ask` and sync share one small struct in memory: the "wait until" of a 429, the rows that `change` is working on, and a count of changes per `RefKind`.
 
-- [ ] **Step 1: Write the failing tests for each change**
+- [ ] **Step 1: Write the failing tests for each change that doesn't wait** (B73)
 
 | Test | Asserts |
 |---|---|
@@ -230,6 +229,21 @@ pub fn length(weeks: u8, start: DateTime<Utc>, zone: Tz) -> DateTime<Utc>;      
 | `created_but_no_answer` | the connection drops after creating. Versions, components and filters: found by their name. Related work: found by category, title and address in `/version/{id}/relatedwork`. Sprints and boards: the ids that were there before are stored first, and a new one with this name counts. `change` with the same value gives that id and makes nothing |
 | `not_there_yet` | a sprint or board that isn't found within 2 minutes after the last try gives `Unsure` with the time at which trying again is safe |
 | `move_sprint` | from fifth to first is four swaps; after the second fails, the order in the store is the one Jira gives. After a lost answer the order is fetched first, and only the swaps that are still needed go |
+| `sync_keeps_my_change` | for filters, boards, versions, components and sprints: sync fetches the list, then a change is made and saved, then sync wants to store what it fetched. It sees that the count went up, drops that list and asks for it again, once per round |
+| `deleted_by_someone_else` | 404 while signed in: the reason says that it is gone, and it leaves the lists |
+| `dead_token` | `SignIn`, and nothing is dropped |
+| `permissions` | `versions` and `components` with `ADMINISTER_PROJECTS`, `MANAGE_VERSIONS` (versions only) or `ADMINISTER`; `delete_versions` not with `ADMINISTER` alone; `sprints` only when `MANAGE_SPRINTS_PERMISSION` is there for every space of the board; `share` is `CREATE_SHARED_OBJECTS` |
+
+- [ ] **Step 2: Implement** (B73). A new layout adds `unfinished` with the fields of `Unfinished`. Of the changes of B73, only `CreateSprint` and `CreateBoard` use it. A row that is only for creating goes away after 10 minutes, and sync leaves it alone. Saving the answer of a change and raising the count happen under one lock, and so do looking at the count and `replace_references`. That holds for every place that stores a list: `refresh_site_lists`, `fetch_some_lists` and `board/refresh.rs`.
+
+- [ ] **Step 3: Fetch what the screens need** (B73). Filters come with `expand=description,owner,jql,favourite,favouritedCount,sharePermissions,editPermissions,isWritable`. Versions come with `expand=driver,approvers`. Features of a space are stored with the spaces, once a day and when one of its boards opens.
+
+  Try each of these changes once on the test site, as in step 7. **Run all tests. Commit:** `feat: change sprints, versions, components, filters and boards`. B73 ends here.
+
+- [ ] **Step 4: Write the failing tests for changes that wait for edits** (B47)
+
+| Test | Asserts |
+|---|---|
 | `complete_in_steps` | written down first, then closed, then the new sprint is made if asked, and then in one transaction: the sprint is closed in the lists, the open work has edits, and the note is gone |
 | `complete_and_stop` | stopped before closing, right after closing, and after the new sprint was made. In the next round sync asks for the sprint: closed goes on. Still active 2 minutes after `tried` makes the row `NotCompleted` |
 | `complete_without_a_restart` | the answer to closing is lost, or a 429 comes right after it, and the dialog is closed: the next round with a connection moves the open work. Two rounds and a running `change` never do it twice |
@@ -238,36 +252,29 @@ pub fn length(weeks: u8, start: DateTime<Utc>, zone: Tz) -> DateTime<Utc>;      
 | `edits_first` | for each of the six: a status edit that waits is in Jira before the request goes; a work item on its way into the sprint too; a refused one gives `EditsFirst` with its id and sends nothing; an edit on another work item doesn't hold it up. A card dragged to the last column whose status Jira refuses isn't released with "New version…" |
 | `go_on` | "Release anyway" releases while a refused edit is still there. "Try again" completes with the choice of the first time. When the answer to closing was lost and you complete again with another choice, only the new choice happens. When the answer to making Sprint 13 was lost and you press the button again, there is one Sprint 13, also when sync finished the row in between. The same for version 2.1. When the answer to closing was lost, and pressing the button again gives `EditsFirst`, the first row is still there and moves the open work in the next round. "Release anyway" is still there too after a second "New version…" gives `EditsFirst` |
 | `release_finished` | written down, then the version, then one edit per work item, and `change` gives the version's id. Sync releases it in the round in which the last edit arrived, also after a restart. A refused edit gives `EditsRefused`: "Release anyway" is `go_on`, "Leave unreleased" is `drop_unfinished` |
-| `sync_keeps_my_change` | for filters, boards, versions, components and sprints: sync fetches the list, then a change is made and saved, then sync wants to store what it fetched. It sees that the count went up, drops that list and asks for it again, once per round |
 | `open_sub_tasks` | a finished work item of this sprint with a sub-task that isn't in the last column refuses with its key, before anything is changed |
-| `deleted_by_someone_else` | 404 while signed in: the reason says that it is gone, and it leaves the lists |
-| `dead_token` | `SignIn`, and nothing is dropped |
-| `permissions` | `versions` and `components` with `ADMINISTER_PROJECTS`, `MANAGE_VERSIONS` (versions only) or `ADMINISTER`; `delete_versions` not with `ADMINISTER` alone; `sprints` only when `MANAGE_SPRINTS_PERMISSION` is there for every space of the board; `share` is `CREATE_SHARED_OBJECTS` |
 
-- [ ] **Step 2: Write the failing tests for names and dates:** `next_names` with `Sprint 9`, `Sprint 09`, `2026-W52`, a name without a number and one that is taken; `suggested_dates` after a sprint of 14 days, of 10 days, and none; `two_weeks_over_a_clock_change`.
+- [ ] **Step 5: Write the failing tests for names and dates:** `next_names` with `Sprint 9`, `Sprint 09`, `2026-W52`, a name without a number and one that is taken; `suggested_dates` after a sprint of 14 days, of 10 days, and none; `two_weeks_over_a_clock_change`.
 
-- [ ] **Step 3: Implement.** A new layout adds `unfinished` with the fields of `Unfinished`. Only `CompleteSprint`, `ReleaseFinished`, `CreateSprint` and `CreateBoard` use it. A row that is only for creating goes away after 10 minutes, and sync leaves it alone. Saving the answer of a change and raising the count happen under one lock, and so do looking at the count and `replace_references`. That holds for every place that stores a list: `refresh_site_lists`, `fetch_some_lists` and `board/refresh.rs`.
+- [ ] **Step 6: Implement.** `CompleteSprint` and `ReleaseFinished` use the table `unfinished` too, and it goes into `real_id_takes_over`.
 
-- [ ] **Step 4: Fetch what the screens need.** Filters come with `expand=description,owner,jql,favourite,favouritedCount,sharePermissions,editPermissions,isWritable`. Versions come with `expand=driver,approvers`. Features of a space are stored with the spaces, once a day and when one of its boards opens.
+- [ ] **Step 7: Try it on the test site** with an example `change_site.rs`: every change once in BFIA and BFIB, completing with the process killed after closing and once with only the connection gone, and a sprint made while the connection drops. Write what is new under "What Jira really does".
 
-- [ ] **Step 5: Try it on the test site** with an example `change_site.rs`: every change once in BFIA and BFIB, completing with the process killed after closing and once with only the connection gone, and a sprint made while the connection drops. Write what is new under "What Jira really does".
-
-- [ ] **Step 6: Run all tests. Commit:** `feat: change sprints, versions, components, filters and boards`.
+- [ ] **Step 8: Run all tests. Commit:** `feat: complete sprints and release versions`.
 
 ---
 
 ### Task 3: What is in a backlog (B48)
 
-**Files:** Create `crates/core/src/backlog.rs`. Modify `crates/core/src/board.rs`, `crates/core/src/board/refresh.rs`, `crates/core/src/{fake_jira,lib}.rs`, and `crates/app/src/board.rs` only where it reads `active_sprints`
+**Files:** Create `crates/core/src/backlog.rs`. Modify `crates/core/src/board.rs`, `crates/core/src/{fake_jira,lib}.rs`
+
+**With B46:** `drop_on_a_team_board`.
 
 **Interfaces:**
-- Consumes: `BoardSettings`, `BoardView`, `Answers`, `Index`, `Names`, `Face`, `open_sprint`.
+- Consumes: `BoardSettings` with `sprints` and `last_column`, `Sprint`, `Face` of plan 6 task 1; `BoardView`, `Answers`, `Index`, `Names`; `open_sprint` and `Step` of plan 4.
 - Produces:
 
 ```rust
-pub struct BoardSettings { /* as before, but `sprints` in place of `active_sprints` */ pub sprints: Vec<Sprint> }   // active and future, in Jira's order
-impl BoardSettings { pub fn active_sprints(&self) -> impl Iterator<Item = &Sprint>; pub fn last_column(&self) -> Option<&Column>; }   // the last one that has statuses
-pub struct Sprint { /* as before */ pub active: bool, pub start: Option<DateTime<Utc>>, pub board: u64 }
 pub struct Filters { /* as before */ pub versions: Vec<Option<String>> }          // None: "No version"
 pub struct BoardView { /* as before */ pub backlog: BacklogView }
 pub struct BacklogView { pub collapsed: Vec<ListKind>, pub compact: bool, pub hidden: Vec<RowField>, pub fields: Vec<String> /* at most 3 */, pub panel: Option<SidePanel>, pub open_parents: Vec<u64> }
@@ -307,8 +314,8 @@ pub struct Dropped { pub steps: Vec<Step>, pub to_status: Vec<(u64, Vec<String>)
 | `drop_on_a_team_board` | `OnBoard` and ranks |
 | `not_ranked` | on a board without rank order only the list changes |
 | `closed_sprint_goes` | after a sprint closes, its open work is in the backlog without a change to the work items |
-| `refresh_brings_sprints` | `/sprint?state=active,future`; a sprint without work items shows; a completed one that disappears from it is asked for by id, as `completed_sprint_is_closed` does |
-| `old_settings_still_load` | settings stored with `active_sprints` show the same cards before the first refresh: `sprints` also reads the old name, and a sprint without `active` is active. `BoardView` and `Filters` from before this block load too |
+| `empty_sprint_shows` | a sprint without work items is a list too |
+| `old_view_still_loads` | `BoardView` and `Filters` from before this block |
 | `ten_thousand_in_time` | ignored test in release: under 20 ms |
 
 - [ ] **Step 2: Implement.** Take the part of `board::build` that finds, filters and notes work items out into a function that both use. The tests of plan 2 stay as they are and stay green.
@@ -489,7 +496,7 @@ Skills: `emil-design-foundations`, `emil-typography`, `emil-forms-and-inputs`, `
 | Test | Asserts |
 |---|---|
 | `list` | name, status, progress, start, release date, description, driver; search in name and description; filter on unreleased (at first), released and archived; "Overdue" in words; order by dragging, "Move up" and "Move down" |
-| `page` | progress with the three numbers; work items under All, To do, In progress and Done, with key, summary, status, assignee and priority; a click opens the panel; the development of plan 5 task 7 when a work item has it |
+| `page` | progress with the three numbers; work items under All, To do, In progress and Done, with key, summary, status, assignee and priority; a click opens the panel; the development of plan 6 task 1 when a work item has it |
 | `related_work` | title, category and address, all three needed; add, change and remove; opens in the browser; offline "Needs a connection" |
 | `approvers` | each with waiting, approved or declined, and "Approve in browser"; without approvers nothing |
 | `create_and_edit` | name, start, release date, description, driver; a name that is taken says so at the field |
@@ -559,6 +566,8 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`.
 ### Task 11: Stand-up and full screen (B56)
 
 **Files:** Create `crates/app/src/board/standup.rs`. Modify `crates/app/src/{board,shell,palette,shortcuts}.rs`
+
+**With B50:** `full_screen` on the backlog too.
 
 **Interfaces:**
 - Consumes: `Board`, `BoardArea::change_view`, setting `app.standup`.

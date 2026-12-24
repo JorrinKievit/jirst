@@ -19,7 +19,8 @@ This is the second of three plans for part 2. It covers feature map rows F013, F
 - An action the person may not do isn't offered. `May` of plan 4 decides, and when Jira still refuses, its reason shows.
 - An internal note never goes through `/rest/api/3/issue/{id}/comment`, because that makes it visible to the customer.
 - No email to anyone but the test account during tests. Jira refuses to share with yourself, so sharing is tested up to Jira's 400.
-- The screen blocks here can run side by side. Each has its own files, and besides them only adds lines to `panel/menu.rs`, `shortcuts.rs`, `palette.rs` and `lib.rs`. Those can clash: keep both sides. A block that turns out to need another file of a block that is busy waits for it.
+- The screen blocks here can run side by side. Each has its own files, and besides them only adds lines to `panel/menu.rs`, `shortcuts.rs`, `palette.rs` and `lib.rs`. Those can clash: keep both sides. Changing the same file is no reason to wait.
+- Blocks of this plan run at the same time as others. The numbers of layouts here only show in which order the plan was written: take the next free number when you merge, and name the test after what it opens.
 - A pending edit that names another work item adds it to `Change::names`, and a new place that holds the id of one goes into the test `real_id_takes_over` of plan 4.
 
 ## Review focus
@@ -224,7 +225,7 @@ When a `Create` is sent and a text of its create form still waits for files, the
 **Files:** Create `crates/core/src/edits/lifecycle.rs`. Modify `crates/core/src/{edits,store,sync,api,ask,fake_jira,lib}.rs`, `crates/core/src/edits/send.rs`
 
 **Interfaces:**
-- Consumes: tasks 1 and 2, `Questions::statuses` of plan 4, `compare_ids` of plan 1.
+- Consumes: tasks 2 and 3 of plan 4, with `Questions::statuses`; `compare_ids` of plan 1. It uses nothing of tasks 1 and 2 of this plan.
 - Produces:
 
 ```rust
@@ -357,15 +358,13 @@ Skills: `emil-design-foundations`, `emil-typography`, `emil-forms-and-inputs`.
 
 ### Task 7: Watch, vote, share and development (B34)
 
-**Files:** Create `crates/app/src/edit/share.rs`, `crates/core/src/development.rs`. Modify `crates/app/src/panel/{people,development,menu}.rs`, `crates/app/src/shortcuts.rs`, `crates/core/src/lib.rs`
+**Files:** Create `crates/app/src/edit/share.rs`. Modify `crates/app/src/panel/{people,development,menu}.rs`, `crates/app/src/shortcuts.rs`, `crates/core/src/development.rs`
 
 **Interfaces:**
-- Consumes: `Watch`, `Vote`, `Share`, `Questions::{watchers, voters, mentionable}`, `panel/menu.rs`.
+- Consumes: `Watch`, `Vote`, `Share`, `Questions::{watchers, voters, mentionable}`, `panel/menu.rs`, `development::read` of plan 6 task 1.
 - Produces:
 
 ```rust
-pub struct Development { pub branches: u32, pub commits: u32, pub pull_requests: u32, pub state: Option<PullRequestState>, pub builds_failed: Option<bool> }
-pub fn read(field: &Value) -> Option<Development>;                               // None: nothing there, or not readable
 pub fn branch_name(key: &str, summary: &str) -> String;
 ```
 
@@ -380,7 +379,6 @@ Skills: `emil-ui-polish`, `emil-forms-and-inputs`, `emil-touch-and-accessibility
 | `off_for_the_site` | `votingEnabled` or `watchingEnabled` false in `/rest/api/3/configuration` hides them |
 | `share` | "Copy link" first, then people by name and a note; "Only people who use this site can get this"; afterwards "Sent to 2 people" only when Jira has it |
 | `share_unsure` | after a lost connection "Jirst doesn't know if this was sent", with "Send again" and "Don't send" |
-| `reads_development` | made-up values in the shape people post publicly, such as `{pullrequest={dataType=pullrequest, state=MERGED, stateCount=2}, json={...}}`, with the part after `json=` when it can be read; damaged, empty and unknown shapes give `None` |
 | `development_section` | "2 pull requests, merged", "1 branch"; a click opens the work item in the browser; with `VIEW_DEV_TOOLS` only; unreadable: "Development" with "Open in browser" |
 | `git_command` | "Copy git command" gives `git checkout -b ABC-114-quote-preview`: letters, digits and `-`, at most 60 characters, without a `-` at the end, also for a Japanese summary |
 
@@ -395,8 +393,10 @@ Skills: `emil-ui-polish`, `emil-forms-and-inputs`, `emil-touch-and-accessibility
 **Files:** Create `crates/app/src/edit/{clone,move_item,remove}.rs`. Modify `crates/app/src/panel/{menu,top}.rs`, `crates/app/src/panel.rs`
 
 **Interfaces:**
-- Consumes: `add_chain`, `new_id`, `copy_fields`, `bring_along`, `Questions::pictures`, `Move`, `Archive`, `Restore`, `Delete`, `Questions::{statuses, create_form}`, `FieldEditor`, `ItemPicker` when B32 is done; without it, the parent field of `FieldEditor`.
+- Consumes: `add_chain`, `new_id`, `copy_fields`, `bring_along`, `Questions::pictures`, `Move`, `Archive`, `Restore`, `Delete`, `Questions::{statuses, create_form}`, `FieldEditor`.
 - Produces: `Shell::{clone_item, move_item, archive, delete}(&mut self, items: Vec<u64>, window, cx)`, for one or, in plan 6, several work items. Cloning takes one.
+
+**With B32:** `ItemPicker` chooses the parent in "Move". Without it, the parent field of `FieldEditor` does.
 
 Skills: `emil-forms-and-inputs`, `emil-surfaces`, `emil-interrupt-ui`.
 
@@ -458,7 +458,7 @@ Skills: `emil-gestures`, `emil-forms-and-inputs`, `emil-design-foundations`.
 
 ### Task 10: Service spaces and Confluence (B37)
 
-This needs something only the owner can do: add Jira Service Management and Confluence to the test site. Both have a free plan. After that the block can start, once part 2 is polished (B41), because it touches files of many other blocks. So go through its own screens with the skills of plan 6 task 4 here.
+This needs something only the owner can do: add Jira Service Management and Confluence to the test site. Both have a free plan. After that the block can start, once the blocks whose screens it changes are there. When part 2 was polished before it (B41), go through its own screens with the skills of plan 6 task 4 here.
 
 **Files:** Create `crates/core/src/{service,permalink}.rs`. Modify `crates/core/src/{api,edits,store,ask,fake_jira,lib}.rs`, `crates/core/src/edits/send.rs`, `crates/app/src/panel/{comments,links,rich_text}.rs`, `crates/app/src/edit/{comment,form,clone}.rs`, `scripts/test-jira.sh`
 

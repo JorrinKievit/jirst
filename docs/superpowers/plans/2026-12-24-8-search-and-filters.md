@@ -95,6 +95,8 @@ Measured on the test site on 2026-12-24.
 
 **Files:** Create `crates/core/src/query.rs`, `crates/core/src/query/{basic,suggest,results,columns,csv}.rs`. Modify `crates/core/src/{ask,api,store,sync,jql,fake_jira,lib}.rs`, `crates/core/src/jql/parse.rs`
 
+**With B45:** `viewed` with a temporary id that becomes a real one, in `real_id_takes_over`.
+
 **Interfaces:**
 - Consumes: `parse`, `Query::bind`, `Bound`, `Names`, `Index`, `Questions`, `details::Shown`, `FieldKind`.
 - Produces:
@@ -161,7 +163,7 @@ pub fn write_csv(out: &mut impl Write, items: impl Iterator<Item = WorkItem>, co
 | `runs_here_or_there` | with an order and without one (then the newest first); `NotLocal` names the part |
 | `pages_from_jira` | 12,000 ids in three pages, in Jira's order; a stop after the second gives `complete: false`; ids that aren't copied are counted |
 | `last_answer_offline` | the last 50 answers stay, in a new layout with `query_answer(jql, ids, part, at)` |
-| `viewed` | the last 100, in a new layout, also with a temporary id that becomes a real one, so it is in `real_id_takes_over`; what is gone from the site isn't given |
+| `viewed` | the last 100, in a new layout; what is gone from the site isn't given |
 | `unlimited_query` | only `ORDER BY` works here, and one that Jira has to answer gets `created is not EMPTY` added |
 | `suggests` | at each place: fields, operators of that field, `EMPTY`, values, functions that fit the field, `AND`, `OR` and `ORDER BY`, then a direction; inside a list; after a quote that isn't closed; in the middle of a word, which replaces the whole word |
 | `suggestions_from_here_first` | statuses, types, spaces, versions, components, sprints, labels and people that some work item has, without a request; `ask` only for a field with `auto` |
@@ -218,7 +220,11 @@ Skills: `emil-ui-research` for tables, `emil-design-foundations`, `emil-performa
 
 ### Task 3: JQL editor (B59)
 
-**Files:** Create `crates/app/src/jql_editor.rs`. Modify `crates/app/src/all_work.rs`, `crates/app/src/board/view_settings.rs`, `crates/app/src/gallery.rs`
+**Files:** Create `crates/app/src/jql_editor.rs`. Modify `crates/app/src/board/view_settings.rs`, `crates/app/src/gallery.rs`
+
+This block builds the editor in the gallery and uses it for swimlanes and card colours.
+
+**With B58:** the query of "All work" (`all_work.rs`), with `run`, `runs_while_typing` and step 4. F071 is `done` with this part.
 
 **Interfaces:**
 - Consumes: `jql::pieces`, `suggest`, `Questions::{check, suggestions}`, GPUI Kit's `Editor` with its popup list.
@@ -248,7 +254,15 @@ Skills: `emil-ui-research` for query editors, `emil-forms-and-inputs`, `emil-col
 
 ### Task 4: Choose filters (B60)
 
-**Files:** Create `crates/app/src/filter_bar.rs`, `crates/app/src/filter_bar/{field,panel}.rs`. Modify `crates/core/src/{board,backlog}.rs`, `crates/app/src/{all_work,shortcuts}.rs`, `crates/app/src/board/filters.rs`
+**Files:** Create `crates/app/src/filter_bar.rs`, `crates/app/src/filter_bar/{field,panel}.rs`. Modify `crates/core/src/board.rs`, `crates/app/src/{shortcuts,gallery}.rs`, `crates/app/src/board/filters.rs`
+
+This block builds the bar and the panel, and uses them on the board.
+
+- **With B23:** Shift+`F` in the list of shortcuts.
+- **With B48:** the backlog filters on these fields too (`crates/core/src/backlog.rs`).
+- **With B50:** `board_panel` on the backlog.
+- **With B58:** `basic` and `types_and_statuses_follow_the_space` in "All work" (`all_work.rs`). F072 is `done` with this part.
+- **With B58 and B59:** `switch`.
 
 **Interfaces:**
 - Consumes: `Basic`, `FieldFilter`, `filterable`, `FieldEditor` lists, `BoardArea::change_view`.
@@ -331,7 +345,9 @@ Skills: `emil-interaction-details`.
 
 ### Task 7: Make and delete boards (B63)
 
-**Files:** Create `crates/app/src/create_board.rs`. Modify `crates/core/src/site_changes.rs`, `crates/app/src/{shell,palette,filters}.rs`
+**Files:** Create `crates/app/src/create_board.rs`. Modify `crates/core/src/site_changes.rs`, `crates/app/src/{shell,palette}.rs`
+
+**With B61:** "Create board" in the menu of a filter and on the page Filters (`filters.rs`).
 
 **Interfaces:**
 - Consumes: `SiteChange::{CreateBoard, DeleteBoard}`, `BoardFrom`, `WaitingDialog`.

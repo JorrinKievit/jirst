@@ -16,6 +16,7 @@ This is the last of three plans for part 2. It covers feature map rows F025 to F
 
 - The global constraints of plans 1 to 5 hold here too.
 - `board::build` stays under 20 ms and dragging at 60 frames per second with 10,000 cards, with everything on the card turned on.
+- Blocks of this plan run at the same time as others. The numbers of layouts here only show in which order the plan was written: take the next free number when you merge, and name the test after what it opens.
 - At most 1,000 work items at once, as in Jira.
 - Pictures of people come from the site or from a host that ends in `.atl-paas.net`, over https. No other host is asked, also not after a redirect.
 
@@ -56,12 +57,20 @@ Measured on the test site on 2026-12-24.
 
 ---
 
-### Task 1: What a card shows (B38)
+### Task 1: What a card shows (B71, B38)
 
-**Files:** Create `crates/core/src/board/{time_in_column,face}.rs`, `crates/app/src/board/{face,cover}.rs`. Modify `crates/core/src/{board,store,sync,api,facts,fake_jira}.rs`, `crates/core/src/board/refresh.rs`, `crates/app/src/board/{card,view_settings}.rs`
+B71 does steps 1 and 2, all in `jirst-core`, because the backlog, reports and the views of part 5 build on it. B38 does the rest.
+
+**Files of B71:** Create `crates/core/src/board/{time_in_column,face}.rs`, `crates/core/src/development.rs`. Modify `crates/core/src/{board,store,sync,api,facts,fake_jira,lib}.rs`, `crates/core/src/board/refresh.rs`, and `crates/app/src/board.rs` only where it reads `active_sprints`
+
+**Files of B38:** Create `crates/app/src/board/{face,cover}.rs`. Modify `crates/app/src/board/{card,view_settings}.rs`
+
+**With B45 and B38:** a cover on a work item that isn't in Jira yet stays when it gets its real id, so `app.cover` goes into `real_id_takes_over`.
+
+**With B30 and B38:** "Unlink" in `links_on_a_card`.
 
 **Interfaces:**
-- Consumes: `BoardView`, `BoardSettings::estimate`, `Card`, `build`, `Shown` and `details` of plan 3, `Unlink`, `development::read` of plan 5 task 7, `Field` for the flag.
+- Consumes: `BoardView`, `BoardSettings::estimate`, `Card`, `build`, `Shown` and `details` of plan 3, `Field` for the flag. The screen also uses the menu of a card of plan 3 task 5, which is `entries()` once B28 is there.
 - Produces:
 
 ```rust
@@ -70,10 +79,20 @@ pub struct BoardView { /* as before */ pub fields: Vec<String> /* at most 3 */, 
 pub struct Card { /* as before */ pub face: Face }
 pub struct Face { pub fields: Vec<(Arc<str>, Shown)>, pub estimate: Option<Arc<str>>, pub days: Option<u16>, pub links: u16, pub flagged: bool, pub cover: Option<Cover>,
     pub development: Option<Development> }
-pub enum Cover { Colour(CardColour), Picture { attachment: String } }            // setting `app.cover.<work item id>`, also in `real_id_takes_over`
+pub enum Cover { Colour(CardColour), Picture { attachment: String } }            // setting `app.cover.<work item id>`
 pub fn dots(days: u16) -> u8;
 pub fn days_in_column(created: DateTime<Utc>, changes: &[StatusChange], column: &Column, now: DateTime<Utc>) -> u16;
 pub struct StatusChange { pub at: DateTime<Utc>, pub from: String, pub to: String }
+// facts.rs
+pub struct Link { pub id: Arc<str>, pub kind: Arc<str> /* id of the link type */, pub other: u64, pub outward: bool }   // outward: this one "blocks" the other
+impl Facts { pub fn links(&self) -> &[Link]; }
+// development.rs
+pub struct Development { pub branches: u32, pub commits: u32, pub pull_requests: u32, pub state: Option<PullRequestState>, pub builds_failed: Option<bool> }
+pub fn read(field: &Value) -> Option<Development>;                               // None: nothing there, or not readable
+// board.rs, for the backlog, sprints, reports and part 5
+pub struct BoardSettings { /* as before, but `sprints` in place of `active_sprints` */ pub sprints: Vec<Sprint> }   // active and future, in Jira's order
+impl BoardSettings { pub fn active_sprints(&self) -> impl Iterator<Item = &Sprint>; pub fn last_column(&self) -> Option<&Column>; }   // the last one that has statuses
+pub struct Sprint { /* as before */ pub active: bool, pub start: Option<DateTime<Utc>>, pub board: u64 }
 ```
 
 Skills: `emil-surfaces`, `emil-typography`, `emil-color` for the flag, `emil-performance`, `emil-unslop-design`.
@@ -90,9 +109,14 @@ Skills: `emil-surfaces`, `emil-typography`, `emil-color` for the flag, `emil-per
 | `fields_on_a_card` | text, number, date, person, tags and a duration, in short form; an empty one takes no room |
 | `flag_field` | found by its type and English name, also when the site's language has another name; without such a field there are no flags |
 | `old_view_still_loads` | `BoardView` from before this block |
+| `links_in_the_facts` | both directions, a link to a work item that isn't copied, and no type "Blocks" by name anywhere: only ids |
+| `old_copy_gets_links` | a stored copy has them after opening |
+| `reads_development` | made-up values in the shape people post publicly, such as `{pullrequest={dataType=pullrequest, state=MERGED, stateCount=2}, json={...}}`, with the part after `json=` when it can be read; damaged, empty and unknown shapes give `None` |
+| `refresh_brings_sprints` | `/sprint?state=active,future`; a sprint without work items is in `sprints`; a completed one that disappears from it is asked for by id, as `completed_sprint_is_closed` does |
+| `old_settings_still_load` | settings stored with `active_sprints` show the same cards before the first refresh: `sprints` also reads the old name, and a sprint without `active` is active |
 | `still_fast` | `big_board_in_time` with three fields, days, links and covers on: under 20 ms |
 
-- [ ] **Step 2: Implement.** Layout 10 adds `status_change(item PRIMARY KEY, list, updated)`. Reports in part 4 can use the same table. The facts get the number of links and the flag, so the layout step also fills them for a stored copy.
+- [ ] **Step 2: Implement.** A new layout adds `status_change(item PRIMARY KEY, list, updated)`. Reports in part 4 can use the same table. The facts get the links and the flag, so the layout step also fills them for a stored copy. **Run all tests. Commit:** `feat: work out what cards show`. B71 ends here.
 
 - [ ] **Step 3: Write the failing screen tests**
 
@@ -144,10 +168,10 @@ Skills: `emil-surfaces`, `emil-fix-layout-shift`, `emil-performance`.
 
 ### Task 3: Flags and several cards at once (B40)
 
-**Files:** Create `crates/app/src/board/selection.rs`, `crates/app/src/edit/many.rs`. Modify `crates/app/src/{board,shortcuts,palette}.rs`, `crates/app/src/board/{card,drag}.rs`, `crates/app/src/edit/{form,pending,remove,move_item}.rs`, `crates/core/src/{edits,store}.rs`
+**Files:** Create `crates/app/src/board/selection.rs`, `crates/app/src/edit/many.rs`. Modify `crates/app/src/{board,shortcuts,palette}.rs`, `crates/app/src/board/{card,drag}.rs`, `crates/app/src/edit/{form,pending}.rs`, `crates/core/src/{edits,store}.rs`, and with B35 `crates/app/src/edit/{remove,move_item}.rs`
 
 **Interfaces:**
-- Consumes: `add_chain`, `FieldEditor`, `Shell::{move_item, archive, delete}`, `Watch`, `targets`, the forms per space and work type.
+- Consumes: `add_chain`, `FieldEditor`, `CommentEditor`, `targets`, the forms per space and work type, the flag of task 1.
 - Produces:
 
 ```rust
@@ -159,6 +183,13 @@ pub struct Move { pub to: StatusRef, pub can: Vec<(u64, Transition)>, pub cannot
 impl BoardArea { pub fn selected(&self) -> &[u64]; }
 impl Shell { pub fn flag(&mut self, items: Vec<u64>, on: bool, note: Option<Value>, cx: &mut Context<Self>); }
 ```
+
+`Selection` works on a list of ids and knows nothing about cards, because the backlog and the table of all work use it too.
+
+- **With B28:** the menu of `everything_from_the_menu` comes from `entries()`.
+- **With B30:** "Watch" and "Stop watching" in that menu.
+- **With B38:** a flagged card shows it (`flagged`). F028 is `done` with this part.
+- **With B35:** "Move", "Archive" and "Delete" in that menu, `delete_several`, and moving ten in step 4.
 
 Skills: `emil-gestures`, `emil-interaction-details`, `emil-forms-and-inputs`, `emil-interrupt-ui`, `emil-touch-and-accessibility`.
 
@@ -191,7 +222,7 @@ Skills: `emil-gestures`, `emil-interaction-details`, `emil-forms-and-inputs`, `e
 
 - [ ] **Step 4: Try it on Windows** in BFOA with 40 work items labelled with your block id: drag, a form, edit two fields, flag, move ten to BFOB, delete there. Then with `make_site`: select 1,000 and change the priority, and measure until it shows. Write the debug number here.
 
-- [ ] **Step 5: Commit:** `feat: change several work items at once`. Set F028, F029 and F056 to `done`.
+- [ ] **Step 5: Commit:** `feat: change several work items at once`. Set F029 and F056 to `done`.
 
 ---
 

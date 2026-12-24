@@ -21,90 +21,94 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B15 | 1 | Rich text: task 1 of [work items and edits](superpowers/plans/2026-12-24-3-work-items-and-edits.md) | part of F034, F038 | B03 | done |  |
 | B16 | 1 | Pending edits: task 2 of the same plan | part of F008, F023, F024, F035, F036, F038 | B12, B15 | review |  |
 | B17 | 1 | Questions to Jira: task 3 of the same plan | part of F023, F034, F035, F036, F038, F039 | B16 | busy | base B16 |
-| B18 | 1 | Work item panel: the rest of task 4 of the same plan. Skills are listed there | F034, F039, F044 | B14, B17, B66, B67 | todo | |
-| B19 | 1 | Change status and assignee: task 5 of the same plan. Skills are listed there | F008, F035, F036 | B18 | todo | |
-| B20 | 1 | Comments and mentions: task 6 of the same plan. Skills are listed there | F038 | B19 | todo | |
-| B21 | 1 | Dragging cards: task 7 of the same plan. Skills are listed there | F023, F024 | B19 | todo | |
-| B22 | 1 | Command palette: the rest of task 8 of the same plan. Skills are listed there | F011, F068, F069 | B19, B68 | todo | |
-| B23 | 1 | Keyboard shortcuts, and the sidebar as one tab stop: task 9 of the same plan. If B27 is merged, the list has the editor's shortcuts too. Skills are listed there | F012 | B20, B21, B22 | todo | |
-| B24 | 1 | Polish all part 1 screens, and the end of part 1: task 10 of the same plan. Skills are listed there | none | B23 | todo | |
+| B18 | 1 | Work item panel: the rest of task 4 of the same plan. Skills are listed there | F034, F039, F044 | B17, B66, B67 | todo | |
+| B19 | 1 | Change status and assignee: task 5 of the same plan. Skills are listed there | F008, F035, F036 | B17 | todo | |
+| B20 | 1 | Comments and mentions: task 6 of the same plan. Skills are listed there | F038 | B18, B19 | todo | |
+| B21 | 1 | Dragging cards: task 7 of the same plan. Skills are listed there | F023, F024 | B14, B19 | todo | |
+| B22 | 1 | Command palette: the rest of task 8 of the same plan. Skills are listed there | F011, F068, F069 | B18, B19, B68 | todo | |
+| B23 | 1 | Keyboard shortcuts, and the sidebar as one tab stop: task 9 of the same plan. It makes the list, and every block after it adds its own keys. Skills are listed there | F012 | B14 | todo | |
+| B24 | 1 | Polish all part 1 screens, and the end of part 1: task 10 of the same plan. Skills are listed there | none | B18-B23 | todo | |
 | B66 | 1 | Details and files: steps 1 and 2 of task 4 of [work items and edits](superpowers/plans/2026-12-24-3-work-items-and-edits.md) | part of F034, F044 | B12 | busy |  |
 | B67 | 1 | Draw rich text: `crates/app/src/panel/rich_text.rs` of task 4 of the same plan, shown in the gallery. Its tests are `rich_text`, `unknown_content`, `picture_from_another_site` and `huge_picture`. B18 fetches the pictures and opens work items, so take those in through a callback. Skills: `emil-typography`, `emil-surfaces`, `emil-break-ui`, `emil-fix-layout-shift` | part of F034, F038 | B09, B15 | busy |  |
 | B68 | 1 | Search without a screen: steps 1 and 2 of task 8 of the same plan. Its layout number is the next free one | part of F011, F068, F069 | B11, B15, B16 | busy | base B16 |
 | B69 | 2 | The editor in the gallery: steps 1 to 5 of task 4 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md), without mentions, pictures and `looks_like_the_panel`. Those are for B27. Skills are listed there | part of F060 | B09, B25 | busy |  |
-| B70 | 1 | Make the build shorter: go through every `todo` block of all parts and its task in the plans. Take out each Need that is only about changing the same file, and split blocks where the core half, a chart, a component or a calculation can start earlier, as the planning rules in [swarm.md](swarm.md) say. The longest chain of `todo` blocks was 27 on 2026-12-25: write down here what it became. Use B71 to B99 for new blocks, fix the tasks in the plans to match, and leave blocks that are `busy`, in `review` or `done` alone. Other threads change blocks.md at the same time, so push early. Only documents, no code: skip the tests and Windows, and let one reviewer check that every Need a block really has is still there and every feature map row is still covered | none | B07 | busy |  |
+| B70 | 1 | Make the build shorter: go through every `todo` block of all parts and its task in the plans. Take out each Need that is only about changing the same file, and split blocks where the core half, a chart, a component or a calculation can start earlier, as the planning rules in [swarm.md](swarm.md) say. The longest chain of `todo` blocks was 27 on 2026-12-25: write down here what it became. Use B71 to B99 for new blocks, fix the tasks in the plans to match, and leave blocks that are `busy`, in `review` or `done` alone. Other threads change blocks.md at the same time, so push early. Only documents, no code: skip the tests and Windows, and let one reviewer check that every Need a block really has is still there and every feature map row is still covered | none | B07 | done | the longest chain of `todo` blocks became 10. With eight at once that is about 12 rounds |
 | B25 | 2 | The document while you edit it: task 1 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Columns next to each other, picture captions and task items with blocks in them can only be moved or deleted whole, not edited inside | part of F060 | B15 | done |  |
-| B26 | 2 | Pending edits for fields: task 2 of the same plan | part of F041, F042, F057-F059 | B20, B22 | todo | |
-| B27 | 2 | The editor on screen: the rest of task 4 of the same plan, with mentions, pictures and `looks_like_the_panel`. If B23 isn't merged yet, leave out `shortcuts.rs`: B23 then lists the editor's shortcuts. Skills are listed there | part of F060 | B17, B66, B67, B69 | todo | |
-| B28 | 2 | Edit all fields: task 6 of the same plan. Skills are listed there | F042, F057-F059 | B42 | todo | |
-| B29 | 2 | Create work items: task 7 of the same plan. Skills are listed there | F030, F040 | B28, B45 | todo | |
+| B26 | 2 | Pending edits for fields: task 2 of the same plan | part of F041, F042, F057-F059 | B17 | todo | |
+| B27 | 2 | The editor on screen: the rest of task 4 of the same plan, with mentions, pictures and `looks_like_the_panel`. Skills are listed there | part of F060 | B17, B66, B67, B69 | todo | |
+| B72 | 2 | A field to edit, in the gallery: steps 1 and 2 of task 6 of the same plan. Skills are listed there | part of F042, F057-F059 | B26, B27, B68 | todo | |
+| B28 | 2 | Edit all fields: the rest of task 6 of the same plan. Skills are listed there | F042, F057-F059 | B19, B22, B23, B72 | todo | |
+| B29 | 2 | Create work items: task 7 of the same plan. Skills are listed there | F030, F040 | B21, B22, B23, B45, B72 | todo | |
 | B30 | 2 | Pending edits for links, time and people: task 1 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F045, F046, F048-F051 | B45 | todo | |
-| B31 | 2 | Attachments: task 4 of the same plan. Skills are listed there | F043, F131 | B29, B43 | todo | |
-| B32 | 2 | Links, child items and parent: task 5 of the same plan. Skills are listed there | F045-F047 | B29, B30 | todo | |
-| B33 | 2 | Activity and logged time: task 6 of the same plan. Skills are listed there | F048, F049, F129, F135, F136 | B29, B30 | todo | |
-| B34 | 2 | Watch, vote, share and development: task 7 of the same plan. Skills are listed there | F050, F051, F062 | B29, B30 | todo | |
-| B35 | 2 | Clone, move, archive and delete: task 8 of the same plan. Skills are listed there | F052-F055 | B33, B44 | todo | |
-| B36 | 2 | Arrange fields and personal settings: task 9 of the same plan. Skills are listed there | F013, F061 | B29, B44 | todo | |
-| B37 | 2 | Service spaces and Confluence: task 10 of the same plan | F037, F063 | B41 | owner | The owner adds Jira Service Management and Confluence (both have a free plan) to the test site, and then sets this to `todo` |
-| B38 | 2 | What a card shows: task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md). Skills are listed there | F025-F027, F132 | B34, B44 | todo | |
-| B39 | 2 | Profile pictures: task 2 of the same plan. Skills are listed there | F127 | B23, B43 | todo | |
-| B40 | 2 | Flags and several cards at once: task 3 of the same plan. Skills are listed there | F028, F029, F056 | B35, B38 | todo | |
-| B41 | 2 | Polish all part 2 screens, and the end of part 2: task 4 of the same plan. Skills are listed there | none | B25-B36, B38-B40, B42-B45, B69 | todo | |
-| B42 | 2 | Write descriptions, comments and summaries with the editor: task 5 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Skills are listed there | F041, F060 | B27, B45 | todo | |
-| B43 | 2 | Pending edits for files: task 2 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F043 | B30 | todo | |
-| B44 | 2 | Pending edits for moving, archiving and deleting: task 3 of the same plan | part of F052-F055 | B43 | todo | |
-| B45 | 2 | New work items and edits that wait: task 3 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F030, F040 | B23, B26 | todo | |
-| B46 | 3 | Many moves in one request: task 1 of [planning and releases](superpowers/plans/2026-12-24-7-planning-and-releases.md) | part of F084, F145 | B44 | todo | |
-| B47 | 3 | Change sprints, versions, components, filters and boards: task 2 of the same plan | part of F032, F073-F075, F079-F083, F088-F090, F139, F141 | B46 | todo | |
-| B48 | 3 | What is in a backlog: task 3 of the same plan | part of F077, F078, F083, F085, F086 | B38, B47 | todo | |
-| B49 | 3 | Screens and tabs: task 4 of the same plan. Skills are listed there | part of F014, F070, F077, F088, F090 | B36, B40, B48 | todo | |
-| B50 | 3 | The backlog on screen: task 5 of the same plan. Skills are listed there | F077, F078, F084 | B49 | todo | |
-| B51 | 3 | Sprints: task 6 of the same plan. Skills are listed there | F079-F083 | B50 | todo | |
-| B52 | 3 | Epics and versions next to the backlog: task 7 of the same plan. Skills are listed there | F085, F086, F145 | B50 | todo | |
-| B53 | 3 | Releases: task 8 of the same plan. Skills are listed there | F088, F089, F141 | B51, B57 | todo | |
-| B54 | 3 | Components: task 9 of the same plan. Skills are listed there | F090 | B53, B58 | todo | |
-| B55 | 3 | Split a work item: task 10 of the same plan. Skills are listed there | F133 | B50 | todo | |
-| B56 | 3 | Stand-up and full screen: task 11 of the same plan. Skills are listed there | F031, F138 | B54 | todo | |
-| B57 | 3 | Queries, choices and columns: task 1 of [search and filters](superpowers/plans/2026-12-24-8-search-and-filters.md) | part of F014, F070-F074, F076, F128 | B48 | todo | |
-| B58 | 3 | All work: task 2 of the same plan. Skills are listed there | F070, F073 | B50, B57 | todo | |
-| B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B58 | todo | |
-| B60 | 3 | Choose filters: task 4 of the same plan. Skills are listed there | F072, F128 | B59 | todo | |
-| B61 | 3 | Filters: task 5 of the same plan. Skills are listed there | F074, F075 | B56, B60 | todo | |
-| B62 | 3 | Export to CSV: task 6 of the same plan. Skills are listed there | F076 | B61 | todo | |
-| B63 | 3 | Make and delete boards: task 7 of the same plan. Skills are listed there | F032, F139 | B61 | todo | |
-| B64 | 3 | For you: task 8 of the same plan. Skills are listed there | F014 | B58 | todo | |
-| B65 | 3 | Polish all part 3 screens, and the end of part 3: task 9 of the same plan. Skills are listed there | none | B46-B64 | todo | |
-| B100 | 4 | History in the local copy: task 1 of [reports](superpowers/plans/2026-12-24-20-reports.md) | part of F087, F091-F099, F106 | B48 | todo | Other blocks change the same files of the core: keep both sides when you merge |
+| B31 | 2 | Attachments: task 4 of the same plan. Skills are listed there | F043, F131 | B29, B42, B43 | todo | |
+| B32 | 2 | Links, child items and parent: task 5 of the same plan. Skills are listed there | F045-F047 | B28, B29, B30 | todo | |
+| B33 | 2 | Activity and logged time: task 6 of the same plan. Skills are listed there | F048, F049, F129, F135, F136 | B28, B30, B42 | todo | |
+| B34 | 2 | Watch, vote, share and development: task 7 of the same plan. Skills are listed there | F050, F051, F062 | B28, B30, B71 | todo | |
+| B35 | 2 | Clone, move, archive and delete: task 8 of the same plan. Skills are listed there | F052-F055 | B28, B29, B30, B43, B44 | todo | |
+| B36 | 2 | Arrange fields and personal settings: task 9 of the same plan. Skills are listed there | F013, F061 | B28, B30 | todo | |
+| B37 | 2 | Service spaces and Confluence: task 10 of the same plan | F037, F063 | B32, B33, B35, B40, B42 | owner | The owner adds Jira Service Management and Confluence (both have a free plan) to the test site, and then sets this to `todo` |
+| B71 | 2 | What a card shows, without a screen: steps 1 and 2 of task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md) | part of F025-F027, F028, F062, F077, F132 | B14, B26, B66 | todo | |
+| B38 | 2 | What a card shows: the rest of task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md). Skills are listed there | F025-F027, F132 | B19, B71 | todo | |
+| B39 | 2 | Profile pictures: task 2 of the same plan. Skills are listed there | F127 | B66 | todo | |
+| B40 | 2 | Flags and several cards at once: task 3 of the same plan. Skills are listed there | F028, F029, F056 | B20, B21, B23, B45, B71, B72 | todo | |
+| B41 | 2 | Polish all part 2 screens, and the end of part 2: task 4 of the same plan. Skills are listed there | none | B25-B36, B38-B40, B42-B45, B69, B71, B72 | todo | |
+| B42 | 2 | Write descriptions, comments and summaries with the editor: task 5 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Skills are listed there | F041, F060 | B20, B23, B26, B27 | todo | |
+| B43 | 2 | Pending edits for files: task 2 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F043 | B45, B66 | todo | |
+| B44 | 2 | Pending edits for moving, archiving and deleting: task 3 of the same plan | part of F052-F055 | B45 | todo | |
+| B45 | 2 | New work items and edits that wait: task 3 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F030, F040 | B26, B68 | todo | |
+| B46 | 3 | Many moves in one request: task 1 of [planning and releases](superpowers/plans/2026-12-24-7-planning-and-releases.md) | part of F084, F145 | B45 | todo | |
+| B73 | 3 | Change sprints, versions, components, filters and boards: steps 1 to 3 of task 2 of the same plan | part of F032, F073-F075, F079, F080, F082, F083, F088-F090, F139, F141 | B26 | todo | |
+| B47 | 3 | Changes that wait for edits, and names and dates of sprints: the rest of task 2 of the same plan | part of F079-F081, F089, F090 | B45, B73 | todo | |
+| B48 | 3 | What is in a backlog: task 3 of the same plan | part of F077, F078, F083, F085, F086 | B45, B71 | todo | |
+| B49 | 3 | Screens and tabs: task 4 of the same plan. Skills are listed there | part of F014, F070, F077, F088, F090 | B22, B23, B73 | todo | |
+| B50 | 3 | The backlog on screen: task 5 of the same plan. Skills are listed there | F077, F078, F084 | B28, B29, B38, B40, B48, B49 | todo | |
+| B51 | 3 | Sprints: task 6 of the same plan. Skills are listed there | F079-F083 | B47, B50 | todo | |
+| B52 | 3 | Epics and versions next to the backlog: task 7 of the same plan. Skills are listed there | F085, F086, F145 | B46, B50, B73 | todo | |
+| B53 | 3 | Releases: task 8 of the same plan. Skills are listed there | F088, F089, F141 | B32, B47, B49, B71 | todo | |
+| B54 | 3 | Components: task 9 of the same plan. Skills are listed there | F090 | B47, B58 | todo | |
+| B55 | 3 | Split a work item: task 10 of the same plan. Skills are listed there | F133 | B30, B43, B50 | todo | |
+| B56 | 3 | Stand-up and full screen: task 11 of the same plan. Skills are listed there | F031, F138 | B14, B22, B23 | todo | |
+| B57 | 3 | Queries, choices and columns: task 1 of [search and filters](superpowers/plans/2026-12-24-8-search-and-filters.md) | part of F014, F070-F074, F076, F128 | B17, B66 | todo | |
+| B58 | 3 | All work: task 2 of the same plan. Skills are listed there | F070, F073 | B28, B40, B49, B57 | todo | |
+| B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B14, B57 | todo | |
+| B60 | 3 | Choose filters: task 4 of the same plan. Skills are listed there | F072, F128 | B14, B57, B72 | todo | |
+| B61 | 3 | Filters: task 5 of the same plan. Skills are listed there | F074, F075 | B58, B59 | todo | |
+| B62 | 3 | Export to CSV: task 6 of the same plan. Skills are listed there | F076 | B58 | todo | |
+| B63 | 3 | Make and delete boards: task 7 of the same plan. Skills are listed there | F032, F139 | B49, B73 | todo | |
+| B64 | 3 | For you: task 8 of the same plan. Skills are listed there | F014 | B33, B58 | todo | |
+| B65 | 3 | Polish all part 3 screens, and the end of part 3: task 9 of the same plan. Skills are listed there | none | B46-B64, B73 | todo | |
+| B100 | 4 | History in the local copy: task 1 of [reports](superpowers/plans/2026-12-24-20-reports.md) | part of F087, F091-F099, F106 | B45, B71 | todo | Other blocks change the same files of the core: keep both sides when you merge |
 | B101 | 4 | Sprints, epics and versions in numbers: task 2 of the same plan | part of F087, F091-F094, F098, F099, F170 | B100 | todo | |
-| B102 | 4 | Flow and counts in numbers: task 3 of the same plan | part of F095-F097, F172, F173 | B57, B101 | todo | |
-| B103 | 4 | The Reports tab and charts, with the sprint reports: task 4 of the same plan. Skills are listed there | F091-F094 | B51, B57, B101 | todo | |
+| B102 | 4 | Flow and counts in numbers: task 3 of the same plan | part of F095-F097, F172, F173 | B57, B100 | todo | |
+| B74 | 4 | Charts, in the gallery: steps 1 to 3 of task 4 of the same plan. Skills are listed there | part of F091-F099 | B09 | todo | |
+| B103 | 4 | The Reports tab, with the sprint reports: the rest of task 4 of the same plan. Skills are listed there | F091-F094 | B50, B58, B74, B101 | todo | |
 | B104 | 4 | Cumulative flow, control chart and cycle time: task 5 of the same plan. Skills are listed there | F095-F097 | B102, B103 | todo | |
 | B105 | 4 | Epics and versions: task 6 of the same plan. Skills are listed there | F098, F099 | B52, B53, B103 | todo | |
 | B106 | 4 | Reports about work items: task 7 of the same plan. Skills are listed there | F172, F173 | B102, B103 | todo | |
-| B107 | 4 | Insights: task 8 of the same plan. Skills are listed there | F087, F170 | B103 | todo | |
-| B108 | 4 | Dashboards in the local copy: task 1 of [dashboards](superpowers/plans/2026-12-24-21-dashboards.md) | part of F101-F103 | B102 | todo | |
-| B109 | 4 | View dashboards, with the gadgets that are lists: task 2 of the same plan. Skills are listed there | F101, F175 | B58, B107, B108 | todo | |
-| B110 | 4 | Gadgets with charts and numbers: task 3 of the same plan. Skills are listed there | part of F103 | B106, B109 | todo | |
-| B111 | 4 | Create and edit dashboards: task 4 of the same plan. Skills are listed there | F102, F103 | B61, B110 | todo | |
-| B112 | 4 | Wallboard: task 5 of the same plan. Skills are listed there | F105 | B56, B111 | todo | |
-| B113 | 4 | What to tell you: task 1 of [notifications](superpowers/plans/2026-12-24-22-notifications.md) | part of F106, F107 | B108 | todo | |
-| B114 | 4 | The list and the desktop: task 2 of the same plan. Skills are listed there | F106, F107 | B112, B113 | todo | |
-| B115 | 4 | Polish all part 4 screens, and the end of part 4: task 3 of the same plan. Skills are listed there | none | B65, B100-B114 | todo | |
-| B200 | 5 | Rows, dates and tabs of a space: task 1 of [views of a space](superpowers/plans/2026-12-24-30-views-of-a-space.md) | part of F015, F109-F114 | B49 | todo | |
-| B201 | 5 | Space summary: task 2 of the same plan. Skills are listed there | F015 | B103, B202 | todo | |
-| B202 | 5 | List: task 3 of the same plan. Skills are listed there | F109, part of F200 | B60, B200 | todo | |
+| B107 | 4 | Insights: task 8 of the same plan. Skills are listed there | F087, F170 | B50, B103 | todo | |
+| B108 | 4 | Dashboards in the local copy: task 1 of [dashboards](superpowers/plans/2026-12-24-21-dashboards.md) | part of F101-F103 | B73, B101, B102 | todo | |
+| B109 | 4 | View dashboards, with the gadgets that are lists: task 2 of the same plan. Skills are listed there | F101, F175 | B58, B108 | todo | |
+| B110 | 4 | Gadgets with charts and numbers: task 3 of the same plan. Skills are listed there | part of F103 | B74, B106, B109 | todo | |
+| B111 | 4 | Create and edit dashboards: task 4 of the same plan. Skills are listed there | F102, F103 | B61, B106, B109 | todo | |
+| B112 | 4 | Wallboard: task 5 of the same plan. Skills are listed there | F105 | B36, B56, B109 | todo | |
+| B113 | 4 | What to tell you: task 1 of [notifications](superpowers/plans/2026-12-24-22-notifications.md) | part of F106, F107 | B100 | todo | |
+| B114 | 4 | The list and the desktop: task 2 of the same plan. Skills are listed there | F106, F107 | B33, B36, B49, B113 | todo | |
+| B115 | 4 | Polish all part 4 screens, and the end of part 4: task 3 of the same plan. Skills are listed there | none | B74, B100-B114 | todo | |
+| B200 | 5 | Rows, dates and tabs of a space: task 1 of [views of a space](superpowers/plans/2026-12-24-30-views-of-a-space.md) | part of F015, F109-F114 | B71 | todo | |
+| B201 | 5 | Space summary: task 2 of the same plan. Skills are listed there | F015 | B74, B100, B202 | todo | |
+| B202 | 5 | List: task 3 of the same plan. Skills are listed there | F109, part of F200 | B29, B58, B60, B200 | todo | |
 | B203 | 5 | Format rules: task 4 of the same plan. Skills are listed there | F110 | B202 | todo | |
-| B204 | 5 | Calendar: task 5 of the same plan. Skills are listed there | F111 | B60, B200 | todo | |
-| B205 | 5 | Synced blocks and templates: task 6 of the same plan. Skills are listed there. The test site has no synced block made by Jira, so the design says how to test this | F065 | B200 | todo | |
-| B206 | 5 | Goals and Atlassian projects: task 7 of the same plan. Skills are listed there | F064, F204 | B202, B210 | owner | The owner opens `/goals` and `/projects` on the test site once, signed in as the test account, makes one of each, and then sets this to `todo`. One visit together with B37 |
-| B207 | 5 | Bars, dependencies and drags: task 1 of [timeline](superpowers/plans/2026-12-24-31-timeline.md) | part of F112, F113 | B57, B200 | todo | |
-| B208 | 5 | The timeline on screen: task 2 of the same plan. Skills are listed there | F112, part of F200 | B202, B207 | todo | |
+| B204 | 5 | Calendar: task 5 of the same plan. Skills are listed there | F111 | B29, B49, B60, B200 | todo | |
+| B205 | 5 | Synced blocks and templates: task 6 of the same plan. Skills are listed there. The test site has no synced block made by Jira, so the design says how to test this | F065 | B42 | todo | |
+| B206 | 5 | Goals and Atlassian projects: task 7 of the same plan. Skills are listed there | F064, F204 | B28, B202 | owner | The owner opens `/goals` and `/projects` on the test site once, signed in as the test account, makes one of each, and then sets this to `todo`. One visit together with B37 |
+| B207 | 5 | Bars, dependencies and drags: task 1 of [timeline](superpowers/plans/2026-12-24-31-timeline.md) | part of F112, F113 | B30, B57, B200 | todo | |
+| B208 | 5 | The timeline on screen: task 2 of the same plan. Skills are listed there | F112, part of F200 | B46, B202, B207 | todo | |
 | B209 | 5 | Dependencies and pictures: task 3 of the same plan. Skills are listed there | F113, part of F201 | B208 | todo | |
-| B210 | 5 | What is in a plan: task 1 of [plans](superpowers/plans/2026-12-24-32-plans.md). Copying a plan from Jira is tested against the fake Jira only, as the design says | part of F114, F115 | B205, B207 | todo | |
+| B210 | 5 | What is in a plan: task 1 of [plans](superpowers/plans/2026-12-24-32-plans.md). Copying a plan from Jira is tested against the fake Jira only, as the design says | part of F114, F115 | B207 | todo | |
 | B211 | 5 | Teams, capacity and the schedule: task 2 of the same plan | part of F115, F116 | B210 | todo | |
-| B212 | 5 | A plan on screen: task 3 of the same plan. Skills are listed there | part of F114, F115 | B209, B210 | todo | |
-| B213 | 5 | Teams, capacity and schedule on screen: task 5 of the same plan. Skills are listed there | F115 | B211, B217 | todo | |
-| B214 | 5 | Program board: task 6 of the same plan. Skills are listed there | F116 | B213 | todo | |
-| B215 | 5 | Overview, calendar, dependencies and releases of a plan: task 7 of the same plan. Skills are listed there | F114, F202 | B53, B201, B204, B214, B217 | todo | |
+| B212 | 5 | A plan on screen: task 3 of the same plan. Skills are listed there | part of F114, F115 | B32, B208, B210 | todo | |
+| B213 | 5 | Teams, capacity and schedule on screen: task 5 of the same plan. Skills are listed there | F115 | B211, B212 | todo | |
+| B214 | 5 | Program board: task 6 of the same plan. Skills are listed there | F116 | B211, B212 | todo | |
+| B215 | 5 | Overview, calendar, dependencies and releases of a plan: task 7 of the same plan. Skills are listed there | F114, F202 | B53, B201, B204, B211, B212 | todo | |
 | B216 | 5 | Polish all part 5 screens, and the end of part 5: task 8 of the same plan. Skills are listed there | none | B56, B200-B205, B207-B215, B217 | todo | |
-| B217 | 5 | Views, filters and export of a plan: task 4 of the same plan. Skills are listed there | F200, F201, part of F114 | B212 | todo | |
+| B217 | 5 | Views, filters and export of a plan: task 4 of the same plan. Skills are listed there | F200, F201, part of F114 | B209, B212 | todo | |

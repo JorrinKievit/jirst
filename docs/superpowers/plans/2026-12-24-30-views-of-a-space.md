@@ -79,16 +79,19 @@ Measured on the test site on 2026-12-24.
 
 ### Task 1: Rows, dates and tabs (B200)
 
-**Files:** Create `crates/core/src/{rows,spans}.rs`, `crates/app/src/space.rs`. Create empty `crates/app/src/space/{summary,list,calendar,timeline}.rs` and `crates/core/src/{summary,month,format,timeline}.rs`, `crates/core/src/adf/synced.rs`, with their line in `lib.rs` and `adf.rs`. Modify `crates/core/src/{facts,board,store,sync,api,model,fake_jira,lib}.rs`, `crates/core/examples/make_site.rs`, `crates/app/src/{screens,shell}.rs`
+**Files:** Create `crates/core/src/{rows,spans}.rs`, `crates/app/src/space.rs`. Create empty `crates/app/src/space/{summary,list,calendar,timeline}.rs` and `crates/core/src/{summary,month,format,timeline}.rs`, with their line in `lib.rs`. Modify `crates/core/src/{facts,board,store,sync,api,model,fake_jira,lib}.rs`, `crates/core/examples/make_site.rs`, `crates/app/src/{screens,shell}.rs`
+
+This block does the core first: steps 1 and 2.
+
+**With B45:** `app.list.*`, `app.timeline.*` and `app.views.*` in `real_id_takes_over`.
+
+**With B49:** the tabs: steps 3 and 4, `Features::off`, `tabs_from_jira`, `space.rs`, `screens.rs` and `shell.rs`.
 
 **Interfaces:**
-- Consumes: `Index`, `Facts`, `Names`, `Answers`, `Screen`, `Tab` and `Features` of [plan 7](2026-12-24-7-planning-and-releases.md).
+- Consumes: `Index`, `Facts` with `links`, `Names`, `Answers`, `Sprint` of [plan 6](2026-12-24-6-cards-and-several-at-once.md); for the tabs `Screen`, `Tab` and `Features` of [plan 7](2026-12-24-7-planning-and-releases.md).
 - Produces:
 
 ```rust
-// facts.rs
-pub struct Link { pub id: Arc<str>, pub kind: Arc<str> /* id of the link type */, pub other: u64, pub outward: bool }   // outward: this one "blocks" the other
-impl Facts { pub fn links(&self) -> &[Link]; }                                   // replaces the number of links of B38
 // board.rs
 /// What the board's filter finds, before the sub-filter, the backlog and hiding, in its own order. Err: Jira has to answer first.
 /// The same as `items_of` of plan 20, except that it says when Jira has to answer. Keep one: this form, under the name that is there first.
@@ -147,12 +150,10 @@ pub const READY: bool = false;                                                  
 | `dates_of_a_sprint` | by `sprint_days`; Sprint 12 ends and Sprint 13 starts on 17 January: 12 has the 16th as its last day; a sprint of one day keeps it; with several sprints the active one, else the first future one, else the last closed one; a sprint without dates gives nothing |
 | `dates_of_a_version` | start and release date; with several versions the earliest release |
 | `order_of_the_rules` | `[Own, Sprint, Children]` takes the first that has something, per side |
-| `links_in_the_facts` | both directions, a link to a work item that isn't copied, and no type "Blocks" by name anywhere: only ids |
-| `old_copy_gets_links` | a stored copy has them after opening |
 | `start_date_field` | found as "Startdatum" with `untranslatedName` "Start date"; `Target start` isn't it; two of them give the lowest id; missing gives `None` |
 | `tabs_from_jira` | each name under "What Jira really does"; `DISABLED` hides; a missing name, 400, 403 and 404 show; asked for when plan 7 asks for them |
 
-- [ ] **Step 2: Implement.** `closed` holds ids of work items, so `app.list.*`, `app.timeline.*` and `app.views.*` go into `real_id_takes_over`. `found` is the part that `build` starts with now; `build` calls it. `make_site` gives epics start and due dates, two in three children too, six sprints and four versions with dates, and 300 "blocks" links.
+- [ ] **Step 2: Implement.** `found` is the part that `build` starts with now; `build` calls it. `make_site` gives epics start and due dates, two in three children too, six sprints and four versions with dates, and 300 "blocks" links.
 
 - [ ] **Step 3: Write the failing screen tests**
 
@@ -364,7 +365,9 @@ Skills: `emil-gestures`, `emil-interaction-details`, `emil-color`, `emil-touch-a
 
 ### Task 6: Synced blocks and templates (B205)
 
-**Files:** Create `crates/app/src/editor/templates.rs`. Fill in `crates/core/src/adf/synced.rs`. Modify `crates/core/src/{adf,editor,store}.rs`, `crates/app/src/panel/rich_text.rs`, `crates/app/src/editor/{element,insert}.rs`
+**Files:** Create `crates/app/src/editor/templates.rs`, `crates/core/src/adf/synced.rs`. Modify `crates/core/src/{adf,editor,store}.rs`, `crates/app/src/panel/rich_text.rs`, `crates/app/src/editor/{element,insert}.rs`
+
+**With B45:** the table `synced` in `real_id_takes_over`, and search finds the words of a source.
 
 **Interfaces:**
 - Consumes: `Node::Whole`, `Editor`, `Act::Paste`, `adf::read`.
@@ -393,7 +396,7 @@ Skills: `emil-surfaces` for the frame, `emil-forms-and-inputs`, `emil-interactio
 | `unsync` | the copy becomes normal nodes with the content, as one step to undo; `media` in it becomes the name of the file, because the picture belongs to the other work item |
 | `templates_are_valid` | every built-in one is `same` after `Editor::new` and `document`, and Jira takes it |
 
-- [ ] **Step 2: Implement.** A small table `synced(id, item, PRIMARY KEY (id, item))` is written with each description, so nothing has to search all texts. A clone has the same id as its original. The one with the lowest id of a work item counts, and the next takes over when that one goes. It goes into `real_id_takes_over`.
+- [ ] **Step 2: Implement.** A small table `synced(id, item, PRIMARY KEY (id, item))` is written with each description, so nothing has to search all texts. A clone has the same id as its original. The one with the lowest id of a work item counts, and the next takes over when that one goes.
 
 - [ ] **Step 3: Write the failing screen tests**
 

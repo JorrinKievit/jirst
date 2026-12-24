@@ -434,7 +434,11 @@ Skills: `emil-design-foundations`, `emil-typography`, `emil-surfaces`, `emil-ui-
 
 ### Task 5: Change status and assignee (B19)
 
-**Files:** Create `crates/app/src/edit/{status,assignee,form,pending}.rs`. Modify `crates/app/src/{shell,panel,board}.rs`, `crates/app/src/board/card.rs`
+**Files:** Create `crates/app/src/edit/{status,assignee,form,pending}.rs`. Modify `crates/app/src/{shell,board}.rs`, `crates/app/src/board/card.rs`
+
+This block starts from the menu of a card and the status bar, and doesn't wait for the panel.
+
+**With B18:** in the panel, status and assignee open the same menus and show the change at once (`status_changes_at_once`), `conflict` and `comment_as_theirs` show there too, and "Open work item" opens it. Without the panel, that button selects the card.
 
 **Interfaces:**
 - Consumes: `Store::{add_edit, add_move, edits, retry_edit, discard_edit, transitions}`, `Questions::{transitions, form, assignable}`, `Command::Send`, `SyncEvent::WorkItemsChanged`.
@@ -618,7 +622,7 @@ Skills: `emil-ui-research` for command palettes, `emil-forms-and-inputs`, `emil-
 | `typing_never_waits` | results of an older text never replace those of a newer one, and the selected row stays the same work item when results come in |
 | `during_the_first_copy` | "Still copying. Some work items may be missing." |
 
-- [ ] **Step 4: Build it** with `Command`, `filterable(false)`. A row shows the work type, key, summary, status, and for a description or comment the piece of text around the match, taken from the stored work item. Until task 9 only Ctrl+K opens it, because dragging works on the board's files at the same time.
+- [ ] **Step 4: Build it** with `Command`, `filterable(false)`. A row shows the work type, key, summary, status, and for a description or comment the piece of text around the match, taken from the stored work item. If task 9 isn't there yet, only Ctrl+K opens it.
 
 - [ ] **Step 5: Try it on Windows** with the test site and `make_site`. Write the debug numbers of `JIRST_TIMING=1` for a keypress here.
 
@@ -631,8 +635,16 @@ Skills: `emil-ui-research` for command palettes, `emil-forms-and-inputs`, `emil-
 **Files:** Create `crates/app/src/shortcuts.rs`. Modify `crates/app/src/{shell,board,panel,palette}.rs`
 
 **Interfaces:**
-- Consumes: every action of tasks 4 to 8.
-- Produces: `pub fn shortcuts() -> &'static [Shortcut]`, one list with key, action, name and group. The key bindings, the dialog and the palette all come from it.
+- Consumes: the board, its lanes and filters. The actions of the other tasks come in through the lines below.
+- Produces: `pub fn shortcuts() -> &'static [Shortcut]`, one list with key, action, name and group. The key bindings, the dialog and the palette all come from it. A block that comes later adds its own keys.
+
+This block makes the list, the key contexts, the dialog, the sidebar as one tab stop, and the keys for moving over the board, `[`, `?` and Escape. The other keys come with what they do:
+
+- **With B18:** `O`, Enter and Alt+left, `panel_follows_selection`, and the panel in `tab_order`.
+- **With B19:** `A` and `I`, and `selection_follows_the_card` after a status change.
+- **With B20:** `M`.
+- **With B21:** `S` then `T` and `S` then `B`.
+- **With B22:** `/` and Ctrl+K, `palette_knows_them`, and the "Search" button in the header of the board.
 
 Skills: `emil-touch-and-accessibility`, `emil-interaction-details`.
 
@@ -664,9 +676,9 @@ Skills: `emil-touch-and-accessibility`, `emil-interaction-details`.
 | `sidebar_is_one_tab_stop` | Tab enters and leaves it; arrows, Home and End move and scroll, Enter opens, `S` stars; a screen reader hears the name, the star and that it is selected |
 | `tab_order` | sidebar, board header, filters, board, panel, status bar; focus is always visible; closing the panel returns to its card |
 
-- [ ] **Step 2: Build it** with key contexts of GPUI, so a text field never sees the shortcuts. The header of the board gets a "Search" button that shows Ctrl+K and opens the palette.
+- [ ] **Step 2: Build it** with key contexts of GPUI, so a text field never sees the shortcuts. The "Search" button in the header of the board shows Ctrl+K and opens the palette.
 
-- [ ] **Step 3: Try it on Windows** with a US, a Dutch and a German keyboard layout: `?`, `/` and `[` are in other places there. If a key can't be typed without Alt Gr, the palette and the buttons still do it. Do the whole of part 1 once without a mouse.
+- [ ] **Step 3: Try it on Windows** with a US, a Dutch and a German keyboard layout: `?`, `/` and `[` are in other places there. If a key can't be typed without Alt Gr, the palette and the buttons still do it.
 
 - [ ] **Step 4: Commit:** `feat: keyboard shortcuts`. Set F012 to `done`.
 
@@ -678,7 +690,7 @@ Skills: `emil-touch-and-accessibility`, `emil-interaction-details`.
 
 - [ ] **Step 1: All screens together.** Go through sign-in, sidebar, board, filters, view settings, panel, forms, comments, dragging, palette, pending edits and the shortcut dialog with `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`, one skill at a time. Fix what they find. The same thing must look and be called the same everywhere.
 
-- [ ] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "What would make it a failure" of the [spec](../specs/2026-12-23-part-1-boards-design.md) in the running Windows app. Anything missing that isn't under "Different from the design" of one of the plans gets fixed, or a row in the feature map and a block.
+- [ ] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "What would make it a failure" of the [spec](../specs/2026-12-23-part-1-boards-design.md) in the running Windows app. Anything missing that isn't under "Different from the design" of one of the plans gets fixed, or a row in the feature map and a block. Do the whole of part 1 once without a mouse.
 
 - [ ] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here:
 
