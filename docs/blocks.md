@@ -21,16 +21,21 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B15 | 1 | Rich text: task 1 of [work items and edits](superpowers/plans/2026-12-24-3-work-items-and-edits.md) | part of F034, F038 | B03 | done |  |
 | B16 | 1 | Pending edits: task 2 of the same plan | part of F008, F023, F024, F035, F036, F038 | B12, B15 | review |  |
 | B17 | 1 | Questions to Jira: task 3 of the same plan | part of F023, F034, F035, F036, F038, F039 | B16 | busy | base B16 |
-| B18 | 1 | Work item panel: task 4 of the same plan. Skills are listed there | F034, F039, F044 | B14, B17 | todo | |
+| B18 | 1 | Work item panel: the rest of task 4 of the same plan. Skills are listed there | F034, F039, F044 | B14, B17, B66, B67 | todo | |
 | B19 | 1 | Change status and assignee: task 5 of the same plan. Skills are listed there | F008, F035, F036 | B18 | todo | |
 | B20 | 1 | Comments and mentions: task 6 of the same plan. Skills are listed there | F038 | B19 | todo | |
 | B21 | 1 | Dragging cards: task 7 of the same plan. Skills are listed there | F023, F024 | B19 | todo | |
-| B22 | 1 | Command palette and search: task 8 of the same plan. Skills are listed there | F011, F068, F069 | B19 | todo | |
-| B23 | 1 | Keyboard shortcuts, and the sidebar as one tab stop: task 9 of the same plan. Skills are listed there | F012 | B20, B21, B22 | todo | |
+| B22 | 1 | Command palette: the rest of task 8 of the same plan. Skills are listed there | F011, F068, F069 | B19, B68 | todo | |
+| B23 | 1 | Keyboard shortcuts, and the sidebar as one tab stop: task 9 of the same plan. If B27 is merged, the list has the editor's shortcuts too. Skills are listed there | F012 | B20, B21, B22 | todo | |
 | B24 | 1 | Polish all part 1 screens, and the end of part 1: task 10 of the same plan. Skills are listed there | none | B23 | todo | |
+| B66 | 1 | Details and files: steps 1 and 2 of task 4 of [work items and edits](superpowers/plans/2026-12-24-3-work-items-and-edits.md) | part of F034, F044 | B12 | todo | |
+| B67 | 1 | Draw rich text: `crates/app/src/panel/rich_text.rs` of task 4 of the same plan, shown in the gallery. Its tests are `rich_text`, `unknown_content`, `picture_from_another_site` and `huge_picture`. B18 fetches the pictures and opens work items, so take those in through a callback. Skills: `emil-typography`, `emil-surfaces`, `emil-break-ui`, `emil-fix-layout-shift` | part of F034, F038 | B09, B15 | todo | |
+| B68 | 1 | Search without a screen: steps 1 and 2 of task 8 of the same plan. Its layout number is the next free one | part of F011, F068, F069 | B11, B15, B16 | todo | |
+| B69 | 2 | The editor in the gallery: steps 1 to 5 of task 4 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md), without mentions, pictures and `looks_like_the_panel`. Those are for B27. Skills are listed there | part of F060 | B09, B25 | todo | |
+| B70 | 1 | Make the build shorter: go through every `todo` block of all parts and its task in the plans. Take out each Need that is only about changing the same file, and split blocks where the core half, a chart, a component or a calculation can start earlier, as the planning rules in [swarm.md](swarm.md) say. The longest chain of `todo` blocks was 27 on 2026-12-25: write down here what it became. Use B71 to B99 for new blocks, fix the tasks in the plans to match, and leave blocks that are `busy`, in `review` or `done` alone. Other threads change blocks.md at the same time, so push early. Only documents, no code: skip the tests and Windows, and let one reviewer check that every Need a block really has is still there and every feature map row is still covered | none | B07 | todo | |
 | B25 | 2 | The document while you edit it: task 1 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Columns next to each other, picture captions and task items with blocks in them can only be moved or deleted whole, not edited inside | part of F060 | B15 | done |  |
 | B26 | 2 | Pending edits for fields: task 2 of the same plan | part of F041, F042, F057-F059 | B20, B22 | todo | |
-| B27 | 2 | The editor on screen: task 4 of the same plan. Skills are listed there | part of F060 | B23, B25, B26 | todo | |
+| B27 | 2 | The editor on screen: the rest of task 4 of the same plan, with mentions, pictures and `looks_like_the_panel`. If B23 isn't merged yet, leave out `shortcuts.rs`: B23 then lists the editor's shortcuts. Skills are listed there | part of F060 | B17, B66, B67, B69 | todo | |
 | B28 | 2 | Edit all fields: task 6 of the same plan. Skills are listed there | F042, F057-F059 | B42 | todo | |
 | B29 | 2 | Create work items: task 7 of the same plan. Skills are listed there | F030, F040 | B28, B45 | todo | |
 | B30 | 2 | Pending edits for links, time and people: task 1 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F045, F046, F048-F051 | B45 | todo | |
@@ -44,7 +49,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B38 | 2 | What a card shows: task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md). Skills are listed there | F025-F027, F132 | B34, B44 | todo | |
 | B39 | 2 | Profile pictures: task 2 of the same plan. Skills are listed there | F127 | B23, B43 | todo | |
 | B40 | 2 | Flags and several cards at once: task 3 of the same plan. Skills are listed there | F028, F029, F056 | B35, B38 | todo | |
-| B41 | 2 | Polish all part 2 screens, and the end of part 2: task 4 of the same plan. Skills are listed there | none | B25-B36, B38-B40, B42-B45 | todo | |
+| B41 | 2 | Polish all part 2 screens, and the end of part 2: task 4 of the same plan. Skills are listed there | none | B25-B36, B38-B40, B42-B45, B69 | todo | |
 | B42 | 2 | Write descriptions, comments and summaries with the editor: task 5 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Skills are listed there | F041, F060 | B27, B45 | todo | |
 | B43 | 2 | Pending edits for files: task 2 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F043 | B30 | todo | |
 | B44 | 2 | Pending edits for moving, archiving and deleting: task 3 of the same plan | part of F052-F055 | B43 | todo | |
