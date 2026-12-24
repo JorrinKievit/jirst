@@ -64,6 +64,9 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F030 | Create a card on the board | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-edit-and-delete-work-items-on-the-board/) |
 | F031 | Stand-up mode | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/run-a-standup-meeting-in-jira/) |
 | F032 | Create a board from a filter | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-board-based-on-filters/) |
+| F126 | Search on the board | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/show-or-hide-issues-on-your-board/) |
+| F127 | Profile pictures | 2 | API | todo |  |
+| F128 | Filter panel with every field | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-custom-filters-in-team-managed-projects/) |
 | F033 | Change columns, limits and custom filters | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-columns/) |
 
 ## Work items
