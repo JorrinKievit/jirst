@@ -2,7 +2,10 @@
 
 use std::thread;
 
-use markdown::{Constructs, ParseOptions, mdast::Node};
+use markdown::{
+    Constructs, ParseOptions,
+    mdast::{List, ListItem, Node},
+};
 use serde_json::{Value, json};
 
 use super::{content, is_safe_link, is_text, join, kind, same};
@@ -26,7 +29,7 @@ pub fn to_markdown(document: &Value) -> Option<String> {
         // A `*` right next to a `**` can be read in two ways. Then `_` often works.
         ['*', '_'].into_iter().find_map(|italic| {
             let markdown = Writer { italic }.blocks(content(&document));
-            let back = doc(parse(&markdown)?);
+            let back = doc(parse(&markdown, false)?);
             same(&back, &document).then_some(markdown)
         })
     })
@@ -35,7 +38,14 @@ pub fn to_markdown(document: &Value) -> Option<String> {
 /// Every text gives a document that Jira accepts. What isn't Markdown stays text.
 pub fn from_markdown(text: &str) -> Value {
     let source = text.replace("\r\n", "\n").replace('\r', "\n");
-    doc(on_parser(|| parse(&source)).unwrap_or_else(|| only_text(&source)))
+    doc(on_parser(|| parse(&source, false)).unwrap_or_else(|| only_text(&source)))
+}
+
+/// The blocks of a text that was pasted. Tables and task lists count here too: nobody types
+/// those by hand without meaning them, and the editor can show them.
+pub(crate) fn from_pasted(text: &str) -> Vec<Value> {
+    let source = text.replace("\r\n", "\n").replace('\r', "\n");
+    on_parser(|| parse(&source, true)).unwrap_or_else(|| only_text(&source))
 }
 
 fn doc(blocks: Vec<Value>) -> Value {
@@ -87,7 +97,7 @@ fn only_text(source: &str) -> Vec<Value> {
 }
 
 /// Only call this through `on_parser`.
-fn parse(source: &str) -> Option<Vec<Value>> {
+fn parse(source: &str, tables: bool) -> Option<Vec<Value>> {
     if source.chars().count() > LONGEST || source.lines().any(is_very_deep) {
         return None;
     }
@@ -95,6 +105,8 @@ fn parse(source: &str) -> Option<Vec<Value>> {
         constructs: Constructs {
             gfm_autolink_literal: true,
             gfm_strikethrough: true,
+            gfm_table: tables,
+            gfm_task_list_item: tables,
             // Off, because these would hide or change something that was typed.
             character_reference: false,
             code_indented: false,
@@ -116,10 +128,41 @@ fn parse(source: &str) -> Option<Vec<Value>> {
     Some(blocks)
 }
 
+/// Puts the box back in front of an item that can't be a task.
+fn put_box(item: &mut Value, done: bool) {
+    let mark = json!({"type": "text", "text": if done { "[x] " } else { "[ ] " }});
+    let Some(blocks) = item["content"].as_array_mut() else {
+        return;
+    };
+    match blocks.first_mut() {
+        Some(first) if kind(first) == "paragraph" => {
+            let mut words = vec![mark];
+            words.extend(content(first).iter().cloned());
+            first["content"] = join(words).into();
+        }
+        _ => blocks.insert(0, json!({"type": "paragraph", "content": [mark]})),
+    }
+}
+
+/// Whether all of a list are tasks of one line, with only such lists below them.
+fn is_tasks(list: &List) -> bool {
+    list.children.iter().all(|item| {
+        let Node::ListItem(item) = item else {
+            return false;
+        };
+        let line = matches!(item.children.first(), None | Some(Node::Paragraph(_)));
+        let rest = item.children.iter().skip(1);
+        let mut below = rest.map(|it| matches!(it, Node::List(list) if is_tasks(list)));
+        item.checked.is_some() && line && below.all(|it| it)
+    })
+}
+
 /// Where a block sits. Jira allows headings, quotes and rules only in the document itself.
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
     Document,
+    /// Here Jira has no tasks either.
+    Quote,
     Inside,
 }
 
@@ -148,10 +191,36 @@ impl Reader<'_> {
                     out.push(self.container("blockquote", &it.children, lists));
                 }
                 Node::Blockquote(it) => self.blocks(&it.children, place, lists, out),
+                Node::List(it) if lists < DEEPEST_LIST && place != Place::Quote && is_tasks(it) => {
+                    out.push(self.tasks(it));
+                }
+                Node::Table(it) if place == Place::Document => {
+                    let row = |(i, row): (usize, &Node)| {
+                        let kind = if i == 0 { "tableHeader" } else { "tableCell" };
+                        let cell = |cell: &Node| {
+                            let words = cell.children().map_or(&[][..], Vec::as_slice);
+                            let line = self.line("paragraph", words, &[]);
+                            json!({"type": kind, "attrs": {}, "content": [line]})
+                        };
+                        let cells: Vec<_> =
+                            row.children().into_iter().flatten().map(cell).collect();
+                        json!({"type": "tableRow", "content": cells})
+                    };
+                    let rows: Vec<_> = it.children.iter().enumerate().map(row).collect();
+                    out.push(json!({"type": "table", "content": rows}));
+                }
                 Node::List(it) if lists < DEEPEST_LIST => {
                     let item = |item: &Node| {
                         let children = item.children().map_or(&[][..], Vec::as_slice);
-                        self.container("listItem", children, lists + 1)
+                        let mut out = self.container("listItem", children, lists + 1);
+                        if let Node::ListItem(ListItem {
+                            checked: Some(done),
+                            ..
+                        }) = item
+                        {
+                            put_box(&mut out, *done);
+                        }
+                        out
                     };
                     let items: Vec<_> = it.children.iter().map(item).collect();
                     out.push(match it.start {
@@ -190,10 +259,43 @@ impl Reader<'_> {
         }
     }
 
+    fn tasks(&self, list: &List) -> Value {
+        let mut content = Vec::new();
+        for item in &list.children {
+            let Node::ListItem(item) = item else {
+                continue;
+            };
+            let state = if item.checked == Some(true) {
+                "DONE"
+            } else {
+                "TODO"
+            };
+            let mut task = json!({"type": "taskItem", "attrs": {"localId": "", "state": state}});
+            let mut nested = Vec::new();
+            for child in &item.children {
+                match child {
+                    Node::List(it) => nested.push(self.tasks(it)),
+                    child => {
+                        let words = child.children().map_or(&[][..], Vec::as_slice);
+                        task["content"] = self.line("", words, &[])["content"].take();
+                    }
+                }
+            }
+            content.push(task);
+            content.extend(nested);
+        }
+        json!({"type": "taskList", "attrs": {"localId": ""}, "content": content})
+    }
+
     /// A quote or list item. Jira refuses an empty one.
     fn container(&self, kind: &str, nodes: &[Node], lists: usize) -> Value {
         let mut content = Vec::new();
-        self.blocks(nodes, Place::Inside, lists, &mut content);
+        let place = if kind == "blockquote" {
+            Place::Quote
+        } else {
+            Place::Inside
+        };
+        self.blocks(nodes, place, lists, &mut content);
         if content.is_empty() {
             content.push(json!({"type": "paragraph"}));
         }
@@ -563,7 +665,7 @@ fn is_bare_link(node: &Value) -> bool {
     match marks(node) {
         [mark] if mark["attrs"]["href"] == text => {
             let link = json!({"type": "paragraph", "content": [node]});
-            parse(text).is_some_and(|blocks| same(&doc(blocks), &doc(vec![link])))
+            parse(text, false).is_some_and(|blocks| same(&doc(blocks), &doc(vec![link])))
         }
         _ => false,
     }

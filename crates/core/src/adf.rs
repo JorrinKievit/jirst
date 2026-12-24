@@ -5,6 +5,7 @@ mod markdown;
 use chrono::{DateTime, NaiveDate};
 use serde_json::{Value, json};
 
+pub(crate) use self::markdown::from_pasted;
 pub use self::markdown::{from_markdown, to_markdown};
 
 // Debug only in tests, so Jira content can't end up in a log.
@@ -182,18 +183,7 @@ fn block(node: &Value, out: &mut Vec<Block>) {
         },
         "blockquote" => Block::Quote(blocks(node)),
         "panel" => Block::Panel {
-            kind: match attrs["panelType"].as_str() {
-                Some("note") => PanelKind::Note,
-                Some("tip") => PanelKind::Tip,
-                Some("warning") => PanelKind::Warning,
-                Some("error") => PanelKind::Error,
-                Some("success") => PanelKind::Success,
-                Some("custom") => PanelKind::Custom {
-                    icon: string(&attrs["panelIconText"]),
-                    colour: string(&attrs["panelColor"]),
-                },
-                _ => PanelKind::Info,
-            },
+            kind: panel_kind(attrs),
             blocks: blocks(node),
         },
         "expand" | "nestedExpand" => Block::Expand {
@@ -238,6 +228,21 @@ fn block(node: &Value, out: &mut Vec<Block>) {
         },
     };
     out.push(block);
+}
+
+pub(crate) fn panel_kind(attrs: &Value) -> PanelKind {
+    match attrs["panelType"].as_str() {
+        Some("note") => PanelKind::Note,
+        Some("tip") => PanelKind::Tip,
+        Some("warning") => PanelKind::Warning,
+        Some("error") => PanelKind::Error,
+        Some("success") => PanelKind::Success,
+        Some("custom") => PanelKind::Custom {
+            icon: string(&attrs["panelIconText"]),
+            colour: string(&attrs["panelColor"]),
+        },
+        _ => PanelKind::Info,
+    }
 }
 
 fn items(list: &Value) -> Vec<Vec<Block>> {
@@ -310,7 +315,7 @@ fn inlines(node: &Value) -> Vec<Inline> {
     content(node).iter().map(inline).collect()
 }
 
-fn inline(node: &Value) -> Inline {
+pub(crate) fn inline(node: &Value) -> Inline {
     let attrs = &node["attrs"];
     let known = match kind(node) {
         "text" => string(&node["text"]).map(|text| Inline::Text {
@@ -347,8 +352,12 @@ fn inline(node: &Value) -> Inline {
 }
 
 fn marks(node: &Value) -> Marks {
+    marks_of(node["marks"].as_array().map_or(&[], Vec::as_slice))
+}
+
+pub(crate) fn marks_of(list: &[Value]) -> Marks {
     let mut marks = Marks::default();
-    for mark in node["marks"].as_array().into_iter().flatten() {
+    for mark in list {
         let attrs = &mark["attrs"];
         match kind(mark) {
             "strong" => marks.bold = true,
@@ -374,16 +383,16 @@ fn date(attrs: &Value) -> Option<NaiveDate> {
     Some(DateTime::from_timestamp_millis(millis)?.date_naive())
 }
 
-fn kind(node: &Value) -> &str {
+pub(crate) fn kind(node: &Value) -> &str {
     node["type"].as_str().unwrap_or_default()
 }
 
-fn content(node: &Value) -> &[Value] {
+pub(crate) fn content(node: &Value) -> &[Value] {
     node["content"].as_array().map_or(&[], Vec::as_slice)
 }
 
 /// Text that isn't empty.
-fn string(value: &Value) -> Option<String> {
+pub(crate) fn string(value: &Value) -> Option<String> {
     let text = value.as_str().filter(|text| !text.is_empty())?;
     Some(text.into())
 }
@@ -437,6 +446,10 @@ fn normal(node: &Value) -> Value {
                 attrs.remove("order");
             }
             _ => {}
+        }
+        // Jira writes this one in capitals.
+        if let Some(Value::String(colour)) = attrs.get_mut("panelColor") {
+            colour.make_ascii_uppercase();
         }
         attrs.retain(|_, value| !is_empty(value));
     }
@@ -747,6 +760,10 @@ mod tests {
             &line_break(json!({})),
             &line_break(json!({"text": "\n"}))
         ));
+        let panel = |colour: &str| {
+            doc(json!([{"type": "panel", "attrs": {"panelType": "custom", "panelColor": colour}}]))
+        };
+        assert!(same(&panel("#deebff"), &panel("#DEEBFF")));
         // Other text in an attribute counts.
         let status =
             |text: &str| doc(json!([{"type": "status", "attrs": {"text": text, "color": "red"}}]));

@@ -6,7 +6,7 @@
 
 **Architecture:** The editor is a tree of blocks in `jirst-core` that knows nothing about the screen; the app draws it with GPUI Kit's `text::editor_host`. Fields and new work items are new kinds of pending edits on the machinery of plan 3. Edits can wait for each other, and a new work item gets a temporary id before it is saved, so others can point to it at once. One set of field editors is used by the panel, the create dialog, the form of a transition and, in plan 6, several work items at once.
 
-**Tech stack:** As in [plan 3](2026-12-24-3-work-items-and-edits.md). Nothing new.
+**Tech stack:** As in [plan 3](2026-12-24-3-work-items-and-edits.md). For the editor also `unicode-segmentation` (letters as people see them) and `emojis` (names such as `:smile:`).
 
 **Spec:** [2026-12-24-part-2-creating-and-editing-design.md](../specs/2026-12-24-part-2-creating-and-editing-design.md)
 
@@ -64,6 +64,8 @@ Measured on the test site on 2026-12-24.
 - A picture in a text needs the id of Atlassian's media store. `GET /rest/api/3/attachment/content/{id}` redirects to an address with that id in it: `/file/{media id}/binary`. A `media` node with that id and `collection: ""` is accepted in a description and a comment. An id that doesn't exist gives 400 `ATTACHMENT_VALIDATION_ERROR`.
 - That id is accepted only on the work item that has the attachment. Creating, editing or commenting with it on another one gives the same 400 for the whole request. So a text with a new picture goes after the file, and a new work item is first made without the picture.
 - 33,000 characters in a description are accepted.
+- The colour of a custom panel comes back in capitals. `adf::same` knows that.
+- A picture from another site (`external`), a caption, an expand in a table cell and columns next to each other (`layoutSection`) are accepted in a description.
 
 ## Different from Jira
 
@@ -77,7 +79,7 @@ Measured on the test site on 2026-12-24.
 
 | File | Holds |
 |---|---|
-| `crates/core/src/editor.rs`, `editor/{act,paste,history}.rs` | The document while you edit it: selection, changes, undo |
+| `crates/core/src/editor.rs`, `editor/{tree,line,act,lists,table,typing,paste,html,steps,history}.rs` | The document while you edit it: selection, changes, undo |
 | `crates/core/src/edits/fields.rs` | How each kind of field is applied, compared and sent |
 | `crates/core/src/edits/create.rs` | New work items, their temporary ids, and edits that wait for others |
 | `crates/core/src/duration.rs` | `2d 4h 30m` to seconds and back |
@@ -91,47 +93,58 @@ Measured on the test site on 2026-12-24.
 
 ### Task 1: The document while you edit it (B25)
 
-**Files:** Create `crates/core/src/editor.rs`, `crates/core/src/editor/{act,paste,history}.rs`. Modify `crates/core/src/{adf,lib}.rs`
+**Files:** Create `crates/core/src/editor.rs`, `crates/core/src/editor/{tree,line,act,lists,table,typing,paste,html,steps,history,tests}.rs`, `crates/core/examples/try_editor.rs`. Modify `crates/core/src/{adf,lib}.rs`, `crates/core/src/adf/markdown.rs`, `crates/core/Cargo.toml`
 
 **Interfaces:**
 - Consumes: `adf::{from_markdown, same, is_safe_link}`, `Marks` of plan 3 task 1. It can run next to every other block: only one line in `lib.rs` can clash.
 - Produces:
 
 ```rust
-pub struct Editor { /* a tree of nodes. Every text has a key that stays the same while it exists */ }
-pub struct Spot { pub text: u64, pub at: usize }                     // bytes, always between two letters as people see them
-pub struct Selection { pub anchor: Spot, pub head: Spot }
-pub enum Node { Text(TextNode), Holder { key: u64, kind: Holder, children: Vec<Node> }, Whole { key: u64, name: String, raw: Value } }
-pub struct TextNode { pub key: u64, pub kind: TextKind, pub text: String, pub marks: Vec<(Range<usize>, Marks)>, pub atoms: Vec<(usize, Inline)> }   // an atom is one U+FFFC in `text`
+pub struct Editor { /* a tree of nodes. Every one has a key that stays the same while it exists, also over undo */ }
+pub struct Spot { pub text: u64, pub at: usize }                     // bytes, always between two letters as people see them. In a `Whole`: 0 before it, 1 after it
+pub struct Selection { pub anchor: Spot, pub head: Spot }            // a `Whole` is selected from 0 to 1
+pub enum Node { Text(Arc<TextNode>), Holder(Arc<HolderNode>), Whole(Arc<WholeNode>) }   // `key`, `children`, and `is`: the same version of the same node
+pub struct TextNode { pub key: u64, pub kind: TextKind, pub line: Line, /* its JSON */ }
+pub struct HolderNode { pub key: u64, pub kind: Holder, pub children: Vec<Node>, /* its JSON without the content */ }
+pub struct WholeNode { pub key: u64, pub name: String, pub raw: Value }   // a rule, picture, card, columns, or what we don't know. Draw it with `adf::read`
+pub struct Line { pub text: String, pub spans: Vec<Span>, pub atoms: Vec<Atom> }   // a line break is a "\n", every other atom one U+FFFC. A "\n" is in `atoms` too when Jira gave it attributes
+pub struct Span { pub range: Range<usize>, pub marks: Marks }        // only the parts with marks
+pub struct Atom { pub at: usize, pub inline: Inline }
 pub enum TextKind { Paragraph, Heading(u8), Code { language: Option<String> }, Task { done: bool }, Decision }
 pub enum Holder { Bullets, Numbers { first: u64 }, Item, Tasks, Decisions, Quote, Panel(PanelKind), Expand { title: String }, Table, Row, Cell { header: bool, columns: u16, rows: u16 } }
 pub enum Act { Type(String), Compose { text: String, replaces: Option<Range<usize>> }, Enter, LineBreak, Back(By), Forward(By),
     Mark(Mark), Link(Option<String>), Kind(TextKind), Wrap(Option<Holder>), Indent, Outdent, ClearFormatting,
-    Insert(Inline), InsertBlock(NewBlock), Paste(Vec<Node>), Check(u64), Table(TableAct), Remove(u64) }
+    Insert(Inline), InsertBlock(NewBlock), Paste(Vec<Node>), PastePlain(String), Check(u64), Title(u64, String), Table(TableAct), Remove(u64),
+    Leave { below: bool } }                                          // to a paragraph below or above the outermost block, such as with Down in a table at the end
+pub enum Mark { Bold, Italic, Underline, Strike, Code, Sub, Sup, Colour(Option<String>), Background(Option<String>) }
 pub enum By { Letter, Word, Line }
 pub enum NewBlock { Table { rows: u16, columns: u16 }, Panel(PanelKind), Expand, Rule, Code, Picture { media: String, name: String, width: u32, height: u32 } }
 pub enum TableAct { RowAbove, RowBelow, ColumnLeft, ColumnRight, DeleteRow, DeleteColumn, HeaderRow, HeaderColumn, DeleteTable }
 impl Editor {
     pub fn new(document: Option<&Value>) -> Editor;
+    pub fn plain(text: &str) -> Editor;                              // one line without formatting, such as a summary. Read it from the text of `nodes`
     pub fn document(&self) -> Option<Value>;                         // None when there is nothing in it
     pub fn nodes(&self) -> &[Node];
     pub fn act(&mut self, act: Act, now: Instant);
+    pub fn act_over(&mut self, from: Spot, act: Act);                // chosen from a menu: what was typed since `from` goes away in the same step
     pub fn undo(&mut self) -> bool;  pub fn redo(&mut self) -> bool;
     pub fn selection(&self) -> Selection;  pub fn select(&mut self, selection: Selection);
     pub fn step(&self, from: Spot, by: By, forward: bool) -> Spot;   // up and down need the layout, so the app does those
     pub fn marks(&self) -> Marks;                                    // of the selection, for the toolbar
     pub fn copy(&self) -> Copied;                                    // { plain: String, html: String, nodes: Vec<Node> }
     pub fn typed_before(&self, sign: char) -> Option<(Spot, String)>; // "/ta", "@ki" and ":smi" right before the caret
+    pub fn composing(&self) -> Option<(u64, Range<usize>)>;          // to underline
+    pub fn stop_composing(&mut self);                                // when the input method is done without a last `Type`
     pub fn changed(&self) -> bool;                                   // compared with what it started with, by `adf::same`
 }
 pub fn read_paste(plain: &str, html: Option<&str>) -> Vec<Node>;     // Markdown, or the html of a browser or office program
 ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
-| `comes_out_as_it_went_in` | for the description of BTHR-4, the document under step 4 and 500 made-up trees with random kinds, attributes and unknown nodes, `document` equals the input, with unknown attributes and `localId` |
+| `comes_out_as_it_went_in` | for the description of BTHR-4, the document under step 4 and 500 made-up trees with random kinds, attributes and unknown nodes, `document` equals the input, with unknown attributes and `localId`. Damaged nodes stay as they were |
 | `the_rest_stays` | after typing a letter in one paragraph, every other node is byte for byte the same JSON |
 | `unknown_is_whole` | `extension`, `syncBlock` and a made-up kind are `Whole`; typing next to them, moving and removing them works; typing in them doesn't |
 | `markdown_while_typing` | each row of Jira's Markdown table converts at the moment Jira does it, such as `**x**` after the last star and `- ` after the space; undo right after gives back the characters |
@@ -145,16 +158,22 @@ pub fn read_paste(plain: &str, html: Option<&str>) -> Vec<Node>;     // Markdown
 | `undo_steps` | typing is one step per pause of 500 ms or per word; every other act is one step; 1,000 steps are kept |
 | `paste` | Markdown, html from a web page, a Word table and a list from Google Docs keep headings, lists, links, tables and marks; scripts, styles, remote pictures and links that aren't safe are left out; pasting into code gives plain text |
 | `copy_and_paste_is_the_same` | copying nodes and pasting them gives equal nodes, also `Whole` ones |
-| `never_a_broken_document` | 100,000 random acts on made-up documents never panic, and each result is a document that `adf::read` knows, with text in every place where Jira asks for it, such as a paragraph in an empty cell |
+| `never_a_broken_document` | 100,000 random acts on made-up documents never panic, and each result fits Atlassian's published JSON schema, which is next to the tests. Acts that shouldn't remove anything keep all words. A tenth of them in a debug build |
+| `nothing_gets_lost`, `composing_next_to_a_letter` | an expand with an empty body keeps its title; an accent that is composed leaves the letter before it alone |
+| `one_line_without_formatting`, `from_a_menu` | what a summary and the `/` menu need |
+| `huge_html` | ignored test in release: 1 MB of odd html is read in under 2 s |
+| `never_too_deep` | lists pasted in each other many times give JSON that can still be read back |
 | `thirty_thousand_letters` | ignored test in release: one `Type` in a document of 30,000 characters takes under 2 ms |
 
-- [ ] **Step 2: Implement the tree, `new` and `document`.** Every node keeps the raw JSON it came from and gives that back until it changes. A changed node keeps the attributes we don't know.
+- [x] **Step 2: Implement the tree, `new` and `document`.** Every node keeps the raw JSON it came from and gives that back until it changes. A changed node keeps the attributes we don't know.
 
-- [ ] **Step 3: Implement the acts, undo and paste.** Undo stores the nodes an act replaced, not the whole document. Read html with a small reader of our own for the tags in the `paste` test, and treat every other tag as its text.
+  What may be in what comes from Atlassian's schema (`Place::takes`). A block that is put where Jira doesn't take it splits the list or panel around it, and what is pasted in a table cell becomes what does fit. A new table in a table cell does nothing. A list with a task that holds several blocks (`blockTaskItem`) stays in one piece.
 
-- [ ] **Step 4: Compare with Jira.** Add to an example `try_editor.rs`: open the description of BTHR-4, change one word, send it, and compare what Jira gives back with `adf::same`. Do the same for a document with a table, panel, action items, expand, emoji, date, status, link to a work item, underline and text colour. Expected: equal, apart from the empty `attrs` of table cells.
+- [x] **Step 3: Implement the acts, undo and paste.** Undo stores the nodes an act replaced, not the whole document. Nodes share what didn't change, so finding out what that was is comparing pointers. Read html with a small reader of our own for the tags in the `paste` test, and treat every other tag as its text. When the html has no formatting, as from a code editor, the text is read as Markdown. Pasted Markdown can also have tables and task lists, which `from_markdown` leaves as text.
 
-- [ ] **Step 5: Run all tests. Commit:** `feat: edit rich text`.
+- [x] **Step 4: Compare with Jira.** Add to an example `try_editor.rs`: open a copy of the description of BTHR-4 (BTHR-8, with a picture of its own), change one letter, send it, and compare what Jira gives back with `adf::same`. Do the same for a document with a table, panel, action items, expand, emoji, date, status, link to a work item, underline and text colour. Expected: equal, apart from the empty `attrs` of table cells.
+
+- [x] **Step 5: Run all tests. Commit:** `feat: edit rich text`.
 
 ---
 

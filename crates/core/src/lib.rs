@@ -3,6 +3,7 @@
 pub mod adf;
 pub mod api;
 pub mod board;
+pub mod editor;
 pub mod facts;
 pub mod jql;
 pub mod model;
