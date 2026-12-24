@@ -17,7 +17,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B11 | 1 | JQL engine: task 2 of the same plan | F006, F007 | B10 | done |  |
 | B12 | 1 | What is on a board: task 3 of the same plan. It has no screen, so it is only tested in WSL, on Windows and against the test site. The 20 ms for 10,000 work items is just at its limit: 18.6 to 31 ms with other builds running. Measure it again at the end of the part | part of F016-F022 | B11 | done |  |
 | B13 | 1 | The board on screen: task 4 of the same plan. Skills are listed there. From the review of B09: keep the sideways scrollbar of the board visible, because at rest nothing shows there are more columns | F016-F018 | B09, B12 | review |  |
-| B14 | 1 | Filters, swimlanes and card colours: task 5 of the same plan. Skills are listed there | F019-F022, F126 | B13 | busy | base B13 |
+| B14 | 1 | Filters, swimlanes and card colours: task 5 of the same plan. Skills are listed there | F019-F022, F126 | B13 | review | base B13 |
 | B15 | 1 | Rich text: task 1 of [work items and edits](superpowers/plans/2026-12-24-3-work-items-and-edits.md) | part of F034, F038 | B03 | done |  |
 | B16 | 1 | Pending edits: task 2 of the same plan | part of F008, F023, F024, F035, F036, F038 | B12, B15 | busy |  |
 | B17 | 1 | Questions to Jira: task 3 of the same plan | part of F023, F034, F035, F036, F038, F039 | B16 | todo | |
