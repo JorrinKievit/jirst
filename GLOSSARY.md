@@ -57,6 +57,24 @@ The time people logged on a work item. One **entry** is by one person for one st
 The manual order of work items, shared by everyone on the site.
 _Avoid_: Priority, position
 
+**Backlog**:
+The work items of a board that nobody has planned yet. The screen with that name also shows the sprints, or the first work on a kanban board.
+
+**Sprint**:
+A period in which a team does a chosen set of work items. It is future, active or closed. Several boards can show the same one.
+_Avoid_: Iteration
+
+**Version**:
+A set of work items of one space that go out together. It is unreleased, released or archived. The screen that lists them is called Releases, as in Jira.
+_Avoid_: Release, fix version
+
+**Component**:
+A named part of a space, such as "Quotes", that work items can belong to.
+
+**Filter**:
+A JQL query that someone saved in Jira under a name. It has an owner, and can be shared.
+_Avoid_: Saved search. Don't confuse it with a custom filter, which belongs to a board
+
 **History**:
 What changed on a work item, when and by whom. Jira's API calls it a changelog.
 _Avoid_: Changelog, audit log

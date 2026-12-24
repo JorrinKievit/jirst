@@ -1,0 +1,430 @@
+# Search and filters implementation plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Find any set of work items, look at it in a table, change it there, and keep it as a filter. And one page that says what needs you today. Then all of part 3 is polished and measured.
+
+**Architecture:** `jirst-core` turns choices into JQL and back, runs a query on the index or through Jira, works out columns and cells, and suggests what comes next in a query. The app draws results with GPUI Kit's `DataTable` and the query with its `Editor`. Filters are changed with `Ask::change` of plan 7.
+
+**Tech stack:** As in [plan 7](2026-12-24-7-planning-and-releases.md). Nothing new: CSV is written by hand.
+
+**Spec:** [2026-12-24-part-3-planning-and-search-design.md](../specs/2026-12-24-part-3-planning-and-search-design.md)
+
+This is the last of two plans for part 3. It covers feature map rows F014, F032, F070 to F076, F128 and F139. Each task is one block in [blocks.md](../../blocks.md).
+
+## Global constraints
+
+- The global constraints of plans 1 to 7 hold here too.
+- A query shows Jira's answer or our own equal one, and the screen says which. While Jira is asked, what Jirst knows already stays on screen.
+- Text from Jira is text. Suggestions come with `<b>` in them: take the tags out and never show them as html.
+- With 10,000 results: running a query that Jirst answers under 100 ms, a keypress in the editor under 16 ms, scrolling at 60 frames per second.
+- Names of filters and boards made in tests start with the id of your block. Delete them afterwards.
+
+## Review focus
+
+1. A filter is shared with a role you aren't in, or a space you can't see. Changing its name or adding a group doesn't take that share away. (Task 5)
+2. A summary is `=HYPERLINK(...)`. In the exported file it is text. (Task 6)
+3. Someone writes a query with `OR`, switches to Basic and back. The query is the same as before. (Task 1, 4)
+4. While you change the status of the third row of "status = To do", a colleague makes a new one. Your row stays where it is, and so does the pointer. (Task 2)
+5. A query that Jira has to answer finds 8,000 work items, and the connection drops at the second page. What is there shows, and it says that it isn't everything. (Task 1)
+
+## What Jira really does
+
+Measured on the test site on 2026-12-24.
+
+**Filters**
+
+- `POST /rest/api/3/filter` refuses an unknown field with Jira's reason, and a name you already use with `errors.filterName`. New ones aren't starred, and are private unless the person's default says otherwise (`/filter/defaultShareScope`).
+- `PUT /filter/{id}` with only a name keeps the query, the description and the shares.
+- `sharePermissions` and `editPermissions` replace the whole list. `authenticated` comes back as `loggedin`, and can't be combined with another share: 400. Someone who may edit may also see: a space that is in both lists is stored only under `editPermissions`.
+- A role in `PUT` as `project` with a `role` is stored as the space without the role, so more people see the filter than you chose. `POST /filter/{id}/permission` with `projectRole`, `projectId` and `projectRoleId` is the documented way. On the test site it gave 400 for each of the three roles tried, because the account isn't allowed to share with them.
+- A role never comes back as `projectRole`. It comes as `project` with a `role` next to it.
+- `POST` and `DELETE /filter/{id}/permission/{permissionId}` change one share and need the owner of the filter. After each of them, all shares of that filter have new ids. `authenticated` replaces all others.
+- `PUT` with only `editPermissions` keeps the viewers.
+- `project-unknown` in the list is a share with a space that you can't see. It can't be sent back.
+- `PUT` and `DELETE /filter/{id}/favourite` star and unstar.
+- `GET /filter/{id}/columns` gives 404 when the filter has none of its own. `PUT` takes `{"columns": [...]}`, `DELETE` removes them.
+- `isWritable`, `favouritedCount` and `subscriptions` come with `expand`. Subscriptions can only be read.
+
+**Columns**
+
+- `GET /rest/api/3/user/columns` gives your defaults, or the site's when you have none. `PUT` is documented as form data, with `columns` once per column. `DELETE` goes back to the site's.
+- Fields with `navigable` in `/field` can be columns: 91 on the test site.
+
+**JQL**
+
+- Status names in JQL are the ones the site was made with. This account sees "Wordt beoordeeld", and `status = "Wordt beoordeeld"` finds nothing. Each team-managed space has its own statuses, with their own ids and often the same name. `status in (10010, 10011)` finds both.
+- `GET /jql/autocompletedata` was 48 KB: 186 fields with their operators, 67 functions and the reserved words. `auto` says that a field has suggestions. Values are written as they go in a query, with quotes where needed.
+- `GET /jql/autocompletedata/suggestions` gives up to 15 values, with `<b>` around the part that fits. For people, the value is the account id and the text has the name and email address. It also works for `by` after `changed`.
+- `POST /jql/parse?validation=warn` gives an unknown field or value as an error in words, without a place, together with the structure. For broken JQL there is only the error.
+- `lastViewed` and `issueHistory()` found nothing, so Jira's own "Viewed recently" doesn't work through the API.
+- `issuekey in updatedBy("<account id>", "-7d")` finds what someone changed. A function inside a function, such as `currentUser()`, is a mistake in JQL.
+- `search/jql` and `approximate-count` refuse a query without any limit, such as only `ORDER BY`.
+
+**Boards**
+
+- `POST /rest/agile/1.0/board` takes a name, `kanban` or `scrum`, a filter and a location: a space or yourself. Two boards can have the same name. A board of a filter can have a team-managed space as its place.
+- `DELETE /board/{id}` works, and leaves the filter.
+
+## Different from Jira
+
+- **Subscriptions and mailing results** open the browser (F143). "Copy link" is here.
+- **Word, XML, RSS, Google Sheets, print and forms** open the browser (F144).
+- **A text in a CSV file that Excel would run** gets a `'` in front. Jira's help only warns about it.
+- **"Viewed recently" is what you opened in Jirst.**
+- **For you** has no approvals, pull requests, suggested spaces or agents.
+- **Columns that add up sub-tasks (Σ)** show Jira's own number, so it follows after the next sync.
+- **A site-wide default for columns** stays with admins in the browser.
+
+## Files
+
+| File | Holds |
+|---|---|
+| `crates/core/src/query.rs`, `query/{basic,suggest,results,columns,csv}.rs` | Choices to JQL and back, suggestions, running a query, columns, export |
+| `crates/core/src/for_you.rs` | What needs you, what you worked on and viewed |
+| `crates/app/src/all_work.rs`, `all_work/{table,cell,columns,side}.rs` | The table and its columns |
+| `crates/app/src/jql_editor.rs` | The editor for JQL, also for swimlanes and card colours |
+| `crates/app/src/filter_bar.rs`, `filter_bar/{field,panel}.rs` | Basic, and the panel "Filter" |
+| `crates/app/src/filters.rs`, `filters/{save,share}.rs` | The page Filters and its dialogs |
+| `crates/app/src/create_board.rs` | Making and deleting boards |
+| `crates/app/src/for_you.rs` | For you |
+
+---
+
+### Task 1: Queries, choices and columns (B57)
+
+**Files:** Create `crates/core/src/query.rs`, `crates/core/src/query/{basic,suggest,results,columns,csv}.rs`. Modify `crates/core/src/{ask,api,store,sync,jql,fake_jira,lib}.rs`, `crates/core/src/jql/parse.rs`
+
+**Interfaces:**
+- Consumes: `parse`, `Query::bind`, `Bound`, `Names`, `Index`, `Questions`, `details::Shown`, `FieldKind`.
+- Produces:
+
+```rust
+// jql
+pub fn write(query: &Query) -> String;                                           // with quotes only where they are needed
+pub fn quote(value: &str) -> String;
+pub fn pieces(text: &str) -> Vec<Piece>;                                         // for colours, also in a query that isn't finished
+pub struct Piece { pub range: Range<usize>, pub kind: PieceKind }
+pub enum PieceKind { Field, Operator, Keyword, Function, Value, Text, Bracket, Wrong }
+
+// query/basic.rs
+#[derive(Serialize, Deserialize, Default)] #[serde(default)]
+pub struct Basic { pub fields: Vec<FieldFilter>, pub text: String, pub order: Vec<(String, bool)> }
+pub struct FieldFilter { pub field: String, pub test: Test }
+/// One choice on screen. A status, work type or priority stands for every id with that name. Always written as ids.
+/// A label has its text as id. "Current user" has `currentUser()`.
+pub struct Choice { pub name: String, pub ids: Vec<String> }
+pub enum Test { Any(Vec<Option<Choice>>) /* None: empty */, NoneOf(Vec<Option<Choice>>), Contains(String),
+    Dates { from: Option<NaiveDate>, to: Option<NaiveDate> }, Last { amount: u32, unit: char }, Next { amount: u32, unit: char }, Numbers { least: Option<f64>, most: Option<f64> } }
+impl Basic { pub fn to_query(&self) -> Query; pub fn of(query: &Query, names: &Names, index: &Index) -> Option<Basic>; }   // None: Basic can't show it
+impl FieldFilter { pub fn matches(&self, item: &Facts, names: &Names, now: DateTime<Utc>) -> bool; }                      // for boards
+pub fn filterable(fields: &[Reference]) -> Vec<Reference>;
+
+// query/results.rs
+pub struct Results { pub ids: Vec<u64>, pub by: AnsweredBy, pub missing: usize /* not copied */, pub complete: bool }
+pub enum AnsweredBy { Jirst, Jira { part: String, at: DateTime<Utc> } }
+pub fn run(query: &Query, names: &Names, index: &Index, now: DateTime<Utc>) -> Result<Results, NotLocal>;
+pub trait Questions { /* as before */
+    fn query_page(&self, jql: &str, after: Option<&str>) -> Result<(Vec<u64>, Option<String>), ApiError>;   // 5,000 ids at a time
+    fn check(&self, jql: &str) -> Result<Vec<String>, ApiError>;                 // what Jira says is wrong
+    fn suggestions(&self, field: &str, typed: &str, predicate: Option<&str>) -> Result<Vec<Suggestion>, ApiError>; }
+impl Store { pub fn answer(&self, jql: &str) -> Result<Option<Results>, StoreError>; pub fn save_answer(&mut self, jql: &str, results: &Results) -> Result<(), StoreError>; }
+pub const SYSTEM_FILTERS: [(&str, &str); 9];                                     // name and JQL, as in Jira's help
+
+// query/suggest.rs
+pub struct Suggestion { pub text: String /* shown */, pub insert: String, pub kind: SuggestionKind }
+pub struct Asked { pub replaces: Range<usize>, pub now: Vec<Suggestion>, pub ask: Option<(String, String, Option<String>)> }   // `ask`: what to ask Jira as well
+pub fn suggest(text: &str, caret: usize, words: &JqlWords, names: &Names, index: &Index) -> Asked;
+pub struct JqlWords { /* fields with operators, functions, reserved words */ }   // stored for a day
+
+// query/columns.rs
+pub struct Columns { pub fields: Vec<String>, pub from: ColumnsFrom }
+pub enum ColumnsFrom { Mine, Filter(String) }
+pub fn cell(item: &WorkItem, field: &Reference) -> Shown;
+// store.rs, for "Viewed recently" and For you
+pub enum Viewed { Item(u64), Board(String), Space(String), Filter(String) }
+impl Store { pub fn viewed(&self) -> Result<Vec<(Viewed, DateTime<Utc>)>, StoreError>; pub fn view(&mut self, what: &Viewed, now: DateTime<Utc>) -> Result<(), StoreError>; }
+// query/csv.rs
+pub fn write_csv(out: &mut impl Write, items: impl Iterator<Item = WorkItem>, columns: &[Reference], names: &Names) -> io::Result<()>;
+```
+
+- [ ] **Step 1: Write the failing tests**
+
+| Test | Asserts |
+|---|---|
+| `write_gives_the_same_query` | every query of `answers.json` parsed, written and parsed again is equal; a reserved word, a space, a quote and Japanese get quotes when needed |
+| `basic_both_ways` | every `Test` for every kind of field, with and without an order, comes back equal through JQL |
+| `too_much_for_basic` | `OR`, `NOT (...)`, `was`, a function that isn't a period or `currentUser()`, `filter = x` and the same field twice give `None` |
+| `basic_writes_ids` | every choice is written as ids: a person by account id, "Current user" as `currentUser()`, a label as its text, a sprint by its number, so Jirst answers it itself |
+| `one_name_in_two_spaces` | "Wordt beoordeeld" in two team-managed spaces, in an account in Dutch: one choice, `status in (10010, 10011)`, and `of` gives that one choice back. A query with only one of the two ids gives a choice of its own, "Wordt beoordeeld (BFIB)", and comes back as that one id. `status = "In Review"` gives the choice with all ids. Two versions, components or sprints with one name are two choices, each with its space |
+| `field_filter_equals_jql` | for the 38 work items of `answers.json`, `matches` finds what its JQL finds |
+| `runs_here_or_there` | with an order and without one (then the newest first); `NotLocal` names the part |
+| `pages_from_jira` | 12,000 ids in three pages, in Jira's order; a stop after the second gives `complete: false`; ids that aren't copied are counted |
+| `last_answer_offline` | the last 50 answers stay, in a new layout with `query_answer(jql, ids, part, at)` |
+| `viewed` | the last 100, in a new layout, also with a temporary id that becomes a real one, so it is in `real_id_takes_over`; what is gone from the site isn't given |
+| `unlimited_query` | only `ORDER BY` works here, and one that Jira has to answer gets `created is not EMPTY` added |
+| `suggests` | at each place: fields, operators of that field, `EMPTY`, values, functions that fit the field, `AND`, `OR` and `ORDER BY`, then a direction; inside a list; after a quote that isn't closed; in the middle of a word, which replaces the whole word |
+| `suggestions_from_here_first` | statuses, types, spaces, versions, components, sprints, labels and people that some work item has, without a request; `ask` only for a field with `auto` |
+| `suggestion_is_text` | `<b>Do</b>ne` gives "Done", and `&lt;` gives `<`; a person shows by name and inserts the account id |
+| `pieces_of_half_a_query` | `status = "In pro` and `foo (` have pieces for all their text and don't panic, as don't 10,000 random strings |
+| `cells` | every `Shown`, the Σ fields, and a field that isn't there |
+| `csv` | quotes, line breaks and commas; UTF-8 with a mark at the start, so Excel reads accents; a formula as text; a negative number stays a number; dates with their time zone; several labels or versions in one cell; people by name |
+| `ten_thousand_in_time` | ignored test in release: `run` under 20 ms, `suggest` under 2 ms |
+
+- [ ] **Step 2: Implement. Step 3: Try `query_page`, `check` and `suggestions` on the test site,** and add to `compare_jql.rs`: `Basic::to_query` of twenty choices gives what Jira finds.
+
+- [ ] **Step 4: Run all tests. Commit:** `feat: queries, suggestions and columns`.
+
+---
+
+### Task 2: All work (B58)
+
+**Files:** Create `crates/app/src/all_work.rs`, `crates/app/src/all_work/{table,cell,columns,side}.rs`. Modify `crates/app/src/{screens,palette,shortcuts,shell}.rs`, `crates/app/src/board/selection.rs`, `scripts/test-jira.sh`
+
+**Interfaces:**
+- Consumes: `query::{run, cell, Columns}`, `Search`, `FieldEditor`, `Selection`, `many.rs`, `entries()`, `SiteChange::{MyColumns, FilterColumns}`, `Store::{view, viewed}`, GPUI Kit's `DataTable`.
+- Produces: `WorkTable`, an Entity with `pub fn show(&mut self, results: Results, columns: Columns, cx: &mut Context<Self>)`, `pub fn selected(&self) -> &[u64]` and `WorkTableEvent::{Opened(u64), Sorted, ColumnsChanged}`. The List of part 5 can use it. `AllWork::search(&mut self, search: Search, ..)`.
+
+Skills: `emil-ui-research` for tables, `emil-design-foundations`, `emil-performance`, `emil-interaction-details`, `emil-fix-layout-shift`, `emil-touch-and-accessibility`.
+
+- [ ] **Step 1: Write the failing screen tests**
+
+| Test | Asserts |
+|---|---|
+| `opens_with_what_you_had` | "All work" at the top of the sidebar; the last search and scroll position; the first time "Everything", newest first; a board that is gone opens this after a restart |
+| `side_list` | Jira's nine filters, with "Viewed recently" from this computer: opening a work item, board, space or filter anywhere in Jirst counts; your starred ones and the last five you used; it can be hidden |
+| `answered_by_jira` | "Jira answered this 2 min ago" with the part in the tooltip; while it is asked, the old rows stay and are marked as old; offline the last answer with its time, or "Jira has to answer this, and there's no connection"; "Only the first 5,000 are here" with "Load the rest" |
+| `cells` | the same look as in the panel; long ones on one line with a tooltip; an empty one is empty |
+| `edit_a_cell` | Enter or a click opens the editor of that field, Tab goes to the next cell, Escape puts it back; a field you can't edit doesn't react; a new work item can be changed too |
+| `rows_stay` | after an edit, and when sync brings changes, rows keep their place and show the new values; "Refresh (3 new, 1 gone)" runs it again and keeps the selected row in view; a work item that was deleted shows as gone until then |
+| `sort` | a click on a header: up, down, and back to the filter's own order; the JQL gets that `ORDER BY`; a field Jira can't sort by has no arrow; Shift+click adds a second one |
+| `columns` | "Configure columns" with a search field and your defaults or the filter's; drag to another place, or "Move to first", "left", "right" and "last"; resize by dragging or by menu, remembered per column on this computer; the change goes to Jira, so offline "Configure columns" is off and says why. Widths and sorting work offline |
+| `restore_columns` | "Restore defaults" for a filter removes its columns, for yours goes back to the site's |
+| `someone_elses_filter` | columns of a filter you may not change are yours alone, on this computer |
+| `keyboard` | arrows between cells, Home, End, Page up and down, `J` and `K`, `O` opens the panel, Space selects a row; the first column and the header stay in view |
+| `panel` | next to the table, resizable; up and down go through the results |
+| `several` | boxes, Shift+click, "Select all 248"; more than 1,000 says so; all of plan 6 |
+| `nothing_found` | "No work items match" with "Clear filters"; during the first copy "Still copying. Some work items may be missing." |
+
+- [ ] **Step 2: Build it.** `test-jira.sh` learns `form:name=value&name=value`, because `user/columns` takes form data. Read whole work items only for the rows on screen, in the background, and keep 500 of them. Sort and find on the index.
+
+- [ ] **Step 3: Try it on Windows** with the test site and with `make_site`: 10,000 results with 12 columns. Compare the order and columns with Jira's API. Put the columns of the test account back.
+
+- [ ] **Step 4: Measure** with `JIRST_TIMING=1`: open, sort, and the slowest frame while scrolling. Write the debug numbers here.
+
+- [ ] **Step 5: Commit:** `feat: all work`. Set F070 and F073 to `done`.
+
+---
+
+### Task 3: JQL editor (B59)
+
+**Files:** Create `crates/app/src/jql_editor.rs`. Modify `crates/app/src/all_work.rs`, `crates/app/src/board/view_settings.rs`, `crates/app/src/gallery.rs`
+
+**Interfaces:**
+- Consumes: `jql::pieces`, `suggest`, `Questions::{check, suggestions}`, GPUI Kit's `Editor` with its popup list.
+- Produces: `JqlEditor::new(text: &str, window, cx)` with `JqlEvent::{Changed, Run}`, `pub fn text(&self) -> String` and `pub fn wrong(&self) -> Option<&str>`.
+
+Skills: `emil-ui-research` for query editors, `emil-forms-and-inputs`, `emil-color`, `emil-interaction-details`.
+
+- [ ] **Step 1: Write the failing screen tests**
+
+| Test | Asserts |
+|---|---|
+| `colours` | fields, operators, keywords, functions and values differ, also in weight or shape, so not only in colour; 4.5:1 in light and dark |
+| `suggestions` | open while typing and with Ctrl+Space; arrows, Enter or Tab take one, Escape closes only the list; Jira's come in under the ones from here and never move the chosen one |
+| `one_unit_for_a_person` | an account id shows as the name of that person, is one unit for the caret, and is copied as the id |
+| `mistake` | a line under the place where `parse` stops, with its message; not while the caret is still in that word; Jira's own reason for an unknown field or value, 500 ms after the last key |
+| `run` | Enter runs, Shift+Enter makes a new line, Ctrl+Enter runs too; a query with a mistake doesn't run and keeps the old results |
+| `runs_while_typing` | a query that Jirst can answer shows its results as you type; one for Jira waits for Enter |
+| `expand` | from one line to a field with line numbers that you can resize; it grows by itself up to six lines |
+| `help` | "JQL help" opens Jira's page about it |
+| `used_elsewhere` | the queries for swimlanes and card colours of plan 2 use this editor, with their own messages as before |
+
+- [ ] **Step 2: Build it. Step 3: Try it on Windows** with the twenty queries of plan 2 that go to Jira, and with a US and a Dutch keyboard. **Step 4: Measure** a keypress in a query of 2,000 characters. Write the debug number here.
+
+- [ ] **Step 5: Commit:** `feat: JQL editor`. Set F071 to `done`.
+
+---
+
+### Task 4: Choose filters (B60)
+
+**Files:** Create `crates/app/src/filter_bar.rs`, `crates/app/src/filter_bar/{field,panel}.rs`. Modify `crates/core/src/{board,backlog}.rs`, `crates/app/src/{all_work,shortcuts}.rs`, `crates/app/src/board/filters.rs`
+
+**Interfaces:**
+- Consumes: `Basic`, `FieldFilter`, `filterable`, `FieldEditor` lists, `BoardArea::change_view`.
+- Produces: `Filters { /* as before */ pub more: Vec<FieldFilter> }`, setting `app.filter_panel` = `{"fields": [..], "pinned": [..]}`, and `FilterPanel`, which the views of part 5 can use.
+
+Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-details`, `emil-unslop-design`.
+
+- [ ] **Step 1: Write the failing core tests:** `more_fields_on_a_board` (they combine as the others do, count in `shown`, and an old view without `more` still loads); `options_for_any_field` (only values that some card on the board has, with their number, and "Empty").
+
+- [ ] **Step 2: Write the failing screen tests**
+
+| Test | Asserts |
+|---|---|
+| `basic` | Space, Type, Status, Assignee and "More", and the text; a choice applies at once; "Current user" and "Unassigned" are at the top for people, as in Jira; "+ More" finds every field in `filterable`; a field can be removed |
+| `each_kind` | choices with a search field and "is not", text, dates (between, the last, the next), numbers, people |
+| `types_and_statuses_follow_the_space` | only those of the chosen spaces, and the same name once, which stands for all of them |
+| `switch` | Basic to JQL and back gives the same; "This query is too complex for Basic" with "Stay in JQL" |
+| `board_panel` | "Filter" or Shift+`F` on the board and the backlog opens the panel; "Add field", "Remove field", drag or move them, and pin one so that it shows in the bar when the panel is closed |
+| `one_state` | the bar of plan 2 and the panel show the same filters; "Clear all" clears both |
+| `quick_choices` | "Assigned to me", "Due this week" and "Done work items" |
+
+- [ ] **Step 3: Build it. Step 4: Try it on Windows** on boards 7, 10 and 11 and in "All work", with a custom field of each kind. **Commit:** `feat: filter on every field`. Set F072 and F128 to `done`.
+
+---
+
+### Task 5: Filters (B61)
+
+**Files:** Create `crates/app/src/filters.rs`, `crates/app/src/filters/{save,share}.rs`. Modify `crates/core/src/{site_changes,ask,api,fake_jira}.rs`, `crates/app/src/{all_work,screens,shell,palette}.rs`
+
+**Interfaces:**
+- Consumes: `SiteChange::{CreateFilter, EditFilter, DeleteFilter, StarFilter, GiveFilter}`, `WaitingDialog`, `Questions::groups`, `Names`.
+- Produces: `Questions::roles(&self, space: &str)`.
+
+Skills: `emil-forms-and-inputs`, `emil-design-foundations`, `emil-interaction-details`.
+
+- [ ] **Step 1: Write the failing core tests:** `hidden_shares_stay` (with `Hidden` in a list, neither list is sent, and a change to the shares gives a reason); `reads_a_role` (`project` with a `role` is `Share::Role`; among the editors it counts as `Hidden`, because only `PUT` changes editors); `share_a_role` (without a role in the old and the new viewers, `PUT` with the whole list; with one, never `sharePermissions` in a `PUT`, which can still send the name and the editors, but first a `DELETE` per share that goes and then a `POST` per new one, with the ids read again before each `DELETE`; for someone who isn't the owner that gives a reason instead); `role_you_are_not_in` (such a filter gets a group: the role is still there, and no request named it); `half_shared` (one request is refused: the filter is less shared than asked, never more, and the message says which one); `editors_can_see` (a space in both lists comes back only in the editors, and that isn't a difference); `everyone_is_alone` (`Everyone` replaces the other viewers).
+
+- [ ] **Step 2: Write the failing screen tests**
+
+| Test | Asserts |
+|---|---|
+| `save` | "Save filter" with a name, and starred at once, as in Jira; the name is taken: at the field; private unless your default in Jira says otherwise, and it says which |
+| `edited` | another query shows "Edited" with "Save", "Save as" and "Discard changes"; without permission only "Save as"; the order counts as a change, columns don't |
+| `share` | viewers and editors: private, everyone on this site, a space, a role in it, a group or a person; before saving "Everyone on example.atlassian.net will see this filter"; without `share` permission it says why |
+| `unknown_share` | "Shared with a space you can't see": "Change sharing in browser". The same with a role among the editors, or a role among the viewers of a filter that isn't yours |
+| `page` | all filters you can see: star, name, owner, viewers, editors, number of stars; search by name, owner, space and group; sort; 2,000 filters scroll smoothly |
+| `menu` | copy, change details, change owner (yours, or as an admin), delete, "Subscriptions in browser", "Copy link" |
+| `delete` | says when boards or swimlanes on this computer use it: "The board Bugs uses this filter" |
+| `star` | in the page, the side list and the sidebar at once, before Jira answers, and back when it refuses |
+| `sidebar` | starred filters under "Filters"; a click opens "All work"; and the palette of plan 3 opens it there too |
+| `filter_changed_elsewhere` | someone else saves another query while it is open: "This filter changed" with "Show it" |
+
+- [ ] **Step 3: Build it. Step 4: Try it on Windows:** every share the test site has, with only the test account and without inviting anyone. **Commit:** `feat: save and share filters`. Set F074 and F075 to `done`.
+
+---
+
+### Task 6: Export to CSV (B62)
+
+**Files:** Create `crates/app/src/all_work/export.rs`. Modify `crates/app/src/{all_work,palette}.rs`
+
+**Interfaces:**
+- Consumes: `write_csv`, `Results`, `Columns`.
+
+Skills: `emil-interaction-details`.
+
+- [ ] **Step 1: Write the failing screen tests**
+
+| Test | Asserts |
+|---|---|
+| `choices` | "CSV, these columns" and "CSV, all fields"; only the selected rows when there are any; other formats under "More in browser" |
+| `file` | asks where, with `Quotes 2026-12-24.csv` as the name, made safe by `safe_name`; written under another name first and then renamed, so a stop halfway leaves no half file |
+| `progress` | with more than 1,000: "Writing 4,200 of 10,000" and "Stop"; the app stays usable |
+| `not_everything` | results that aren't complete are loaded first; work items that aren't copied are named by their number |
+| `disk_full` | the reason, and no file |
+| `copy_rows` | Ctrl+C on selected rows copies key, summary and link, as text and html |
+
+- [ ] **Step 2: Build it. Step 3: Try it on Windows:** open a file with accents, a formula and a line break in Excel or LibreOffice when it is there, and otherwise read it back with another program. **Commit:** `feat: export to CSV`. Set F076 to `done`.
+
+---
+
+### Task 7: Make and delete boards (B63)
+
+**Files:** Create `crates/app/src/create_board.rs`. Modify `crates/core/src/site_changes.rs`, `crates/app/src/{shell,palette,filters}.rs`
+
+**Interfaces:**
+- Consumes: `SiteChange::{CreateBoard, DeleteBoard}`, `BoardFrom`, `WaitingDialog`.
+
+Skills: `emil-forms-and-inputs`, `emil-unslop-design`.
+
+- [ ] **Step 1: Write the failing tests**
+
+| Test | Asserts |
+|---|---|
+| `from_a_filter` | kanban or scrum, a name, a filter by name, and where it goes: a space or yourself; also "Create board" in the menu of a filter |
+| `from_spaces` | makes `project in (...) ORDER BY Rank ASC` as the filter "Filter for Bugs" first, shared with those spaces when you may share; when the board is refused, the next try uses that same filter |
+| `without_rank` | a filter that isn't ordered by rank: "Work items on this board can't be put in another order" before you make it |
+| `private_filter` | "Only you will see this board, because the filter is private" |
+| `opens` | the new board opens, and is in the sidebar at once |
+| `where_from` | "+" at a space in the sidebar, in the palette and on the page Filters; a team-managed space says that a board needs a filter, as in Jira, and offers to make one |
+| `delete` | in the board's menu: "Delete board Bugs? Its work items and its filter stay."; not for the board of a team-managed space; stars, recent boards and settings of it go too |
+
+- [ ] **Step 2: Build it. Step 3: Try it on Windows** and delete what you made, and the boards 13 to 16 and filter 10019 of block B05. **Commit:** `feat: create and delete boards`. Set F032 and F139 to `done`.
+
+---
+
+### Task 8: For you (B64)
+
+**Files:** Create `crates/core/src/for_you.rs`, `crates/app/src/for_you.rs`. Modify `crates/core/src/{store,sync,lib}.rs`, `crates/app/src/{screens,palette}.rs`
+
+**Interfaces:**
+- Consumes: `Index`, comments inside work items, `Store::viewed`, `Questions::query_page`, `WorkTable` for long lists.
+- Produces, which notifications in part 4 can use too:
+
+```rust
+/// Comments that mention me, or that others wrote on work assigned to me.
+pub struct Talk { pub item: u64, pub comment: String, pub at: DateTime<Utc>, pub by: Person, pub mentions_me: bool }
+pub fn unanswered(store: &Store, me: &str, since: DateTime<Utc>) -> Result<Vec<Talk>, StoreError>;
+pub fn due_soon(index: &Index, names: &Names, me: &str, today: NaiveDate) -> Vec<u64>;
+```
+
+Skills: `emil-design-foundations`, `emil-typography`, `emil-unslop-design`, `emil-ui-polish`.
+
+- [ ] **Step 1: Write the failing core tests**
+
+| Test | Asserts |
+|---|---|
+| `answered_by_a_comment` | a mention goes away once you commented after it on that work item, also with a comment that still waits |
+| `your_own_words_dont_count` | your own comments, and those on work that isn't yours and doesn't mention you, aren't there |
+| `mention_in_everything` | a mention in a list, table, panel or reply counts; your name as plain text doesn't |
+| `thirty_days` | older ones aren't there |
+| `due` | overdue first, then up to 7 days ahead, without finished work; in the time zone of the account |
+| `worked_on` | what you made, commented on, logged time on or changed in Jirst, from the local copy; and Jira's answer to `updatedBy` with your account id for the last 30 days, asked at most every 15 minutes while this page is open; each once, the last first |
+| `old_copy_gets_talk` | a new layout with `talk` fills it from stored comments in the background |
+
+- [ ] **Step 2: Write the failing screen tests**
+
+| Test | Asserts |
+|---|---|
+| `tabs` | Recommended, Assigned to me with its number, Starred, Worked on and Viewed; the last one stays |
+| `spaces_at_the_top` | the last four spaces, and "All spaces" |
+| `recommended` | "Due soon", "Mentions" and "Comments on your work", at most five each with "Show all"; a card with the text of the comment, who and when; a click opens the panel at that comment, and "Reply" its field |
+| `nothing_for_you` | "Nothing needs you right now", and sections without anything aren't there |
+| `assigned` | grouped by status category, as in Jira, without finished work |
+| `starred` | boards, spaces and filters |
+| `follows_sync` | a new mention comes in while the page is open without moving what is under the pointer |
+
+- [ ] **Step 3: Build it. Step 4: Try it on Windows.** The test site has one account, so mentions by others come from `make_site`. Say so in the notes. **Commit:** `feat: for you`. Set F014 to `done`.
+
+---
+
+### Task 9: Polish and measure part 3 (B65)
+
+**Files:** Any file in `crates/app`, `DESIGN.md`
+
+- [ ] **Step 1: All screens together.** Go through the tabs, backlog, sprint dialogs, epic and version panels, releases, components, split, stand-up, all work, JQL editor, filter panel, filters, export, boards and For you with `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`, one skill at a time. Fix what they find. The same thing must look and be called the same everywhere, also in parts 1 and 2.
+
+- [ ] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "Privacy and safety" of the [spec](../specs/2026-12-24-part-3-planning-and-search-design.md) in the running Windows app. Anything missing that isn't under "Different from Jira" of one of the plans gets fixed, or a row in the feature map and a block. Plan and complete a whole sprint once with only the keyboard.
+
+- [ ] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here, together with those of parts 1 and 2 again:
+
+| Action | Target | Measured |
+|---|---|---|
+| Open a backlog, the list of all work, or For you | under 100 ms | |
+| Run a query that Jirst answers itself, 10,000 results | under 100 ms | |
+| A keypress in the JQL editor, with its suggestions | under 16 ms | |
+| Drop 50 work items in a sprint, until it shows | under 100 ms | |
+| Open the create dialog, or a field to edit it | under 100 ms | |
+| A keypress in the editor, 30,000 characters | under 16 ms | |
+| Change a field of 100 work items at once, until it shows | under 200 ms | |
+| Start the app and see the last screen, five starts | under 1 second | |
+| Switch board, apply a filter, open a work item | under 100 ms | |
+| Search results after a keypress | under 50 ms | |
+| Drag a card or a row | 60 frames per second | |
+
+A target that isn't met is fixed here.
+
+- [ ] **Step 4: Mac.** Run the workflow of plan 1 by hand once. Expected: green.
+
+- [ ] **Step 5: Commit:** `feat: polish part 3`.

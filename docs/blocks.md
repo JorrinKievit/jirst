@@ -9,7 +9,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B02 | 1 | Plan JQL and boards | F006, F007, F016-F022, F126 | B01 | done |  |
 | B03 | 1 | Plan the work item panel, dragging, comments, search and pending edits. With the shortcuts (F012): the sidebar as one tab stop with arrow keys, Enter to open and a key to star, because Tab can't reach boards below the visible part now. Its last block is the polish block for all part 1 screens | F008, F011, F012, F023, F024, F034-F036, F038, F039, F044, F068, F069 | B02 | done |  |
 | B04 | 2 | Design and plan part 2 | all part 2 rows | B03 | done |  |
-| B05 | 3 | Design and plan part 3 | all part 3 rows | B04 | busy |  |
+| B05 | 3 | Design and plan part 3 | all part 3 rows | B04 | done |  |
 | B06 | 4 | Design and plan part 4 | all part 4 rows | B04 | done |  |
 | B07 | 5 | Design and plan part 5 | all part 5 rows | B04 | busy |  |
 | B08 | 5 | Final check: try every row in the Windows app, compare with Jira's help pages, go through the whole app with `emil-prep-for-prod` and `emil-unslop-design`, and add blocks for whatever is missing or wrong. `done` when a full pass finds nothing | all | B05-B07 and every build block | todo | |
@@ -49,6 +49,26 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B43 | 2 | Pending edits for files: task 2 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F043 | B30 | todo | |
 | B44 | 2 | Pending edits for moving, archiving and deleting: task 3 of the same plan | part of F052-F055 | B43 | todo | |
 | B45 | 2 | New work items and edits that wait: task 3 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F030, F040 | B24, B26 | todo | |
+| B46 | 3 | Many moves in one request: task 1 of [planning and releases](superpowers/plans/2026-12-24-7-planning-and-releases.md) | part of F084, F145 | B36, B40 | todo | |
+| B47 | 3 | Change sprints, versions, components, filters and boards: task 2 of the same plan | part of F032, F073-F075, F079-F083, F088-F090, F139, F141 | B46 | todo | |
+| B48 | 3 | What is in a backlog: task 3 of the same plan | part of F077, F078, F083, F085, F086 | B41, B47 | todo | |
+| B49 | 3 | Screens and tabs: task 4 of the same plan. Skills are listed there | part of F014, F070, F077, F088, F090 | B48 | todo | |
+| B50 | 3 | The backlog on screen: task 5 of the same plan. Skills are listed there | F077, F078, F084 | B49 | todo | |
+| B51 | 3 | Sprints: task 6 of the same plan. Skills are listed there | F079-F083 | B50 | todo | |
+| B52 | 3 | Epics and versions next to the backlog: task 7 of the same plan. Skills are listed there | F085, F086, F145 | B50 | todo | |
+| B53 | 3 | Releases: task 8 of the same plan. Skills are listed there | F088, F089, F141 | B51, B57 | todo | |
+| B54 | 3 | Components: task 9 of the same plan. Skills are listed there | F090 | B53, B58 | todo | |
+| B55 | 3 | Split a work item: task 10 of the same plan. Skills are listed there | F133 | B50 | todo | |
+| B56 | 3 | Stand-up and full screen: task 11 of the same plan. Skills are listed there | F031, F138 | B54 | todo | |
+| B57 | 3 | Queries, choices and columns: task 1 of [search and filters](superpowers/plans/2026-12-24-8-search-and-filters.md) | part of F014, F070-F074, F076, F128 | B48 | todo | |
+| B58 | 3 | All work: task 2 of the same plan. Skills are listed there | F070, F073 | B50, B57 | todo | |
+| B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B58 | todo | |
+| B60 | 3 | Choose filters: task 4 of the same plan. Skills are listed there | F072, F128 | B59 | todo | |
+| B61 | 3 | Filters: task 5 of the same plan. Skills are listed there | F074, F075 | B56, B60 | todo | |
+| B62 | 3 | Export to CSV: task 6 of the same plan. Skills are listed there | F076 | B61 | todo | |
+| B63 | 3 | Make and delete boards: task 7 of the same plan. Skills are listed there | F032, F139 | B61 | todo | |
+| B64 | 3 | For you: task 8 of the same plan. Skills are listed there | F014 | B58 | todo | |
+| B65 | 3 | Polish all part 3 screens, and the end of part 3: task 9 of the same plan. Skills are listed there | none | B46-B64 | todo | |
 | B100 | 4 | History in the local copy: task 1 of [reports](superpowers/plans/2026-12-24-20-reports.md) | part of F087, F091-F099, F106 | B65 | todo | B65 is the last block of part 3, which changes the same files of the core |
 | B101 | 4 | Sprints, epics and versions in numbers: task 2 of the same plan | part of F087, F091-F094, F098, F099, F170 | B100 | todo | |
 | B102 | 4 | Flow and counts in numbers: task 3 of the same plan | part of F095-F097, F172, F173 | B101 | todo | |
