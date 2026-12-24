@@ -65,6 +65,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F031 | Stand-up mode | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/run-a-standup-meeting-in-jira/) |
 | F032 | Create a board from a filter | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-board-based-on-filters/) |
 | F126 | Search on the board | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/show-or-hide-issues-on-your-board/) |
+| F132 | Linked work items on cards | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
 | F127 | Profile pictures | 2 | API | todo |  |
 | F128 | Filter panel with every field | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-custom-filters-in-team-managed-projects/) |
 | F033 | Change columns, limits and custom filters | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-columns/) |
@@ -105,6 +106,9 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F063 | Smart links and Confluence pages | 2 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-a-confluence-page-to-an-epic/) |
 | F064 | Goals | 5 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues-to-goals-in-the-issue-view/) |
 | F065 | Synced blocks and block templates | 5 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-manage-synced-blocks/) |
+| F129 | Reply in a comment's thread | 2 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F130 | Reactions on comments | 2 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F131 | Download all attachments | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |
 | F066 | Approvals | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-approvals/) |
 | F067 | Live editing with others | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/collaborate-in-real-time/) |
 
