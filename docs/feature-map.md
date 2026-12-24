@@ -146,6 +146,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F085 | Epic panel | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-epics-in-a-scrum-project/) |
 | F086 | Version panel | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-versions-in-a-scrum-project/) |
 | F087 | Backlog insights | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/understand-backlog-insights-in-company-managed-projects/) |
+| F170 | Board insights | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/understand-insights-on-the-board-in-company-managed-projects/) |
 
 ## Releases and components
 
@@ -168,12 +169,17 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F097 | Cycle time report | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-your-cycle-time-report/) |
 | F098 | Epic report and burndown | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-epic-report/) |
 | F099 | Version report and release burndown | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-version-report/) |
-| F100 | Deployment frequency report | 4 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-your-deployment-frequency-report/) |
+| F100 | Deployment frequency report | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-your-deployment-frequency-report/) |
 | F101 | View dashboards | 4 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-classic-jira-dashboard/) |
 | F102 | Create and edit dashboards | 4 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-edit-dashboards/) |
 | F103 | Built-in gadgets | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/add-edit-and-manage-widgets-and-gadgets/) |
-| F104 | New dashboards | 4 | Check | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-new-dashboard/) |
+| F104 | New dashboards | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-new-dashboard/) |
 | F105 | Wallboard | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/set-up-a-wallboard/) |
+| F172 | Reports about work items: ages, created and resolved, pie chart, group by, time since | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/generate-a-report/) |
+| F173 | Time tracking and workload reports | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/generate-a-report/) |
+| F171 | Space insights | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-space-insights/) |
+| F174 | Change the columns of a dashboard, restore a deleted one | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-edit-dashboards/) |
+| F175 | Starred dashboards | 4 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-classic-jira-dashboard/) |
 
 ## Notifications
 

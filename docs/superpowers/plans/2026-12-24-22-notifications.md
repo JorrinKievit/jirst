@@ -1,0 +1,171 @@
+# Notifications implementation plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** You hear about work that needs you, in Jirst and on the desktop. Then all of part 4 is polished and measured.
+
+**Architecture:** When sync saves a newer version of a work item or its history, a pure function compares it with what was there and gives the notices for you. They are stored with whether you read them. The app shows them in a list and passes the direct ones to the notification centre of the system, which GPUI already can.
+
+**Tech stack:** As in [plan 21](2026-12-24-21-dashboards.md). Nothing new.
+
+**Spec:** [2026-12-24-part-4-reports-and-dashboards-design.md](../specs/2026-12-24-part-4-reports-and-dashboards-design.md)
+
+This is the last of three plans for part 4. It covers feature map rows F106 and F107. Each task is one block in [blocks.md](../../blocks.md).
+
+## Global constraints
+
+- The global constraints of the plans before this one hold here too.
+- A change is told once. Not after a restart, a new token, a second look at the same history or a change of settings.
+- Your own changes are never told, also when you made them in the browser. The one exception is under "Different from Jira".
+- Summaries, comments and names never go into logs.
+- Nobody else gets anything because of these tests: no mentions of other people on the test site.
+
+## Review focus
+
+1. Jirst was closed for two weeks. At the start there is a list, and one message on the desktop. (Task 1, 2)
+2. The first copy brings in 10,000 work items with old mentions. Nothing is told. (Task 1)
+3. Someone assigns you a work item and takes it away again before sync looks. You aren't told about work that isn't yours. (Task 1)
+4. Someone corrects a comment that mentions you. You are told once. (Task 1)
+5. A click on a desktop message comes after signing out or on a work item that is gone. (Task 2)
+
+## What Jira really does
+
+From the test site and Jira's help, on 2026-12-24.
+
+- The scheme a new space gets tells the assignee, the reporter and everyone who watches about: created, updated, assigned, commented, comment edited, deleted, moved, and time logged. A mention is told as well. A person's own changes are left out at first.
+- The help has no description of the list behind Jira's bell. We know its two halves, Direct and Watching, from using Jira.
+- Jira's description of its API has nothing about that list or what is read in it.
+- `watches.isWatching` is in the fields of a work item, also through `bulkfetch`. You start watching what you create or comment on, unless you turned that off.
+- A comment has `created` and `updated`, which are equal until it is edited, and an author.
+- A change of the description is in the history, with both texts whole. Jirst doesn't ask for that field, so a mention in a description is found by comparing the two versions of the work item. Who did it isn't known then.
+- GPUI has `show_system_notification`, `dismiss_system_notification` and `on_system_notification_response`, with a tag, title, body and buttons. On Windows it needs `set_app_identity` first. A click comes in only while Jirst runs.
+
+## Different from Jira
+
+- **Read here isn't read there**, and the other way round.
+- **Nothing comes while Jirst is closed.** What happened then is in the list at the next start.
+- **A mention of yourself that you write in a description** is told, unless you wrote it in Jirst, because Jirst doesn't know who did it. Such a notice says "You were mentioned in the description" without a name.
+- **Changes in a service space** are told, without saying whether a comment is internal until block B37 can tell.
+
+---
+
+### Task 1: What to tell you (B113)
+
+**Files:** Create `crates/core/src/notices.rs`. Modify `crates/core/src/{store,sync,log,fake_jira,lib}.rs`, `crates/core/examples/make_site.rs`
+
+**Interfaces:**
+- Consumes: `Entry`, the second set of history fields and `HistoryChanged` of plan 20 task 1; comments inside work items; `adf::read`; `Person`.
+- Produces:
+
+```rust
+pub enum NoticeKind { Assigned, Mentioned { comment: Option<String> }, Commented { comment: String }, Status, Changed /* any other field */, Attached, Unassigned }
+pub struct Notice { pub id: String, pub item: u64, pub kind: NoticeKind, pub by: Option<Person>, pub at: DateTime<Utc>, pub words: String, pub direct: bool, pub read: bool }
+pub struct Group { pub item: u64, pub notices: Vec<Notice>, pub unread: usize }  // newest first
+/// What changed for `me` between two versions of a work item. `before` is None when it wasn't in the copy.
+pub fn notices(before: Option<&WorkItem>, after: &WorkItem, new: &[Entry], me: &str, since: DateTime<Utc>) -> Vec<Notice>;
+
+impl Store {
+    pub fn notice_groups(&self, which: Which, max: usize) -> Result<Vec<Group>, StoreError>;     // Which { direct: Option<bool>, unread_only: bool }
+    pub fn unread(&self) -> Result<(usize /* direct */, usize /* watching */), StoreError>;
+    pub fn mark_read(&mut self, items: Option<&[u64]>, read: bool) -> Result<(), StoreError>;     // None: all
+    pub fn mute(&mut self, item: u64, on: bool) -> Result<(), StoreError>;
+    pub fn told(&mut self, notices: &[String], tag: Option<&str>) -> Result<(), StoreError>;     // the tag of the message on the desktop, if there is one
+    pub fn desktop_tags(&self) -> Result<Vec<(String, Vec<u64>)>, StoreError>;                    // with the work items each is about
+    pub fn forget_tag(&mut self, tag: &str) -> Result<(), StoreError>;            // after it was dismissed
+}
+pub struct Wishes { /* per kind: List and desktop, List, Nothing */ pub details: bool }          // setting `app.notifications`
+pub enum SyncEvent { /* as before */ Notices { new: Vec<String> } }               // ids, for the desktop
+```
+
+- [ ] **Step 1: Write the failing tests**
+
+| Test | Asserts |
+|---|---|
+| `assigned` | someone assigns you: `Assigned`, direct. Assigned and taken away before sync looked: nothing. You assign yourself: nothing. A new work item that comes in assigned to you: `Assigned`, once. It waits for the history: with an entry for the assignee, that one gives the author and the id; without one the creator did it, and the id is `new:<item>` |
+| `mentioned` | in a comment, a reply, a table, a panel and a new description; your name as plain text isn't one; a mention and an assignment in one round are two notices |
+| `edited_comment` | a comment that mentions you and is corrected gives nothing new; an edit that adds the mention does; an edit without a mention gives nothing |
+| `comments` | direct on work that is assigned to you or that you reported, watching on work you only watch; not on other work |
+| `other_changes` | status, due date, priority, sprint, version, summary, attachment and so on, for what you watch, are assigned to or reported; three changes in one entry are one notice with words such as "changed priority to High and due date to 3 Jan" |
+| `noise` | rank, `child`, times that follow from logging time, and changes by an automation to fields that aren't shown give nothing |
+| `not_your_own` | an entry or comment by you, also from the browser. With `JIRST_OWN_CHANGES=1` they count, for trying it on a site with one account |
+| `told_once` | the same version twice, history that is fetched again, a restart between saving and telling, and a new token give one notice. Its id is `log:<history id>:<kind>`, `comment:<comment id>`, `mention:<comment id>`, `new:<item>`, or for a description `text:<item>:<hash of the new text>` |
+| `taken_away` | work that was yours is given to someone else: `Unassigned`, watching, also when you no longer have anything to do with it |
+| `first_copy_is_quiet` | the first copy, a space added later, and history that comes in for old changes give nothing. `since` is kept per space, and set when the first copy of that space is done. Comments and entries from before it never count. The new layout sets it to now for every space that was copied already |
+| `newly_involved` | you are assigned to a work item with months of history that Jirst didn't have: you are told about the assignment and not about the rest, also when it was yours before, and then not for months. An entry counts only when it is later than `updated` of the version for which notices were made last, or for work that wasn't in the copy, only the assignment, mentions and comments since `since` |
+| `after_two_weeks` | everything since the last time is in the list, newest first, with one `Notices` event per round |
+| `history_comes_later` | the version is saved and its history follows in two requests: notices from the history are made once both sets for that version are in, also after a restart in between. A change with a status and an assignment gives both `Status` and `Assigned`, and what comes from a comment doesn't wait |
+| `gone` | a work item that is deleted, or that you can't see any more, takes its notices along; a moved one keeps them under its new key |
+| `muted` | gives only mentions; muting doesn't mark as read |
+| `by_wish` | "Nothing" stores nothing from then on; turning it on again doesn't bring back what was missed |
+| `kept_for_90_days` | older ones go, unread or not, and at most 5,000 are kept |
+
+- [ ] **Step 2: Implement.** A new layout adds `notice(id PRIMARY KEY, item, kind, by, at, words, direct, read, told)`, `desktop(tag, item, PRIMARY KEY(tag, item))`, `muted(item PRIMARY KEY)` and `notice_since(space PRIMARY KEY, at)`. `notice_state(item PRIMARY KEY, updated)` has the version for which notices were made last. Saving a version of work you are involved in writes the row when there is none, with the `updated` from before, or empty for work that wasn't in the copy. Saving a version of work you aren't involved in removes the row. Involved means the same as for the second set of fields in plan 20, so also work that was assigned to you until this change. Notices are written in the transaction that saves the version or the history, so a power cut can't lose or repeat one. `desktop` has the messages that may still be on the desktop. Removing a notice leaves its row there until the message is dismissed, so signing out can still remove it. `told` is called before the message is shown: after a crash in between, one message is missing on the desktop, which is better than one that comes twice, and it is still unread in the list. What isn't told at the next start goes in one event. Opening a work item calls `mark_read` for it. The comments that `Store` keeps for For you (plan 8 task 8) stay as they are: that list is about what you still have to answer.
+
+- [ ] **Step 3: Give `make_site.rs` notices** of every kind, by several people, over two weeks.
+
+- [ ] **Step 4: Try it on the test site** in BRPA with `JIRST_OWN_CHANGES=1`: assign, mention yourself, comment, change a status, and read what was stored. **Run all tests. Commit:** `feat: work out notifications`.
+
+---
+
+### Task 2: The list and the desktop (B114)
+
+**Files:** Create `crates/app/src/notifications.rs`, `crates/app/src/desktop.rs`. Modify `crates/app/src/{shell,main,settings,panel,palette,shortcuts}.rs`, `crates/app/src/panel/menu.rs`
+
+**Interfaces:**
+- Consumes: `Store::{notice_groups, unread, mark_read, mute}`, `SyncEvent::Notices`, `Shell::go`, `Panel::open`, GPUI's system notifications.
+- Produces: `trait Desktop { fn show(&self, message: DesktopMessage, cx: &App); fn dismiss(&self, tag: &str, cx: &App); }`, so tests can look at what would be shown.
+
+Skills: `emil-ui-research` for notification lists, `emil-design-foundations`, `emil-interaction-details`, `emil-typography`, `emil-unslop-design`, `emil-touch-and-accessibility`.
+
+- [ ] **Step 1: Write the failing screen tests**
+
+| Test | Asserts |
+|---|---|
+| `bell` | the number of unread direct ones, "9+" above nine, a dot for watching only, and words for a screen reader |
+| `list` | Direct and Watching with their numbers, "Only unread", grouped by work item under Today, Yesterday and Older; who, what, when, key and summary; the text of a comment on two lines; more while scrolling |
+| `open_one` | a click or Enter opens the work item, at the comment if there is one, and marks its notices as read; the list stays open next to it; J and K go through it |
+| `mark` | one as read or unread, and "Mark all as read" with "Undo" for five seconds |
+| `opened_elsewhere` | opening a work item on the board marks its notices as read too |
+| `empty` | "You're all caught up", and with "Only unread" how many read ones there are |
+| `comes_in_while_open` | new ones come at the top without moving what is under the pointer: "2 new" when you have scrolled |
+| `desktop_message` | direct ones only: "Kim mentioned you" with key, summary and the start of the comment. Without details: "New mention", and nothing else |
+| `not_when_you_look` | none for the work item that is open in a focused window; none during a wallboard |
+| `many_at_once` | five or more in one round, and everything after a start, are one message: "7 new notifications", which opens the list |
+| `click_on_the_desktop` | brings the window to the front and opens the work item; one that is gone says so; after signing out nothing happens |
+| `buttons` | "Mark as read" on the message, where the system has buttons |
+| `cleaned_up` | reading in Jirst removes the message; signing out removes all, also those from before a restart, by `desktop_tags` and before the local copy is deleted, also when the notice itself is gone; closing Jirst leaves them |
+| `settings` | per kind what to do, "Show details on the desktop", "Pause for" an hour or until tomorrow, and the muted work items; "Send a test message"; a link to Jira for its emails |
+| `mute` | in the menu of a work item, with a sign in its panel and "Unmute" |
+
+- [ ] **Step 2: Build it.** Call `set_app_identity` at the start with a name of ours, before the first message. On Windows it shows under that name and icon in the system's settings for notifications. Respecting "Do not disturb" is up to the system. The tag of a message is a random id that the store keeps in `desktop`, so the system never stores a key when details are off.
+
+- [ ] **Step 3: Try it on Windows** with `JIRST_OWN_CHANGES=1` on BRPA: each kind, a click on a message with the window minimised, details off, and five at once. Take a screenshot of the message. The owner is using this computer: send as few as possible and remove them afterwards.
+
+- [ ] **Step 4: Commit:** `feat: notifications`. Set F106 and F107 to `done`. Their notes say that changes by someone else were only tried against the fake Jira.
+
+---
+
+### Task 3: Polish and measure part 4 (B115)
+
+**Files:** Any file in `crates/app`, `DESIGN.md`
+
+- [ ] **Step 1: All screens together.** Go through the list of reports, every report and chart, insights, dashboards, every gadget and its setup, editing, sharing, wallboard, notifications and settings with `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`, one skill at a time. Fix what they find. The same thing must look and be called the same everywhere, also in the parts before.
+
+- [ ] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "Privacy and safety" of the [spec](../specs/2026-12-24-part-4-reports-and-dashboards-design.md) in the running Windows app. Anything missing that isn't under "Different from Jira" of one of the plans gets fixed, or a row in the feature map and a block. Read one report of each kind with only the keyboard, and look at every chart in greys.
+
+- [ ] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here, together with those of the parts before again:
+
+| Action | Target | Measured |
+|---|---|---|
+| Open a report on a board of 10,000 work items, or change an option in it | under 200 ms | |
+| Open a dashboard with 12 gadgets | under 300 ms | |
+| Move the pointer over a chart | under 16 ms per frame | |
+| A desktop notification, after sync brought the change in | under 1 second | |
+| Start the app and see the last screen, five starts | under 1 second | |
+| Switch board, apply a filter, open a work item | under 100 ms | |
+
+A target that isn't met is fixed here.
+
+- [ ] **Step 4: Mac.** Run the workflow of plan 1 by hand once. Expected: green.
+
+- [ ] **Step 5: Commit:** `feat: polish part 4`.

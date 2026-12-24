@@ -10,7 +10,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B03 | 1 | Plan the work item panel, dragging, comments, search and pending edits. With the shortcuts (F012): the sidebar as one tab stop with arrow keys, Enter to open and a key to star, because Tab can't reach boards below the visible part now. Its last block is the polish block for all part 1 screens | F008, F011, F012, F023, F024, F034-F036, F038, F039, F044, F068, F069 | B02 | done |  |
 | B04 | 2 | Design and plan part 2 | all part 2 rows | B03 | done |  |
 | B05 | 3 | Design and plan part 3 | all part 3 rows | B04 | busy |  |
-| B06 | 4 | Design and plan part 4 | all part 4 rows | B04 | busy |  |
+| B06 | 4 | Design and plan part 4 | all part 4 rows | B04 | done |  |
 | B07 | 5 | Design and plan part 5 | all part 5 rows | B04 | busy |  |
 | B08 | 5 | Final check: try every row in the Windows app, compare with Jira's help pages, go through the whole app with `emil-prep-for-prod` and `emil-unslop-design`, and add blocks for whatever is missing or wrong. `done` when a full pass finds nothing | all | B05-B07 and every build block | todo | |
 | B10 | 1 | The local copy knows what JQL asks for: task 1 of [JQL and boards](superpowers/plans/2026-12-24-2-jql-and-boards.md) | part of F006 | B02 | done |  |
@@ -49,3 +49,19 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B43 | 2 | Pending edits for files: task 2 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F043 | B30 | todo | |
 | B44 | 2 | Pending edits for moving, archiving and deleting: task 3 of the same plan | part of F052-F055 | B43 | todo | |
 | B45 | 2 | New work items and edits that wait: task 3 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F030, F040 | B24, B26 | todo | |
+| B100 | 4 | History in the local copy: task 1 of [reports](superpowers/plans/2026-12-24-20-reports.md) | part of F087, F091-F099, F106 | B65 | todo | B65 is the last block of part 3, which changes the same files of the core |
+| B101 | 4 | Sprints, epics and versions in numbers: task 2 of the same plan | part of F087, F091-F094, F098, F099, F170 | B100 | todo | |
+| B102 | 4 | Flow and counts in numbers: task 3 of the same plan | part of F095-F097, F172, F173 | B101 | todo | |
+| B103 | 4 | The Reports tab and charts, with the sprint reports: task 4 of the same plan. Skills are listed there | F091-F094 | B101 | todo | |
+| B104 | 4 | Cumulative flow, control chart and cycle time: task 5 of the same plan. Skills are listed there | F095-F097 | B102, B103 | todo | |
+| B105 | 4 | Epics and versions: task 6 of the same plan. Skills are listed there | F098, F099 | B103 | todo | |
+| B106 | 4 | Reports about work items: task 7 of the same plan. Skills are listed there | F172, F173 | B102, B103 | todo | |
+| B107 | 4 | Insights: task 8 of the same plan. Skills are listed there | F087, F170 | B103 | todo | |
+| B108 | 4 | Dashboards in the local copy: task 1 of [dashboards](superpowers/plans/2026-12-24-21-dashboards.md) | part of F101-F103 | B102 | todo | |
+| B109 | 4 | View dashboards, with the gadgets that are lists: task 2 of the same plan. Skills are listed there | F101, F175 | B107, B108 | todo | |
+| B110 | 4 | Gadgets with charts and numbers: task 3 of the same plan. Skills are listed there | part of F103 | B106, B109 | todo | |
+| B111 | 4 | Create and edit dashboards: task 4 of the same plan. Skills are listed there | F102, F103 | B110 | todo | |
+| B112 | 4 | Wallboard: task 5 of the same plan. Skills are listed there | F105 | B111 | todo | |
+| B113 | 4 | What to tell you: task 1 of [notifications](superpowers/plans/2026-12-24-22-notifications.md) | part of F106, F107 | B108 | todo | |
+| B114 | 4 | The list and the desktop: task 2 of the same plan. Skills are listed there | F106, F107 | B112, B113 | todo | |
+| B115 | 4 | Polish all part 4 screens, and the end of part 4: task 3 of the same plan. Skills are listed there | none | B65, B100-B114 | todo | |
