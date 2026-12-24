@@ -4,7 +4,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 
 | ID | Part | Block | Rows | Needs | Status | Thread and notes |
 |---|---|---|---|---|---|---|
-| B01 | 1 | Build [sign-in and sync](superpowers/plans/2026-12-23-1-sign-in-and-sync.md) | F001-F005, F009, F010 | | todo | |
+| B01 | 1 | Build [sign-in and sync](superpowers/plans/2026-12-23-1-sign-in-and-sync.md) | F001-F005, F009, F010 | | busy |  |
 | B02 | 1 | Plan JQL and boards | part 1 rows for JQL, boards and filters | B01 | todo | |
 | B03 | 1 | Plan the work item panel, dragging, comments, search and pending edits | all other part 1 rows | B02 | todo | |
 | B04 | 2 | Design and plan part 2 | all part 2 rows | B03 | todo | |
