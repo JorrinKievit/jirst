@@ -1,0 +1,9 @@
+# Jirst
+
+Native Jira client in Rust and GPUI. `jirst-core` holds everything without a screen, `jirst` is the app.
+
+- Use the words in [GLOSSARY.md](GLOSSARY.md), in code and on screen.
+- Decisions that stand: [docs/adr](docs/adr). To change one, write a new ADR that replaces it.
+- Working on a block, planning one, or keeping the swarm going: follow [docs/swarm.md](docs/swarm.md).
+- Windows: `scripts/win.sh <cargo arguments>` builds and runs there from WSL.
+- Jira test site: `scripts/test-jira.sh <method> <path> [json]`.
