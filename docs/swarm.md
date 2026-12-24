@@ -35,15 +35,15 @@ Rows missing from the feature map get added there and to a block.
 
 ## The orchestrator
 
-Thread It wakes when a worker reports, and every hour in case one stalled. Each time it starts without memory, so everything it needs to know is in blocks.md and the thread list. It builds nothing itself, and it is the only one that hands out blocks. Each time:
+Thread It wakes the moment a worker reports, and every 10 minutes in case one stalled. Each time it starts without memory, so everything it needs to know is in blocks.md and the thread list. It builds nothing itself, and it is the only one that hands out blocks. Each time:
 
 1. `STOP` exists: end. Otherwise run `git -C ~/jirst pull --ff-only` and reset your own worktree to `origin/main`. Change blocks.md only there.
-2. **Watch.** For each `busy` block, look up its thread. Still working or waiting on a delegate: leave it. Stopped before the block was `done`: send that thread `Continue your block, following docs/swarm.md.` If blocks.md shows it was already resumed twice, set the block to `todo` so a new thread takes it, or to `blocked` if that happened before. Note each resume in blocks.md.
+2. **Watch.** For each `busy` block, look up its thread. Still working, or waiting on a delegate or a command: leave it. Stopped by a usage limit: leave it until the limit resets, then resume it. That doesn't count as a resume. Stopped before the block was `done`: send that thread `Continue your block, following docs/swarm.md.` If blocks.md shows it was already resumed twice, set the block to `todo` so a new thread takes it, or to `blocked` if that happened before. Note each resume in blocks.md.
 3. **Settle.** For each worker whose block is `done` and whose turn has ended: settle its thread if it's still open, then remove its worktree if everything in it is merged.
 4. **Queue.** While fewer than three blocks are `busy`, take the first `todo` block whose Needs are all `done`. If the thread list has no open thread for it yet, launch one: `t3_thread_launch`, title such as `B07 Plan part 5`, message `Build block B07, following docs/swarm.md as a worker thread.`, worktree from `origin/main` with `startFromOrigin: true`. Set the block to `busy` with the thread id, commit `start: B07` and push to `main`.
 5. **Finish.** Every block `done`: turn off the scheduled check and say that Jirst is finished.
 
-Keep this thread open and pinned. Report what is running, what finished, and any block that is `blocked` or `owner`, in a few lines.
+Keep this thread open and pinned. Report what is running, what finished, and any block that is `blocked` or `owner`, in a few lines. If nothing changed since your last report, say only that.
 
 If the owner writes here, answer them. Turn what they want changed into a block, or pass it to the worker that is on it.
 
