@@ -18,7 +18,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B12 | 1 | What is on a board: task 3 of the same plan | part of F016-F022 | B11 | todo | |
 | B13 | 1 | The board on screen: task 4 of the same plan. Skills are listed there. From the review of B09: keep the sideways scrollbar of the board visible, because at rest nothing shows there are more columns | F016-F018 | B09, B12 | todo | |
 | B14 | 1 | Filters, swimlanes and card colours: task 5 of the same plan. Skills are listed there | F019-F022, F126 | B13 | todo | |
-| B15 | 1 | Rich text: task 1 of [work items and edits](superpowers/plans/2026-12-24-3-work-items-and-edits.md) | part of F034, F038 | B03 | busy |  |
+| B15 | 1 | Rich text: task 1 of [work items and edits](superpowers/plans/2026-12-24-3-work-items-and-edits.md) | part of F034, F038 | B03 | done |  |
 | B16 | 1 | Pending edits: task 2 of the same plan | part of F008, F023, F024, F035, F036, F038 | B12, B15 | todo | |
 | B17 | 1 | Questions to Jira: task 3 of the same plan | part of F023, F034, F035, F036, F038, F039 | B16 | todo | |
 | B18 | 1 | Work item panel: task 4 of the same plan. Skills are listed there | F034, F039, F044 | B14, B17 | todo | |

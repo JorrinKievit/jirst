@@ -1,5 +1,6 @@
 //! Everything in Jirst that has no screen: the Jira client, the local copy and sync.
 
+pub mod adf;
 pub mod api;
 pub mod facts;
 pub mod model;

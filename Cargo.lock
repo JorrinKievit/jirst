@@ -4132,6 +4132,7 @@ dependencies = [
  "dirs 7.0.0",
  "getrandom 0.4.4",
  "keyring",
+ "markdown",
  "rusqlite",
  "serde",
  "serde_json",

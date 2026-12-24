@@ -1,0 +1,472 @@
+{
+ "type": "doc",
+ "version": 1,
+ "content": [
+  {
+   "type": "heading",
+   "attrs": {
+    "level": 2
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "Everything"
+    }
+   ]
+  },
+  {
+   "type": "mediaSingle",
+   "attrs": {
+    "width": 50,
+    "layout": "center"
+   },
+   "content": [
+    {
+     "type": "media",
+     "attrs": {
+      "type": "file",
+      "id": "f8694096-d839-4ae2-a675-4a66598ac679",
+      "alt": "b03-picture.png",
+      "collection": "",
+      "height": 800,
+      "width": 1200
+     }
+    },
+    {
+     "type": "caption",
+     "content": [
+      {
+       "type": "text",
+       "text": "Caption"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "mediaGroup",
+   "content": [
+    {
+     "type": "media",
+     "attrs": {
+      "type": "file",
+      "id": "f8694096-d839-4ae2-a675-4a66598ac679",
+      "collection": ""
+     }
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "bold",
+     "marks": [
+      {
+       "type": "strong"
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "text": " "
+    },
+    {
+     "type": "text",
+     "text": "link",
+     "marks": [
+      {
+       "type": "link",
+       "attrs": {
+        "href": "https://example.com"
+       }
+      }
+     ]
+    },
+    {
+     "type": "emoji",
+     "attrs": {
+      "shortName": ":smile:",
+      "text": "😄"
+     }
+    },
+    {
+     "type": "date",
+     "attrs": {
+      "timestamp": "1766534400000"
+     }
+    },
+    {
+     "type": "status",
+     "attrs": {
+      "text": "READY",
+      "color": "green"
+     }
+    },
+    {
+     "type": "inlineCard",
+     "attrs": {
+      "url": "https://example.atlassian.net/browse/BTHR-1"
+     }
+    },
+    {
+     "type": "hardBreak"
+    },
+    {
+     "type": "text",
+     "text": "code",
+     "marks": [
+      {
+       "type": "code"
+      }
+     ]
+    },
+    {
+     "type": "mention",
+     "attrs": {
+      "id": "70121:abc",
+      "text": "@Kim",
+      "accessLevel": ""
+     }
+    },
+    {
+     "type": "text",
+     "text": "rest",
+     "marks": [
+      {
+       "type": "em"
+      },
+      {
+       "type": "underline"
+      },
+      {
+       "type": "strike"
+      },
+      {
+       "type": "subsup",
+       "attrs": {
+        "type": "sub"
+       }
+      },
+      {
+       "type": "textColor",
+       "attrs": {
+        "color": "#ff5630"
+       }
+      },
+      {
+       "type": "backgroundColor",
+       "attrs": {
+        "color": "#fedec8"
+       }
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "text": "2",
+     "marks": [
+      {
+       "type": "subsup",
+       "attrs": {
+        "type": "sup"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "panel",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "panel"
+      }
+     ]
+    }
+   ],
+   "attrs": {
+    "panelType": "info"
+   }
+  },
+  {
+   "type": "expand",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "hidden"
+      }
+     ]
+    }
+   ],
+   "attrs": {
+    "title": "More"
+   }
+  },
+  {
+   "type": "table",
+   "attrs": {
+    "isNumberColumnEnabled": false,
+    "layout": "default"
+   },
+   "content": [
+    {
+     "type": "tableRow",
+     "content": [
+      {
+       "type": "tableHeader",
+       "attrs": {},
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "A"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "tableHeader",
+       "attrs": {},
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "B"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "tableRow",
+     "content": [
+      {
+       "type": "tableCell",
+       "attrs": {
+        "colspan": 2
+       },
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "wide"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "taskList",
+   "content": [
+    {
+     "type": "taskItem",
+     "content": [
+      {
+       "type": "text",
+       "text": "done"
+      }
+     ],
+     "attrs": {
+      "localId": "b",
+      "state": "DONE"
+     }
+    },
+    {
+     "type": "taskItem",
+     "content": [
+      {
+       "type": "text",
+       "text": "to do"
+      }
+     ],
+     "attrs": {
+      "localId": "c",
+      "state": "TODO"
+     }
+    },
+    {
+     "type": "taskList",
+     "attrs": {
+      "localId": "f"
+     },
+     "content": [
+      {
+       "type": "taskItem",
+       "attrs": {
+        "localId": "g",
+        "state": "TODO"
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "below"
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "attrs": {
+    "localId": "a"
+   }
+  },
+  {
+   "type": "decisionList",
+   "content": [
+    {
+     "type": "decisionItem",
+     "content": [
+      {
+       "type": "text",
+       "text": "decided"
+      }
+     ],
+     "attrs": {
+      "localId": "e",
+      "state": "DECIDED"
+     }
+    }
+   ],
+   "attrs": {
+    "localId": "d"
+   }
+  },
+  {
+   "type": "codeBlock",
+   "attrs": {
+    "language": "rust"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "fn main() {}"
+    }
+   ]
+  },
+  {
+   "type": "blockquote",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "quote"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "rule"
+  },
+  {
+   "type": "orderedList",
+   "attrs": {
+    "order": 3
+   },
+   "content": [
+    {
+     "type": "listItem",
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "three"
+        }
+       ]
+      },
+      {
+       "type": "bulletList",
+       "content": [
+        {
+         "type": "listItem",
+         "content": [
+          {
+           "type": "paragraph",
+           "content": [
+            {
+             "type": "text",
+             "text": "nested"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "layoutSection",
+   "content": [
+    {
+     "type": "layoutColumn",
+     "attrs": {
+      "width": 50
+     },
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "left"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "layoutColumn",
+     "attrs": {
+      "width": 50
+     },
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "right"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "blockCard",
+   "attrs": {
+    "url": "https://example.com/card"
+   }
+  }
+ ]
+}

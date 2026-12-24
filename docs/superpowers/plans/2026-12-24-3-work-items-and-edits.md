@@ -109,7 +109,7 @@ Measured on the test site on 2026-12-24. Space BTHR there belongs to this plan. 
 
 ### Task 1: Rich text (B15)
 
-**Files:** Create `crates/core/src/adf.rs`, `crates/core/src/adf/markdown.rs`. Modify `crates/core/src/lib.rs`, `crates/core/Cargo.toml`
+**Files:** Create `crates/core/src/adf.rs`, `crates/core/src/adf/{markdown.rs,everything.json}`. Modify `crates/core/src/lib.rs`, `crates/core/Cargo.toml`
 
 **Interfaces:**
 - Consumes: nothing. This task can run next to every other one: only one line in `lib.rs` and one in `Cargo.toml` can clash with another block. Keep both sides then.
@@ -119,13 +119,15 @@ Measured on the test site on 2026-12-24. Space BTHR there belongs to this plan. 
 pub enum Block { Paragraph(Vec<Inline>), Heading { level: u8, text: Vec<Inline> },
     List { first: Option<u64> /* None: bullets */, items: Vec<Vec<Block>> }, Tasks(Vec<Task>), Decisions(Vec<Vec<Inline>>),
     Code { language: Option<String>, text: String }, Quote(Vec<Block>), Panel { kind: PanelKind, blocks: Vec<Block> },
-    Expand { title: String, blocks: Vec<Block> }, Table { rows: Vec<Vec<Cell>> }, Media(Vec<Media>), Rule,
+    Expand { title: String, blocks: Vec<Block> }, Table { rows: Vec<Vec<Cell>>, numbered: bool }, Media(Vec<Media>), Rule,
     Unknown { kind: String } }
+pub enum PanelKind { Info, Note, Tip, Warning, Error, Success, Custom { icon: Option<String>, colour: Option<String> } }
 pub struct Task { pub done: bool, pub text: Vec<Inline>, pub depth: u8 }
 pub struct Cell { pub header: bool, pub columns: u16, pub rows: u16, pub blocks: Vec<Block> }
-pub struct Media { pub media_id: Option<String>, pub url: Option<String>, pub name: Option<String>, pub width: Option<f32>, pub height: Option<f32> }
-pub enum Inline { Text { text: String, marks: Marks }, Break, Mention { id: String, name: String }, Emoji(String),
-    Date(NaiveDate), Status { text: String, colour: String }, Link { url: String }, Media(Media), Unknown { kind: String } }
+pub struct Media { pub media_id: Option<String>, pub url: Option<String>, pub name: Option<String>, pub width: Option<f32>, pub height: Option<f32>,
+    pub link: Option<String> }                                   // where a click on the picture goes
+pub enum Inline { Text { text: String, marks: Marks }, Break, Mention { id: String, name: String /* with the @, can be empty */ }, Emoji(String),
+    Date(NaiveDate), Status { text: String, colour: String }, Link { url: String } /* a card in Jira */, Media(Media), Unknown { kind: String } }
 pub struct Marks { pub bold: bool, pub italic: bool, pub underline: bool, pub strike: bool, pub code: bool,
     pub sub: bool, pub sup: bool, pub colour: Option<String>, pub background: Option<String>, pub link: Option<String> }
 pub fn read(document: &Value) -> Vec<Block>;
@@ -136,7 +138,7 @@ pub fn same(a: &Value, b: &Value) -> bool;                       // equal, apart
 pub fn is_safe_link(url: &str) -> bool;                          // http, https and mailto
 ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
@@ -145,20 +147,25 @@ pub fn is_safe_link(url: &str) -> bool;                          // http, https 
 | `damaged_documents` | a missing `content`, a number for text, a heading of level 9 and an empty document don't crash |
 | `plain_text` | words of all blocks in order, with a space between blocks, mentions with their name, and code included |
 | `markdown_both_ways` | headings, bold, italic, strike, code, code blocks, bullets, numbers, nested lists, quotes, links, rules, line breaks and mentions come back equal |
-| `markdown_that_would_lose_something` | a table, panel, picture, text colour, underline, status and task list give `None` |
+| `markdown_that_would_lose_something` | a table, panel, picture, text colour, underline, status, task list, indentation and an emoji of the site itself give `None` |
 | `text_that_looks_like_markdown` | `2 * 3 * 4`, `snake_case_name`, `# not a heading` as a paragraph and `[x](y)` as plain text come back as the same text |
 | `mentions_in_markdown` | `[@Kim](mention:70121:abc)` becomes a mention with id `70121:abc`; a name with `]` in it works |
 | `same_after_jira` | a comment with a mention is `same` as what Jira gives back, with `accessLevel` and another name; another word, mark or mentioned person isn't |
 | `raw_html_is_text` | `<b>x</b>` stays those characters |
+| `what_doesnt_count_as_lost` | blank paragraphs, spaces and line breaks at the end of a line, one space at its start, and an emoji that becomes its character still give Markdown |
+| `only_what_jira_accepts` | a heading, rule or quote inside a quote or list item, bold code and empty items give a document Jira takes |
+| `very_deep_or_long`, `what_cant_be_parsed_is_text` | over a thousand nested marks don't overflow the stack; text that is too long, too deep or makes the parser panic stays text |
 | `links` | `javascript:`, `file:` and `data:` aren't safe, and `from_markdown` leaves them as text |
 
-- [ ] **Step 2: Implement `read` and `plain`.** By hand from the JSON. serde_json already limits nesting to 128 levels.
+- [x] **Step 2: Implement `read` and `plain`.** By hand from the JSON. serde_json already limits nesting to 128 levels.
 
-- [ ] **Step 3: Implement Markdown** with the `markdown` crate for reading. `to_markdown` writes the text, reads it back with `from_markdown`, and gives `None` unless the two are `same`. `same` leaves out `localId`, `accessLevel`, the text of mentions, empty values and empty `attrs`, and joins neighbouring texts with the same marks.
+- [x] **Step 3: Implement Markdown** with the `markdown` crate for reading. `to_markdown` writes the text, reads it back with `from_markdown`, and gives `None` unless the two are `same`. `same` leaves out `localId`, `accessLevel`, the text of mentions and line breaks, empty values and empty `attrs`, and joins neighbouring texts with the same marks.
 
-- [ ] **Step 4: Compare with Jira.** Post the result of `from_markdown` for a text with everything it supports to a comment in BTHR. Jira must accept it and give back an equal document.
+  A single new line is a line break, as on GitHub. An address by itself is a link, and one between `<` and `>` is a card (`inlineCard`), as when you paste it in Jira. After the opening of a code block only one word can be the language; with more, the whole line is code. The parser runs on a thread of its own with a large stack, because it calls itself for every level and has a bug that makes it panic on an unclosed code block in a list, followed by another kind of list. So a build must keep `panic = "unwind"`.
 
-- [ ] **Step 5: Run all tests. Commit:** `feat: read and write rich text`.
+- [x] **Step 4: Compare with Jira.** Post the result of `from_markdown` for a text with everything it supports to a comment in BTHR. Jira must accept it and give back an equal document.
+
+- [x] **Step 5: Run all tests. Commit:** `feat: read and write rich text`.
 
 ---
 
