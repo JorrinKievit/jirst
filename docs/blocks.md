@@ -13,7 +13,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, 
 | B06 | 4 | Design and plan part 4 | all part 4 rows | B05 | todo | |
 | B07 | 5 | Design and plan part 5 | all part 5 rows | B06 | todo | |
 | B08 | 5 | Final check: try every row in the Windows app, compare with Jira's help pages, go through the whole app with `emil-prep-for-prod` and `emil-unslop-design`, and add blocks for whatever is missing or wrong. `done` when a full pass finds nothing | all | B07 and every build block | todo | |
-| B10 | 1 | The local copy knows what JQL asks for: task 1 of [JQL and boards](superpowers/plans/2026-12-24-2-jql-and-boards.md) | part of F006 | B02 | todo | |
+| B10 | 1 | The local copy knows what JQL asks for: task 1 of [JQL and boards](superpowers/plans/2026-12-24-2-jql-and-boards.md) | part of F006 | B02 | busy |  |
 | B11 | 1 | JQL engine: task 2 of the same plan | F006, F007 | B10 | todo | |
 | B12 | 1 | What is on a board: task 3 of the same plan | part of F016-F022 | B11 | todo | |
 | B13 | 1 | The board on screen: task 4 of the same plan. Skills are listed there | F016-F018 | B09, B12 | todo | |
