@@ -1,6 +1,6 @@
 # Blocks
 
-The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `done`, `blocked`, `owner`.
+The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes its tests in WSL, others can build on its branch), `done`, `blocked`, `owner`.
 
 | ID | Part | Block | Rows | Needs | Status | Thread and notes |
 |---|---|---|---|---|---|---|
