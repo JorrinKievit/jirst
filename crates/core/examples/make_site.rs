@@ -1,5 +1,6 @@
 //! Fills a folder with a made-up local copy, to measure Jirst with a lot of work items:
-//! 10,000 work items, 40 spaces and 200 boards. Board 1 finds all of them. Open it with the same `JIRST_DIR`.
+//! 10,000 work items, 40 spaces and 200 boards. Board 1 finds all of them, and the others those of
+//! one space. Open it with the same `JIRST_DIR`.
 //!
 //! JIRST_DIR=/some/empty/folder cargo run -p jirst-core --example make_site
 
@@ -7,6 +8,7 @@ use std::{env, error::Error, path::PathBuf};
 
 use chrono::{DateTime, Duration, Utc};
 use jirst_core::{
+    board::{Backlog, BoardKind, BoardSettings, Column, LimitCounts},
     model::{Account, Credentials, RefKind, Reference, Token, WorkItem},
     session::{self, Keychain},
     site::SiteUrl,
@@ -160,6 +162,37 @@ fn work_item(id: u64, now: DateTime<Utc>) -> WorkItem {
     }
 }
 
+/// A column per status. The first has one of the hard names, and some are over their limit.
+fn board_settings(id: u64) -> BoardSettings {
+    let columns = STATUSES
+        .iter()
+        .zip(1u32..)
+        .map(|((status, ..), at)| Column {
+            name: match at {
+                1 => name("To do", id),
+                _ => status.to_string(),
+            },
+            statuses: vec![at.to_string()],
+            min: (at == 4).then_some(900),
+            max: (at == 2).then_some(4),
+        });
+    BoardSettings {
+        id: id.to_string(),
+        kind: BoardKind::Kanban,
+        filter: Some(match id {
+            1 => "ORDER BY Rank ASC".into(),
+            _ => format!("project = S{} ORDER BY Rank ASC", id % (SPACES - 1) + 1),
+        }),
+        sub_filter: None,
+        columns: columns.collect(),
+        limits: LimitCounts::All,
+        custom_filters: Vec::new(),
+        active_sprints: Vec::new(),
+        backlog: Backlog::Statuses(Vec::new()),
+        rank_field: "customfield_10019".into(),
+    }
+}
+
 fn name(kind: &str, id: u64) -> String {
     let hard = HARD_NAMES.get(id as usize - 1);
     hard.map_or_else(|| format!("{kind} {id}"), |name| name.to_string())
@@ -206,7 +239,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let everything = json!({"id": "1", "name": "Everything", "jql": "ORDER BY Rank ASC"});
     let fields = FIELDS.map(|(id, name, kind)| {
-        json!({"id": id, "name": name, "clauseNames": [name], "schema": {"type": kind}})
+        let custom = match name {
+            "Rank" => "com.pyxis.greenhopper.jira:gh-lexo-rank",
+            _ => "",
+        };
+        json!({"id": id, "name": name, "clauseNames": [name],
+            "schema": {"type": kind, "custom": custom}})
     });
     let lists: [(RefKind, Vec<Value>); 5] = [
         (RefKind::Filter, vec![everything]),
@@ -230,6 +268,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
         store.replace_references(kind, &all.collect::<Vec<_>>())?;
     }
+
+    for id in 1..=BOARDS {
+        store.save_board(&board_settings(id), &[])?;
+    }
+    // What sync writes down after the first copy. Without it every board says it's incomplete.
+    store.set_setting("sync.first_copy_done", "yes")?;
 
     let now = Utc::now();
     let items = (1..=WORK_ITEMS).map(|id| work_item(id, now));

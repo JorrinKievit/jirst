@@ -1,16 +1,18 @@
 //! The main window: sidebar, board area and status bar.
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use async_channel::Receiver;
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, EventEmitter, FontWeight, IntoElement, Pixels, Render,
+    AnyElement, ClickEvent, Context, Entity, EventEmitter, FontWeight, IntoElement, Pixels, Render,
     SharedString, Subscription, Task, Window,
     component::{
         Icon, IconName, Sizable, VirtualListScrollHandle,
@@ -36,6 +38,7 @@ use jirst_core::{
 };
 
 use crate::{
+    board::{BoardArea, BoardEvent, board_url},
     theme::ActiveRoles,
     ui::{LONG_NAME, chosen, person, section},
 };
@@ -51,6 +54,46 @@ pub enum ShellEvent {
     SignOut,
     SignInAgain,
     ChooseSpaces,
+}
+
+/// The local copy, shared by the parts of the main window.
+#[derive(Clone)]
+pub struct LocalCopy {
+    /// Empty once it is closed.
+    pub store: Rc<RefCell<Option<Store>>>,
+    reader: Reader,
+}
+
+/// Lets a background thread read the local copy. Holds whether it is closed.
+#[derive(Clone, Default)]
+pub struct Reader(Arc<Mutex<bool>>);
+
+impl LocalCopy {
+    fn new(store: Store) -> LocalCopy {
+        LocalCopy {
+            store: Rc::new(RefCell::new(Some(store))),
+            reader: Reader::default(),
+        }
+    }
+
+    pub fn reader(&self) -> Reader {
+        self.reader.clone()
+    }
+
+    /// Windows can't delete a file that is still open, so this waits for a reader. That only
+    /// happens right after the start.
+    fn close(&self) {
+        *self.reader.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.store.borrow_mut().take();
+    }
+}
+
+impl Reader {
+    /// Gives `None` when the local copy is closed. `read` must close what it opened.
+    pub fn read<R>(&self, read: impl FnOnce() -> R) -> Option<R> {
+        let is_closed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (!*is_closed).then(read)
+    }
 }
 
 pub(crate) struct Board {
@@ -116,15 +159,7 @@ impl Status {
                 format!("Copying {done} of {total} work items")
             }
             Status::Syncing => "Syncing…".into(),
-            Status::Synced { at } => match (now - *at).num_minutes() {
-                ..1 => "Synced just now".into(),
-                minutes @ 1..60 => format!("Synced {minutes} min ago"),
-                minutes => match minutes / 60 {
-                    hours @ ..24 => format!("Synced {hours} h ago"),
-                    24..48 => "Synced 1 day ago".into(),
-                    hours => format!("Synced {} days ago", hours / 24),
-                },
-            },
+            Status::Synced { at } => format!("Synced {}", ago(*at, now)),
             Status::Offline => "Offline. Showing what's stored.".into(),
             Status::Waiting { until } => {
                 let seconds = (*until - now).as_seconds_f32().ceil().max(0.0);
@@ -133,6 +168,19 @@ impl Status {
             Status::SignInNeeded => "Sign in again to keep syncing".into(),
             Status::Failed { reason } => format!("Sync failed: {reason}"),
         }
+    }
+}
+
+/// Such as "just now" or "4 min ago".
+pub fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    match (now - at).num_minutes() {
+        ..1 => "just now".into(),
+        minutes @ 1..60 => format!("{minutes} min ago"),
+        minutes => match minutes / 60 {
+            hours @ ..24 => format!("{hours} h ago"),
+            24..48 => "1 day ago".into(),
+            hours => format!("{} days ago", hours / 24),
+        },
     }
 }
 
@@ -151,8 +199,8 @@ pub fn thousands(number: u64) -> String {
 
 pub struct Shell {
     session: Session,
-    /// Empty after `close`.
-    store: Option<Store>,
+    copy: LocalCopy,
+    board_area: Entity<BoardArea>,
     sync: Option<SyncHandle>,
     spaces: Vec<Reference>,
     pub(crate) boards: Vec<Board>,
@@ -170,7 +218,7 @@ pub struct Shell {
     status_text: String,
     scroll: VirtualListScrollHandle,
     _tasks: [Task<()>; 2],
-    _focus: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<ShellEvent> for Shell {}
@@ -204,12 +252,25 @@ impl Shell {
                 sync.send(Command::Focused(window.is_window_active()));
             }
         });
+        let (starred, recent) = (ids(&store, STARRED), ids(&store, RECENT));
+        let copy = LocalCopy::new(store);
+        let board_area = cx.new(|cx| BoardArea::new(&session, copy.clone(), cx));
+        let watching = cx.subscribe(&board_area, |this, _, event, _| match event {
+            BoardEvent::Watch(board) => {
+                if let Some(sync) = &this.sync {
+                    sync.open_board(board.clone());
+                }
+            }
+            // For the work item panel.
+            BoardEvent::Selected(_) => {}
+        });
         let mut shell = Shell {
             session,
-            starred: ids(&store, STARRED),
-            recent: ids(&store, RECENT),
-            shown_recent: ids(&store, RECENT),
-            store: Some(store),
+            starred,
+            shown_recent: recent.clone(),
+            recent,
+            copy,
+            board_area,
             sync,
             spaces: Vec::new(),
             boards: Vec::new(),
@@ -220,17 +281,18 @@ impl Shell {
             status_text: Status::Starting.text(Utc::now()),
             scroll: VirtualListScrollHandle::new(),
             _tasks: [listening, ticking],
-            _focus: focus,
+            _subscriptions: [focus, watching],
         };
         shell.load();
         let last = shell.recent.first();
         shell.current = last.filter(|id| shell.board(id).is_some()).cloned();
+        shell.show_board(cx);
         shell
     }
 
     /// Closes the local copy and gives back sync, so the caller can wait until it stops.
     pub fn close(&mut self) -> Option<SyncHandle> {
-        self.store = None;
+        self.copy.close();
         let sync = self.sync.take();
         if let Some(sync) = &sync {
             sync.send(Command::Stop);
@@ -251,6 +313,19 @@ impl Shell {
         &self.rows
     }
 
+    #[cfg(test)]
+    pub fn board_area(&self) -> &Entity<BoardArea> {
+        &self.board_area
+    }
+
+    /// Has the board area show the current board.
+    fn show_board(&self, cx: &mut Context<Self>) {
+        self.board_area.update(cx, |area, cx| match &self.current {
+            Some(id) => area.open(id, cx),
+            None => area.close(cx),
+        });
+    }
+
     pub fn current_board(&self) -> Option<&str> {
         self.current.as_deref()
     }
@@ -266,10 +341,7 @@ impl Shell {
             return;
         };
         if !board.is_software {
-            let site = &self.session.credentials.site;
-            cx.open_url(&format!(
-                "{site}/secure/RapidView.jspa?rapidView={board_id}"
-            ));
+            cx.open_url(&board_url(&self.session.credentials.site, board_id));
             return;
         }
         self.recent.retain(|id| id != board_id);
@@ -280,6 +352,7 @@ impl Shell {
             self.shown_recent.retain(|id| self.recent.contains(id));
         }
         self.current = Some(board_id.into());
+        self.show_board(cx);
         self.save(RECENT, cx);
     }
 
@@ -335,9 +408,11 @@ impl Shell {
             &self.recent
         };
         let ids = serde_json::json!(ids).to_string();
-        if let Some(store) = &mut self.store
-            && let Err(error) = store.set_setting(setting, &ids)
-        {
+        let saved = match self.copy.store.borrow_mut().as_mut() {
+            Some(store) => store.set_setting(setting, &ids),
+            None => Ok(()),
+        };
+        if let Err(error) = saved {
             self.status = Status::Failed {
                 reason: error.to_string(),
             };
@@ -360,7 +435,9 @@ impl Shell {
     }
 
     fn try_load(&mut self) -> Result<(), StoreError> {
-        let Some(store) = &self.store else {
+        let copy = self.copy.clone();
+        let store = copy.store.borrow();
+        let Some(store) = store.as_ref() else {
             return Ok(());
         };
         self.chosen_spaces = chosen_spaces(store)?;
@@ -457,13 +534,16 @@ impl Shell {
     }
 
     fn on_sync(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
+        self.board_area
+            .update(cx, |area, cx| area.on_sync(&event, cx));
         self.status = match event {
             SyncEvent::ReferencesChanged => {
                 self.load();
+                self.show_board(cx);
                 cx.notify();
                 return self.refresh_status(cx);
             }
-            // Boards will use this. Nothing on screen shows work items yet.
+            // Only the board area shows these.
             SyncEvent::WorkItemsChanged { .. }
             | SyncEvent::BoardChanged { .. }
             | SyncEvent::BoardFailed { .. } => return,
@@ -645,25 +725,30 @@ impl Shell {
             )
     }
 
-    fn board_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn main_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let roles = cx.roles();
         let board = self.current_board().and_then(|id| self.board(id));
         let area = v_flex().size_full().bg(roles.page);
         match board {
-            Some(board) => area.child(
-                h_flex()
-                    .h(px(48.))
-                    .px_4()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child({
-                        let name = board.name.clone();
-                        div()
-                            .id("board-title")
-                            .truncate()
-                            .child(name.clone())
-                            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
-                    }),
-            ),
+            Some(board) => area
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .h(px(48.))
+                        .px_4()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child({
+                            let name = board.name.clone();
+                            div()
+                                .id("board-title")
+                                .truncate()
+                                .child(name.clone())
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(name.clone()).build(window, cx)
+                                })
+                        }),
+                )
+                .child(div().flex_1().min_h_0().child(self.board_area.clone())),
             None => {
                 let (title, text) = self.nothing_open();
                 let header = EmptyHeader::new()
@@ -751,7 +836,7 @@ impl Render for Shell {
             .size_range(px(180.)..px(480.));
         let panels = h_resizable("shell")
             .child(sidebar.child(self.sidebar(cx)))
-            .child(resizable_panel().child(self.board_area(cx)));
+            .child(resizable_panel().child(self.main_area(cx)));
         v_flex()
             .size_full()
             .child(div().flex_1().min_h_0().child(panels))
@@ -861,7 +946,8 @@ mod tests {
         open(&mut app, &["10", "20"]);
         let shell = app.shell();
         shell.update(app.cx, |shell, _| {
-            let store = shell.store.as_mut().unwrap();
+            let mut store = shell.copy.store.borrow_mut();
+            let store = store.as_mut().unwrap();
             let boards = site()
                 .into_iter()
                 .filter(|r| r.kind == RefKind::Board && r.id != "20");
@@ -923,7 +1009,8 @@ mod tests {
         let mut app = TestApp::signed_in(cx, site());
         let shell = app.shell();
         shell.update(app.cx, |shell, _| {
-            let store = shell.store.as_mut().unwrap();
+            let mut store = shell.copy.store.borrow_mut();
+            let store = store.as_mut().unwrap();
             jirst_core::sync::choose_spaces(store, &["AB".into()]).unwrap();
         });
         app.sync_says(SyncEvent::ReferencesChanged);

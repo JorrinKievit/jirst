@@ -333,7 +333,7 @@ impl Store {
 
     /// Saves the settings of a board with the sprints that came with them, or nothing at all.
     /// Tells whether the settings changed, and whether the sprints did.
-    pub(crate) fn save_board(
+    pub fn save_board(
         &mut self,
         settings: &BoardSettings,
         sprints: &[Reference],
@@ -376,7 +376,7 @@ impl Store {
     }
 
     /// Adds these answers, or replaces the ones to the same queries.
-    pub(crate) fn save_answers(
+    pub fn save_answers(
         &mut self,
         id: &str,
         answers: &[(String, Answer)],

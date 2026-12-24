@@ -1,21 +1,21 @@
 //! Components that several screens share. `jirst gallery` shows them all.
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, IntoElement, RenderOnce,
-    SharedString, Window,
+    AnyElement, App, FontWeight, Hsla, IntoElement, RenderOnce, Role, SharedString, Window,
     assets::IconName,
+    base::TestSupportExt,
     component::{
         ActiveTheme, Icon, Selectable, Sizable, avatar::Avatar, button::Button, h_flex,
         input::Input, tooltip::Tooltip, v_flex,
     },
     div,
     prelude::*,
-    px, relative,
+    px,
 };
 
 use crate::{
     shell::thousands,
-    theme::{ActiveRoles, Roles, focus_ring, lifted_shadow, raised_shadow, ring},
+    theme::{ActiveRoles, Roles, focus_ring},
 };
 
 /// Line height of text that wraps in a small space, such as the summary on a card.
@@ -120,6 +120,18 @@ pub enum WorkType {
 }
 
 impl WorkType {
+    /// For screen readers, which don't get the icon.
+    pub fn name(self) -> &'static str {
+        match self {
+            WorkType::Epic => "Epic",
+            WorkType::Story => "Story",
+            WorkType::Task => "Task",
+            WorkType::Bug => "Bug",
+            WorkType::Subtask => "Sub-task",
+            WorkType::Other => "Work item",
+        }
+    }
+
     pub fn icon(self, cx: &App) -> Icon {
         let roles = cx.roles();
         let (icon, color) = match self {
@@ -145,6 +157,14 @@ pub enum Priority {
 }
 
 impl Priority {
+    pub const ALL: [Priority; 5] = [
+        Priority::Highest,
+        Priority::High,
+        Priority::Medium,
+        Priority::Low,
+        Priority::Lowest,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Priority::Highest => "Highest",
@@ -208,156 +228,15 @@ pub fn problem(text: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
         .child(div().flex_1().min_w_0().child(text.into()))
 }
 
-/// What a card shows.
-#[derive(Clone)]
-pub struct CardContent {
-    pub key: SharedString,
-    pub summary: SharedString,
-    pub work_type: WorkType,
-    pub priority: Priority,
-    pub assignee: Option<SharedString>,
-    /// A Sub-task has another parent than an epic.
-    pub parent: Option<(WorkType, SharedString)>,
-    pub is_done: bool,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub enum CardState {
-    #[default]
-    Rest,
-    /// Open in the work item panel.
-    Open,
-    /// In the hand.
-    Lifted,
-}
-
-type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
-/// A work item on a board.
-#[derive(IntoElement)]
-pub struct Card {
-    id: ElementId,
-    content: CardContent,
-    state: CardState,
-    is_focused: bool,
-    on_click: Option<OnClick>,
-}
-
-impl Card {
-    pub fn new(content: CardContent) -> Card {
-        Card {
-            id: ElementId::Name(format!("card-{}", content.key).into()),
-            content,
-            state: CardState::Rest,
-            is_focused: false,
-            on_click: None,
-        }
-    }
-
-    pub fn state(mut self, state: CardState) -> Card {
-        self.state = state;
-        self
-    }
-
-    /// Whether the keyboard is here. An open card can have it too.
-    pub fn focused(mut self, is_focused: bool) -> Card {
-        self.is_focused = is_focused;
-        self
-    }
-
-    pub fn on_click(mut self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Card {
-        self.on_click = Some(Box::new(act));
-        self
-    }
-}
-
-impl RenderOnce for Card {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let roles = cx.roles();
-        let CardContent {
-            key,
-            summary,
-            work_type,
-            priority,
-            assignee,
-            parent,
-            is_done,
-        } = self.content;
-        let shadow = match self.state {
-            _ if self.is_focused => vec![ring(roles.accent_text, 2.)],
-            CardState::Rest => raised_shadow(cx),
-            CardState::Open => vec![ring(roles.accent_text, 1.)],
-            CardState::Lifted => lifted_shadow(cx),
-        };
-        let background = match self.state {
-            CardState::Open => roles.selected,
-            _ => roles.raised,
-        };
-        let who = assignee.clone().unwrap_or("Unassigned".into());
-        v_flex()
-            .id(self.id.clone())
-            .w_full()
-            .p_2p5()
-            .gap_1p5()
-            .rounded(cx.theme().radius)
-            .bg(background)
-            .shadow(shadow)
-            .when(self.state == CardState::Rest, |card| {
-                card.hover(|card| card.bg(roles.raised_hover))
-            })
-            .child(
-                div()
-                    .text_sm()
-                    .line_height(relative(TIGHT))
-                    .line_clamp(3)
-                    .text_ellipsis()
-                    .child(summary),
-            )
-            .children(parent.map(|(kind, parent)| {
-                h_flex()
-                    .gap_1()
-                    .text_xs()
-                    .text_color(roles.text_muted)
-                    .child(kind.icon(cx).size_3())
-                    .child(div().min_w_0().truncate().child(parent))
-            }))
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .child(work_type.icon(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(roles.text_muted)
-                            .when(is_done, |key| key.line_through())
-                            .child(key),
-                    )
-                    .child(div().id("priority").child(priority.icon(cx)).tooltip(
-                        move |window, cx| {
-                            Tooltip::new(format!("{} priority", priority.name())).build(window, cx)
-                        },
-                    ))
-                    .child(
-                        div()
-                            .id("assignee")
-                            .child(person(assignee, cx))
-                            .tooltip(move |window, cx| Tooltip::new(who.clone()).build(window, cx)),
-                    ),
-            )
-            .when_some(self.on_click, |card, act| card.on_click(act))
-    }
-}
-
 /// The top of a column: its name, how many cards, and the limit from Jira if it is broken.
 #[derive(IntoElement)]
 pub struct ColumnHeader {
     name: SharedString,
     count: usize,
-    limit: Limit,
+    /// Of how many, while a filter hides some.
+    total: Option<usize>,
+    broken: Option<String>,
+    action: Option<AnyElement>,
 }
 
 /// The fewest and the most cards a column should have.
@@ -372,12 +251,26 @@ impl ColumnHeader {
         ColumnHeader {
             name: name.into(),
             count,
-            limit: Limit::default(),
+            total: None,
+            broken: None,
+            action: None,
         }
     }
 
-    pub fn limit(mut self, limit: Limit) -> ColumnHeader {
-        self.limit = limit;
+    pub fn total(mut self, total: Option<usize>) -> ColumnHeader {
+        self.total = total;
+        self
+    }
+
+    /// What [`Limit::broken_by`] said.
+    pub fn broken(mut self, broken: Option<String>) -> ColumnHeader {
+        self.broken = broken;
+        self
+    }
+
+    /// A small button on the right.
+    pub fn action(mut self, action: impl IntoElement) -> ColumnHeader {
+        self.action = Some(action.into_any_element());
         self
     }
 }
@@ -386,20 +279,36 @@ impl Limit {
     /// What is wrong with this many cards.
     pub fn broken_by(self, count: usize) -> Option<String> {
         match self {
-            Limit { max: Some(max), .. } if count > max => Some(format!("Max {max}")),
-            Limit { min: Some(min), .. } if count < min => Some(format!("Min {min}")),
+            Limit { max: Some(max), .. } if count > max => Some(format!("max {max}")),
+            Limit { min: Some(min), .. } if count < min => Some(format!("min {min}")),
             _ => None,
         }
     }
 }
 
+/// Such as "7", "3 of 7" or "5, max 4".
+pub fn count_text(count: usize, total: Option<usize>, broken: Option<&str>) -> String {
+    let mut text = thousands(count as u64);
+    if let Some(total) = total {
+        text += &format!(" of {}", thousands(total as u64));
+    }
+    if let Some(broken) = broken {
+        text += &format!(", {broken}");
+    }
+    text
+}
+
 impl RenderOnce for ColumnHeader {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let roles = cx.roles();
-        let broken = self.limit.broken_by(self.count);
+        let count = count_text(self.count, self.total, self.broken.as_deref());
         h_flex()
+            .id("header")
+            .role(Role::Heading)
+            .aria_label(format!("{}: {count}", self.name))
             .h_8()
-            .px_2p5()
+            .pl_2p5()
+            .pr_1()
             .gap_2()
             .flex_shrink_0()
             .text_xs()
@@ -410,19 +319,18 @@ impl RenderOnce for ColumnHeader {
                     .child(name("column", self.name)),
             )
             .child(
-                div()
-                    .text_color(roles.text_muted)
-                    .child(thousands(self.count as u64)),
-            )
-            .children(broken.map(|text| {
                 h_flex()
-                    .ml_auto()
                     .flex_shrink_0()
                     .gap_1()
-                    .text_color(roles.warning)
-                    .child(Icon::new(IconName::TriangleAlert).size_3())
-                    .child(text)
-            }))
+                    .text_color(roles.text_muted)
+                    .when(self.broken.is_some(), |line| {
+                        line.text_color(roles.warning)
+                            .child(Icon::new(IconName::TriangleAlert).size_3())
+                    })
+                    .child(count),
+            )
+            .children(self.action.map(|action| div().ml_auto().child(action)))
+            .test_support()
     }
 }
 

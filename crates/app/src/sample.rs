@@ -20,10 +20,11 @@ use gpui_kit::{
 };
 
 use crate::{
+    board::card::{Card, CardContent, CardState},
     theme::ActiveRoles,
     ui::{
-        Card, CardContent, CardState, ColumnHeader, Limit, Lozenge, Priority, READING,
-        StatusCategory, WorkType, chosen, column, name, person, section,
+        ColumnHeader, Limit, Lozenge, Priority, READING, StatusCategory, WorkType, chosen, column,
+        name, person, section,
     },
 };
 
@@ -63,10 +64,12 @@ fn card(
         key: format!("FERRY-{number}").into(),
         summary: summary.into(),
         work_type,
-        priority,
+        priority: Some((priority, priority.name().into())),
         assignee: who.map(|index| PEOPLE[index].into()),
         parent: parent.map(|(kind, name)| (kind, name.into())),
         is_done: false,
+        href: None,
+        subtasks: Vec::new(),
     }
 }
 
@@ -348,7 +351,10 @@ impl SampleBoard {
             .flex_1()
             .min_w(px(200.))
             .max_w(px(320.))
-            .child(ColumnHeader::new(shown.name, shown.cards.len()).limit(shown.limit))
+            .child(
+                ColumnHeader::new(shown.name, shown.cards.len())
+                    .broken(shown.limit.broken_by(shown.cards.len())),
+            )
             .child(
                 div().flex_1().min_h_0().child(
                     v_flex()
@@ -409,6 +415,10 @@ impl SampleBoard {
         };
         let who = card.assignee.clone();
         let assignee = with_icon(person(who.clone(), cx), who.unwrap_or("Unassigned".into()));
+        let priority = card.priority.clone().map(|(priority, name)| {
+            let icon = priority.icon(cx).into_any_element();
+            detail("Priority", with_icon(icon, name))
+        });
         let parent = card.parent.clone().map(|(kind, parent)| {
             let icon = kind.icon(cx).into_any_element();
             detail("Parent", with_icon(icon, parent))
@@ -530,13 +540,7 @@ impl SampleBoard {
             .child(
                 v_flex()
                     .child(detail("Assignee", assignee))
-                    .child(detail(
-                        "Priority",
-                        with_icon(
-                            card.priority.icon(cx).into_any_element(),
-                            card.priority.name().into(),
-                        ),
-                    ))
+                    .children(priority)
                     .children(parent),
             )
             .child(

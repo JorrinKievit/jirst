@@ -1,0 +1,1089 @@
+//! The open board: its columns and cards, and what there is to say about them.
+
+pub mod card;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::{HashMap, HashSet},
+    env, iter, mem,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use chrono::{DateTime, Local, NaiveDate, Utc};
+use gpui_kit::{
+    AnyElement, Context, EventEmitter, FontWeight, IntoElement, ListAlignment, ListOffset,
+    ListState, MouseButton, Render, Role, ScrollHandle, SharedString, Task, Window,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{
+        Icon, Sizable,
+        button::{Button, ButtonVariants},
+        empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
+        h_flex,
+        scroll::{ScrollableElement, Scrollbar, ScrollbarMode},
+        tooltip::Tooltip,
+        v_flex,
+    },
+    div, list,
+    prelude::*,
+    px,
+};
+use jirst_core::{
+    board::{self, Answers, Board, BoardSettings, BoardView, HideDone, Note},
+    facts::Index,
+    jql::Names,
+    session::Session,
+    site::SiteUrl,
+    store::{DbKey, Store, StoreError},
+    sync::{OpenBoard, SyncEvent, is_copied},
+};
+
+use crate::{
+    shell::{LocalCopy, ago, thousands},
+    theme::ActiveRoles,
+    ui::{ColumnHeader, Limit, column, count_text, name},
+};
+use card::{Card, CardState};
+
+/// Changes come in bursts, and a large board takes a while to work out.
+const REST: Duration = Duration::from_millis(100);
+/// Queries such as "the last 24 hours" move with the clock.
+const EVERY_MINUTE: Duration = Duration::from_secs(60);
+/// A card with a summary of two lines. Only the scrollbar uses it, for cards not seen yet.
+const USUAL_HEIGHT: f32 = 100.;
+const BEYOND_VIEW: f32 = 200.;
+/// Wide enough to read the name of a collapsed column.
+const COLLAPSED: f32 = 104.;
+
+pub enum BoardEvent {
+    /// Someone chose this work item, which can be a sub-task in a card.
+    Selected(#[allow(dead_code, reason = "for the work item panel")] u64),
+    /// What sync has to keep fresh from now on.
+    Watch(Option<OpenBoard>),
+}
+
+/// Where a board is on the site.
+pub fn board_url(site: &SiteUrl, id: &str) -> String {
+    format!("{site}/secure/RapidView.jspa?rapidView={id}")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Connection {
+    Fine,
+    Offline,
+    SignInNeeded,
+}
+
+/// What a button next to a message does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    TryAgain,
+    OpenInBrowser,
+    ShowEpics,
+    ShowFinished,
+}
+
+/// Something about the board that isn't as in Jira, on one line.
+#[derive(Debug, PartialEq)]
+struct NoteLine {
+    text: String,
+    /// For the tooltip. Can be empty.
+    detail: String,
+    /// Whether something is wrong, and not only different.
+    is_problem: bool,
+    action: Option<Action>,
+}
+
+/// What to say when there are no cards at all.
+#[derive(Debug, PartialEq)]
+struct Nothing {
+    title: &'static str,
+    text: String,
+    actions: &'static [Action],
+}
+
+/// The cards of one column, with how far it is scrolled.
+struct Column {
+    cards: Vec<board::Card>,
+    list: ListState,
+}
+
+impl Column {
+    fn new() -> Column {
+        Column {
+            cards: Vec::new(),
+            list: ListState::new(0, ListAlignment::Top, px(BEYOND_VIEW)),
+        }
+    }
+
+    /// Takes over the new cards. What someone is looking at stays where it is.
+    fn show(&mut self, cards: Vec<board::Card>) {
+        let old = mem::replace(&mut self.cards, cards);
+        let stayed = stayed(&old, &self.cards);
+        if stayed.len() == old.len() && stayed.len() == self.cards.len() {
+            return;
+        }
+        let top = self.list.logical_scroll_top();
+        let is_scrolled = top.item_ix > 0 || top.offset_in_item > px(0.);
+        let anchor = stayed.iter().find(|(before, _)| *before >= top.item_ix);
+        let anchor = anchor.filter(|_| is_scrolled).map(|&(before, now)| {
+            // How far below the top of the column that card is. The list knows where a card is on
+            // screen only after a frame, and this can be the second change since the last one.
+            let from_top = || -self.list.scroll_px_offset_for_scrollbar().y;
+            let was = from_top();
+            self.list.scroll_to(ListOffset {
+                item_ix: before,
+                offset_in_item: px(0.),
+            });
+            (now, from_top() - was)
+        });
+        // From the bottom up, so the places above stay right. Cards that stayed keep the height
+        // the list measured.
+        let mut below = (old.len(), self.cards.len());
+        let ends = stayed
+            .iter()
+            .rev()
+            .map(|(before, now)| (before + 1, now + 1));
+        for end in ends.chain([(0, 0)]) {
+            if end != below {
+                self.list.splice(end.0..below.0, below.1 - end.1);
+            }
+            below = (end.0.saturating_sub(1), end.1.saturating_sub(1));
+        }
+        // Without this the scrollbar counts nothing for cards that weren't in view yet.
+        let hinted = self.list.clone();
+        self.list = hinted.with_uniform_item_height(px(USUAL_HEIGHT));
+        // At the top it stays at the top, so a new first card is in view.
+        let first = (!is_scrolled).then_some((0, px(0.)));
+        if let Some((item_ix, below)) = anchor.or(first) {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: (-below).max(px(0.)),
+            });
+            self.list.scroll_by((-below).min(px(0.)));
+        }
+    }
+}
+
+/// Where the cards that didn't change place were and are now: the longest row of cards that is in
+/// the same order in both.
+fn stayed(old: &[board::Card], new: &[board::Card]) -> Vec<(usize, usize)> {
+    let places = new.iter().enumerate().map(|(at, card)| (card.id, at));
+    let places: HashMap<u64, usize> = places.collect();
+    let both = old.iter().enumerate();
+    let both = both.filter_map(|(at, card)| Some((at, *places.get(&card.id)?)));
+    let both: Vec<(usize, usize)> = both.collect();
+    // For every length, the last card of the row of that length that ends highest.
+    let mut rows: Vec<usize> = Vec::new();
+    let mut previous: Vec<Option<usize>> = Vec::new();
+    for (at, (_, now)) in both.iter().enumerate() {
+        let length = rows.partition_point(|last| both[*last].1 < *now);
+        previous.push(length.checked_sub(1).map(|it| rows[it]));
+        match rows.get_mut(length) {
+            Some(last) => *last = at,
+            None => rows.push(at),
+        }
+    }
+    let row = iter::successors(rows.last().copied(), |at| previous[*at]);
+    let mut row: Vec<(usize, usize)> = row.map(|at| both[at]).collect();
+    row.reverse();
+    row
+}
+
+/// The board on the screen.
+struct Open {
+    id: String,
+    /// Settings, view and answers have to be read again.
+    is_stale: bool,
+    /// `None` while Jirst never got them.
+    settings: Option<BoardSettings>,
+    view: BoardView,
+    answers: Answers,
+    board: Option<Board>,
+    columns: Vec<Column>,
+    /// Sideways.
+    scroll: ScrollHandle,
+    /// What sync was told.
+    watched: Option<OpenBoard>,
+    /// Why the last refresh failed.
+    failed: Option<String>,
+    selected: Option<u64>,
+    /// Cards that show their sub-tasks.
+    expanded: HashSet<u64>,
+    /// Until it is drawn for the first time.
+    opened: Option<Instant>,
+}
+
+pub struct BoardArea {
+    copy: LocalCopy,
+    db_path: PathBuf,
+    db_key: DbKey,
+    site: SiteUrl,
+    account_id: String,
+    /// `None` until it is read.
+    index: Option<Index>,
+    names: Option<Names>,
+    names_are_stale: bool,
+    /// Work items that changed since the index was last brought up to date.
+    changed: Vec<String>,
+    /// Why the local copy can't be read.
+    unreadable: Option<String>,
+    is_copying: bool,
+    connection: Connection,
+    open: Option<Open>,
+    /// Set for a short while after each refresh.
+    resting: Option<Task<()>>,
+    changed_meanwhile: bool,
+    _reading: Task<()>,
+    _ticking: Task<()>,
+}
+
+impl EventEmitter<BoardEvent> for BoardArea {}
+
+impl BoardArea {
+    pub fn new(session: &Session, copy: LocalCopy, cx: &mut Context<Self>) -> BoardArea {
+        let ticking = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(EVERY_MINUTE).await;
+                if this.update(cx, |this, cx| this.refresh_soon(cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        let copied = copy.store.borrow().as_ref().map(is_copied);
+        let mut area = BoardArea {
+            copy,
+            db_path: session.db_path.clone(),
+            db_key: session.db_key.clone(),
+            site: session.credentials.site.clone(),
+            account_id: session.account.account_id.clone(),
+            index: None,
+            names: None,
+            names_are_stale: true,
+            changed: Vec::new(),
+            unreadable: None,
+            is_copying: !matches!(copied, Some(Ok(true))),
+            connection: Connection::Fine,
+            open: None,
+            resting: None,
+            changed_meanwhile: false,
+            _reading: Task::ready(()),
+            _ticking: ticking,
+        };
+        area.read_index(cx);
+        area
+    }
+
+    /// Reads the facts of all work items, away from the screen. What changes in the meantime is
+    /// read again afterwards.
+    fn read_index(&mut self, cx: &mut Context<Self>) {
+        let (path, key) = (self.db_path.clone(), self.db_key.clone());
+        let copy = self.copy.reader();
+        let reading = cx.background_spawn(async move {
+            copy.read(|| Index::load(&Store::open(&path, &key)?))
+                .transpose()
+        });
+        self._reading = cx.spawn(async move |this, cx| {
+            let index = reading.await;
+            let _ = this.update(cx, |this, cx| this.index_is_read(index, cx));
+        });
+    }
+
+    fn index_is_read(&mut self, index: Result<Option<Index>, StoreError>, cx: &mut Context<Self>) {
+        match index {
+            Ok(Some(index)) => {
+                self.index = Some(index);
+                self.refresh(cx);
+            }
+            // The local copy was closed.
+            Ok(None) => {}
+            Err(error) => self.unreadable = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    /// Shows this board from the local copy, and has sync keep it fresh.
+    pub fn open(&mut self, board_id: &str, cx: &mut Context<Self>) {
+        if self.open.as_ref().is_some_and(|open| open.id == board_id) {
+            return;
+        }
+        self.open = Some(Open {
+            id: board_id.into(),
+            is_stale: true,
+            settings: None,
+            view: BoardView::default(),
+            answers: Answers::default(),
+            board: None,
+            columns: Vec::new(),
+            scroll: ScrollHandle::new(),
+            watched: None,
+            failed: None,
+            selected: None,
+            expanded: HashSet::new(),
+            opened: Some(Instant::now()),
+        });
+        self.refresh(cx);
+    }
+
+    /// For when there is no board to show any more.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.open.take().is_some() {
+            cx.emit(BoardEvent::Watch(None));
+            cx.notify();
+        }
+    }
+
+    #[allow(dead_code, reason = "for the panel and dragging")]
+    pub fn board(&self) -> Option<&Board> {
+        self.open.as_ref()?.board.as_ref()
+    }
+
+    /// Changes how this person looks at the open board, and remembers it.
+    pub fn change_view(&mut self, change: impl FnOnce(&mut BoardView), cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        change(&mut open.view);
+        let saved = match self.copy.store.borrow_mut().as_mut() {
+            Some(store) => store.set_board_view(&open.id, &open.view),
+            None => Ok(()),
+        };
+        match saved {
+            Ok(()) => self.refresh(cx),
+            Err(error) => {
+                self.unreadable = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Marks a card, or a sub-task in one.
+    pub fn select(&mut self, card: Option<u64>, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        open.selected = card;
+        if let Some(id) = card {
+            cx.emit(BoardEvent::Selected(id));
+        }
+        cx.notify();
+    }
+
+    pub fn on_sync(&mut self, event: &SyncEvent, cx: &mut Context<Self>) {
+        let was = (self.is_copying, self.connection);
+        // The same moments as in the status bar.
+        match event {
+            SyncEvent::ReferencesChanged
+            | SyncEvent::WorkItemsChanged { .. }
+            | SyncEvent::BoardChanged { .. }
+            | SyncEvent::BoardFailed { .. }
+            | SyncEvent::ChooseSpaces => {}
+            SyncEvent::Offline => self.connection = Connection::Offline,
+            SyncEvent::SignInNeeded => self.connection = Connection::SignInNeeded,
+            _ => self.connection = Connection::Fine,
+        }
+        let open = self.open.as_mut();
+        match event {
+            SyncEvent::ReferencesChanged => {
+                self.names_are_stale = true;
+                self.refresh_soon(cx);
+            }
+            SyncEvent::WorkItemsChanged { keys } => {
+                self.changed.extend_from_slice(keys);
+                self.refresh_soon(cx);
+            }
+            SyncEvent::BoardChanged { id } => {
+                if let Some(open) = open.filter(|open| open.id == *id) {
+                    open.failed = None;
+                    open.is_stale = true;
+                    self.names_are_stale = true;
+                    self.refresh_soon(cx);
+                }
+            }
+            SyncEvent::BoardFailed { id, reason } => {
+                if let Some(open) = open.filter(|open| open.id == *id) {
+                    open.failed = Some(reason.clone());
+                    cx.notify();
+                }
+            }
+            SyncEvent::Progress { .. } => self.is_copying = true,
+            SyncEvent::Synced { .. } => self.is_copying = false,
+            _ => {}
+        }
+        if was != (self.is_copying, self.connection) {
+            cx.notify();
+        }
+    }
+
+    /// Refreshes now, or in a moment if that just happened.
+    fn refresh_soon(&mut self, cx: &mut Context<Self>) {
+        if self.resting.is_some() {
+            self.changed_meanwhile = true;
+            return;
+        }
+        self.refresh(cx);
+        self.resting = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let _ = this.update(cx, |this, cx| {
+                this.resting = None;
+                if mem::take(&mut this.changed_meanwhile) {
+                    this.refresh_soon(cx);
+                }
+            });
+        }));
+    }
+
+    /// Brings the index and the open board up to date with the local copy.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        match self.try_refresh(cx) {
+            Err(error) => self.unreadable = Some(error.to_string()),
+            // Without the index there is nothing to show, so its error stays.
+            Ok(()) if self.index.is_none() => {}
+            Ok(()) => self.unreadable = None,
+        }
+        cx.notify();
+    }
+
+    fn try_refresh(&mut self, cx: &mut Context<Self>) -> Result<(), StoreError> {
+        let copy = self.copy.store.borrow();
+        let Some(store) = copy.as_ref() else {
+            return Ok(());
+        };
+        if let Some(open) = &mut self.open
+            && open.is_stale
+        {
+            open.settings = store.board_settings(&open.id)?;
+            open.view = store.board_view(&open.id)?;
+            open.answers = store.board_answers(&open.id)?;
+            open.is_stale = false;
+        }
+        if let Some(index) = &mut self.index {
+            index.reload(store, &self.changed)?;
+            self.changed.clear();
+            if self.names_are_stale {
+                self.names = Some(Names::load(store, &self.account_id)?);
+                self.names_are_stale = false;
+            }
+        }
+        let Some(open) = &mut self.open else {
+            return Ok(());
+        };
+        let (mut asks, mut spaces) = (Vec::new(), Vec::new());
+        if let Some(settings) = &open.settings {
+            let (Some(index), Some(names)) = (&self.index, &self.names) else {
+                // Not telling sync yet: it deletes the answers to queries that nobody asks.
+                return Ok(());
+            };
+            let now = Utc::now();
+            let mut board = board::build(settings, &open.view, index, names, &open.answers, now);
+            (asks, spaces) = (board.asks.clone(), board.spaces.clone());
+            let mut columns: Vec<Vec<board::Card>> = vec![Vec::new(); board.columns.len()];
+            for lane in &mut board.lanes {
+                for (column, cards) in columns.iter_mut().zip(&mut lane.cells) {
+                    column.extend(cards.iter().cloned());
+                }
+            }
+            let names = |board: &Board| -> Vec<String> {
+                board.columns.iter().map(|it| it.name.clone()).collect()
+            };
+            if open.board.as_ref().map(names) != Some(names(&board)) {
+                open.columns = columns.iter().map(|_| Column::new()).collect();
+            }
+            for (column, cards) in open.columns.iter_mut().zip(columns) {
+                column.show(cards);
+            }
+            open.board = Some(board);
+        }
+        let watch = OpenBoard {
+            id: open.id.clone(),
+            asks,
+            spaces,
+        };
+        if open.watched.as_ref() != Some(&watch) {
+            open.watched = Some(watch.clone());
+            cx.emit(BoardEvent::Watch(Some(watch)));
+        }
+        Ok(())
+    }
+
+    fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        match action {
+            Action::TryAgain if self.unreadable.is_some() => {
+                self.unreadable = None;
+                match self.index {
+                    None => self.read_index(cx),
+                    Some(_) => self.refresh(cx),
+                }
+            }
+            Action::TryAgain => {
+                self.connection = Connection::Fine;
+                if let Some(open) = &mut self.open {
+                    open.failed = None;
+                    // The same again is a new try for sync.
+                    cx.emit(BoardEvent::Watch(open.watched.clone()));
+                }
+            }
+            Action::OpenInBrowser => {
+                if let Some(open) = &self.open {
+                    cx.open_url(&board_url(&self.site, &open.id));
+                }
+            }
+            Action::ShowEpics => self.change_view(|view| view.epics = Some(true), cx),
+            Action::ShowFinished => {
+                self.change_view(|view| view.hide_done_after = HideDone::Never, cx)
+            }
+        }
+        cx.notify();
+    }
+
+    /// Why there are no cards. `None` when there are, and while the index is being read.
+    fn nothing(&self) -> Option<Nothing> {
+        const TRY: &[Action] = &[Action::TryAgain];
+        const BOTH: &[Action] = &[Action::TryAgain, Action::OpenInBrowser];
+        let nothing = |title, text: &str, actions| {
+            Some(Nothing {
+                title,
+                text: text.into(),
+                actions,
+            })
+        };
+        let open = self.open.as_ref()?;
+        if let Some(reason) = &self.unreadable {
+            return nothing("Jirst can't read this board", reason, TRY);
+        }
+        let Some(settings) = &open.settings else {
+            let first = "Jirst hasn't opened this board before";
+            return match (self.connection, &open.failed) {
+                (Connection::Offline, _) => nothing(first, "It needs a connection once.", TRY),
+                (Connection::SignInNeeded, _) => {
+                    nothing(first, "Sign in again to get it from Jira.", &[])
+                }
+                (_, Some(reason)) => nothing("Jira can't open this board", reason, BOTH),
+                _ => nothing("Getting this board from Jira", "This takes a moment.", &[]),
+            };
+        };
+        let board = open.board.as_ref()?;
+        // The filter of the board itself is the query "".
+        for note in &board.notes {
+            match note {
+                Note::NeedsJira { jql, part } if jql.is_empty() => {
+                    let text = match part.is_empty() {
+                        true => "Jirst can't read this filter itself.".into(),
+                        false => format!("Jirst can't answer {part} itself."),
+                    };
+                    return match self.connection {
+                        Connection::Fine => {
+                            let title = "Waiting for Jira to answer this board's filter";
+                            nothing(title, &text, &[])
+                        }
+                        Connection::SignInNeeded => {
+                            let title = "Jira has to answer this board's filter";
+                            nothing(title, "Sign in again to get the cards.", &[])
+                        }
+                        Connection::Offline => {
+                            let title = "Jira has to answer this board's filter, and there is no connection";
+                            nothing(title, &text, TRY)
+                        }
+                    };
+                }
+                Note::Refused { jql, message } if jql.is_empty() => {
+                    let title = "Jira doesn't accept this board's filter";
+                    return nothing(title, message, BOTH);
+                }
+                _ => {}
+            }
+        }
+        if board.columns.iter().any(|column| column.total > 0) || board.hidden_done > 0 {
+            return None;
+        }
+        if self.is_copying {
+            let text = "The cards of this board show up here by themselves.";
+            return nothing("Still copying work items", text, &[]);
+        }
+        if settings.kind.has_sprints() && settings.active_sprints.is_empty() {
+            let text = "Cards show up here when someone starts a sprint.";
+            return nothing("No active sprint", text, &[]);
+        }
+        let text = "Work items that match the filter of this board show up here by themselves.";
+        nothing("No work items on this board", text, &[])
+    }
+
+    /// What differs from Jira, and what is wrong.
+    fn notes(&self, now: DateTime<Utc>) -> Vec<NoteLine> {
+        let Some(open) = &self.open else {
+            return Vec::new();
+        };
+        let mut lines: Vec<NoteLine> = Vec::new();
+        // Several queries can give the same line. Then it comes once, about all of them.
+        let mut add = |text: String, detail: &str, is_problem, action| match lines
+            .iter_mut()
+            .find(|line| line.text == text)
+        {
+            Some(line) => line.detail = format!("{}\n{detail}", line.detail),
+            None => lines.push(NoteLine {
+                text,
+                detail: detail.into(),
+                is_problem,
+                action,
+            }),
+        };
+        if let (Some(_), Some(reason)) = (&open.settings, &open.failed) {
+            let text = "Jirst couldn't refresh this board. It may be out of date.";
+            add(text.into(), reason, true, Some(Action::TryAgain));
+        }
+        let Some(board) = &open.board else {
+            return lines;
+        };
+        if self.is_copying {
+            let text = "Still copying work items. Some cards may be missing.";
+            add(text.into(), "", false, None);
+        }
+        let answered = board.notes.iter().filter_map(|note| match note {
+            Note::AnsweredByJira { part, at } => Some((part.as_str(), *at)),
+            _ => None,
+        });
+        let answered: Vec<_> = answered.collect();
+        if let Some(oldest) = answered.iter().map(|(_, at)| *at).min() {
+            let text = format!("Jira answered part of this board {}", ago(oldest, now));
+            for (part, _) in &answered {
+                let part = if part.is_empty() {
+                    "A whole filter"
+                } else {
+                    part
+                };
+                add(text.clone(), part, false, None);
+            }
+        }
+        // Otherwise the last column says this itself.
+        let last = board.columns.last();
+        if board.hidden_done > 0
+            && last.is_some_and(|it| open.view.collapsed_columns.contains(&it.name))
+        {
+            let text = hidden_text(board.hidden_done);
+            add(text, "", false, Some(Action::ShowFinished));
+        }
+        for note in &board.notes {
+            match note {
+                Note::AnsweredByJira { .. } => {}
+                // Instead of the cards.
+                Note::NeedsJira { jql, .. } | Note::Refused { jql, .. } if jql.is_empty() => {}
+                Note::NeedsJira { jql, .. } => {
+                    let text = "Waiting for Jira to answer a filter";
+                    add(text.into(), jql, false, None);
+                }
+                Note::Refused { jql, message } => {
+                    let detail = format!("{jql}\n{message}");
+                    add("Jira doesn't accept a filter".into(), &detail, true, None);
+                }
+                Note::BacklogUnknown => {
+                    let text = "Jira doesn't share which cards are in the backlog, so they are \
+                                all here";
+                    add(text.into(), "", false, None);
+                }
+                Note::EpicsLeftOut { count } => {
+                    let text = match count {
+                        1 => "1 epic isn't shown".into(),
+                        count => format!("{count} epics aren't shown"),
+                    };
+                    let detail = "Jira doesn't share whether this board shows its epics as cards.";
+                    add(text, detail, false, Some(Action::ShowEpics));
+                }
+                Note::OnlyCopiedSpaces => {
+                    let text = "Only the spaces you copied are here";
+                    add(text.into(), "", false, None);
+                }
+                Note::NotCopied { count } => {
+                    let text = match count {
+                        1 => "1 work item isn't copied yet".into(),
+                        count => format!("{count} work items aren't copied yet"),
+                    };
+                    add(text, "", false, None);
+                }
+                Note::HiddenValues { field } => {
+                    let detail = "Jira can find an old value of a field that a work item doesn't \
+                                  show any more. Jirst can't see those.";
+                    let text = format!("A filter looks at {field}. A few cards can differ.");
+                    add(text, detail, false, None);
+                }
+            }
+        }
+        lines
+    }
+
+    fn toggle_column(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.change_view(
+            |view| {
+                let collapsed = &mut view.collapsed_columns;
+                match collapsed.iter().position(|it| it == name) {
+                    Some(at) => drop(collapsed.remove(at)),
+                    None => collapsed.push(name.into()),
+                }
+            },
+            cx,
+        );
+    }
+
+    fn button(&self, action: Action, cx: &mut Context<Self>) -> Button {
+        // The last one is for screen readers, where a button stands on its own.
+        let (id, label, name) = match action {
+            Action::TryAgain => ("try-again", "Try again", "Try again"),
+            Action::OpenInBrowser => ("open-in-browser", "Open in browser", "Open in browser"),
+            Action::ShowEpics => ("show-epics", "Show them", "Show epics"),
+            Action::ShowFinished => ("show-finished", "Show", "Show finished work items"),
+        };
+        let act = cx.listener(move |this, _, _, cx| this.act(action, cx));
+        let button = Button::new(id).label(label);
+        button.accessibility_label(name).on_click(act)
+    }
+
+    /// In a line of small text.
+    fn small_button(&self, action: Action, cx: &mut Context<Self>) -> Button {
+        self.button(action, cx).link().xsmall()
+    }
+
+    fn empty(&self, nothing: Nothing, cx: &mut Context<Self>) -> AnyElement {
+        let header = EmptyHeader::new()
+            .title(EmptyTitle::new().child(nothing.title))
+            .description(EmptyDescription::new().child(nothing.text));
+        let buttons = nothing.actions.iter().map(|action| match action {
+            Action::OpenInBrowser => self.button(*action, cx).link(),
+            _ => self.button(*action, cx),
+        });
+        let buttons: Vec<_> = buttons.collect();
+        Empty::new()
+            .header(header)
+            .when(!buttons.is_empty(), |empty| {
+                let buttons = h_flex().justify_center().gap_2().children(buttons);
+                empty.content(EmptyContent::new().child(buttons))
+            })
+            .into_any_element()
+    }
+
+    /// Name, end and goal of the active sprints.
+    fn sprints(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let settings = self.open.as_ref()?.settings.as_ref()?;
+        if settings.active_sprints.is_empty() {
+            return None;
+        }
+        let muted = cx.roles().text_muted;
+        let today = Local::now().date_naive();
+        let lines = settings.active_sprints.iter().map(|sprint| {
+            let end = sprint.end.map(|end| end.with_timezone(&Local).date_naive());
+            let goal = sprint.goal.as_deref().unwrap_or_default().trim();
+            h_flex()
+                .id(("sprint", sprint.id))
+                .gap_2()
+                .text_sm()
+                .child(
+                    div()
+                        .max_w(px(320.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name("name", sprint.name.clone())),
+                )
+                .children(end.map(|end| {
+                    div()
+                        .flex_shrink_0()
+                        .text_color(muted)
+                        .child(days_left(end, today))
+                }))
+                .when(!goal.is_empty(), |line| {
+                    let goal = name("goal", goal.replace('\n', " "));
+                    let goal = div().flex_1().min_w_0().ml_2().child(goal);
+                    line.child(goal.text_color(muted))
+                })
+                .test_support()
+        });
+        let lines = v_flex()
+            .flex_shrink_0()
+            .px_4()
+            .pb_2()
+            .gap_1()
+            .children(lines);
+        Some(lines.into_any_element())
+    }
+
+    /// Below the cards, because lines come and go, and a card must not move under the pointer.
+    fn note_lines(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let notes = self.notes(Utc::now());
+        if notes.is_empty() {
+            return None;
+        }
+        let roles = cx.roles();
+        let lines = notes.into_iter().enumerate().map(|(at, note)| {
+            let icon = match note.is_problem {
+                true => Icon::new(IconName::TriangleAlert).text_color(roles.warning),
+                false => Icon::new(IconName::Info),
+            };
+            let detail = SharedString::from(note.detail);
+            h_flex()
+                .max_w_full()
+                .gap_1p5()
+                .child(
+                    h_flex()
+                        .id(("note", at))
+                        .min_w_0()
+                        .role(Role::Note)
+                        .aria_label(note.text.clone())
+                        .aria_description(detail.clone())
+                        .gap_1p5()
+                        .child(icon.size_3().flex_shrink_0())
+                        .child(div().min_w_0().truncate().child(note.text))
+                        .when(!detail.is_empty(), |line| {
+                            line.tooltip(move |window, cx| {
+                                Tooltip::new(detail.clone()).build(window, cx)
+                            })
+                        })
+                        .test_support(),
+                )
+                .children(note.action.map(|action| self.small_button(action, cx)))
+        });
+        let lines = h_flex()
+            .flex_shrink_0()
+            .flex_wrap()
+            .px_4()
+            .pb_2()
+            .gap_x_4()
+            .gap_y_1()
+            .text_xs()
+            .text_color(roles.text_muted)
+            .children(lines);
+        Some(lines.into_any_element())
+    }
+
+    fn columns(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.open.as_ref()?;
+        let count = open.board.as_ref()?.columns.len();
+        let columns = (0..count).filter_map(|at| self.column(at, cx));
+        let columns: Vec<_> = columns.collect();
+        let row = h_flex()
+            .id("columns")
+            .size_full()
+            .items_stretch()
+            .overflow_x_scroll()
+            // The wheel belongs to the column under the pointer. Shift turns it sideways.
+            .restrict_scroll_to_axis()
+            .track_scroll(&open.scroll)
+            .px_4()
+            .pb_4()
+            .gap_2()
+            .children(columns);
+        // Always there, because at rest nothing else shows that there are more columns.
+        let scrollbar = Scrollbar::horizontal(&open.scroll)
+            .id("sideways")
+            .mode(ScrollbarMode::Always)
+            .viewport_from_layout();
+        let area = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(row)
+            .child(div().absolute().inset_0().child(scrollbar));
+        Some(area.into_any_element())
+    }
+
+    fn column(&self, at: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.open.as_ref()?;
+        let board = open.board.as_ref()?;
+        let (head, settings) = (&board.columns[at], open.settings.as_ref()?.columns.get(at)?);
+        let is_filtered = head.shown != head.total;
+        let broken = match head.limit {
+            board::Limit::Fine => None,
+            _ => {
+                let limit = Limit {
+                    min: settings.min.map(|min| min as usize),
+                    max: settings.max.map(|max| max as usize),
+                };
+                limit.broken_by(head.counted)
+            }
+        };
+        // A limit can count sub-tasks too, which are in the cards of their parents.
+        let count = match &broken {
+            Some(_) if !is_filtered => head.counted,
+            _ => head.shown,
+        };
+        let total = is_filtered.then_some(head.total);
+        let is_collapsed = open.view.collapsed_columns.contains(&head.name);
+        let (icon, label) = match is_collapsed {
+            true => (IconName::ChevronsLeftRight, "Expand"),
+            false => (IconName::ChevronsRightLeft, "Collapse"),
+        };
+        let title = SharedString::from(head.name.clone());
+        let to_toggle = head.name.clone();
+        let toggle = Button::new("collapse")
+            .ghost()
+            .small()
+            .icon(Icon::new(icon).text_color(cx.roles().text_muted))
+            .tooltip(label)
+            .accessibility_label(format!("{label} {title}"))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_column(&to_toggle, cx)));
+        let trough = column(cx).id(("column", at)).h_full();
+        if is_collapsed {
+            let count = count_text(count, total, broken.as_deref());
+            let header = v_flex()
+                .id("header")
+                .role(Role::Heading)
+                .aria_label(format!("{title}: {count}"))
+                .px_2()
+                .gap_1()
+                .text_xs()
+                .child(
+                    h_flex().h_8().justify_end().mr_neg_1().child(
+                        div()
+                            // The column would take this click too.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(toggle),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("name")
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_clamp(4)
+                        .text_ellipsis()
+                        .child(title.clone())
+                        .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx)),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .text_color(cx.roles().text_muted)
+                        .when(broken.is_some(), |line| {
+                            let icon = Icon::new(IconName::TriangleAlert);
+                            line.text_color(cx.roles().warning)
+                                .child(icon.size_3().flex_shrink_0())
+                        })
+                        .child(div().min_w_0().child(count)),
+                )
+                .test_support();
+            let name = head.name.clone();
+            let trough = trough
+                .w(px(COLLAPSED))
+                .flex_shrink_0()
+                .hover(|trough| trough.bg(cx.roles().hover))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_column(&name, cx)))
+                .child(header);
+            return Some(trough.test_support().into_any_element());
+        }
+        let header = ColumnHeader::new(title.clone(), count)
+            .total(total)
+            .broken(broken)
+            .action(toggle);
+        let state = open.columns.get(at)?.list.clone();
+        let cards = list(
+            state.clone(),
+            cx.processor(move |this, card: usize, _, cx| this.card(at, card, cx)),
+        );
+        let is_last = at + 1 == board.columns.len();
+        let hidden = (is_last && board.hidden_done > 0).then(|| {
+            let text = hidden_text(board.hidden_done);
+            h_flex()
+                .flex_shrink_0()
+                .px_2p5()
+                .py_1()
+                .gap_1p5()
+                .text_xs()
+                .text_color(cx.roles().text_muted)
+                .child(
+                    div()
+                        .id("hidden")
+                        .role(Role::Note)
+                        .aria_label(text.clone())
+                        .child(text)
+                        .test_support(),
+                )
+                .child(self.small_button(Action::ShowFinished, cx))
+        });
+        let trough = trough
+            .flex_1()
+            .min_w(px(240.))
+            .max_w(px(320.))
+            .child(header)
+            .child(
+                div()
+                    .id("cards")
+                    .role(Role::List)
+                    .aria_label(title)
+                    .flex_1()
+                    .min_h_0()
+                    .child(cards.size_full().p_0p5())
+                    .vertical_scrollbar(&state),
+            )
+            .children(hidden)
+            .test_support();
+        Some(trough.into_any_element())
+    }
+
+    fn card(&self, column: usize, at: usize, cx: &mut Context<Self>) -> AnyElement {
+        let found = self.open.as_ref().and_then(|open| {
+            let card = open.columns.get(column)?.cards.get(at)?;
+            let (index, names) = (self.index.as_ref()?, self.names.as_ref()?);
+            Some((
+                open,
+                card.id,
+                card::content(card, index, names, &self.site)?,
+            ))
+        });
+        // Gone from the index a moment before the board is worked out again.
+        let Some((open, id, content)) = found else {
+            return div().into_any_element();
+        };
+        let state = match open.selected == Some(id) {
+            true => CardState::Open,
+            false => CardState::Rest,
+        };
+        let card = Card::new(content)
+            .state(state)
+            .expanded(open.expanded.contains(&id))
+            .selected_subtask(open.selected)
+            .on_click(cx.listener(move |this, _, _, cx| this.select(Some(id), cx)))
+            .on_expand(cx.listener(move |this, _, _, cx| {
+                if let Some(open) = &mut this.open
+                    && !open.expanded.remove(&id)
+                {
+                    open.expanded.insert(id);
+                }
+                cx.notify();
+            }))
+            .on_subtask(cx.listener(|this, id, _, cx| this.select(Some(*id), cx)));
+        div().pb_1p5().child(card).into_any_element()
+    }
+}
+
+fn hidden_text(count: usize) -> String {
+    match count {
+        1 => "1 finished item hidden".into(),
+        count => format!("{} finished items hidden", thousands(count as u64)),
+    }
+}
+
+/// How long a sprint still takes, in the days of this computer's calendar.
+fn days_left(end: NaiveDate, today: NaiveDate) -> String {
+    match (end - today).num_days() {
+        1 => "1 day left".into(),
+        0 => "Ends today".into(),
+        -1 => "Should have ended yesterday".into(),
+        days @ 2.. => format!("{days} days left"),
+        days => format!("Should have ended {} days ago", -days),
+    }
+}
+
+impl Render for BoardArea {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(open) = &mut self.open
+            && open.board.is_some()
+            && let Some(opened) = open.opened.take()
+            && env::var_os("JIRST_TIMING").is_some()
+        {
+            window.on_next_frame(move |_, _| {
+                println!("board drawn after {} ms", opened.elapsed().as_millis());
+            });
+        }
+        let body = match self.nothing() {
+            Some(nothing) => Some(self.empty(nothing, cx)),
+            None => self.columns(cx),
+        };
+        v_flex()
+            .size_full()
+            .children(self.sprints(cx))
+            .child(v_flex().flex_1().min_h_0().children(body))
+            .children(self.note_lines(cx))
+    }
+}

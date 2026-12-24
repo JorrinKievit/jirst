@@ -14,6 +14,8 @@ icon_assets!(
         Bookmark,
         Bug,
         ChevronsDown,
+        ChevronsLeftRight,
+        ChevronsRightLeft,
         ChevronsUp,
         CornerDownRight,
         Equal,
@@ -44,5 +46,35 @@ impl AssetSource for AppAssets {
         let mut paths = Assets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A missing icon draws nothing, without an error.
+    #[test]
+    fn every_icon_is_there() {
+        for source in [
+            include_str!("board.rs"),
+            include_str!("board/card.rs"),
+            include_str!("sample.rs"),
+            include_str!("shell.rs"),
+            include_str!("ui.rs"),
+        ] {
+            for rest in source.split("IconName::").skip(1) {
+                let end = rest.find(|c: char| !c.is_alphanumeric());
+                let mut path = String::from("icons/");
+                for (at, c) in rest[..end.unwrap()].char_indices() {
+                    if at > 0 && (c.is_uppercase() || c.is_numeric()) {
+                        path.push('-');
+                    }
+                    path.push(c.to_ascii_lowercase());
+                }
+                path += ".svg";
+                assert!(AppAssets.load(&path).unwrap().is_some(), "{path}");
+            }
+        }
     }
 }

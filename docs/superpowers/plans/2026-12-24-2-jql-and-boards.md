@@ -469,15 +469,15 @@ Lane order: assignees and spaces by name with "Unassigned" last; epics and stori
 
 ### Task 4: The board on screen (B13)
 
-**Files:** Create `crates/app/src/board.rs`, `crates/app/src/board/card.rs`. Modify `crates/app/src/shell.rs`
+**Files:** Create `crates/app/src/board.rs`, `crates/app/src/board/{card,tests}.rs`. Modify `crates/app/src/{shell,ui,testing}.rs`, `crates/core/src/{store,sync,jql/bind}.rs`, `crates/core/examples/make_site.rs`
 
 **Interfaces:**
 - Consumes: `build`, `SyncHandle::open_board`, `SyncEvent::BoardChanged`, `Store::board_settings`, `Index`, the card and column styles of B09.
-- Produces: `BoardArea` with `pub fn open(&mut self, board_id: &str, cx: &mut Context<Self>)`, `pub fn board(&self) -> Option<&Board>`, `pub fn change_view(&mut self, change: impl FnOnce(&mut BoardView), cx: &mut Context<Self>)`, `pub fn select(&mut self, card: Option<u64>, cx: &mut Context<Self>)` and `BoardEvent::Selected(u64)`. Plan 3 opens the work item panel from it.
+- Produces: `BoardArea` with `pub fn open(&mut self, board_id: &str, cx: &mut Context<Self>)`, `pub fn board(&self) -> Option<&Board>`, `pub fn change_view(&mut self, change: impl FnOnce(&mut BoardView), cx: &mut Context<Self>)`, `pub fn select(&mut self, card: Option<u64>, cx: &mut Context<Self>)` and `BoardEvent::Selected(u64)`. Plan 3 opens the work item panel from it. `BoardEvent::Watch` goes to `SyncHandle::open_board`, because `Shell` has the handle. `LocalCopy` in `shell.rs` is the store that both use, and closing it waits for whoever is reading the index.
 
 Skills: `emil-design-foundations`, `emil-surfaces`, `emil-performance`, `emil-ui-polish`, `emil-break-ui`, `emil-fix-layout-shift`.
 
-- [ ] **Step 1: Write the failing screen tests.** They fill a store and send `SyncEvent`s by hand, as the tests of `Shell` do now.
+- [x] **Step 1: Write the failing screen tests.** They fill a store and send `SyncEvent`s by hand, as the tests of `Shell` do now.
 
 | Test | Asserts |
 |---|---|
@@ -488,7 +488,7 @@ Skills: `emil-design-foundations`, `emil-surfaces`, `emil-performance`, `emil-ui
 | `follows_a_release` | a version is released in the store, `ReferencesChanged` comes in, and the card with that version disappears |
 | `release_found_by_another_board` | A's refresh stores a release while B is open, and the card disappears from B |
 | `changes_while_loading` | a `WorkItemsChanged` that comes in while the index loads is on the board once it is loaded |
-| `during_the_first_copy` | cards that are in show; above them "Still copying work items. Some cards may be missing." until the first copy is done |
+| `during_the_first_copy` | cards that are in show; below them "Still copying work items. Some cards may be missing." until the first copy is done |
 | `empty_boards_say_why` | no active sprint: "No active sprint"; no work items: "No work items on this board"; `NeedsJira` for the board's own filter: "Waiting for Jira to answer this board's filter", and offline "Jira has to answer this board's filter, and there is no connection"; `Refused`: "Jira doesn't accept this board's filter" with its message |
 | `notes_are_visible` | "Jira answered part of this board 5 min ago" with the part in the tooltip, "Jira doesn't share which cards are in the backlog, so they are all here", "3 epics aren't shown" with "Show them", "Only the spaces you copied are here", "4 work items aren't copied yet", "Waiting for Jira to answer a filter" and "Jira doesn't accept a filter", both with the query in the tooltip. `BoardFailed` with stored settings: "Jirst couldn't refresh this board. It may be out of date." with the reason in the tooltip and "Try again", until the next `BoardChanged` |
 | `limits_are_not_only_colour` | a column over its limit reads "5, max 4" for a screen reader and on screen |
@@ -496,17 +496,17 @@ Skills: `emil-design-foundations`, `emil-surfaces`, `emil-performance`, `emil-ui
 | `thousands_of_cards` | with 10,000 cards, only cards near the visible part are drawn |
 | `switching_twice_fast` | opening A, B and A again ends on A, and a late `BoardChanged` for B doesn't change the screen |
 
-- [ ] **Step 2: Load the index** on a background thread at start, then keep it in `Shell`. Collect the keys of every `WorkItemsChanged` that comes in while it loads, and reload them right after. After that, on `WorkItemsChanged` reload those keys, and rebuild at most every 100 ms. On `ReferencesChanged` load `Names` again and rebuild. Rebuild every minute too, because "last 24 hours" moves.
+- [x] **Step 2: Load the index** on a background thread at start, then keep it in `BoardArea`, the only one that uses it so far. Collect the keys of every `WorkItemsChanged` that comes in while it loads, and reload them right after. After that, on `WorkItemsChanged` reload those keys, and rebuild at most every 100 ms. On `ReferencesChanged` load `Names` again and rebuild. Rebuild every minute too, because "last 24 hours" moves.
 
-- [ ] **Step 3: Build the board.** Column names stay in view while you scroll down, with their count ("7", or "3 of 7" while filtering). Columns are at least 240 px wide and the board scrolls sideways. A column can be collapsed. Each column is a virtual list. A card shows summary, parent, then work type, priority, key and assignee, as in Jira. Summaries wrap to at most 4 lines. A card with sub-tasks shows "1 of 3 done", which opens the list in the card. Scrum boards show the sprint's name, goal and days left. A click selects a card. A click on the key opens the work item in the browser.
+- [x] **Step 3: Build the board.** Column names stay in view while you scroll down, with their count ("7", or "3 of 7" while filtering). Columns are at least 240 px wide and the board scrolls sideways. A column can be collapsed. Each column is a virtual list. A card shows summary, parent, then work type, key, priority and assignee, as in Jira. The lines about the board are below the columns, so a line that comes in never moves a card. Summaries wrap to at most 4 lines. A card with sub-tasks shows "1 of 3 done", which opens the list in the card. Scrum boards show the sprint's name, goal and days left. A click selects a card. A click on the key opens the work item in the browser.
 
-- [ ] **Step 4: Connect sync.** `open` draws from the store first. With stored settings it calls `open_board` only after the first build, because `asks` is empty before that and answers outside `asks` are deleted. Without stored settings it calls `open_board` at once. When a build gives other `asks` or `spaces`, call it again. Forget the failure of an earlier visit: sync says `BoardFailed` again if it still fails. `BoardChanged` for the open board loads its settings, its answers and `Names`, and rebuilds. For another board it does nothing.
+- [x] **Step 4: Connect sync.** `open` draws from the store first. With stored settings it calls `open_board` only after the first build, because `asks` is empty before that and answers outside `asks` are deleted. Without stored settings it calls `open_board` at once. When a build gives other `asks` or `spaces`, call it again. Forget the failure of an earlier visit: sync says `BoardFailed` again if it still fails. `BoardChanged` for the open board loads its settings, its answers and `Names`, and rebuilds. For another board it does nothing.
 
-- [ ] **Step 5: Try it on Windows** with the test site and with `make_site`: all five boards, light and dark, 900 px and full width. Compare the cards per column with what the API gives for each board. Change a status with `scripts/test-jira.sh` and see the card move within 20 seconds.
+- [x] **Step 5: Try it on Windows** with the test site and with `make_site`: all five boards, light and dark, 900 px and full width. Compare the cards per column with what the API gives for each board. Change a status with `scripts/test-jira.sh` and see the card move within 20 seconds.
 
-- [ ] **Step 6: Measure** with `make_site` and `JIRST_TIMING=1`, which also prints the time from opening a board to its first frame. Write the debug numbers here. The release build is measured at the end of part 1.
+- [x] **Step 6: Measure** with `make_site` and `JIRST_TIMING=1`, which also prints the time from opening a board to its first frame. Debug build on Windows, from the click to the first frame: 97 to 193 ms for a board of 10,000 cards, 14 to 31 ms for the boards of the test site. The board that opens at start waits for the index: about 570 ms with 10,000 cards, 63 ms on the test site. The release build is measured at the end of part 1.
 
-- [ ] **Step 7: Commit:** `feat: boards`. Set F016, F017 and F018 to `done`.
+- [x] **Step 7: Commit:** `feat: boards`. Set F016, F017 and F018 to `done`.
 
 ---
 

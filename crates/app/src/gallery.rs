@@ -28,12 +28,13 @@ use gpui_kit::{
 
 use crate::{
     assets::LOGO,
+    board::card::{Card, CardContent, CardState, Subtask},
     sample::{PEOPLE, SampleBoard},
     sign_in::title,
     theme::{ActiveRoles, contrast, lifted_shadow, raised_shadow},
     ui::{
-        Card, CardContent, CardState, ColumnHeader, Limit, Lozenge, Priority, READING,
-        StatusCategory, TIGHT, WorkType, chosen, column, person, problem, section, wrong,
+        ColumnHeader, Limit, Lozenge, Priority, READING, StatusCategory, TIGHT, WorkType, chosen,
+        column, person, problem, section, wrong,
     },
 };
 
@@ -248,17 +249,10 @@ impl Gallery {
             ("Sub-task", WorkType::Subtask),
             ("Any other", WorkType::Other),
         ];
-        let priorities = [
-            Priority::Highest,
-            Priority::High,
-            Priority::Medium,
-            Priority::Low,
-            Priority::Lowest,
-        ];
         let named =
             |icon: Icon, name: &'static str| h_flex().gap_2().text_sm().child(icon).child(name);
         let types = types.map(|(name, kind)| named(kind.icon(cx), name));
-        let priorities = priorities.map(|priority| named(priority.icon(cx), priority.name()));
+        let priorities = Priority::ALL.map(|priority| named(priority.icon(cx), priority.name()));
         v_flex()
             .gap_8()
             .child(group("Corners", cx).child(wrap(radii)))
@@ -419,10 +413,12 @@ impl Gallery {
             key: key.into(),
             summary: summary.into(),
             work_type: WorkType::Story,
-            priority: Priority::Medium,
+            priority: Some((Priority::Medium, "Medium".into())),
             assignee: Some(PEOPLE[0].into()),
             parent: Some((WorkType::Epic, "Tickets on your phone".into())),
             is_done: false,
+            href: None,
+            subtasks: Vec::new(),
         };
         let short = |key| content(key, "Buy a return ticket in one go");
         let done = CardContent {
@@ -431,9 +427,21 @@ impl Gallery {
         };
         let bare = CardContent {
             work_type: WorkType::Other,
+            priority: None,
             assignee: None,
             parent: None,
             ..short("FERRY-6")
+        };
+        let with_subtasks = |key| CardContent {
+            subtasks: [("FERRY-31", true), ("FERRY-32", false)]
+                .map(|(key, is_done)| Subtask {
+                    id: 0,
+                    key: key.into(),
+                    summary: LONG.into(),
+                    is_done,
+                })
+                .into(),
+            ..short(key)
         };
         let cards = [
             ("At rest", Card::new(short("FERRY-1"))),
@@ -457,6 +465,11 @@ impl Gallery {
             ),
             ("Done", Card::new(done)),
             ("Nothing filled in", Card::new(bare)),
+            ("Sub-tasks", Card::new(with_subtasks("FERRY-8"))),
+            (
+                "Sub-tasks, open",
+                Card::new(with_subtasks("FERRY-9")).expanded(true),
+            ),
             ("Long", Card::new(content("LONGSPACEKEY-1234567", LONG))),
         ];
         let cards = cards.map(|(name, card)| {
@@ -471,9 +484,22 @@ impl Gallery {
         let long = "Waiting for the harbour master to answer";
         let headers = [
             ("Without a limit", ColumnHeader::new("To do", 1204)),
-            ("Too many", ColumnHeader::new("In progress", 8).limit(limit)),
-            ("Too few", ColumnHeader::new("In review", 1).limit(limit)),
-            ("Long", ColumnHeader::new(long, 8).limit(limit)),
+            (
+                "Too many",
+                ColumnHeader::new("In progress", 8).broken(limit.broken_by(8)),
+            ),
+            (
+                "Too few",
+                ColumnHeader::new("In review", 1).broken(limit.broken_by(1)),
+            ),
+            (
+                "While filtering",
+                ColumnHeader::new("Done", 3).total(Some(7)),
+            ),
+            (
+                "Long",
+                ColumnHeader::new(long, 8).broken(limit.broken_by(8)),
+            ),
         ];
         let headers = headers.map(|(name, header)| {
             cell(name, cx)

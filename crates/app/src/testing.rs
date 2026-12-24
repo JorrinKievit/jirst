@@ -89,6 +89,15 @@ impl<'a> TestApp<'a> {
 
     /// Signed in, with these spaces and boards in the local copy. Jira refuses every new token.
     pub fn signed_in(cx: &'a mut TestAppContext, references: Vec<Reference>) -> TestApp<'a> {
+        TestApp::with_copy(cx, references, |_| {})
+    }
+
+    /// Like `signed_in`, with more in the local copy.
+    pub fn with_copy(
+        cx: &'a mut TestAppContext,
+        references: Vec<Reference>,
+        fill: impl FnOnce(&mut Store),
+    ) -> TestApp<'a> {
         let dir = tempfile::tempdir().unwrap();
         let secrets = Memory::default();
         let session = remember(&dir, &secrets);
@@ -99,6 +108,8 @@ impl<'a> TestApp<'a> {
                 .replace_references(kind, &some.cloned().collect::<Vec<_>>())
                 .unwrap();
         }
+        fill(&mut store);
+        drop(store);
         TestApp::start(cx, dir, secrets, |_| Err(ApiError::SignIn.into()))
     }
 
@@ -148,8 +159,13 @@ impl<'a> TestApp<'a> {
     }
 
     pub fn start_again(&mut self) {
-        (self.handle, self.jirst) = open(self.cx, &self.services);
+        self.start_without_settling();
         self.settle();
+    }
+
+    /// Before anything that runs in the background is done.
+    pub fn start_without_settling(&mut self) {
+        (self.handle, self.jirst) = open(self.cx, &self.services);
     }
 
     pub fn window<R>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
@@ -163,6 +179,12 @@ impl<'a> TestApp<'a> {
     pub fn click(&mut self, id: impl Into<SharedString>) {
         let id = id.into();
         self.window(|window, cx| window.click(id, cx));
+        self.settle();
+    }
+
+    /// Lets time pass, also for timers.
+    pub fn wait(&mut self, time: std::time::Duration) {
+        self.cx.executor().advance_clock(time);
         self.settle();
     }
 

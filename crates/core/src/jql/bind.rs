@@ -45,10 +45,12 @@ pub struct Names {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct WorkType<'a> {
+pub struct WorkType<'a> {
     pub id: &'a str,
     /// What the screen calls it now. Old work items can have another name for it.
     pub name: &'a str,
+    /// Jira's own name, whatever language the site is in. The others have the name they got.
+    pub jql_name: &'a str,
     pub is_subtask: bool,
     pub is_epic: bool,
 }
@@ -170,19 +172,40 @@ impl Names {
     }
 
     pub(crate) fn work_types(&self) -> impl Iterator<Item = WorkType<'_>> {
-        self.work_types.all.iter().map(|it| WorkType {
-            id: &it.id,
-            name: &it.shown,
-            is_subtask: is_subtask(it),
-            is_epic: it.json["hierarchyLevel"] == 1,
+        self.work_types.all.iter().map(work_type)
+    }
+
+    pub fn work_type(&self, id: &str) -> Option<WorkType<'_>> {
+        self.work_types.by_id(id).map(work_type)
+    }
+
+    /// From 0 for the highest to 4 for the lowest. Goes by Jira's icon, because sites rename
+    /// priorities, and by the place in the list for icons of their own.
+    pub fn priority_level(&self, id: &str) -> Option<usize> {
+        let icon = self.priorities.by_id(id)?.json["iconUrl"].as_str();
+        let icon = icon.and_then(|url| url.rsplit('/').next()?.split(['.', '_']).next());
+        Some(match icon {
+            Some("highest" | "blocker") => 0,
+            Some("high" | "critical" | "major") => 1,
+            Some("medium") => 2,
+            Some("low" | "minor") => 3,
+            Some("lowest" | "trivial") => 4,
+            _ => match self.priorities.all.len() - 1 {
+                0 => 2,
+                last => (self.priority_place(id)? * 4 + last / 2) / last,
+            },
         })
+    }
+
+    /// Whether Jira counts this status as done.
+    pub fn is_done(&self, status: &str) -> bool {
+        self.statuses.by_id(status).is_some_and(is_done)
     }
 
     /// The ids of the statuses that Jira counts as done.
     pub(crate) fn done_statuses(&self) -> impl Iterator<Item = &str> {
         let all = self.statuses.all.iter();
-        let done = all.filter(|it| it.json["statusCategory"]["key"] == "done");
-        done.map(|it| &*it.id)
+        all.filter(|it| is_done(it)).map(|it| &*it.id)
     }
 
     /// The place in Jira's list, which starts with the highest.
@@ -930,6 +953,20 @@ const LISTS: [&str; 9] = [
 
 fn is_subtask(work_type: &Thing) -> bool {
     work_type.json["subtask"] == true
+}
+
+fn is_done(status: &Thing) -> bool {
+    status.json["statusCategory"]["key"] == "done"
+}
+
+fn work_type(it: &Thing) -> WorkType<'_> {
+    WorkType {
+        id: &it.id,
+        name: &it.shown,
+        jql_name: &it.name,
+        is_subtask: is_subtask(it),
+        is_epic: it.json["hierarchyLevel"] == 1,
+    }
 }
 
 fn text(value: &Value) -> Option<&str> {

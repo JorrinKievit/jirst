@@ -110,8 +110,10 @@ Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
 
 - **Button**: one `primary` per screen. Next to it the default one. `ghost` for tools and filters, with `chosen()` for one that can be on, `danger` only to confirm deleting. An icon alone gets a tooltip. Not for opening a web page, because it looks like something will change: use GPUI Kit's `Link`.
 - **Input**: always a label above it, or `aria_label` in a toolbar. Wrong: `wrong()` for the edge, and a sentence that says how to fix it. Off: `sunken` background, `line` edge and `text_muted`, because GPUI Kit's own looks like another kind of input.
-- **Card**: the summary first, then the parent, then work type, key, priority and assignee, as in Jira. `Open` is the one in the panel, `Lifted` is in the hand, and `focused` is the keyboard, which can be on an open card too. Not for things outside a board, because it looks like something you can drag: use a row, as for child items.
-- **ColumnHeader**: name and count. The limit only shows when it is broken, with an icon. Not for other headings: use `section`.
+- **Card**: in [card.rs](crates/app/src/board/card.rs). The summary first, at most 4 lines, then the parent, the sub-tasks behind "1 of 3 done", and work type, key, priority and assignee, as in Jira. The key is a link to Jira, without the colour of a link, because every card has one. `Open` is the one in the panel, `Lifted` is in the hand, and `focused` is the keyboard, which can be on an open card too. Not for things outside a board, because it looks like something you can drag: use a row, as for child items.
+- **ColumnHeader**: name and count: "7", or "3 of 7" while a filter hides some. The limit only shows when it is broken, with an icon: "5, max 4". Not for other headings: use `section`.
+- **A line about the board**: small muted text with an icon, below the columns. What differs from Jira gets `Info`, what is wrong gets `TriangleAlert` in `warning`. A tooltip explains, and a link button at the end solves it. Below, because lines come and go while you work, and a card must not move under the pointer.
+- **Nothing to show**: a title that says what is going on, one sentence about what happens next, and a button only if it helps.
 - **name**: a name on one line, with a tooltip when it may be cut off.
 - **Lozenge**: a status. Not for labels or counts, because its colours mean "To do", "In progress" and "Done": use small muted text.
 - **WorkType, Priority**: icons from Lucide, 2 pixel lines. Show the parent with its own work type, because a Sub-task has a Story above it. A work type we don't know gets a grey square, never a wrong icon.
@@ -128,5 +130,7 @@ A J made of cards on a board. The light card is the one being moved. The source 
   - Chosen: cards in troughs, with petrol as accent.
   - Rejected: no cards, only lines between work items, with rust as accent. It read as a list, nothing looked draggable, and rust next to red bugs and high priorities looked like an error.
   - Rejected: the key first, no parent, black as accent. It fits a third more on the screen, but Jira puts the summary first, and the open card was hard to find.
+- **Collapsed column**: 96 pixels wide with its name on up to 4 lines. Jira turns the name on its side, which GPUI can't draw and which is hard to read.
+- **Sideways scrollbar of the board**: always visible. Every other scrollbar only shows while scrolling, but nothing else says that there are more columns.
 - **Petrol**: the only hue that stays away from all colours with a meaning: red, amber, green, blue and purple. It is also not Jira's blue.
 - **Native title bar**: windows behave as people expect. The app starts below it.

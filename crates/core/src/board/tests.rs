@@ -939,3 +939,34 @@ fn big_board_in_time() {
     println!("built in {:?}, and mostly in {:?}", times[0], times[10]);
     assert!(times[0].as_millis() < 20, "{:?}", times[0]);
 }
+
+#[test]
+fn priority_levels() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store_at(dir.path());
+    let icon = |name: &str| format!("https://example.atlassian.net/images/icons/priorities/{name}");
+    let mut levels = |all: &[(&str, &str)]| -> Vec<usize> {
+        let all = all.iter().map(|(id, icon)| Reference {
+            kind: RefKind::Priority,
+            id: id.to_string(),
+            name: "x".into(),
+            json: json!({"iconUrl": icon}),
+        });
+        let all: Vec<_> = all.collect();
+        store.replace_references(RefKind::Priority, &all).unwrap();
+        let names = Names::load(&store, "me").unwrap();
+        let levels = all.iter().map(|it| names.priority_level(&it.id).unwrap());
+        levels.collect()
+    };
+    // Jira's icons, whatever the place in the list.
+    let jira = [
+        ("5", &*icon("lowest.svg")),
+        ("1", &icon("highest_new.svg")),
+        ("3", &icon("medium.png")),
+        ("7", &icon("critical.svg")),
+    ];
+    assert_eq!(levels(&jira), [4, 0, 2, 1]);
+    // Their own icons.
+    assert_eq!(levels(&[("1", ""), ("2", ""), ("3", "")]), [0, 2, 4]);
+    assert_eq!(levels(&[("1", "")]), [2]);
+}

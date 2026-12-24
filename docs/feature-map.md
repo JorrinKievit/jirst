@@ -47,9 +47,9 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 
 | ID | Feature | Part | Source | Status | Jira help |
 |---|---|---|---|---|---|
-| F016 | Kanban board with columns and statuses | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-jira-software-board/) |
-| F017 | Active sprints on a scrum board | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-active-sprints/) |
-| F018 | Column limits | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-columns/) |
+| F016 | Kanban board with columns and statuses | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-jira-software-board/) |
+| F017 | Active sprints on a scrum board | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-active-sprints/) |
+| F018 | Column limits | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-columns/) |
 | F019 | Custom filters | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-quick-filters/) |
 | F020 | Assignee, epic, label and work type filters | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/show-or-hide-issues-on-your-board/) |
 | F021 | Swimlanes, including JQL | 1 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-swimlanes/) |

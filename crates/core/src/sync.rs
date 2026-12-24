@@ -150,6 +150,11 @@ pub fn chosen_spaces(store: &Store) -> Result<Option<Vec<String>>, StoreError> {
     }
 }
 
+/// Whether the first copy is complete. Until then work items can be missing.
+pub fn is_copied(store: &Store) -> Result<bool, StoreError> {
+    Ok(store.setting(FIRST_COPY_DONE)?.is_some())
+}
+
 /// The query for all work items on a site. Jira refuses queries without any restriction.
 pub const EVERYTHING: &str = "created >= \"1970-01-02\"";
 
