@@ -248,19 +248,57 @@ impl Client {
         reference(RefKind::Sprint, json)
     }
 
-    /// The queries that a board adds to its filter: its sub-filter and its custom filters.
-    pub fn board_queries(&self, board_id: &str) -> Result<Vec<String>, ApiError> {
-        let board = format!("/rest/agile/1.0/board/{board_id}");
-        let configuration = self.get(&format!("{board}/configuration"), &[])?;
-        let filters = self.pages(&format!("{board}/quickfilter"), "values", 50, &[])?;
-        let queries = filters.iter().map(|filter| &filter["jql"]);
-        let queries = [&configuration["subQuery"]["query"]]
-            .into_iter()
-            .chain(queries);
-        Ok(queries
-            .filter_map(Value::as_str)
-            .map(String::from)
-            .collect())
+    /// The kind, filter, columns and limits of a board.
+    pub(crate) fn board_configuration(&self, id: &str) -> Result<Value, ApiError> {
+        self.get(&format!("/rest/agile/1.0/board/{id}/configuration"), &[])
+    }
+
+    pub(crate) fn custom_filters(&self, board_id: &str) -> Result<Vec<Value>, ApiError> {
+        let path = format!("/rest/agile/1.0/board/{board_id}/quickfilter");
+        self.pages(&path, "values", 50, &[])
+    }
+
+    /// What a team-managed space has turned on. Jira gives an error for other boards.
+    pub(crate) fn board_features(&self, id: &str) -> Result<Vec<Value>, ApiError> {
+        let mut answer = self.get(&format!("/rest/agile/1.0/board/{id}/features"), &[])?;
+        list(&mut answer, "features")
+    }
+
+    pub(crate) fn active_sprints(&self, board_id: &str) -> Result<Vec<Reference>, ApiError> {
+        let path = format!("/rest/agile/1.0/board/{board_id}/sprint");
+        let all = self.pages(&path, "values", 50, &[("state", "active")])?;
+        let sprint = |json| reference(RefKind::Sprint, json);
+        all.into_iter().map(sprint).collect()
+    }
+
+    /// Ids of the work items in the backlog of a team-managed board.
+    pub(crate) fn backlog(&self, board_id: &str) -> Result<Vec<u64>, ApiError> {
+        let path = format!("/rest/agile/1.0/board/{board_id}/backlog");
+        let all = self.pages(&path, "issues", 1000, &[("fields", "id")])?;
+        all.iter().map(work_item_id).collect()
+    }
+
+    /// The query of a saved filter.
+    pub(crate) fn filter_jql(&self, id: &str) -> Result<String, ApiError> {
+        text(&self.get(&format!("/rest/api/3/filter/{id}"), &[])?, "jql")
+    }
+
+    /// Ids of the work items that the filter of a board finds, and `jql` too when it's not
+    /// empty. Also gives where the next page starts.
+    pub fn board_items(
+        &self,
+        board_id: &str,
+        jql: &str,
+        next: Option<&str>,
+    ) -> Result<(Vec<u64>, Option<String>), ApiError> {
+        let path = format!("/rest/software/1.0/board/{board_id}/issue");
+        let mut query = vec![("fields", "id"), ("maxResults", "5000")];
+        query.extend((!jql.is_empty()).then_some(("jql", jql)));
+        query.extend(next.map(|token| ("nextPageToken", token)));
+        let mut answer = self.get(&path, &query)?;
+        let ids = list(&mut answer, "issues")?;
+        let ids = ids.iter().map(work_item_id).collect::<Result<_, _>>()?;
+        Ok((ids, answer["nextPageToken"].as_str().map(String::from)))
     }
 
     fn whole_list(&self, path: &str) -> Result<Vec<Value>, ApiError> {
@@ -380,6 +418,11 @@ fn reference(kind: RefKind, json: Value) -> Result<Reference, ApiError> {
 fn text(value: &Value, name: &str) -> Result<String, ApiError> {
     let missing = || ApiError::Unexpected(format!("no {name}"));
     value[name].as_str().map(String::from).ok_or_else(missing)
+}
+
+fn work_item_id(item: &Value) -> Result<u64, ApiError> {
+    let id = item["id"].as_str().and_then(|id| id.parse().ok());
+    id.ok_or_else(|| ApiError::Unexpected("a work item without id".into()))
 }
 
 fn list(value: &mut Value, name: &str) -> Result<Vec<Value>, ApiError> {
@@ -565,19 +608,6 @@ mod tests {
         assert_eq!(boards.len(), 120);
         assert_eq!((&*boards[119].id, &*boards[119].name), ("120", "Board 120"));
         assert_eq!(fake.requests().len(), 3);
-    }
-
-    #[test]
-    fn reads_the_queries_of_a_board() {
-        let fake = FakeJira::start();
-        let configuration = r#"{"type": "kanban", "subQuery": {"query": "a = 1"}}"#;
-        let filters = r#"{"total": 1, "values": [{"id": 1, "name": "Mine", "jql": "b = 2"}]}"#;
-        fake.fail_next_with(200, &[], configuration);
-        fake.fail_next_with(200, &[], filters);
-        assert_eq!(
-            fake.client().board_queries("2").unwrap(),
-            ["a = 1", "b = 2"]
-        );
     }
 
     #[test]

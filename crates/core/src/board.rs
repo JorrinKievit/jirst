@@ -1,0 +1,994 @@
+//! What is on a board: its settings, how someone looks at it, and the columns, swimlanes and
+//! cards that follow from those and the local copy.
+
+pub(crate) mod refresh;
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
+
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    facts::{Basics, Fact, Facts, Index, Named},
+    jql::{Bound, Names, WorkType, parse},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BoardKind {
+    Kanban,
+    Scrum,
+    /// Of a team-managed space, which can turn these on and off.
+    Team {
+        sprints: bool,
+        backlog: bool,
+    },
+}
+
+impl BoardKind {
+    pub fn has_sprints(self) -> bool {
+        matches!(
+            self,
+            BoardKind::Scrum | BoardKind::Team { sprints: true, .. }
+        )
+    }
+}
+
+/// What the limits of the columns count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LimitCounts {
+    None,
+    All,
+    WithoutSubtasks,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Column {
+    pub name: String,
+    /// Their ids.
+    pub statuses: Vec<String>,
+    pub min: Option<u32>,
+    pub max: Option<u32>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomFilter {
+    pub id: u64,
+    pub name: String,
+    pub jql: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sprint {
+    pub id: u64,
+    pub name: String,
+    pub goal: Option<String>,
+    pub end: Option<DateTime<Utc>>,
+}
+
+/// What isn't on the board yet, on boards without sprints.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Backlog {
+    None,
+    /// Of a kanban board. Without statuses, its backlog is off.
+    Statuses(Vec<String>),
+    Items(Vec<u64>),
+    /// There is one, and Jira doesn't tell what is in it.
+    Unknown,
+}
+
+/// What Jira has stored about a board. Everyone gets the same.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardSettings {
+    pub id: String,
+    pub kind: BoardKind,
+    /// `None` when Jira doesn't show us the filter.
+    pub filter: Option<String>,
+    pub sub_filter: Option<String>,
+    /// Without the backlog of a kanban board.
+    pub columns: Vec<Column>,
+    pub limits: LimitCounts,
+    pub custom_filters: Vec<CustomFilter>,
+    pub active_sprints: Vec<Sprint>,
+    pub backlog: Backlog,
+    pub rank_field: String,
+}
+
+/// How this person looks at this board. Jira doesn't share its own version of this.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardView {
+    pub filters: Filters,
+    pub swimlanes: Swimlanes,
+    /// For [`Swimlanes::Queries`].
+    pub queries: Vec<NamedQuery>,
+    pub colours: Colours,
+    pub hide_done_after: HideDone,
+    /// `None` leaves it to the board: in their parent when it has one space.
+    pub subtasks: Option<Subtasks>,
+    /// Whether epics are cards on a kanban board. `None` guesses.
+    pub epics: Option<bool>,
+    pub collapsed_columns: Vec<String>,
+    pub collapsed_lanes: Vec<String>,
+}
+
+/// Any value within a field, and all fields together. Empty ones don't filter.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Filters {
+    pub text: String,
+    /// Account ids. `None` is "Unassigned".
+    pub assignees: Vec<Option<String>>,
+    /// Ids of work items. `None` is "No parent". A sub-task counts for the parent of its parent.
+    pub parents: Vec<Option<String>>,
+    /// `None` is "No label".
+    pub labels: Vec<Option<String>>,
+    /// Names, because every team-managed space has its own "Task".
+    pub work_types: Vec<String>,
+    /// Ids. One that isn't active any more doesn't count.
+    pub sprints: Vec<u64>,
+    /// Ids of custom filters. A card has to match them all.
+    pub custom: Vec<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Swimlanes {
+    #[default]
+    None,
+    Assignee,
+    Epic,
+    Stories,
+    Priority,
+    Queries,
+    Space,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedQuery {
+    pub name: String,
+    pub jql: String,
+}
+
+/// When finished work leaves a board without sprints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HideDone {
+    /// This many days after its last change.
+    After(u16),
+    Never,
+}
+
+impl Default for HideDone {
+    fn default() -> HideDone {
+        HideDone::After(14)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Subtasks {
+    InParent,
+    AsCards,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Colours {
+    #[default]
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CardColour {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Teal,
+    Blue,
+    LightBlue,
+    Purple,
+    Grey,
+}
+
+/// What Jira said about a query that Jirst can't answer.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Answer {
+    Ids {
+        /// In Jira's order, each one once.
+        ids: Vec<u64>,
+        at: DateTime<Utc>,
+    },
+    /// Jira's own words, for the screen only.
+    Refused { message: String },
+}
+
+/// Jira's answers for one board, by query. The board's own filter is the query "".
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Answers(HashMap<String, Answer>);
+
+impl Answers {
+    pub fn get(&self, jql: &str) -> Option<&Answer> {
+        self.0.get(jql)
+    }
+}
+
+impl FromIterator<(String, Answer)> for Answers {
+    fn from_iter<I: IntoIterator<Item = (String, Answer)>>(all: I) -> Answers {
+        Answers(all.into_iter().collect())
+    }
+}
+
+/// A board, ready to draw.
+pub struct Board {
+    pub columns: Vec<ColumnHead>,
+    /// Without the empty ones, so a board without cards has none.
+    pub lanes: Vec<Lane>,
+    pub options: FilterOptions,
+    pub notes: Vec<Note>,
+    /// How many cards aren't here because they were finished a while ago.
+    pub hidden_done: usize,
+    /// The queries that Jira has to answer, also when it did before. "" is the board's own filter.
+    pub asks: Vec<String>,
+    /// Ids of the spaces its work items are in.
+    pub spaces: Vec<String>,
+}
+
+pub struct ColumnHead {
+    pub name: String,
+    /// Cards without the filters of this person.
+    pub total: usize,
+    /// Cards with them.
+    pub shown: usize,
+    /// What the limit looks at. Filters don't change it.
+    pub counted: usize,
+    pub limit: Limit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    Fine,
+    Over,
+    Under,
+}
+
+pub struct Lane {
+    /// Stays the same while it is about the same thing. "" is the lane for the rest.
+    pub id: String,
+    /// Empty without swimlanes.
+    pub title: String,
+    /// The work item that the lane is about.
+    pub item: Option<u64>,
+    pub count: usize,
+    /// One per column.
+    pub cells: Vec<Vec<Card>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    pub id: u64,
+    /// The ones to show in this card.
+    pub subtasks: Vec<u64>,
+    pub parent_key: Option<Arc<str>>,
+    pub colour: Option<CardColour>,
+}
+
+/// What there is to filter on, by name. `None` stands for an empty field and comes last.
+#[derive(Default)]
+pub struct FilterOptions {
+    pub assignees: Vec<Option<Named>>,
+    pub parents: Vec<Option<Named>>,
+    pub labels: Vec<Option<Named>>,
+    /// The id is of one of the types with this name. [`Filters`] takes the name.
+    pub work_types: Vec<Named>,
+}
+
+/// Something about the board that isn't as in Jira, or not yet.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Note {
+    /// The part is empty when it is about the whole query.
+    AnsweredByJira {
+        part: String,
+        at: DateTime<Utc>,
+    },
+    BacklogUnknown,
+    /// Jira hasn't answered this query yet. "" is the board's own filter.
+    NeedsJira {
+        jql: String,
+        part: String,
+    },
+    Refused {
+        jql: String,
+        message: String,
+    },
+    /// We guessed that these aren't on the board.
+    EpicsLeftOut {
+        count: usize,
+    },
+    OnlyCopiedSpaces,
+    /// Jira found these, and they aren't in the local copy.
+    NotCopied {
+        count: usize,
+    },
+    /// A query looks at this custom field, and Jira can find values in it that it doesn't show.
+    HiddenValues {
+        field: String,
+    },
+}
+
+/// The work items that a query finds.
+enum Found<'a> {
+    Here(Bound),
+    AtJira(&'a [u64], HashSet<u64>),
+}
+
+impl Found<'_> {
+    fn has(&self, item: &Facts) -> bool {
+        match self {
+            Found::Here(bound) => bound.matches(item),
+            Found::AtJira(_, ids) => ids.contains(&item.id),
+        }
+    }
+}
+
+/// Answers the queries of a board, and keeps what there is to say about that.
+struct Queries<'a> {
+    index: &'a Index,
+    names: &'a Names,
+    answers: &'a Answers,
+    now: DateTime<Utc>,
+    notes: Vec<Note>,
+    asks: Vec<String>,
+    not_copied: HashSet<u64>,
+    custom_fields: HashSet<Arc<str>>,
+}
+
+impl<'a> Queries<'a> {
+    /// `None` while there is no answer. `ask` is what Jira's answer is stored under.
+    fn run(&mut self, ask: &str, jql: Option<&str>) -> Option<Found<'a>> {
+        let bound = jql.and_then(|jql| parse(jql).ok());
+        let bound = bound.map(|query| query.bind(self.names, self.index, self.now));
+        let part = match bound {
+            Some(Ok(bound)) => {
+                self.custom_fields.extend(bound.custom_fields());
+                return Some(Found::Here(bound));
+            }
+            Some(Err(error)) => error.part,
+            None => String::new(),
+        };
+        if !self.asks.iter().any(|known| known == ask) {
+            self.asks.push(ask.into());
+        }
+        let jql = ask.to_string();
+        let (note, found) = match self.answers.get(ask) {
+            None => (Note::NeedsJira { jql, part }, None),
+            Some(Answer::Refused { message }) => {
+                let message = message.clone();
+                (Note::Refused { jql, message }, None)
+            }
+            Some(Answer::Ids { ids, at }) => {
+                let missing = ids.iter().filter(|id| self.index.item(**id).is_none());
+                self.not_copied.extend(missing);
+                let found = Found::AtJira(ids, ids.iter().copied().collect());
+                (Note::AnsweredByJira { part, at: *at }, Some(found))
+            }
+        };
+        // Two queries can have the same part. The oldest answer says how old the board can be.
+        if let Note::AnsweredByJira { part, at } = &note {
+            for known in &mut self.notes {
+                if let Note::AnsweredByJira {
+                    part: same,
+                    at: oldest,
+                } = known
+                    && same == part
+                {
+                    *oldest = *at.min(oldest);
+                    return found;
+                }
+            }
+        }
+        if !self.notes.contains(&note) {
+            self.notes.push(note);
+        }
+        found
+    }
+}
+
+/// Something with an id, such as a person or a priority.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Ref<'a> {
+    id: &'a str,
+    name: &'a str,
+}
+
+impl<'a> From<&'a Named> for Ref<'a> {
+    fn from(named: &'a Named) -> Ref<'a> {
+        Ref {
+            id: &named.id,
+            name: &named.name,
+        }
+    }
+}
+
+/// All that a board needs to know about a work item. Reading each one once is several times
+/// faster than looking things up at every step.
+struct Seen<'a> {
+    item: &'a Facts,
+    subtask: bool,
+    column: Option<usize>,
+    /// Finished so long ago that it doesn't show.
+    old: bool,
+    parent: Option<Ref<'a>>,
+    /// The parent that filters and swimlanes go by. For a sub-task that is the epic of its story.
+    epic: Option<Ref<'a>>,
+    work_type: Option<Ref<'a>>,
+    assignee: Option<Ref<'a>>,
+    labels: &'a [Named],
+    /// Whether the filters of this person let it through.
+    accepted: bool,
+    /// What its lane is about. `None` is the rest.
+    lane: Option<Ref<'a>>,
+}
+
+impl Seen<'_> {
+    fn parent_id(&self) -> Option<u64> {
+        self.parent?.id.parse().ok()
+    }
+}
+
+struct Draft<'a> {
+    card: Seen<'a>,
+    column: usize,
+    subtasks: Vec<Seen<'a>>,
+}
+
+/// Works out what is on a board. Only looks at what it is given, and never asks Jira.
+pub fn build(
+    settings: &BoardSettings,
+    view: &BoardView,
+    index: &Index,
+    names: &Names,
+    answers: &Answers,
+    now: DateTime<Utc>,
+) -> Board {
+    let mut queries = Queries {
+        index,
+        names,
+        answers,
+        now,
+        notes: Vec::new(),
+        asks: Vec::new(),
+        not_copied: HashSet::new(),
+        custom_fields: HashSet::new(),
+    };
+    let found = match queries.run("", settings.filter.as_deref()) {
+        Some(Found::Here(bound)) => {
+            let mut found = index.iter().filter(|item| bound.matches(item)).collect();
+            bound.sort(&mut found, index);
+            found
+        }
+        Some(Found::AtJira(ids, _)) => ids.iter().filter_map(|id| index.item(*id)).collect(),
+        None => Vec::new(),
+    };
+    let mut reader = Reader::new(settings, view, index, names, &mut queries);
+    let seen: Vec<Seen> = found.iter().filter_map(|item| reader.read(item)).collect();
+    let mut spaces: Vec<String> = reader.spaces.iter().map(|id| id.to_string()).collect();
+    spaces.sort();
+
+    let mut columns: Vec<ColumnHead> = settings.columns.iter().map(head).collect();
+    for it in seen.iter().filter(|it| !it.old) {
+        if let Some(column) = it.column
+            && !(it.subtask && settings.limits == LimitCounts::WithoutSubtasks)
+        {
+            columns[column].counted += 1;
+        }
+    }
+    let stories = view.swimlanes == Swimlanes::Stories;
+    let in_parent = !stories
+        && match view.subtasks {
+            Some(subtasks) => subtasks == Subtasks::InParent,
+            None => spaces.len() < 2,
+        };
+    let (mut cards, hidden_done) = cards(seen, in_parent);
+    let options = options(&cards, &view.filters, index);
+    if stories {
+        // A story with sub-tasks on the board is the title of their lane.
+        let subtasks = cards.iter().filter(|it| it.card.subtask);
+        let titles: HashSet<u64> = subtasks.filter_map(|it| it.card.parent_id()).collect();
+        cards.retain(|it| !titles.contains(&it.card.item.id));
+    }
+    for card in &cards {
+        columns[card.column].total += 1;
+    }
+    cards.retain_mut(|Draft { card, subtasks, .. }| {
+        // Someone who finds a card wants all of it, and otherwise only what matches.
+        if card.accepted {
+            return true;
+        }
+        if stories && card.subtask {
+            let story = card.parent_id().and_then(|id| index.item(id));
+            return story.is_some_and(|story| reader.accepts(story));
+        }
+        subtasks.retain(|subtask| subtask.accepted);
+        !subtasks.is_empty()
+    });
+    for card in &cards {
+        columns[card.column].shown += 1;
+    }
+    for (head, column) in columns.iter_mut().zip(&settings.columns) {
+        let count = head.counted as u64;
+        head.limit = match settings.limits {
+            LimitCounts::None => Limit::Fine,
+            _ if column.max.is_some_and(|max| count > max.into()) => Limit::Over,
+            _ if column.min.is_some_and(|min| count < min.into()) => Limit::Under,
+            _ => Limit::Fine,
+        };
+    }
+    let lanes = lanes(cards, settings, view, index, names);
+
+    let epics_left_out = reader.epics_left_out;
+    let Queries {
+        mut notes,
+        asks,
+        not_copied,
+        custom_fields,
+        ..
+    } = queries;
+    if settings.backlog == Backlog::Unknown {
+        notes.push(Note::BacklogUnknown);
+    }
+    if epics_left_out > 0 {
+        let count = epics_left_out;
+        notes.push(Note::EpicsLeftOut { count });
+    }
+    if names.only_some_spaces() {
+        notes.push(Note::OnlyCopiedSpaces);
+    }
+    if !not_copied.is_empty() {
+        let count = not_copied.len();
+        notes.push(Note::NotCopied { count });
+    }
+    let fields = custom_fields.iter().map(|id| names.field_name(id));
+    let mut fields: Vec<String> = fields.map(String::from).collect();
+    fields.sort();
+    notes.extend(fields.into_iter().map(|field| Note::HiddenValues { field }));
+    Board {
+        columns,
+        lanes,
+        options,
+        notes,
+        hidden_done,
+        asks,
+        spaces,
+    }
+}
+
+fn head(column: &Column) -> ColumnHead {
+    ColumnHead {
+        name: column.name.clone(),
+        total: 0,
+        shown: 0,
+        counted: 0,
+        limit: Limit::Fine,
+    }
+}
+
+/// Reads work items for one board and one person.
+struct Reader<'a> {
+    index: &'a Index,
+    work_types: HashMap<&'a str, WorkType<'a>>,
+    done: HashSet<&'a str>,
+    sub_filter: Option<Found<'a>>,
+    columns: HashMap<&'a str, usize>,
+    /// The active ones, on a board with sprints.
+    sprints: Option<HashSet<String>>,
+    sprint_field: &'a str,
+    backlog: HashSet<u64>,
+    epics: bool,
+    /// Whether that was a guess.
+    guessed: bool,
+    hide_before: Option<DateTime<Utc>>,
+    filters: &'a Filters,
+    text: String,
+    /// The chosen sprints that are active.
+    chosen_sprints: Vec<String>,
+    custom: Vec<Found<'a>>,
+    swimlanes: Swimlanes,
+    lane_queries: Vec<(Ref<'a>, Found<'a>)>,
+    spaces: HashSet<&'a str>,
+    epics_left_out: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(
+        settings: &'a BoardSettings,
+        view: &'a BoardView,
+        index: &'a Index,
+        names: &'a Names,
+        queries: &mut Queries<'a>,
+    ) -> Reader<'a> {
+        let mut run = |jql: &str| queries.run(jql, Some(jql));
+        let sub_filter = settings.sub_filter.as_deref().and_then(&mut run);
+        let filters = &view.filters;
+        let custom = settings.custom_filters.iter();
+        let custom = custom.filter(|filter| filters.custom.contains(&filter.id));
+        let custom = custom.filter_map(|filter| run(&filter.jql)).collect();
+        let lane_queries = match view.swimlanes {
+            Swimlanes::Queries => view.queries.as_slice(),
+            _ => &[],
+        };
+        // An empty one isn't filled in yet, and would take every card.
+        let lane_queries = lane_queries.iter();
+        let lane_queries = lane_queries.filter(|query| !query.jql.trim().is_empty());
+        let lane_queries = lane_queries.filter_map(|query| {
+            let about = Ref {
+                id: &query.jql,
+                name: &query.name,
+            };
+            Some((about, run(&query.jql)?))
+        });
+        let lane_queries = lane_queries.collect();
+
+        let mut columns = HashMap::new();
+        for (at, column) in settings.columns.iter().enumerate() {
+            columns.extend(column.statuses.iter().map(|status| (&**status, at)));
+        }
+        let active = || settings.active_sprints.iter().map(|sprint| sprint.id);
+        let sprints = settings.kind.has_sprints();
+        let sprints = sprints.then(|| active().map(|id| id.to_string()).collect());
+        let chosen_sprints = active().filter(|id| filters.sprints.contains(id));
+        // Jira has a setting for this, and doesn't share it. With a backlog, epics are in a
+        // panel next to it.
+        let (epics, guessed) = match (settings.kind, view.epics, &settings.backlog) {
+            (BoardKind::Kanban, Some(epics), _) => (epics, false),
+            (BoardKind::Kanban, None, Backlog::Statuses(statuses)) => (statuses.is_empty(), true),
+            (BoardKind::Kanban, None, _) => (true, true),
+            _ => (false, false),
+        };
+        Reader {
+            index,
+            work_types: names.work_types().map(|it| (it.id, it)).collect(),
+            done: names.done_statuses().collect(),
+            sub_filter,
+            columns,
+            hide_before: match view.hide_done_after {
+                HideDone::After(days) if sprints.is_none() => {
+                    Some(queries.now - Duration::days(days.into()))
+                }
+                _ => None,
+            },
+            sprints,
+            sprint_field: names.sprint_field().unwrap_or_default(),
+            backlog: match &settings.backlog {
+                Backlog::Items(ids) => ids.iter().copied().collect(),
+                _ => HashSet::new(),
+            },
+            epics,
+            guessed,
+            filters,
+            text: filters.text.trim().to_lowercase(),
+            chosen_sprints: chosen_sprints.map(|id| id.to_string()).collect(),
+            custom,
+            swimlanes: view.swimlanes,
+            lane_queries,
+            spaces: HashSet::new(),
+            epics_left_out: 0,
+        }
+    }
+
+    /// `None` when it isn't on the board.
+    fn read(&mut self, item: &'a Facts) -> Option<Seen<'a>> {
+        let Basics {
+            assignee,
+            issuetype,
+            labels,
+            parent,
+            priority,
+            project,
+            status,
+            updated,
+        } = item.basics();
+        self.spaces.extend(project.map(|project| &*project.id));
+        let known = issuetype.and_then(|kind| self.work_types.get(&*kind.id));
+        let subtask = known.is_some_and(|it| it.is_subtask);
+        // A sub-task is in the sprint and backlog that its parent is in.
+        let above = match subtask {
+            true => item.parent().and_then(|id| self.index.item(id)),
+            false => None,
+        };
+        let holder = above.unwrap_or(item);
+        let is_in = |sprints: &HashSet<String>| {
+            let mut its = holder.items(self.sprint_field).iter();
+            its.any(|sprint| sprints.contains(&*sprint.id))
+        };
+        if self.sprints.as_ref().is_some_and(|sprints| !is_in(sprints))
+            || self.backlog.contains(&holder.id)
+            || self.sub_filter.as_ref().is_some_and(|it| !it.has(item))
+        {
+            return None;
+        }
+        let column = status.and_then(|status| self.columns.get(&*status.id).copied());
+        let old = self.hide_before.is_some_and(|before| {
+            updated.is_some_and(|updated| updated < before)
+                && status.is_some_and(|status| self.done.contains(&*status.id))
+        });
+        if !self.epics && known.is_some_and(|it| it.is_epic) {
+            self.epics_left_out += usize::from(self.guessed && column.is_some() && !old);
+            return None;
+        }
+        let parent = parent.map(Ref::from);
+        let mut seen = Seen {
+            item,
+            subtask,
+            column,
+            old,
+            parent,
+            epic: match subtask {
+                true => above.and_then(|above| above.first("parent")).map(Ref::from),
+                false => parent,
+            },
+            work_type: issuetype.map(|kind| Ref {
+                id: &kind.id,
+                name: known.map_or(&*kind.name, |it| it.name),
+            }),
+            assignee: assignee.map(Ref::from),
+            labels,
+            accepted: false,
+            lane: None,
+        };
+        seen.accepted = self.lets_through(&seen, holder);
+        seen.lane = match self.swimlanes {
+            Swimlanes::None => None,
+            Swimlanes::Assignee => seen.assignee,
+            Swimlanes::Epic => seen.epic,
+            Swimlanes::Stories => parent.filter(|_| subtask),
+            Swimlanes::Priority => priority.map(Ref::from),
+            Swimlanes::Space => project.map(Ref::from),
+            Swimlanes::Queries => {
+                let mut queries = self.lane_queries.iter();
+                queries
+                    .find(|(_, found)| found.has(item))
+                    .map(|(about, _)| *about)
+            }
+        };
+        Some(seen)
+    }
+
+    /// Whether the filters of this person let this work item through. Not when it's in another
+    /// sprint, in the backlog or left out by the sub-filter.
+    fn accepts(&mut self, item: &'a Facts) -> bool {
+        self.read(item).is_some_and(|seen| seen.accepted)
+    }
+
+    fn lets_through(&self, seen: &Seen<'a>, holder: &Facts) -> bool {
+        let Filters {
+            assignees,
+            parents,
+            labels,
+            work_types,
+            ..
+        } = self.filters;
+        let any = |chosen: &[Option<String>], its: Option<&str>| {
+            chosen.iter().any(|one| one.as_deref() == its)
+        };
+        let id = |one: Option<Ref<'a>>| one.map(|it| it.id);
+        let label = || match seen.labels {
+            [] => any(labels, None),
+            some => some.iter().any(|label| any(labels, Some(&label.id))),
+        };
+        let work_type = || {
+            let its = seen.work_type.map(|it| it.name);
+            work_types.iter().any(|name| Some(&**name) == its)
+        };
+        let sprint = || {
+            let mut its = holder.items(self.sprint_field).iter();
+            its.any(|it| self.chosen_sprints.iter().any(|id| **id == *it.id))
+        };
+        let text = || match seen.item.get("summary") {
+            _ if seen.item.key.to_lowercase().contains(&self.text) => true,
+            Some(Fact::Text(summary)) => summary.to_lowercase().contains(&self.text),
+            _ => false,
+        };
+        (assignees.is_empty() || any(assignees, id(seen.assignee)))
+            && (parents.is_empty() || any(parents, id(seen.epic)))
+            && (labels.is_empty() || label())
+            && (work_types.is_empty() || work_type())
+            && (self.chosen_sprints.is_empty() || sprint())
+            && (self.text.is_empty() || text())
+            && self.custom.iter().all(|found| found.has(seen.item))
+    }
+}
+
+/// The cards in order, and how many are hidden because they were finished a while ago.
+fn cards(seen: Vec<Seen>, in_parent: bool) -> (Vec<Draft>, usize) {
+    // Whether a card with this id shows.
+    let parents = seen.iter();
+    let parents = parents.filter(|it| in_parent && !it.subtask && it.column.is_some());
+    let parents: HashMap<u64, bool> = parents.map(|it| (it.item.id, !it.old)).collect();
+    let (mut cards, mut hidden) = (Vec::with_capacity(seen.len()), 0);
+    let mut subtasks: HashMap<u64, Vec<Seen>> = HashMap::new();
+    for it in seen {
+        let parent = it.subtask.then(|| it.parent_id()).flatten();
+        match parent.and_then(|id| Some((id, *parents.get(&id)?))) {
+            Some((parent, true)) => {
+                subtasks.entry(parent).or_default().push(it);
+                continue;
+            }
+            // Both are finished, so it went with its parent. An unfinished one stays.
+            Some((_, false)) if it.old => continue,
+            _ => {}
+        }
+        let Some(column) = it.column else { continue };
+        if it.old {
+            hidden += 1;
+            continue;
+        }
+        cards.push(Draft {
+            card: it,
+            column,
+            subtasks: Vec::new(),
+        });
+    }
+    if !subtasks.is_empty() {
+        for it in &mut cards {
+            it.subtasks = subtasks.remove(&it.card.item.id).unwrap_or_default();
+        }
+    }
+    (cards, hidden)
+}
+
+/// What to call a work item: its summary, or its key while it isn't copied.
+fn title<'a>(item: Ref<'a>, index: &'a Index) -> &'a str {
+    let facts = item.id.parse().ok().and_then(|id| index.item(id));
+    match facts.and_then(|facts| facts.get("summary")) {
+        Some(Fact::Text(summary)) => summary,
+        _ => item.name,
+    }
+}
+
+fn options<'a>(cards: &[Draft<'a>], chosen: &'a Filters, index: &'a Index) -> FilterOptions {
+    /// Names by id.
+    type Used<'a> = HashMap<Option<&'a str>, &'a str>;
+    let (mut assignees, mut parents, mut labels) = (Used::new(), Used::new(), Used::new());
+    let mut work_types: BTreeMap<&str, &str> = BTreeMap::new();
+    fn add<'a>(used: &mut Used<'a>, one: Option<Ref<'a>>) {
+        used.insert(one.map(|it| it.id), one.map_or("", |it| it.name));
+    }
+    let seen = cards
+        .iter()
+        .flat_map(|it| it.subtasks.iter().chain([&it.card]));
+    for it in seen {
+        add(&mut assignees, it.assignee);
+        add(&mut parents, it.epic);
+        for label in it.labels {
+            add(&mut labels, Some(label.into()));
+        }
+        if it.labels.is_empty() {
+            add(&mut labels, None);
+        }
+        if let Some(Ref { id, name }) = it.work_type {
+            work_types.insert(name, id);
+        }
+    }
+    // What is chosen stays in the list, or nobody could take it out.
+    let keep = |used: &mut Used<'a>, chosen: &'a [Option<String>], field: &str| {
+        for id in chosen.iter().map(Option::as_deref) {
+            used.entry(id).or_insert_with(|| {
+                let known = index.named_in(field).find(|it| Some(&*it.id) == id);
+                known.map_or(id.unwrap_or_default(), |it| &it.name)
+            });
+        }
+    };
+    keep(&mut assignees, &chosen.assignees, "assignee");
+    keep(&mut parents, &chosen.parents, "parent");
+    keep(&mut labels, &chosen.labels, "labels");
+    for name in &chosen.work_types {
+        work_types.entry(name).or_default();
+    }
+    for (id, name) in &mut parents {
+        if let Some(id) = id {
+            *name = title(Ref { id, name }, index);
+        }
+    }
+    let named = |id: &str, name: &str| Named {
+        id: id.into(),
+        name: name.into(),
+    };
+    let sorted = |used: Used| {
+        let mut all: Vec<_> = used.into_iter().collect();
+        all.sort_by_cached_key(|(id, name)| (id.is_none(), name.to_lowercase(), *id));
+        let all = all.into_iter().map(|(id, name)| Some(named(id?, name)));
+        all.collect()
+    };
+    FilterOptions {
+        assignees: sorted(assignees),
+        parents: sorted(parents),
+        labels: sorted(labels),
+        work_types: work_types
+            .iter()
+            .map(|(name, id)| named(id, name))
+            .collect(),
+    }
+}
+
+fn lanes(
+    cards: Vec<Draft>,
+    settings: &BoardSettings,
+    view: &BoardView,
+    index: &Index,
+    names: &Names,
+) -> Vec<Lane> {
+    let mut lanes: HashMap<Option<&str>, (Option<Ref>, Lane)> = HashMap::new();
+    for Draft {
+        card,
+        column,
+        subtasks,
+    } in cards
+    {
+        let id = card.lane.map(|about| about.id);
+        let (_, lane) = lanes.entry(id).or_insert_with(|| {
+            let lane = lane(card.lane, view.swimlanes, settings.columns.len(), index);
+            (card.lane, lane)
+        });
+        lane.count += 1;
+        lane.cells[column].push(Card {
+            id: card.item.id,
+            subtasks: subtasks.iter().map(|subtask| subtask.item.id).collect(),
+            parent_key: card.parent.map(|parent| parent.name.into()),
+            colour: None,
+        });
+    }
+    let mut lanes: Vec<_> = lanes.into_values().collect();
+    // The rest last, then by number, by text and by id.
+    lanes.sort_by_cached_key(|(about, lane)| {
+        let Some(Ref { id, name }) = *about else {
+            return (true, 0, String::new(), String::new());
+        };
+        let (number, text) = match view.swimlanes {
+            Swimlanes::Epic | Swimlanes::Stories => {
+                let item = lane.item.and_then(|id| index.item(id));
+                match item.and_then(|item| item.get(&settings.rank_field)) {
+                    Some(Fact::Text(rank)) => (0, rank.to_string()),
+                    _ => (1, String::new()),
+                }
+            }
+            Swimlanes::Priority => {
+                let place = names.priority_place(id);
+                (place.unwrap_or(usize::MAX), String::new())
+            }
+            Swimlanes::Queries => {
+                let place = view.queries.iter().position(|query| query.jql == id);
+                (place.unwrap_or_default(), String::new())
+            }
+            _ => (0, name.to_lowercase()),
+        };
+        (false, number, text, id.to_string())
+    });
+    lanes.into_iter().map(|(_, lane)| lane).collect()
+}
+
+/// An empty lane.
+fn lane(about: Option<Ref>, by: Swimlanes, columns: usize, index: &Index) -> Lane {
+    let is_item = matches!(by, Swimlanes::Epic | Swimlanes::Stories);
+    let title = match (about, by) {
+        (Some(about), _) if is_item => title(about, index),
+        (Some(about), _) => about.name,
+        (None, Swimlanes::None) => "",
+        (None, Swimlanes::Assignee) => "Unassigned",
+        (None, Swimlanes::Epic) => "Work items without parent",
+        (None, Swimlanes::Stories) => "Other work items",
+        (None, Swimlanes::Priority) => "No priority",
+        (None, Swimlanes::Queries) => "Everything else",
+        (None, Swimlanes::Space) => "No space",
+    };
+    let item = about.filter(|_| is_item);
+    Lane {
+        id: about.map_or(String::new(), |about| about.id.into()),
+        title: title.into(),
+        item: item.and_then(|item| item.id.parse().ok()),
+        count: 0,
+        cells: vec![Vec::new(); columns],
+    }
+}
+
+#[cfg(test)]
+mod tests;

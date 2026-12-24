@@ -1,0 +1,941 @@
+use std::{fmt::Write, path::Path};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::*;
+use crate::{
+    model::{RefKind, Reference, WorkItem},
+    store::{DbKey, Store, TIME_ZONE},
+    sync::choose_spaces,
+};
+
+const TO_DO: u64 = 1;
+const DOING: u64 = 2;
+const DONE: u64 = 3;
+const NOWHERE: u64 = 4;
+const EPIC: u64 = 10;
+const TASK: u64 = 11;
+const BUG: u64 = 12;
+const SUBTASK: u64 = 13;
+
+const RANK: &str = "customfield_1";
+const SPRINT: &str = "customfield_2";
+const TEAM: &str = "customfield_3";
+
+fn now() -> DateTime<Utc> {
+    "2026-12-24T12:00:00Z".parse().unwrap()
+}
+
+/// A made-up work item, ranked by its id. `fields` adds to it or replaces.
+fn item(id: u64, status: u64, kind: u64, fields: Value) -> WorkItem {
+    let mut all = json!({
+        "summary": format!("Work item {id}"),
+        "status": {"id": status.to_string(), "name": "x"},
+        "issuetype": {"id": kind.to_string(), "name": "x"},
+        "project": {"id": "1", "key": "AB", "name": "Alpha"},
+        "updated": "2026-12-24T10:00:00.000+0000",
+        RANK: format!("0|{id:06}"),
+    });
+    for (field, value) in fields.as_object().unwrap() {
+        all[field] = value.clone();
+    }
+    let space = all["project"]["key"].as_str().unwrap().to_string();
+    WorkItem {
+        id,
+        key: format!("{space}-{id}"),
+        space_key: space,
+        updated: now(),
+        fields: all,
+    }
+}
+
+fn parent(id: u64) -> Value {
+    json!({"parent": {"id": id.to_string(), "key": format!("AB-{id}")}})
+}
+
+fn person(id: &str) -> Value {
+    json!({"assignee": {"accountId": id, "displayName": format!("Person {id}")}})
+}
+
+fn in_sprint(id: u64) -> Value {
+    json!({SPRINT: [{"id": id, "name": "Sprint", "state": "active", "boardId": 3}]})
+}
+
+fn and(mut a: Value, b: Value) -> Value {
+    let more = b.as_object().unwrap().clone();
+    a.as_object_mut().unwrap().extend(more);
+    a
+}
+
+fn store_at(dir: &Path) -> Store {
+    let key = DbKey::random().unwrap();
+    let mut store = Store::open(&dir.join("copy.db"), &key).unwrap();
+    store.set_setting(TIME_ZONE, "Europe/Amsterdam").unwrap();
+    let field = |id: &str, name: &str, custom: &str| json!({"id": id, "name": name, "clauseNames": [name], "schema": {"custom": custom}});
+    let status = |id: u64, name: &str, category: &str| json!({"id": id.to_string(), "name": name, "statusCategory": {"key": category}});
+    let kind = |id: u64, name: &str, level: i64| {
+        let subtask = level < 0;
+        json!({"id": id.to_string(), "name": name, "subtask": subtask, "hierarchyLevel": level})
+    };
+    let version = |id: &str, released: bool| json!({"id": id, "name": id, "projectId": 1, "released": released});
+    let select = "com.atlassian.jira.plugin.system.customfieldtypes:select";
+    for (ref_kind, all) in [
+        (
+            RefKind::Field,
+            vec![
+                field("status", "status", ""),
+                field("issuetype", "type", ""),
+                field("priority", "priority", ""),
+                field("assignee", "assignee", ""),
+                field("labels", "labels", ""),
+                field("fixVersions", "fixVersion", ""),
+                field("issuekey", "key", ""),
+                field(RANK, "Rank", "com.pyxis.greenhopper.jira:gh-lexo-rank"),
+                field(SPRINT, "Sprint", "com.pyxis.greenhopper.jira:gh-sprint"),
+                field(TEAM, "Squad", select),
+            ],
+        ),
+        (
+            RefKind::Status,
+            vec![
+                status(TO_DO, "To Do", "new"),
+                status(DOING, "In Progress", "indeterminate"),
+                status(DONE, "Done", "done"),
+                status(NOWHERE, "Parked", "new"),
+            ],
+        ),
+        (
+            RefKind::WorkType,
+            vec![
+                kind(EPIC, "Epic", 1),
+                kind(TASK, "Task", 0),
+                kind(BUG, "Bug", 0),
+                kind(SUBTASK, "Sub-task", -1),
+            ],
+        ),
+        (
+            RefKind::Priority,
+            vec![
+                json!({"id": "9", "name": "High"}),
+                json!({"id": "5", "name": "Low"}),
+            ],
+        ),
+        (
+            RefKind::Space,
+            vec![
+                json!({"id": "1", "key": "AB", "name": "Alpha"}),
+                json!({"id": "2", "key": "CD", "name": "Beta"}),
+            ],
+        ),
+        (
+            RefKind::Version,
+            vec![version("70", true), version("71", false)],
+        ),
+    ] {
+        let all = all.into_iter().map(|json| Reference {
+            kind: ref_kind,
+            id: json["id"].as_str().unwrap().into(),
+            name: json["name"].as_str().unwrap().into(),
+            json,
+        });
+        store
+            .replace_references(ref_kind, &all.collect::<Vec<_>>())
+            .unwrap();
+    }
+    store
+}
+
+struct Setup {
+    settings: BoardSettings,
+    view: BoardView,
+    answers: Answers,
+    store: Store,
+    index: Index,
+    names: Names,
+    _dir: TempDir,
+}
+
+/// A kanban board without a backlog, with the columns To Do, In Progress and Done.
+fn setup(items: Vec<WorkItem>) -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store_at(dir.path());
+    store.save_work_items(&items).unwrap();
+    let column = |name: &str, status: u64| Column {
+        name: name.into(),
+        statuses: vec![status.to_string()],
+        min: None,
+        max: None,
+    };
+    let settings = BoardSettings {
+        id: "3".into(),
+        kind: BoardKind::Kanban,
+        filter: Some("ORDER BY Rank".into()),
+        sub_filter: None,
+        columns: vec![
+            column("To Do", TO_DO),
+            column("In Progress", DOING),
+            column("Done", DONE),
+        ],
+        limits: LimitCounts::None,
+        custom_filters: vec![],
+        active_sprints: vec![],
+        backlog: Backlog::Statuses(vec![]),
+        rank_field: RANK.into(),
+    };
+    Setup {
+        settings,
+        view: BoardView::default(),
+        answers: Answers::default(),
+        index: Index::load(&store).unwrap(),
+        names: Names::load(&store, "me").unwrap(),
+        store,
+        _dir: dir,
+    }
+}
+
+impl Setup {
+    fn build(&self) -> Board {
+        build(
+            &self.settings,
+            &self.view,
+            &self.index,
+            &self.names,
+            &self.answers,
+            now(),
+        )
+    }
+
+    /// Such as `1 2(3 4) | 5 |`, with sub-tasks in brackets and lanes on their own line.
+    fn cards(&self) -> String {
+        show(&self.build())
+    }
+
+    fn answer(&mut self, jql: &str, ids: &[u64]) {
+        let (ids, at) = (ids.to_vec(), now());
+        self.answers.0.insert(jql.into(), Answer::Ids { ids, at });
+    }
+
+    fn sprints(&mut self, ids: &[u64]) {
+        let sprints = ids.iter().map(|id| Sprint {
+            id: *id,
+            name: format!("Sprint {id}"),
+            goal: None,
+            end: None,
+        });
+        self.settings.active_sprints = sprints.collect();
+    }
+
+    fn custom_filter(&mut self, id: u64, jql: &str) {
+        self.settings.custom_filters.push(CustomFilter {
+            id,
+            name: format!("Filter {id}"),
+            jql: jql.into(),
+        });
+    }
+}
+
+fn show(board: &Board) -> String {
+    let mut text = String::new();
+    for lane in &board.lanes {
+        if !text.is_empty() {
+            text += "\n";
+        }
+        if !lane.title.is_empty() {
+            write!(text, "{}: ", lane.title).unwrap();
+        }
+        let cells = lane.cells.iter().map(|cell| {
+            let cards = cell.iter().map(|card| {
+                let subtasks: Vec<_> = card.subtasks.iter().map(u64::to_string).collect();
+                match subtasks.is_empty() {
+                    true => card.id.to_string(),
+                    false => format!("{}({})", card.id, subtasks.join(" ")),
+                }
+            });
+            cards.collect::<Vec<_>>().join(" ")
+        });
+        text += cells.collect::<Vec<_>>().join(" | ").trim();
+    }
+    text
+}
+
+fn needs(jql: &str, part: &str) -> Note {
+    Note::NeedsJira {
+        jql: jql.into(),
+        part: part.into(),
+    }
+}
+
+#[test]
+fn cards_per_column_in_rank_order() {
+    let mut s = setup(vec![
+        item(1, DOING, TASK, json!({RANK: "0|9"})),
+        item(2, DOING, TASK, json!({RANK: "0|1"})),
+        item(3, NOWHERE, TASK, json!({})),
+        item(4, TO_DO, BUG, json!({})),
+        item(5, DONE, TASK, json!({})),
+    ]);
+    assert_eq!(s.cards(), "4 | 2 1 | 5");
+    s.settings.filter = Some("type != Bug ORDER BY key".into());
+    assert_eq!(s.cards(), "| 1 2 | 5");
+    assert_eq!(s.build().spaces, ["1"]);
+}
+
+#[test]
+fn kanban_backlog_is_not_on_the_board() {
+    let mut s = setup(vec![
+        item(1, NOWHERE, TASK, json!({})),
+        item(2, TO_DO, TASK, json!({})),
+    ]);
+    s.settings.backlog = Backlog::Statuses(vec![NOWHERE.to_string()]);
+    let board = s.build();
+    assert_eq!(show(&board), "2 |  |");
+    assert_eq!(board.columns.len(), 3);
+}
+
+#[test]
+fn column_without_statuses_stays() {
+    let mut s = setup(vec![item(1, DONE, TASK, json!({}))]);
+    s.settings.columns[1].statuses.clear();
+    let board = s.build();
+    let names: Vec<_> = board.columns.iter().map(|it| &*it.name).collect();
+    assert_eq!(names, ["To Do", "In Progress", "Done"]);
+    assert_eq!(show(&board), "|  | 1");
+}
+
+#[test]
+fn sub_filter_hides_released_work() {
+    let version = |id: &str| json!({"fixVersions": [{"id": id, "name": id, "released": false}]});
+    let mut s = setup(vec![
+        item(1, DONE, TASK, version("70")),
+        item(2, DONE, TASK, version("71")),
+        item(3, DONE, TASK, json!({})),
+    ]);
+    s.settings.sub_filter =
+        Some("fixVersion in unreleasedVersions() OR fixVersion is EMPTY".into());
+    assert_eq!(s.cards(), "|  | 2 3");
+}
+
+#[test]
+fn scrum_shows_active_sprints_only() {
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, in_sprint(6)),
+        item(2, TO_DO, TASK, in_sprint(7)),
+        item(3, TO_DO, TASK, in_sprint(8)),
+        item(4, TO_DO, TASK, json!({})),
+        // Jira doesn't always say on the sub-task which sprint it is in.
+        item(5, DOING, SUBTASK, parent(1)),
+        item(6, DOING, SUBTASK, parent(4)),
+    ]);
+    for kind in [
+        BoardKind::Scrum,
+        BoardKind::Team {
+            sprints: true,
+            backlog: true,
+        },
+    ] {
+        s.settings.kind = kind;
+        s.settings.backlog = Backlog::None;
+        s.sprints(&[6, 7]);
+        assert_eq!(s.cards(), "1(5) 2 |  |".trim());
+        s.view.filters.sprints = vec![7];
+        assert_eq!(s.cards(), "2 |  |");
+        // That sprint is completed.
+        s.sprints(&[6]);
+        assert_eq!(s.cards(), "1(5) |  |");
+        s.sprints(&[]);
+        assert_eq!(s.cards(), "");
+        assert!(s.build().lanes.is_empty());
+        s.view.filters.sprints.clear();
+    }
+}
+
+#[test]
+fn team_backlog_is_not_on_the_board() {
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, json!({})),
+        item(2, TO_DO, TASK, json!({})),
+        item(3, DOING, SUBTASK, parent(2)),
+    ]);
+    s.settings.kind = BoardKind::Team {
+        sprints: false,
+        backlog: true,
+    };
+    s.settings.backlog = Backlog::Items(vec![2]);
+    assert_eq!(s.cards(), "1 |  |");
+    assert!(s.build().notes.is_empty());
+    s.settings.backlog = Backlog::Unknown;
+    assert_eq!(s.cards(), "1 2(3) |  |");
+    assert!(s.build().notes == [Note::BacklogUnknown]);
+}
+
+#[test]
+fn epics() {
+    let mut s = setup(vec![
+        item(1, TO_DO, EPIC, json!({})),
+        item(2, TO_DO, TASK, json!({})),
+        item(3, NOWHERE, EPIC, json!({})),
+    ]);
+    let left_out = Note::EpicsLeftOut { count: 1 };
+    for (backlog, epics, cards, note) in [
+        (Backlog::Statuses(vec![]), None, "1 2 |  |", false),
+        (Backlog::Statuses(vec![]), Some(false), "2 |  |", false),
+        (Backlog::Statuses(vec!["4".into()]), None, "2 |  |", true),
+        (
+            Backlog::Statuses(vec!["4".into()]),
+            Some(true),
+            "1 2 |  |",
+            false,
+        ),
+    ] {
+        s.settings.backlog = backlog;
+        s.view.epics = epics;
+        let board = s.build();
+        assert_eq!(show(&board), cards);
+        assert_eq!(board.notes.contains(&left_out), note);
+    }
+    let team = |sprints| BoardKind::Team {
+        sprints,
+        backlog: false,
+    };
+    let mut s = setup(vec![
+        item(1, TO_DO, EPIC, in_sprint(6)),
+        item(2, TO_DO, TASK, in_sprint(6)),
+    ]);
+    s.sprints(&[6]);
+    s.settings.backlog = Backlog::None;
+    for kind in [BoardKind::Scrum, team(true), team(false)] {
+        s.settings.kind = kind;
+        let board = s.build();
+        assert_eq!(show(&board), "2 |  |", "{kind:?}");
+        assert!(board.notes.is_empty());
+    }
+}
+
+#[test]
+fn finished_work_is_hidden_after_14_days() {
+    let changed = |time: &str| json!({"updated": time});
+    let mut s = setup(vec![
+        item(1, DONE, TASK, changed("2026-12-10T12:00:00.000+0000")),
+        item(2, DONE, TASK, changed("2026-12-10T11:59:59.000+0000")),
+        item(3, TO_DO, TASK, changed("2020-01-01T00:00:00.000+0000")),
+    ]);
+    assert_eq!(s.cards(), "3 |  | 1");
+    assert_eq!(s.build().hidden_done, 1);
+    s.view.hide_done_after = HideDone::After(1);
+    assert_eq!(s.build().hidden_done, 2);
+    s.view.hide_done_after = HideDone::Never;
+    assert_eq!(s.cards(), "3 |  | 1 2");
+
+    let old = json!({"updated": "2020-01-01T00:00:00.000+0000"});
+    let mut s = setup(vec![item(1, DONE, TASK, and(in_sprint(6), old))]);
+    s.settings.kind = BoardKind::Scrum;
+    s.sprints(&[6]);
+    assert_eq!(s.cards(), "|  | 1");
+    assert_eq!(s.build().hidden_done, 0);
+}
+
+#[test]
+fn finished_subtasks_stay_with_their_parent() {
+    let old = json!({"updated": "2020-01-01T00:00:00.000+0000"});
+    let mut s = setup(vec![
+        item(1, DOING, TASK, json!({})),
+        item(2, DONE, SUBTASK, and(parent(1), old.clone())),
+        item(3, DONE, TASK, old.clone()),
+        item(4, DONE, SUBTASK, and(parent(3), old.clone())),
+        item(5, DOING, SUBTASK, parent(3)),
+    ]);
+    assert_eq!(s.cards(), "| 1(2) 5 |");
+    assert_eq!(s.build().hidden_done, 1);
+    s.view.subtasks = Some(Subtasks::AsCards);
+    assert_eq!(s.cards(), "| 1 5 |");
+    assert_eq!(s.build().hidden_done, 3);
+}
+
+#[test]
+fn limits() {
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, json!({})),
+        item(2, TO_DO, TASK, json!({})),
+        item(3, TO_DO, SUBTASK, parent(1)),
+        item(4, DOING, TASK, json!({})),
+    ]);
+    let limits = |s: &Setup| {
+        let columns = s.build().columns;
+        columns
+            .iter()
+            .map(|it| (it.counted, it.limit))
+            .collect::<Vec<_>>()
+    };
+    s.settings.columns[0].max = Some(2);
+    s.settings.columns[1].min = Some(2);
+    assert_eq!(limits(&s)[0], (3, Limit::Fine));
+    s.settings.limits = LimitCounts::All;
+    assert_eq!(limits(&s)[..2], [(3, Limit::Over), (1, Limit::Under)]);
+    s.settings.limits = LimitCounts::WithoutSubtasks;
+    assert_eq!(limits(&s)[..2], [(2, Limit::Fine), (1, Limit::Under)]);
+
+    s.settings.limits = LimitCounts::All;
+    s.view.filters.text = "ab-2".into();
+    let column = &s.build().columns[0];
+    assert_eq!((column.total, column.shown), (2, 1));
+    assert_eq!((column.counted, column.limit), (3, Limit::Over));
+}
+
+#[test]
+fn subtasks_go_in_their_parent() {
+    let items = vec![
+        item(1, TO_DO, TASK, json!({RANK: "0|9"})),
+        item(2, DONE, SUBTASK, parent(1)),
+        item(3, NOWHERE, SUBTASK, parent(1)),
+        item(4, NOWHERE, TASK, json!({})),
+        item(5, DOING, SUBTASK, parent(4)),
+        item(6, DOING, SUBTASK, parent(99)),
+    ];
+    let mut s = setup(items.clone());
+    assert_eq!(s.cards(), "1(2 3) | 5 6 |");
+    s.view.subtasks = Some(Subtasks::AsCards);
+    assert_eq!(s.cards(), "1 | 5 6 | 2");
+
+    let mut items = items;
+    let beta = json!({"project": {"id": "2", "key": "CD", "name": "Beta"}});
+    items.push(item(7, TO_DO, TASK, beta));
+    let mut s = setup(items);
+    s.settings.filter = Some("ORDER BY key".into());
+    let board = s.build();
+    assert_eq!(show(&board), "1 7 | 5 6 | 2");
+    assert_eq!(board.spaces, ["1", "2"]);
+    let card = &board.lanes[0].cells[2][0];
+    assert_eq!(card.parent_key.as_deref(), Some("AB-1"));
+    s.view.subtasks = Some(Subtasks::InParent);
+    assert_eq!(s.cards(), "1(2 3) 7 | 5 6 |");
+}
+
+#[test]
+fn filters_combine() {
+    let kim = |labels: Value| and(person("kim"), json!({"labels": labels}));
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, and(kim(json!(["a", "b"])), parent(8))),
+        item(2, TO_DO, BUG, kim(json!(["b"]))),
+        item(3, TO_DO, TASK, person("sam")),
+        item(4, TO_DO, BUG, json!({"summary": "Ünïque words"})),
+        item(5, TO_DO, SUBTASK, parent(1)),
+        item(8, NOWHERE, EPIC, json!({})),
+    ]);
+    s.view.subtasks = Some(Subtasks::AsCards);
+    let some = |all: &[&str]| -> Vec<Option<String>> {
+        let one = |text: &&str| (!text.is_empty()).then(|| text.to_string());
+        all.iter().map(one).collect()
+    };
+    let none = Filters::default();
+    for (filters, cards) in [
+        (none.clone(), "1 5 2 3 4"),
+        (
+            Filters {
+                assignees: some(&["kim", "sam"]),
+                ..none.clone()
+            },
+            "1 2 3",
+        ),
+        (
+            Filters {
+                assignees: some(&[""]),
+                ..none.clone()
+            },
+            "5 4",
+        ),
+        (
+            Filters {
+                assignees: some(&["kim", ""]),
+                work_types: vec!["Bug".into()],
+                ..none.clone()
+            },
+            "2 4",
+        ),
+        (
+            Filters {
+                labels: some(&["a", ""]),
+                ..none.clone()
+            },
+            "1 5 3 4",
+        ),
+        (
+            Filters {
+                parents: some(&["8"]),
+                ..none.clone()
+            },
+            "1 5",
+        ),
+        (
+            Filters {
+                parents: some(&[""]),
+                ..none.clone()
+            },
+            "2 3 4",
+        ),
+        (
+            Filters {
+                text: " üNÏQUE ".into(),
+                ..none.clone()
+            },
+            "4",
+        ),
+        (
+            Filters {
+                text: "aB-3".into(),
+                ..none.clone()
+            },
+            "3",
+        ),
+        (
+            Filters {
+                custom: vec![1],
+                ..none.clone()
+            },
+            "2 4",
+        ),
+        (
+            Filters {
+                custom: vec![1, 2, 99],
+                ..none.clone()
+            },
+            "2",
+        ),
+    ] {
+        s.settings.custom_filters.clear();
+        s.custom_filter(1, "type = Bug");
+        s.custom_filter(2, "assignee = kim OR assignee = \"Person kim\"");
+        s.view.filters = filters;
+        assert_eq!(s.cards(), format!("{cards} |  |"));
+    }
+}
+
+#[test]
+fn subtask_that_matches_keeps_its_parent() {
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, person("sam")),
+        item(2, DOING, SUBTASK, and(parent(1), person("kim"))),
+        item(3, DOING, SUBTASK, parent(1)),
+        item(4, TO_DO, TASK, json!({})),
+    ]);
+    s.view.filters.assignees = vec![Some("kim".into())];
+    assert_eq!(s.cards(), "1(2) |  |");
+    s.view.filters.assignees = vec![Some("sam".into())];
+    assert_eq!(s.cards(), "1(2 3) |  |");
+}
+
+#[test]
+fn options_come_from_the_board() {
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, and(person("b"), parent(8))),
+        item(2, TO_DO, SUBTASK, and(parent(1), json!({"labels": ["x"]}))),
+        item(3, NOWHERE, BUG, and(person("c"), json!({"labels": ["y"]}))),
+        item(8, NOWHERE, EPIC, json!({})),
+    ]);
+    // Filters don't make the list shorter.
+    s.view.filters.text = "nothing has this".into();
+    let list = |all: &[Option<Named>]| {
+        let all = all.iter().map(|one| match one {
+            Some(one) => format!("{}={}", one.id, one.name),
+            None => "none".into(),
+        });
+        all.collect::<Vec<_>>().join(", ")
+    };
+    let types = |options: &FilterOptions| {
+        let names = options.work_types.iter().map(|it| it.name.to_string());
+        names.collect::<Vec<_>>().join(", ")
+    };
+    let options = s.build().options;
+    assert_eq!(list(&options.assignees), "b=Person b, none");
+    assert_eq!(list(&options.parents), "8=Work item 8");
+    assert_eq!(list(&options.labels), "x=x, none");
+    assert_eq!(types(&options), "Sub-task, Task");
+
+    s.view.filters.assignees = vec![Some("c".into()), Some("gone".into())];
+    s.view.filters.parents = vec![None];
+    s.view.filters.labels = vec![Some("y".into())];
+    s.view.filters.work_types = vec!["Bug".into()];
+    let options = s.build().options;
+    assert_eq!(
+        list(&options.assignees),
+        "gone=gone, b=Person b, c=Person c, none"
+    );
+    assert_eq!(list(&options.parents), "8=Work item 8, none");
+    assert_eq!(list(&options.labels), "x=x, y=y, none");
+    assert_eq!(types(&options), "Bug, Sub-task, Task");
+}
+
+#[test]
+fn query_needs_jira() {
+    let mut s = setup((1..=3).map(|id| item(id, TO_DO, TASK, json!({}))).collect());
+    let local = s.settings.filter.clone();
+    for (filter, part) in [("summary ~ x", "summary"), ("this is no JQL", "")] {
+        s.settings.filter = Some(filter.into());
+        let board = s.build();
+        assert!(board.notes == [needs("", part)]);
+        assert_eq!((show(&board).as_str(), board.asks), ("", vec!["".into()]));
+        assert_eq!(board.columns.len(), 3);
+    }
+    // In Jira's order.
+    s.answer("", &[3, 1]);
+    let board = s.build();
+    assert_eq!(show(&board), "3 1 |  |");
+    let answered = |part: &str| Note::AnsweredByJira {
+        part: part.into(),
+        at: now(),
+    };
+    assert!(board.notes == [answered("")]);
+
+    s.settings.filter = local;
+    s.settings.sub_filter = Some("summary ~ sub".into());
+    s.custom_filter(1, "summary ~ custom");
+    s.custom_filter(2, "summary ~ off");
+    s.view.filters.custom = vec![1];
+    s.view.swimlanes = Swimlanes::Queries;
+    s.view.queries = vec![NamedQuery {
+        name: "Mine".into(),
+        jql: "summary ~ lane".into(),
+    }];
+    let board = s.build();
+    let jqls = ["summary ~ sub", "summary ~ custom", "summary ~ lane"];
+    assert_eq!(show(&board), "Everything else: 1 2 3 |  |");
+    assert!(board.notes == jqls.map(|jql| needs(jql, "summary")));
+    assert_eq!(board.asks, jqls);
+
+    s.answer(jqls[0], &[1, 2]);
+    s.answer(jqls[1], &[2, 1, 3]);
+    s.answer(jqls[2], &[2]);
+    let board = s.build();
+    assert_eq!(show(&board), "Mine: 2 |  |\nEverything else: 1 |  |");
+    assert_eq!(board.asks, jqls);
+    assert!(board.notes == [answered("summary")]);
+
+    // One line for both, with the time of the oldest.
+    let at = now() - Duration::minutes(5);
+    let old = Answer::Ids { ids: vec![2], at };
+    s.answers.0.insert(jqls[1].into(), old);
+    let part = "summary".to_string();
+    assert!(s.build().notes == [Note::AnsweredByJira { part, at }]);
+}
+
+#[test]
+fn empty_lane_query_takes_nothing() {
+    let mut s = setup(vec![item(1, TO_DO, TASK, json!({}))]);
+    s.view.swimlanes = Swimlanes::Queries;
+    s.view.queries = ["", "type = Task"]
+        .map(|jql| NamedQuery {
+            name: format!("Lane {jql}"),
+            jql: jql.into(),
+        })
+        .into();
+    assert_eq!(s.cards(), "Lane type = Task: 1 |  |");
+}
+
+#[test]
+fn asks_come_once() {
+    let mut s = setup(vec![item(1, TO_DO, TASK, json!({}))]);
+    s.custom_filter(1, "summary ~ x");
+    s.custom_filter(2, "summary ~ x");
+    s.custom_filter(3, "type = Task");
+    s.view.filters.custom = vec![1, 2, 3];
+    let board = s.build();
+    assert_eq!(board.asks, ["summary ~ x"]);
+    assert!(board.notes == [needs("summary ~ x", "summary")]);
+}
+
+#[test]
+fn query_that_jira_refuses() {
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, json!({})),
+        item(2, TO_DO, BUG, json!({})),
+    ]);
+    s.custom_filter(1, "foo = 1");
+    s.custom_filter(2, "type = Bug");
+    s.view.filters.custom = vec![1, 2];
+    let message = || "Field 'foo' does not exist".to_string();
+    let refused = || Answer::Refused { message: message() };
+    s.answers.0.insert("foo = 1".into(), refused());
+    let board = s.build();
+    assert_eq!(show(&board), "2 |  |");
+    let note = |jql: &str| Note::Refused {
+        jql: jql.into(),
+        message: message(),
+    };
+    assert!(board.notes == [note("foo = 1")]);
+
+    s.view.filters.custom.clear();
+    s.settings.filter = Some("foo = 1".into());
+    s.answers.0.insert("".into(), refused());
+    let board = s.build();
+    assert_eq!(show(&board), "");
+    assert!(board.notes == [note("")]);
+}
+
+#[test]
+fn spaces_that_arent_copied() {
+    let mut s = setup(vec![item(1, TO_DO, TASK, json!({}))]);
+    s.settings.filter = None;
+    s.custom_filter(1, "summary ~ x");
+    s.view.filters.custom = vec![1];
+    s.answer("", &[1, 98, 99]);
+    s.answer("summary ~ x", &[1, 99]);
+    let count = Note::NotCopied { count: 2 };
+    let board = s.build();
+    assert_eq!(show(&board), "1 |  |");
+    assert!(board.notes.contains(&count));
+    assert!(!board.notes.contains(&Note::OnlyCopiedSpaces));
+
+    choose_spaces(&mut s.store, &["AB".into()]).unwrap();
+    s.names = Names::load(&s.store, "me").unwrap();
+    s.settings.filter = Some("ORDER BY Rank".into());
+    s.view.filters.custom.clear();
+    assert!(s.build().notes == [Note::OnlyCopiedSpaces]);
+}
+
+#[test]
+fn hidden_values() {
+    let mut s = setup(vec![item(1, TO_DO, TASK, json!({}))]);
+    s.settings.filter = Some("status != Done ORDER BY Rank".into());
+    assert!(s.build().notes.is_empty());
+    s.settings.sub_filter = Some("Squad is EMPTY OR NOT (Squad = x AND type = Bug)".into());
+    s.custom_filter(1, "Sprint is EMPTY");
+    let hidden = |field: &str| Note::HiddenValues {
+        field: field.into(),
+    };
+    assert!(s.build().notes == [hidden("Squad")]);
+    s.view.filters.custom = vec![1];
+    assert!(s.build().notes == [hidden("Sprint"), hidden("Squad")]);
+}
+
+#[test]
+fn unreadable_filter() {
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, json!({})),
+        item(2, TO_DO, TASK, json!({})),
+    ]);
+    s.settings.filter = None;
+    let board = s.build();
+    assert!(board.notes == [needs("", "")]);
+    assert_eq!(board.asks, [""]);
+    s.answer("", &[2]);
+    assert_eq!(s.cards(), "2 |  |");
+}
+
+#[test]
+fn swimlanes() {
+    let priority = |id: &str| json!({"priority": {"id": id, "name": id}});
+    let beta = json!({"project": {"id": "2", "key": "CD", "name": "Beta"}});
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, and(person("b"), parent(21))),
+        item(2, DOING, TASK, and(person("a"), priority("5"))),
+        item(3, TO_DO, BUG, and(parent(20), priority("9"))),
+        item(4, DOING, SUBTASK, and(parent(3), person("a"))),
+        item(5, DONE, BUG, and(beta, person("b"))),
+        item(6, DONE, SUBTASK, parent(1)),
+        item(20, NOWHERE, EPIC, json!({RANK: "0|9"})),
+        item(21, NOWHERE, EPIC, json!({RANK: "0|1"})),
+    ]);
+    s.view.queries = [("Bugs", "type = Bug"), ("b", "assignee = \"Person b\"")]
+        .map(|(name, jql)| NamedQuery {
+            name: name.into(),
+            jql: jql.into(),
+        })
+        .into();
+    s.view.subtasks = Some(Subtasks::InParent);
+    for (swimlanes, lanes) in [
+        (Swimlanes::None, "1(6) 3(4) | 2 | 5"),
+        (
+            Swimlanes::Assignee,
+            "Person a: | 2 |\nPerson b: 1(6) |  | 5\nUnassigned: 3(4) |  |",
+        ),
+        (
+            Swimlanes::Epic,
+            "Work item 21: 1(6) |  |\nWork item 20: 3(4) |  |\nWork items without parent: | 2 | 5",
+        ),
+        // The stories are titles here, so the sub-tasks are the cards.
+        (
+            Swimlanes::Stories,
+            "Work item 1: |  | 6\nWork item 3: | 4 |\nOther work items: | 2 | 5",
+        ),
+        (
+            Swimlanes::Priority,
+            "9: 3(4) |  |\n5: | 2 |\nNo priority: 1(6) |  | 5",
+        ),
+        (
+            Swimlanes::Queries,
+            "Bugs: 3(4) |  | 5\nb: 1(6) |  |\nEverything else: | 2 |",
+        ),
+        (Swimlanes::Space, "Alpha: 1(6) 3(4) | 2 |\nBeta: |  | 5"),
+    ] {
+        s.view.swimlanes = swimlanes;
+        assert_eq!(s.cards(), lanes, "{swimlanes:?}");
+    }
+    s.view.swimlanes = Swimlanes::Epic;
+    let board = s.build();
+    let heads = board.lanes.iter().map(|it| (&*it.id, it.item, it.count));
+    let expected = [("21", Some(21), 1), ("20", Some(20), 1), ("", None, 2)];
+    assert_eq!(heads.collect::<Vec<_>>(), expected);
+
+    // A story that matches keeps its sub-tasks, and another sub-task has to match itself.
+    s.view.swimlanes = Swimlanes::Stories;
+    s.view.filters.assignees = vec![Some("b".into())];
+    assert_eq!(s.cards(), "Work item 1: |  | 6\nOther work items: |  | 5");
+    s.view.filters.assignees = vec![Some("a".into())];
+    assert_eq!(s.cards(), "Work item 3: | 4 |\nOther work items: | 2 |");
+}
+
+#[test]
+fn damaged_view_gives_the_default() {
+    let mut s = setup(vec![]);
+    assert!(s.store.board_view("3").unwrap() == BoardView::default());
+    let mut view = BoardView {
+        swimlanes: Swimlanes::Epic,
+        ..BoardView::default()
+    };
+    view.filters.labels = vec![None, Some("a".into())];
+    s.store.set_board_view("3", &view).unwrap();
+    assert!(s.store.board_view("3").unwrap() == view);
+    assert!(s.store.board_view("4").unwrap() == BoardView::default());
+    for damaged in ["{", "[]", r#"{"swimlanes": "Unheard of"}"#] {
+        s.store.set_setting("app.board.3", damaged).unwrap();
+        assert!(s.store.board_view("3").unwrap() == BoardView::default());
+    }
+}
+
+/// Run with `--release -- --ignored`.
+#[test]
+#[ignore = "measures time, so it needs a release build"]
+fn big_board_in_time() {
+    let items = (1..=10_000).map(|id| {
+        let mix = id * 7919 % 10_007;
+        let mut fields = person(&(mix % 12).to_string());
+        for custom in 10..25 {
+            fields[format!("customfield_{custom}")] = json!({"id": "1", "value": "x"});
+        }
+        fields[RANK] = json!(format!("0|{mix:06}"));
+        fields["labels"] = json!(["one", "two"]);
+        item(id, mix % 3 + 1, [TASK, BUG][id as usize % 2], fields)
+    });
+    let mut s = setup(items.collect());
+    s.view.swimlanes = Swimlanes::Assignee;
+    s.custom_filter(1, "type = Bug OR labels = one");
+    s.custom_filter(2, "assignee is not EMPTY");
+    s.view.filters.custom = vec![1, 2];
+    let mut times: Vec<_> = (0..20)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            let board = s.build();
+            let time = start.elapsed();
+            assert_eq!(board.lanes.len(), 12);
+            assert_eq!(
+                board.columns.iter().map(|it| it.shown).sum::<usize>(),
+                10_000
+            );
+            time
+        })
+        .collect();
+    times.sort();
+    // The fastest one says most about the code, because other programs only make it slower.
+    println!("built in {:?}, and mostly in {:?}", times[0], times[10]);
+    assert!(times[0].as_millis() < 20, "{:?}", times[0]);
+}

@@ -187,8 +187,35 @@ impl Facts {
         }
     }
 
-    fn parent(&self) -> Option<u64> {
+    /// Goes over the fields once, which is a lot faster than looking up each of them.
+    pub(crate) fn basics(&self) -> Basics<'_> {
+        let mut basics = Basics::default();
+        for (field, fact) in &self.fields {
+            match (&**field, fact) {
+                ("assignee", Fact::Items(items)) => basics.assignee = items.first(),
+                ("issuetype", Fact::Items(items)) => basics.issuetype = items.first(),
+                ("labels", Fact::Items(items)) => basics.labels = items,
+                ("parent", Fact::Items(items)) => basics.parent = items.first(),
+                ("priority", Fact::Items(items)) => basics.priority = items.first(),
+                ("project", Fact::Items(items)) => basics.project = items.first(),
+                ("status", Fact::Items(items)) => basics.status = items.first(),
+                ("updated", Fact::Time(time)) => basics.updated = Some(*time),
+                _ => {}
+            }
+        }
+        basics
+    }
+
+    pub(crate) fn parent(&self) -> Option<u64> {
         self.first("parent")?.id.parse().ok()
+    }
+
+    /// All items of a field such as labels or sprints.
+    pub(crate) fn items(&self, field: &str) -> &[Named] {
+        match self.get(field) {
+            Some(Fact::Items(items)) => items,
+            _ => &[],
+        }
     }
 
     /// Everything with an id, with the field it is in.
@@ -201,6 +228,19 @@ impl Facts {
             items.iter().map(move |item| (field, item))
         })
     }
+}
+
+/// The fields that every card needs.
+#[derive(Default)]
+pub(crate) struct Basics<'a> {
+    pub assignee: Option<&'a Named>,
+    pub issuetype: Option<&'a Named>,
+    pub labels: &'a [Named],
+    pub parent: Option<&'a Named>,
+    pub priority: Option<&'a Named>,
+    pub project: Option<&'a Named>,
+    pub status: Option<&'a Named>,
+    pub updated: Option<DateTime<Utc>>,
 }
 
 /// The sprints, versions and components in a work item, as Jira had them when it gave the item.

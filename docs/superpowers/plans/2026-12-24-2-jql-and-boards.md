@@ -76,7 +76,7 @@ Measured on the test site on 2026-12-24, with `jql/match`, `jql/parse` and `sear
 - Changing rank, or moving a work item to another sprint, changes `updated`, so sync picks it up. Starting a sprint, releasing a version, and renaming a version or component don't.
 - A `kanban` board lists its backlog as the first column, also when the backlog is off. Then that column has no statuses.
 - `GET /filter/{id}` gives the filter of a team-managed board. `filter/search` leaves it out.
-- `/rest/software/1.0/board/{id}/issue` ignores the sub-filter and gives epics and sub-tasks too.
+- `/rest/software/1.0/board/{id}/issue` ignores the sub-filter and gives sub-tasks too. It gives epics as well, except on scrum boards. It takes `jql` together with the filter of the board, and up to 5,000 work items per page.
 - A team-managed board has type `simple`. `/features` tells whether `jsw.agility.backlog` and `jsw.agility.sprints` are on. With only the backlog on, `/backlog` gave an error on the test site, and no field on the work item tells where it is.
 - Epics are never on a scrum board.
 
@@ -335,7 +335,7 @@ pub enum LimitCounts { None, All, WithoutSubtasks }
 pub struct Column { pub name: String, pub statuses: Vec<String>, pub min: Option<u32>, pub max: Option<u32> }
 pub struct CustomFilter { pub id: u64, pub name: String, pub jql: String }
 pub struct Sprint { pub id: u64, pub name: String, pub goal: Option<String>, pub end: Option<DateTime<Utc>> }
-pub enum Backlog { None, Statuses(Vec<String>), Items(Vec<u64>), Unknown }
+pub enum Backlog { None, Statuses(Vec<String>), Items(Vec<u64>), Unknown }   // Statuses of a kanban board, empty while its backlog is off
 pub struct BoardSettings { pub id: String, pub kind: BoardKind, pub filter: Option<String>, pub sub_filter: Option<String>,
     pub columns: Vec<Column>, pub limits: LimitCounts, pub custom_filters: Vec<CustomFilter>,
     pub active_sprints: Vec<Sprint>, pub backlog: Backlog, pub rank_field: String }
@@ -346,7 +346,7 @@ pub struct BoardView { pub filters: Filters, pub swimlanes: Swimlanes, pub queri
     pub hide_done_after: HideDone, pub subtasks: Option<Subtasks>, pub epics: Option<bool>,
     pub collapsed_columns: Vec<String>, pub collapsed_lanes: Vec<String> }
 pub struct Filters { pub text: String, pub assignees: Vec<Option<String>>, pub parents: Vec<Option<String>>,
-    pub labels: Vec<Option<String>>, pub work_types: Vec<String>, pub sprints: Vec<u64>, pub custom: Vec<u64> }  // None: "Unassigned", "No parent", "No label"
+    pub labels: Vec<Option<String>>, pub work_types: Vec<String>, pub sprints: Vec<u64>, pub custom: Vec<u64> }  // None: "Unassigned", "No parent", "No label"; work types by name, the rest by id
 pub enum Swimlanes { None, Assignee, Epic, Stories, Priority, Queries, Space }
 pub struct NamedQuery { pub name: String, pub jql: String }
 pub enum HideDone { After(u16) /* days, default 14 */, Never }
@@ -361,6 +361,8 @@ pub struct Board { pub columns: Vec<ColumnHead>, pub lanes: Vec<Lane>, pub optio
     pub hidden_done: usize,
     pub asks: Vec<String>,       // queries that Jira has to answer; "" is the board's own filter
     pub spaces: Vec<String> }    // ids of the spaces its work items are in
+/// By name, `None` last. Every team-managed space has its own "Task", so work types come once per name.
+pub struct FilterOptions { pub assignees: Vec<Option<Named>>, pub parents: Vec<Option<Named>>, pub labels: Vec<Option<Named>>, pub work_types: Vec<Named> }
 pub struct ColumnHead { pub name: String, pub total: usize, pub shown: usize, pub counted: usize, pub limit: Limit }
 pub enum Limit { Fine, Over, Under }
 pub struct Lane { pub id: String, pub title: String, pub item: Option<u64>, pub count: usize, pub cells: Vec<Vec<Card>> }  // one cell per column
@@ -376,24 +378,26 @@ pub enum Colours { Off }                                         // task 5 adds 
 // sync.rs
 pub struct OpenBoard { pub id: String, pub asks: Vec<String>, pub spaces: Vec<String> }
 impl SyncHandle { pub fn open_board(&self, board: Option<OpenBoard>); }
-pub enum SyncEvent { /* as before */ BoardChanged { id: String },    // new settings, answers, versions or sprints are stored
+pub enum SyncEvent { /* as before */ BoardChanged { id: String },    // new settings, answers or sprints are stored; versions and components send ReferencesChanged
     BoardFailed { id: String, reason: String } }                 // Jira doesn't give the settings of this board
 
 // refresh.rs
 impl Syncer {
-    pub(crate) fn refresh_board(&mut self, id: &str, spaces: &[String]) -> Result<(), SyncError>;
+    pub fn refresh_board(&mut self, id: &str) -> Result<(), SyncError>;
     pub(crate) fn ask_jira(&mut self, id: &str, asks: &[String]) -> Result<(), SyncError>;
 }
 // store.rs
 impl Store {
     pub fn board_settings(&self, id: &str) -> Result<Option<BoardSettings>, StoreError>;
     pub fn board_answers(&self, id: &str) -> Result<Answers, StoreError>;
+    pub fn board_view(&self, id: &str) -> Result<BoardView, StoreError>;
+    pub fn set_board_view(&mut self, id: &str, view: &BoardView) -> Result<(), StoreError>;
 }
 ```
 
 Only the sync thread talks to Jira. It already waits when Jira asks for that, stops at a dead token and closes the store before signing out, so boards get all of that too.
 
-- [ ] **Step 1: Write the failing tests for `build`**
+- [x] **Step 1: Write the failing tests for `build`**
 
 | Test | Asserts |
 |---|---|
@@ -407,7 +411,9 @@ Only the sync thread talks to Jira. It already waits when Jira asks for that, st
 | `limits` | `max` 4 with 5 cards is `Over`, `min` 2 with 1 is `Under`; `WithoutSubtasks` doesn't count sub-tasks; a filter changes `shown`, never `limit` |
 | `subtasks_go_in_their_parent` | one space: in the parent's card, whatever their own status; several spaces: own cards with `parent_key`; a sub-task whose parent isn't on the board gets its own card |
 | `filters_combine` | within one field any value, between fields all; custom filters all; text finds key and summary, ignoring case |
-| `subtask_that_matches_keeps_its_parent` | filtering on a sub-task's assignee shows the parent's card with only that sub-task |
+| `subtask_that_matches_keeps_its_parent` | filtering on a sub-task's assignee shows the parent's card with only that sub-task; a parent that matches keeps all of them |
+| `finished_subtasks_stay_with_their_parent` | an old finished sub-task still shows in the card of its parent, and goes with it when that is hidden; an unfinished one gets its own card |
+| `team_backlog_is_not_on_the_board` | work items in `Backlog::Items` and their sub-tasks are left out |
 | `options_come_from_the_board` | only people, parents, labels and types that are on the board, before filtering, plus any that are chosen now |
 | `query_needs_jira` | an unknown part of the board's own filter gives `NeedsJira` and no cards; with a stored answer `AnsweredByJira` and those cards; a sub-filter, custom filter or swimlane query without an answer hides or groups nothing and gives `NeedsJira`; a filter that is off gives no note; a query that `parse` can't read goes to Jira too |
 | `query_that_jira_refuses` | `Refused` with Jira's message; the query hides nothing, and the other queries work |
@@ -419,9 +425,9 @@ Only the sync thread talks to Jira. It already waits when Jira asks for that, st
 
 Lane order: assignees and spaces by name with "Unassigned" last; epics and stories by rank, then "Work items without parent" and "Other work items"; priorities high to low; queries as listed, each card in the first that matches, then "Everything else". For `Stories`, sub-tasks are cards and their parent is the title of the lane.
 
-- [ ] **Step 2: Implement `build`.** It is a pure function: no store, no clock. Bind each query once per call. `Names` doesn't have the chosen spaces yet. Add them for `OnlyCopiedSpaces`.
+- [x] **Step 2: Implement `build`.** It is a pure function: no store, no clock. Bind each query once per call, and read each work item once: most of the time goes into looking up fields. A sub-task counts for the sprint and backlog of its parent, and for the epic of its parent in filters and swimlanes. `Names` doesn't have the chosen spaces yet. Add them for `OnlyCopiedSpaces`.
 
-- [ ] **Step 3: Write the failing tests for `refresh_board` and `ask_jira`**
+- [x] **Step 3: Write the failing tests for `refresh_board` and `ask_jira`**
 
 | Test | Asserts |
 |---|---|
@@ -429,9 +435,17 @@ Lane order: assignees and spaces by name with "Unassigned" last; epics and stori
 | `filter_of_someone_else` | a 400, 403 or 404 on the filter gives `filter: None`, and `ask_jira` with `""` stores all ids of the board |
 | `local_board_asks_nothing` | with empty `asks` there is no `/issue` request |
 | `opens_during_the_first_copy` | `open_board` between two pages of the first copy is answered before the next page |
-| `open_board_stays_fresh` | a sprint started or a version released by someone else is in the store, and `BoardChanged` sent, within 5 minutes; without a change there is no event |
+| `open_board_stays_fresh` | a sprint started or a version released by someone else is in the store within 5 minutes, with `BoardChanged` for the sprint and `ReferencesChanged` for both; without a change there is no event |
 | `completed_sprint_is_closed` | a stored active sprint of this board that is missing from `/sprint?state=active` is asked for by id, and stored as `closed` |
-| `one_bad_query` | a 400 for `foo = 1` is stored as `Refused`, the query next to it gets its answer, and the round goes on; the bad one is asked again only when the board opens or `asks` changes |
+| `one_bad_query` | a 400 for `foo = 1` is stored as `Refused`, the query next to it gets its answer, and the round goes on; the bad one is asked again only when the board opens, or when `asks` or its filter changes. A 403 or 500 for one query leaves the ones after it alone too |
+| `new_filter_needs_new_answers` | another filter on the board makes all its answers due. A filter that we can't see can change unnoticed, so then they are asked again with every refresh of the settings |
+| `lists_of_many_spaces_dont_hold_up_sync` | a board with 100 spaces and a 429 halfway: each round checks for changes first, and goes on with the lists where it stopped |
+| `last_answer_stays_without_a_connection` | turning a filter off and on again while offline keeps its last answer |
+| `new_work_type_brings_the_lists` | a work item with a work type, status, priority or space that the lists don't have makes sync fetch them in that round, or once the last time is 5 minutes ago. Also during the first copy. Without that, a new kind of epic would be a card |
+| `slow_board_lets_the_rest_go_first` | after a 429 on the open board, the next round does the rest of sync first and then that board, which goes on with the queries that have no answer yet. The first copy isn't stopped either |
+| `answers_of_an_old_filter_are_gone` | another filter on the board deletes its answers in the same transaction |
+| `server_error_on_the_settings_leaves_the_answers_alone` | a 500 while `myself` works is about this board: tried again after 5 minutes, and its queries are still asked |
+| `lists_that_wait_stay_in_front` | the versions and components of the last spaces of a large board also get their turn |
 | `bad_board_during_the_first_copy` | a 400, 403, 404 or 500 for a board between two pages sends `BoardFailed`, also when it has settings, and the first copy finishes |
 | `waits_with_the_rest` | while Jira asked us to wait, `open_board` sends no request, and a 429 on a board request makes all of sync wait |
 | `closed_board_is_left_alone` | after `open_board(None)` there are no more requests for it |
@@ -441,15 +455,15 @@ Lane order: assignees and spaces by name with "Unassigned" last; epics and stori
 | `dead_token_keeps_answers` | an empty answer from an anonymous Jira doesn't replace the stored one |
 | `settings_come_in_by_themselves` | after the first copy, each sync round fetches the settings of up to 5 boards that have none yet; a board that fails is tried again an hour later |
 
-- [ ] **Step 4: Implement both.** `open_board` puts the board in a slot shared with the sync thread and wakes it, like the stop flag does. Sync looks at the slot at the start of a round and between pages. It fetches the settings when a board opens and every 5 minutes after that, or every minute for `Backlog::Items`. It asks Jira's answers when `asks` changes, and again after changes came in, at most once a minute. Ask each query by itself. `SignIn`, `SlowDown`, `Stopped` and errors of the store end the round as they do now. Any other error concerns only this board: it never ends the first copy or a round, isn't shown as "Sync failed", and the board is tried again after `RETRY_PART` or when it is opened again. After `Offline`, try the open board again in the next round. After a failure, the next refresh that works always sends `BoardChanged`, also without a change.
+- [x] **Step 4: Implement both.** `open_board` puts the board in a slot shared with the sync thread and wakes it, like the stop flag does. Sync looks at the slot at the start of a round, between pages, and before each board that it fetches in the background. It fetches the settings when a board opens and every 5 minutes after that, or every minute for `Backlog::Items`. It asks Jira's answers when `asks` changes, and again after changes came in, at most once a minute. Ask each query by itself. `SignIn`, `SlowDown`, `Stopped` and errors of the store end the round as they do now. Any other error concerns only this board: it never ends the first copy or a round, isn't shown as "Sync failed", and the board is tried again after `RETRY_PART` or when it is opened again. After `Offline`, `myself` tells a server error about one board from a lost connection. Without a connection, try the open board again 5 seconds later, which is in the next round or a few pages on. A failure of the settings stays on the screen when the answers work again, so `BoardFailed` comes once more after that `BoardChanged`. After a failure, the next refresh that works always sends `BoardChanged`, also without a change.
 
-  Requests for settings: `/rest/agile/1.0/board/{id}/configuration`, `/quickfilter`, `/features` (only type `simple`), `/sprint?state=active` (only with sprints), `/rest/api/3/filter/{id}`. For a `kanban` board the first column becomes `Backlog::Statuses`, also when it has none. Save everything in one transaction, after `myself` proved that Jira still knows us. The versions and components of `spaces` and the active sprints are fetched too, and go into the references with `replace_in_space` and `save_references`. When this changes a version, component or sprint, also send `ReferencesChanged`, whichever board is open. Layout 3 adds `board(id TEXT PRIMARY KEY, settings TEXT NOT NULL)` and `answer(board_id, jql, ids, message, at, PRIMARY KEY(board_id, jql))`, where a refused query has a `message` and no `ids`. Answers for queries that are no longer in `asks` are deleted.
+  Requests for settings: `/rest/agile/1.0/board/{id}/configuration`, `/quickfilter`, `/features` (only type `simple`), `/sprint?state=active` (only with sprints), `/rest/api/3/filter/{id}`. For a `kanban` board the first column becomes `Backlog::Statuses`, also when it has none. Save everything in one transaction, after `myself` proved that Jira still knows us. The active sprints go into the references with `save_references`. The versions and components of `spaces` go to the front of the lists that sync still has to fetch, every 5 minutes, because a board can have hundreds of spaces. When any of this changes a version, component or sprint, also send `ReferencesChanged`, whichever board is open. Layout 3 adds `board(id TEXT PRIMARY KEY, settings TEXT NOT NULL)` and `answer(board_id, jql, ids, message, at, PRIMARY KEY(board_id, jql))`, where a refused query has a `message` and no `ids`. Answers for queries that are no longer in `asks` are deleted once Jira answered the ones that are.
 
-- [ ] **Step 5: Compare with Jira.** On the test site, for boards 1 to 5: before hiding, sub-filter and backlog, the ids that `build` starts from equal the ids of `/rest/software/1.0/board/{id}/issue`. Add this to `compare_jql.rs`.
+- [x] **Step 5: Compare with Jira.** On the test site, for every board: before hiding, sub-filter and backlog, the ids that `build` starts from equal the ids of `/rest/software/1.0/board/{id}/issue`, in the same order. `compare_jql.rs` does this.
 
-- [ ] **Step 6: Measure.** Ignored test `big_board_in_time`: a board with 10,000 cards, 12 assignee lanes and 2 custom filters builds in under 20 ms with `--release`.
+- [x] **Step 6: Measure.** Ignored test `big_board_in_time`: a board with 10,000 cards, 12 assignee lanes and 2 custom filters builds in under 20 ms with `--release`. The fastest of 20 took 18.6 and 20.4 ms in two runs on a computer that was also building other blocks, and 31 ms in a busier one. Measure again at the end of the part, when nothing else runs.
 
-- [ ] **Step 7: Run all tests. Commit:** `feat: board contents`.
+- [x] **Step 7: Run all tests. Commit:** `feat: board contents`.
 
 ---
 
@@ -471,7 +485,7 @@ Skills: `emil-design-foundations`, `emil-surfaces`, `emil-performance`, `emil-ui
 | `a_change_moves_the_card` | after `WorkItemsChanged`, the card is in its new column, and the scroll position of every column is the same |
 | `first_time_offline` | "Jirst hasn't opened this board before. It needs a connection once." with "Try again" |
 | `board_that_fails` | `BoardFailed` without stored settings: "Jira can't open this board", the reason, "Try again" and "Open in browser"; while the status is `Offline`, the text of `first_time_offline` wins |
-| `follows_a_release` | a version is released in the store, `BoardChanged` comes in, and the card with that version disappears |
+| `follows_a_release` | a version is released in the store, `ReferencesChanged` comes in, and the card with that version disappears |
 | `release_found_by_another_board` | A's refresh stores a release while B is open, and the card disappears from B |
 | `changes_while_loading` | a `WorkItemsChanged` that comes in while the index loads is on the board once it is loaded |
 | `during_the_first_copy` | cards that are in show; above them "Still copying work items. Some cards may be missing." until the first copy is done |
@@ -486,7 +500,7 @@ Skills: `emil-design-foundations`, `emil-surfaces`, `emil-performance`, `emil-ui
 
 - [ ] **Step 3: Build the board.** Column names stay in view while you scroll down, with their count ("7", or "3 of 7" while filtering). Columns are at least 240 px wide and the board scrolls sideways. A column can be collapsed. Each column is a virtual list. A card shows summary, parent, then work type, priority, key and assignee, as in Jira. Summaries wrap to at most 4 lines. A card with sub-tasks shows "1 of 3 done", which opens the list in the card. Scrum boards show the sprint's name, goal and days left. A click selects a card. A click on the key opens the work item in the browser.
 
-- [ ] **Step 4: Connect sync.** `open` draws from the store first. With stored settings it calls `open_board` only after the first build, because `asks` is empty before that and answers outside `asks` are deleted. Without stored settings it calls `open_board` at once. When a build gives other `asks` or `spaces`, call it again. `BoardChanged` for the open board loads its settings, its answers and `Names`, and rebuilds. For another board it does nothing.
+- [ ] **Step 4: Connect sync.** `open` draws from the store first. With stored settings it calls `open_board` only after the first build, because `asks` is empty before that and answers outside `asks` are deleted. Without stored settings it calls `open_board` at once. When a build gives other `asks` or `spaces`, call it again. Forget the failure of an earlier visit: sync says `BoardFailed` again if it still fails. `BoardChanged` for the open board loads its settings, its answers and `Names`, and rebuilds. For another board it does nothing.
 
 - [ ] **Step 5: Try it on Windows** with the test site and with `make_site`: all five boards, light and dark, 900 px and full width. Compare the cards per column with what the API gives for each board. Change a status with `scripts/test-jira.sh` and see the card move within 20 seconds.
 

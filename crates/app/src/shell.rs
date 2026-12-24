@@ -464,7 +464,9 @@ impl Shell {
                 return self.refresh_status(cx);
             }
             // Boards will use this. Nothing on screen shows work items yet.
-            SyncEvent::WorkItemsChanged { .. } => return,
+            SyncEvent::WorkItemsChanged { .. }
+            | SyncEvent::BoardChanged { .. }
+            | SyncEvent::BoardFailed { .. } => return,
             SyncEvent::ChooseSpaces => return cx.emit(ShellEvent::ChooseSpaces),
             SyncEvent::Progress { done, total } => Status::Copying { done, total },
             SyncEvent::Synced { at } => Status::Synced { at },

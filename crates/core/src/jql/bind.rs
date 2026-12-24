@@ -20,6 +20,7 @@ use crate::{
     facts::{Facts, Index},
     model::RefKind,
     store::{Store, StoreError},
+    sync::chosen_spaces,
 };
 
 /// Filters in filters can multiply. More than this in one query is Jira's work.
@@ -39,6 +40,17 @@ pub struct Names {
     account_id: Arc<str>,
     zone: Option<Tz>,
     week_start: Option<Weekday>,
+    /// The local copy holds only the spaces that someone chose.
+    only_some_spaces: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct WorkType<'a> {
+    pub id: &'a str,
+    /// What the screen calls it now. Old work items can have another name for it.
+    pub name: &'a str,
+    pub is_subtask: bool,
+    pub is_epic: bool,
 }
 
 /// Jirst can't answer this.
@@ -149,7 +161,47 @@ impl Names {
             account_id: account_id.into(),
             zone: store.time_zone()?,
             week_start: store.week_start()?,
+            only_some_spaces: chosen_spaces(store)?.is_some(),
         })
+    }
+
+    pub(crate) fn only_some_spaces(&self) -> bool {
+        self.only_some_spaces
+    }
+
+    pub(crate) fn work_types(&self) -> impl Iterator<Item = WorkType<'_>> {
+        self.work_types.all.iter().map(|it| WorkType {
+            id: &it.id,
+            name: &it.shown,
+            is_subtask: is_subtask(it),
+            is_epic: it.json["hierarchyLevel"] == 1,
+        })
+    }
+
+    /// The ids of the statuses that Jira counts as done.
+    pub(crate) fn done_statuses(&self) -> impl Iterator<Item = &str> {
+        let all = self.statuses.all.iter();
+        let done = all.filter(|it| it.json["statusCategory"]["key"] == "done");
+        done.map(|it| &*it.id)
+    }
+
+    /// The place in Jira's list, which starts with the highest.
+    pub(crate) fn priority_place(&self, id: &str) -> Option<usize> {
+        self.priorities.by_id.get(id).copied()
+    }
+
+    /// The id of the field that holds the sprints.
+    pub(crate) fn sprint_field(&self) -> Option<&str> {
+        let is_sprint = |it: &&Thing| {
+            let custom = it.json["schema"]["custom"].as_str();
+            custom.and_then(custom_kind) == Some(Kind::Sprint)
+        };
+        Some(&self.fields.all.iter().find(is_sprint)?.id)
+    }
+
+    /// What the screen calls a field.
+    pub(crate) fn field_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.fields.by_id(id).map_or(id, |field| &field.shown)
     }
 
     /// The id of a field and how to compare it. `None` when two fields have this name.

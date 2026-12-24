@@ -46,6 +46,10 @@ struct State {
     pages: usize,
     count: Option<u64>,
     requests: Vec<String>,
+    /// By path, with `?jql=` behind it for a query on a board.
+    answers: HashMap<String, (u16, Value)>,
+    /// How many of those are still to come before this runs.
+    answer_hook: Option<(usize, Hook)>,
 }
 
 #[derive(Clone)]
@@ -111,6 +115,23 @@ impl FakeJira {
 
     pub fn set_references(&self, kind: RefKind, all: Vec<Value>) {
         self.state.lock().unwrap().references.insert(kind, all);
+    }
+
+    /// What a path of one board, sprint or filter answers. Anything else there is "not found".
+    /// For a query on a board, put `?jql=` and the query behind the path.
+    pub fn set_answer(&self, path: &str, status: u16, answer: Value) {
+        let mut state = self.state.lock().unwrap();
+        state.answers.insert(path.into(), (status, answer));
+    }
+
+    /// Undoes `set_answer`.
+    pub fn clear_answer(&self, path: &str) {
+        self.state.lock().unwrap().answers.remove(path);
+    }
+
+    /// Runs `f` just before the nth of those from now, counting from 1.
+    pub fn before_answer(&self, n: usize, f: impl FnOnce(&FakeJira) + Send + 'static) {
+        self.state.lock().unwrap().answer_hook = Some((n, Box::new(f)));
     }
 
     pub fn fail_matches(&self, fail: bool) {
@@ -197,6 +218,14 @@ impl FakeJira {
                 state.pages += 1;
                 let page = state.pages;
                 state.hooks.remove(&page)
+            } else if state.answers.contains_key(&asked(&path, &query)) {
+                match state.answer_hook.take() {
+                    Some((1, hook)) => Some(hook),
+                    later => {
+                        state.answer_hook = later.map(|(n, hook)| (n - 1, hook));
+                        None
+                    }
+                }
             } else {
                 kind(&path).and_then(|kind| state.reference_hooks.remove(&kind))
             }
@@ -231,6 +260,16 @@ impl State {
         body: &Value,
         known: bool,
     ) -> (u16, Value) {
+        if let Some((status, answer)) = self.answers.get(&asked(path, query)) {
+            return match known {
+                true => (*status, answer.clone()),
+                false if path.ends_with("/issue") => (200, json!({"issues": []})),
+                false => (
+                    401,
+                    json!("Client must be authenticated to access this resource."),
+                ),
+            };
+        }
         if let Some(kind) = kind(path) {
             // The real one gives empty lists for the others.
             if !known && matches!(kind, RefKind::Board | RefKind::Priority) {
@@ -377,6 +416,14 @@ impl State {
             other => panic!("the fake doesn't know this order: {other}"),
         }
         found
+    }
+}
+
+/// What an answer is stored under.
+fn asked(path: &str, query: &HashMap<String, String>) -> String {
+    match query.get("jql") {
+        Some(jql) => format!("{path}?jql={jql}"),
+        None => path.into(),
     }
 }
 

@@ -106,6 +106,14 @@ impl Bound {
         self.condition.matches(item)
     }
 
+    /// The ids of the custom fields that decide what it matches. Jira can find values in these
+    /// that its API doesn't show.
+    pub fn custom_fields(&self) -> HashSet<Arc<str>> {
+        let mut fields = HashSet::new();
+        self.condition.custom_fields(&mut fields);
+        fields
+    }
+
     /// In Jira's order. Equal ones go from the highest key to the lowest.
     pub fn sort(&self, items: &mut Vec<&Facts>, index: &Index) {
         let keys = |item| self.order.iter().map(move |(by, _)| by.key(item, index));
@@ -155,6 +163,23 @@ impl Condition {
                 let (its_space, its_number) = split_key(&item.key);
                 its_space == &**space && by.accepts(its_number.cmp(number))
             }
+        }
+    }
+}
+
+impl Condition {
+    fn custom_fields(&self, found: &mut HashSet<Arc<str>>) {
+        match self {
+            Condition::All(parts) | Condition::Any(parts) => {
+                parts.iter().for_each(|part| part.custom_fields(found));
+            }
+            Condition::Without(part) => part.custom_fields(found),
+            Condition::Has { field, .. } | Condition::Compare { field, .. } => {
+                if field.starts_with("customfield_") {
+                    found.insert(field.clone());
+                }
+            }
+            Condition::Item { .. } | Condition::Key { .. } => {}
         }
     }
 }

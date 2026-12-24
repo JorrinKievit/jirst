@@ -1,5 +1,6 @@
 //! Copies a site to a temporary folder and compares our answers to JQL with Jira's, for the
 //! queries of the tests and for every saved filter, sub-filter and custom filter on the site.
+//! Also compares what each board starts from: the work items that its own filter finds.
 //! Only reads from Jira, and prints no Jira content.
 //!
 //! JIRST_SITE=example JIRST_EMAIL=me@example.com JIRST_TOKEN_FILE=token.txt \
@@ -10,12 +11,13 @@ use std::{collections::HashSet, env, error::Error, fs, thread, time::Duration};
 use chrono::Utc;
 use jirst_core::{
     api::{ApiError, Client},
+    board::{self, Answers, Backlog, BoardKind, BoardView, Column, HideDone, Subtasks},
     facts::Index,
     jql::{self, Names},
     model::{Account, Credentials, RefKind, Token},
     site::SiteUrl,
     store::{DbKey, Store},
-    sync::Syncer,
+    sync::{SyncError, Syncer},
 };
 use serde_json::Value;
 
@@ -59,9 +61,19 @@ fn compare(client: &Client, me: Account, dir: &std::path::Path) -> Result<usize,
     syncer.first_copy(Utc::now)?;
     syncer.refresh_space_lists()?;
     syncer.find_week_start(Utc::now())?;
+    let store = Store::open(&path, &key)?;
+    for board in store.references(RefKind::Board)? {
+        let refreshed = patiently(|| match syncer.refresh_board(&board.id) {
+            Err(SyncError::Api(error)) => Err(error),
+            other => Ok(other),
+        });
+        match refreshed {
+            Ok(stored) => stored?,
+            Err(error) => println!("board {}: {error}", board.id),
+        }
+    }
     drop(syncer);
 
-    let store = Store::open(&path, &key)?;
     let index = Index::load(&store)?;
     let names = Names::load(&store, &me.account_id)?;
     let mut ids: Vec<u64> = index.iter().map(|item| item.id).collect();
@@ -87,7 +99,7 @@ fn compare(client: &Client, me: Account, dir: &std::path::Path) -> Result<usize,
         hidden.len()
     );
 
-    let queries = queries(client, &store, &index, &me)?;
+    let queries = queries(&store, &index, &me)?;
     let (mut same, mut to_jira, mut wrong) = (0, 0, 0);
     let answers = ask_all(client, &queries, &ids, &names, &index)?;
     for (query, different) in queries.iter().zip(answers) {
@@ -104,15 +116,69 @@ fn compare(client: &Client, me: Account, dir: &std::path::Path) -> Result<usize,
         "{} work items: {same} the same, {to_jira} go to Jira, {wrong} wrong",
         ids.len()
     );
-    Ok(wrong)
+    Ok(wrong + compare_boards(client, &store, &index, &names)?)
 }
 
-fn queries(
+/// How many boards start from other work items than in Jira, or from another order.
+fn compare_boards(
     client: &Client,
     store: &Store,
     index: &Index,
-    me: &Account,
-) -> Result<Vec<Query>, Box<dyn Error>> {
+    names: &Names,
+) -> Result<usize, Box<dyn Error>> {
+    let mut wrong = 0;
+    for board in store.references(RefKind::Board)? {
+        let Some(mut settings) = store.board_settings(&board.id)? else {
+            continue;
+        };
+        // One column with everything, and nothing that takes a card off the board.
+        let statuses = store.references(RefKind::Status)?.into_iter();
+        settings.columns = vec![Column {
+            name: String::new(),
+            statuses: statuses.map(|status| status.id).collect(),
+            min: None,
+            max: None,
+        }];
+        // The list that Jira gives leaves them out for scrum boards only.
+        let epics = Some(settings.kind != BoardKind::Scrum);
+        (settings.kind, settings.backlog) = (BoardKind::Kanban, Backlog::None);
+        settings.sub_filter = None;
+        let view = BoardView {
+            hide_done_after: HideDone::Never,
+            subtasks: Some(Subtasks::AsCards),
+            epics,
+            ..BoardView::default()
+        };
+        let answers = Answers::default();
+        let ours = board::build(&settings, &view, index, names, &answers, Utc::now());
+        if !ours.asks.is_empty() {
+            println!("board {}: goes to Jira", board.id);
+            continue;
+        }
+        let ours = ours.lanes.iter().flat_map(|lane| &lane.cells[0]);
+        let ours: Vec<u64> = ours.map(|card| card.id).collect();
+        let (mut theirs, mut next) = (Vec::new(), None::<String>);
+        loop {
+            let (page, more) = patiently(|| client.board_items(&board.id, "", next.as_deref()))?;
+            theirs.extend(page);
+            next = more;
+            if next.is_none() {
+                break;
+            }
+        }
+        let same = ours == theirs;
+        wrong += usize::from(!same);
+        let answer = if same { "the same" } else { "DIFFERENT" };
+        let (ours, theirs) = (ours.len(), theirs.len());
+        println!(
+            "board {}: {ours} here, {theirs} at Jira, {answer}",
+            board.id
+        );
+    }
+    Ok(wrong)
+}
+
+fn queries(store: &Store, index: &Index, me: &Account) -> Result<Vec<Query>, Box<dyn Error>> {
     let mut all = Vec::new();
     // The queries of the tests name work items that only the test site has.
     if index.by_key("BELV-1").is_some() {
@@ -135,13 +201,12 @@ fn queries(
         }
     }
     for board in store.references(RefKind::Board)? {
-        match patiently(|| client.board_queries(&board.id)) {
-            Ok(queries) => {
-                for (at, jql) in queries.iter().enumerate() {
-                    add(format!("board {}, query {}", board.id, at + 1), jql);
-                }
-            }
-            Err(error) => println!("board {}: {error}", board.id),
+        let Some(settings) = store.board_settings(&board.id)? else {
+            continue;
+        };
+        let custom = settings.custom_filters.into_iter().map(|filter| filter.jql);
+        for (at, jql) in settings.sub_filter.into_iter().chain(custom).enumerate() {
+            add(format!("board {}, query {}", board.id, at + 1), &jql);
         }
     }
     Ok(all)

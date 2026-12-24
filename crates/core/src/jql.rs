@@ -8,6 +8,7 @@ mod dates;
 mod eval;
 mod parse;
 
+pub(crate) use bind::WorkType;
 pub use bind::{Names, NotLocal};
 pub use eval::Bound;
 pub use parse::parse;

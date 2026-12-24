@@ -3,7 +3,7 @@
 use std::{
     collections::HashSet,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -15,6 +15,7 @@ use chrono::{DateTime, Datelike, Days, Timelike, Utc};
 
 use crate::{
     api::{ApiError, Client},
+    board::refresh::Boards,
     model::{Account, RefKind, WorkItem},
     store::{Store, StoreError, TIME_ZONE, WEEK_START},
 };
@@ -31,7 +32,7 @@ const CHANGES_IN_BACKGROUND: Duration = Duration::from_secs(60);
 const IDS_EVERY: Duration = Duration::from_secs(10 * 60);
 const REFERENCES_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How long the lists or the removals wait after they failed.
-const RETRY_PART: Duration = Duration::from_secs(5 * 60);
+pub(crate) const RETRY_PART: Duration = Duration::from_secs(5 * 60);
 const WEEK_START_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How many versions, components and sprints to ask for before checking for changes again.
 /// A site with hundreds of spaces needs a thousand requests.
@@ -72,6 +73,15 @@ pub enum SyncEvent {
     Failed {
         reason: String,
     },
+    /// New settings, answers, versions or sprints of this board are stored.
+    BoardChanged {
+        id: String,
+    },
+    /// Jira doesn't give this board, or not all of it. Sync tries again later.
+    BoardFailed {
+        id: String,
+        reason: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -86,17 +96,35 @@ pub enum SyncError {
     Stopped,
 }
 
+/// The board that is on the screen, and what the last `build` said about it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OpenBoard {
+    pub id: String,
+    /// The queries that Jira has to answer.
+    pub asks: Vec<String>,
+    /// Ids of the spaces whose versions and components have to stay fresh.
+    pub spaces: Vec<String>,
+}
+
+/// Where the screen leaves the board it opened. The inner `None` means it closed the board.
+pub(crate) type OpenSlot = Arc<Mutex<Option<Option<OpenBoard>>>>;
+
 pub struct Syncer {
-    client: Client,
-    store: Store,
+    pub(crate) client: Client,
+    pub(crate) store: Store,
     account: Account,
     events: async_channel::Sender<SyncEvent>,
     stop: Arc<AtomicBool>,
     ids_due: Instant,
-    references_due: Instant,
+    pub(crate) references_due: Instant,
+    /// When we last asked for the lists of the site.
+    lists_asked: Option<Instant>,
+    /// A work item refers to something that they don't have.
+    lists_incomplete: bool,
     week_start_due: Instant,
     /// What the last refresh of the lists still has to fetch.
     lists_left: Vec<(RefKind, String)>,
+    pub(crate) boards: Boards,
 }
 
 /// Limits the local copy to these spaces. Needs the list of spaces in the store.
@@ -135,7 +163,7 @@ pub fn minutes_to_ask(since: DateTime<Utc>, now: DateTime<Utc>) -> i64 {
 }
 
 /// Splits errors in those that only concern one part of sync, and those that stop everything.
-fn or_stop(result: Result<(), SyncError>) -> Result<Option<SyncError>, SyncError> {
+pub(crate) fn or_stop(result: Result<(), SyncError>) -> Result<Option<SyncError>, SyncError> {
     match result {
         Ok(()) => Ok(None),
         Err(SyncError::Api(error))
@@ -162,22 +190,31 @@ impl Syncer {
             stop: Arc::default(),
             ids_due: Instant::now(),
             references_due: Instant::now(),
+            lists_asked: None,
+            lists_incomplete: false,
             week_start_due: Instant::now(),
             lists_left: Vec::new(),
+            boards: Boards::default(),
         }
     }
 
     /// Does whatever is due.
-    fn round(&mut self) -> Result<(), SyncError> {
+    pub(crate) fn round(&mut self) -> Result<(), SyncError> {
+        self.boards.start_round();
         if self.store.setting(FIRST_COPY_DONE)?.is_none() {
             self.first_copy(Utc::now)?;
             self.ids_due = Instant::now() + IDS_EVERY;
             self.references_due = Instant::now() + REFERENCES_EVERY;
         }
+        self.visit_board()?;
         // A part that keeps failing must not keep the others from running.
         let mut failed = or_stop(self.fetch_changes(Utc::now()))?;
         // A refresh that is still going on comes first.
-        if self.references_due <= Instant::now() && self.lists_left.is_empty() {
+        // A new work type or status, for example. Not again and again for something that Jira
+        // leaves out of its lists.
+        let recent = |at: Instant| at.elapsed() < RETRY_PART;
+        let incomplete = self.lists_incomplete && !self.lists_asked.is_some_and(recent);
+        if (self.references_due <= Instant::now() || incomplete) && self.lists_left.is_empty() {
             self.references_due = Instant::now() + RETRY_PART;
             match or_stop(self.refresh_site_lists())? {
                 None => {
@@ -199,6 +236,9 @@ impl Syncer {
         if !offline && !self.lists_left.is_empty() {
             failed = failed.or(or_stop(self.fetch_some_lists())?);
         }
+        if !offline {
+            self.fetch_some_boards()?;
+        }
         if self.week_start_due <= Instant::now() {
             self.week_start_due = Instant::now() + RETRY_PART;
             // Not worth a message: without it, Jira answers the few queries that need it.
@@ -207,6 +247,9 @@ impl Syncer {
             {
                 self.week_start_due = Instant::now() + WEEK_START_EVERY;
             }
+        }
+        if std::mem::take(&mut self.boards.last) {
+            self.visit_board()?;
         }
         failed.map_or(Ok(()), Err)
     }
@@ -219,6 +262,7 @@ impl Syncer {
 
     /// Fetches spaces, boards, filters, statuses, fields, work types and priorities.
     fn refresh_site_lists(&mut self) -> Result<(), SyncError> {
+        self.lists_asked = Some(Instant::now());
         let mut fetched = Vec::new();
         for kind in RefKind::OF_SITE {
             self.check_stop()?;
@@ -236,6 +280,7 @@ impl Syncer {
         for (kind, all) in fetched {
             self.store.replace_references(kind, &all)?;
         }
+        self.lists_incomplete = false;
         self.send(SyncEvent::ReferencesChanged);
         Ok(())
     }
@@ -281,6 +326,9 @@ impl Syncer {
         let mut done = 0;
         for (kind, id) in self.lists_left.iter().take(LISTS_PER_ROUND) {
             self.check_stop()?;
+            if done > 0 && self.boards.someone_waits() {
+                break;
+            }
             let answer = match kind {
                 RefKind::Version => self.client.versions(id),
                 RefKind::Component => self.client.components(id),
@@ -315,6 +363,20 @@ impl Syncer {
             self.send(SyncEvent::ReferencesChanged);
         }
         failed.map_or(Ok(()), |error| Err(error.into()))
+    }
+
+    /// Puts the versions and components of these spaces before the other lists that are left.
+    pub(crate) fn fetch_lists_first(&mut self, spaces: &[String]) {
+        let mut lists = Vec::new();
+        for space in spaces {
+            lists.push((RefKind::Version, space.clone()));
+            lists.push((RefKind::Component, space.clone()));
+        }
+        let left = std::mem::take(&mut self.lists_left);
+        // The ones that wait already stay in front, or the last spaces would never come.
+        let (waiting, others): (Vec<_>, _) = left.into_iter().partition(|it| lists.contains(it));
+        lists.retain(|list| !waiting.contains(list));
+        self.lists_left = [waiting, lists, others].concat();
     }
 
     /// Finds out on which day a week starts. Jira doesn't tell, so this asks about one work item
@@ -373,9 +435,11 @@ impl Syncer {
         let mut next = None;
         loop {
             self.check_stop()?;
+            self.visit_board()?;
             let page = self.client.search(&jql, "*all", PAGE, next.as_deref())?;
             let items = self.complete(page.items)?;
             if let Some(oldest) = items.iter().map(|item| item.updated).min() {
+                self.check_lists(&items)?;
                 let oldest = oldest.to_rfc3339();
                 let page = self
                     .store
@@ -412,6 +476,8 @@ impl Syncer {
             let page = self.client.search(&jql, "*all", PAGE, next.as_deref())?;
             let items = self.complete(page.items)?;
             self.save(items)?;
+            // After weeks offline this can take a while.
+            self.visit_board()?;
             next = page.next;
             if next.is_none() {
                 break;
@@ -445,6 +511,7 @@ impl Syncer {
         let new: Vec<u64> = there.difference(&here).copied().collect();
         for ids in new.chunks(PAGE as usize) {
             self.check_stop()?;
+            self.visit_board()?;
             let items = self.client.work_items(ids)?;
             self.save(items)?;
         }
@@ -491,6 +558,7 @@ impl Syncer {
             }
         }
         if !changed.is_empty() {
+            self.check_lists(&changed)?;
             if self.store.save_work_items(&changed)? {
                 self.send(SyncEvent::ReferencesChanged);
             }
@@ -500,8 +568,19 @@ impl Syncer {
         Ok(())
     }
 
+    /// Remembers whether the lists of the site miss something that these work items have.
+    fn check_lists(&mut self, items: &[WorkItem]) -> Result<(), SyncError> {
+        for item in items {
+            if self.lists_incomplete {
+                break;
+            }
+            self.lists_incomplete = !self.store.knows_lists_of(item)?;
+        }
+        Ok(())
+    }
+
     /// Searches answer a dead token with an empty list, so this asks who we are.
-    fn check_sign_in(&mut self) -> Result<(), SyncError> {
+    pub(crate) fn check_sign_in(&mut self) -> Result<(), SyncError> {
         let (account, time_zone) = self.client.myself_and_time_zone()?;
         if account.account_id != self.account.account_id {
             return Err(ApiError::SignIn.into());
@@ -535,14 +614,14 @@ impl Syncer {
         Ok(time.transpose().map_err(|_| StoreError::Damaged)?)
     }
 
-    fn check_stop(&self) -> Result<(), SyncError> {
+    pub(crate) fn check_stop(&self) -> Result<(), SyncError> {
         match self.stop.load(Ordering::Relaxed) {
             true => Err(SyncError::Stopped),
             false => Ok(()),
         }
     }
 
-    fn send_progress(&self, total: u64) -> Result<(), SyncError> {
+    fn send_progress(&mut self, total: u64) -> Result<(), SyncError> {
         let done = self.store.work_item_count()?;
         // Jira's count is an estimate.
         self.send(SyncEvent::Progress {
@@ -552,7 +631,13 @@ impl Syncer {
         Ok(())
     }
 
-    fn send(&self, event: SyncEvent) {
+    pub(crate) fn send(&mut self, event: SyncEvent) {
+        if matches!(
+            event,
+            SyncEvent::WorkItemsChanged { .. } | SyncEvent::ReferencesChanged
+        ) {
+            self.boards.changed = true;
+        }
         // Nobody listening is fine: the store is what counts.
         let _ = self.events.try_send(event);
     }
@@ -571,6 +656,7 @@ pub enum Command {
 pub struct SyncHandle {
     commands: mpsc::Sender<Command>,
     stop: Arc<AtomicBool>,
+    open: OpenSlot,
     thread: JoinHandle<()>,
 }
 
@@ -578,10 +664,12 @@ impl SyncHandle {
     pub fn start(syncer: Syncer) -> SyncHandle {
         let (commands, receiver) = mpsc::channel();
         let stop = syncer.stop.clone();
+        let open = syncer.boards.slot.clone();
         let thread = std::thread::spawn(move || run(syncer, receiver));
         SyncHandle {
             commands,
             stop,
+            open,
             thread,
         }
     }
@@ -592,6 +680,13 @@ impl SyncHandle {
         }
         // Sync may have stopped by itself after a sign-in error.
         let _ = self.commands.send(command);
+    }
+
+    /// Keeps this board fresh from now on, and no other. The same board with other queries or
+    /// spaces tells what changed about it, and exactly the same one is a new try.
+    pub fn open_board(&self, board: Option<OpenBoard>) {
+        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = Some(board);
+        self.send(Command::Now);
     }
 
     /// Stops and waits until the store is closed. Can take as long as one request.
@@ -1354,6 +1449,55 @@ mod tests {
         assert!(s.syncer.round().is_err());
         let versions = list(&s, RefKind::Version, "released");
         assert_eq!(versions, [("9".to_string(), json!(true))]);
+    }
+
+    #[test]
+    fn new_work_type_brings_the_lists() {
+        let mut s = setup(hourly(1));
+        let known = json!({"id": "1", "key": "AB", "name": "AB"});
+        s.fake.set_references(RefKind::Space, vec![known]);
+        s.syncer.round().unwrap();
+        s.syncer.round().unwrap();
+        s.fake.forget_requests();
+        let new = json!({"id": "77", "name": "Brand new"});
+        s.fake.set_references(RefKind::WorkType, vec![new.clone()]);
+        let mut changed = item(2, Age::zero());
+        changed["fields"]["issuetype"] = new;
+        s.fake.put_item(changed);
+        s.syncer.round().unwrap();
+        // The lists are only seconds old.
+        assert_eq!(count(&s, "/issuetype"), 0);
+        // Minutes later they come, also when nothing else changed. After that they are complete.
+        for _ in 0..2 {
+            s.syncer.lists_asked = Instant::now().checked_sub(RETRY_PART);
+            s.syncer.lists_left.clear();
+            s.syncer.round().unwrap();
+            assert_eq!(count(&s, "/issuetype"), 1);
+        }
+        let types = s.syncer.store.references(RefKind::WorkType).unwrap();
+        assert_eq!(types.len(), 1);
+    }
+
+    #[test]
+    fn new_work_type_during_the_first_copy() {
+        let mut new = item(1, Age::zero());
+        new["fields"]["issuetype"] = json!({"id": "77", "name": "Brand new"});
+        let mut s = setup(vec![new]);
+        s.syncer.first_copy(Utc::now).unwrap();
+        assert!(s.syncer.lists_incomplete);
+    }
+
+    #[test]
+    fn lists_that_wait_stay_in_front() {
+        let mut s = setup(Vec::new());
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        s.syncer.lists_left = vec![
+            (RefKind::Version, "9".into()),
+            (RefKind::Version, "3".into()),
+        ];
+        s.syncer.fetch_lists_first(&ids(&["1", "3"]));
+        let order: Vec<_> = s.syncer.lists_left.iter().map(|(_, id)| &**id).collect();
+        assert_eq!(order, ["3", "1", "1", "3", "9"]);
     }
 
     #[test]

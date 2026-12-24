@@ -7,12 +7,13 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, param
 use serde_json::Value;
 
 use crate::{
+    board::{Answer, Answers, BoardSettings, BoardView},
     facts::{self, Fact, Facts},
     model::{RefKind, Reference, WorkItem},
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 2;
+const LAYOUT: i64 = 3;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -25,6 +26,15 @@ const LAYOUT_1: &str = "
 const LAYOUT_2: &str = "
     CREATE TABLE facts (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
     ALTER TABLE reference ADD COLUMN position INTEGER NOT NULL DEFAULT 0;";
+
+/// What Jira told about the boards. A refused query has a message, and no ids.
+const LAYOUT_3: &str = "
+    CREATE TABLE board (id TEXT PRIMARY KEY, settings TEXT NOT NULL);
+    CREATE TABLE answer (board_id TEXT NOT NULL, jql TEXT NOT NULL, ids TEXT, message TEXT,
+        at INTEGER NOT NULL, PRIMARY KEY (board_id, jql));";
+
+/// Jira's order of references.
+const IN_ORDER: &str = "position, id";
 
 /// The time zone of the account, such as `Europe/Amsterdam`.
 pub(crate) const TIME_ZONE: &str = "me.time_zone";
@@ -116,10 +126,31 @@ impl Store {
                 change.execute_batch(LAYOUT_2)?;
                 add_facts(&change)?;
             }
+            if found < 3 {
+                change.execute_batch(LAYOUT_3)?;
+            }
             change.pragma_update(None, "user_version", LAYOUT)?;
             change.commit()?;
         }
         Ok(Store { db })
+    }
+
+    /// Whether the lists of the site have everything that this work item refers to.
+    pub(crate) fn knows_lists_of(&self, item: &WorkItem) -> Result<bool, StoreError> {
+        let sql = "SELECT 1 FROM reference WHERE kind = ?1 AND id = ?2";
+        for (kind, field) in [
+            (RefKind::WorkType, "issuetype"),
+            (RefKind::Status, "status"),
+            (RefKind::Priority, "priority"),
+            (RefKind::Space, "project"),
+        ] {
+            if let Some(id) = item.fields[field]["id"].as_str()
+                && !self.db.prepare_cached(sql)?.exists([kind.name(), id])?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Saves work items. A version older than the stored one is skipped.
@@ -252,75 +283,141 @@ impl Store {
         space_id: &str,
         all: &[Reference],
     ) -> Result<bool, StoreError> {
-        let in_space = |reference: &Reference| match &reference.json["projectId"] {
-            Value::String(id) => id == space_id,
-            Value::Number(id) => id.to_string() == space_id,
-            _ => false,
-        };
-        let mut old = self.references_in_order(kind)?;
-        old.retain(in_space);
-        if old == all {
-            return Ok(false);
-        }
         let change = self.db.transaction()?;
-        for Reference { id, .. } in &old {
-            let sql = "DELETE FROM reference WHERE kind = ?1 AND id = ?2";
-            change.prepare_cached(sql)?.execute([kind.name(), id])?;
-        }
-        insert_references(&change, all)?;
+        let changed = replace_in_space(&change, kind, space_id, all)?;
         change.commit()?;
-        Ok(true)
+        Ok(changed)
     }
 
     /// Adds or updates these, and leaves all others alone. Tells whether that changed anything.
     pub fn save_references(&mut self, some: &[Reference]) -> Result<bool, StoreError> {
         let change = self.db.transaction()?;
-        let mut changed = false;
-        for reference in some {
-            let Reference {
-                kind,
-                id,
-                name,
-                json,
-            } = reference;
-            let sql = "UPDATE reference SET name = ?3, json = ?4
-                       WHERE kind = ?1 AND id = ?2 AND (name <> ?3 OR json <> ?4)";
-            let values = params![kind.name(), id, name, json.to_string()];
-            changed |= change.prepare_cached(sql)?.execute(values)? > 0;
-            changed |= add_reference(&change, reference)?;
-        }
+        let changed = save_references(&change, some)?;
         change.commit()?;
         Ok(changed)
     }
 
     /// All references of one kind, by name.
     pub fn references(&self, kind: RefKind) -> Result<Vec<Reference>, StoreError> {
-        self.sorted_references(kind, "name COLLATE NOCASE, id")
+        sorted_references(&self.db, kind, "name COLLATE NOCASE, id")
     }
 
     /// All references of one kind, in Jira's order. Versions and components are in order
     /// within their space.
     pub fn references_in_order(&self, kind: RefKind) -> Result<Vec<Reference>, StoreError> {
-        self.sorted_references(kind, "position, id")
+        sorted_references(&self.db, kind, IN_ORDER)
     }
 
-    fn sorted_references(&self, kind: RefKind, order: &str) -> Result<Vec<Reference>, StoreError> {
-        let sql = format!("SELECT id, name, json FROM reference WHERE kind = ?1 ORDER BY {order}");
-        let mut query = self.db.prepare_cached(&sql)?;
-        let rows = query.query_map([kind.name()], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+    /// What Jira told about a board. `None` when it has to be fetched first, also after an update
+    /// of Jirst that reads more of it.
+    pub fn board_settings(&self, id: &str) -> Result<Option<BoardSettings>, StoreError> {
+        let sql = "SELECT settings FROM board WHERE id = ?1";
+        let mut query = self.db.prepare_cached(sql)?;
+        let json: Option<String> = query.query_row([id], |row| row.get(0)).optional()?;
+        Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
+    /// The boards that have readable settings here.
+    pub(crate) fn boards_with_settings(&self) -> Result<HashSet<String>, StoreError> {
+        let mut query = self.db.prepare_cached("SELECT id, settings FROM board")?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut ids = HashSet::new();
+        for row in rows {
+            let (id, json): (String, String) = row?;
+            if serde_json::from_str::<BoardSettings>(&json).is_ok() {
+                ids.insert(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Saves the settings of a board with the sprints that came with them, or nothing at all.
+    /// Tells whether the settings changed, and whether the sprints did.
+    pub(crate) fn save_board(
+        &mut self,
+        settings: &BoardSettings,
+        sprints: &[Reference],
+    ) -> Result<(bool, bool), StoreError> {
+        let json = serde_json::to_string(settings).map_err(|_| StoreError::Damaged)?;
+        let old = self.board_settings(&settings.id)?;
+        let change = self.db.transaction()?;
+        // Jira answers within the filter of the board, so another one makes them all wrong.
+        if old.is_none_or(|old| old.filter != settings.filter) {
+            change.execute("DELETE FROM answer WHERE board_id = ?1", [&settings.id])?;
+        }
+        let sql = "INSERT INTO board (id, settings) VALUES (?1, ?2)
+                   ON CONFLICT (id) DO UPDATE SET settings = ?2 WHERE settings <> ?2";
+        let changed = change.execute(sql, [&settings.id, &json])? > 0;
+        let sprints_changed = save_references(&change, sprints)?;
+        change.commit()?;
+        Ok((changed, sprints_changed))
+    }
+
+    /// What Jira last said about the queries of a board.
+    pub fn board_answers(&self, id: &str) -> Result<Answers, StoreError> {
+        let sql = "SELECT jql, ids, message, at FROM answer WHERE board_id = ?1";
+        let mut query = self.db.prepare_cached(sql)?;
+        let rows = query.query_map([id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
         rows.map(|row| {
-            let (id, name, json) = row?;
-            let json = parse(&json)?;
-            Ok(Reference {
-                kind,
-                id,
-                name,
-                json,
-            })
+            let (jql, ids, message, at): (String, Option<String>, Option<String>, i64) = row?;
+            let answer = match (ids, message) {
+                (_, Some(message)) => Answer::Refused { message },
+                (Some(ids), None) => Answer::Ids {
+                    ids: serde_json::from_str(&ids).map_err(|_| StoreError::Damaged)?,
+                    at: DateTime::from_timestamp_millis(at).ok_or(StoreError::Damaged)?,
+                },
+                (None, None) => return Err(StoreError::Damaged),
+            };
+            Ok((jql, answer))
         })
         .collect()
+    }
+
+    /// Adds these answers, or replaces the ones to the same queries.
+    pub(crate) fn save_answers(
+        &mut self,
+        id: &str,
+        answers: &[(String, Answer)],
+    ) -> Result<(), StoreError> {
+        let change = self.db.transaction()?;
+        let sql = "INSERT OR REPLACE INTO answer (board_id, jql, ids, message, at)
+                   VALUES (?1, ?2, ?3, ?4, ?5)";
+        for (jql, answer) in answers {
+            let (ids, message, at) = match answer {
+                Answer::Ids { ids, at } => (
+                    Some(serde_json::json!(ids).to_string()),
+                    None,
+                    at.timestamp_millis(),
+                ),
+                Answer::Refused { message } => (None, Some(message), 0),
+            };
+            let values = params![id, jql, ids, message, at];
+            change.prepare_cached(sql)?.execute(values)?;
+        }
+        Ok(change.commit()?)
+    }
+
+    /// Forgets the answers of a board to all other queries.
+    pub(crate) fn keep_answers(&mut self, id: &str, asks: &[String]) -> Result<(), StoreError> {
+        let sql = "DELETE FROM answer WHERE board_id = ?1
+                   AND jql NOT IN (SELECT value FROM json_each(?2))";
+        let asks = serde_json::json!(asks).to_string();
+        self.db.prepare_cached(sql)?.execute([id, &asks])?;
+        Ok(())
+    }
+
+    /// How this person looks at a board. Something unreadable gives the default.
+    pub fn board_view(&self, id: &str) -> Result<BoardView, StoreError> {
+        let view = self.setting(&format!("app.board.{id}"))?;
+        let view = view.and_then(|json| serde_json::from_str(&json).ok());
+        Ok(view.unwrap_or_default())
+    }
+
+    pub fn set_board_view(&mut self, id: &str, view: &BoardView) -> Result<(), StoreError> {
+        let json = serde_json::to_string(view).map_err(|_| StoreError::Damaged)?;
+        self.set_setting(&format!("app.board.{id}"), &json)
     }
 
     pub fn setting(&self, name: &str) -> Result<Option<String>, StoreError> {
@@ -444,6 +541,71 @@ fn add_reference(change: &Transaction, reference: &Reference) -> Result<bool, St
     let values = params![kind.name(), id, name, json.to_string()];
     change.prepare_cached(sql)?.execute(values)?;
     Ok(true)
+}
+
+fn replace_in_space(
+    change: &Transaction,
+    kind: RefKind,
+    space_id: &str,
+    all: &[Reference],
+) -> Result<bool, StoreError> {
+    let in_space = |reference: &Reference| match &reference.json["projectId"] {
+        Value::String(id) => id == space_id,
+        Value::Number(id) => id.to_string() == space_id,
+        _ => false,
+    };
+    let mut old = sorted_references(change, kind, IN_ORDER)?;
+    old.retain(in_space);
+    if old == all {
+        return Ok(false);
+    }
+    for Reference { id, .. } in &old {
+        let sql = "DELETE FROM reference WHERE kind = ?1 AND id = ?2";
+        change.prepare_cached(sql)?.execute([kind.name(), id])?;
+    }
+    insert_references(change, all)?;
+    Ok(true)
+}
+
+fn save_references(change: &Transaction, some: &[Reference]) -> Result<bool, StoreError> {
+    let mut changed = false;
+    for reference in some {
+        let Reference {
+            kind,
+            id,
+            name,
+            json,
+        } = reference;
+        let sql = "UPDATE reference SET name = ?3, json = ?4
+                   WHERE kind = ?1 AND id = ?2 AND (name <> ?3 OR json <> ?4)";
+        let values = params![kind.name(), id, name, json.to_string()];
+        changed |= change.prepare_cached(sql)?.execute(values)? > 0;
+        changed |= add_reference(change, reference)?;
+    }
+    Ok(changed)
+}
+
+fn sorted_references(
+    db: &Connection,
+    kind: RefKind,
+    order: &str,
+) -> Result<Vec<Reference>, StoreError> {
+    let sql = format!("SELECT id, name, json FROM reference WHERE kind = ?1 ORDER BY {order}");
+    let mut query = db.prepare_cached(&sql)?;
+    let rows = query.query_map([kind.name()], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+    })?;
+    rows.map(|row| {
+        let (id, name, json) = row?;
+        let json = parse(&json)?;
+        Ok(Reference {
+            kind,
+            id,
+            name,
+            json,
+        })
+    })
+    .collect()
 }
 
 fn insert_references(change: &Transaction, all: &[Reference]) -> Result<(), StoreError> {
@@ -701,6 +863,8 @@ mod tests {
                 assert_eq!(store.work_item(&item.key).unwrap().as_ref(), Some(item));
                 assert!(store.facts(&item.key).unwrap() == Some(Facts::of(item)));
             }
+            assert!(store.board_settings("1").unwrap().is_none());
+            assert!(store.board_answers("1").unwrap() == Answers::default());
             assert_eq!(store.work_item_count().unwrap(), 2);
             assert_eq!(store.setting("last").unwrap().as_deref(), Some("1"));
             assert_eq!(store.references(RefKind::Space).unwrap()[0].name, "Made up");
