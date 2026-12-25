@@ -84,7 +84,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B103 | 4 | The Reports tab, with the sprint reports: the rest of task 4 of the same plan. Skills are listed there | F091-F094 | B50, B58, B74, B101 | review | base B50 |
 | B104 | 4 | Cumulative flow, control chart and cycle time: task 5 of the same plan. Skills are listed there | F095-F097 | B102, B103 | todo | |
 | B105 | 4 | Epics and versions: task 6 of the same plan. Skills are listed there | F098, F099 | B52, B53, B103 | todo | |
-| B106 | 4 | Reports about work items: task 7 of the same plan. Skills are listed there | F172, F173 | B102, B103 | todo | |
+| B106 | 4 | Reports about work items: task 7 of the same plan. Skills are listed there | F172, F173 | B102, B103 | busy | base B103 |
 | B107 | 4 | Insights: task 8 of the same plan. Skills are listed there | F087, F170 | B50, B103 | todo | |
 | B108 | 4 | Dashboards in the local copy: task 1 of [dashboards](superpowers/plans/2026-12-24-21-dashboards.md) | part of F101-F103 | B73, B101, B102 | done |  |
 | B109 | 4 | View dashboards, with the gadgets that are lists: task 2 of the same plan. Skills are listed there | F101, F175 | B58, B108 | busy | base B108 (merged) |
@@ -95,14 +95,14 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B114 | 4 | The list and the desktop: task 2 of the same plan. Skills are listed there | F106, F107 | B33, B36, B49, B113 | todo | |
 | B115 | 4 | Polish all part 4 screens, and the end of part 4: task 3 of the same plan. Skills are listed there | none | B74, B100-B114 | todo | |
 | B200 | 5 | Rows, dates and tabs of a space: task 1 of [views of a space](superpowers/plans/2026-12-24-30-views-of-a-space.md) | part of F015, F109-F114 | B71 | done |  |
-| B201 | 5 | Space summary: task 2 of the same plan. Skills are listed there | F015 | B74, B100, B202 | busy | base B202 |
+| B201 | 5 | Space summary: task 2 of the same plan. Skills are listed there | F015 | B74, B100, B202 | busy | base B202 (merged) |
 | B202 | 5 | List: task 3 of the same plan. Skills are listed there | F109, part of F200 | B29, B58, B60, B200 | done |  |
 | B203 | 5 | Format rules: task 4 of the same plan. Skills are listed there | F110 | B202 | todo | |
 | B204 | 5 | Calendar: task 5 of the same plan. Skills are listed there | F111 | B29, B49, B60, B200 | review |  |
 | B205 | 5 | Synced blocks and templates: task 6 of the same plan. Skills are listed there. The test site has no synced block made by Jira, so the design says how to test this | F065 | B42 | todo | |
 | B206 | 5 | Goals and Atlassian projects: task 7 of the same plan. Skills are listed there | F064, F204 | B28, B202 | todo | Goals and Projects are on since 2026-12-25, with "B206 goal" (NTJBTROF-2) and "B206 project" (NTJBTROF-1) |
 | B207 | 5 | Bars, dependencies and drags: task 1 of [timeline](superpowers/plans/2026-12-24-31-timeline.md) | part of F112, F113 | B30, B57, B200 | done |  |
-| B208 | 5 | The timeline on screen: task 2 of the same plan. Skills are listed there | F112, part of F200 | B46, B202, B207 | busy | base B202 |
+| B208 | 5 | The timeline on screen: task 2 of the same plan. Skills are listed there | F112, part of F200 | B46, B202, B207 | busy | base B202 (merged) |
 | B209 | 5 | Dependencies and pictures: task 3 of the same plan. Skills are listed there | F113, part of F201 | B208 | todo | |
 | B210 | 5 | What is in a plan: task 1 of [plans](superpowers/plans/2026-12-24-32-plans.md). Copying a plan from Jira is tested against the fake Jira only, as the design says. `plan::open` for 10,000 work items and 500 steps took 125 to 145 ms with other builds running, over its 100 ms. Measure it again at the end of the part | part of F114, F115 | B207 | done |  |
 | B211 | 5 | Teams, capacity and the schedule: task 2 of the same plan. With it, `plan::open` for 10,000 work items took 116 to 285 ms while the computer was busy, of which 17 ms or more is new. Measure it again at the end of the part, with B210 | part of F115, F116 | B210 | done |  |
