@@ -370,16 +370,16 @@ pub(crate) fn references_in(item: &WorkItem) -> Vec<Reference> {
 }
 
 /// The facts of every work item in the local copy, in memory, and what else its card needs.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Index {
-    items: HashMap<u64, Facts>,
+    items: HashMap<u64, Arc<Facts>>,
     keys: HashMap<Arc<str>, u64>,
     /// By parent, lowest id first.
     children: HashMap<u64, Vec<u64>>,
     /// Per field, how many times something is used.
     uses: HashMap<Arc<str>, HashMap<Named, u32>>,
     /// The ones whose history is here. An empty list means that the status never changed.
-    changes: HashMap<u64, Vec<StatusChange>>,
+    changes: HashMap<u64, Arc<[StatusChange]>>,
     covers: HashMap<u64, Cover>,
     /// One copy of every id and name.
     // ponytail: texts nobody uses any more stay until the next start.
@@ -444,12 +444,32 @@ impl Index {
     fn keep(&mut self, id: u64, history: History) {
         let status = self.item(id).and_then(|item| item.first("status"));
         if status.map(|status| &*status.id) == history.status.as_deref() {
-            self.changes.insert(id, history.changes);
+            self.changes.insert(id, history.changes.into());
         }
     }
 
+    /// A copy in which these work items look different. It shares the facts of the others.
+    pub(crate) fn with(&self, changed: impl Iterator<Item = Facts>) -> Index {
+        let mut index = self.clone();
+        for facts in changed {
+            let id = facts.id;
+            let status = |facts: &Facts| facts.first("status").map(|it| it.id.clone());
+            let is_same = self
+                .item(id)
+                .is_some_and(|old| status(old) == status(&facts));
+            index.put(facts);
+            if let Some(changes) = self.changes.get(&id).filter(|_| is_same) {
+                index.changes.insert(id, changes.clone());
+            }
+            if let Some(cover) = self.covers.get(&id) {
+                index.covers.insert(id, cover.clone());
+            }
+        }
+        index
+    }
+
     pub fn item(&self, id: u64) -> Option<&Facts> {
-        self.items.get(&id)
+        self.items.get(&id).map(|item| &**item)
     }
 
     pub fn by_key(&self, key: &str) -> Option<&Facts> {
@@ -465,7 +485,7 @@ impl Index {
     /// The oldest first, with the moves that Jira doesn't have yet. `None` while they
     /// aren't here, or are from before its last move.
     pub fn status_changes(&self, id: u64) -> Option<&[StatusChange]> {
-        self.changes.get(&id).map(Vec::as_slice)
+        self.changes.get(&id).map(|changes| &**changes)
     }
 
     pub fn cover(&self, id: u64) -> Option<&Cover> {
@@ -477,7 +497,7 @@ impl Index {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Facts> {
-        self.items.values()
+        self.items.values().map(|item| &**item)
     }
 
     /// Everything that some work item has in this field, such as all its sprints. Something that
@@ -519,7 +539,7 @@ impl Index {
             children.insert(at, facts.id);
         }
         self.keys.insert(facts.key.clone(), facts.id);
-        self.items.insert(facts.id, facts);
+        self.items.insert(facts.id, Arc::new(facts));
     }
 
     fn forget(&mut self, id: u64) {

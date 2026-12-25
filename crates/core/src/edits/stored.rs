@@ -1182,7 +1182,13 @@ fn add_wish(
     Ok(Some(insert(saving, &new)?))
 }
 
-fn blank(item: u64, key: String, summary: String, change: Change, now: DateTime<Utc>) -> Edit {
+pub(super) fn blank(
+    item: u64,
+    key: String,
+    summary: String,
+    change: Change,
+    now: DateTime<Utc>,
+) -> Edit {
     Edit {
         id: 0,
         item,
@@ -1477,9 +1483,18 @@ pub(super) fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<V
         email: None,
     };
     apply(saving, &mut item, &earlier, &nobody, &WorkTime::default())?;
-    Ok(match &edit.change {
-        Change::Status { .. } => Some(item.fields["status"].take()),
-        Change::Assignee { .. } => Some(item.fields["assignee"].take()),
+    value_in(saving, &item, &edit.change)
+}
+
+/// The value that a change is about, as a work item has it.
+pub(super) fn value_in(
+    db: &Connection,
+    item: &WorkItem,
+    change: &Change,
+) -> Result<Option<Value>, StoreError> {
+    Ok(match change {
+        Change::Status { .. } => Some(item.fields["status"].clone()),
+        Change::Assignee { .. } => Some(item.fields["assignee"].clone()),
         Change::EditComment { id, .. } | Change::DeleteComment { id, .. } => {
             let comments = item.fields["comment"]["comments"].as_array();
             let comment = comments.and_then(|all| all.iter().find(|it| it["id"] == **id));
@@ -1491,11 +1506,11 @@ pub(super) fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<V
         }
         Change::Items { field, .. } => Some(item.fields[field.as_str()].clone()),
         Change::Field { field, .. } | Change::Estimate { field, .. } => {
-            Some(fields::only_open(saving, &item.fields[field.as_str()])?)
+            Some(fields::only_open(db, &item.fields[field.as_str()])?)
         }
         Change::Epic {
             colour: Some(_), ..
-        } => epics::colour_field(saving)?.map(|field| item.fields[field].take()),
+        } => epics::colour_field(db)?.map(|field| item.fields[field].clone()),
         Change::Action { .. }
         | Change::Rank { .. }
         | Change::OnBoard { .. }
@@ -1638,7 +1653,12 @@ pub(crate) fn edits_of(db: &Connection, item: u64) -> Result<Vec<Edit>, StoreErr
 /// The edits of a work item, and the links to it that someone made or removed on another one.
 fn edits_about(db: &Connection, item: u64) -> Result<Vec<Edit>, StoreError> {
     let filter = format!("WHERE item = ?1 OR {OTHER_END} = ?1");
-    read_edits(db, &filter, [item as i64])
+    // Nearly always there are none, and this says so many times faster than reading them.
+    let mut any = db.prepare_cached(&format!("SELECT 1 FROM edit {filter}"))?;
+    match any.exists([item as i64])? {
+        true => read_edits(db, &filter, [item as i64]),
+        false => Ok(Vec::new()),
+    }
 }
 
 pub(super) fn read_edit(db: &Connection, id: i64) -> Result<Option<Edit>, StoreError> {

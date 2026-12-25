@@ -100,10 +100,36 @@ pub(super) fn apply(db: &Connection, item: &mut WorkItem, edit: &Edit) -> Result
 }
 
 fn has_link(fields: &Value, kind: &Value, outward: bool, other: u64) -> bool {
+    find_link(fields, kind, outward, other).is_some()
+}
+
+fn find_link<'a>(fields: &'a Value, kind: &Value, outward: bool, other: u64) -> Option<&'a Value> {
     let mut links = fields["issuelinks"].as_array().into_iter().flatten();
-    links.any(|link| {
+    links.find(|link| {
         link["type"]["id"] == kind["id"] && item_in(&link[side(outward)]) == Some(other)
     })
+}
+
+/// Whether the work item of a step has the link that the step is about.
+pub(super) fn is_there(fields: &Value, item: u64, change: &Change) -> bool {
+    link_of(fields, item, item, change).is_some()
+}
+
+/// The link that a change on work item `of` is about, on work item `item`.
+fn link_of<'a>(fields: &'a Value, item: u64, of: u64, change: &Change) -> Option<&'a Value> {
+    let (kind, outward, other) = change.link()?;
+    match item == of {
+        true => find_link(fields, kind, outward, other.id),
+        false => find_link(fields, kind, !outward, of),
+    }
+}
+
+/// Gives a change that removes a link the id that the link has now, whatever the change says.
+pub(super) fn find_again(fields: &Value, item: u64, of: u64, change: &mut Change) {
+    let now = link_of(fields, item, of, change).and_then(|link| link["id"].as_str());
+    if let (Change::Unlink { id, .. }, Some(now)) = (change, now) {
+        *id = now.into();
+    }
 }
 
 /// The work item of an edit, the way Jira shows it in a link of another one.

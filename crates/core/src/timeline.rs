@@ -470,7 +470,7 @@ pub fn connect(
 }
 
 /// A work item the way `issuelinks` has it.
-fn link_end(id: u64, index: &Index) -> LinkEnd {
+pub(crate) fn link_end(id: u64, index: &Index) -> LinkEnd {
     let mut shown = json!({"id": id.to_string()});
     if let Some(item) = index.item(id) {
         shown["key"] = json!(item.key);

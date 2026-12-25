@@ -686,16 +686,17 @@ pub(crate) mod tests {
     pub(crate) const EPIC: u64 = 10;
     pub(crate) const STORY: u64 = 11;
     pub(crate) const SUBTASK: u64 = 12;
-    const RANK: &str = "customfield_1";
+    pub(crate) const RANK: &str = "customfield_1";
     pub(crate) const SPRINT: &str = "customfield_2";
     pub(crate) const START: &str = "customfield_3";
     pub(crate) const END: &str = "duedate";
-    const SQUAD: &str = "customfield_4";
-    const POINTS: &str = "customfield_5";
+    pub(crate) const SQUAD: &str = "customfield_4";
+    pub(crate) const POINTS: &str = "customfield_5";
 
     pub(crate) struct Site {
         pub index: Index,
         pub names: Names,
+        pub store: Store,
         items: Vec<WorkItem>,
         _dir: TempDir,
     }
@@ -852,6 +853,7 @@ pub(crate) mod tests {
             Site {
                 index: Index::load(&store).unwrap(),
                 names: Names::load(&store, "me").unwrap(),
+                store,
                 items,
                 _dir: dir,
             }

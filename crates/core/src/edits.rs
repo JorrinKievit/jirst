@@ -9,6 +9,7 @@ mod lifecycle;
 mod links;
 mod many;
 mod people;
+pub(crate) mod scenario;
 mod send;
 mod stored;
 #[cfg(test)]
@@ -24,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::{adf, duration::WorkTime, model::WorkItem, store::StoreError};
 
+pub(crate) use create::differences;
 pub use create::{NOT_IN_JIRA, NewItem, is_new, new_id, new_key};
 pub use fields::open_sprint;
 pub(crate) use fields::{moved_sprint, subtasks};
@@ -864,23 +866,25 @@ impl EditState {
     }
 }
 
-impl Edit {
-    fn subject(&self) -> Subject {
-        match &self.change {
-            Change::Status { .. } | Change::Action { .. } => Subject::Workflow(self.item),
-            Change::Assignee { .. } => Subject::Assignee(self.item),
+impl Change {
+    /// `item` is the work item that it changes, and `id` that of the edit.
+    fn subject(&self, item: u64, id: i64) -> Subject {
+        let edit = id;
+        match self {
+            Change::Status { .. } | Change::Action { .. } => Subject::Workflow(item),
+            Change::Assignee { .. } => Subject::Assignee(item),
             Change::Rank { .. } => Subject::Ranks,
-            Change::AddComment { .. } => Subject::NewComment(self.id),
+            Change::AddComment { .. } => Subject::NewComment(edit),
             Change::EditComment { id, .. } | Change::DeleteComment { id, .. } => {
                 Subject::Comment(id.clone())
             }
             Change::Field { field, .. }
             | Change::Items { field, .. }
-            | Change::Estimate { field, .. } => Subject::Field(self.item, field.clone()),
-            Change::OnBoard { board, .. } => Subject::OnBoard(self.item, board.clone()),
-            Change::Epic { colour: None, .. } => Subject::EpicDone(self.item),
-            Change::Epic { .. } => Subject::EpicColour(self.item),
-            Change::Create(_) => Subject::New(self.item),
+            | Change::Estimate { field, .. } => Subject::Field(item, field.clone()),
+            Change::OnBoard { board, .. } => Subject::OnBoard(item, board.clone()),
+            Change::Epic { colour: None, .. } => Subject::EpicDone(item),
+            Change::Epic { .. } => Subject::EpicColour(item),
+            Change::Create(_) => Subject::New(item),
             Change::Link {
                 kind,
                 outward,
@@ -894,28 +898,34 @@ impl Edit {
             } => {
                 let kind = kind["id"].as_str().unwrap_or_default().into();
                 match outward {
-                    true => Subject::Link(kind, self.item, other.id),
-                    false => Subject::Link(kind, other.id, self.item),
+                    true => Subject::Link(kind, item, other.id),
+                    false => Subject::Link(kind, other.id, item),
                 }
             }
             Change::WebLink { id, url, .. } => {
                 let id = id.map_or_else(|| url.clone(), |id| id.to_string());
-                Subject::WebLink(self.item, id)
+                Subject::WebLink(item, id)
             }
-            Change::RemoveWebLink { id, .. } => Subject::WebLink(self.item, id.to_string()),
-            Change::LogTime(_) => Subject::NewEntry(self.id),
+            Change::RemoveWebLink { id, .. } => Subject::WebLink(item, id.to_string()),
+            Change::LogTime(_) => Subject::NewEntry(edit),
             Change::EditTime { id, .. } | Change::RemoveTime { id, .. } => {
                 Subject::Entry(id.clone())
             }
-            Change::Watch { person, .. } => Subject::Watch(self.item, person.id.clone()),
-            Change::Vote { .. } => Subject::Vote(self.item),
-            Change::Share { .. } => Subject::Share(self.id),
-            Change::AddFile { name, .. } => Subject::File(self.item, name.clone()),
+            Change::Watch { person, .. } => Subject::Watch(item, person.id.clone()),
+            Change::Vote { .. } => Subject::Vote(item),
+            Change::Share { .. } => Subject::Share(edit),
+            Change::AddFile { name, .. } => Subject::File(item, name.clone()),
             Change::RemoveFile { id, .. } => Subject::OldFile(id.clone()),
-            Change::Archive | Change::Restore => Subject::Archived(self.item),
-            Change::Move(_) => Subject::Moved(self.item),
-            Change::Delete { .. } => Subject::Deleted(self.item),
+            Change::Archive | Change::Restore => Subject::Archived(item),
+            Change::Move(_) => Subject::Moved(item),
+            Change::Delete { .. } => Subject::Deleted(item),
         }
+    }
+}
+
+impl Edit {
+    fn subject(&self) -> Subject {
+        self.change.subject(self.item, self.id)
     }
 
     /// What it goes to Jira in order with. Logged time counts down the time that is left, and a web

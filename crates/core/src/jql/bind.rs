@@ -178,6 +178,33 @@ impl Names {
         })
     }
 
+    /// What the screen calls something in one of the lists of the site, and what Jira says about it.
+    pub(crate) fn thing(&self, kind: RefKind, id: &str) -> Option<(&str, &Json)> {
+        let it = self.list(kind).by_id(id)?;
+        Some((&it.shown, &it.json))
+    }
+
+    /// The ids of everything in such a list, in Jira's order, with what Jira says about each.
+    pub(crate) fn things(&self, kind: RefKind) -> impl Iterator<Item = (&str, &Json)> {
+        self.list(kind).all.iter().map(|it| (&*it.id, &it.json))
+    }
+
+    fn list(&self, kind: RefKind) -> &List {
+        match kind {
+            RefKind::Space => &self.spaces,
+            RefKind::Board => &self.boards,
+            RefKind::Filter => &self.filters,
+            RefKind::Status => &self.statuses,
+            RefKind::Field => &self.fields,
+            RefKind::WorkType => &self.work_types,
+            RefKind::Priority => &self.priorities,
+            RefKind::Version => &self.versions,
+            RefKind::Component => &self.components,
+            RefKind::Sprint => &self.sprints,
+            RefKind::LinkType => &self.link_types,
+        }
+    }
+
     pub(crate) fn only_some_spaces(&self) -> bool {
         self.only_some_spaces
     }

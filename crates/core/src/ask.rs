@@ -23,6 +23,7 @@ use crate::{
     forms::{Learned, LearnedSlot, Levels, May, Purpose, form_fields},
     history::{self, Event},
     model::{Account, RefKind},
+    plan::Taken,
     query::{Columns, ColumnsFrom, Suggestion, SuggestionKind, suggest::without_tags},
     site_changes::{ChangeError, Changing, RelatedWork, SiteChange, related_work_of},
     sync::{IDS_PAGE, RETRY_PART, SyncError, Syncer, or_stop},
@@ -149,6 +150,14 @@ pub trait Questions: Send + Sync {
     /// The estimate that this board counts. Jira leaves it out of some work items when it isn't
     /// on their screen, and then the store has none.
     fn estimate(&self, _item: u64, _board: &str) -> Result<Option<f64>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// The plans in Jira. None for someone who may not see them, or on a site without plans.
+    fn jira_plans(&self) -> Result<Vec<Named>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// A copy of one of those, with what Jira doesn't give or Jirst doesn't have.
+    fn jira_plan(&self, _id: &str) -> Result<Taken, ApiError> {
         Err(ApiError::Offline)
     }
     fn watchers(&self, _item: u64) -> Result<Vec<Person>, ApiError> {
@@ -858,6 +867,18 @@ impl Questions for Ask {
         let events = history::read(&self.sure(changes)?);
         self.learn(Learned::History(item, events.clone()));
         Ok(events)
+    }
+
+    fn jira_plans(&self) -> Result<Vec<Named>, ApiError> {
+        match self.sure(self.client()?.jira_plans()) {
+            Err(ApiError::NotAllowed | ApiError::NotFound) => Ok(Vec::new()),
+            plans => plans,
+        }
+    }
+
+    fn jira_plan(&self, id: &str) -> Result<Taken, ApiError> {
+        let plan = self.client()?.jira_plan(id).map(|plan| vec![plan]);
+        self.sure(plan)?.pop().ok_or(ApiError::NotFound)
     }
 
     fn watchers(&self, item: u64) -> Result<Vec<Person>, ApiError> {

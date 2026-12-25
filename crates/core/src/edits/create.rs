@@ -257,8 +257,8 @@ pub(super) fn choice_above(saving: &Transaction, item: u64) -> Result<Option<Edi
     Ok(None)
 }
 
-/// Saves a new work item the way people see it until Jira has it.
-pub(super) fn save_row(saving: &Transaction, create: &Edit) -> Result<(), StoreError> {
+/// A new work item the way people see it until Jira has it, without its rank.
+pub(super) fn row(saving: &Connection, create: &Edit) -> Result<WorkItem, StoreError> {
     let new = new_in(create)?;
     let made = jira_time(create.made);
     let me = me(saving)?.json();
@@ -271,6 +271,18 @@ pub(super) fn save_row(saving: &Transaction, create: &Edit) -> Result<(), StoreE
     for (field, value) in &new.fields {
         fields::put(saving, &mut all, field, &Value::Null, value, &time)?;
     }
+    Ok(WorkItem {
+        id: create.item,
+        key: new_key(create.item),
+        space_key: new.space["key"].as_str().unwrap_or_default().into(),
+        updated: create.made,
+        fields: all,
+    })
+}
+
+/// Saves a new work item that way.
+pub(super) fn save_row(saving: &Transaction, create: &Edit) -> Result<(), StoreError> {
+    let mut item = row(saving, create)?;
     if let Some(field) = rank_field(saving)? {
         let old = work_item_in_jira(saving, create.item)?;
         let old = old.and_then(|old| old.fields[&field].as_str().map(String::from));
@@ -278,15 +290,8 @@ pub(super) fn save_row(saving: &Transaction, create: &Edit) -> Result<(), StoreE
             Some(rank) => rank,
             None => crate::rank::between(last_rank(saving, &field)?.as_deref(), None),
         };
-        all[&field] = json!(rank);
+        item.fields[&field] = json!(rank);
     }
-    let item = WorkItem {
-        id: create.item,
-        key: new_key(create.item),
-        space_key: new.space["key"].as_str().unwrap_or_default().into(),
-        updated: create.made,
-        fields: all,
-    };
     save_work_item(saving, &item)?;
     Ok(())
 }
@@ -338,6 +343,10 @@ fn family(db: &Connection, item: u64) -> Result<(HashSet<u64>, Vec<Edit>), Store
 /// Takes back a new work item with everything that `behind` gives.
 pub(super) fn discard(saving: &Transaction, item: u64) -> Result<(), StoreError> {
     let (family, theirs) = family(saving, item)?;
+    let mut taken_back = Vec::new();
+    for edit in theirs.iter().filter(|edit| edit.is_create()) {
+        taken_back.push((edit.item, with_changes(saving, edit, false)?.new));
+    }
     for edit in &theirs {
         undo(saving, edit)?;
         if edit.is_create() {
@@ -379,7 +388,60 @@ pub(super) fn discard(saving: &Transaction, item: u64) -> Result<(), StoreError>
     for id in touched {
         refresh_facts(saving, id)?;
     }
-    Ok(())
+    crate::plan::take_back(saving, taken_back)
+}
+
+/// What the new work item in a plan differs in from the one that was saved out of another
+/// scenario, as changes of that one.
+pub(crate) fn differences(
+    db: &Connection,
+    item: u64,
+    ours: &NewItem,
+) -> Result<Vec<Change>, StoreError> {
+    let Some(create) = create_of(db, item)? else {
+        return Ok(Vec::new());
+    };
+    let saved = with_changes(db, &create, false)?.new;
+    let name = |field: &str| -> Result<String, StoreError> {
+        let sql = "SELECT name FROM reference WHERE kind = 'field' AND id = ?1";
+        let name = db.prepare_cached(sql)?.query_row([field], |row| row.get(0));
+        Ok(name.optional()?.unwrap_or_else(|| field.into()))
+    };
+    let change = |field: &str, from: &Value, to: &Value| -> Result<Option<Change>, StoreError> {
+        if fields::same(field, from, to) {
+            return Ok(None);
+        }
+        Ok(Some(match field {
+            ASSIGNEE => Change::Assignee {
+                from: Person::of(from),
+                to: Person::of(to),
+            },
+            _ => Change::Field {
+                field: field.into(),
+                name: name(field)?,
+                from: from.clone(),
+                to: to.clone(),
+            },
+        }))
+    };
+    let mut all = Vec::new();
+    all.extend(change(WORK_TYPE, &saved.work_type, &ours.work_type)?);
+    let mut names: Vec<&String> = saved.fields.keys().chain(ours.fields.keys()).collect();
+    names.sort();
+    names.dedup();
+    for field in names {
+        let value = |new: &NewItem| new.fields.get(field).cloned().unwrap_or_default();
+        all.extend(change(field, &value(&saved), &value(ours))?);
+    }
+    if ours.chosen && ours.status.id != saved.status.id {
+        all.push(Change::Status {
+            from: saved.status,
+            to: ours.status.clone(),
+            transition: String::new(),
+            form: None,
+        });
+    }
+    Ok(all)
 }
 
 /// A field that Jira doesn't take while it makes this work item, so it follows as an edit.
