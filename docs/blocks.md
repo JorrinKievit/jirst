@@ -101,7 +101,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B204 | 5 | Calendar: task 5 of the same plan. Skills are listed there | F111 | B29, B49, B60, B200 | todo | |
 | B205 | 5 | Synced blocks and templates: task 6 of the same plan. Skills are listed there. The test site has no synced block made by Jira, so the design says how to test this | F065 | B42 | todo | |
 | B206 | 5 | Goals and Atlassian projects: task 7 of the same plan. Skills are listed there | F064, F204 | B28, B202 | todo | Goals and Projects are on since 2026-12-25, with "B206 goal" (NTJBTROF-2) and "B206 project" (NTJBTROF-1) |
-| B207 | 5 | Bars, dependencies and drags: task 1 of [timeline](superpowers/plans/2026-12-24-31-timeline.md) | part of F112, F113 | B30, B57, B200 | busy |  |
+| B207 | 5 | Bars, dependencies and drags: task 1 of [timeline](superpowers/plans/2026-12-24-31-timeline.md) | part of F112, F113 | B30, B57, B200 | review |  |
 | B208 | 5 | The timeline on screen: task 2 of the same plan. Skills are listed there | F112, part of F200 | B46, B202, B207 | todo | |
 | B209 | 5 | Dependencies and pictures: task 3 of the same plan. Skills are listed there | F113, part of F201 | B208 | todo | |
 | B210 | 5 | What is in a plan: task 1 of [plans](superpowers/plans/2026-12-24-32-plans.md). Copying a plan from Jira is tested against the fake Jira only, as the design says | part of F114, F115 | B207 | todo | |
