@@ -618,6 +618,45 @@ fn drag_to_a_sprint() {
 }
 
 #[test]
+fn choose_a_sprint_or_no_dates() {
+    let site = Site::new(vec![
+        item(1, STORY, and(dates("01-20", "01-22"), in_sprints(&[5, 6]))),
+        item(2, STORY, dates("", "01-22")),
+    ]);
+    let from = DragFrom {
+        spans: &HashMap::new(),
+        rules: &rules(&ALL),
+        index: &site.index,
+        names: &site.names,
+        sprints: &HashMap::new(),
+        by: By::Dates,
+    };
+    let to = |step: Option<Step>| match step?.change {
+        Change::Field { from, to, .. } => Some((from["id"].as_u64(), to["id"].as_u64())),
+        _ => None,
+    };
+    assert_eq!(to(into_sprint(1, Some(7), &from)), Some((Some(6), Some(7))));
+    assert_eq!(to(into_sprint(1, None, &from)), Some((Some(6), None)));
+    assert_eq!(to(into_sprint(2, Some(7), &from)), Some((None, Some(7))));
+    // There already, closed, and in none.
+    assert!(into_sprint(1, Some(6), &from).is_none());
+    assert!(into_sprint(1, Some(5), &from).is_none());
+    assert!(into_sprint(2, None, &from).is_none());
+
+    let cleared = |item, start, end| {
+        let steps = clear(item, start, end, &from).into_iter();
+        let fields = steps.map(|step| match step.change {
+            Change::Field { field, to, .. } if to.is_null() => field,
+            _ => "other".into(),
+        });
+        fields.collect::<Vec<_>>()
+    };
+    assert_eq!(cleared(1, true, true), [START, END]);
+    assert_eq!(cleared(1, true, false), [START]);
+    assert_eq!(cleared(2, true, true), [END]);
+}
+
+#[test]
 fn sprints_that_overlap() {
     let site = Site::new(vec![
         item(1, STORY, dates("01-20", "")),
@@ -645,6 +684,24 @@ fn sprints_that_overlap() {
     assert_eq!(steps(1, 8), ["1 sprint: - to 7 future"]);
     // It is in one of the two already.
     assert_eq!(steps(2, 1), [""; 0]);
+
+    // One by one, for the keyboard.
+    let next = |id, later, from: &DragFrom| next_sprint(id, later, from).map(|it| show(&it.1));
+    assert_eq!(
+        next(2, false, &from).unwrap(),
+        "2 sprint: 7 future to 6 active"
+    );
+    assert_eq!(next(2, true, &from), None);
+    assert_eq!(next(1, true, &from).unwrap(), "1 sprint: - to 6 active");
+    assert_eq!(next(1, false, &from).unwrap(), "1 sprint: - to 7 future");
+    // Its sprint is of another board, or has no dates.
+    let only = HashMap::from([(6, sprints[&6])]);
+    let from = DragFrom {
+        sprints: &only,
+        ..from
+    };
+    assert_eq!(next(2, true, &from), None);
+    assert_eq!(next(2, false, &from), None);
 }
 
 #[test]

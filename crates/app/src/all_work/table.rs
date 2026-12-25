@@ -14,8 +14,8 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, Pixels, Render, ScrollStrategy, SharedString, Stateful, Subscription, Task,
-    WeakEntity, Window,
+    IntoElement, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString, Stateful,
+    Subscription, Task, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     canvas,
@@ -75,7 +75,7 @@ const NEVER: [&str; 8] = [
 const KEPT: usize = 500;
 /// Rows that are read before they come into view, above and below.
 const AHEAD: usize = 40;
-const ROW: Pixels = px(36.);
+pub const ROW: Pixels = px(36.);
 const NARROWEST: Pixels = px(48.);
 /// What "Wider" and "Narrower" do at once.
 const STEP: f32 = 40.;
@@ -186,6 +186,7 @@ pub struct WorkTable {
     forms: HashMap<(String, String), Rc<[FormField]>>,
     asking: Task<()>,
     reading: Task<()>,
+    has_scrollbar: bool,
     _listening: Subscription,
 }
 
@@ -478,7 +479,20 @@ impl TableDelegate for Rows {
                 let text = div().truncate().child(text);
                 text.text_color(cx.roles().text_muted).into_any_element()
             }
-            (Some(item), Some(_)) => cell::draw(item, field, area.names(), &self.help, cx),
+            (Some(item), Some(_)) => {
+                let content = cell::draw(item, field, area.names(), &self.help, cx);
+                let bar = (field.id == "status")
+                    .then(|| self.progress(id, cx))
+                    .flatten();
+                match bar {
+                    Some(bar) => h_flex()
+                        .gap_2()
+                        .child(content)
+                        .child(bar)
+                        .into_any_element(),
+                    None => content,
+                }
+            }
             // For the few frames until it is read.
             (None, Some(facts)) => match &*field.id {
                 "issuekey" => cell::key(&facts.key, cx),
@@ -722,6 +736,7 @@ impl WorkTable {
             forms: HashMap::new(),
             asking: Task::ready(()),
             reading: Task::ready(()),
+            has_scrollbar: true,
             _listening: listening,
         }
     }
@@ -934,6 +949,54 @@ impl WorkTable {
     /// The row at the top.
     pub fn top(&self, cx: &App) -> usize {
         self.rows(cx).visible.start
+    }
+
+    pub fn row_count(&self, cx: &App) -> usize {
+        self.rows(cx).lines.len()
+    }
+
+    /// `None` for a row that isn't a work item.
+    pub fn id_at(&self, row: usize, cx: &App) -> Option<u64> {
+        self.rows(cx).id_at(row)
+    }
+
+    /// Whether this row is only there for something below it.
+    pub fn is_muted(&self, row: usize, cx: &App) -> bool {
+        self.rows(cx).lines.get(row).is_some_and(Line::is_muted)
+    }
+
+    /// The row that the keyboard is at.
+    pub fn chosen_row(&self, cx: &App) -> Option<usize> {
+        Some(self.rows(cx).chosen?.0)
+    }
+
+    /// Goes to a row, in the same column. The keyboard stays where it is.
+    pub fn choose_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        let column = self.rows(cx).chosen.map_or(1, |it| it.1);
+        self.go(row, column, cx);
+        cx.notify();
+    }
+
+    /// How far the rows are scrolled, for something that is beside them.
+    pub fn scroll_handle(&self, cx: &App) -> ScrollHandle {
+        let state = self.state.read(cx);
+        state.vertical_scroll_handle.0.borrow().base_handle.clone()
+    }
+
+    pub fn scroll_by(&mut self, pixels: f32, cx: &mut Context<Self>) {
+        let scroll = self.scroll_handle(cx);
+        let was = scroll.offset();
+        let y = (was.y + px(pixels)).clamp(-scroll.max_offset().y, px(0.));
+        if y != was.y {
+            scroll.set_offset(point(was.x, y));
+            self.change(|_| {}, cx);
+            cx.notify();
+        }
+    }
+
+    /// Something beside the rows has a scrollbar for both.
+    pub fn hide_scrollbar(&mut self) {
+        self.has_scrollbar = false;
     }
 
     pub fn scroll_to(&self, row: usize, cx: &mut Context<Self>) {
@@ -1481,6 +1544,7 @@ impl Render for WorkTable {
             .with_size(Size::Size(ROW))
             .accessibility_label(self.name.clone())
             .bordered(false)
+            .scrollbar_visible(self.has_scrollbar, true)
             // Its own ring falls outside the table. The one below doesn't.
             .focus_ring(false);
         // With `JIRST_TIMING=1`, prints how long each frame of the table took.

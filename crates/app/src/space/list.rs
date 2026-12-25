@@ -1,9 +1,11 @@
-//! The list of a space: its work items in rows, below their parent and in groups.
+//! The list of a space: its work items in rows, below their parent and in groups. With bars beside
+//! them it is the timeline of a space or board.
 
 mod change;
 mod new_row;
 #[cfg(test)]
 pub(crate) mod tests;
+mod timeline;
 mod toolbar;
 
 use std::{
@@ -36,10 +38,11 @@ use jirst_core::{
     rows::{self, Column, Row, RowsView, Sort},
     search::{self, FoundIn},
     session::Session,
+    timeline::TimelineView,
 };
 use serde::{Deserialize, Serialize};
 
-use self::new_row::NewRow;
+use self::{new_row::NewRow, timeline::Time};
 use super::views::{Chosen, Views, with_real_id};
 use crate::{
     all_work::{
@@ -58,7 +61,7 @@ use crate::{
     ui::notes_below,
 };
 
-/// Its tab is there once this is true.
+/// Its tab is there once this is true, and that of the timeline.
 pub const READY: bool = true;
 
 /// After the last key, before the rows follow.
@@ -78,6 +81,12 @@ pub struct ListView {
     pub filter: Basic,
     /// In place of `filter`, which is there again when this goes.
     pub jql: Option<String>,
+    /// Only on a timeline. It has the rows and columns of above.
+    pub time: Option<TimelineView>,
+    /// The filters of the board that are on. Their ids are those of [`CustomFilter`].
+    ///
+    /// [`CustomFilter`]: jirst_core::board::CustomFilter
+    pub custom: Vec<u64>,
 }
 
 impl ListView {
@@ -129,6 +138,10 @@ pub struct List {
     key: String,
     is_business: bool,
     board: Option<String>,
+    /// The setting with its view.
+    setting: String,
+    /// When it is a timeline.
+    time: Option<Time>,
     /// Only these, whatever the filter says.
     only: Option<Only>,
     table: Entity<WorkTable>,
@@ -166,6 +179,7 @@ pub struct List {
 impl List {
     pub fn new(
         (space, board, only): (&str, Option<&str>, Option<&Only>),
+        is_timeline: bool,
         shell: &Shell,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -180,19 +194,37 @@ impl List {
             text("key").to_string(),
             text("projectTypeKey") == "business",
         );
-        let view = saved(&copy, space).unwrap_or_default();
+        // The timeline of a board is about that board, and a list always about the space.
+        let (kind, place) = match is_timeline {
+            true => ("timeline", board.unwrap_or(space)),
+            false => ("list", space),
+        };
+        let setting = format!("app.{kind}.{place}");
+        let mut waits_for_kind = false;
+        let view = saved(&copy, &setting).unwrap_or_else(|| {
+            let store = copy.store.borrow();
+            let settings = store.as_ref().zip(board);
+            let settings = settings.and_then(|(it, board)| it.board_settings(board).ok()?);
+            waits_for_kind = board.is_some() && settings.is_none();
+            match is_timeline {
+                true => timeline::first_view(settings.as_ref()),
+                false => ListView::default(),
+            }
+        });
         let table = {
             let (area, copy) = (area.clone(), copy.clone());
-            cx.new(|cx| WorkTable::new("List", this.clone(), area, copy, session, window, cx))
+            let name = if is_timeline { "Work" } else { "List" };
+            cx.new(|cx| WorkTable::new(name, this.clone(), area, copy, session, window, cx))
         };
-        let views = cx.new(|_| Views::<ListView>::new("list", space, copy.clone()));
+        let views = cx.new(|_| Views::<ListView>::new(kind, place, copy.clone()));
         let here = Choice {
             name: key.clone(),
             ids: vec![space.into()],
         };
         let offers = Rc::new(InSpaces::one(area.downgrade(), here));
         let bar = cx.new(|cx| FilterBar::new(offers.clone(), true, cx.focus_handle()));
-        let words = cx.new(|cx| InputState::new(window, cx).placeholder("Search this list"));
+        let hint = format!("Search this {kind}");
+        let words = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
         let subscriptions = [
             cx.subscribe_in(&table, window, Self::on_table),
             // It works out what changed when it is drawn, so a hidden one does nothing.
@@ -213,7 +245,7 @@ impl List {
                 this.changed(cx);
             }),
         ];
-        List {
+        let mut list = List {
             shell: this,
             area,
             copy,
@@ -221,6 +253,8 @@ impl List {
             key,
             is_business,
             board: board.map(String::from),
+            setting,
+            time: None,
             only: only.cloned(),
             table,
             view,
@@ -244,7 +278,11 @@ impl List {
             was_offline: false,
             typing: Task::ready(()),
             _subscriptions: subscriptions,
+        };
+        if is_timeline {
+            list.add_time(waits_for_kind, window, cx);
         }
+        list
     }
 
     pub fn table(&self) -> &Entity<WorkTable> {
@@ -254,7 +292,8 @@ impl List {
     /// It is on screen again. The same space can have a list on another board, and what someone
     /// changed there counts here too.
     pub fn read_again(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = saved(&self.copy, &self.space).filter(|it| *it != self.view) {
+        self.watch_again();
+        if let Some(view) = saved(&self.copy, &self.setting).filter(|it| *it != self.view) {
             self.view = view;
             self.views.update(cx, |views, _| views.read_again());
             // Then it takes in everything, as the first time.
@@ -298,6 +337,7 @@ impl List {
 
     fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.view.filter = Basic::default();
+        self.view.custom.clear();
         if self.view.jql.is_some() {
             self.view.jql = Some(String::new());
         }
@@ -375,11 +415,15 @@ impl List {
     }
 
     fn save(&self, cx: &mut Context<Self>) {
+        // Which dates a timeline starts with isn't known yet, and what is saved stays.
+        if self.time.as_ref().is_some_and(|it| it.waits_for_kind) {
+            return;
+        }
         if let Ok(view) = serde_json::to_string(&self.view)
             && let Some(store) = self.copy.store.borrow_mut().as_mut()
         {
             // Without it, only the next start is different.
-            let _ = store.set_setting(&setting(&self.space), &view);
+            let _ = store.set_setting(&self.setting, &view);
         }
         let now = self.view.to_save();
         self.views.update(cx, |views, cx| views.set_now(now, cx));
@@ -481,6 +525,9 @@ impl List {
         if let Some((_, only)) = &self.only {
             return only.clone();
         }
+        if let Some(time) = &self.time {
+            return time.work.items.clone();
+        }
         let index = self.area.read(cx).index();
         let items = index.into_iter().flat_map(|it| it.iter());
         let is_here = |it: &&_| in_space(it, &self.space);
@@ -534,7 +581,7 @@ impl List {
         }
     }
 
-    /// What a query finds, here or in Jira. It can't leave the space.
+    /// What a query finds, here or in Jira. It can't leave the space, or the spaces of the board.
     fn answer(&mut self, jql: &str, cx: &mut Context<Self>) -> Result<Option<HashSet<u64>>, ()> {
         let query = match parse(jql) {
             // The list has its own order.
@@ -564,7 +611,7 @@ impl List {
             }
             Err(not_local) => not_local.part,
         };
-        let limited = format!("project = {} AND ({})", self.space, write(&query));
+        let limited = format!("{}({})", self.limit(), write(&query));
         if let Some(answer) = self.answer.as_ref().filter(|it| it.jql == limited) {
             return match &answer.ids {
                 Ok(ids) => Ok(Some(ids.clone())),
@@ -623,7 +670,11 @@ impl List {
 
     /// The rows as they should be now. `None` while nothing can say that.
     fn compute(&mut self, cx: &mut Context<Self>) -> Option<rows::Rows> {
-        let matches = self.matches(cx).ok()?;
+        let matches = self.matches(cx);
+        if !self.read_time(cx) {
+            return None;
+        }
+        let matches = self.narrow(matches.ok()?, cx)?;
         let area = self.area.read(cx);
         let (index, names) = (area.index()?, area.names()?);
         let mut view = self.view.rows.clone();
@@ -702,9 +753,11 @@ impl List {
         let Some(names) = area.names().filter(|_| area.index().is_some()) else {
             return;
         };
-        if self.version == version {
+        let is_stale = self.time.as_ref().is_some_and(|time| time.is_stale);
+        if self.version == version && !is_stale {
             return;
         }
+        let had_trouble = self.trouble.is_some();
         let (is_first, is_copying) = (self.version == 0, area.is_copying());
         self.version = version;
         if self.view.columns.is_empty() {
@@ -723,7 +776,7 @@ impl List {
             let now = self.view.to_save();
             self.views.update(cx, |views, cx| views.set_now(now, cx));
         }
-        if is_first || is_copying || self.wanted {
+        if is_first || is_copying || self.wanted || had_trouble {
             return self.refresh(cx);
         }
         let Some(rows) = self.compute(cx) else {
@@ -755,10 +808,18 @@ impl List {
                 *it = id;
             }
         }
-        if let Some((NewAt::Below { parent, .. }, _)) = &mut self.adding
-            && *parent == was
-        {
-            *parent = id;
+        match &mut self.adding {
+            Some((NewAt::Below { parent, .. }, _)) if *parent == was => *parent = id,
+            Some((NewAt::After { item, parent, .. }, _)) => {
+                for it in std::iter::once(item).chain(parent).filter(|it| **it == was) {
+                    *it = id;
+                }
+            }
+            _ => {}
+        }
+        if let Some(time) = &self.time {
+            time.chart
+                .update(cx, |chart, cx| chart.is_real(was, id, cx));
         }
         self.table
             .update(cx, |table, cx| table.is_real(was, id, cx));
@@ -767,7 +828,8 @@ impl List {
     /// Instead of the table.
     fn nothing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let is_filtered = self.is_filtered();
-        let (title, text) = match &self.trouble {
+        let mut button = None;
+        let (title, text): (_, SharedString) = match &self.trouble {
             Some((title, text)) => (*title, text.clone()),
             None if self.version == 0 || self.asking.is_some() || !self.shown.is_empty() => {
                 return None;
@@ -781,6 +843,11 @@ impl List {
                 "No work items yet",
                 "They come in while Jirst copies the site.".into(),
             ),
+            None if self.time.is_some() => {
+                let (title, text, more) = self.empty_time(cx)?;
+                button = more;
+                (title, text.into())
+            }
             // The table has a way to make the first one.
             None if self.may_create(cx) => return None,
             None => ("No work items yet", "This space is empty.".into()),
@@ -793,7 +860,7 @@ impl List {
             clear.on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx)))
         });
         let empty = Empty::new().header(header);
-        let empty = empty.when_some(clear, |empty, clear| {
+        let empty = empty.when_some(clear.or(button), |empty, clear| {
             let buttons = h_flex().justify_center().child(clear);
             empty.content(EmptyContent::new().child(buttons))
         });
@@ -812,6 +879,9 @@ impl List {
         if self.only.is_some() {
             return false;
         }
+        if !self.view.custom.is_empty() {
+            return true;
+        }
         match &self.view.jql {
             Some(jql) => !jql.trim().is_empty(),
             None => {
@@ -822,14 +892,10 @@ impl List {
     }
 }
 
-fn saved(copy: &LocalCopy, space: &str) -> Option<ListView> {
+fn saved(copy: &LocalCopy, setting: &str) -> Option<ListView> {
     let store = copy.store.borrow();
-    let saved = store.as_ref()?.setting(&setting(space)).ok().flatten()?;
+    let saved = store.as_ref()?.setting(setting).ok().flatten()?;
     serde_json::from_str(&saved).ok()
-}
-
-fn setting(space: &str) -> String {
-    format!("app.list.{space}")
 }
 
 fn in_space(item: &jirst_core::facts::Facts, space: &str) -> bool {
@@ -847,17 +913,25 @@ fn items_in(rows: &[Row]) -> HashSet<u64> {
 impl Render for List {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let area = self.area.read(cx);
-        if area.version() != self.version || area.is_offline() != self.was_offline {
+        let is_stale = self.time.as_ref().is_some_and(|time| time.is_stale);
+        if is_stale || area.version() != self.version || area.is_offline() != self.was_offline {
             cx.defer_in(window, |this, window, cx| this.follow(window, cx));
         }
         let content = match self.nothing(cx) {
             Some(nothing) => nothing,
-            None => self.table.clone().into_any_element(),
+            None => match self.chart() {
+                Some(chart) => chart.clone().into_any_element(),
+                None => self.table.clone().into_any_element(),
+            },
         };
         let notes = notes_below(self.notes(cx), cx);
+        let (id, label) = match self.time {
+            Some(_) => ("timeline", "Timeline"),
+            None => ("list", "List"),
+        };
         v_flex()
-            .id("list")
-            .aria_label("List")
+            .id(id)
+            .aria_label(label)
             .size_full()
             .bg(cx.roles().page)
             .children(self.search_line(cx))

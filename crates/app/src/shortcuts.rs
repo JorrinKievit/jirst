@@ -58,6 +58,19 @@ actions!(
         Today,
         NextPage,
         PreviousPage,
+        ShowToday,
+        ZoomWeeks,
+        ZoomMonths,
+        ZoomQuarters,
+        ZoomYears,
+        ZoomPeriod,
+        BarEarlier,
+        BarLater,
+        EndEarlier,
+        EndLater,
+        ScrollEarlier,
+        ScrollLater,
+        OpenBar,
     ]
 );
 
@@ -88,6 +101,13 @@ const TABLE: &str = "DataTable";
 /// Next to it, around a table with rows that open and close.
 pub const TREE: &str = "WorkTree";
 
+/// Next to that of the main window, while a timeline is open.
+pub const ON_TIMELINE: &str = "OnTimeline";
+/// The key context of a timeline: its rows and its bars.
+pub const TIMELINE: &str = "Timeline";
+/// The key context of the bars.
+pub const BARS: &str = "Bars";
+
 /// Where a shortcut works.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -106,6 +126,12 @@ pub enum Place {
     Tree,
     /// While a backlog is open, but not in the work item panel, where a key can do something else.
     Backlog,
+    /// Everywhere while a timeline is open, but not in the work item panel.
+    OnTimeline,
+    /// On a row or bar of a timeline.
+    Timeline,
+    /// On a bar.
+    Bars,
 }
 
 /// The headings in the list on screen.
@@ -117,16 +143,18 @@ pub enum Group {
     Backlog,
     Table,
     Calendar,
+    Timeline,
 }
 
 impl Group {
-    const ALL: [Group; 6] = [
+    const ALL: [Group; 7] = [
         Group::Everywhere,
         Group::Sidebar,
         Group::Board,
         Group::Backlog,
         Group::Table,
         Group::Calendar,
+        Group::Timeline,
     ];
 
     fn name(self) -> &'static str {
@@ -137,6 +165,7 @@ impl Group {
             Group::Backlog => "Backlog",
             Group::Table => "Lists of work items",
             Group::Calendar => "Calendar",
+            Group::Timeline => "Timeline",
         }
     }
 }
@@ -153,7 +182,7 @@ pub struct Shortcut {
 
 /// All of them, in the order of the list on screen.
 pub fn shortcuts() -> &'static [Shortcut] {
-    use Group::{Backlog, Board, Calendar, Everywhere, Sidebar, Table};
+    use Group::{Backlog, Board, Calendar, Everywhere, Sidebar, Table, Timeline};
     const ALL: &[Shortcut] = &[
         Shortcut {
             name: "Search and commands",
@@ -443,6 +472,97 @@ pub fn shortcuts() -> &'static [Shortcut] {
             keys: &["pageup"],
             action: || Box::new(PreviousPage),
         },
+        Shortcut {
+            name: "Go to today",
+            group: Timeline,
+            place: Place::OnTimeline,
+            keys: &["t"],
+            action: || Box::new(ShowToday),
+        },
+        Shortcut {
+            name: "Weeks",
+            group: Timeline,
+            place: Place::OnTimeline,
+            keys: &["w"],
+            action: || Box::new(ZoomWeeks),
+        },
+        Shortcut {
+            name: "Months",
+            group: Timeline,
+            place: Place::OnTimeline,
+            keys: &["m"],
+            action: || Box::new(ZoomMonths),
+        },
+        Shortcut {
+            name: "Quarters",
+            group: Timeline,
+            place: Place::OnTimeline,
+            keys: &["q"],
+            action: || Box::new(ZoomQuarters),
+        },
+        Shortcut {
+            name: "Years",
+            group: Timeline,
+            place: Place::OnTimeline,
+            keys: &["y"],
+            action: || Box::new(ZoomYears),
+        },
+        Shortcut {
+            name: "Choose a period",
+            group: Timeline,
+            place: Place::OnTimeline,
+            keys: &["x"],
+            action: || Box::new(ZoomPeriod),
+        },
+        Shortcut {
+            name: "Move the bar a day earlier",
+            group: Timeline,
+            place: Place::Timeline,
+            keys: &["shift-left"],
+            action: || Box::new(BarEarlier),
+        },
+        Shortcut {
+            name: "Move the bar a day later",
+            group: Timeline,
+            place: Place::Timeline,
+            keys: &["shift-right"],
+            action: || Box::new(BarLater),
+        },
+        Shortcut {
+            name: "End a day earlier",
+            group: Timeline,
+            place: Place::Timeline,
+            keys: &["alt-left"],
+            action: || Box::new(EndEarlier),
+        },
+        Shortcut {
+            name: "End a day later",
+            group: Timeline,
+            place: Place::Timeline,
+            keys: &["alt-right"],
+            action: || Box::new(EndLater),
+        },
+        Shortcut {
+            name: "Scroll to earlier days",
+            group: Timeline,
+            place: Place::Bars,
+            keys: &["left"],
+            action: || Box::new(ScrollEarlier),
+        },
+        Shortcut {
+            name: "Scroll to later days",
+            group: Timeline,
+            place: Place::Bars,
+            keys: &["right"],
+            action: || Box::new(ScrollLater),
+        },
+        Shortcut {
+            name: "Open the work item of the bar",
+            group: Timeline,
+            place: Place::Bars,
+            keys: &["enter"],
+            action: || Box::new(OpenBar),
+        },
     ];
     ALL
 }
@@ -455,12 +575,14 @@ fn is_typed(keys: &str) -> bool {
 }
 
 /// The key context of the main window.
-pub fn main_context(is_on: bool, is_backlog: bool) -> &'static str {
-    match (is_on, is_backlog) {
-        (true, true) => "Main Shortcuts Backlog",
-        (true, false) => "Main Shortcuts",
-        (false, true) => "Main Backlog",
-        (false, false) => MAIN,
+pub fn main_context(is_on: bool, is_backlog: bool, on_timeline: bool) -> &'static str {
+    match (is_on, is_backlog, on_timeline) {
+        (true, true, _) => "Main Shortcuts Backlog",
+        (true, _, true) => "Main Shortcuts OnTimeline",
+        (true, ..) => "Main Shortcuts",
+        (false, true, _) => "Main Backlog",
+        // The keys of a timeline are letters, so they are off too.
+        (false, ..) => MAIN,
     }
 }
 
@@ -486,6 +608,13 @@ fn context(place: Place, keys: &str) -> String {
         }
         Place::Table => format!("{TABLE} && !({typing} || {in_menu})"),
         Place::Tree => format!("{TREE} > {TABLE} && !({typing} || {in_menu})"),
+        Place::OnTimeline => {
+            format!("{window} && {ON_TIMELINE} && !({typing} || {in_menu} || {PANEL})")
+        }
+        Place::Timeline => {
+            format!("{TIMELINE} > ({TABLE} || {BARS}) && !({typing} || {in_menu})")
+        }
+        Place::Bars => format!("{TIMELINE} > {BARS} && !({typing} || {in_menu})"),
     }
 }
 
@@ -666,9 +795,14 @@ mod tests {
         for shortcut in shortcuts() {
             for keys in shortcut.keys {
                 let place = match shortcut.place {
-                    Place::Sidebar | Place::Table | Place::Tree | Place::Backlog => {
-                        Some(shortcut.group)
-                    }
+                    Place::Sidebar
+                    | Place::Table
+                    | Place::Tree
+                    | Place::Backlog
+                    // There they come before the ones that work everywhere.
+                    | Place::OnTimeline
+                    | Place::Timeline
+                    | Place::Bars => Some(shortcut.group),
                     _ => None,
                 };
                 let one = (*keys, place);

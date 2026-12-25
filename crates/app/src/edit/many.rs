@@ -226,6 +226,23 @@ impl Shell {
         }
     }
 
+    /// Saves what someone moved on a timeline, and says what more came along.
+    pub(crate) fn move_dates(
+        &mut self,
+        steps: Vec<Step>,
+        text: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        match self.save_steps(steps, cx) {
+            Ok(()) => {
+                if let Some(text) = text {
+                    self.say(text, cx);
+                }
+            }
+            Err(reason) => self.say_not_saved(reason, cx),
+        }
+    }
+
     /// Shows what changed on these work items, and has sync look at the edits.
     pub(super) fn show_edited(
         &mut self,

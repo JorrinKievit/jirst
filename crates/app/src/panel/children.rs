@@ -159,7 +159,8 @@ impl Panel {
         // The shell reads the panel again.
         window.defer(cx, move |window, cx| {
             let made = shell.update(cx, |shell, cx| {
-                shell.add_child(item, kind, &summary, window, cx)
+                let made = shell.add_child(item, kind, &summary, window, cx);
+                made.is_some()
             });
             if made.unwrap_or(false) {
                 // Room for the next one.

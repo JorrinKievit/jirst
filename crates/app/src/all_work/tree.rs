@@ -13,10 +13,11 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         h_flex,
         table::TableState,
+        tooltip::Tooltip,
     },
     deferred, div, point,
     prelude::*,
-    px,
+    px, relative,
 };
 use jirst_core::{
     facts::Facts,
@@ -35,6 +36,7 @@ use crate::{
     filter_bar::carried,
     shell::thousands,
     theme::{ActiveRoles, seen, unseen},
+    timeline::progress,
     ui::name,
 };
 
@@ -62,6 +64,12 @@ pub enum NewAt {
     End,
     /// The id of the group.
     Group(String),
+    /// Right below a row, with the same parent.
+    After {
+        item: u64,
+        parent: Option<u64>,
+        group: Option<String>,
+    },
     /// As a child. `group` is the id of the group that its parent is in.
     Below { parent: u64, group: Option<String> },
 }
@@ -122,6 +130,11 @@ impl Line {
             {
                 *id = now;
             }
+            Line::New(NewAt::After { item, parent, .. }, _) => {
+                for id in std::iter::once(item).chain(parent).filter(|id| **id == was) {
+                    *id = now;
+                }
+            }
             _ => {}
         }
     }
@@ -158,7 +171,7 @@ impl Line {
                 let is_in_group = match at {
                     NewAt::End => false,
                     NewAt::Group(_) => true,
-                    NewAt::Below { group, .. } => group.is_some(),
+                    NewAt::Below { group, .. } | NewAt::After { group, .. } => group.is_some(),
                 };
                 usize::from(*depth) + 1 + usize::from(is_in_group)
             }
@@ -183,6 +196,12 @@ impl Line {
 pub struct Tree {
     /// Whether "+ Create" is below everything.
     pub creates: bool,
+    /// What it says there.
+    pub create: Option<SharedString>,
+    /// Whether someone can make one between two rows.
+    pub between: bool,
+    /// Whether the status of a parent has a bar with how many of its children are done.
+    pub progress: bool,
     /// The ids of the groups that have one.
     pub groups: HashSet<String>,
     /// The ids of the work types that can have a child here.
@@ -307,18 +326,20 @@ impl Rows {
             NewAt::Group(group) => format!("create-in-{group}"),
             _ => "create-row".into(),
         };
+        let label = self.tree.as_ref().and_then(|it| it.create.clone());
+        let label = label.filter(|_| *at == NewAt::End);
         let (table, at) = (self.table.clone(), at.clone());
         let create = Button::new(SharedString::from(id))
             .ghost()
             .small()
             .tab_stop(false)
-            .accessibility_label("Create a work item here")
+            .accessibility_label(label.clone().unwrap_or("Create a work item here".into()))
             .child(
                 h_flex()
                     .gap_1p5()
                     .text_color(cx.roles().text_muted)
                     .child(Icon::new(IconName::Plus).size_3p5())
-                    .child("Create"),
+                    .child(label.unwrap_or("Create".into())),
             )
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
@@ -472,6 +493,66 @@ impl Rows {
             .into_any_element()
     }
 
+    /// How many children of a work item are done, as a bar. `None` without children.
+    pub(super) fn progress(&self, id: u64, cx: &App) -> Option<AnyElement> {
+        self.tree.as_ref().filter(|it| it.progress)?;
+        let area = self.area.read(cx);
+        let (done, all) = progress(id, area.index()?, area.names()?);
+        if all == 0 {
+            return None;
+        }
+        let words = SharedString::from(format!("{done} of {all} done"));
+        let label = words.clone();
+        let bar = div()
+            .id(("progress", id))
+            .aria_label(label)
+            .flex_shrink_0()
+            .w(px(40.))
+            .h_1()
+            .rounded_full()
+            .overflow_hidden()
+            .bg(cx.roles().pressed)
+            .child(
+                div()
+                    .h_full()
+                    .w(relative(done as f32 / all as f32))
+                    .bg(cx.roles().done),
+            )
+            .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx));
+        Some(bar.test_support().into_any_element())
+    }
+
+    /// A "+" on the line below a row, to make one there.
+    fn add_after(&self, row: usize, id: u64) -> Option<AnyElement> {
+        let tree = self.tree.as_ref().filter(|it| it.between)?;
+        let landing = self.landing(row, Where::Below)?;
+        // Below an open row is its first child, and for that one there is another "+".
+        if tree.adding.is_some() || landing.target != id {
+            return None;
+        }
+        let (table, group) = (self.table.clone(), self.group_at(row));
+        let parent = landing.under;
+        let button = Button::new(("add-after", row))
+            .xsmall()
+            .icon(IconName::Plus)
+            .tab_stop(false)
+            .tooltip("Create below this one")
+            .accessibility_label("Create a work item below this one")
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                let at = NewAt::After {
+                    item: id,
+                    parent,
+                    group: group.as_deref().map(String::from),
+                };
+                let _ = table.update(cx, |_, cx| cx.emit(WorkTableEvent::Create(at)));
+            });
+        let place = div().absolute().left(px(BOXES - 10.)).bottom(px(-10.));
+        let place = unseen(place.child(button)).group_hover("work-row", seen);
+        // Half of it is over the next row.
+        Some(deferred(place).into_any_element())
+    }
+
     /// Lets someone pick up a row, and drop others on it or next to it.
     pub(super) fn draggable(
         &self,
@@ -526,6 +607,7 @@ impl Rows {
                 line.bg(roles.selected)
             })
             .children(edge)
+            .children(self.add_after(row, id))
             .when(self.editing.is_none(), |line| {
                 line.on_drag(Held(ids), move |_, at, _, cx| {
                     let _ = taken.update(cx, |table, cx| table.hold(picked.clone(), cx));
@@ -609,11 +691,21 @@ impl WorkTable {
                 }
                 _ => None,
             };
+            let next = match (&row, &below) {
+                (
+                    Row::Item { id, .. },
+                    Some(NewAt::After {
+                        item, group: of, ..
+                    }),
+                ) if id == item && of.as_deref() == group.as_deref() => below.clone(),
+                _ => None,
+            };
             let line = Line::Row {
                 row,
                 group: group.clone(),
             };
             let child = child.map(|at| Line::New(at, line.depth() + 1));
+            let child = child.or_else(|| Some(Line::New(next?, line.depth())));
             lines.push(line);
             lines.extend(child);
         }

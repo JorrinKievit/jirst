@@ -31,6 +31,7 @@ mod table;
 #[cfg(test)]
 mod testing;
 mod theme;
+mod timeline;
 mod ui;
 mod waiting_dialog;
 

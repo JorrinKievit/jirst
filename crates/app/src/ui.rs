@@ -336,6 +336,28 @@ impl RenderOnce for EpicLozenge {
     }
 }
 
+/// How a bar looks.
+#[derive(Clone, Copy)]
+pub struct Paint {
+    pub fill: Hsla,
+    /// Around it.
+    pub edge: Hsla,
+    pub text: Hsla,
+}
+
+/// The colour of an epic for a bar. The edge is the other one of the pair, pale or dark.
+pub fn bar_colour(name: &str, cx: &App) -> Paint {
+    let name = EPIC_COLOURS.into_iter().find(|it| *it == name);
+    let name = name.unwrap_or("purple");
+    let other = match name.strip_prefix("dark_") {
+        Some(pale) => pale.to_string(),
+        None => format!("dark_{name}"),
+    };
+    let (_, fill, text) = epic_colour(Some(name), cx);
+    let edge = epic_colour(Some(&other), cx).1;
+    Paint { fill, edge, text }
+}
+
 /// Who a work item is assigned to, or an empty person for nobody.
 pub fn person(name: Option<SharedString>, cx: &App) -> AnyElement {
     let roles = cx.roles();

@@ -492,6 +492,11 @@ impl Answers {
     pub fn get(&self, jql: &str) -> Option<&Answer> {
         self.0.get(jql)
     }
+
+    /// The queries that Jira answered.
+    pub fn queries(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
 }
 
 impl FromIterator<(String, Answer)> for Answers {

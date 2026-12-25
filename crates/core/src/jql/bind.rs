@@ -285,7 +285,7 @@ impl Names {
     /// All that Jirst knows, with whether they are over: first the closed ones, then the active and
     /// the future ones, each by their start. The list itself is in the order in which sync found
     /// them.
-    pub(crate) fn sprints(&self) -> Vec<(Sprint, bool)> {
+    pub fn sprints(&self) -> Vec<(Sprint, bool)> {
         let all = self.sprints.all.iter().filter_map(|it| {
             let sprint = Sprint::of(&it.id, &it.shown, &it.json)?;
             Some((sprint, it.json["state"] == "closed"))
@@ -332,7 +332,7 @@ impl Names {
     }
 
     /// Every field of this site, in Jira's order.
-    pub(crate) fn fields(&self) -> Vec<Reference> {
+    pub fn fields(&self) -> Vec<Reference> {
         let all = self.fields.all.iter().map(|it| Reference {
             kind: RefKind::Field,
             id: it.id.to_string(),
@@ -349,20 +349,20 @@ impl Names {
         kind.is_some_and(|kind| kind.name.eq_ignore_ascii_case("blocks"))
     }
 
-    pub(crate) fn is_released(&self, version: &str) -> bool {
+    pub fn is_released(&self, version: &str) -> bool {
         let version = self.versions.by_id(version);
         version.is_some_and(|version| version.json["released"] == true)
     }
 
     /// The start and release date of a version.
-    pub(crate) fn version_dates(&self, id: &str) -> (Option<NaiveDate>, Option<NaiveDate>) {
+    pub fn version_dates(&self, id: &str) -> (Option<NaiveDate>, Option<NaiveDate>) {
         let version = self.versions.by_id(id);
         let day = |name: &str| date(version?.json[name].as_str()?);
         (day("startDate"), day("releaseDate"))
     }
 
     /// The level of each work type: 1 for an epic, 0 for a story and -1 for a sub-task.
-    pub(crate) fn levels(&self) -> HashMap<&str, i64> {
+    pub fn levels(&self) -> HashMap<&str, i64> {
         let level = |it: &Thing| it.json["hierarchyLevel"].as_i64().unwrap_or_default();
         let all = self.work_types.all.iter();
         all.map(|it| (&*it.id, level(it))).collect()

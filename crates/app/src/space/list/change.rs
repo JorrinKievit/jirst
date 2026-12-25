@@ -77,7 +77,8 @@ fn value_in(field: &Value, value: &Named) -> Value {
 
 impl List {
     pub(super) fn may_create(&self, _: &App) -> bool {
-        if self.only.is_some() {
+        // A board can be outside every space.
+        if self.only.is_some() || self.space.is_empty() {
             return false;
         }
         let store = self.copy.store.borrow();
@@ -111,16 +112,32 @@ impl List {
 
     /// Where someone can make a work item, for the table.
     pub(super) fn ways_to_create(&self, cx: &App) -> Tree {
+        let progress = self.view.time.as_ref().is_some_and(|time| time.progress);
         if !self.may_create(cx) {
-            return Tree::default();
+            return Tree {
+                progress,
+                ..Tree::default()
+            };
         }
         let levels = self.levels();
         let kinds = self.kinds(&levels);
+        let top = self.top_level().and_then(|top| {
+            let mut kinds = kinds.iter().flatten();
+            let name = &kinds.find(|it| it.level == top)?.named.name;
+            Some(format!("Create {}", name.to_lowercase()).into())
+        });
+        let ways = Tree {
+            create: top,
+            // Elsewhere the place of a new one isn't what someone is there for.
+            between: self.time.is_some() && self.is_by_rank(),
+            progress,
+            ..Tree::default()
+        };
         let Some(field) = &self.view.rows.group else {
             return Tree {
                 creates: true,
                 parents: self.parents(kinds.as_deref(), &levels),
-                ..Tree::default()
+                ..ways
             };
         };
         let groups = self.shown.iter().filter_map(|row| match row {
@@ -135,7 +152,7 @@ impl List {
         Tree {
             groups: groups.map(|(id, _)| id.clone()).collect(),
             parents: self.parents(Some(&kinds), &levels),
-            ..Tree::default()
+            ..ways
         }
     }
 
@@ -255,7 +272,12 @@ impl List {
 
     /// The types to choose from in a new row, and the one that was used last.
     fn types_at(&self, at: &NewAt, cx: &App) -> Option<(Vec<Named>, String)> {
-        if let NewAt::Below { parent, .. } = at {
+        if let NewAt::Below { parent, .. }
+        | NewAt::After {
+            parent: Some(parent),
+            ..
+        } = at
+        {
             let shell = self.shell.upgrade()?;
             let shell = shell.read(cx);
             return shell.types_below(&shell.item(*parent)?);
@@ -272,7 +294,10 @@ impl List {
                 (kind.level >= 0 || field == "parent")
                     && self.fits_group(kind, field, value.as_ref(), &levels, cx)
             }
-            _ => kind.level >= 0,
+            _ => match self.top_level() {
+                Some(top) => kind.level == top,
+                None => kind.level >= 0,
+            },
         });
         let types: Vec<Named> = kinds.map(|it| it.named).collect();
         let store = self.copy.store.borrow();
@@ -333,23 +358,41 @@ impl List {
         };
         let (space, shell, at) = (self.space.clone(), self.shell.clone(), at.clone());
         let this = cx.weak_entity();
+        let after = match &at {
+            NewAt::After { item, .. } => Some(*item),
+            _ => None,
+        };
         self.wanted = true;
         // The shell reads the list again.
         window.defer(cx, move |window, cx| {
             let made = shell.update(cx, |shell, cx| match at {
-                NewAt::Below { parent, .. } => shell.add_child(parent, kind, &summary, window, cx),
+                NewAt::Below { parent, .. }
+                | NewAt::After {
+                    parent: Some(parent),
+                    ..
+                } => shell.add_child(parent, kind, &summary, window, cx),
                 _ => {
                     let Given { mut fields, status } = given;
                     if !summary.is_empty() {
                         fields.insert("summary".into(), json!(summary));
                     }
-                    shell
-                        .make(space, kind, fields, status, window, cx)
-                        .is_some()
+                    shell.make(space, kind, fields, status, window, cx)
                 }
             });
+            // `None` in that is one that is in the dialog now.
+            let made = made.unwrap_or(None);
+            if let (Some(Some(new)), Some(item)) = (made, after) {
+                let place = Some((vec![new], Place::After(item)));
+                let _ = shell.update(cx, |shell, cx| shell.put_rows(&[], place, cx));
+            }
             let _ = this.update(cx, |this, cx| {
-                if let Some((_, row)) = this.adding.as_ref().filter(|_| made.unwrap_or(false)) {
+                // The next one comes below this one.
+                if let (Some(Some(new)), Some((NewAt::After { item, .. }, _))) =
+                    (made, &mut this.adding)
+                {
+                    *item = new;
+                }
+                if let Some((_, row)) = this.adding.as_ref().filter(|_| made.is_some()) {
                     row.update(cx, |row, cx| row.next(window, cx));
                 }
             });

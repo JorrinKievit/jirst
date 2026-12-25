@@ -412,10 +412,8 @@ impl Shell {
         summary: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(above) = self.item(parent) else {
-            return false;
-        };
+    ) -> Option<Option<u64>> {
+        let above = self.item(parent)?;
         let space = above.fields["project"]["id"].as_str().unwrap_or_default();
         let space = space.to_string();
         let mut fields = Map::new();
@@ -423,7 +421,7 @@ impl Shell {
             fields.insert("summary".into(), json!(summary));
         }
         fields.insert("parent".into(), self.end_of(&above).shown);
-        self.make(space, kind, fields, None, window, cx).is_some()
+        self.make(space, kind, fields, None, window, cx)
     }
 
     /// Makes a work item, or opens the dialog when it needs more than these fields. Without a

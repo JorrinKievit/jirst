@@ -407,6 +407,8 @@ pub struct BoardArea {
     /// Why the local copy can't be read.
     unreadable: Option<String>,
     is_copying: bool,
+    /// Whether sync looks after a board for another screen.
+    watches_other: bool,
     connection: Connection,
     open: Option<Open>,
     /// The backlog of the open board is on the screen, and not its cards.
@@ -538,6 +540,7 @@ impl BoardArea {
             changed: Vec::new(),
             unreadable: None,
             is_copying: !matches!(copied, Some(Ok(true))),
+            watches_other: false,
             connection: Connection::Fine,
             open: None,
             is_backlog: false,
@@ -635,6 +638,7 @@ impl BoardArea {
         }
         self.put_away(cx);
         self.beside = None;
+        self.watches_other = false;
         let kept = self.kept.iter().position(|open| open.id == board_id);
         self.open = Some(match kept.map(|at| self.kept.remove(at)) {
             Some(open) => Open {
@@ -742,6 +746,19 @@ impl BoardArea {
             cx.emit(BoardEvent::Watch(Some(watch)));
         }
         Ok(())
+    }
+
+    /// Has sync keep a board fresh that another screen shows.
+    pub fn watch(&mut self, board: OpenBoard, cx: &mut Context<Self>) {
+        self.watches_other = true;
+        cx.emit(BoardEvent::Watch(Some(board)));
+    }
+
+    /// For when that screen isn't open any more.
+    pub fn stop_watching(&mut self, cx: &mut Context<Self>) {
+        if mem::take(&mut self.watches_other) {
+            cx.emit(BoardEvent::Watch(None));
+        }
     }
 
     /// What someone was typing in a filter is for this screen, and not for the next one.

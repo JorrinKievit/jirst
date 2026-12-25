@@ -1,0 +1,733 @@
+//! The timeline of a board or a business space: the rows of a [`List`] with a bar for each.
+
+use std::collections::HashSet;
+
+use chrono::Utc;
+use gpui_kit::{
+    AnyElement, Context, Entity, IntoElement, Subscription, Window,
+    component::{
+        Sizable,
+        button::{Button, ButtonVariants},
+        menu::{DropdownMenu, PopupMenuItem},
+    },
+    prelude::*,
+};
+use jirst_core::{
+    board::{Answer, Answers, BoardKind, BoardSettings, Sprint, items_of},
+    edits::Step,
+    jql::parse,
+    query::{Choice, FieldFilter, Test},
+    rows::Column,
+    spans::{DateRules, From, spans, sprint_days, start_field},
+    sync::OpenBoard,
+    timeline::{By, DoneParents, TimelineView, Work, work},
+};
+
+use super::{List, ListView, WORK};
+use crate::{
+    board::{board_url, card::shown_key},
+    create::Start,
+    timeline::{OnTop, State, Timeline, TimelineData, TimelineEvent},
+    ui::{Note, chosen},
+};
+
+/// The setting with how wide the rows are beside the bars, on every timeline.
+const WIDTH: &str = "app.timeline_width";
+/// The rows, until someone chooses.
+const SPLIT: f32 = 481.;
+/// How many of what can't be moved a message names.
+const NAMED: usize = 5;
+
+/// What a list has more when it is a timeline.
+pub(super) struct Time {
+    pub chart: Entity<Timeline>,
+    /// Of the board, unless it is about a space.
+    settings: Option<BoardSettings>,
+    answers: Answers,
+    /// Nobody chose which dates count, and the board that says so isn't known yet.
+    pub waits_for_kind: bool,
+    /// They have to be read again.
+    pub is_stale: bool,
+    /// Why Jira can't open the board.
+    failed: Option<String>,
+    /// What sync was told.
+    watched: Option<OpenBoard>,
+    /// Everything it is about, and what of that has a row.
+    scope: Vec<u64>,
+    pub work: Work,
+    pub has_start: bool,
+    fixed: HashSet<String>,
+    _listening: Subscription,
+}
+
+fn by_of(settings: &BoardSettings) -> By {
+    match settings.kind.has_sprints() {
+        true => By::Sprints,
+        false => By::Dates,
+    }
+}
+
+/// How a timeline starts.
+pub(super) fn first_view(settings: Option<&BoardSettings>) -> ListView {
+    let by = settings.map_or(By::Dates, by_of);
+    let columns = [(WORK, 220.), ("status", 140.), ("assignee", 80.)];
+    let columns = columns.map(|(field, width)| Column {
+        field: field.into(),
+        width: Some(width),
+    });
+    ListView {
+        time: Some(TimelineView {
+            by,
+            ..TimelineView::default()
+        }),
+        columns: columns.to_vec(),
+        ..ListView::default()
+    }
+}
+
+fn count(of: usize, one: &str, more: &str) -> String {
+    match of {
+        1 => format!("1 {one}"),
+        of => format!("{} {more}", crate::shell::thousands(of as u64)),
+    }
+}
+
+/// What to say after a parent moved. `None` when that is only what everyone saw.
+fn moved(key: &str, own: bool, children: usize, stays: &[String]) -> Option<String> {
+    let what = match (own, children) {
+        (_, 0) => String::new(),
+        (true, of) => format!("{key} and {} moved", count(of, "child item", "child items")),
+        (false, of) => format!("{} of {key} moved", count(of, "child item", "child items")),
+    };
+    if stays.is_empty() {
+        return (children > 0).then_some(what);
+    }
+    let named = stays.iter().take(NAMED).cloned().collect::<Vec<_>>();
+    let mut named = named.join(", ");
+    if stays.len() > NAMED {
+        named = format!("{named} and {} more", stays.len() - NAMED);
+    }
+    let what = if what.is_empty() {
+        what
+    } else {
+        format!("{what}. ")
+    };
+    Some(format!("{what}You can't change the dates of {named}"))
+}
+
+impl List {
+    /// Puts a timeline beside the rows.
+    pub(super) fn add_time(
+        &mut self,
+        waits_for_kind: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let split = {
+            let store = self.copy.store.borrow();
+            let width = store.as_ref().and_then(|it| it.setting(WIDTH).ok()?);
+            width.and_then(|it| it.parse().ok()).unwrap_or(SPLIT)
+        };
+        self.table.update(cx, |table, _| table.hide_scrollbar());
+        let (shell, area) = (self.shell.clone(), self.area.clone());
+        let (table, view) = (self.table.clone(), self.time_view());
+        let chart = cx.new(|cx| Timeline::new(shell, area, table, view, split, window, cx));
+        let listening = cx.subscribe_in(&chart, window, Self::on_chart);
+        self.time = Some(Time {
+            chart,
+            settings: None,
+            answers: Answers::default(),
+            waits_for_kind,
+            is_stale: true,
+            failed: None,
+            watched: None,
+            scope: Vec::new(),
+            work: Work {
+                items: Vec::new(),
+                no_parents: false,
+                parentless: 0,
+            },
+            has_start: true,
+            fixed: HashSet::new(),
+            _listening: listening,
+        });
+    }
+
+    /// The timeline beside the rows, if there is one.
+    pub fn chart(&self) -> Option<&Entity<Timeline>> {
+        Some(&self.time.as_ref()?.chart)
+    }
+
+    /// The view as the timeline knows it.
+    fn time_view(&self) -> TimelineView {
+        TimelineView {
+            rows: self.view.rows.clone(),
+            ..self.view.time.clone().unwrap_or_default()
+        }
+    }
+
+    /// Sync has other settings or answers for this board, or didn't get them.
+    pub fn board_news(&mut self, board: &str, failed: Option<&str>, cx: &mut Context<Self>) {
+        if let Some(time) = &mut self.time
+            && self.board.as_deref() == Some(board)
+        {
+            time.is_stale = true;
+            time.failed = failed.map(String::from);
+            cx.notify();
+        }
+    }
+
+    /// It is open again, so sync has to know what it needs.
+    pub(super) fn watch_again(&mut self) {
+        if let Some(time) = &mut self.time {
+            (time.watched, time.is_stale) = (None, true);
+        }
+    }
+
+    fn read_board(&mut self, cx: &mut Context<Self>) {
+        let Some(time) = self.time.as_mut().filter(|time| time.is_stale) else {
+            return;
+        };
+        time.is_stale = false;
+        if let (Some(store), Some(board)) = (self.copy.store.borrow().as_ref(), &self.board) {
+            time.settings = store.board_settings(board).ok().flatten();
+            time.answers = store.board_answers(board).unwrap_or_default();
+        }
+        if let Some(settings) = time.settings.as_ref().filter(|_| time.waits_for_kind) {
+            time.waits_for_kind = false;
+            let by = by_of(settings);
+            if let Some(view) = &mut self.view.time {
+                view.by = by;
+            }
+            // Until now nothing was, see `save`.
+            self.save(cx);
+        }
+    }
+
+    /// Has sync keep the board fresh, with the answers it has and those it needs.
+    fn watch(&mut self, spaces: &HashSet<String>, cx: &mut Context<Self>) {
+        let (Some(time), Some(board)) = (&mut self.time, &self.board) else {
+            return;
+        };
+        let area = self.area.read(cx);
+        let (Some(index), Some(names)) = (area.index(), area.names()) else {
+            return;
+        };
+        let now = Utc::now();
+        // Sync forgets answers that nobody asks for, and the board needs them again.
+        let mut asks: Vec<String> = time.answers.queries().cloned().collect();
+        if let Some(settings) = &time.settings {
+            let unknown = Answers::default();
+            if items_of(settings, index, names, &unknown, now).is_err() {
+                asks.push(String::new());
+            }
+            let chosen = settings.custom_filters.iter();
+            let chosen = chosen.filter(|it| self.view.custom.contains(&it.id));
+            let hard = chosen.filter(|it| {
+                let query = parse(&it.jql);
+                query.is_ok_and(|query| query.bind(names, index, now).is_err())
+            });
+            asks.extend(hard.map(|it| it.jql.clone()));
+        }
+        asks.sort();
+        asks.dedup();
+        let mut spaces: Vec<String> = spaces.iter().cloned().collect();
+        spaces.sort();
+        let watch = OpenBoard {
+            id: board.clone(),
+            asks,
+            spaces,
+        };
+        if time.watched.as_ref() != Some(&watch) {
+            time.watched = Some(watch.clone());
+            self.area.update(cx, |area, cx| area.watch(watch, cx));
+        }
+    }
+
+    /// Works out what the timeline is about, and shows the dates. `false` while nothing can say
+    /// that.
+    pub(super) fn read_time(&mut self, cx: &mut Context<Self>) -> bool {
+        self.read_board(cx);
+        let Some(time) = &self.time else { return true };
+        let area = self.area.read(cx);
+        let (Some(index), Some(names)) = (area.index(), area.names()) else {
+            return false;
+        };
+        let now = Utc::now();
+        let mut trouble = None;
+        let scope = match (&self.board, &time.settings) {
+            (None, _) => {
+                let here = index.iter().filter(|it| super::in_space(it, &self.space));
+                here.map(|it| it.id).collect()
+            }
+            (Some(_), None) => {
+                trouble = Some(match &time.failed {
+                    Some(why) => ("Jira can't open this board", why.clone()),
+                    None => (
+                        "Getting this board from Jira",
+                        "This takes a moment.".into(),
+                    ),
+                });
+                Vec::new()
+            }
+            (Some(_), Some(settings)) => {
+                match items_of(settings, index, names, &time.answers, now) {
+                    Ok(items) => items,
+                    Err(not_local) => {
+                        let part = match &*not_local.part {
+                            "" => "Jirst can't read this filter itself.".into(),
+                            part => format!("Jirst can't answer {part} itself."),
+                        };
+                        trouble = Some(match time.answers.get("") {
+                            Some(Answer::Refused { message }) => {
+                                ("Jira doesn't accept this board's filter", message.clone())
+                            }
+                            _ if area.is_offline() => (
+                                "Jira has to answer this board's filter, and there is no connection",
+                                part,
+                            ),
+                            _ => ("Waiting for Jira to answer this board's filter", part),
+                        });
+                        Vec::new()
+                    }
+                }
+            }
+        };
+        let view = self.time_view();
+        let work = work(&scope, &view, self.is_business, index, names, now);
+
+        let start = start_field(&names.fields());
+        let usual = vec![From::Own, From::Children];
+        let rules = DateRules {
+            start: start.clone().unwrap_or_default(),
+            end: "duedate".into(),
+            parents: usual.clone(),
+            others: match view.by {
+                By::Sprints => vec![From::Sprint],
+                By::Dates => usual,
+            },
+        };
+        let spans = spans(&scope, &rules, index, names, names.zone());
+        let sprints = self.sprints(names.sprints(), time.settings.as_ref());
+        let of_board: Vec<Sprint> = sprints.iter().map(|(sprint, _)| sprint.clone()).collect();
+        let sprint_days = sprint_days(&of_board, names.zone());
+
+        let of = scope
+            .iter()
+            .filter_map(|id| index.item(*id)?.first("project"));
+        let mut spaces: HashSet<String> = HashSet::new();
+        for space in of {
+            if !spaces.contains(&*space.id) {
+                spaces.insert(space.id.to_string());
+            }
+        }
+        if !self.space.is_empty() {
+            spaces.insert(self.space.clone());
+        }
+        let today = now.with_timezone(&names.zone()).date_naive();
+        let versions = spaces.iter().flat_map(|space| names.versions_of(space));
+        let versions = versions.filter(|(_, json)| json["archived"] != true);
+        let versions = versions.filter_map(|(id, json)| {
+            let day = names.version_dates(id).1?;
+            Some(OnTop {
+                id: format!("version-{id}"),
+                field: "fixVersions".into(),
+                value: id.into(),
+                name: json["name"].as_str().unwrap_or_default().into(),
+                about: json["description"].as_str().unwrap_or_default().into(),
+                first: None,
+                last: day,
+                state: match names.is_released(id) {
+                    true => State::Released,
+                    false if day < today => State::Overdue,
+                    false => State::Unreleased,
+                },
+            })
+        });
+        let mut versions: Vec<OnTop> = versions.collect();
+        versions.sort_by(|a, b| (a.last, &a.id).cmp(&(b.last, &b.id)));
+
+        // Jira refuses dates from someone who may not schedule.
+        let store = self.copy.store.borrow();
+        let is_fixed = |space: &&String| {
+            let may = store.as_ref().and_then(|it| it.may(space).ok()?);
+            may.is_some_and(|may| !may.edit || !may.schedule)
+        };
+        let fixed: HashSet<String> = spaces.iter().filter(is_fixed).cloned().collect();
+        drop(store);
+
+        let mut choices: Vec<Option<Choice>> = Vec::new();
+        for space in &spaces {
+            choices.push(Some(Choice {
+                name: space.clone(),
+                ids: vec![space.clone()],
+            }));
+        }
+        *self.offers.spaces.borrow_mut() = Some(FieldFilter {
+            field: "project".into(),
+            test: Test::Any(choices),
+        });
+
+        let data = TimelineData {
+            spans,
+            rules: Some(rules),
+            sprints,
+            sprint_days,
+            versions,
+            scope: scope.clone(),
+            fixed: fixed.clone(),
+        };
+        let chart = time.chart.clone();
+        if let Some(time) = &mut self.time {
+            (time.scope, time.work, time.fixed) = (scope, work, fixed);
+            time.has_start = start.is_some();
+        }
+        chart.update(cx, |chart, cx| chart.show(view, data, cx));
+        self.watch(&spaces, cx);
+        if let Some((title, text)) = trouble {
+            self.trouble = Some((title, text.into()));
+            return false;
+        }
+        true
+    }
+
+    /// Those of the board, and whether they are closed.
+    fn sprints(
+        &self,
+        known: Vec<(Sprint, bool)>,
+        settings: Option<&BoardSettings>,
+    ) -> Vec<(Sprint, bool)> {
+        let Some(settings) = settings else {
+            return Vec::new();
+        };
+        let is_open = |id: u64| settings.sprints.iter().any(|it| it.id == id);
+        let mut all = known;
+        all.retain(|(it, _)| is_open(it.id) || it.board.to_string() == settings.id);
+        for sprint in &settings.sprints {
+            if !all.iter().any(|(it, _)| it.id == sprint.id) {
+                all.push((sprint.clone(), false));
+            }
+        }
+        all
+    }
+
+    /// Leaves out what the chosen filters of the board don't have.
+    pub(super) fn narrow(
+        &mut self,
+        mut found: Option<HashSet<u64>>,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<HashSet<u64>>> {
+        let Some(time) = &self.time else {
+            return Some(found);
+        };
+        let area = self.area.read(cx);
+        let (index, names) = (area.index()?, area.names()?);
+        let custom = time.settings.iter().flat_map(|it| &it.custom_filters);
+        for filter in custom.filter(|it| self.view.custom.contains(&it.id)) {
+            let query = parse(&filter.jql).ok();
+            let bound = query
+                .as_ref()
+                .and_then(|query| query.bind(names, index, Utc::now()).ok());
+            let ids: HashSet<u64> = match (bound, time.answers.get(&filter.jql)) {
+                (Some(bound), _) => {
+                    let scope = time.scope.iter().filter_map(|id| index.item(*id));
+                    scope
+                        .filter(|it| bound.matches(it))
+                        .map(|it| it.id)
+                        .collect()
+                }
+                (None, Some(Answer::Ids { ids, .. })) => ids.iter().copied().collect(),
+                (None, Some(Answer::Refused { message })) => {
+                    let title = "Jira doesn't accept this filter of the board";
+                    self.trouble = Some((title, message.clone().into()));
+                    return None;
+                }
+                (None, None) => {
+                    let title = "Waiting for Jira to answer this filter of the board";
+                    self.trouble = Some((title, filter.name.clone().into()));
+                    return None;
+                }
+            };
+            found = Some(match found {
+                Some(found) => &found & &ids,
+                None => ids,
+            });
+        }
+        Some(found)
+    }
+
+    fn on_chart(
+        &mut self,
+        _: &Entity<Timeline>,
+        event: &TimelineEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TimelineEvent::View(view) => {
+                let was = self.time_view();
+                if let Some(time) = self.time.as_mut().filter(|_| view.by != was.by) {
+                    time.waits_for_kind = false;
+                }
+                let same_rows = TimelineView {
+                    zoom: was.zoom,
+                    sprints: was.sprints,
+                    versions: was.versions,
+                    progress: was.progress,
+                    colour: was.colour.clone(),
+                    ..(**view).clone()
+                };
+                self.view.rows = view.rows.clone();
+                self.view.time = Some((**view).clone());
+                if same_rows != was {
+                    return self.changed(cx);
+                }
+                self.save(cx);
+                if was.colour != view.colour {
+                    self.read_time(cx);
+                }
+                if was.progress != view.progress {
+                    self.show_rows(cx);
+                }
+            }
+            TimelineEvent::Split(width) => {
+                if let Some(store) = self.copy.store.borrow_mut().as_mut() {
+                    // Without it, only the next start is different.
+                    let _ = store.set_setting(WIDTH, &width.round().to_string());
+                }
+            }
+            TimelineEvent::Change { item, steps } => self.save_dates(*item, steps.clone(), cx),
+        }
+    }
+
+    /// Saves what someone moved, except what they can't change.
+    fn save_dates(&mut self, item: u64, mut steps: Vec<Step>, cx: &mut Context<Self>) {
+        let Some(time) = &self.time else { return };
+        let area = self.area.read(cx);
+        let Some(index) = area.index() else { return };
+        let mut stays = Vec::new();
+        steps.retain(|step| {
+            let facts = index.item(step.item);
+            let space = facts.and_then(|it| it.first("project"));
+            let is_fixed = space.is_some_and(|it| time.fixed.contains(&*it.id));
+            if let Some(facts) = facts.filter(|_| is_fixed) {
+                let key = shown_key(&facts.key).to_string();
+                if !stays.contains(&key) {
+                    stays.push(key);
+                }
+            }
+            !is_fixed
+        });
+        let moving: HashSet<u64> = steps.iter().map(|step| step.item).collect();
+        let own = moving.contains(&item);
+        let key = index.item(item).map(|it| shown_key(&it.key).to_string());
+        let children = moving.len() - usize::from(own);
+        let text = moved(&key.unwrap_or_default(), own, children, &stays);
+        let (shell, this) = (self.shell.clone(), cx.weak_entity());
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |shell, cx| shell.move_dates(steps, text, cx));
+            let _ = this.update(cx, |this, cx| {
+                // Nothing was saved, so the bar goes back.
+                if this.area.read(cx).version() == this.version {
+                    this.read_time(cx);
+                }
+            });
+        });
+    }
+
+    fn one_list(&mut self, cx: &mut Context<Self>) {
+        self.view.rows.nested = false;
+        self.changed(cx);
+    }
+
+    fn one_list_button(&self, id: &'static str, cx: &mut Context<Self>) -> Button {
+        let button = Button::new(id).label("Show one list");
+        button.on_click(cx.listener(|this, _, _, cx| this.one_list(cx)))
+    }
+
+    /// Why a timeline without a filter has no rows, and what to do about it.
+    pub(super) fn empty_time(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<(&'static str, String, Option<Button>)> {
+        let time = self.time.as_ref()?;
+        let view = self.view.time.as_ref()?;
+        if time.scope.is_empty() {
+            let create = self.may_create(cx).then(|| {
+                let space = self.space.clone();
+                let create = Button::new("create-first").label("Create");
+                create.on_click(cx.listener(move |this, _, window, cx| {
+                    let (shell, space) = (this.shell.clone(), Some(space.clone()));
+                    window.defer(cx, move |window, cx| {
+                        let start = Start {
+                            space,
+                            ..Start::default()
+                        };
+                        let _ = shell.update(cx, |shell, cx| shell.create(start, window, cx));
+                    });
+                }))
+            });
+            let text = "What you plan here gets a bar.".into();
+            return Some(("No work items yet", text, create));
+        }
+        if time.work.parentless == 0 && view.done_parents != DoneParents::Always {
+            let text = "Finished parents are hidden.".into();
+            let show = Button::new("show-parents").label("Show them");
+            let show = show.on_click(cx.listener(|this, _, _, cx| {
+                if let Some(view) = &mut this.view.time {
+                    view.done_parents = DoneParents::Always;
+                }
+                this.changed(cx);
+            }));
+            return Some(("Everything here is finished", text, Some(show)));
+        }
+        let title = match view.top_level {
+            None | Some(1) => "No epics on this board",
+            _ => "Nothing at the highest level on this board",
+        };
+        let text = "Its work items have no parent, so they aren't here.".into();
+        Some((title, text, Some(self.one_list_button("one-list", cx))))
+    }
+
+    /// What someone has to know about what isn't on the timeline.
+    pub(super) fn time_notes(&self, cx: &mut Context<Self>) -> Vec<Note> {
+        let Some(time) = &self.time else {
+            return Vec::new();
+        };
+        let mut notes = Vec::new();
+        let mut add = |text: String, button: Button| {
+            notes.push(Note {
+                text: text.into(),
+                detail: Default::default(),
+                is_problem: false,
+                button: Some(button.link().xsmall()),
+            });
+        };
+        if time.work.no_parents {
+            let text = "The filter of this board may leave out epics".into();
+            add(text, self.one_list_button("flat-epics", cx));
+        } else if time.work.parentless > 0 {
+            let some = count(time.work.parentless, "work item", "work items");
+            let text = match time.work.parentless {
+                1 => format!("{some} has no parent, so it isn't here"),
+                _ => format!("{some} have no parent, so they aren't here"),
+            };
+            add(text, self.one_list_button("flat-parentless", cx));
+        }
+        if !time.has_start {
+            let url = self.shell.upgrade().map(|shell| {
+                let site = &shell.read(cx).session().credentials.site;
+                match &self.board {
+                    Some(board) => board_url(site, board),
+                    None => format!("{site}/jira/core/projects/{}/timeline", self.key),
+                }
+            });
+            let open = Button::new("no-start").label("Open in browser");
+            let open = open.on_click(move |_, _, cx| {
+                if let Some(url) = &url {
+                    cx.open_url(url);
+                }
+            });
+            add("This space has no start date".into(), open);
+        }
+        notes
+    }
+
+    /// The menu with how to see the timeline.
+    pub(super) fn time_settings(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let time = self.time.as_ref()?;
+        let kind = time.settings.as_ref().map(|it| it.kind);
+        let can_follow = kind.is_some_and(BoardKind::has_sprints);
+        let is_business = self.is_business;
+        let button = time.chart.update(cx, |chart, cx| {
+            chart
+                .settings_button(can_follow, is_business, cx)
+                .into_any_element()
+        });
+        Some(button)
+    }
+
+    /// The filters that the board has itself.
+    pub(super) fn board_filters(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let settings = self.time.as_ref()?.settings.as_ref()?;
+        if settings.custom_filters.is_empty() {
+            return None;
+        }
+        let all = settings.custom_filters.iter();
+        let all: Vec<(u64, String)> = all.map(|it| (it.id, it.name.clone())).collect();
+        let on = self.view.custom.clone();
+        let label = match on.len() {
+            0 => "Board filters".into(),
+            count => format!("Board filters: {count}"),
+        };
+        let button = Button::new("board-filters")
+            .ghost()
+            .small()
+            .dropdown_caret(true)
+            .label(label);
+        let this = cx.weak_entity();
+        let button = chosen(button, !on.is_empty(), cx).dropdown_menu(move |menu, _, _| {
+            all.iter().fold(menu, |menu, (id, name)| {
+                let (this, id) = (this.clone(), *id);
+                let entry = PopupMenuItem::new(name.clone()).checked(on.contains(&id));
+                menu.item(entry.on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        let on = &mut this.view.custom;
+                        match on.iter().position(|it| *it == id) {
+                            Some(at) => drop(on.remove(at)),
+                            None => on.push(id),
+                        }
+                        this.changed(cx);
+                    });
+                }))
+            })
+        });
+        Some(button.into_any_element())
+    }
+
+    /// The level that a new row at the top gets on a timeline. `None` when any will do.
+    pub(super) fn top_level(&self) -> Option<i64> {
+        let view = self.view.time.as_ref()?;
+        let has_levels = self.view.rows.nested && !self.is_business;
+        has_levels.then(|| i64::from(view.top_level.unwrap_or(1)))
+    }
+
+    /// What keeps an answer of Jira inside the list.
+    pub(super) fn limit(&self) -> String {
+        if self.board.is_none() || self.time.is_none() {
+            return format!("project = {} AND ", self.space);
+        }
+        let spaces = self.offers.spaces.borrow();
+        let mut ids: Vec<String> = match spaces.as_ref().map(|it| &it.test) {
+            Some(Test::Any(all)) => {
+                let all = all.iter().flatten();
+                all.flat_map(|it| it.ids.clone()).collect()
+            }
+            _ => Vec::new(),
+        };
+        ids.sort();
+        match ids.is_empty() {
+            true => String::new(),
+            false => format!("project in ({}) AND ", ids.join(", ")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved;
+
+    #[test]
+    fn says_what_moved() {
+        assert_eq!(moved("AB-1", true, 0, &[]), None);
+        let text = moved("AB-1", true, 12, &[]);
+        assert_eq!(text.unwrap(), "AB-1 and 12 child items moved");
+        let text = moved("AB-1", false, 1, &[]);
+        assert_eq!(text.unwrap(), "1 child item of AB-1 moved");
+        let stays: Vec<String> = (2..9).map(|it| format!("AB-{it}")).collect();
+        let text = moved("AB-1", true, 1, &stays);
+        let all = "AB-1 and 1 child item moved. \
+                   You can't change the dates of AB-2, AB-3, AB-4, AB-5, AB-6 and 2 more";
+        assert_eq!(text.unwrap(), all);
+    }
+}

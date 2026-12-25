@@ -59,10 +59,14 @@ impl List {
             None => {
                 let words = Input::new(&self.words)
                     .cleanable(true)
-                    .aria_label("Search this list");
+                    .aria_label(match self.time {
+                        Some(_) => "Search this timeline",
+                        None => "Search this list",
+                    });
                 let words = div().flex_shrink_0().w(px(200.)).child(words);
                 let bar = div().flex_1().min_w_0().child(self.bar.clone());
-                (line.child(words).child(bar), None)
+                let of_board = self.board_filters(cx).map(|it| beside().child(it));
+                (line.child(words).child(bar).children(of_board), None)
             }
         };
         let line = v_flex()
@@ -140,6 +144,7 @@ impl List {
                 h_flex()
                     .ml_auto()
                     .gap_2()
+                    .children(self.time_settings(cx))
                     .child(self.group_button(cx))
                     .child(self.column_button(cx))
                     .child(self.views.clone())
@@ -283,6 +288,8 @@ impl List {
         let view = self.view.rows.clone();
         let is_jql = self.view.jql.is_some();
         let has_filter = self.only.is_none();
+        // There it is in "View settings".
+        let is_timeline = self.time.is_some();
         let names = self.area.read(cx).names();
         let has_category = names.is_some_and(|it| it.category_field().is_some());
         let categories = (self.is_business && has_category).then(|| {
@@ -297,7 +304,10 @@ impl List {
             .small()
             .icon(IconName::Ellipsis)
             .tooltip("More")
-            .accessibility_label("More for this list")
+            .accessibility_label(match is_timeline {
+                true => "More for this timeline",
+                false => "More for this list",
+            })
             .dropdown_menu(move |menu: PopupMenu, _, _| {
                 let entry =
                     |label: &'static str, act: fn(&mut List, &mut Window, &mut Context<List>)| {
@@ -324,7 +334,7 @@ impl List {
                     }),
                 };
                 let categories = categories.clone();
-                menu.item(nested.checked(view.nested))
+                menu.when(!is_timeline, |menu| menu.item(nested.checked(view.nested)))
                     .item(hide.checked(view.hide_done))
                     .separator()
                     .item(entry("Open all", |this, _, cx| this.open_all(cx)))
@@ -342,6 +352,7 @@ impl List {
     /// What someone has to know about the rows.
     pub(super) fn notes(&self, cx: &mut Context<Self>) -> Vec<Note> {
         let mut notes = Vec::new();
+        let of_time = self.time_notes(cx);
         let mut add = |text: String, detail: String, button: Option<Button>| {
             notes.push(Note {
                 text: text.into(),
@@ -386,6 +397,7 @@ impl List {
                 add(text.into(), String::new(), None);
             }
         }
+        notes.extend(of_time);
         notes
     }
 }

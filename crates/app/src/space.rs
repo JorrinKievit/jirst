@@ -4,7 +4,6 @@
 pub mod calendar;
 pub mod list;
 pub mod summary;
-pub mod timeline;
 pub mod views;
 
 use jirst_core::site_changes::Features;
@@ -26,7 +25,7 @@ pub const SUMMARY: Tab = Tab {
 pub const TIMELINE: Tab = Tab {
     name: "Timeline",
     // Jira doesn't tell whether a team-managed space has it on.
-    shown: |_, on| shows(timeline::READY, on, &["jsw.classic.roadmap"]),
+    shown: |_, on| shows(list::READY, on, &["jsw.classic.roadmap"]),
     screen: |board, space| Screen::Timeline {
         space: space.into(),
         board: board.map(|board| board.id.clone()),

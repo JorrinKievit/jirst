@@ -272,7 +272,7 @@ impl Screens {
             .collect()
     }
 
-    /// The list of a space, when that is open.
+    /// The list of a space, when that is open. A timeline is one too.
     pub fn list(&self) -> Option<Entity<List>> {
         self.view()?.downcast().ok()
     }
@@ -332,7 +332,11 @@ fn make(
             let of = (&**space, board.as_deref());
             Some(space::summary::Summary::new(shell, of, window, cx).into())
         }
-        Screen::Timeline { .. } => Some(cx.new(|_| space::timeline::Timeline).into()),
+        Screen::Timeline { space, board } => {
+            let (this, of) = (cx.weak_entity(), (&**space, board.as_deref(), None));
+            let list = cx.new(|cx| List::new(of, true, shell, window, cx, this));
+            Some(list.into())
+        }
         Screen::Calendar { space, board } => {
             let place = (space.clone(), board.clone());
             Some(space::calendar::Calendar::new(shell, place, window, cx).into())
@@ -342,7 +346,7 @@ fn make(
                 cx.weak_entity(),
                 (&**space, board.as_deref(), only.as_ref()),
             );
-            let list = cx.new(|cx| List::new(of, shell, window, cx, this));
+            let list = cx.new(|cx| List::new(of, false, shell, window, cx, this));
             Some(list.into())
         }
         Screen::Releases {

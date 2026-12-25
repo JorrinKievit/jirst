@@ -414,6 +414,19 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Go to today: T",
         "Next month: Page Down",
         "Previous month: Page Up",
+        "Go to today: T",
+        "Weeks: W",
+        "Months: M",
+        "Quarters: Q",
+        "Years: Y",
+        "Choose a period: X",
+        "Move the bar a day earlier: Shift+Left",
+        "Move the bar a day later: Shift+Right",
+        "End a day earlier: Alt+Left",
+        "End a day later: Alt+Right",
+        "Scroll to earlier days: Left",
+        "Scroll to later days: Right",
+        "Open the work item of the bar: Enter",
     ];
     let editor = crate::editor::SHORTCUTS.len();
     let listed = labels(&mut app);
@@ -424,7 +437,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 26 + editor);
+    assert_eq!(labels(&mut app).len(), 33 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {

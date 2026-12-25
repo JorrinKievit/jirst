@@ -3,9 +3,9 @@
 use std::{collections::BTreeMap, rc::Rc, sync::LazyLock};
 
 use gpui_kit::{
-    App, BoxShadow, Div, Global, Hsla, Pixels, Rgba, SharedString, Window,
+    App, Background, BoxShadow, Div, Global, Hsla, Pixels, Rgba, SharedString, Window,
     component::{ActiveTheme, Theme, ThemeConfig, ThemeMode, oklch},
-    div,
+    div, linear_color_stop, linear_gradient, pattern_slash,
     prelude::*,
     px,
 };
@@ -189,6 +189,32 @@ pub fn chart_wash(color: Hsla) -> Hsla {
 /// Between two numbers, with other things in front of it that have to stand out.
 pub fn band_wash(color: Hsla) -> Hsla {
     color.alpha(0.15)
+}
+
+/// A pale one of this colour, to put text on. Nothing shows through it.
+pub fn tint_of(color: Hsla, cx: &App) -> Hsla {
+    cx.roles().page.blend(color.alpha(0.3))
+}
+
+/// Over a bar whose dates come from its children. Lighter under dark words and darker under light
+/// ones, so they stay as easy to read.
+pub fn stripes(text: Hsla) -> Background {
+    let color = match text.l > 0.5 {
+        true => gpui_kit::black().alpha(0.25),
+        false => gpui_kit::white().alpha(0.45),
+    };
+    pattern_slash(color, 2., 6.)
+}
+
+/// Over the side of a bar without a date. It goes to the colour that lies behind the bar.
+pub fn runs_out(behind: Hsla, at_start: bool) -> Background {
+    let (clear, solid) = (behind.alpha(0.), behind);
+    let angle = if at_start { 270. } else { 90. };
+    linear_gradient(
+        angle,
+        linear_color_stop(clear, 0.),
+        linear_color_stop(solid, 1.),
+    )
 }
 
 /// Around an input with the focus on it, as GPUI Kit draws it. The input is see-through in dark,

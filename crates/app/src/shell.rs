@@ -41,6 +41,7 @@ use jirst_core::{
     site_changes::Unfinished,
     store::{Store, StoreError},
     sync::{Command, SyncEvent, SyncHandle, chosen_spaces},
+    timeline::Zoom,
 };
 
 use crate::{
@@ -58,9 +59,11 @@ use crate::{
         EditLabels, FirstRow, Forward, LastRow, LogTime, MoveToBottom, MoveToTop, NextCard,
         NextColumn, NextPage, OpenCard, OpenRow, PreviousCard, PreviousColumn, PreviousPage,
         RowDown, RowUp, SIDEBAR, SelectNext, SelectPrevious, ShowFilters, ShowPalette,
-        ShowShortcuts, StarBoard, Today, ToggleEpics, ToggleSidebar, ToggleVersions,
+        ShowShortcuts, ShowToday, StarBoard, Today, ToggleEpics, ToggleSidebar, ToggleVersions,
+        ZoomMonths, ZoomPeriod, ZoomQuarters, ZoomWeeks, ZoomYears,
     },
     theme::{ActiveRoles, Appearance, ring},
+    timeline::Timeline,
     ui::{LONG_NAME, chosen, person, section},
 };
 
@@ -608,8 +611,14 @@ impl Shell {
         let is_here = is_backlog || self.screens.is_board();
         let beside = self.current_board().filter(|_| self.screens.is_report());
         let board = self.current_board().filter(|_| is_here);
+        let on_timeline = self.chart(cx).is_some();
         self.board_area.update(cx, |area, cx| {
             area.releases = releases;
+            // A timeline says itself what it needs. This comes first, because a report asks for its
+            // own board below.
+            if board.is_none() && !on_timeline {
+                area.stop_watching(cx);
+            }
             match board {
                 Some(id) => area.open(id, is_backlog, cx),
                 None => area.close(beside, cx),
@@ -854,6 +863,11 @@ impl Shell {
     /// the selection.
     /// Menus and dialogs close by themselves.
     pub(crate) fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A bar in the hand goes back first.
+        let chart = self.chart(cx);
+        if chart.is_some_and(|chart| chart.update(cx, |chart, cx| chart.let_go(cx))) {
+            return;
+        }
         let contexts = window.context_stack();
         let is_in = |name| contexts.iter().any(|context| context.contains(name));
         // Someone who types in the panel is done with the panel, not only with the field.
@@ -888,6 +902,21 @@ impl Shell {
             true => area.leave_field(window, cx),
             false => area.close_top(window, cx),
         });
+    }
+
+    /// The timeline that is open.
+    pub(crate) fn chart(&self, cx: &App) -> Option<Entity<Timeline>> {
+        self.screens.list()?.read(cx).chart().cloned()
+    }
+
+    fn on_chart(
+        &self,
+        act: impl FnOnce(&mut Timeline, &mut Context<Timeline>),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(chart) = self.chart(cx) {
+            chart.update(cx, act);
+        }
     }
 
     /// The table of the open screen, if it has one.
@@ -1389,6 +1418,16 @@ impl Shell {
     }
 
     fn take_in(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
+        let of_board = match &event {
+            SyncEvent::BoardChanged { id } => Some((id, None)),
+            SyncEvent::BoardFailed { id, reason } => Some((id, Some(&**reason))),
+            _ => None,
+        };
+        if let Some((id, failed)) = of_board {
+            for list in self.screens.lists() {
+                list.update(cx, |list, cx| list.board_news(id, failed, cx));
+            }
+        }
         self.board_area
             .update(cx, |area, cx| area.on_sync(&event, cx));
         self.panel.update(cx, |panel, cx| panel.on_sync(&event, cx));
@@ -2053,7 +2092,8 @@ impl Render for Shell {
             .size_full()
             .key_context({
                 let is_backlog = self.board_area.read(cx).page().is_some();
-                shortcuts::main_context(self.has_shortcuts, is_backlog)
+                let on_timeline = self.chart(cx).is_some();
+                shortcuts::main_context(self.has_shortcuts, is_backlog, on_timeline)
             })
             .track_focus(&self.focus)
             .on_action(
@@ -2073,6 +2113,24 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &PreviousColumn, window, cx| {
                 this.step(Step::PreviousColumn, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowToday, _, cx| {
+                this.on_chart(|chart, cx| chart.go_to_today(cx), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomWeeks, _, cx| {
+                this.on_chart(|chart, cx| chart.zoom(Zoom::Weeks, cx), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomMonths, _, cx| {
+                this.on_chart(|chart, cx| chart.zoom(Zoom::Months, cx), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomQuarters, _, cx| {
+                this.on_chart(|chart, cx| chart.zoom(Zoom::Quarters, cx), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomYears, _, cx| {
+                this.on_chart(|chart, cx| chart.zoom(Zoom::Years, cx), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomPeriod, window, cx| {
+                this.on_chart(|chart, cx| chart.ask_period(true, window, cx), cx);
             }))
             .on_action(
                 cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),

@@ -416,6 +416,32 @@ pub fn drag(item: u64, grip: Grip, days: i64, from: &DragFrom) -> Vec<Step> {
     steps
 }
 
+/// The open sprint after or before the one that a work item is in, and the edit that brings it there.
+/// When it is in none, the first or last.
+pub fn next_sprint(item: u64, later: bool, from: &DragFrom) -> Option<(String, Step)> {
+    let facts = from.index.item(item)?;
+    if from.level(facts) < 0 {
+        return None;
+    }
+    let mut open = from.open_sprints();
+    let now = from.sprint_of(facts, &open).map(|it| it.id);
+    open.retain(|it| from.sprints.contains_key(&it.id));
+    open.sort_by_key(|it| (from.sprints[&it.id], it.id));
+    // In one of another board, or without dates, nothing says what comes after it.
+    let now = match now {
+        Some(now) => Some(open.iter().position(|it| it.id == now)?),
+        None => None,
+    };
+    let to = match (now, later) {
+        (Some(at), true) => at + 1,
+        (Some(at), false) => at.checked_sub(1)?,
+        (None, true) => 0,
+        (None, false) => open.len().checked_sub(1)?,
+    };
+    let to = open.get(to)?;
+    Some((to.name.clone(), from.put_in(facts, Some(to))?))
+}
+
 /// The edits for a click on the empty line of a work item.
 pub fn place(item: u64, on: NaiveDate, zoom: Zoom, from: &DragFrom) -> Vec<Step> {
     let Some(facts) = from.index.item(item) else {
@@ -441,6 +467,34 @@ pub fn place(item: u64, on: NaiveDate, zoom: Zoom, from: &DragFrom) -> Vec<Step>
     let start = from.to_day(facts, &rules.start, on);
     let end = last.and_then(|last| from.to_day(facts, &rules.end, last));
     start.into_iter().chain(end).collect()
+}
+
+/// The edits that take away the start, the end or both of a work item.
+pub fn clear(item: u64, start: bool, end: bool, from: &DragFrom) -> Vec<Step> {
+    let Some(facts) = from.index.item(item) else {
+        return Vec::new();
+    };
+    let sides = [(start, &from.rules.start), (end, &from.rules.end)];
+    let fields = sides.into_iter().filter(|(goes, _)| *goes);
+    let steps = fields.filter_map(|(_, field)| {
+        let now = match facts.get(field)? {
+            Fact::Date(day) => json!(day),
+            Fact::Time(at) => written(*at),
+            _ => return None,
+        };
+        Some(from.step(facts, field, now, Value::Null))
+    });
+    steps.collect()
+}
+
+/// The edit that puts a work item in this sprint, or in none. `None` when it is there already.
+pub fn into_sprint(item: u64, sprint: Option<u64>, from: &DragFrom) -> Option<Step> {
+    let facts = from.index.item(item)?;
+    let to = match sprint {
+        Some(id) => Some(from.open_sprints().into_iter().find(|it| it.id == id)?),
+        None => None,
+    };
+    from.put_in(facts, to.as_ref())
 }
 
 /// The edit that links two work items. The one that ends first blocks the other, and without a
@@ -485,18 +539,25 @@ pub(crate) fn link_end(id: u64, index: &Index) -> LinkEnd {
     LinkEnd { id, shown }
 }
 
+/// A moment as Jira writes it.
+fn written(at: DateTime<Utc>) -> Value {
+    json!(at.format("%Y-%m-%dT%H:%M:%S%.3f%z").to_string())
+}
+
 fn later(day: NaiveDate, days: i64) -> Option<NaiveDate> {
     day.checked_add_signed(TimeDelta::try_days(days)?)
 }
 
 impl DragFrom<'_> {
-    fn level(&self, item: &Facts) -> i64 {
+    /// 1 for an epic, 0 for a story and -1 for a sub-task.
+    pub fn level(&self, item: &Facts) -> i64 {
         let kind = item.first("issuetype");
         let level = kind.and_then(|kind| self.names.levels().get(&*kind.id).copied());
         level.unwrap_or_default()
     }
 
-    fn goes_by_sprint(&self, item: &Facts) -> bool {
+    /// Whether its place on the timeline is that of its sprint.
+    pub fn goes_by_sprint(&self, item: &Facts) -> bool {
         self.by == By::Sprints && self.level(item) <= 0
     }
 
@@ -518,7 +579,6 @@ impl DragFrom<'_> {
             return None;
         }
         let zone = self.names.zone();
-        let written = |at: DateTime<Utc>| json!(at.format("%Y-%m-%dT%H:%M:%S%.3f%z").to_string());
         let (from, to) = match item.get(field) {
             Some(Fact::Date(old)) => (json!(old), json!(day)),
             // The time on the clock stays.
@@ -544,25 +604,42 @@ impl DragFrom<'_> {
         if self.level(item) < 0 {
             return None;
         }
-        let field = self.names.sprint_field()?;
-        let open = self.names.sprints().into_iter();
-        let open = open.filter(|(_, is_closed)| !is_closed);
-        let open: Vec<Sprint> = open.map(|(sprint, _)| sprint).collect();
-        let now = item.items(field).iter();
-        let mut now =
-            now.filter_map(|it| open.iter().find(|sprint| *it.id == sprint.id.to_string()));
-        let now = now.next_back();
+        let open = self.open_sprints();
         let days = |sprint: &Sprint| {
             let days = self.sprints.get(&sprint.id).copied();
             days.filter(|(first, last)| (*first..=*last).contains(&day))
         };
-        if now.and_then(days).is_some() {
+        if self.sprint_of(item, &open).and_then(days).is_some() {
             return None;
         }
         let there = open.iter().filter_map(|it| Some((days(it)?, it)));
         let (_, to) = there.min_by_key(|(days, it)| (*days, it.id))?;
-        let from = now.map_or(Value::Null, Sprint::in_work_item);
-        Some(self.step(item, field, from, to.in_work_item()))
+        self.put_in(item, Some(to))
+    }
+
+    fn open_sprints(&self) -> Vec<Sprint> {
+        let all = self.names.sprints().into_iter();
+        let open = all.filter(|(_, is_closed)| !is_closed);
+        open.map(|(sprint, _)| sprint).collect()
+    }
+
+    /// The one of these that a work item is in.
+    fn sprint_of<'a>(&self, item: &Facts, open: &'a [Sprint]) -> Option<&'a Sprint> {
+        let now = item.items(self.names.sprint_field()?).iter();
+        let mut now =
+            now.filter_map(|it| open.iter().find(|sprint| *it.id == sprint.id.to_string()));
+        now.next_back()
+    }
+
+    fn put_in(&self, item: &Facts, to: Option<&Sprint>) -> Option<Step> {
+        let field = self.names.sprint_field()?;
+        let open = self.open_sprints();
+        let now = self.sprint_of(item, &open);
+        if now.map(|it| it.id) == to.map(|it| it.id) {
+            return None;
+        }
+        let value = |it: Option<&Sprint>| it.map_or(Value::Null, Sprint::in_work_item);
+        Some(self.step(item, field, value(now), value(to)))
     }
 
     pub(crate) fn step(&self, item: &Facts, field: &str, from: Value, to: Value) -> Step {

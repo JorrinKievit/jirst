@@ -61,7 +61,7 @@ use crate::{
     },
     item_picker::ItemPicker,
     palette::Palette,
-    panel::menu::{EDIT_DESCRIPTION, Entry},
+    panel::menu::{COMMENT, EDIT_DESCRIPTION, Entry, LOG_TIME},
     shell::Shell,
     shortcuts,
     theme::ActiveRoles,
@@ -238,6 +238,11 @@ fn older_change(edit: &Edit) -> Option<&Change> {
 }
 
 impl Shell {
+    /// Whether a menu or dialog lies above the screen.
+    pub(crate) fn has_floating(&self) -> bool {
+        self.editing.floating.is_some()
+    }
+
     pub(crate) fn window_handle(&self) -> gpui_kit::AnyWindowHandle {
         self.window
     }
@@ -759,6 +764,14 @@ impl Shell {
         let lists = self.lists_to_move_to(&items, cx);
         let in_panel = self.panel.read(cx).focus.contains_focused(window, cx);
         let is_backlog = self.board_area.read(cx).page().is_some() && !in_panel;
+        let on_timeline = self.chart(cx).is_some() && !in_panel;
+        // What a timeline has more, for one work item.
+        let one = (items.len() == 1).then(|| items[0]);
+        let chart = self.screens.list().zip(one);
+        let of_time = chart.and_then(|(list, item)| {
+            let chart = list.read(cx).chart()?.clone();
+            chart.read(cx).menu_of(item, &chart, cx)
+        });
         // It only scrolls when the window is too low for all of them.
         let room = window.viewport_size().height - px(24.);
         let menu = PopupMenu::build(window, cx, |menu, window, cx| {
@@ -794,12 +807,16 @@ impl Shell {
                 let is_next = before
                     .replace(action.group)
                     .is_some_and(|it| it != action.group);
-                // There that key shows the epics.
-                let is_taken = is_backlog && action.name == EDIT_DESCRIPTION;
+                // There those keys show the epics, months and quarters.
+                let is_taken = (is_backlog && action.name == EDIT_DESCRIPTION)
+                    || (on_timeline && matches!(action.name, COMMENT | LOG_TIME));
                 let keys = action.key.filter(|_| !is_taken).map(|key| key());
                 let keys = keys.and_then(|key| shortcuts::keys_of(&*key, has_shortcuts));
                 let menu_so_far = menu.when(is_next, |menu| menu.separator());
                 menu = menu_so_far.item(entry(action.name, keys, act));
+            }
+            if let Some(more) = of_time {
+                menu = more.add_to(menu.separator(), window, cx);
             }
             if lists.is_empty() {
                 return menu;

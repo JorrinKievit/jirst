@@ -296,7 +296,7 @@ impl Shell {
         }
     }
 
-    fn colour_epic(&mut self, epic: u64, colour: &str, cx: &mut Context<Self>) {
+    pub(crate) fn colour_epic(&mut self, epic: u64, colour: &str, cx: &mut Context<Self>) {
         let epic = self.id_now(epic);
         let change = {
             let store = self.copy.store.borrow();

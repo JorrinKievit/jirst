@@ -61,8 +61,8 @@ use crate::{
     table::{ItemRow, ItemTable, RELATION, Setup, WORK},
     theme::{ActiveRoles, contrast, lifted_shadow, raised_shadow},
     ui::{
-        ColumnHeader, Limit, Lozenge, Priority, READING, StatusCategory, TIGHT, WorkType, chosen,
-        column, person, problem, section, wrong,
+        ColumnHeader, EPIC_COLOURS, Limit, Lozenge, Priority, READING, StatusCategory, TIGHT,
+        WorkType, bar_colour, chosen, column, epic_colour, person, problem, section, wrong,
     },
     waiting_dialog::WaitingDialog,
 };
@@ -779,6 +779,19 @@ impl Gallery {
                 .w(px(240.))
                 .child(column(cx).h_16().child(header))
         });
+        let bars = EPIC_COLOURS.map(|colour| {
+            let paint = bar_colour(colour, cx);
+            let bar = div()
+                .w(px(130.))
+                .h_6()
+                .px_2()
+                .text_xs()
+                .rounded(cx.theme().radius)
+                .border_1();
+            let bar = bar.bg(paint.fill).border_color(paint.edge);
+            bar.text_color(paint.text)
+                .child(epic_colour(Some(colour), cx).0)
+        });
         let nothing = EmptyHeader::new()
             .title(EmptyTitle::new().child("No board open"))
             .description(
@@ -834,6 +847,7 @@ impl Gallery {
             )
             .child(group("Cards", cx).child(wrap(cards)))
             .child(group("Column headers", cx).child(wrap(headers)))
+            .child(group("Bars of a timeline", cx).child(wrap(bars)))
             .text_color(roles.text)
     }
 }
