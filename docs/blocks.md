@@ -38,10 +38,10 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B27 | 2 | The editor on screen: the rest of task 4 of the same plan, with mentions, pictures and `looks_like_the_panel`. Skills are listed there | part of F060 | B17, B66, B67, B69 | done | base B69 (merged) |
 | B72 | 2 | A field to edit, in the gallery: steps 1 and 2 of task 6 of the same plan. Skills are listed there | part of F042, F057-F059 | B26, B27, B68 | done |  |
 | B28 | 2 | Edit all fields: the rest of task 6 of the same plan. Skills are listed there | F042, F057-F059 | B19, B22, B23, B72 | done | base B22, B72 (both merged). F058 and F059 are not tried on a real site, because the test site has neither. The JSON of a security level matches the example in Jira's API description. That description has no example for a restriction or a classification |
-| B29 | 2 | Create work items: task 7 of the same plan. Skills are listed there | F030, F040 | B21, B22, B23, B45, B72 | done | base B22, B72 (both merged). When this is done, the orchestrator closes "B28 sprint" (id 51, active on the BFOA board): six work items of B29 are in it. BFOA-37, BFOA-38 and BFOA-41 (label B28) stay, because the test login can't delete in BFOA |
+| B29 | 2 | Create work items: task 7 of the same plan. Skills are listed there | F030, F040 | B21, B22, B23, B45, B72 | done | base B22, B72 (both merged). "B28 sprint" (id 51 on the BFOA board) is closed. BFOA-37, BFOA-38 and BFOA-41 (label B28) stay, because the test login can't delete in BFOA |
 | B30 | 2 | Pending edits for links, time and people: task 1 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F045, F046, F048-F051 | B45 | done | base B45 (merged) |
 | B31 | 2 | Attachments: task 4 of the same plan. Skills are listed there | F043, F131 | B29, B42, B43 | todo | |
-| B32 | 2 | Links, child items and parent: task 5 of the same plan. Skills are listed there | F045-F047 | B28, B29, B30 | busy | base B29 |
+| B32 | 2 | Links, child items and parent: task 5 of the same plan. Skills are listed there | F045-F047 | B28, B29, B30 | busy | base B29 (merged) |
 | B33 | 2 | Activity and logged time: task 6 of the same plan. Skills are listed there | F048, F049, F129, F135, F136 | B28, B30, B42 | busy | base B42 |
 | B34 | 2 | Watch, vote, share and development: task 7 of the same plan. Skills are listed there | F050, F051, F062 | B28, B30, B71 | todo | |
 | B35 | 2 | Clone, move, archive and delete: task 8 of the same plan. Skills are listed there | F052-F055 | B28, B29, B30, B43, B44 | todo | |
@@ -78,7 +78,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B64 | 3 | For you: task 8 of the same plan. Skills are listed there | F014 | B33, B58 | todo | |
 | B65 | 3 | Polish all part 3 screens, and the end of part 3: task 9 of the same plan. Skills are listed there | none | B46-B64, B73 | todo | From B49: in a dialog that waits for Jira, opening a work item from the list "These changes aren't in Jira yet" closes the dialog and loses what was filled in. Keep it |
 | B100 | 4 | History in the local copy: task 1 of [reports](superpowers/plans/2026-12-24-20-reports.md). It has no screen, so it is only tested in WSL and against the test site. `Past` for 10,000 work items took 120 to 180 ms with other builds running, over its 100 ms. Measure it again at the end of the part | part of F087, F091-F099, F106 | B45, B71 | done | base B71 (merged). Other blocks change the same files of the core: keep both sides when you merge |
-| B101 | 4 | Sprints, epics and versions in numbers: task 2 of the same plan | part of F087, F091-F094, F098, F099, F170 | B100 | todo | |
+| B101 | 4 | Sprints, epics and versions in numbers: task 2 of the same plan | part of F087, F091-F094, F098, F099, F170 | B100 | busy |  |
 | B102 | 4 | Flow and counts in numbers: task 3 of the same plan | part of F095-F097, F172, F173 | B57, B100 | review |  |
 | B74 | 4 | Charts, in the gallery: steps 1 to 3 of task 4 of the same plan. Skills are listed there | part of F091-F099 | B09 | done |  |
 | B103 | 4 | The Reports tab, with the sprint reports: the rest of task 4 of the same plan. Skills are listed there | F091-F094 | B50, B58, B74, B101 | todo | |
