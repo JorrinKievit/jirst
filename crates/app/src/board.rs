@@ -10,6 +10,7 @@ mod filters;
 mod lanes;
 mod moves;
 pub mod selection;
+mod sprints;
 mod standup;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -27,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, IntoElement, ListAlignment, ListOffset, ListState,
@@ -71,9 +72,9 @@ use crate::{
     shell::{LocalCopy, ago, thousands},
     shortcuts::CARDS,
     theme::ActiveRoles,
-    ui::{self, ColumnHeader, Limit, column, count_text, name},
+    ui::{self, ColumnHeader, Limit, column, count_text},
 };
-pub use backlog::GroupEvent;
+pub use backlog::{GroupEvent, amount};
 use card::{Card, CardState, InHand};
 pub use cover::CoverPicker;
 pub use create::NewCard;
@@ -82,6 +83,7 @@ pub use face::LinkedItem;
 pub use filters::full_screen_label;
 pub use moves::Step;
 use selection::Selection;
+pub use sprints::{Offered, SprintAct, State, To, load_text};
 pub use standup::standup_label;
 
 /// Changes come in bursts, and a large board takes a while to work out.
@@ -150,6 +152,8 @@ pub enum BoardEvent {
     Release(Option<String>),
     /// Something about the epics or versions next to the backlog.
     Group(GroupEvent),
+    /// Someone does something with a sprint.
+    Sprint(SprintAct),
     /// The time of someone in the stand-up is up.
     Bell,
 }
@@ -466,6 +470,7 @@ pub struct BoardArea {
     pub is_full: bool,
     /// The space whose versions it can release, if someone may do that.
     pub releases: Option<String>,
+    sprints: sprints::Sprints,
     standup_choices: standup::Choices,
     /// Of the button "Next" of a stand-up.
     next_focus: FocusHandle,
@@ -573,6 +578,7 @@ impl BoardArea {
             groups: backlog::Groups::new(cx),
             is_full: false,
             releases: None,
+            sprints: sprints::Sprints::default(),
             standup_choices,
             next_focus: cx.focus_handle(),
             _looking_away: looking_away,
@@ -1269,6 +1275,12 @@ impl BoardArea {
         }
         self.open = Some(open);
         self.creating.spaces = create::spaces_to_create(store, self.spaces_here())?;
+        let spaces = match self.spaces_here() {
+            // Nothing is on it yet.
+            [] => self.sprints.space.as_slice(),
+            spaces => spaces,
+        };
+        self.sprints.may = store.may_sprints(spaces)?;
         Ok(())
     }
 
@@ -1615,47 +1627,6 @@ impl BoardArea {
                 empty.content(EmptyContent::new().child(buttons))
             })
             .into_any_element()
-    }
-
-    /// Name, end and goal of the active sprints.
-    fn sprints(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let settings = self.open.as_ref()?.settings.as_ref()?;
-        settings.active_sprints().next()?;
-        let muted = cx.roles().text_muted;
-        let today = Local::now().date_naive();
-        let lines = settings.active_sprints().map(|sprint| {
-            let end = sprint.end.map(|end| end.with_timezone(&Local).date_naive());
-            let goal = sprint.goal.as_deref().unwrap_or_default().trim();
-            h_flex()
-                .id(("sprint", sprint.id))
-                .gap_2()
-                .text_sm()
-                .child(
-                    div()
-                        .max_w(px(320.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name("name", sprint.name.clone())),
-                )
-                .children(end.map(|end| {
-                    div()
-                        .flex_shrink_0()
-                        .text_color(muted)
-                        .child(days_left(end, today))
-                }))
-                .when(!goal.is_empty(), |line| {
-                    let goal = name("goal", goal.replace('\n', " "));
-                    let goal = div().flex_1().min_w_0().ml_2().child(goal);
-                    line.child(goal.text_color(muted))
-                })
-                .test_support()
-        });
-        let lines = v_flex()
-            .flex_shrink_0()
-            .px_4()
-            .pb_2()
-            .gap_1()
-            .children(lines);
-        Some(lines.into_any_element())
     }
 
     /// Below the cards, because lines come and go, and a card must not move under the pointer.
@@ -2061,7 +2032,7 @@ impl Render for BoardArea {
             .size_full()
             // Otherwise the header above it gives this room.
             .when(self.is_full, |area| area.pt_2())
-            .children((!is_backlog).then(|| self.sprints(cx)).flatten())
+            .children((!is_backlog).then(|| self.active_sprints(cx)).flatten())
             .children(bar)
             .child(
                 h_flex()

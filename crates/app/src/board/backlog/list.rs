@@ -34,11 +34,15 @@ use crate::{
 pub(super) const GAP: f32 = 16.;
 /// The name that stays on top.
 pub(super) const STUCK: f32 = 40.;
-/// Below this width a list leaves out its dates and its sums.
+/// Below these widths a list leaves something out, so its name keeps its room: first how much is
+/// on other boards, then the faces, then its dates and sums, and then its button.
+const ELSEWHERE: f32 = 960.;
+const FACES: f32 = 840.;
+const DATES: f32 = 720.;
 const NARROW: f32 = 560.;
 
 /// Such as "8 points" or "3h 30m". `field` says which of the two.
-pub(in crate::board) fn amount(sum: f64, field: &str) -> String {
+pub fn amount(sum: f64, field: &str) -> String {
     match field.starts_with("time") {
         true => duration::write(sum as i64, &duration::WorkTime::default()),
         false if sum == 1. => "1 point".into(),
@@ -134,7 +138,8 @@ impl BoardArea {
         let (list, roles) = (page.lists.get(at)?, cx.roles());
         let kind = list.kind;
         let is_folded = open.view.backlog.collapsed.contains(&kind);
-        let is_narrow = open.backlog.scroll.bounds().size.width < px(NARROW);
+        let width = open.backlog.scroll.bounds().size.width;
+        let has_room = |for_it: f32| width >= px(for_it);
         let sprint = open.sprint(kind);
         let title = SharedString::from(list.name.clone());
         let (icon, does) = match is_folded {
@@ -155,11 +160,25 @@ impl BoardArea {
                 .text_color(roles.text_muted)
                 .child(text)
         };
-        let elsewhere = (list.elsewhere > 0).then(|| {
+        let elsewhere = (list.elsewhere > 0 && has_room(ELSEWHERE)).then(|| {
             let count = thousands(list.elsewhere as u64);
             muted(format!("{count} more on other boards"))
         });
-        let dates = sprint.filter(|_| !is_narrow).and_then(dates);
+        let dates = sprint.filter(|_| has_room(DATES)).and_then(dates);
+        let add_dates = sprint.filter(|it| has_room(DATES) && !it.active);
+        let add_dates = add_dates.and_then(|it| self.add_dates(it, cx));
+        let add_dates = add_dates.map(|it| it.tab_stop(!is_stuck));
+        let faces = match has_room(FACES) {
+            true => self.faces(list, page.estimate.as_deref(), cx),
+            false => None,
+        };
+        // In a narrow list the menu has it.
+        let button = match (kind, sprint) {
+            (ListKind::Backlog, _) => self.create_sprint_button(cx),
+            (_, Some(sprint)) if has_room(NARROW) => self.sprint_button(sprint, cx),
+            _ => None,
+        };
+        let menu = sprint.map(|it| self.sprint_menu(it, !is_stuck, cx));
         let goal = sprint.filter(|_| !is_stuck).and_then(goal);
         let has_goal = goal.is_some();
         let line = h_flex()
@@ -182,15 +201,19 @@ impl BoardArea {
                     .then(|| Lozenge::new("Active", StatusCategory::InProgress)),
             )
             .children(dates.map(muted))
+            .children(add_dates)
             .child(muted(count(list)))
             .children(elsewhere)
             .child(div().flex_1().min_w_0())
+            .children(faces)
             .children(
                 page.estimate
                     .as_deref()
-                    .filter(|_| !is_narrow)
+                    .filter(|_| has_room(DATES))
                     .map(|field| self.sums(list, field, cx)),
-            );
+            )
+            .children(button.map(|it| it.tab_stop(!is_stuck)))
+            .children(menu);
         let goal = goal.map(|goal| {
             let goal = div().h_5().pl_8().text_xs().child(name("goal", goal));
             goal.text_color(roles.text_muted)

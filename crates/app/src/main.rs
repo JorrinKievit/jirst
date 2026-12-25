@@ -30,6 +30,7 @@ mod shell;
 mod shortcuts;
 mod sign_in;
 mod space;
+mod sprints;
 mod table;
 #[cfg(test)]
 mod testing;

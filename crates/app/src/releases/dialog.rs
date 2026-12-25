@@ -153,6 +153,9 @@ pub struct Form {
     pub rows: Vec<Row>,
 }
 
+/// After someone changed this field, what other fields become.
+pub type Follows = dyn Fn(&'static str, &Values) -> Vec<(&'static str, Value)>;
+
 #[derive(Clone)]
 enum Control {
     Line(Entity<InputState>),
@@ -321,6 +324,29 @@ impl Filled {
     }
 }
 
+/// Changes the fields that depend on this one.
+fn follow(
+    follows: &Follows,
+    rows: &[Filled],
+    name: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let known = rows.iter().filter_map(|it| {
+        let Control::Field(editor) = &it.control else {
+            return None;
+        };
+        Some((it.row.name, editor.read(cx).value(cx).ok()?))
+    });
+    let values: Values = known.collect();
+    for (name, value) in follows(name, &values) {
+        let row = rows.iter().find(|it| it.row.name == name);
+        if let Some(row) = row.filter(|_| values.get(name) != Some(&value)) {
+            row.set(&value, window, cx);
+        }
+    }
+}
+
 type Make = Rc<dyn Fn(&Values) -> SiteChange>;
 type Done = Rc<dyn Fn(&mut Shell, Option<String>, &Values, &mut Window, &mut Context<Shell>)>;
 
@@ -335,6 +361,22 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Shell>,
     ) -> Entity<WaitingDialog> {
+        self.ask_with(space, form, |_, _| Vec::new(), make, done, window, cx)
+    }
+
+    /// The same, for fields that depend on each other.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ask_with(
+        &mut self,
+        space: &str,
+        form: Form,
+        follows: impl Fn(&'static str, &Values) -> Vec<(&'static str, Value)> + 'static,
+        make: impl Fn(&Values) -> SiteChange + 'static,
+        done: impl Fn(&mut Shell, Option<String>, &Values, &mut Window, &mut Context<Shell>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) -> Entity<WaitingDialog> {
+        let follows: Rc<Follows> = Rc::new(follows);
         let key = self.space(space).and_then(|it| it.json["key"].as_str());
         let space_key = key.unwrap_or_default().to_string();
         let people = self.people_of(&space_key, cx);
@@ -431,11 +473,15 @@ impl Shell {
                             right(dialog, cx);
                         }
                     }),
-                    Control::Field(editor) => cx.subscribe(editor, move |dialog, _, event, cx| {
-                        if let FieldEvent::Changed = event {
-                            right(dialog, cx);
-                        }
-                    }),
+                    Control::Field(editor) => {
+                        let (follows, rows) = (follows.clone(), rows.clone());
+                        cx.subscribe_in(editor, window, move |dialog, _, event, window, cx| {
+                            if let FieldEvent::Changed = event {
+                                right(dialog, cx);
+                                follow(&*follows, &rows, name, window, cx);
+                            }
+                        })
+                    }
                     Control::Shares(shares) => {
                         cx.subscribe(shares, move |dialog, _, _: &SharesChanged, cx| {
                             right(dialog, cx);
@@ -480,6 +526,7 @@ impl Shell {
                         }
                     });
                     it.set(&person.unwrap_or_else(|| value.clone()), window, cx);
+                    follow(&*follows, &filled, it.row.name, window, cx);
                 }
             })
         });

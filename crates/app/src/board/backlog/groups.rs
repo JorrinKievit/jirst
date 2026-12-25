@@ -97,7 +97,7 @@ pub(in crate::board) struct Groups {
     /// "Create epic" or "Create version".
     pub(super) opener: FocusHandle,
     /// How wide it and everything right of it were together in the last frame.
-    room: Rc<Cell<Pixels>>,
+    pub(in crate::board) room: Rc<Cell<Pixels>>,
 }
 
 impl Groups {

@@ -1072,6 +1072,9 @@ impl FieldEditor {
             }
             Control::Long(_) | Control::Title(_) | Control::Nothing => {}
         }
+        if self.wrong.is_some() {
+            self.check(cx);
+        }
         cx.notify();
     }
 

@@ -453,15 +453,15 @@ Skills: `emil-ui-research` for backlogs, `emil-design-foundations`, `emil-gestur
 
 ### Task 6: Sprints (B51)
 
-**Files:** Create `crates/app/src/sprints.rs`. Modify `crates/app/src/board/backlog/list.rs`, `crates/app/src/board.rs`, `crates/app/src/palette.rs`
+**Files:** Create `crates/app/src/sprints.rs` and `crates/app/src/board/sprints.rs`. Modify `crates/app/src/board/backlog/list.rs`, `crates/app/src/{board,palette,shell,waiting_dialog}.rs`, `crates/app/src/releases/{dialog,release}.rs`, `crates/core/src/{sprints,store,site_changes}.rs`, `crates/core/src/site_changes/steps.rs`
 
 **Interfaces:**
 - Consumes: `SiteChange`, `WaitingDialog`, `sprints::{next_name, suggest, length}`, `Store::{unfinished, drop_unfinished}`, `Ask::go_on`, `BoardSettings::last_column`, `List`.
-- Produces: `Shell::{create_sprint, edit_sprint, start_sprint, complete_sprint, delete_sprint}`.
+- Produces: `Shell::{create_sprint, edit_sprint, start_sprint, complete_sprint, delete_sprint}`, all behind `Shell::act_on_sprint(SprintAct)`. `Shell::ask_with` takes what the other fields of a form become when one changes. `WaitingDialog::{waits_for, stopped_by}`. A sprint that was changed here is in the settings of every board at once (`Store::show_sprint`), so no screen waits for sync.
 
 Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-unslop-design`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -469,7 +469,7 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-unslop-design
 | `edit` | name, length (1, 2, 3 or 4 weeks, or your own), start, end and goal; a length moves the end; an end before the start says so at the field; a closed sprint only has name and goal |
 | `start` | the dates of now, and "Planned for 3 January" when it had others; an empty sprint can't be started, and the button says why; after it, the board opens, as in Jira |
 | `parallel` | with one active: "ABC Sprint 12 is still active", and starting is still possible; Jira's reason when it refuses |
-| `complete` | from the board and the backlog; several active ones ask which; "5 work items done, 3 open", by the last column of the board; the choice between backlog, each future sprint of this board and a new one; without open work there is no choice; the active ones aren't offered, as in Jira |
+| `complete` | from the board and the backlog, where each active one has its own button, so nothing has to ask which; from the palette, with a line for each active one; "5 work items done, 3 open", by the last column of the board; the choice between backlog, each future sprint of this board and a new one; without open work there is no choice; the active ones aren't offered, as in Jira |
 | `complete_with_open_sub_tasks` | names the finished work items, each opens; no button to go on |
 | `completed_halfway` | after a restart or a lost answer: "Moving 3 work items to Sprint 13…", or "Sprint 12 wasn't completed" with "Try again"; a step that Jira refused shows its reason with "Try again" |
 | `edits_first` | "Waiting for 2 changes to reach Jira…" on the button's dialog, and then it goes on; a refused change is named and opens |
@@ -481,9 +481,13 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-unslop-design
 | `may_not` | without permission in every space of the board there are no buttons |
 | `offline` | everything in the backlog works but making and changing sprints, which say why |
 
-- [ ] **Step 2: Build it. Step 3: Try it on Windows** in BFIA and BFIB: a whole sprint from making it to completing it into a new one, with the process killed right after "Complete". Two active at once. Compare the sprint field of each work item with Jira.
+- [x] **Step 2: Build it. Step 3: Try it on Windows** in BFIA and BFIB: a whole sprint from making it to completing it into a new one, with the process killed right after "Complete". Two active at once. Compare the sprint field of each work item with Jira.
 
-- [ ] **Step 4: Commit:** `feat: sprints`. Set F079 to F083 to `done`.
+  Tried on 2026-12-25. Killed 0.45 seconds after "Complete", with the sprint closed and three open work items still in it. After a restart Jirst made the new sprint once and moved all three. "Reopen in browser" opens the sprint report of Jira by an address that is known from Jira's links, and wasn't tried in a browser.
+
+  Lengths of a sprint use the time zone of Jira, and the date fields the one of the computer. When those differ, a sprint over a clock change can say "Custom".
+
+- [x] **Step 4: Commit:** `feat: sprints`. Set F079 to F083 to `done`.
 
 ---
 

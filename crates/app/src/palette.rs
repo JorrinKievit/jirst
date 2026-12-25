@@ -35,6 +35,7 @@ use jirst_core::{
     adf,
     ask::Questions,
     facts::Index,
+    model::RefKind,
     search::{self, FoundIn, Part, Typed, around, fit},
     site::SiteUrl,
     store::Viewed,
@@ -42,7 +43,7 @@ use jirst_core::{
 
 use crate::{
     board::{
-        BoardArea, board_url,
+        BoardArea, Offered, SprintAct, State, board_url,
         card::{browse_url, shown_key, summary, work_type},
         full_screen_label, standup_label,
     },
@@ -157,6 +158,10 @@ enum Row {
     Board(String),
     Space(String),
     Filter(String),
+    /// Something to do with a sprint of the open board.
+    Sprint(SprintAct),
+    /// The page of all sprints, or of the one with this id.
+    Sprints(Option<u64>),
     /// Shows everything of this kind.
     All(Kind),
     Browser(String),
@@ -228,6 +233,8 @@ enum Page {
     Only(Kind),
     /// The boards of a space.
     Space(String),
+    /// The sprints of the open board, or one of them.
+    Sprints(Option<u64>),
     Status(Entity<ListState<Moves>>),
     Assignee(Entity<ListState<People>>),
 }
@@ -464,6 +471,14 @@ impl Palette {
                     lines,
                 }]
             }
+            Page::Sprints(None) => vec![Group {
+                title: SharedString::default(),
+                lines: cut(self.sprint_lines(text, cx)),
+            }],
+            Page::Sprints(Some(id)) => vec![Group {
+                title: SharedString::default(),
+                lines: self.acts_of_sprint(*id, text, cx),
+            }],
             Page::Status(..) | Page::Assignee(..) => Vec::new(),
         };
         self.is_cut = is_cut;
@@ -491,7 +506,7 @@ impl Palette {
     fn lines(&self, kind: Kind, text: &str, max: usize, cx: &App) -> Vec<Line> {
         match kind {
             Kind::Items => self.items(text, max, cx),
-            Kind::Actions => self.actions(text, max),
+            Kind::Actions => self.actions(text, max, cx),
             Kind::Boards => self.boards(text, max, None),
             Kind::Spaces => {
                 let all = self.places.spaces.iter().filter_map(|space| {
@@ -546,7 +561,106 @@ impl Palette {
         sorted(lines.collect(), max)
     }
 
-    fn actions(&self, text: &str, max: usize) -> Vec<Line> {
+    /// The sprints of the open board: the open ones in its order, and then the closed ones, the last
+    /// one first.
+    fn sprints(&self, cx: &App) -> Vec<(u64, String, State)> {
+        let area = self.board_area.read(cx);
+        let Some(settings) = area.sprint_settings() else {
+            return Vec::new();
+        };
+        let open = settings.sprints.iter().map(|it| {
+            let state = if it.active {
+                State::Active
+            } else {
+                State::Future
+            };
+            (it.id, it.name.clone(), state)
+        });
+        let copy = self.copy.store.borrow();
+        let closed = copy.as_ref().map(|it| it.closed_sprints(&settings.id));
+        // Without them, the open ones are still of use.
+        let closed = closed.and_then(Result::ok).unwrap_or_default();
+        let closed = closed.into_iter().rev();
+        open.chain(closed.map(|it| (it.id, it.name, State::Closed)))
+            .collect()
+    }
+
+    fn sprint_lines(&self, text: &str, cx: &App) -> Vec<Line> {
+        let all = self
+            .sprints(cx)
+            .into_iter()
+            .filter_map(|(id, name, state)| {
+                let fit = fit_any(text, &[&name])?;
+                let mut line = plain(Row::Sprints(Some(id)), name, Some(IconName::Folder), fit);
+                let about = match state {
+                    State::Active => "Active",
+                    State::Future => "Future",
+                    State::Closed => "Completed",
+                };
+                line.about(about).asks_more();
+                Some(line)
+            });
+        sorted(all.collect(), usize::MAX)
+    }
+
+    fn acts_of_sprint(&self, id: u64, text: &str, cx: &App) -> Vec<Line> {
+        let mut all = self.sprints(cx).into_iter();
+        let Some((.., state)) = all.find(|it| it.0 == id) else {
+            return Vec::new();
+        };
+        let all = self.board_area.read(cx).offered(id, &state).into_iter();
+        let lines = all
+            .filter(|it| it.can)
+            .filter_map(|Offered { act, label, .. }| {
+                let fit = fit_any(text, &[label])?;
+                Some(plain(Row::Sprint(act), label, Some(act.icon()), fit))
+            });
+        sorted(lines.collect(), usize::MAX)
+    }
+
+    /// What someone does most with the sprints of the open board, and the way to the rest.
+    fn sprint_actions(&self, text: &str, cx: &App) -> Vec<Line> {
+        let area = self.board_area.read(cx);
+        let Some(settings) = area.sprint_settings() else {
+            return Vec::new();
+        };
+        let mut all = Vec::new();
+        if area.may_sprints() && !area.is_offline() {
+            let active = settings.active_sprints();
+            all.extend(
+                active.map(|it| (SprintAct::Complete(it.id), format!("Complete {}", it.name))),
+            );
+            // A next one that is empty can't start yet.
+            let next = settings.sprints.iter().find(|it| !it.active);
+            let next = next.filter(|it| {
+                let all = area.offered(it.id, &State::Future);
+                all.iter()
+                    .any(|it| it.can && matches!(it.act, SprintAct::Start(_)))
+            });
+            all.extend(next.map(|it| (SprintAct::Start(it.id), format!("Start {}", it.name))));
+            all.push((SprintAct::Create, "Create sprint".into()));
+        }
+        let lines = all.into_iter().filter_map(|(act, label)| {
+            // Also by what the button says.
+            let general = match act {
+                SprintAct::Complete(_) => "Complete sprint",
+                SprintAct::Start(_) => "Start sprint",
+                _ => &label,
+            };
+            let fit = fit_any(text, &[&label, general])?;
+            Some(plain(Row::Sprint(act), label, Some(act.icon()), fit))
+        });
+        let mut lines: Vec<_> = lines.collect();
+        let label = "Sprints of this board";
+        if let Some(fit) = fit_any(text, &[label]) {
+            let mut line = plain(Row::Sprints(None), label, Some(IconName::List), fit);
+            line.asks_more();
+            lines.push(line);
+        }
+        lines
+    }
+
+    fn actions(&self, text: &str, max: usize, cx: &App) -> Vec<Line> {
         let mut lines = Vec::new();
         let has_shortcuts = self.places.has_shortcuts;
         // The ones about the work item come first.
@@ -594,6 +708,7 @@ impl Palette {
                 lines.push(line);
             }
         }
+        lines.extend(self.sprint_actions(text, cx));
         for (label, screen) in &self.places.screens {
             if let Some(fit) = fit_any(text, &[label]) {
                 let icon = Some(IconName::ArrowRight);
@@ -949,6 +1064,12 @@ impl Palette {
             Row::Go(screen) => {
                 self.close_and(window, cx, |shell, window, cx| shell.go(screen, window, cx));
             }
+            Row::Sprint(act) => {
+                self.close_and(window, cx, |shell, window, cx| {
+                    shell.act_on_sprint(act, window, cx);
+                });
+            }
+            Row::Sprints(id) => self.go(Page::Sprints(id), window, cx),
             Row::Browser(url) => self.browse(&url, window, cx),
             Row::Space(id) => self.go(Page::Space(id), window, cx),
             Row::Filter(id) => {
@@ -1027,6 +1148,8 @@ impl Palette {
         let placeholder = match &self.page {
             Page::Only(kind) => format!("Search {}", kind.name().to_lowercase()),
             Page::Space(_) => "Search boards".into(),
+            Page::Sprints(None) => "Search sprints".into(),
+            Page::Sprints(Some(_)) => "Search actions".into(),
             _ => "Search work items, boards and actions".into(),
         };
         let groups = self.groups.iter().enumerate().map(|(section, group)| {
@@ -1139,6 +1262,14 @@ impl Palette {
             Page::Space(id) => {
                 let space = self.places.spaces.iter().find(|space| space.id == *id);
                 space.map_or("Space".into(), |space| space.name.clone().into())
+            }
+            Page::Sprints(None) => "Sprints of this board".into(),
+            Page::Sprints(Some(id)) => {
+                let copy = self.copy.store.borrow();
+                let all = copy.as_ref().map(|it| it.references(RefKind::Sprint));
+                let all = all.and_then(Result::ok).unwrap_or_default();
+                let sprint = all.into_iter().find(|it| it.id == id.to_string());
+                sprint.map_or("Sprint".into(), |it| it.name.into())
             }
             Page::Status(..) => about_item("Change status of"),
             Page::Assignee(..) => about_item("Assign"),

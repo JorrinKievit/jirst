@@ -317,6 +317,23 @@ fn filters_work_the_same() {
 }
 
 #[test]
+fn work_without_a_column_counts() {
+    let active = [(5, "active")];
+    let s = scrum(
+        vec![
+            item(1, DONE, TASK, within(&active)),
+            item(2, NOWHERE, TASK, within(&active)),
+            item(3, NOWHERE, EPIC, within(&active)),
+        ],
+        &active,
+    );
+    let list = &page(&s).lists[0];
+    assert_eq!((list.total, list.count()), (1, 2));
+    let found = crate::sprints::completing(list, &[DONE.to_string()], &s.index, &s.names);
+    assert_eq!((found.done, found.open), (1, vec![2]));
+}
+
+#[test]
 fn sums() {
     let active = [(1, "active")];
     let mut s = scrum(

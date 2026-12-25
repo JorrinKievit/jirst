@@ -1754,3 +1754,101 @@ fn who_to_share_with() {
         assert_eq!(s.ask.shares_new_ones().unwrap(), shares);
     }
 }
+
+/// Before sync looks at the board again.
+#[test]
+fn boards_know_a_change_at_once() {
+    let mut s = setup();
+    let listed = |id: u64| crate::board::Sprint::of(&id.to_string(), "Old", &sprint(id, "future"));
+    let column = crate::board::Column {
+        name: "Done".into(),
+        statuses: Vec::new(),
+        min: None,
+        max: None,
+    };
+    let board = |id: &str| crate::board::BoardSettings {
+        id: id.into(),
+        kind: crate::board::BoardKind::Scrum,
+        filter: None,
+        sub_filter: None,
+        columns: vec![column.clone()],
+        limits: crate::board::LimitCounts::None,
+        custom_filters: Vec::new(),
+        sprints: [11, 12, 13].into_iter().filter_map(listed).collect(),
+        backlog: crate::board::Backlog::None,
+        rank_field: String::new(),
+        estimate: None,
+    };
+    for id in ["3", "4"] {
+        s.app.save_board(&board(id), &[]).unwrap();
+    }
+    let shown = |s: &Setup, board: &str| {
+        let settings = s.app.board_settings(board).unwrap().unwrap();
+        let all = settings.sprints.into_iter();
+        all.map(|it| (it.id, it.active)).collect::<Vec<_>>()
+    };
+    let form = s.sprint_form("12");
+    let (from, to) = (form.clone(), form);
+    s.change(SiteChange::StartSprint { id: 12, from, to })
+        .unwrap();
+    // On every board that has it, and active ones come first.
+    for board in ["3", "4"] {
+        assert_eq!(shown(&s, board), [(12, true), (11, false), (13, false)]);
+    }
+    let mut told = Vec::new();
+    while let Ok(event) = s.events.try_recv() {
+        if let SyncEvent::BoardChanged { id } = event {
+            told.push(id);
+        }
+    }
+    assert!(told.contains(&"3".to_string()) && told.contains(&"4".to_string()));
+
+    // A new one is only on the board where it was made.
+    let made = s.change(new_sprint("Sprint 16")).unwrap().unwrap();
+    let made: u64 = made.parse().unwrap();
+    assert_eq!(shown(&s, "3").last(), Some(&(made, false)));
+    assert_eq!(shown(&s, "4").len(), 3);
+
+    s.change(SiteChange::DeleteSprint { id: 11 }).unwrap();
+    assert_eq!(shown(&s, "4"), [(12, true), (13, false)]);
+    let closed = |s: &Setup| {
+        let all = s.app.closed_sprints("4").unwrap().into_iter();
+        all.map(|it| it.id).collect::<Vec<_>>()
+    };
+    assert_eq!(closed(&s), Vec::<u64>::new());
+
+    let up = SiteChange::MoveSprint {
+        board: "3".into(),
+        id: made,
+        swaps: vec![13],
+    };
+    s.change(up).unwrap();
+    let place = |id: u64| shown(&s, "3").iter().position(|it| it.0 == id);
+    assert!(place(made) < place(13));
+
+    // One that closes is in the other list right away.
+    let done = Reference {
+        kind: RefKind::Sprint,
+        id: "12".into(),
+        name: "Sprint 12".into(),
+        json: sprint(12, "closed"),
+    };
+    s.app.save_references(std::slice::from_ref(&done)).unwrap();
+    s.app.show_sprint("12", Some(&done)).unwrap();
+    assert_eq!(shown(&s, "4"), [(13, false)]);
+    assert_eq!(closed(&s), [12]);
+
+    // Also when sync took it off its own board just before that.
+    let mut without = board("3");
+    without.sprints.clear();
+    s.app.save_board(&without, &[]).unwrap();
+    let done = Reference {
+        id: "13".into(),
+        json: sprint(13, "closed"),
+        ..done
+    };
+    s.app.save_references(std::slice::from_ref(&done)).unwrap();
+    s.app.show_sprint("13", Some(&done)).unwrap();
+    let all = s.app.closed_sprints("3").unwrap();
+    assert!(all.iter().any(|it| it.id == 13));
+}

@@ -3,7 +3,13 @@
 use chrono::{DateTime, Days, NaiveDateTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::Tz;
 
-use crate::{board::Column, site_changes::SprintForm};
+use crate::{
+    backlog::List,
+    board::Column,
+    facts::{Facts, Index},
+    jql::Names,
+    site_changes::SprintForm,
+};
 
 /// How long a sprint is when there was none before it.
 const WEEKS: u8 = 2;
@@ -68,6 +74,43 @@ pub fn last_column(columns: &[Column]) -> &[String] {
     let mut all = columns.iter().rev().map(|column| &*column.statuses);
     all.find(|statuses| !statuses.is_empty())
         .unwrap_or_default()
+}
+
+/// What completing a sprint does with the work of a board in it.
+#[derive(Debug, Default, PartialEq)]
+pub struct Completing {
+    pub done: usize,
+    pub open: Vec<u64>,
+    /// Finished work items with an open sub-task, which Jira doesn't want in a completed sprint.
+    pub half_done: Vec<u64>,
+}
+
+/// `last` has the statuses that count as done, from [`last_column`].
+pub fn completing(list: &List, last: &[String], index: &Index, names: &Names) -> Completing {
+    let is_done = |item: &Facts| {
+        let status = item.first("status");
+        status.is_some_and(|status| last.iter().any(|it| **it == *status.id))
+    };
+    let is_subtask = |item: &&Facts| {
+        let kind = item.first("issuetype");
+        let kind = kind.and_then(|kind| names.work_type(&kind.id));
+        kind.is_some_and(|kind| kind.is_subtask)
+    };
+    let mut found = Completing::default();
+    let all = list.all.iter().chain(&list.unplaced);
+    for item in all.filter_map(|id| index.item(*id)) {
+        if !is_done(item) {
+            found.open.push(item.id);
+            continue;
+        }
+        found.done += 1;
+        let children = index.children(item.id).iter();
+        let mut subtasks = children.filter_map(|id| index.item(*id)).filter(is_subtask);
+        if subtasks.any(|it| !is_done(it)) {
+            found.half_done.push(item.id);
+        }
+    }
+    found
 }
 
 #[cfg(test)]

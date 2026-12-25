@@ -1,4 +1,5 @@
 mod groups;
+mod sprints;
 
 use gpui_kit::{
     Bounds, MouseButton, Pixels, Point, SharedString, TestAppContext, point, px,

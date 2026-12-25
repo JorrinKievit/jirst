@@ -143,12 +143,12 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 |---|---|---|---|---|---|
 | F077 | Scrum backlog | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-your-scrum-backlog/) |
 | F078 | Kanban backlog | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-your-kanban-backlog/) |
-| F079 | Create and edit sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-sprints-in-company-managed-projects/) |
-| F080 | Start and complete sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/complete-a-sprint/) |
-| F081 | Delete sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/delete-a-sprint/) |
+| F079 | Create and edit sprints | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-sprints-in-company-managed-projects/) |
+| F080 | Start and complete sprints | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/complete-a-sprint/) |
+| F081 | Delete sprints | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/delete-a-sprint/) |
 | F140 | Reopen a sprint | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/reopen-a-sprint/) |
-| F082 | Reorder sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/reorder-a-sprint-in-a-company-managed-project/) |
-| F083 | Parallel sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-parallel-sprints/) |
+| F082 | Reorder sprints | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/reorder-a-sprint-in-a-company-managed-project/) |
+| F083 | Parallel sprints | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-parallel-sprints/) |
 | F084 | Move work items between sprints | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/add-issues-to-an-active-sprint/) |
 | F085 | Epic panel | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-epics-in-a-scrum-project/) |
 | F086 | Version panel | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-versions-in-a-scrum-project/) |

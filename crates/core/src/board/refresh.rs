@@ -313,13 +313,17 @@ impl Syncer {
             return Ok(());
         }
         self.check_stop()?;
+        let seen = self.client.seen(&CHANGED_HERE[..1]);
         let all = match self.client.sprints_of(id, "closed") {
             Err(error) => return Err(self.server_error(error)?.into()),
             all => all?,
         };
         // A dead token also gives an empty list.
         self.check_sign_in()?;
-        if self.store.save_closed_sprints(id, &all)? {
+        // One that was completed here in the meantime may be missing. The next round asks again.
+        let store = || self.store.save_closed_sprints(id, &all);
+        let changed = self.client.unless_changed(&seen, store).transpose()?;
+        if changed == Some(true) {
             self.send(SyncEvent::ReferencesChanged);
             self.send(SyncEvent::BoardChanged { id: id.into() });
         }

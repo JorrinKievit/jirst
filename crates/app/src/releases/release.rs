@@ -597,13 +597,18 @@ impl Shell {
         );
     }
 
-    /// Reads which releases of finished work aren't done yet.
+    /// Reads which releases of finished work and which sprints aren't done yet.
     pub(crate) fn read_releasing(&mut self, cx: &mut Context<Self>) {
         let store = self.copy.store.borrow();
         let rows = store.as_ref().and_then(|store| store.unfinished().ok());
         drop(store);
         let mut rows = rows.unwrap_or_default();
-        rows.retain(|it| matches!(it.change, SiteChange::ReleaseFinished { .. }));
+        rows.retain(|it| {
+            matches!(
+                it.change,
+                SiteChange::ReleaseFinished { .. } | SiteChange::CompleteSprint { .. }
+            )
+        });
         if rows.is_empty() {
             if !self.releasing.is_empty() {
                 self.releasing.clear();
@@ -618,6 +623,9 @@ impl Shell {
             store.and_then(|it| it.references(RefKind::Version).ok())
         };
         let is_over = |row: &Unfinished| {
+            if let SiteChange::CompleteSprint { .. } = row.change {
+                return row.stuck.is_some() && self.is_completed_elsewhere(row);
+            }
             let all = all.as_ref();
             let Some((all, made)) = all.zip(row.made.as_ref()) else {
                 return false;
@@ -677,13 +685,18 @@ impl Shell {
         self.read_releasing(cx);
     }
 
-    /// The releases of finished work in the open space that aren't done, above the board and the
-    /// releases.
+    /// The releases of finished work in the open space and the sprints of the open board that
+    /// aren't done, above the board and its other screens.
     pub(crate) fn releasing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let here = self.current_space()?;
+        let here = self.current_space();
         let rows = self.releasing.iter().filter_map(|row| match &row.change {
-            SiteChange::ReleaseFinished { space, version, .. } if space == here => {
+            SiteChange::ReleaseFinished { space, version, .. } if Some(&**space) == here => {
                 Some(self.releasing_line(row, &version.name, cx))
+            }
+            SiteChange::CompleteSprint { board, .. } if Some(&**board) == self.current_board() => {
+                let is_busy = self.going_on == Some(row.id);
+                let (text, leave) = self.completing_text(row, is_busy)?;
+                Some(self.unfinished_line(row, (text, &[]), ("Try again", leave), cx))
             }
             _ => None,
         });
@@ -701,8 +714,7 @@ impl Shell {
     }
 
     fn releasing_line(&self, row: &Unfinished, name: &str, cx: &mut Context<Self>) -> AnyElement {
-        let id = row.id;
-        let is_busy = self.going_on == Some(id);
+        let is_busy = self.going_on == Some(row.id);
         let (text, items) = match &row.stuck {
             _ if is_busy => (format!("Releasing {name}…"), &[][..]),
             None => (format!("Releasing {name}…"), &[][..]),
@@ -720,7 +732,24 @@ impl Shell {
             ),
             Some(Stuck::NotCompleted) => (format!("Version {name} isn't released yet."), &[][..]),
         };
-        let waits = row.stuck.is_some() && !is_busy;
+        let again = match &row.stuck {
+            Some(Stuck::EditsRefused { .. }) => "Release anyway",
+            _ => "Try again",
+        };
+        self.unfinished_line(row, (text, items), (again, "Leave unreleased"), cx)
+    }
+
+    /// What a change says that isn't done, with the work items that are in the way, and the
+    /// buttons to go on with it or not.
+    fn unfinished_line(
+        &self,
+        row: &Unfinished,
+        (text, items): (String, &[u64]),
+        (again, leave): (&'static str, &'static str),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = row.id;
+        let waits = row.stuck.is_some() && self.going_on != Some(id);
         let roles = cx.roles();
         let icon = match waits {
             true => Icon::new(IconName::TriangleAlert).text_color(roles.warning),
@@ -735,10 +764,6 @@ impl Shell {
             })))
         });
         let links: Vec<_> = links.collect();
-        let again = match &row.stuck {
-            Some(Stuck::EditsRefused { .. }) => "Release anyway",
-            _ => "Try again",
-        };
         let is_offline = self.is_offline();
         let buttons = waits.then(|| {
             let release = Button::new("release-anyway")
@@ -750,7 +775,7 @@ impl Shell {
             let leave = Button::new("leave-unreleased")
                 .small()
                 .ghost()
-                .label("Leave unreleased")
+                .label(leave)
                 .on_click(cx.listener(move |this, _, _, cx| this.leave_unreleased(id, cx)));
             h_flex().gap_1().flex_shrink_0().child(release).child(leave)
         });

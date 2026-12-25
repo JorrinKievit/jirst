@@ -348,7 +348,7 @@ pub struct Shell {
     /// The screen fills the window. Only for this session.
     is_full: bool,
     pub(crate) has_shortcuts: bool,
-    /// Releases of finished kanban work that aren't done yet.
+    /// Releases of finished kanban work, and sprints to complete, that aren't done yet.
     pub(crate) releasing: Vec<Unfinished>,
     /// The one of those that someone has Jirst go on with.
     pub(crate) going_on: Option<i64>,
@@ -475,6 +475,7 @@ impl Shell {
                 BoardEvent::Selected(item) => this.open_item(*item, window, cx),
                 BoardEvent::FullScreen(on) => this.full_screen(*on, window, cx),
                 BoardEvent::Group(event) => this.act_on_group(event.clone(), window, cx),
+                BoardEvent::Sprint(act) => this.act_on_sprint(*act, window, cx),
                 BoardEvent::Bell => window.play_system_bell(),
                 BoardEvent::Release(version) => {
                     this.release_on_board(version.as_deref(), window, cx)
@@ -620,6 +621,7 @@ impl Shell {
     pub(crate) fn show_board(&mut self, cx: &mut Context<Self>) {
         self.read_tabs();
         let releases = self.space_to_release();
+        let space = self.space_of_board();
         let is_backlog = self.screens.is_backlog();
         let is_here = is_backlog || self.screens.is_board();
         let beside = self.current_board().filter(|_| self.screens.is_report());
@@ -627,6 +629,7 @@ impl Shell {
         let on_timeline = self.chart(cx).is_some();
         self.board_area.update(cx, |area, cx| {
             area.releases = releases;
+            area.set_board_space(space);
             // A timeline says itself what it needs. This comes first, because a report asks for its
             // own board below.
             if board.is_none() && !on_timeline {

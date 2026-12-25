@@ -141,11 +141,20 @@ pub struct List {
     pub shown: usize,
     /// How many are in this sprint, but not in the filter of the board.
     pub elsewhere: usize,
+    /// In this sprint, but with a status that no column has, so there is no row for them.
+    pub unplaced: Vec<u64>,
     /// Of the rows that show.
     pub sums: Sums,
     /// Everyone with work in this sprint, the most first. The filters of this person don't change
     /// it. Empty for a list that isn't a sprint.
     pub people: Vec<Load>,
+}
+
+impl List {
+    /// Everything in a sprint, also what has no row here.
+    pub fn count(&self) -> usize {
+        self.total + self.elsewhere + self.unplaced.len()
+    }
 }
 
 /// Estimates by what kind of status the work is in.
@@ -236,6 +245,13 @@ pub fn build(
     if let Some(found) = &found {
         count_elsewhere(&mut lists, found, index, names, &sprints);
     }
+    let unplaced = seen.iter().filter(|it| it.column.is_none());
+    for it in unplaced.filter(|it| !is_no_row(it.item, names)) {
+        let sprint = sprints.of(it.item).map(ListKind::Sprint);
+        if let Some(list) = lists.iter_mut().find(|list| Some(list.kind) == sprint) {
+            list.unplaced.push(it.item.id);
+        }
+    }
     let is_group = |it: &&Seen| it.is_epic && !epics_in_lists;
     let epics = epics(seen.iter().filter(is_group), settings, index, names);
     let work = seen.iter().filter(|it| !it.subtask && !is_group(it));
@@ -300,6 +316,7 @@ fn lists(
         total: 0,
         shown: 0,
         elsewhere: 0,
+        unplaced: Vec::new(),
         sums: Sums::default(),
         people: Vec::new(),
     };

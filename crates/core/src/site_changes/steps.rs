@@ -25,7 +25,7 @@ use crate::{
     forms::to_json,
     jql::Names,
     model::{RefKind, Reference, WorkItem},
-    store::{Store, StoreError, save_references, save_work_item, work_item_in_jira},
+    store::{Store, StoreError, save_references, save_work_item, show_sprint, work_item_in_jira},
     sync::{Command, SyncError, SyncEvent, Syncer},
 };
 
@@ -190,6 +190,16 @@ impl Store {
         Ok(edits)
     }
 
+    /// How many edits have to reach Jira before this sprint can be completed or deleted. `field`
+    /// is the one that holds sprints.
+    pub fn edits_in_sprint(&self, id: u64, field: Option<&str>) -> Result<usize, StoreError> {
+        let affected = Affected {
+            subtasks: true,
+            ..Affected::with(&id.to_string(), field.as_slice())
+        };
+        Ok(self.edits_on(|_| Ok(affected))?.len())
+    }
+
     /// The work items that only the person can help these edits with: their own, or those of an
     /// edit that they wait for.
     fn in_the_way(&self, edits: &[Edit]) -> Result<Vec<u64>, StoreError> {
@@ -247,6 +257,7 @@ impl Store {
             save_work_item(&saving, item)?;
         }
         save_references(&saving, std::slice::from_ref(closed.sprint))?;
+        show_sprint(&saving, &closed.sprint.id, Some(closed.sprint))?;
         let (mut steps, mut keys) = (Vec::new(), Vec::new());
         if let Some((field, name, to)) = &closed.to {
             for item in closed.items {

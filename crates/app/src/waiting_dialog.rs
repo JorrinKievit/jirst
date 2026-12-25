@@ -55,10 +55,14 @@ type Content = Rc<dyn Fn(&WaitingDialog, &Window, &mut Context<WaitingDialog>) -
 type Press = Rc<dyn Fn(&mut WaitingDialog, &mut Window, &mut Context<WaitingDialog>)>;
 type IsChanged = Rc<dyn Fn(&App) -> bool>;
 type Fill = Rc<dyn Fn(&Value, &mut Window, &mut App)>;
+type Waits = Rc<dyn Fn(&App) -> usize>;
 type ShareName = Rc<dyn Fn(&Share) -> SharedString>;
 type Had = Rc<dyn Fn(&mut App)>;
 type Check = Rc<dyn Fn(&SiteChange) -> Option<(&'static [&'static str], SharedString)>>;
 type Done = Box<dyn FnOnce(&mut Shell, Option<String>, &mut Window, &mut Context<Shell>)>;
+
+/// How often to count the edits that a change waits for.
+const LOOK_EVERY: Duration = Duration::from_millis(300);
 
 /// Marks the message about a change that failed after its dialog was closed.
 struct FailedNote;
@@ -131,6 +135,11 @@ pub struct WaitingDialog {
     checked: &'static [&'static str],
     /// Runs when Jira has it, also after someone closed the dialog.
     had: Option<Had>,
+    /// How many edits have to reach Jira first, and how many there were when it last looked.
+    waits: Option<Waits>,
+    waiting: usize,
+    /// Why it can't be done at all, with the work items that are in the way.
+    stopped: Option<(SharedString, Vec<u64>)>,
     /// Whether the button deletes something.
     is_danger: bool,
     /// To say who someone is, because Jira gives only ids.
@@ -177,6 +186,9 @@ impl WaitingDialog {
             check: None,
             checked: &[],
             had: None,
+            waits: None,
+            waiting: 0,
+            stopped: None,
             is_danger: false,
             people: Vec::new(),
             share_name: None,
@@ -226,6 +238,17 @@ impl WaitingDialog {
         check: impl Fn(&SiteChange) -> Option<(&'static [&'static str], SharedString)> + 'static,
     ) {
         self.check = Some(Rc::new(check));
+    }
+
+    /// For a change that waits until Jira has the edits it is about: how many are left.
+    pub fn waits_for(&mut self, count: impl Fn(&App) -> usize + 'static) {
+        self.waits = Some(Rc::new(count));
+    }
+
+    /// Says why it can't be done, with the work items that someone has to look at first. There is
+    /// no button to go on.
+    pub fn stopped_by(&mut self, why: impl Into<SharedString>, items: Vec<u64>) {
+        self.stopped = Some((why.into(), items));
     }
 
     /// For a button that deletes something.
@@ -286,6 +309,11 @@ impl WaitingDialog {
         if let Some(first) = first {
             first.focus(window, cx);
         }
+    }
+
+    pub fn focus_on(&self, field: &str) -> Option<FocusHandle> {
+        let found = self.fields.iter().find(|(name, _)| *name == field);
+        found.map(|(_, focus)| focus.clone())
     }
 
     /// Whether the fields have to be off: Jira is answering, or someone has to choose first
@@ -380,6 +408,7 @@ impl WaitingDialog {
             cx.background_spawn(
                 async move { questions.ok_or(ChangeError::Offline)?.change(&to_send) },
             );
+        self.count_waiting(cx);
         let title = self.title.clone();
         let had = self.had.clone();
         let share_name = self.share_name.clone();
@@ -421,6 +450,30 @@ impl WaitingDialog {
         });
         // Closing the dialog doesn't stop it.
         answering.detach();
+    }
+
+    /// Keeps saying how many edits are on their way, as long as Jira hasn't answered.
+    fn count_waiting(&mut self, cx: &mut Context<Self>) {
+        let Some(waits) = self.waits.clone() else {
+            return;
+        };
+        self.waiting = waits(cx);
+        self._counting = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOOK_EVERY).await;
+                let is_busy = this.update(cx, |this, cx| {
+                    let waiting = waits(cx);
+                    if this.waiting != waiting {
+                        this.waiting = waiting;
+                        cx.notify();
+                    }
+                    this.is_busy && !this.is_closed
+                });
+                if !is_busy.unwrap_or(false) {
+                    return;
+                }
+            }
+        });
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -495,7 +548,7 @@ impl WaitingDialog {
     }
 
     fn can_send(&self) -> bool {
-        !self.is_locked() && self.again_at().is_none()
+        !self.is_locked() && self.again_at().is_none() && self.stopped.is_none()
     }
 
     /// As the button does. For what needs no question, right after it opened.
@@ -845,13 +898,40 @@ impl Render for WaitingDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content.clone()(self, window, cx);
         let is_conflict = self.is_conflict();
+        let stopped = self.stopped.as_ref().map(|(why, items)| {
+            let why = div()
+                .id("stopped")
+                .role(Role::Alert)
+                .aria_label(why.clone())
+                .test_support()
+                .text_sm()
+                .child(why.clone());
+            v_flex().gap_3().child(why).child(self.items(items, cx))
+        });
+        let waiting = (self.is_busy && self.waiting > 0).then(|| {
+            let text = SharedString::from(match self.waiting {
+                1 => "Waiting for 1 change to reach Jira…".to_string(),
+                count => format!("Waiting for {count} changes to reach Jira…"),
+            });
+            div()
+                .id("waiting")
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .test_support()
+                .mr_auto()
+                .text_sm()
+                .text_color(cx.roles().text_muted)
+                .child(text)
+        });
         // Wide enough for the longest of both, so nothing moves when it starts to wait.
         let cancel = Button::new("cancel")
             .min_w(px(72.))
-            .label(match self.may_happen() || self.half.is_some() {
-                true => "Close",
-                false => "Cancel",
-            })
+            .label(
+                match self.may_happen() || self.half.is_some() || self.stopped.is_some() {
+                    true => "Close",
+                    false => "Cancel",
+                },
+            )
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
         let send = Button::new("send")
             .min_w(px(96.))
@@ -869,19 +949,24 @@ impl Render for WaitingDialog {
         };
         let theirs = settle("use-theirs", "Use theirs", false);
         let mine = settle("keep-mine", "Keep mine", true);
-        let buttons = h_flex().justify_end().gap_2().child(cancel);
+        let buttons = h_flex()
+            .justify_end()
+            .gap_2()
+            .children(waiting)
+            .child(cancel);
         let buttons = match is_conflict {
             // Then the question is whose value it gets.
             true => buttons
                 .when(self.fill.is_some(), |line| line.child(theirs))
                 .child(mine),
-            false => buttons.child(send),
+            false => buttons.when(self.stopped.is_none(), |line| line.child(send)),
         };
         v_flex()
             .id("waiting-dialog")
             .track_focus(&self.focus)
             .gap_4()
             .child(content)
+            .children(stopped)
             .children(self.trouble(cx))
             .child(buttons)
     }

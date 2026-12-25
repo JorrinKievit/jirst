@@ -489,6 +489,14 @@ impl Home {
             return self.event(SyncEvent::DashboardChanged { id: None });
         }
         self.event(SyncEvent::ReferencesChanged);
+        if kind == RefKind::Sprint
+            && let Ok(boards) = self.store(|store| store.boards_with_settings())
+        {
+            // A board lists its sprints, and it knows this one already.
+            for id in boards {
+                self.event(SyncEvent::BoardChanged { id });
+            }
+        }
         self.command(Command::Now);
     }
 
@@ -1016,8 +1024,14 @@ impl Run<'_> {
             (now, _) => now,
         };
         self.save_fetched(kind, now, |store, now| match now {
-            Some(now) => store.save_references(&[now]).map(drop),
-            None => store.remove_reference(kind, id),
+            Some(now) => {
+                store.save_references(std::slice::from_ref(&now))?;
+                match kind {
+                    RefKind::Sprint => store.show_sprint(id, Some(&now)),
+                    _ => Ok(()),
+                }
+            }
+            None => remove(store, kind, id),
         })
     }
 
@@ -1048,7 +1062,7 @@ impl Run<'_> {
     }
 
     fn forget(&self, kind: RefKind, id: &str) -> Result<(), Stop> {
-        self.save(kind, |store| store.remove_reference(kind, id))
+        self.save(kind, |store| remove(store, kind, id))
     }
 
     fn save(
@@ -1187,8 +1201,10 @@ impl Run<'_> {
             break;
         }
         // Also after a failure, because some of them can have worked.
-        let stored =
-            self.save_fetched(RefKind::Sprint, all, |store, now| store.save_in_order(&now));
+        let stored = self.save_fetched(RefKind::Sprint, all, |store, now| {
+            store.save_in_order(&now)?;
+            store.order_sprints(board, &now)
+        });
         result.and(stored)
     }
 
@@ -1648,6 +1664,14 @@ fn swap(order: &mut [String], one: &str, other: &str) {
     let place = |id: &str| order.iter().position(|it| it == id);
     if let (Some(one), Some(other)) = (place(one), place(other)) {
         order.swap(one, other);
+    }
+}
+
+fn remove(store: &mut Store, kind: RefKind, id: &str) -> Result<(), StoreError> {
+    store.remove_reference(kind, id)?;
+    match kind {
+        RefKind::Sprint => store.show_sprint(id, None),
+        _ => Ok(()),
     }
 }
 

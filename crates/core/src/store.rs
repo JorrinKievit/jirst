@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::{
     avatars,
-    board::{Answer, Answers, BoardSettings, BoardView, Cover},
+    board::{Answer, Answers, BoardSettings, BoardView, Cover, Sprint},
     duration::WorkTime,
     edits::{Edit, NOT_IN_JIRA, board_with_edits, is_deleted, is_hidden, is_new, with_edits},
     facts::{self, Fact, Facts},
@@ -818,6 +818,39 @@ impl Store {
         Ok((changed, sprints_changed))
     }
 
+    /// Has every board know what became of a sprint that was changed here, before sync looks at
+    /// the board again. `None` when it is gone. Sprints that a board doesn't list yet go on the
+    /// board they were made on.
+    pub(crate) fn show_sprint(
+        &mut self,
+        id: &str,
+        now: Option<&Reference>,
+    ) -> Result<(), StoreError> {
+        let change = self.change()?;
+        show_sprint(&change, id, now)?;
+        Ok(change.commit()?)
+    }
+
+    /// Puts the open sprints of a board in this order.
+    pub(crate) fn order_sprints(
+        &mut self,
+        board: &str,
+        all: &[Reference],
+    ) -> Result<(), StoreError> {
+        let change = self.change()?;
+        if let Some(mut settings) = read_board(&change, board)? {
+            let place = |sprint: &Sprint| {
+                let id = sprint.id.to_string();
+                all.iter().position(|it| it.id == id)
+            };
+            settings
+                .sprints
+                .sort_by_key(|it| place(it).unwrap_or(usize::MAX));
+            write_board(&change, &settings)?;
+        }
+        Ok(change.commit()?)
+    }
+
     /// What Jira last said about the queries of a board.
     pub fn board_answers(&self, id: &str) -> Result<Answers, StoreError> {
         let sql = "SELECT jql, ids, message, at FROM answer WHERE board_id = ?1";
@@ -1386,6 +1419,61 @@ pub(crate) fn read_board(db: &Connection, id: &str) -> Result<Option<BoardSettin
     let mut query = db.prepare_cached(sql)?;
     let json: Option<String> = query.query_row([id], |row| row.get(0)).optional()?;
     Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
+}
+
+fn write_board(change: &Transaction, settings: &BoardSettings) -> Result<(), StoreError> {
+    let json = serde_json::to_string(settings).map_err(|_| StoreError::Damaged)?;
+    let sql = "UPDATE board SET settings = ?2 WHERE id = ?1";
+    change.prepare_cached(sql)?.execute([&settings.id, &json])?;
+    Ok(())
+}
+
+pub(crate) fn show_sprint(
+    change: &Transaction,
+    id: &str,
+    now: Option<&Reference>,
+) -> Result<(), StoreError> {
+    let is_closed = now.is_some_and(|it| it.json["state"] == "closed");
+    let now = now.and_then(|it| Sprint::of(&it.id, &it.name, &it.json));
+    let own_board = now.as_ref().map(|it| it.board.to_string());
+    let open = now.filter(|_| !is_closed);
+    let boards: Vec<String> = {
+        let mut query = change.prepare_cached("SELECT id FROM board")?;
+        let ids = query.query_map([], |row| row.get(0))?;
+        ids.collect::<Result<_, _>>()?
+    };
+    for board in boards {
+        let Some(mut settings) = read_board(change, &board)? else {
+            continue;
+        };
+        let at = settings
+            .sprints
+            .iter()
+            .position(|it| it.id.to_string() == id);
+        // It is one of the closed ones already, so its report and the next name are right before
+        // sync brings the whole list. Sync can have taken it off its own board by now.
+        if is_closed && (at.is_some() || own_board.as_ref() == Some(&board)) {
+            let sql = "INSERT OR IGNORE INTO board_sprint (board, sprint) VALUES (?1, ?2)";
+            change.execute(sql, [&*board, id])?;
+        }
+        match (at, &open) {
+            (Some(at), Some(now)) => settings.sprints[at] = now.clone(),
+            (Some(at), None) => {
+                settings.sprints.remove(at);
+                // The closed ones of this board are different now.
+                let sql = "DELETE FROM setting WHERE name = ?1";
+                change.execute(sql, [format!("{CLOSED_SPRINTS}{board}")])?;
+            }
+            (None, Some(now)) if settings.kind.has_sprints() && now.board.to_string() == board => {
+                settings.sprints.push(now.clone());
+            }
+            _ => continue,
+        }
+        // As Jira orders them.
+        settings.sprints.sort_by_key(|it| !it.active);
+        write_board(change, &settings)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn read_setting(db: &Connection, name: &str) -> Result<Option<String>, StoreError> {

@@ -31,6 +31,7 @@ pub use boundary::Boundary;
 pub use drag::Hand;
 pub(super) use groups::Groups;
 pub use groups::{GroupEvent, WIDTH};
+pub use list::amount;
 pub use row::Editing;
 
 /// The name of a list, with room above it that keeps the lists apart.
