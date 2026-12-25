@@ -26,8 +26,8 @@ use gpui_kit::{
     App, Bounds, Context, CursorStyle, DispatchPhase, DragMoveEvent, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, Image, IntoElement,
     KeyBinding, KeyBindingContextPredicate, ListAlignment, ListOffset, ListSizingBehavior,
-    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput,
-    Point, Render, Role, ScrollHandle, SharedString, Subscription, Task, UTF16Selection, Window,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    Role, ScrollHandle, SharedString, Subscription, Task, UTF16Selection, Window,
     base::TestSupportExt,
     canvas,
     component::{ActiveTheme, input::InputState, scroll::ScrollableElement, v_flex},
@@ -39,7 +39,7 @@ use jirst_core::{
     adf,
     editor::{
         Act, By, Editor, Holder, Mark, NewBlock, Node, Selection, Spot, TableAct, TextKind,
-        TextNode, without_pictures,
+        TextNode, with_new_pictures,
     },
 };
 use serde_json::Value;
@@ -51,6 +51,7 @@ use self::{
     popup::{LinkTo, Popup},
 };
 use crate::{
+    new_files::{self, Added},
     panel::rich_text::Around,
     theme::{ActiveRoles, focus_ring},
     ui::READING,
@@ -241,6 +242,8 @@ pub struct About {
     pub people: Option<Mentionable>,
     /// The pictures of the work item, looked up as in the panel.
     pub pictures: Rc<Around>,
+    /// This person can't add attachments here, so no files either.
+    pub no_files: bool,
     /// The key of the work item that the text is on. Its pictures can't go to another one.
     pub item: Option<String>,
     /// As high as its text, up to half of the window. Otherwise it fills the place it gets.
@@ -254,11 +257,9 @@ pub enum RichTextEvent {
     Save,
     /// Escape.
     Leave,
-    /// Files that were pasted or dropped. They belong where the caret is.
-    #[allow(dead_code, reason = "B31 uploads them")]
+    /// Files that were pasted or dropped, where nothing can take them in: see [`new_files`].
     Files(Vec<PathBuf>),
     /// A picture that was pasted, such as a screenshot.
-    #[allow(dead_code, reason = "B31 uploads it")]
     Picture(Image),
 }
 
@@ -710,17 +711,52 @@ impl RichText {
         let copied = self.editor.copy();
         clipboard::write(&copied.plain, &copied.html, cx);
         cx.set_global(clipboard::LastCopied {
-            copied,
             editor: cx.entity_id(),
             item: self.about.item.clone(),
+            attachments: self.attachments_in(copied.nodes.clone()),
+            copied,
         });
+    }
+
+    /// The attachments of the pictures in here that Jira has, by the id that they have in a text.
+    fn attachments_in(&self, nodes: Vec<Node>) -> HashMap<String, String> {
+        let mut all = HashMap::new();
+        with_new_pictures(nodes, &mut |id, _| {
+            all.extend((self.about.pictures.attachment)(id).map(|it| (id.into(), it)));
+            None
+        });
+        all
+    }
+
+    /// Puts files where the caret is, as pictures when they are.
+    fn take_in(&mut self, event: RichTextEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !new_files::is_on(cx) {
+            return cx.emit(event);
+        }
+        if self.about.no_files {
+            return new_files::say(vec![new_files::NOT_ALLOWED.into()], window, cx);
+        }
+        let (files, mut problems) = new_files::read_all(&event, cx);
+        for Added { id, name, size } in new_files::add(files, &mut problems, cx) {
+            let block = match size {
+                Some((width, height)) => NewBlock::Picture {
+                    media: id,
+                    name,
+                    width,
+                    height,
+                },
+                None => NewBlock::File { media: id, name },
+            };
+            self.act(Act::InsertBlock(block), window, cx);
+        }
+        new_files::say(problems, window, cx);
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.about.plain
             && let Some(files) = clipboard::files(cx)
         {
-            return cx.emit(files);
+            return self.take_in(files, window, cx);
         }
         let (plain, html) = clipboard::read(cx);
         if plain.is_empty() && html.is_none() {
@@ -735,8 +771,14 @@ impl RichText {
                     || own.item.is_some() && own.item == self.about.item;
                 match is_here {
                     true => nodes,
-                    // ponytail: only the name of the file, until B31 brings the file along.
-                    false => without_pictures(nodes),
+                    false => {
+                        let all = own.attachments.clone();
+                        let no_files = self.about.no_files;
+                        with_new_pictures(nodes, &mut |id, name| match no_files {
+                            true => None,
+                            false => new_files::bring(id, name, all.get(id), cx),
+                        })
+                    }
                 }
             }
             None => jirst_core::editor::read_paste(&plain, html.as_deref()),
@@ -1152,7 +1194,7 @@ impl RichText {
         if let Some((spot, upstream)) = nearest {
             self.select(spot, spot, upstream, window, cx);
         }
-        cx.emit(RichTextEvent::Files(files));
+        self.take_in(RichTextEvent::Files(files), window, cx);
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1416,16 +1458,13 @@ impl Render for RichText {
                 }
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            // After a key press GPUI finds nothing under the mouse until the mouse moves, and
-            // files dragged in from another app don't count as that: the drop would be lost.
-            .on_drag_move(|drag: &DragMoveEvent<ExternalPaths>, window, cx| {
-                if window.last_input_was_keyboard() {
-                    let moved = drag.event.clone();
-                    window.defer(cx, move |window, cx| {
-                        window.dispatch_event(PlatformInput::MouseMove(moved), cx);
-                    });
-                }
-            })
+            .on_drag_move(
+                cx.listener(|this, drag: &DragMoveEvent<ExternalPaths>, window, cx| {
+                    let takes = !this.about.plain && !this.about.no_files;
+                    let is_over = new_files::follow(drag, window, cx) && takes;
+                    new_files::set_over(&cx.weak_entity(), is_over, cx);
+                }),
+            )
             .on_drop(cx.listener(Self::drop))
             .relative()
             .w_full()
@@ -1468,6 +1507,10 @@ impl Render for RichText {
             .children(popup)
             .when(focused, |editor| {
                 editor.child(focus_ring(roles.accent_text, cx))
+            })
+            .when(new_files::is_over(&cx.weak_entity(), cx), |editor| {
+                let hint = new_files::drop_hint("drop-in-text", "Drop to put it in the text", cx);
+                editor.child(focus_ring(roles.accent_text, cx)).child(hint)
             })
     }
 }

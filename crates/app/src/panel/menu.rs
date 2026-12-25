@@ -244,6 +244,15 @@ pub fn entries() -> Vec<Entry> {
             run: Shell::choose_link,
             several: None,
         },
+        Entry {
+            name: "Add attachment",
+            group: Group::Change,
+            icon: IconName::Paperclip,
+            key: None,
+            shown: |_, may| may.attach,
+            run: |shell, item, _, cx| shell.choose_files(item, cx),
+            several: None,
+        },
         // The panel has its own way.
         Entry {
             name: CREATE_CHILD,

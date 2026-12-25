@@ -1,5 +1,7 @@
 //! Copying and pasting with formatting, also to and from other programs.
 
+use std::collections::HashMap;
+
 use gpui_kit::{App, ClipboardEntry, ClipboardItem, EntityId, Global};
 use jirst_core::editor::Copied;
 
@@ -11,6 +13,8 @@ pub struct LastCopied {
     /// Where it was copied, because pictures can't go to another work item.
     pub editor: EntityId,
     pub item: Option<String>,
+    /// The attachments of its pictures, by the id that they have in the text.
+    pub attachments: HashMap<String, String>,
 }
 
 impl Global for LastCopied {}

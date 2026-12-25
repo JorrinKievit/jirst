@@ -158,7 +158,7 @@ impl Store {
             EditState::Sending | EditState::Sent => return Ok(false),
             _ if edit.is_moving() => return Ok(false),
             _ if edit.is_create() => create::discard(&saving, edit.item)?,
-            _ if edit.change.is_file() => files::take_back(&saving, &edit)?,
+            _ if edit.change.is_file() => files::take_back(&saving, &edit, false)?,
             // What waited for it can go.
             EditState::Unsure => {}
             _ => drop(undo(&saving, &edit)?),
@@ -582,7 +582,10 @@ impl Store {
                 EditState::Refused { .. } => undo(saving, edit)?,
                 _ => Vec::new(),
             };
-            edit.change = stopped.change.clone();
+            // The app can have made a copy of a file in the meantime.
+            if !edit.change.is_file() {
+                edit.change = stopped.change.clone();
+            }
             (edit.state, edit.may_have_arrived) = (state, false);
             (edit.tries, edit.next_try) = (0, None);
             Ok(keys)
@@ -919,6 +922,7 @@ pub(super) fn add(
     after: &[i64],
 ) -> Result<Option<i64>, EditError> {
     files::fill_in_change(saving, &mut change)?;
+    files::add_new(saving, item, &mut change, now)?;
     if let Some(done) = files::prepare(saving, item, &mut change)? {
         return Ok(done);
     }

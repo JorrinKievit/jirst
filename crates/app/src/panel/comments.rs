@@ -784,6 +784,13 @@ impl Panel {
         Some(writing.editor.read(cx).text(cx))
     }
 
+    /// The same as it would be saved.
+    #[cfg(test)]
+    pub(crate) fn description_document(&self, cx: &App) -> Option<Value> {
+        let writing = self.open.as_ref()?.description.as_ref()?;
+        writing.editor.read(cx).document(cx)
+    }
+
     /// Whether the caret in the description is in sight.
     #[cfg(test)]
     pub(crate) fn sees_caret(&self, cx: &App) -> Option<bool> {

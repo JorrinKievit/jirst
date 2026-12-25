@@ -22,7 +22,7 @@ mod related;
 pub mod rich_text;
 mod tables;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod top;
 mod viewer;
 mod web_links;
@@ -96,7 +96,7 @@ use crate::{
     theme::ActiveRoles,
     ui::{Lozenge, StatusCategory, name, scroll_to},
 };
-use attachments::{Attachment, Transfer};
+use attachments::{Attachment, Looks, SavingAll, Transfer};
 use children::Adding;
 use comments::{Comment, Goal, Order};
 use fields::Field;
@@ -218,6 +218,8 @@ struct Open {
     adding: Option<Adding>,
     /// Its line just opened, and can be out of view.
     reveal_child: Rc<Cell<bool>>,
+    /// The same for a file that someone just added.
+    reveal_file: Rc<Cell<bool>>,
     has_asked_web: bool,
     /// What Jira just answered, until sync stored it.
     heard_web: Option<Vec<WebLink>>,
@@ -316,6 +318,10 @@ pub struct Panel {
     tabs_scroll: ScrollHandle,
     /// Per attachment.
     transfers: HashMap<String, Transfer>,
+    looks: Looks,
+    saving: Option<SavingAll>,
+    /// While someone drags files over the window, whether they are over the panel.
+    files_over: Option<bool>,
     width: Pixels,
     is_full: bool,
     /// Whether there is room for a second column. The main window knows.
@@ -363,7 +369,7 @@ impl Panel {
         questions: Option<Arc<dyn Questions>>,
         cx: &mut Context<Self>,
     ) -> Panel {
-        let setting = |name| {
+        let setting = |name: &str| {
             let copy = copy.store.borrow();
             copy.as_ref()?.setting(name).ok()?
         };
@@ -373,6 +379,7 @@ impl Panel {
         let order = Order::read(setting(comments::ORDER));
         let tab = Tab::read(setting(activity::TAB));
         let is_oldest_first = setting(activity::OLDEST_FIRST).as_deref() == Some("true");
+        let looks = Looks::read(setting);
         let following = cx.observe(&board_area, |this, area, cx| {
             let Some(id) = this.item() else { return };
             // Its cards and the list of sprints can come later than the work item.
@@ -416,6 +423,9 @@ impl Panel {
             is_oldest_first,
             tabs_scroll: ScrollHandle::new(),
             transfers: HashMap::new(),
+            looks,
+            saving: None,
+            files_over: None,
             width,
             is_full,
             is_wide: false,
@@ -521,13 +531,14 @@ impl Panel {
         let pictures = Rc::new(RefCell::new(Pictures::default()));
         let scroll = ScrollHandle::new();
         scroll.set_offset(view.scroll);
-        let looking = pictures.clone();
+        let (looking, behind) = (pictures.clone(), pictures.clone());
         let panel = cx.weak_entity();
         let around = Around {
             picture: Box::new(move |media, _| looking.borrow().of(media)),
             open: Rc::new(move |to, window, cx| {
                 let _ = panel.update(cx, |panel, cx| panel.follow(to, window, cx));
             }),
+            attachment: Box::new(move |id| behind.borrow().attachment_of(id)),
         };
         let item = Viewed::Item(view.id);
         let has_draft = unfinished_description(&self.copy, view.id).is_some();
@@ -558,6 +569,7 @@ impl Panel {
             choosing: None,
             adding: None,
             reveal_child: Rc::default(),
+            reveal_file: Rc::default(),
             has_asked_web: false,
             heard_web: None,
             has_asked_threads: false,
@@ -638,6 +650,7 @@ impl Panel {
         let may = may.unwrap_or_else(|| May {
             edit_all_comments: false,
             delete_all_comments: false,
+            delete_all_attachments: false,
             edit_all_entries: false,
             delete_all_entries: false,
             ..May::everything()
@@ -1153,6 +1166,7 @@ impl Render for Panel {
             let ring = div().absolute().inset_0().border_2();
             ring.border_color(roles.accent_text)
         });
+        let drop_hint = self.drop_hint(window, cx);
         v_flex()
             .id("panel")
             .relative()
@@ -1161,6 +1175,8 @@ impl Render for Panel {
             .test_support()
             .key_context(PANEL)
             .track_focus(&self.focus)
+            .on_drag_move(cx.listener(Self::files_move))
+            .on_drop(cx.listener(Self::drop_files))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if this.scroll_with(&event.keystroke, cx) {
                     cx.stop_propagation();
@@ -1179,5 +1195,6 @@ impl Render for Panel {
             .children(top::lock_editor(self))
             .children(self.drawn_over(cx))
             .children(ring)
+            .children(drop_hint)
     }
 }

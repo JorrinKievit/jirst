@@ -29,8 +29,11 @@ pub(crate) use create::differences;
 pub use create::{NOT_IN_JIRA, NewItem, is_new, new_id, new_key};
 pub use fields::open_sprint;
 pub(crate) use fields::{moved_sprint, subtasks};
-pub use files::{FileFrom, bring_along, new_mark, picture_names, without_waiting};
-pub(crate) use files::{UPLOAD_LIMIT, Upload, pictures_as_names};
+pub use files::{
+    FileFrom, NewFile, bring_along, mark_in, name_in_jira, new_mark, picture_names, waiting_id,
+    without_waiting,
+};
+pub(crate) use files::{UPLOAD_LIMIT, Upload, new_ids};
 pub use lifecycle::MoveTo;
 pub(crate) use lifecycle::{is_deleted, is_hidden};
 pub use many::{MOST_AT_ONCE, Move, shared_fields, shared_moves};
@@ -373,6 +376,7 @@ debug_as!(TimeEntry, it => "TimeEntry({} s)", it.seconds);
 debug_as!(WebLink, it => "WebLink({})", it.id);
 debug_as!(NewItem, it => "NewItem({})", it.space["id"]);
 debug_as!(MoveTo, it => "MoveTo({})", it.space["id"]);
+debug_as!(NewFile, it => "NewFile({} bytes)", it.size);
 debug_as!(FileFrom, it => "{}", match it {
     FileFrom::Kept(_) => "Kept",
     FileFrom::Disk { .. } => "Disk",

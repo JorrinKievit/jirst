@@ -37,6 +37,16 @@ pub(super) fn render(panel: &Panel, content: &Content, cx: &mut Context<Panel>) 
             },
         ))
     });
+    // Without a word, because all of them fit on one line then.
+    let file = may.attach.then(|| {
+        Button::new("add-attachment")
+            .small()
+            .outline()
+            .icon(IconName::Paperclip)
+            .tooltip("Add attachment")
+            .accessibility_label("Add attachment")
+            .on_click(cx.listener(|this, _, _, cx| this.choose_files(cx)))
+    });
     let place = panel.add_at.clone();
     h_flex()
         .flex_wrap()
@@ -45,6 +55,7 @@ pub(super) fn render(panel: &Panel, content: &Content, cx: &mut Context<Panel>) 
         .children(child)
         .children(link)
         .children(web)
+        .children(file)
         .into_any_element()
 }
 

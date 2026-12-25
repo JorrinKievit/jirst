@@ -12,9 +12,7 @@ use gpui_kit::{
         Disableable, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
         dialog::{DialogButtonProps, DialogEntrance},
-        h_flex,
-        notification::Notification,
-        v_flex,
+        h_flex, v_flex,
     },
     div,
     prelude::*,
@@ -34,6 +32,8 @@ use super::pending::{self, acts, is_failing, state_text, trouble};
 use crate::{
     board::BoardArea,
     editor::{self, Mentionable, RichText, RichTextEvent},
+    fields::FormOf,
+    new_files,
     panel::rich_text::Around,
     shell::{LocalCopy, Shell},
     shortcuts,
@@ -290,14 +290,20 @@ impl CommentEditor {
             Purpose::New => "Add a comment…",
             _ => "Type / to insert something",
         };
-        let item = {
+        let (item, space) = {
             let store = about.copy.store.borrow();
-            store.as_ref().and_then(|it| it.key_of(about.item).ok()?)
+            let store = store.as_ref();
+            let key = store.and_then(|it| it.key_of(about.item).ok()?);
+            let now = store.zip(key.as_ref());
+            let now = now.and_then(|(store, key)| store.work_item(key).ok()?);
+            (key, now.and_then(|it| Some(FormOf::of(&it)?.space)))
         };
+        let no_files = space.is_some_and(|it| !new_files::may_attach(&it, &about.copy));
         let looks = editor::About {
             name: name.into(),
             hint: hint.into(),
             pictures: about.pictures.clone(),
+            no_files,
             item,
             grows: true,
             ..editor::About::default()
@@ -314,13 +320,7 @@ impl CommentEditor {
             RichTextEvent::Changed => this.changed(cx),
             RichTextEvent::Save => this.save(window, cx),
             RichTextEvent::Leave => this.leave(window, cx),
-            // ponytail: B31 uploads these.
-            RichTextEvent::Files(_) | RichTextEvent::Picture(_) => {
-                let _ = this.about.shell.update(cx, |shell, cx| {
-                    let text = "Jirst can't add files or pictures here yet";
-                    shell.notify(Notification::info(text), cx);
-                });
-            }
+            RichTextEvent::Files(_) | RichTextEvent::Picture(_) => {}
         });
         let focus = text.focus_handle(cx);
         let coming = cx.on_focus(&focus, window, |this, _, cx| this.set_open(true, cx));
@@ -389,6 +389,12 @@ impl CommentEditor {
     #[cfg(test)]
     pub fn sees_caret(&self, cx: &App) -> bool {
         self.text.read(cx).sees_caret()
+    }
+
+    /// As it would be saved.
+    #[cfg(test)]
+    pub fn document(&self, cx: &App) -> Option<serde_json::Value> {
+        self.text.read(cx).document()
     }
 
     /// The comment that this changes.

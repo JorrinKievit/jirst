@@ -24,6 +24,7 @@ use crate::{
         BoardArea,
         card::{summary, work_type_of},
     },
+    new_files,
     panel::rich_text::Around,
     shell::LocalCopy,
     ui::Priority,
@@ -148,6 +149,7 @@ impl Help {
             time: store.and_then(|it| it.work_time().ok()).unwrap_or_default(),
             week_start: week_start.unwrap_or(Weekday::Mon),
             pictures,
+            no_files: !new_files::may_attach(&about.space, known.copy),
             parents: parents(known.copy, known.board_area, about, levels),
             ..Help::default()
         }

@@ -12,6 +12,7 @@ use jirst_core::{
     adf::{Block, Media, media_in},
     api::ApiError,
     ask::Questions,
+    edits::mark_in,
     files::Files,
     session::Session,
 };
@@ -23,7 +24,7 @@ use super::{
     comments,
     rich_text::Picture,
 };
-use crate::shell::Reader;
+use crate::{new_files::is_waiting, shell::Reader};
 
 /// How many are fetched at the same time.
 const LANES: usize = 4;
@@ -58,11 +59,8 @@ impl Pictures {
         file.cloned().unwrap_or(Picture::Loading)
     }
 
-    pub(super) fn attachment(&self, media: &Media) -> Option<&String> {
-        self.attachments
-            .get(media.media_id.as_ref()?)?
-            .as_ref()
-            .ok()
+    pub(super) fn attachment_of(&self, media: &str) -> Option<String> {
+        self.attachments.get(media)?.clone().ok()
     }
 
     /// Whether to get this file: not when it is here or on its way.
@@ -128,14 +126,16 @@ pub(crate) fn why_not(error: &ApiError) -> SharedString {
 /// The attachment with the name of this picture, if there is one and no other with that name.
 fn by_name<'a>(media: &Media, all: &'a [Attachment]) -> Option<&'a Attachment> {
     let name = media.name.as_ref()?;
-    let mut named = all.iter().filter(|it| *it.name == **name);
+    let in_jira = all.iter().filter(|it| !is_waiting(&it.id));
+    let mut named = in_jira.filter(|it| *it.name == **name);
     named.next().filter(|_| named.next().is_none())
 }
 
-/// The ids of the pictures in a text, in order.
+/// The ids of the pictures in a text, in order. Not of those that Jira doesn't have yet.
 fn ids_in(blocks: &[Block]) -> Vec<String> {
-    let media = media_in(blocks).into_iter();
-    media.filter_map(|media| media.media_id.clone()).collect()
+    let ids = media_in(blocks).into_iter();
+    let ids = ids.filter_map(|media| media.media_id.clone());
+    ids.filter(|id| mark_in(id).is_none()).collect()
 }
 
 /// A text with pictures that no name tells anything about.
@@ -187,7 +187,10 @@ impl Panel {
         let mut find = |pictures: &mut Pictures, blocks: &[Block]| {
             let media = media_in(blocks);
             for media in &media {
-                let Some(id) = &media.media_id else { continue };
+                let id = media.media_id.as_ref();
+                let Some(id) = id.filter(|id| mark_in(id).is_none()) else {
+                    continue;
+                };
                 if let Some(found) = by_name(media, &content.attachments) {
                     // Unless Jira itself said which one it is.
                     if !matches!(pictures.attachments.get(id), Some(Ok(_))) {
@@ -217,7 +220,7 @@ impl Panel {
             }
         }
         let attachments = content.attachments.iter().take(open.view.attachments);
-        let previews = attachments.filter(|it| it.has_preview);
+        let previews = attachments.filter(|it| it.has_preview && !is_waiting(&it.id));
         files.extend(previews.map(|it| (it.id.clone(), true)));
         let has_replies = {
             let ids = content.comments.iter().map(|it| &it.id);
@@ -249,7 +252,7 @@ impl Panel {
         let Some(content) = &open.content else { return };
         let mut queue = VecDeque::new();
         let mut seen = HashSet::new();
-        for file in files {
+        for file in files.into_iter().filter(|it| !is_waiting(&it.0)) {
             let mut pictures = open.pictures.borrow_mut();
             if !pictures.has_to_get(&file, also_failed) || !seen.insert(file.clone()) {
                 continue;

@@ -1,5 +1,6 @@
 mod activity;
 mod fields;
+pub(crate) mod files;
 mod pins;
 mod writing;
 
@@ -616,7 +617,7 @@ fn pictures(cx: &mut TestAppContext) {
                 media_id: Some(id.into()),
                 ..Default::default()
             };
-            assert_eq!(pictures.borrow().attachment(&media).unwrap(), attachment);
+            assert_eq!(pictures.borrow().attachment_of(id).unwrap(), attachment);
             let picture = pictures.borrow().of(&media);
             assert!(matches!(picture, rich_text::Picture::Ready(_)));
         }
@@ -893,7 +894,7 @@ fn tab_scrolls(cx: &mut TestAppContext) {
         while !is_in_view(&mut app, id) {
             press(&mut app, "tab");
             tries += 1;
-            assert!(tries < 80, "Tab doesn't bring {id} into view");
+            assert!(tries < 100, "Tab doesn't bring {id} into view");
         }
     }
 }

@@ -1108,13 +1108,13 @@ fn a_file_no_text_needs() {
     let comment = s.id_of(|it| matches!(it, Change::AddComment { .. }));
     assert!(s.syncer.store.discard_edit(comment).unwrap());
     assert_eq!(s.shown_files(), ["c.png", "normal.txt"]);
-    // An editor that puts it back has only its name left.
+    // An editor can put it back.
     let text = doc(&[words("Without"), waits(&marks[0], "a.png")]);
     s.add(1, describe(doc(&[words("Without")]), text));
     s.send_all();
-    let text = s.fake.get_item(1)["fields"]["description"].clone();
-    assert_eq!(text, doc(&[words("Without"), words("a.png")]));
-    assert_eq!(s.names(1), ["c.png", "normal.txt"]);
+    let text = s.fake.get_item(1)["fields"]["description"].to_string();
+    assert!(text.contains(&s.media(1, "a.png")), "{text}");
+    assert_eq!(s.names(1), ["c.png", "normal.txt", "a.png"]);
 }
 
 #[test]
@@ -1303,4 +1303,212 @@ fn names_never_in_debug() {
         }
     );
     assert!(!text.contains("Made-up"), "{text}");
+}
+
+impl Setup {
+    /// What the app does after someone adds a file from the disk.
+    fn copy(&mut self, from: &FileFrom, size: u64) -> i64 {
+        let bytes = from.read_to_keep(size).unwrap().unwrap();
+        let kept = self.syncer.files.as_mut().unwrap().keep(&bytes).unwrap();
+        self.syncer.store.file_is_kept(from, kept).unwrap();
+        kept
+    }
+
+    /// A file that waits for a text with its mark.
+    fn new_file(&mut self, name: &str, bytes: &str) -> String {
+        let mark = new_mark();
+        let file = NewFile {
+            name: name.into(),
+            size: bytes.len() as u64,
+            from: FileFrom::Kept(self.keep(bytes)),
+        };
+        self.syncer.store.add_new_file(&mark, &file).unwrap();
+        mark
+    }
+}
+
+#[test]
+fn new_file_goes_with_its_text() {
+    let mut s = setup();
+    let mark = s.new_file("a.png", "one");
+    assert!(s.edits().is_empty());
+    let body = doc(&[words("Look"), waits(&mark, "a.png")]);
+    s.add(1, Change::AddComment { body: body.clone() });
+    assert_eq!(s.shown_files(), ["a.png"]);
+    // The same comment on another work item, which needs a file of its own.
+    s.add(2, Change::AddComment { body });
+    assert_eq!(s.edits().len(), 4);
+    s.send_all();
+    assert!(s.edits().is_empty(), "{:?}", s.states());
+    for item in [1, 2] {
+        assert_eq!(s.names(item), ["a.png"]);
+        let media = s.media(item, "a.png");
+        let comments = s.fake.get_item(item)["fields"]["comment"].to_string();
+        assert!(comments.contains(&media), "{comments}");
+    }
+    s.no_mark_was_sent();
+}
+
+#[test]
+fn new_file_goes_with_a_new_work_item() {
+    let mut s = setup();
+    let mark = s.new_file("a.png", "one");
+    let id = new_id();
+    let text = doc(&[words("Look"), waits(&mark, "a.png")]);
+    s.chain(id, vec![Change::Create(new_one(text))]);
+    s.send_all();
+    assert!(s.edits().is_empty(), "{:?}", s.states());
+    let text = s.description();
+    assert!(text.contains("media of a.png"), "{text}");
+    s.no_mark_was_sent();
+}
+
+#[test]
+fn new_file_stays_with_a_draft() {
+    let mut s = setup();
+    let (used, lost) = (s.new_file("a.png", "one"), s.new_file("b.png", "two"));
+    let draft = Draft::Document(doc(&[waits(&used, "a.png")]));
+    let store = &mut s.syncer.store;
+    store.set_draft(1, "comment", Some(&draft)).unwrap();
+    s.start_files();
+    let store = &s.syncer.store;
+    assert_eq!(store.new_file(&used).unwrap().unwrap().name, "a.png");
+    assert!(store.new_file(&lost).unwrap().is_none());
+    assert_eq!(s.kept_files(), 1);
+    s.syncer.store.set_setting(UPLOAD_LIMIT, "2").unwrap();
+    let file = s.syncer.store.new_file(&used).unwrap().unwrap();
+    let added = s.syncer.store.add_new_file("large", &file);
+    assert!(matches!(added, Err(EditError::TooLarge(2))));
+}
+
+#[test]
+fn original_can_go_once_it_is_kept() {
+    let mut s = setup();
+    let path = s.path.with_file_name("a.png");
+    std::fs::write(&path, "one").unwrap();
+    let (size, from) = FileFrom::on_disk(&path).unwrap();
+    let file = NewFile {
+        name: "a.png".into(),
+        size,
+        from: from.clone(),
+    };
+    s.syncer.store.add_new_file("mark", &file).unwrap();
+    s.add(
+        1,
+        Change::AddFile {
+            name: "a.png".into(),
+            size,
+            from: from.clone(),
+            mark: None,
+        },
+    );
+    let kept = s.copy(&from, size);
+    std::fs::remove_file(&path).unwrap();
+    assert!(from.read_to_keep(size).is_err());
+    let file = s.syncer.store.new_file("mark").unwrap().unwrap();
+    assert!(file.from == FileFrom::Kept(kept));
+    s.send_all();
+    assert_eq!(s.fake.files(1), [("a.png".into(), "one".into())]);
+}
+
+#[test]
+fn original_can_go_during_the_upload() {
+    let mut s = setup();
+    let path = s.path.with_file_name("film.mp4");
+    std::fs::write(&path, vec![b'a'; 12 << 20]).unwrap();
+    let (size, from) = FileFrom::on_disk(&path).unwrap();
+    s.fake.set_pace(Duration::from_millis(3));
+    let change = Change::AddFile {
+        name: "film.mp4".into(),
+        size,
+        from: from.clone(),
+        mark: None,
+    };
+    s.add(1, change);
+    s.send().unwrap();
+    assert!(s.syncer.upload.is_some());
+    s.copy(&from, size);
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    s.send_all();
+    assert!(s.edits().is_empty(), "{:?}", s.states());
+    assert_eq!(s.names(1), ["film.mp4"]);
+    assert_eq!(s.kept_files(), 0);
+}
+
+#[test]
+fn copy_stays_when_jira_refuses_the_file() {
+    let mut s = setup();
+    let path = s.path.with_file_name("a.txt");
+    std::fs::write(&path, "one").unwrap();
+    let (size, from) = FileFrom::on_disk(&path).unwrap();
+    let change = Change::AddFile {
+        name: "a.txt".into(),
+        size,
+        from: from.clone(),
+        mark: None,
+    };
+    s.add(1, change);
+    let old = s.edits()[0].clone();
+    let kept = s.copy(&from, size);
+    let reason = "No".to_string();
+    let state = EditState::Refused { reason };
+    s.syncer.store.stop_edit(&old, state).unwrap();
+    let now = s.edits()[0].change.clone();
+    assert!(matches!(now, Change::AddFile { from: FileFrom::Kept(id), .. } if id == kept));
+}
+
+#[test]
+fn a_cut_picture_can_go_in_another_text() {
+    for has_row in [true, false] {
+        cut_and_paste(has_row);
+    }
+}
+
+/// A clone adds the files of its pictures itself, and no text brings them along.
+fn cut_and_paste(has_row: bool) {
+    let mut s = setup();
+    let mark = match has_row {
+        true => s.new_file("a.png", "one"),
+        false => new_mark(),
+    };
+    let with = doc(&[words("Look"), waits(&mark, "a.png")]);
+    let without = doc(&[words("Look")]);
+    let text = describe(Value::Null, with.clone());
+    match has_row {
+        true => s.add(1, text),
+        false => {
+            let file = s.file("a.png", "one", Some(&mark));
+            s.chain(1, vec![file, text]);
+        }
+    }
+    s.add(1, describe(Value::Null, without));
+    assert!(s.shown_files().is_empty());
+    s.add(1, Change::AddComment { body: with });
+    assert_eq!(s.shown_files(), ["a.png"]);
+    s.send_all();
+    assert!(s.edits().is_empty(), "{:?}", s.states());
+    let media = s.media(1, "a.png");
+    let comments = s.fake.get_item(1)["fields"]["comment"].to_string();
+    assert!(comments.contains(&media), "{comments}");
+}
+
+#[test]
+fn progress_is_told() {
+    let mut s = setup();
+    let (events, told) = async_channel::unbounded();
+    s.syncer.events = events;
+    let file = s.file("a.txt", &"x".repeat(1 << 20), None);
+    s.add(1, file);
+    let id = s.edits()[0].id;
+    s.send_all();
+    let told: Vec<u8> = std::iter::from_fn(|| told.try_recv().ok())
+        .filter_map(|event| match event {
+            SyncEvent::Uploading { edit, percent } if edit == id => Some(percent),
+            _ => None,
+        })
+        .collect();
+    assert!(told.is_sorted() && told.len() > 3, "{told:?}");
+    assert_eq!(told.last(), Some(&99));
 }

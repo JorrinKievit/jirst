@@ -72,6 +72,7 @@ actions!(
         ScrollEarlier,
         ScrollLater,
         OpenBar,
+        PasteFiles,
     ]
 );
 
@@ -233,6 +234,13 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::AlsoWhileTyping,
             keys: &["escape"],
             action: || Box::new(Close),
+        },
+        Shortcut {
+            name: "Attach what you copied",
+            group: Everywhere,
+            place: Place::Main,
+            keys: &["ctrl-v"],
+            action: || Box::new(PasteFiles),
         },
         Shortcut {
             name: "Next board",

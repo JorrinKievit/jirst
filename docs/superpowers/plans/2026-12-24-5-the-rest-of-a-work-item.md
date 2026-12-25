@@ -45,6 +45,7 @@ Measured on the test site on 2026-12-24.
 - Jira finds the type of a file itself, whatever the upload says.
 - An upload of which only the answer is lost is in the list of files right after. One that is cut off halfway never shows up.
 - The answer to `GET /rest/api/3/attachment/content/{id}` is a documented 303. Its `Location` holds the media id that a picture in a text needs (plan 4). Atlassian doesn't document how that address is built.
+- `/secure/attachment/{id}/{name}` opens a file in the browser. Jira only looks at the id, so the name can be anything.
 
 **Links**
 
@@ -293,6 +294,8 @@ An archived work item stays in the local copy without facts: `Store::work_item` 
 **Interfaces:**
 - Consumes: `AddFile`, `RemoveFile`, `Files::keep`, `new_mark`, `bring_along`, `RichTextEvent::{Files, Picture}`, `Files`, `safe_name`, `may_open`.
 - Produces: `Shell::attach(&mut self, item: u64, files: Vec<PathBuf>, cx: &mut Context<Self>)`.
+
+A file in a text that nobody saved yet has no edit. The local copy keeps it in the table `new_file`, by its mark: `Store::add_new_file(mark, &NewFile)`. Saving a text adds the edits for its marks by itself, so every editor can take files without knowing about uploads. `Store::file_is_kept` puts the copy in place of the original once that is made, because copying 100 MB takes too long for the screen. Sync tells how far a file is with `SyncEvent::Uploading { edit, percent }`.
 
 Skills: `emil-gestures` for dropping, `emil-interaction-details`, `emil-break-ui`.
 

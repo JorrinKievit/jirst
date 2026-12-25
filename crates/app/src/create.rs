@@ -14,13 +14,13 @@ use std::{
 
 use chrono::Utc;
 use gpui_kit::{
-    App, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, IntoElement, KeyBinding,
-    Pixels, Render, Role, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
-    actions,
+    App, Context, DragMoveEvent, Entity, EntityId, ExternalPaths, FocusHandle, Focusable,
+    FontWeight, IntoElement, KeyBinding, Pixels, Render, Role, ScrollHandle, SharedString,
+    Subscription, Task, WeakEntity, Window, actions,
     assets::IconName,
     base::{ElementExt, TestSupportExt},
     component::{
-        Disableable, Icon, Sizable, WindowExt,
+        ActiveTheme, Disableable, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
         checkbox::Checkbox,
         dialog::{DialogButtonProps, DialogEntrance},
@@ -52,11 +52,15 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     board::card::shown_key,
-    edit::{ask, note, why},
+    edit::{ask, attach::add_change, note, why},
+    editor::{RichTextEvent, clipboard},
     fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, can_edit},
+    new_files,
+    panel::attachments::{preview, size_text},
     shell::Shell,
+    shortcuts::PasteFiles,
     theme::ActiveRoles,
-    ui::problem,
+    ui::{name as cut_off, problem},
 };
 
 /// What is in the dialog while it isn't created, as [`Draft`].
@@ -81,6 +85,7 @@ actions!(
 pub fn init(cx: &mut App) {
     let bind = |form| KeyBinding::new("ctrl-enter", Send, Some(form));
     cx.bind_keys(["CreateForm", "LogTime", "ShareForm"].map(bind));
+    cx.bind_keys([KeyBinding::new("ctrl-v", PasteFiles, Some("CreateForm"))]);
 }
 
 pub(crate) fn last_type(space: &str) -> String {
@@ -124,6 +129,10 @@ struct Draft {
     /// Why it did.
     reason: Option<String>,
     another: bool,
+    /// The ids of the files that go along. Those of a new work item that Jira refused are in line
+    /// already, and have the id of an attachment that waits.
+    #[serde(default)]
+    files: Vec<String>,
 }
 
 enum State {
@@ -152,6 +161,9 @@ pub struct CreateForm {
     draft: Draft,
     /// What nobody filled in themselves.
     start: Map<String, Value>,
+    start_files: Vec<String>,
+    /// While someone drags files over the window, whether they are over the dialog.
+    files_over: Option<bool>,
     /// Or else it's in the bar.
     pub(crate) is_open: bool,
     /// It was put away with the mouse, so the bar comes in with a movement.
@@ -357,7 +369,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let shell = cx.weak_entity();
+        let files = draft.files.clone();
         let form = cx.new(|cx| CreateForm::new(shell, draft, start, cx));
+        form.update(cx, |form, _| form.start_files = files);
         self.creating = Some(form.clone());
         self.open_create(&form, window, cx);
     }
@@ -392,6 +406,11 @@ impl Shell {
             status: new.chosen.then_some(new.status),
             item: Some(edit.item),
             reason,
+            files: self
+                .files_of_new(edit.item)
+                .into_iter()
+                .map(|it| it.0)
+                .collect(),
             ..Draft::default()
         };
         self.start_create(draft, new.fields, window, cx);
@@ -704,6 +723,8 @@ impl CreateForm {
             shell,
             draft,
             start,
+            start_files: Vec::new(),
+            files_over: None,
             is_open: false,
             slides: false,
             state: State::Asking,
@@ -769,12 +790,17 @@ impl CreateForm {
 
     /// After [`CreateForm::collect`].
     fn is_worth_keeping(&self) -> bool {
-        !self.is_open || self.draft.fields != self.start
+        !self.is_open || self.draft.fields != self.start || self.has_other_files()
+    }
+
+    fn has_other_files(&self) -> bool {
+        self.draft.files != self.start_files
     }
 
     fn is_filled_in(&self, cx: &App) -> bool {
         let mut rows = self.rows.iter();
-        self.draft.fields != self.start || rows.any(|row| row.editor.read(cx).is_changed(cx))
+        let is_other = self.draft.fields != self.start || self.has_other_files();
+        is_other || rows.any(|row| row.editor.read(cx).is_changed(cx))
     }
 
     fn save_soon(&mut self, cx: &mut Context<Self>) {
@@ -1307,6 +1333,15 @@ impl CreateForm {
             .ok_or("Jirst doesn't know which status it gets")?;
         let work_type = self.types.iter().find(|it| *it.id == self.draft.work_type);
         let work_type = work_type.ok_or("Choose a work type")?;
+        let files = &self.draft.files;
+        if !files.is_empty() && !self.may_attach(cx) {
+            return Err("You can't add attachments in this space. Remove them first".into());
+        }
+        let is_gone =
+            |id: &&String| !new_files::is_waiting(id) && new_files::file(id, cx).is_none();
+        if files.iter().any(|id| is_gone(&id)) {
+            return Err("An attachment isn't there any more. Remove it first".into());
+        }
         let draft = self.draft.clone();
         let is_subtask = self.place_is_subtask(cx).unwrap_or_default();
         shell.update(cx, |shell, cx| {
@@ -1321,9 +1356,15 @@ impl CreateForm {
             };
             let last = last_type(&draft.space);
             if let Some(id) = draft.item {
-                return shell.change_new(id, new, cx).map(|()| id);
+                return shell.change_new(id, new, &draft.files, cx).map(|()| id);
             }
             let mut then = draft.then;
+            let files = draft.files.iter().filter_map(|it| new_files::file(it, cx));
+            then.extend(files.map(|file| Step {
+                item: 0,
+                change: add_change(&file),
+                after: Vec::new(),
+            }));
             if !is_subtask {
                 then.extend(shell.sprint_after(&draft.fields, form, cx));
             }
@@ -1351,6 +1392,8 @@ impl CreateForm {
             // The next one starts with what is left.
             self.rows.clear();
             self.start = self.draft.fields.clone();
+            self.draft.files.clear();
+            self.start_files.clear();
             self.problem = None;
             self.wants_summary = true;
             self.show_rows(window, cx);
@@ -1415,14 +1458,48 @@ impl CreateForm {
 }
 
 impl Shell {
-    /// Sends a refused new work item again, with other answers.
-    fn change_new(&mut self, id: u64, new: NewItem, cx: &mut Context<Self>) -> Result<(), String> {
+    /// The files that go after a new work item, by the id and name of their attachment. Without
+    /// the pictures in its texts.
+    fn files_of_new(&self, item: u64) -> Vec<(String, String)> {
+        let store = self.copy.store.borrow();
+        let edits = store.as_ref().and_then(|it| it.edits().ok());
+        let edits = edits.into_iter().flatten().filter(|it| it.item == item);
+        let files = edits.filter_map(|edit| match edit.change {
+            Change::AddFile {
+                name, mark: None, ..
+            } => Some((format!("edit-{}", edit.id), name)),
+            _ => None,
+        });
+        files.collect()
+    }
+
+    /// Sends a refused new work item again, with other answers and these files.
+    fn change_new(
+        &mut self,
+        id: u64,
+        new: NewItem,
+        files: &[String],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let edit = self.create_of(id).map(|it| it.id);
+        let gone = self.files_of_new(id).into_iter();
+        let gone = gone.filter(|(file, _)| !files.contains(file));
+        let gone = gone.map(|(id, name)| Change::RemoveFile { id, name });
+        let added = files.iter().filter(|it| !new_files::is_waiting(it));
+        let added = added.filter_map(|it| new_files::file(it, cx));
+        let changes: Vec<_> = gone.chain(added.map(|it| add_change(&it))).collect();
+        let now = Utc::now();
         let done = match self.copy.store.borrow_mut().as_mut() {
-            Some(store) => store.change_new(id, new).and_then(|()| match edit {
-                Some(edit) => store.retry_edit(edit, None),
-                None => Err(EditError::Gone),
-            }),
+            Some(store) => {
+                let change = || {
+                    store.change_new(id, new)?;
+                    for change in changes {
+                        store.add_edit(id, change, now)?;
+                    }
+                    store.retry_edit(edit.ok_or(EditError::Gone)?, None)
+                };
+                change()
+            }
             None => return Err("Jirst is closing".into()),
         };
         done.map_err(|error| match error {
@@ -1522,6 +1599,105 @@ impl CreateForm {
         Some(area.names()?.work_type(&self.draft.work_type)?.is_subtask)
     }
 
+    /// Whether files can go along, as far as anyone knows.
+    fn may_attach(&self, cx: &App) -> bool {
+        let Some(shell) = self.shell.upgrade() else {
+            return false;
+        };
+        new_files::may_attach(&self.draft.space, &shell.read(cx).copy)
+    }
+
+    fn take_files(&mut self, files: &RichTextEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, State::Ready) {
+            let problem = "The form isn't here yet. Add your files once it is";
+            return new_files::say(vec![problem.into()], window, cx);
+        }
+        if !self.may_attach(cx) {
+            return new_files::say(vec![new_files::NOT_ALLOWED.into()], window, cx);
+        }
+        let (files, mut problems) = new_files::read_all(files, cx);
+        let added = new_files::add(files, &mut problems, cx);
+        if !added.is_empty() {
+            // They are the last field, and would come in out of sight.
+            self.scroll.scroll_to_bottom();
+        }
+        self.draft.files.extend(added.into_iter().map(|it| it.id));
+        new_files::say(problems, window, cx);
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    /// The files that go along.
+    fn files(&self, cx: &mut Context<Self>) -> form::Field {
+        let rows = self.draft.files.iter().map(|id| {
+            let known = new_files::about(id, cx);
+            let (name, bytes) = known.unwrap_or(("Missing file".into(), 0));
+            let look = new_files::picture(id, cx);
+            let remove = {
+                let id = id.clone();
+                Button::new(SharedString::from(format!("remove-{id}")))
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::X).text_color(cx.roles().text_muted))
+                    .tooltip("Remove")
+                    .accessibility_label(format!("Remove {name}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.draft.files.retain(|it| *it != id);
+                        this.save_soon(cx);
+                        cx.notify();
+                    }))
+            };
+            let words = h_flex()
+                .id(SharedString::from(format!("new-{id}")))
+                .role(Role::ListItem)
+                .aria_label(format!("{name}, {}", size_text(bytes)))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .gap_2p5()
+                .child(
+                    preview(&look, new_files::is_picture(&name), cx)
+                        .w_12()
+                        .h_9(),
+                )
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .text_sm()
+                        .child(cut_off("name", name.clone()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.roles().text_muted)
+                                .child(size_text(bytes)),
+                        ),
+                );
+            h_flex().gap_1().child(words).child(remove)
+        });
+        let rows: Vec<_> = rows.collect();
+        let choose = Button::new("attach-new")
+            .small()
+            .outline()
+            .icon(IconName::Paperclip)
+            .label("Add attachment")
+            .on_click(cx.listener(|_, _, window, cx| {
+                let choosing = new_files::choose(cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    let files = RichTextEvent::Files(choosing.await);
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.take_files(&files, window, cx);
+                    });
+                })
+                .detach();
+            }));
+        let content = v_flex().gap_2().items_start();
+        let list = v_flex().w_full().gap_1().children(rows);
+        let content = content
+            .when(!self.draft.files.is_empty(), |it| it.child(list))
+            .child(choose);
+        form::field().label("Attachments").child(content)
+    }
+
     fn body(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         match &self.state {
             State::Asking => div()
@@ -1586,6 +1762,9 @@ impl CreateForm {
                         .required(row.field.required)
                         .child(editor)
                 });
+                // Also those from before someone chose a space where they can't go.
+                let has_files = self.may_attach(cx) || !self.draft.files.is_empty();
+                let files = has_files.then(|| self.files(cx));
                 let fields = v_flex()
                     .id("fields")
                     // What is around it takes about 350.
@@ -1594,7 +1773,7 @@ impl CreateForm {
                     .p_1()
                     // The scrollbar is beside the fields.
                     .pr_4()
-                    .child(form::v_form().children(rows))
+                    .child(form::v_form().children(rows).children(files))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll);
                 let height = self.height.clone();
@@ -1696,16 +1875,52 @@ impl Render for CreateForm {
             .label("Create")
             .disabled(!self.can_send())
             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
+        if !cx.has_active_drag() {
+            self.files_over = None;
+        }
+        let lands = is_ready && self.may_attach(cx) && !new_files::is_over_text(cx);
+        let is_over = self.files_over.filter(|_| lands);
+        let drop_hint = is_over.map(|_| new_files::drop_hint("drop-in-form", "Drop to attach", cx));
+        let edge = is_over.filter(|it| *it).map(|_| {
+            let edge = div().absolute().inset(px(-8.)).rounded(cx.theme().radius);
+            edge.border_2().border_color(cx.roles().accent_text)
+        });
         v_flex()
             .id("create-form")
             .key_context("CreateForm")
             .test_support()
             .track_focus(&self.focus)
+            .relative()
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(window, cx)))
+            .on_action(cx.listener(
+                |this, _: &PasteFiles, window, cx| match clipboard::files(cx) {
+                    Some(files) => this.take_files(&files, window, cx),
+                    None => cx.propagate(),
+                },
+            ))
+            .on_drag_move(
+                cx.listener(|this, drag: &DragMoveEvent<ExternalPaths>, window, cx| {
+                    let is_over = Some(new_files::follow(drag, window, cx));
+                    if this.files_over != is_over {
+                        this.files_over = is_over;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                let files = RichTextEvent::Files(files.paths().to_vec());
+                this.take_files(&files, window, cx);
+            }))
             .gap_4()
             .child(selectors)
             .children(misfits)
-            .child(self.body(window, cx))
+            // Above the buttons.
+            .child(
+                div()
+                    .relative()
+                    .child(self.body(window, cx))
+                    .children(drop_hint),
+            )
             .children(self.problem.clone().map(|text| {
                 let line = problem(text.clone(), cx).id("problem").role(Role::Alert);
                 line.aria_label(text).test_support()
@@ -1724,5 +1939,6 @@ impl Render for CreateForm {
                     .child(minimize)
                     .child(send),
             )
+            .children(edge)
     }
 }

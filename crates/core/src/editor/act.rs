@@ -993,6 +993,11 @@ impl Editor {
                 }
                 picture(attrs)
             }
+            NewBlock::File { media, name } => {
+                let attrs = json!({"type": "file", "id": media, "collection": "", "alt": name});
+                let media = json!({"type": "media", "attrs": attrs});
+                Node::whole(json!({"type": "mediaGroup", "content": [media]}))
+            }
         };
         if !self.can_put(node.name()) {
             return;

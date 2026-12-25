@@ -85,7 +85,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F040 | Create a work item or sub-task | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-work-item-and-a-subtask/) |
 | F041 | Edit summary and description | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/update-a-work-items-details/) |
 | F042 | Edit all other fields | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/update-a-work-items-details/) |
-| F043 | Upload and delete attachments | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/add-an-attachment-to-an-issue/) |
+| F043 | Upload and delete attachments | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/add-an-attachment-to-an-issue/) |
 | F044 | View child items and links | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
 | F045 | Link work items | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
 | F046 | Web links | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
@@ -112,7 +112,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F065 | Synced blocks and block templates | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-manage-synced-blocks/) |
 | F129 | Reply in a comment's thread | 2 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F130 | Reactions on comments | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
-| F131 | Download all attachments | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |
+| F131 | Download all attachments | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |
 | F133 | Split a work item | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-work-item-and-a-subtask/) |
 | F134 | Rename an attachment | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/add-an-attachment-to-an-issue/) |
 | F135 | Edit and delete comments of others | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |

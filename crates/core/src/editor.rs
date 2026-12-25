@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 pub use self::{
     act::web_address,
     line::{ATOM, Atom, Line, Span},
-    paste::{Copied, read_paste, without_pictures},
+    paste::{Copied, read_paste, with_new_pictures},
     table::{Area, Grid},
     tree::{Holder, HolderNode, Node, TextKind, TextNode, WholeNode},
 };
@@ -148,6 +148,11 @@ pub enum NewBlock {
         name: String,
         width: u32,
         height: u32,
+    },
+    /// Another file of this work item, by the same two.
+    File {
+        media: String,
+        name: String,
     },
 }
 

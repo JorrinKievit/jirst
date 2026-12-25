@@ -380,6 +380,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Back: Alt+Left",
         "Forward: Alt+Right",
         "Close what is on top: Esc",
+        "Attach what you copied: Ctrl+V",
         "Next board: Down",
         "Previous board: Up",
         "First board: Home",
@@ -438,7 +439,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 33 + editor);
+    assert_eq!(labels(&mut app).len(), 34 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {

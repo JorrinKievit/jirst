@@ -120,6 +120,8 @@ pub struct Help {
     pub is_cell: bool,
     pub dates: DateStyle,
     pub pictures: Rc<Around>,
+    /// This person can't add attachments in the space.
+    pub no_files: bool,
 }
 
 impl Default for Help {
@@ -141,6 +143,7 @@ impl Default for Help {
             is_cell: false,
             dates: DateStyle::of_system(),
             pictures: Rc::default(),
+            no_files: false,
         }
     }
 }
@@ -607,6 +610,7 @@ impl FieldEditor {
                     plain: false,
                     people: people::mentionable(&place),
                     pictures: place.help.pictures.clone(),
+                    no_files: place.help.no_files,
                     item: place.item.clone(),
                     grows: false,
                 };

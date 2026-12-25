@@ -193,6 +193,22 @@ fn remove(path: &Path) -> io::Result<()> {
     removed
 }
 
+/// Makes a folder for several files, under a name that isn't taken yet.
+pub fn new_folder(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    let name = safe_name(name);
+    let mut path = dir.join(&name);
+    let mut number = 0;
+    loop {
+        match fs::create_dir(&path) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                number += 1;
+                path = dir.join(format!("{name} ({number})"));
+            }
+            made => return made.map(|()| path),
+        }
+    }
+}
+
 /// Saves a file for the person, under a name that isn't taken yet.
 pub fn save(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     let name = safe_name(name);

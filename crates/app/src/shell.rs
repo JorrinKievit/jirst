@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, PoisonError, RwLock},
     time::Duration,
 };
 
@@ -51,7 +51,7 @@ use crate::{
     board::{BoardArea, BoardEvent, End, Step, board_url},
     create::{CreateForm, Start, dock},
     edit::Editing,
-    filters,
+    filters, new_files,
     panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST, pictures},
     reports::Source,
     screens::{Screen, Screens},
@@ -59,10 +59,10 @@ use crate::{
     shortcuts::{
         self, Assign, AssignToMe, Back, CardMenu, Close, Comment, Create, EditDescription,
         EditLabels, FirstRow, Forward, LastRow, LogTime, MoveToBottom, MoveToTop, NextCard,
-        NextColumn, NextPage, OpenCard, OpenRow, PreviousCard, PreviousColumn, PreviousPage,
-        RowDown, RowUp, SIDEBAR, SelectNext, SelectPrevious, ShowFilters, ShowPalette,
-        ShowShortcuts, ShowToday, StarBoard, Today, ToggleEpics, ToggleSidebar, ToggleVersions,
-        ToggleWatch, ZoomMonths, ZoomPeriod, ZoomQuarters, ZoomWeeks, ZoomYears,
+        NextColumn, NextPage, OpenCard, OpenRow, PasteFiles, PreviousCard, PreviousColumn,
+        PreviousPage, RowDown, RowUp, SIDEBAR, SelectNext, SelectPrevious, ShowFilters,
+        ShowPalette, ShowShortcuts, ShowToday, StarBoard, Today, ToggleEpics, ToggleSidebar,
+        ToggleVersions, ToggleWatch, ZoomMonths, ZoomPeriod, ZoomQuarters, ZoomWeeks, ZoomYears,
     },
     theme::{ActiveRoles, Appearance, ring},
     timeline::Timeline,
@@ -101,9 +101,9 @@ pub struct LocalCopy {
     reader: Reader,
 }
 
-/// Lets a background thread read the local copy. Holds whether it is closed.
+/// Lets background threads read the local copy, several at once. Holds whether it is closed.
 #[derive(Clone, Default)]
-pub struct Reader(Arc<Mutex<bool>>);
+pub struct Reader(Arc<RwLock<bool>>);
 
 impl LocalCopy {
     fn new(store: Store) -> LocalCopy {
@@ -142,7 +142,11 @@ impl LocalCopy {
     /// Windows can't delete a file that is still open, so this waits for a reader. None of them
     /// waits for Jira meanwhile, so that is short.
     fn close(&self) {
-        *self.reader.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        *self
+            .reader
+            .0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = true;
         self.store.borrow_mut().take();
     }
 }
@@ -150,7 +154,7 @@ impl LocalCopy {
 impl Reader {
     /// Gives `None` when the local copy is closed. `read` must close what it opened.
     pub fn read<R>(&self, read: impl FnOnce() -> R) -> Option<R> {
-        let is_closed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_closed = self.0.read().unwrap_or_else(PoisonError::into_inner);
         (!*is_closed).then(read)
     }
 }
@@ -421,6 +425,7 @@ impl Shell {
             questions: questions.clone(),
         };
         Avatars::start(copy.clone(), pictures, cx);
+        new_files::init(copy.clone(), session.clone(), questions.clone(), cx);
         let board_area =
             cx.new(|cx| BoardArea::new(&session, copy.clone(), questions.clone(), window, cx));
         let watching = cx.subscribe_in(
@@ -1476,6 +1481,7 @@ impl Shell {
                 return self.read_edits(cx);
             }
             SyncEvent::Created { was, id, key } => return self.is_real(was, id, key, cx),
+            SyncEvent::Uploading { edit, percent } => return self.is_uploading(edit, percent, cx),
             // Nothing shows notices yet. The board area shows the others.
             SyncEvent::Notices { .. }
             | SyncEvent::DashboardChanged { .. }
@@ -2196,6 +2202,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Create, window, cx| {
                 this.create(Start::default(), window, cx);
             }))
+            .on_action(cx.listener(|this, _: &PasteFiles, _, cx| this.paste_files(cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close_top(window, cx)))
             .on_action(cx.listener(|this, _: &Assign, window, cx| {
                 let several = Shell::choose_assignee_of;

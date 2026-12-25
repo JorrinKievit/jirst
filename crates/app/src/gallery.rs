@@ -52,6 +52,7 @@ use crate::{
     editor,
     filter_bar::sample::SampleFilters,
     jql_editor::{JqlEditor, sample},
+    new_files,
     panel::rich_text::{Around, Open, Picture, RichText},
     sample::{PEOPLE, SampleBoard},
     sample_charts::SampleCharts,
@@ -190,6 +191,7 @@ impl Gallery {
                     plain: false,
                     people: Some(people()),
                     pictures: around,
+                    no_files: false,
                     item: None,
                     grows: false,
                 };
@@ -842,6 +844,13 @@ impl Gallery {
                         .w(px(420.))
                         .child(title("Sign in to Jira"))
                         .child(section("Starred", cx)),
+                    cell("Files over the window", cx).w(px(420.)).child(
+                        div().relative().h_16().child(new_files::drop_hint(
+                            "drop-hint",
+                            "Drop to attach to ABC-114",
+                            cx,
+                        )),
+                    ),
                     cell("Nothing to show", cx)
                         .w(px(420.))
                         .child(Empty::new().header(nothing)),
@@ -1021,6 +1030,7 @@ fn around(opened: Entity<SharedString>) -> Around {
     Around {
         picture: Box::new(picture),
         open: Rc::new(open),
+        ..Around::default()
     }
 }
 

@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 18;
+const LAYOUT: i64 = 19;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -203,6 +203,8 @@ const LAYOUT_17: &str = "
 /// Where the profile picture of each person is, also of those whose picture isn't asked for.
 const LAYOUT_18: &str = "
     CREATE TABLE avatar (account TEXT PRIMARY KEY, address TEXT NOT NULL) WITHOUT ROWID;";
+/// Files for texts and new work items that aren't saved yet, as JSON.
+const LAYOUT_19: &str = "CREATE TABLE new_file (mark TEXT PRIMARY KEY, file TEXT NOT NULL);";
 
 /// The parent of a sub-task, and nothing for any other work item. The index has the same words.
 const PARENT_OF_SUBTASK: &str = "iif(json_valid(fields),
@@ -424,6 +426,9 @@ impl Store {
             if found < 18 {
                 change.execute_batch(LAYOUT_18)?;
                 fill_avatars(&change)?;
+            }
+            if found < 19 {
+                change.execute_batch(LAYOUT_19)?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -1724,7 +1729,8 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 29] = [
+        const NEW: [&str; 30] = [
+            "new_file",
             "mark",
             "web_link",
             "history",
@@ -2036,7 +2042,7 @@ mod tests {
         store.save_work_items(&[newest, oldest]).unwrap();
         store
             .db
-            .execute_batch("DROP TABLE avatar; PRAGMA user_version = 17;")
+            .execute_batch("DROP TABLE avatar; DROP TABLE new_file; PRAGMA user_version = 17;")
             .unwrap();
         drop(store);
         let mut store = Store::open(&path, &key).unwrap();

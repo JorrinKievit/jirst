@@ -2030,7 +2030,11 @@ fn pictures_stay_behind() {
         {"type": "media", "attrs": {"type": "file", "id": "m", "collection": "", "alt": "boat.png"}}]});
     let words = json!({"type": "paragraph", "content": [{"type": "text", "text": "Look"}]});
     let mut editor = Editor::new(Some(&doc(json!([words, picture]))));
-    let nodes = without_pictures(editor.nodes().to_vec());
+    let nodes = with_new_pictures(editor.nodes().to_vec(), &mut |id, name| {
+        assert_eq!((id, name), ("m", "boat.png"));
+        None
+    });
+    let brought = with_new_pictures(editor.nodes().to_vec(), &mut |_, _| Some("new".into()));
     editor = Editor::new(None);
     editor.act(Act::Paste(nodes), Instant::now());
     let name = json!({"type": "paragraph", "content": [{"type": "text", "text": "boat.png"}]});
@@ -2040,6 +2044,10 @@ fn pictures_stay_behind() {
         "{:?}",
         editor.document()
     );
+    let mut editor = Editor::new(None);
+    editor.act(Act::Paste(brought), Instant::now());
+    let there = editor.document().unwrap().to_string();
+    assert!(there.contains(r#""id":"new""#), "{there}");
 }
 
 #[test]

@@ -10,7 +10,10 @@ use super::{
     lists::same_list,
     tree::{self, Holder, Node, Path, Place, TextKind, fit},
 };
-use crate::{adf, edits::pictures_as_names};
+use crate::{
+    adf,
+    edits::{new_ids, picture_names},
+};
 
 /// Html that is larger than this isn't read. Its text still is.
 const LARGEST: usize = 8 << 20;
@@ -42,11 +45,14 @@ pub(crate) fn from_html(html: &str) -> serde_json::Value {
     serde_json::json!({"type": "doc", "version": 1, "content": content})
 }
 
-/// For a text that goes to another work item: Jira refuses its pictures there, so the names of their
-/// files take their place.
-pub fn without_pictures(nodes: Vec<Node>) -> Vec<Node> {
+/// For a text that goes to another work item: Jira refuses its pictures there. `f` gets the id and
+/// name of each, and gives the id of a new file for it. Otherwise the name takes its place.
+pub fn with_new_pictures(
+    nodes: Vec<Node>,
+    f: &mut dyn FnMut(&str, &str) -> Option<String>,
+) -> Vec<Node> {
     let mut content = nodes.iter().map(Node::json).collect();
-    match pictures_as_names(&mut content) {
+    match new_ids(&mut content, f) {
         true => Node::read_all(content.as_array().map_or(&[], |it| it)),
         false => nodes,
     }
@@ -346,8 +352,10 @@ pub(super) fn plain(nodes: &[Node]) -> String {
             }
             Node::Whole(it) => {
                 let words = adf::plain(&it.raw);
-                if !words.is_empty() {
-                    lines.push(words);
+                // Without its name, nothing would be on the clipboard for a picture alone.
+                match words.is_empty() {
+                    true => lines.extend(picture_names(&serde_json::json!([it.raw]))),
+                    false => lines.push(words),
                 }
             }
         }

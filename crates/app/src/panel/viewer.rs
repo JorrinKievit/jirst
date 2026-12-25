@@ -24,7 +24,7 @@ use super::{
     pictures::Pictures,
     rich_text::{Picture, picture},
 };
-use crate::theme::ActiveRoles;
+use crate::{new_files, theme::ActiveRoles};
 
 pub(super) struct Viewer {
     panel: Entity<Panel>,
@@ -127,7 +127,7 @@ impl Render for Viewer {
         let (id, name) = self.all[self.at].clone();
         let (state, next, is_busy) = self.panel.update(cx, |panel, cx| {
             let transfer = panel.transfers.get(&id);
-            let state = transfer.map(|it| panel.state("large-state", it, &name, cx));
+            let state = transfer.map(|it| panel.state("large-state", it, &name, false, cx));
             let is_busy = matches!(transfer, Some(Transfer::Busy));
             (state, panel.next_step(&id, &name, cx), is_busy)
         });
@@ -143,7 +143,10 @@ impl Render for Viewer {
                             .update(cx, |panel, cx| panel.transfer(&id, wish, cx));
                     }))
             };
-        let shown = self.pictures.borrow().file(&id, false);
+        let shown = match new_files::is_waiting(&id) {
+            true => new_files::picture(&id, cx),
+            false => self.pictures.borrow().file(&id, false),
+        };
         let shown = match shown {
             Picture::Ready(image) => div()
                 .id("large-picture")

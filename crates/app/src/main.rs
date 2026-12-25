@@ -17,6 +17,7 @@ mod filters;
 mod gallery;
 mod item_picker;
 mod jql_editor;
+mod new_files;
 mod palette;
 mod panel;
 mod releases;

@@ -270,7 +270,7 @@ impl Shell {
     }
 
     /// The edit that adds a file that Jira doesn't have yet.
-    fn waiting_file(&self, id: &str) -> Option<&Edit> {
+    pub(super) fn waiting_file(&self, id: &str) -> Option<&Edit> {
         let id: i64 = id.strip_prefix("edit-")?.parse().ok()?;
         self.editing.edits.iter().find(|edit| edit.id == id)
     }

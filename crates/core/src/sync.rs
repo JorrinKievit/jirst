@@ -97,6 +97,11 @@ pub enum SyncEvent {
         done: u64,
         total: u64,
     },
+    /// How far a file is, by the id of its edit. Only while its bytes go out.
+    Uploading {
+        edit: i64,
+        percent: u8,
+    },
     /// Search doesn't find everything yet in a local copy from an older Jirst.
     PreparingSearch,
     SearchReady,

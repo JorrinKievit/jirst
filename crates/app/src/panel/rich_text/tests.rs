@@ -59,6 +59,7 @@ impl<'a> Page<'a> {
                 let opened = opened.clone();
                 Rc::new(move |open, _, _| opened.borrow_mut().push(open.clone()))
             },
+            ..Around::default()
         };
         let window = cx.open_window(size(px(800.), px(2000.)), |window, cx| {
             let view = cx.new(|_| View {

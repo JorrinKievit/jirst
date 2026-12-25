@@ -31,13 +31,17 @@ use gpui_kit::{
     prelude::*,
     px, relative,
 };
-use jirst_core::adf::{self, Block, Cell, Inline, Marks, Media, PanelKind, Task};
+use jirst_core::{
+    adf::{self, Block, Cell, Inline, Marks, Media, PanelKind, Task},
+    edits::mark_in,
+};
 use url::Url;
 
 #[allow(unused_imports, reason = "for the editor")]
 pub use self::words::{AROUND, Look, marks, raised_or_lowered, special};
 use self::words::{Line, Words};
 use crate::{
+    new_files,
     theme::{ActiveRoles, chosen_background, mono, picture_edge, ring},
     ui::READING,
 };
@@ -69,6 +73,7 @@ pub type OpenFn = dyn Fn(&Open, &mut Window, &mut App);
 /// Gets which task of the document was pressed, for [`jirst_core::adf::tick`].
 pub type TickFn = dyn Fn(usize, &mut Window, &mut App);
 type PictureFn = dyn Fn(&Media, &App) -> Picture;
+type AttachmentFn = dyn Fn(&str) -> Option<String>;
 
 /// What rich text needs from the screen it is on.
 pub struct Around {
@@ -76,6 +81,8 @@ pub struct Around {
     /// on other sites.
     pub picture: Box<PictureFn>,
     pub open: Rc<OpenFn>,
+    /// The attachment behind the id of a picture, as far as Jira has it.
+    pub attachment: Box<AttachmentFn>,
 }
 
 /// For a document without pictures. One that is there anyway shows as a file with its name.
@@ -84,6 +91,7 @@ impl Default for Around {
         Around {
             picture: Box::new(|_, _| Picture::File(None)),
             open: Rc::new(|_, _, _| ()),
+            attachment: Box::new(|_| None),
         }
     }
 }
@@ -1082,7 +1090,11 @@ impl Draw<'_> {
         let index = self.next();
         let roles = self.cx.roles();
         let radius = self.cx.theme().radius;
-        let picture = (self.around.picture)(media, self.cx);
+        let waiting = media.media_id.as_ref().filter(|id| mark_in(id).is_some());
+        let picture = match waiting {
+            Some(id) => new_files::picture(id, self.cx),
+            None => (self.around.picture)(media, self.cx),
+        };
         let name = match &picture {
             Picture::File(Some(name)) => Some(name.clone()),
             _ => media.name.clone().map(SharedString::from),

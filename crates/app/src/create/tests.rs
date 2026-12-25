@@ -1,4 +1,5 @@
 mod board;
+mod files;
 
 use std::sync::Mutex;
 

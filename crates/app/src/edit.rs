@@ -3,6 +3,7 @@
 //! they all do the same.
 
 pub(crate) mod assignee;
+pub(crate) mod attach;
 mod backlog;
 mod clone;
 pub(crate) mod comment;
@@ -128,6 +129,8 @@ pub struct Editing {
     open_batch: Option<i64>,
     /// The edit that someone took back last, so it didn't arrive.
     taken_back: Option<i64>,
+    /// The edit whose file is on its way, and how much of it Jira has in percent.
+    uploading: Option<(i64, u8)>,
     /// What the status bar says about them now.
     pending_text: Option<String>,
     /// The button in the status bar. The list opens above it.
@@ -204,6 +207,7 @@ impl Editing {
             batches: HashMap::new(),
             open_batch: None,
             taken_back: None,
+            uploading: None,
             pending_text: None,
             pending_button: Rc::default(),
         }

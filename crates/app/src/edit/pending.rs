@@ -347,6 +347,14 @@ impl Shell {
             }
         };
         let old = mem::replace(&mut self.editing.edits, edits);
+        // The next try starts from nothing.
+        let goes_on = |it: &Edit| it.state == EditState::Sending;
+        let mut going = self.editing.edits.iter().filter(|it| goes_on(it));
+        if let Some((id, _)) = self.editing.uploading
+            && !going.any(|it| it.id == id)
+        {
+            self.editing.uploading = None;
+        }
         let is_refused = |edit: &&Edit| matches!(edit.state, EditState::Refused { .. });
         let ids = |edits: &[Edit]| -> Vec<i64> {
             edits.iter().filter(is_refused).map(|it| it.id).collect()

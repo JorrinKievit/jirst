@@ -25,7 +25,7 @@ use super::{
     Change, Edit, EditError, EditState, NewItem, OWN, Person, is_new,
     send::{Next, refuse},
     stored::{
-        STILL_WORKING, delete, edits_of, fail, failed_among, go_again, read_edit, read_edits,
+        STILL_WORKING, add, delete, edits_of, fail, failed_among, go_again, read_edit, read_edits,
         reason_behind, refresh_facts, set_after, undo, waiting_for, write,
     },
 };
@@ -33,7 +33,7 @@ use crate::{
     api::{ApiError, Client, Failed, list, text},
     files::Files,
     store::{Store, StoreError, read_setting},
-    sync::{Command, SyncError, Syncer},
+    sync::{Command, SyncError, SyncEvent, Syncer},
 };
 
 /// What the id of a picture starts with while its file isn't in Jira.
@@ -63,15 +63,55 @@ pub enum FileFrom {
 impl FileFrom {
     /// Keeps a file as it is now, unless it is too large for that. Gives its size too.
     pub fn of(path: &Path, files: &mut Files) -> io::Result<(u64, FileFrom)> {
+        let (size, from) = FileFrom::on_disk(path)?;
+        let from = match from.read_to_keep(size)? {
+            Some(bytes) => FileFrom::Kept(files.keep(&bytes).map_err(io::Error::other)?),
+            None => from,
+        };
+        Ok((size, from))
+    }
+
+    /// A file where it is now, with its size. Quick enough for the screen. An error for a folder.
+    pub fn on_disk(path: &Path) -> io::Result<(u64, FileFrom)> {
         let (size, modified) = look_at(path)?;
+        let path = path.to_path_buf();
+        Ok((size, FileFrom::Disk { path, modified }))
+    }
+
+    /// The bytes of a file on the disk, for [`Files::keep`] and then [`Store::file_is_kept`]. `None`
+    /// when it is too large for that, or isn't on the disk. An error when it isn't what it was.
+    pub fn read_to_keep(&self, size: u64) -> io::Result<Option<Vec<u8>>> {
+        let FileFrom::Disk { path, modified } = self else {
+            return Ok(None);
+        };
         if size > LARGEST_KEPT {
-            let path = path.to_path_buf();
-            return Ok((size, FileFrom::Disk { path, modified }));
+            return Ok(None);
         }
         let bytes = fs::read(path)?;
-        let kept = files.keep(&bytes).map_err(io::Error::other)?;
-        Ok((bytes.len() as u64, FileFrom::Kept(kept)))
+        if bytes.len() as u64 != size || look_at(path)? != (size, *modified) {
+            return Err(io::Error::other(FILE_CHANGED));
+        }
+        Ok(Some(bytes))
     }
+}
+
+/// A file for a text that isn't saved yet, or for a new work item that isn't made yet. The local
+/// copy has it by its mark, see [`Store::add_new_file`].
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewFile {
+    pub name: String,
+    pub size: u64,
+    pub from: FileFrom,
+}
+
+/// The id of the picture of a file that isn't in Jira, from its mark.
+pub fn waiting_id(mark: &str) -> String {
+    format!("{WAITING}{mark}")
+}
+
+/// The mark in the id of a picture. `None` when Jira has its file.
+pub fn mark_in(id: &str) -> Option<&str> {
+    id.strip_prefix(WAITING)
 }
 
 fn look_at(path: &Path) -> io::Result<(u64, DateTime<Utc>)> {
@@ -83,9 +123,9 @@ fn look_at(path: &Path) -> io::Result<(u64, DateTime<Utc>)> {
 }
 
 /// A mark for [`Change::AddFile`]. A picture in a text that waits for that file is a `media` node
-/// with id `jirst:<mark>`. Add the file in one chain with the text, or save a draft with the mark
-/// first. A text on its own would go to Jira with the name in place of the picture, and a file that
-/// is in no text goes away with the next change to a text.
+/// with id `jirst:<mark>`. The file goes along with the text when [`Store::add_new_file`] has it.
+/// Otherwise add it in one chain with the text. A text on its own would go to Jira with the name in
+/// place of the picture, and a file that is in no text goes away with the next change to a text.
 pub fn new_mark() -> String {
     // The system can always give these.
     let random = getrandom::u64().expect("no random numbers");
@@ -94,7 +134,7 @@ pub fn new_mark() -> String {
 }
 
 /// A name as Jira keeps it. Otherwise nobody could find the file back by its name.
-fn name_in_jira(name: &str) -> String {
+pub fn name_in_jira(name: &str) -> String {
     let changes = |c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c);
     let name: String = name
         .chars()
@@ -241,9 +281,17 @@ pub fn picture_names(document: &Value) -> Vec<String> {
     names
 }
 
-/// Puts the name of its file in the place of every picture. Tells whether there was one.
-pub(crate) fn pictures_as_names(content: &mut Value) -> bool {
-    change_pictures(content, &mut |attrs| Some(Real::Name(name_of(attrs))))
+/// Gives every picture the id that `f` has for its id and name, or puts its name in its place. Tells
+/// whether there was one.
+pub(crate) fn new_ids(
+    content: &mut Value,
+    f: &mut dyn FnMut(&str, &str) -> Option<String>,
+) -> bool {
+    change_pictures(content, &mut |attrs| {
+        let id = attrs["id"].as_str().unwrap_or_default();
+        let name = name_of(attrs);
+        Some(f(id, &name).map_or(Real::Name(name), Real::Media))
+    })
 }
 
 /// For a text that goes to another work item: each picture becomes a waiting one, and the changes
@@ -428,6 +476,86 @@ pub(super) fn fill_in_draft(db: &Connection, body: String) -> Result<String, Sto
     })
 }
 
+/// Adds the new files of the pictures in a change. One that is on another work item already goes
+/// here too, under a mark of its own: the same comment can go to several.
+pub(super) fn add_new(
+    saving: &Transaction,
+    item: u64,
+    change: &mut Change,
+    now: DateTime<Utc>,
+) -> Result<(), EditError> {
+    for mark in change.marks() {
+        let added = added_as(saving, &mark)?;
+        if added.iter().any(|edit| edit.item == item) {
+            continue;
+        }
+        let Some(file) = new_file(saving, &mark)? else {
+            continue;
+        };
+        let own = if added.is_empty() {
+            mark.clone()
+        } else {
+            new_mark()
+        };
+        if own != mark {
+            let mut other = |attrs: &Value| {
+                (mark_of(attrs) == Some(&mark)).then(|| Real::Media(waiting_id(&own)))
+            };
+            for text in change.texts() {
+                change_pictures(text, &mut other);
+            }
+        }
+        let NewFile { name, size, from } = file;
+        let mark = Some(own);
+        let file = Change::AddFile {
+            name,
+            size,
+            from,
+            mark,
+        };
+        add(saving, item, file, now, &[])?;
+    }
+    Ok(())
+}
+
+/// The edits that add the file of this mark.
+fn added_as(db: &Connection, mark: &str) -> Result<Vec<Edit>, StoreError> {
+    let mut edits = read_edits(db, "WHERE instr(change, ?1)", [mark])?;
+    edits.retain(|edit| edit.change.mark() == Some(mark));
+    Ok(edits)
+}
+
+fn new_file(db: &Connection, mark: &str) -> Result<Option<NewFile>, StoreError> {
+    if let Some(edit) = added_as(db, mark)?.into_iter().next()
+        && let Change::AddFile {
+            name, size, from, ..
+        } = edit.change
+    {
+        return Ok(Some(NewFile { name, size, from }));
+    }
+    let sql = "SELECT file FROM new_file WHERE mark = ?1";
+    let mut query = db.prepare_cached(sql)?;
+    let file: Option<String> = query.query_row([mark], |row| row.get(0)).optional()?;
+    // Unreadable is the same as gone: the name takes the place of the picture.
+    Ok(file.and_then(|json| serde_json::from_str(&json).ok()))
+}
+
+/// The largest file that this site takes, if Jira said that.
+fn set_new_file(db: &Connection, mark: &str, file: &NewFile) -> Result<(), StoreError> {
+    let json = serde_json::to_string(file).map_err(|_| StoreError::Damaged)?;
+    let sql = "INSERT OR REPLACE INTO new_file (mark, file) VALUES (?1, ?2)";
+    db.execute(sql, [mark, &json])?;
+    Ok(())
+}
+
+fn check_size(db: &Connection, size: u64) -> Result<(), EditError> {
+    let limit = read_setting(db, UPLOAD_LIMIT)?.and_then(|it| it.parse().ok());
+    match limit {
+        Some(limit) if size > limit => Err(EditError::TooLarge(limit)),
+        _ => Ok(()),
+    }
+}
+
 /// Has no mark go to Jira, whatever happened to its file.
 pub(super) fn without_marks(db: &Connection, change: &mut Change) -> Result<(), StoreError> {
     fill_in_change(db, change)?;
@@ -508,7 +636,15 @@ pub(super) fn follow_pictures(
         for file in edits_of(saving, item)?.iter().filter(|it| marked(it)) {
             let mark = file.change.mark().unwrap_or_default();
             if file.is_untouched() && !is_in_a_text(saving, mark)? {
-                take_back(saving, file)?;
+                // Someone can have cut the picture, and paste it in another text.
+                if let Change::AddFile {
+                    name, size, from, ..
+                } = &file.change
+                {
+                    let (name, size, from) = (name.clone(), *size, from.clone());
+                    set_new_file(saving, mark, &NewFile { name, size, from })?;
+                }
+                take_back(saving, file, true)?;
             }
         }
     }
@@ -539,8 +675,13 @@ pub(super) fn follow_pictures(
 }
 
 /// Takes back a file that Jira doesn't have. Its name takes the place of its picture, and texts
-/// don't wait for it any more. What waits for a file without a picture doesn't happen either.
-pub(super) fn take_back(saving: &Transaction, file: &Edit) -> Result<(), EditError> {
+/// don't wait for it any more. What waits for a file without a picture doesn't happen either. When
+/// it `can_come_back`, its picture still means that file.
+pub(super) fn take_back(
+    saving: &Transaction,
+    file: &Edit,
+    can_come_back: bool,
+) -> Result<(), EditError> {
     let Change::AddFile { name, mark, .. } = &file.change else {
         return Ok(());
     };
@@ -549,7 +690,10 @@ pub(super) fn take_back(saving: &Transaction, file: &Edit) -> Result<(), EditErr
         return Ok(delete(saving, file.id)?);
     };
     let waiting = waiting_for(saving, file.id)?;
-    let mut touched = became(saving, mark, None, name)?;
+    let mut touched = match can_come_back {
+        true => HashSet::new(),
+        false => became(saving, mark, None, name)?,
+    };
     delete(saving, file.id)?;
     for next in waiting {
         // Again, because it has the name in it now.
@@ -578,17 +722,14 @@ pub(super) fn prepare(
     match change {
         Change::AddFile { name, size, .. } => {
             *name = name_in_jira(name);
-            let limit = read_setting(saving, UPLOAD_LIMIT)?.and_then(|it| it.parse().ok());
-            match limit {
-                Some(limit) if *size > limit => Err(EditError::TooLarge(limit)),
-                _ => Ok(None),
-            }
+            check_size(saving, *size)?;
+            Ok(None)
         }
         Change::RemoveFile { id, .. } => {
             if let Some(id) = id.strip_prefix(OWN).and_then(|id| id.parse().ok()) {
                 let file = read_edit(saving, id)?.filter(|it| it.change.is_file());
                 let file = file.filter(Edit::is_untouched);
-                take_back(saving, &file.ok_or(EditError::BeingSent)?)?;
+                take_back(saving, &file.ok_or(EditError::BeingSent)?, false)?;
                 return Ok(Some(None));
             }
             for old in edits_of(saving, item)? {
@@ -645,6 +786,56 @@ pub(super) fn in_words(bytes: u64) -> String {
 }
 
 impl Store {
+    /// Has a file ready for when a text with its mark is saved. It goes along by itself then, and
+    /// until then the mark can be in a draft or in the create dialog. One that is in none of those
+    /// goes away with the next start. The name has to be from [`name_in_jira`].
+    pub fn add_new_file(&mut self, mark: &str, file: &NewFile) -> Result<(), EditError> {
+        check_size(&self.db, file.size)?;
+        Ok(set_new_file(&self.db, mark, file)?)
+    }
+
+    /// The file of a mark, while Jira doesn't have it.
+    pub fn new_file(&self, mark: &str) -> Result<Option<NewFile>, StoreError> {
+        new_file(&self.db, mark)
+    }
+
+    /// There is a copy of a file from the disk now, so the original can go.
+    pub fn file_is_kept(&mut self, was: &FileFrom, kept: i64) -> Result<(), StoreError> {
+        let saving = self.change()?;
+        for mut edit in read_edits(&saving, "WHERE instr(change, ?1)", ["\"AddFile\""])? {
+            if let Change::AddFile { from, .. } = &mut edit.change
+                && from == was
+            {
+                *from = FileFrom::Kept(kept);
+                write(&saving, &edit)?;
+            }
+        }
+        let mut query = saving.prepare("SELECT mark, file FROM new_file")?;
+        let all = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let all: Vec<(String, String)> = all.collect::<rusqlite::Result<_>>()?;
+        drop(query);
+        for (mark, json) in all {
+            let Ok(mut file) = serde_json::from_str::<NewFile>(&json) else {
+                continue;
+            };
+            if file.from == *was {
+                file.from = FileFrom::Kept(kept);
+                let json = serde_json::to_string(&file).map_err(|_| StoreError::Damaged)?;
+                let sql = "UPDATE new_file SET file = ?2 WHERE mark = ?1";
+                saving.execute(sql, [&mark, &json])?;
+            }
+        }
+        Ok(saving.commit()?)
+    }
+
+    /// The app can have made a copy of a file since this edit was read.
+    fn look_at_file_again(&self, edit: &mut Edit) -> Result<(), StoreError> {
+        if let Some(now) = read_edit(&self.db, edit.id)? {
+            edit.change = now.change;
+        }
+        Ok(())
+    }
+
     /// What Jira had before the first try, to know our file from those.
     fn set_there(&mut self, id: i64, there: &[String]) -> Result<(), StoreError> {
         let sql = "UPDATE edit SET there = ?2 WHERE id = ?1";
@@ -683,7 +874,8 @@ impl Store {
     /// The JSON of everything that can name a mark or a kept file.
     fn all_with_files(&self) -> Result<Vec<String>, StoreError> {
         let sql = "SELECT change FROM edit UNION ALL SELECT body FROM draft
-                   UNION ALL SELECT value FROM setting WHERE name = ?1";
+                   UNION ALL SELECT value FROM setting WHERE name = ?1
+                   UNION ALL SELECT file FROM new_file";
         let mut query = self.db.prepare_cached(sql)?;
         let all = query.query_map([BEING_MADE], |row| row.get(0))?;
         Ok(all.collect::<rusqlite::Result<_>>()?)
@@ -700,6 +892,9 @@ impl Store {
         let marks: HashSet<&str> = all.iter().flat_map(|json| marks_in(json)).collect();
         let sql = "DELETE FROM mark WHERE mark NOT IN (SELECT value FROM json_each(?1))";
         self.db.execute(sql, [json!(marks).to_string()])?;
+        let sql = "DELETE FROM new_file WHERE mark NOT IN (SELECT value FROM json_each(?1))";
+        self.db.execute(sql, [json!(marks).to_string()])?;
+        let all = self.all_with_files()?;
         let kept: HashSet<i64> = all.iter().flat_map(|json| kept_in(json)).collect();
         files.let_go(|id| !kept.contains(&id))
     }
@@ -733,6 +928,10 @@ struct Outgoing {
     disk: Option<(PathBuf, u64, DateTime<Utc>)>,
     has_changed: bool,
     stop: Arc<AtomicBool>,
+    size: u64,
+    /// What was told last, in percent.
+    told: u64,
+    tell: Box<dyn Fn(u8) + Send>,
 }
 
 impl Outgoing {
@@ -755,6 +954,12 @@ impl Read for Outgoing {
         let room = buffer.len().min(self.left.try_into().unwrap_or(usize::MAX));
         let read = self.bytes.read(&mut buffer[..room])?;
         self.left -= read as u64;
+        // Not 100 before Jira says so.
+        let percent = ((self.size - self.left) * 100 / self.size).min(99);
+        if percent > self.told {
+            self.told = percent;
+            (self.tell)(percent as u8);
+        }
         // Before the last bytes go, so Jira never gets a whole file that is half another one.
         if read == 0 || (self.left == 0 && !self.is_same()) {
             self.has_changed = true;
@@ -816,6 +1021,7 @@ impl Syncer {
         now: &impl Fn() -> DateTime<Utc>,
     ) -> Result<Next, SyncError> {
         self.check_stop()?;
+        self.store.look_at_file_again(edit)?;
         let Change::AddFile {
             name, size, from, ..
         } = edit.change.clone()
@@ -858,7 +1064,7 @@ impl Syncer {
             }
             FileFrom::Disk { path, modified } => match File::open(&path) {
                 Ok(file) => (Box::new(file), size, Some((path, size, modified))),
-                Err(_) => return Ok(refuse(FILE_CHANGED)),
+                Err(_) => return self.file_changed(edit),
             },
             FileFrom::Jira { .. } => return Err(StoreError::Damaged.into()),
         };
@@ -868,9 +1074,17 @@ impl Syncer {
             disk,
             has_changed: false,
             stop: Arc::default(),
+            size,
+            told: 0,
+            tell: {
+                let (events, edit) = (self.events.clone(), edit.id);
+                Box::new(move |percent| {
+                    let _ = events.try_send(SyncEvent::Uploading { edit, percent });
+                })
+            },
         };
         if !outgoing.is_same() {
-            return Ok(refuse(FILE_CHANGED));
+            return self.file_changed(edit);
         }
         self.check_stop()?;
         self.store.trying_edit(edit.id, now())?;
@@ -903,11 +1117,12 @@ impl Syncer {
                 may_have_arrived: true,
             })),
         };
-        let edit = upload.edit.clone();
+        let mut edit = upload.edit.clone();
         self.upload = None;
         let next = self.after_upload(&edit, done, now);
         let result = self.came_of(&edit, next, now);
         self.store.release_edit(edit.id)?;
+        self.store.look_at_file_again(&mut edit)?;
         self.tell_about(std::slice::from_ref(&edit))?;
         if result? {
             self.fetch_sent(std::slice::from_ref(&edit), now())?;
@@ -925,7 +1140,12 @@ impl Syncer {
             return Err(StoreError::Damaged.into());
         };
         match done {
-            Done::Changed => Ok(refuse(FILE_CHANGED)),
+            Done::Changed => {
+                // Jira never got all of this one.
+                self.store
+                    .tried_edit(edit.id, edit.may_have_arrived, now())?;
+                self.file_changed(edit)
+            }
             Done::Fetched(Ok(bytes)) => {
                 let files = self.files.as_mut().ok_or(StoreError::Damaged)?;
                 let kept = files.keep(&bytes)?;
@@ -953,6 +1173,17 @@ impl Syncer {
                 Err(failed.error.into())
             }
         }
+    }
+
+    /// The original isn't what it was. When there is a copy by now, that one goes instead.
+    fn file_changed(&mut self, edit: &Edit) -> Result<Next, SyncError> {
+        let mut latest = edit.clone();
+        self.store.look_at_file_again(&mut latest)?;
+        if latest.change == edit.change {
+            return Ok(refuse(FILE_CHANGED));
+        }
+        self.store.release_edit(edit.id)?;
+        Ok(Next::Done)
     }
 
     fn attachments_in_jira(&self, item: u64) -> Result<Vec<Value>, SyncError> {
