@@ -37,7 +37,7 @@ Measured on the test site on 2026-12-24.
 - `POST /rest/api/3/filter` refuses an unknown field with Jira's reason, and a name you already use with `errors.filterName`. New ones aren't starred, and are private unless the person's default says otherwise (`/filter/defaultShareScope`).
 - `PUT /filter/{id}` with only a name keeps the query, the description and the shares.
 - `sharePermissions` and `editPermissions` replace the whole list. `authenticated` comes back as `loggedin`, and can't be combined with another share: 400. Someone who may edit may also see: a space that is in both lists is stored only under `editPermissions`.
-- A role in `PUT` as `project` with a `role` is stored as the space without the role, so more people see the filter than you chose. `POST /filter/{id}/permission` with `projectRole`, `projectId` and `projectRoleId` is the documented way. On the test site it gave 400 for each of the three roles tried, because the account isn't allowed to share with them.
+- A role in `PUT` as `project` with a `role` is stored as the space without the role, so more people see the filter than you chose. `POST /filter/{id}/permission` with `projectRole`, `projectId` and `projectRoleId` is the documented way. It works for a role that the account is in. For any other it gives 400, with the reason in `errors.shares`.
 - A role never comes back as `projectRole`. It comes as `project` with a `role` next to it.
 - `POST` and `DELETE /filter/{id}/permission/{permissionId}` change one share and need the owner of the filter. After each of them, all shares of that filter have new ids. `authenticated` replaces all others.
 - `PUT` with only `editPermissions` keeps the viewers.
@@ -342,9 +342,9 @@ Good to know:
 
 Skills: `emil-forms-and-inputs`, `emil-design-foundations`, `emil-interaction-details`.
 
-- [ ] **Step 1: Write the failing core tests:** `hidden_shares_stay` (with `Hidden` in a list, neither list is sent, and a change to the shares gives a reason); `reads_a_role` (`project` with a `role` is `Share::Role`; among the editors it counts as `Hidden`, because only `PUT` changes editors); `share_a_role` (without a role in the old and the new viewers, `PUT` with the whole list; with one, never `sharePermissions` in a `PUT`, which can still send the name and the editors, but first a `DELETE` per share that goes and then a `POST` per new one, with the ids read again before each `DELETE`; for someone who isn't the owner that gives a reason instead); `role_you_are_not_in` (such a filter gets a group: the role is still there, and no request named it); `half_shared` (one request is refused: the filter is less shared than asked, never more, and the message says which one); `editors_can_see` (a space in both lists comes back only in the editors, and that isn't a difference); `everyone_is_alone` (`Everyone` replaces the other viewers).
+- [x] **Step 1: Write the failing core tests:** `hidden_shares_stay` (with `Hidden` in a list, neither list is sent, and a change to the shares gives a reason); `reads_a_role` (`project` with a `role` is `Share::Role`; among the editors it counts as `Hidden`, because only `PUT` changes editors); `share_a_role` (without a role in the old and the new viewers, `PUT` with the whole list; with one, never `sharePermissions` in a `PUT`, which can still send the name and the editors, but first a `DELETE` per share that goes and then a `POST` per new one, with the ids read again before each `DELETE`; for someone who isn't the owner that gives a reason instead); `role_you_are_not_in` (such a filter gets a group: the role is still there, and no request named it); `half_shared` (one request is refused: the filter is less shared than asked, never more, and the message says which one); `editors_can_see` (a space in both lists comes back only in the editors, and that isn't a difference); `everyone_is_alone` (`Everyone` replaces the other viewers).
 
-- [ ] **Step 2: Write the failing screen tests**
+- [x] **Step 2: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -359,7 +359,15 @@ Skills: `emil-forms-and-inputs`, `emil-design-foundations`, `emil-interaction-de
 | `sidebar` | starred filters under "Filters"; a click opens "All work"; and the palette of plan 3 opens it there too |
 | `filter_changed_elsewhere` | someone else saves another query while it is open: "This filter changed" with "Show it" |
 
-- [ ] **Step 3: Build it. Step 4: Try it on Windows:** every share the test site has, with only the test account and without inviting anyone. **Commit:** `feat: save and share filters`. Set F074 and F075 to `done`.
+- [x] **Step 3: Build it. Step 4: Try it on Windows:** every share the test site has, with only the test account and without inviting anyone. **Commit:** `feat: save and share filters`. Set F074 and F075 to `done`.
+
+**Good to know:**
+- `filters/share.rs` holds the lists of who can see and change something. Dashboards share the same way: give `Kind::Shares` in a form another `what`.
+- `Shell::open_filter` opens a filter in "All work". The sidebar, the page and the palette all use it, so the palette has no page for a filter any more.
+- `POST`, `PUT` and `DELETE` give every share of a filter a new id, and `authenticated` takes the place of all others.
+- `GET /filter/{id}/permission` tells only who can see a filter, not who can change it.
+- A new filter with a role is made first and shared after that. If Jira refuses the role, `ChangeError::HalfShared` has the id in `made`, and `WaitingDialog` turns the next try into an edit of that filter. After any `HalfShared` the next try says that the viewers change, also when they go back to what they were, because Jira can have a part of them.
+- `Memory.sharing` in core has the states that the steps of Jirst can have left. Only when Jira has one of those, and someone changes the viewers, is a difference not seen as a change by someone else.
 
 ---
 

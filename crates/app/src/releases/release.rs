@@ -62,7 +62,7 @@ fn day(values: &Values) -> NaiveDate {
     day.unwrap_or_else(|_| Local::now().date_naive())
 }
 
-fn done(title: String) -> Notification {
+pub fn done(title: String) -> Notification {
     Notification::success(title)
 }
 
@@ -73,7 +73,12 @@ impl Shell {
     }
 
     /// Changes something without a dialog. What went wrong is said in a message with this title.
-    fn change_site(&self, title: String, change: SiteChange, cx: &mut Context<Self>) -> Task<bool> {
+    pub(crate) fn change_site(
+        &self,
+        title: String,
+        change: SiteChange,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
         let questions = self.editing.questions.clone();
         let asking =
             cx.background_spawn(

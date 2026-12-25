@@ -1,4 +1,5 @@
-//! A form or a question about a version, in a dialog that waits for Jira.
+//! A form or a question about a version, filter or something like it, in a dialog that waits for
+//! Jira.
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -24,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::{
     fields::{FieldEditor, FieldEvent, FieldPlace, Help},
+    filters::share::{Known, Shares, SharesChanged, Sharing},
     shell::Shell,
     theme::ActiveRoles,
     ui::{wrong, wrong_control},
@@ -39,6 +41,8 @@ pub enum Kind {
     /// On several lines.
     Text,
     Field(FieldKind),
+    /// Who can see or change it.
+    Shares(Rc<Sharing>),
 }
 
 /// One field of the form.
@@ -154,6 +158,7 @@ enum Control {
     Line(Entity<InputState>),
     Text(Entity<TextareaState>),
     Field(Entity<FieldEditor>),
+    Shares(Entity<Shares>),
 }
 
 /// A field with its input.
@@ -189,6 +194,10 @@ impl Filled {
                 };
                 Control::Field(cx.new(editor))
             }
+            Kind::Shares(sharing) => {
+                let shares = Shares::new(sharing.clone(), place.help.questions.clone(), cx);
+                Control::Shares(shares)
+            }
         };
         Filled { row, control }
     }
@@ -198,6 +207,7 @@ impl Filled {
             Control::Line(input) => input.focus_handle(cx),
             Control::Text(input) => input.focus_handle(cx),
             Control::Field(editor) => editor.focus_handle(cx),
+            Control::Shares(shares) => shares.focus_handle(cx),
         }
     }
 
@@ -207,6 +217,7 @@ impl Filled {
             Control::Line(input) => input.read(cx).value().trim() != start.trim(),
             Control::Text(input) => input.read(cx).value().trim() != start.trim(),
             Control::Field(editor) => editor.read(cx).is_changed(cx),
+            Control::Shares(shares) => shares.read(cx).is_changed(),
         }
     }
 
@@ -221,6 +232,7 @@ impl Filled {
                 }
                 return editor.read(cx).value(cx).map_err(|_| None);
             }
+            Control::Shares(shares) => return Ok(shares.read(cx).value()),
         };
         match self.row.required && text.trim().is_empty() {
             true => Err(Some(EMPTY)),
@@ -240,13 +252,17 @@ impl Filled {
             Control::Field(editor) => {
                 editor.update(cx, |editor, cx| editor.set(value, window, cx));
             }
+            Control::Shares(shares) => shares.update(cx, |shares, cx| shares.set(value, cx)),
         }
     }
 
     /// What is typed goes to Jira as soon as someone presses the button, so nothing changes until
     /// it answers.
-    fn draw(&self, dialog: &WaitingDialog, window: &Window, cx: &App) -> AnyElement {
+    fn draw(&self, dialog: &WaitingDialog, window: &Window, cx: &mut App) -> AnyElement {
         let is_locked = dialog.is_locked();
+        if let Control::Shares(shares) = &self.control {
+            shares.update(cx, |shares, _| shares.lock(is_locked));
+        }
         let problem = dialog.wrong(self.row.name);
         let is_focused = self.focus(cx).is_focused(window);
         let label = self.row.label.clone();
@@ -267,6 +283,7 @@ impl Filled {
                         .disabled(is_locked)
                         .into_any_element(),
                     Control::Field(editor) => editor.clone().into_any_element(),
+                    Control::Shares(shares) => shares.clone().into_any_element(),
                     Control::Line(_) => return div().into_any_element(),
                 };
                 match problem {
@@ -276,7 +293,8 @@ impl Filled {
             }
         };
         // A field editor can't be turned off itself.
-        let covers = is_locked && matches!(self.control, Control::Field(_));
+        let has_none = matches!(self.control, Control::Field(_) | Control::Shares(_));
+        let covers = is_locked && has_none;
         let input = div()
             .relative()
             .child(input)
@@ -307,8 +325,8 @@ type Make = Rc<dyn Fn(&Values) -> SiteChange>;
 type Done = Rc<dyn Fn(&mut Shell, Option<String>, &Values, &mut Window, &mut Context<Shell>)>;
 
 impl Shell {
-    /// Opens a form about a space. `make` says what to send, and `done` runs when Jira has it.
-    pub(super) fn ask(
+    /// Opens a form about a space, or about the whole site when that is empty. `make` says what to send, and `done` runs when Jira has it.
+    pub(crate) fn ask(
         &mut self,
         space: &str,
         form: Form,
@@ -389,6 +407,10 @@ impl Shell {
         };
         let shell = cx.weak_entity();
         let is_edit = form.button == "Save";
+        let shares = rows.iter().find_map(|it| match &it.row.kind {
+            Kind::Shares(sharing) => Some(sharing.known.clone()),
+            _ => None,
+        });
         let known = people.clone();
         let dialog = cx.new(|cx| {
             let dialog = WaitingDialog::new(shell, form.title, form.button, content, press, cx);
@@ -416,6 +438,11 @@ impl Shell {
                             right(dialog, cx);
                         }
                     }),
+                    Control::Shares(shares) => {
+                        cx.subscribe(shares, move |dialog, _, _: &SharesChanged, cx| {
+                            right(dialog, cx);
+                        })
+                    }
                 }
                 .detach();
                 dialog.field(name, it.focus(cx))
@@ -423,6 +450,10 @@ impl Shell {
             let dialog = dialog
                 .knows(people)
                 .changed_when(move |cx| asked.iter().any(|it| it.is_changed(cx)));
+            let dialog = match shares {
+                Some(known) => dialog.knows_shares(move |share| Known::name(&known, share)),
+                None => dialog,
+            };
             let dialog = match form.is_danger {
                 true => dialog.danger(),
                 false => dialog,
@@ -450,7 +481,7 @@ impl Shell {
     }
 
     /// The person who is signed in, and everyone with work in this space.
-    pub(super) fn people_of(&self, space_key: &str, cx: &App) -> Vec<Person> {
+    pub(crate) fn people_of(&self, space_key: &str, cx: &App) -> Vec<Person> {
         let me = self.me();
         let others = self.board_area.read(cx).people_in(space_key);
         let others = others.into_iter().filter(|it| it.id != me.id);

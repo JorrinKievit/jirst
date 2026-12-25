@@ -124,7 +124,7 @@ impl Known {
 
 impl AllWork {
     /// The filter that is open, if it is one of Jira.
-    fn filter(&self) -> Option<&Reference> {
+    pub(super) fn filter(&self) -> Option<&Reference> {
         let id = self.search.filter()?;
         self.filters.iter().find(|it| it.id == id)
     }

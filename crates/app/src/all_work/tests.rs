@@ -62,7 +62,7 @@ fn fields(store: &mut Store) {
     store.set_setting("jql.words", &words.to_string()).unwrap();
 }
 
-fn filter(id: &str, name: &str, jql: &str, starred: bool, mine: bool) -> Reference {
+pub(crate) fn filter(id: &str, name: &str, jql: &str, starred: bool, mine: bool) -> Reference {
     Reference {
         kind: RefKind::Filter,
         id: id.into(),
@@ -90,7 +90,7 @@ fn who(name: &str) -> Value {
     json!({"accountId": name, "displayName": name})
 }
 
-fn five() -> Vec<WorkItem> {
+pub(crate) fn five() -> Vec<WorkItem> {
     vec![
         made(
             1,
@@ -110,7 +110,7 @@ fn five() -> Vec<WorkItem> {
 }
 
 /// "All work" with these work items.
-fn start(cx: &mut TestAppContext, items: Vec<WorkItem>) -> TestApp<'_> {
+pub(crate) fn start(cx: &mut TestAppContext, items: Vec<WorkItem>) -> TestApp<'_> {
     let mut app = TestApp::with_copy(cx, boards(), |store| {
         lists(store);
         fields(store);
@@ -138,24 +138,24 @@ fn start(cx: &mut TestAppContext, items: Vec<WorkItem>) -> TestApp<'_> {
 }
 
 /// The rows are read and drawn in a few steps.
-fn frames(app: &mut TestApp) {
+pub(crate) fn frames(app: &mut TestApp) {
     for _ in 0..4 {
         app.window(|_, _| {});
         app.settle();
     }
 }
 
-fn view(app: &mut TestApp) -> Entity<AllWork> {
+pub(crate) fn view(app: &mut TestApp) -> Entity<AllWork> {
     with(app, |shell, _, _| shell.screens.all_work().unwrap())
 }
 
-fn rows(app: &mut TestApp) -> Vec<u64> {
+pub(crate) fn rows(app: &mut TestApp) -> Vec<u64> {
     let view = view(app);
     app.cx
         .read(|cx| view.read(cx).table.read(cx).ids(cx).to_vec())
 }
 
-fn jql(app: &mut TestApp) -> String {
+pub(crate) fn jql(app: &mut TestApp) -> String {
     let view = view(app);
     app.cx.read(|cx| {
         let view = view.read(cx);
@@ -182,7 +182,7 @@ fn ticked(app: &mut TestApp) -> Vec<u64> {
     app.cx.read(|cx| view.read(cx).table.read(cx).selected(cx))
 }
 
-fn search(app: &mut TestApp, jql: &str) {
+pub(crate) fn search(app: &mut TestApp, jql: &str) {
     let view = view(app);
     let search = Search {
         jql: jql.into(),
@@ -194,7 +194,7 @@ fn search(app: &mut TestApp, jql: &str) {
 }
 
 /// Jira, for everything that asks it.
-fn connect(app: &mut TestApp, fake: Fake) -> Arc<Fake> {
+pub(crate) fn connect(app: &mut TestApp, fake: Fake) -> Arc<Fake> {
     let fake = jira(app, fake);
     let to_ask = fake.clone();
     area(app).update(app.cx, |area, cx| {

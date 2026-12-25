@@ -1,5 +1,6 @@
 use std::{collections::HashMap, sync::Mutex};
 
+use chrono::Utc;
 use gpui_kit::{
     TestAppContext,
     test::{ElementSnapshot, TestQueryExt, TestWindowExt},
@@ -393,78 +394,13 @@ fn saved_filter(cx: &mut TestAppContext) {
     press(&mut app, "ctrl-k");
     type_text(&mut app, "backw");
     press(&mut app, "enter");
-    let expected = [
-        "Story AB-5 Sync with the team, x",
-        "Story AB-4 Tools, x",
-        "Story AB-3 Fruit, x",
-        "Story AB-2 Send the invoice, x",
-        "Story AB-1 Invoice is wrong, x",
-        "Open filter in browser",
-    ];
-    assert_eq!(labels(&mut app), expected);
-    type_text(&mut app, "invoice");
-    assert_eq!(labels(&mut app), expected[3..5]);
-    // Then Enter doesn't open the browser.
-    look_for(&mut app, "zzz");
-    assert!(labels(&mut app).is_empty());
-    // First what was typed, then the page.
-    press(&mut app, "escape");
-    assert_eq!(labels(&mut app), expected);
-    press(&mut app, "escape");
-    assert_eq!(on(&mut app), "Backwards");
-
-    look_for(&mut app, "admins");
-    press(&mut app, "enter");
-    assert!(has_label(&mut app, OFFLINE));
-    // A second Enter doesn't open the browser, and with the arrow keys it does.
-    assert_eq!(on(&mut app), "");
-    press(&mut app, "down");
-    assert_eq!(on(&mut app), "Open filter in browser");
-    press(&mut app, "escape");
-    press(&mut app, "escape");
-    press(&mut app, "escape");
-    let refused = ApiError::Refused {
-        status: 400,
-        messages: vec!["No such group".into()],
-    };
-    for (answer, about) in [
-        (Err(refused), "No such group"),
-        (
-            Ok(vec![3, 99, 1]),
-            "1 work item isn't copied, so it isn't in this list",
-        ),
-    ] {
-        let fake = jira(&mut app, Fake::default());
-        *fake.answer.lock().unwrap() = Some(answer);
-        press(&mut app, "ctrl-k");
-        type_text(&mut app, "admins");
-        app.window(|window, cx| window.press("enter", cx));
-        app.settle();
-        assert!(has_label(&mut app, about), "{about}");
-        assert_eq!(fake.asked.lock().unwrap().len(), 1);
-        if about.starts_with('1') {
-            assert_eq!(
-                labels(&mut app)[..2],
-                ["Story AB-3 Fruit, x", "Story AB-1 Invoice is wrong, x"]
-            );
-            assert_eq!(on(&mut app), "Story AB-3 Fruit, x");
-        }
-        for _ in 0..3 {
-            press(&mut app, "escape");
-        }
-    }
-}
-
-#[gpui_kit::test]
-fn says_that_jira_is_busy(cx: &mut TestAppContext) {
-    let mut app = open(cx);
-    press(&mut app, "ctrl-k");
-    let palette = palette(&mut app).unwrap();
-    app.window(|window, cx| palette.update(cx, |it, cx| it.open_filter("8", window, cx)));
-    assert!(has_label(&mut app, "Jira is answering this"));
-    assert!(labels(&mut app).is_empty());
-    app.settle();
-    assert!(!has_label(&mut app, "Jira is answering this"));
+    assert!(!is_on_screen(&mut app, "palette"));
+    let shell = app.shell();
+    let open = app.cx.read(|cx| {
+        let all_work = shell.read(cx).screens.all_work().unwrap();
+        all_work.read(cx).open_filter().map(String::from)
+    });
+    assert_eq!(open.as_deref(), Some("7"));
 }
 
 #[gpui_kit::test]
@@ -670,18 +606,6 @@ fn only_copied_spaces(cx: &mut TestAppContext) {
     let palette = palette(&mut app).unwrap();
     app.cx
         .read(|cx| assert_eq!(palette.read(cx).groups[0].lines[0].fit, 0));
-    look_for(&mut app, "backw");
-    press(&mut app, "enter");
-    assert!(has_label(&mut app, "Only the spaces you copied are here"));
-
-    assert!(on(&mut app).contains("AB-5"));
-    // Someone changed the filter in Jira.
-    store(&mut app, |store| {
-        let all = [filter("7", "Backwards", "ORDER BY Rank ASC")];
-        store.replace_references(RefKind::Filter, &all).unwrap();
-    });
-    news(&mut app, SyncEvent::ReferencesChanged);
-    assert!(labels(&mut app)[0].contains("AB-1"));
 }
 
 #[gpui_kit::test]

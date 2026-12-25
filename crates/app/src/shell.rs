@@ -47,6 +47,7 @@ use crate::{
     board::{BoardArea, BoardEvent, End, STANDUP, Step, board_url},
     create::{CreateForm, Start, dock},
     edit::Editing,
+    filters,
     panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST},
     screens::{Screen, Screens},
     settings,
@@ -68,6 +69,8 @@ const RECENT: &str = "app.recent_boards";
 const RECENT_COUNT: usize = 5;
 /// The section of the rows for screens without a board.
 const ENTRY: &str = "entry";
+/// The section of the starred filters.
+const FILTER: &str = "filters";
 /// These two are "true" or "false".
 const SIDEBAR_HIDDEN: &str = "app.sidebar_hidden";
 const SHORTCUTS_OFF: &str = "app.shortcuts_off";
@@ -84,6 +87,8 @@ pub enum ShellEvent {
 pub struct LocalCopy {
     /// Empty once it is closed.
     pub store: Rc<RefCell<Option<Store>>>,
+    /// Filters that get a star or lose it, until Jira has that.
+    pub starring: Rc<RefCell<HashMap<String, bool>>>,
     reader: Reader,
 }
 
@@ -95,8 +100,30 @@ impl LocalCopy {
     fn new(store: Store) -> LocalCopy {
         LocalCopy {
             store: Rc::new(RefCell::new(Some(store))),
+            starring: Rc::default(),
             reader: Reader::default(),
         }
+    }
+
+    /// Every filter that this person can see, by name. Unreadable ones are only missing.
+    pub fn filters(&self) -> Vec<Reference> {
+        let store = self.store.borrow();
+        let all = store
+            .as_ref()
+            .and_then(|it| it.references(RefKind::Filter).ok());
+        let mut all = all.unwrap_or_default();
+        let starring = self.starring.borrow();
+        for filter in all.iter_mut().filter(|_| !starring.is_empty()) {
+            if let Some(on) = starring.get(&filter.id)
+                && *on != (filter.json["favourite"] == true)
+            {
+                let count = filter.json["favouritedCount"].as_i64().unwrap_or_default();
+                let count = if *on { count + 1 } else { (count - 1).max(0) };
+                filter.json["favourite"] = (*on).into();
+                filter.json["favouritedCount"] = count.into();
+            }
+        }
+        all
     }
 
     pub fn reader(&self) -> Reader {
@@ -161,6 +188,8 @@ pub(crate) enum Row {
         /// Its place in `Shell::boards`.
         index: usize,
     },
+    /// A starred filter. Its place in `Shell::filters`.
+    Filter(usize),
 }
 
 impl Row {
@@ -169,7 +198,7 @@ impl Row {
         match self {
             Row::Section(_) => px(40.),
             Row::Space(_) => px(38.),
-            Row::Entry(_) | Row::Board { .. } => px(28.),
+            Row::Entry(_) | Row::Board { .. } | Row::Filter(_) => px(28.),
         }
     }
 }
@@ -260,13 +289,18 @@ pub struct Shell {
     pub(crate) creating: Option<Entity<CreateForm>>,
     spaces: Vec<Reference>,
     pub(crate) boards: Vec<Board>,
+    pub(crate) filters: Vec<Reference>,
+    /// The stars of filters on their way to Jira, one after the other.
+    pub(crate) sending_stars: Task<()>,
+    /// How often someone pressed the star of a filter.
+    pub(crate) star_presses: usize,
     starred: Vec<String>,
     /// As stored: newest first.
     recent: Vec<String>,
     /// The same boards in the order on screen. Opening one of them again doesn't move it.
     shown_recent: Vec<String>,
     pub(crate) screens: Screens,
-    rows: Vec<Row>,
+    pub(crate) rows: Vec<Row>,
     /// Ids of the spaces the local copy is limited to, if it is.
     chosen_spaces: Option<Vec<String>>,
     pub(crate) status: Status,
@@ -432,6 +466,9 @@ impl Shell {
             sync,
             spaces: Vec::new(),
             boards: Vec::new(),
+            filters: Vec::new(),
+            sending_stars: Task::ready(()),
+            star_presses: 0,
             screens: Screens::new(),
             rows: Vec::new(),
             chosen_spaces: None,
@@ -593,12 +630,11 @@ impl Shell {
     /// Otherwise the next click lands on another board.
     fn keep_in_place(&mut self, section: &str, board_id: &str, act: impl FnOnce(&mut Self)) {
         let top = |shell: &Self| {
-            let index = shell.rows.iter().position(|row| match row {
-                Row::Board { section: at, index } => {
-                    *at == section && shell.boards[*index].id == board_id
-                }
-                _ => false,
-            })?;
+            let is_it = |row: &usize| {
+                let it = shell.board_in(*row);
+                it.is_some_and(|(at, id)| at == section && id == board_id)
+            };
+            let index = (0..shell.rows.len()).find(is_it)?;
             Some(shell.rows[..index].iter().map(Row::height).sum::<Pixels>())
         };
         let before = top(self);
@@ -636,14 +672,12 @@ impl Shell {
         let keys = self.spaces.iter().filter_map(|it| it.json["key"].as_str());
         let last = |board: &Board| self.recent.iter().position(|id| *id == board.id);
         boards.sort_by_key(|board| last(board).unwrap_or(usize::MAX));
-        let filters = |store: &Store| store.references(RefKind::Filter).ok();
-        let filters = self.copy.store.borrow().as_ref().and_then(filters);
         let current = self.current_board().map(String::from);
         Places {
             boards,
             spaces: spaces.cloned().collect(),
             space_keys: keys.map(String::from).collect(),
-            filters: filters.unwrap_or_default(),
+            filters: self.filters.clone(),
             current: current.map(|id| (id.clone(), self.starred.contains(&id))),
             screens: self.screens.others(),
             is_full: self.can_be_full().then_some(self.is_full),
@@ -986,21 +1020,32 @@ impl Shell {
     /// The places in `rows` that the keyboard goes to.
     fn board_rows(&self) -> Vec<usize> {
         let rows = self.rows.iter().enumerate();
-        let boards = rows.filter(|(_, row)| matches!(row, Row::Entry(_) | Row::Board { .. }));
+        let boards = rows.filter(|(_, row)| !matches!(row, Row::Section(_) | Row::Space(_)));
         boards.map(|(at, _)| at).collect()
     }
 
-    /// The section and id of the board in this row, or [`ENTRY`] and the name of the entry.
+    /// The section and id of the board or filter in this row, or [`ENTRY`] and the name of the
+    /// entry.
     fn board_in(&self, row: usize) -> Option<(&'static str, String)> {
         match self.rows.get(row)? {
             Row::Entry(at) => Some((ENTRY, self.screens.entries[*at].name.into())),
             Row::Board { section, index } => Some((section, self.boards[*index].id.clone())),
-            _ => None,
+            Row::Filter(index) => Some((FILTER, self.filters[*index].id.clone())),
+            Row::Section(_) | Row::Space(_) => None,
         }
     }
 
+    /// Whether the open filter has a row. Then that one is chosen, and not "All work" too.
+    fn has_open_filter(&self, cx: &App) -> bool {
+        let is_open = |row: &Row| match row {
+            Row::Filter(at) => self.is_filter_open(&self.filters[*at].id, cx),
+            _ => false,
+        };
+        self.rows.iter().any(is_open)
+    }
+
     /// The row that the keyboard is on. At first that is the open board.
-    fn cursor_row(&self) -> Option<usize> {
+    fn cursor_row(&self, cx: &App) -> Option<usize> {
         let boards = self.board_rows();
         let find = |is_it: &dyn Fn(&str, &str) -> bool| {
             let mut boards = boards.iter().copied();
@@ -1014,7 +1059,8 @@ impl Shell {
         let entry = self.screens.entry().map(|it| it.name);
         let open = || {
             find(&|section, id| match section {
-                ENTRY => entry == Some(id),
+                ENTRY => entry == Some(id) && !self.has_open_filter(cx),
+                FILTER => self.is_filter_open(id, cx),
                 _ => self.current_board() == Some(id),
             })
         };
@@ -1022,7 +1068,9 @@ impl Shell {
     }
 
     fn scroll_to_cursor(&mut self, cx: &mut Context<Self>) {
-        let Some(row) = self.cursor_row() else { return };
+        let Some(row) = self.cursor_row(cx) else {
+            return;
+        };
         self.cursor = self.board_in(row);
         // With the first board its headings come into view too.
         let is_first = self.board_rows().first() == Some(&row);
@@ -1035,7 +1083,7 @@ impl Shell {
     /// the last place.
     fn move_cursor(&mut self, to: fn(usize, usize) -> usize, cx: &mut Context<Self>) {
         let boards = self.board_rows();
-        let row = self.cursor_row();
+        let row = self.cursor_row(cx);
         let Some(at) = boards.iter().position(|it| Some(*it) == row) else {
             return;
         };
@@ -1046,15 +1094,17 @@ impl Shell {
     /// Does something with the board that the keyboard is on.
     fn with_cursor(
         &mut self,
-        act: impl FnOnce(&mut Self, &str, &mut Context<Self>),
+        act: impl FnOnce(&mut Self, (&str, &str), &mut Context<Self>),
         cx: &mut Context<Self>,
     ) {
-        let Some(row) = self.cursor_row() else { return };
+        let Some(row) = self.cursor_row(cx) else {
+            return;
+        };
         let Some((section, id)) = self.board_in(row) else {
             return;
         };
         self.cursor = Some((section, id.clone()));
-        self.keep_in_place(section, &id, |this| act(this, &id, cx));
+        self.keep_in_place(section, &id, |this| act(this, (section, &id), cx));
         let boards = self.board_rows();
         let is_there = |it: &usize| self.board_in(*it) == self.cursor;
         if !boards.iter().any(is_there) {
@@ -1067,10 +1117,11 @@ impl Shell {
 
     /// Opens what the keyboard is on in the sidebar.
     fn open_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let row = self.cursor_row().and_then(|row| self.rows.get(row));
+        let row = self.cursor_row(cx).and_then(|row| self.rows.get(row));
         match row {
             Some(Row::Entry(at)) => self.go((self.screens.entries[*at].screen)(), window, cx),
-            _ => self.with_cursor(|this, id, cx| this.open_board(id, window, cx), cx),
+            Some(Row::Filter(at)) => self.open_filter(&self.filters[*at].id.clone(), window, cx),
+            _ => self.with_cursor(|this, (_, id), cx| this.open_board(id, window, cx), cx),
         }
     }
 
@@ -1129,13 +1180,22 @@ impl Shell {
         if here.is_some_and(|here| !self.is_there(here)) {
             self.screens.here = None;
         }
+        self.filters = self.copy.filters();
         self.rows = self.make_rows();
         Ok(())
     }
 
-    fn make_rows(&self) -> Vec<Row> {
+    pub(crate) fn make_rows(&self) -> Vec<Row> {
         let entries = 0..self.screens.entries.len();
-        let mut rows: Vec<Row> = entries.map(Row::Entry).collect();
+        let mut rows = Vec::new();
+        for at in entries {
+            rows.push(Row::Entry(at));
+            if (self.screens.entries[at].screen)() == Screen::Filters {
+                let filters = self.filters.iter().enumerate();
+                let starred = filters.filter(|(_, it)| it.json["favourite"] == true);
+                rows.extend(starred.map(|(at, _)| Row::Filter(at)));
+            }
+        }
         let places: HashMap<&str, usize> = self
             .boards
             .iter()
@@ -1204,6 +1264,7 @@ impl Shell {
         self.status = match event {
             SyncEvent::ReferencesChanged => {
                 self.load();
+                self.filters_changed(cx);
                 self.show_board(cx);
                 cx.notify();
                 return self.refresh_status(cx);
@@ -1250,6 +1311,7 @@ impl Shell {
             Row::Entry(at) => {
                 let entry = &self.screens.entries[at];
                 let is_open = self.screens.entry().is_some_and(|it| it.name == entry.name);
+                let is_open = is_open && !self.has_open_filter(cx);
                 let open = Button::new(SharedString::from(format!("entry-{}", entry.name)))
                     .ghost()
                     .small()
@@ -1283,6 +1345,66 @@ impl Shell {
                                     .bg(roles.chrome)
                             })
                             .child(chosen(open, is_open, cx)),
+                    )
+                    .test_support()
+                    .into_any_element()
+            }
+            Row::Filter(at) => {
+                let filter = &self.filters[at];
+                let (id, name) = (filter.id.clone(), SharedString::from(filter.name.clone()));
+                let is_open = self.is_filter_open(&id, cx);
+                let (to_open, to_star) = (id.clone(), id.clone());
+                let open = Button::new(SharedString::from(format!("filter-{id}")))
+                    .ghost()
+                    .small()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_start()
+                    .tab_stop(false)
+                    .accessibility_label(name.clone())
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .line_height(px(20.))
+                            .child(name.clone()),
+                    )
+                    .when(name.len() >= LONG_NAME, |open| open.tooltip(name.clone()))
+                    .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                        this.point_at(FILTER, &to_open, window, cx);
+                        if click.click_count() == 1 {
+                            this.open_filter(&to_open, window, cx);
+                        }
+                    }));
+                let star = filters::star("star-filter", filter, self.is_offline(), cx)
+                    .tab_stop(false)
+                    .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                        this.point_at(FILTER, &to_star, window, cx);
+                        if click.click_count() == 1 {
+                            this.keep_in_place(FILTER, &to_star, |this| {
+                                this.star_filter(&to_star, cx);
+                            });
+                        }
+                    }));
+                line.id(SharedString::from(format!("row-{FILTER}-{id}")))
+                    .role(Role::ListBoxOption)
+                    .aria_label(format!("Filter {name}, starred"))
+                    .aria_selected(is_open)
+                    .when(has_cursor, |line| line.aria_active_descendant())
+                    // Below the name of the screen, which has an icon.
+                    .pl_8()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_1()
+                            .rounded(cx.theme().radius)
+                            .when(has_cursor, |row| {
+                                row.shadow(vec![ring(roles.accent_text, 2.)])
+                                    .bg(roles.chrome)
+                            })
+                            .child(chosen(open, is_open, cx))
+                            .child(star),
                     )
                     .test_support()
                     .into_any_element()
@@ -1473,7 +1595,7 @@ impl Shell {
             |this, range: Range<usize>, window, cx| {
                 let has_keyboard =
                     this.list_focus.is_focused(window) && window.last_input_was_keyboard();
-                let cursor = this.cursor_row().filter(|_| has_keyboard);
+                let cursor = this.cursor_row(cx).filter(|_| has_keyboard);
                 let rows = this.rows[range.clone()].to_vec();
                 rows.into_iter()
                     .zip(range)
@@ -1511,9 +1633,16 @@ impl Shell {
                     .on_action(
                         cx.listener(|this, _: &OpenRow, window, cx| this.open_row(window, cx)),
                     )
-                    .on_action(
-                        cx.listener(|this, _: &StarBoard, _, cx| this.with_cursor(Shell::star, cx)),
-                    )
+                    .on_action(cx.listener(|this, _: &StarBoard, _, cx| {
+                        let star =
+                            |this: &mut Self, (section, id): (&str, &str), cx: &mut Context<_>| {
+                                match section {
+                                    FILTER => this.star_filter(id, cx),
+                                    _ => this.star(id, cx),
+                                }
+                            };
+                        this.with_cursor(star, cx)
+                    }))
                     .flex_1()
                     .min_h_0()
                     .child(list.size_full().track_scroll(&self.scroll))
@@ -1876,9 +2005,9 @@ mod tests {
         let shell = app.shell();
         app.cx.read(|cx| {
             let rows = shell.read(cx).rows().iter();
-            let rows = rows.filter(|row| !matches!(row, Row::Entry(_)));
+            let rows = rows.filter(|row| !matches!(row, Row::Entry(_) | Row::Filter(_)));
             let rows = rows.map(|row| match row {
-                Row::Entry(_) => unreachable!(),
+                Row::Entry(_) | Row::Filter(_) => unreachable!(),
                 Row::Section(name) => name.to_uppercase(),
                 Row::Space(name) => name.to_string(),
                 Row::Board { index, .. } => format!("  {}", shell.read(cx).boards[*index].name),
@@ -2054,7 +2183,7 @@ mod tests {
         let shell = app.shell();
         let row = app.cx.read(|cx| {
             let shell = shell.read(cx);
-            let (section, id) = shell.board_in(shell.cursor_row().unwrap()).unwrap();
+            let (section, id) = shell.board_in(shell.cursor_row(cx).unwrap()).unwrap();
             format!("row-{section}-{id}")
         });
         app.window(|window, _| {
@@ -2091,6 +2220,8 @@ mod tests {
         press(&mut app, "up");
         assert_eq!(cursor(&mut app), row("All work", false));
         press(&mut app, "down");
+        assert_eq!(cursor(&mut app), row("Filters", false));
+        press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Alpha board", false));
         press(&mut app, "down");
         press(&mut app, "down");
@@ -2100,6 +2231,7 @@ mod tests {
         press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Zoo 98", false));
         press(&mut app, "home");
+        press(&mut app, "down");
         press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Alpha board", false));
 
@@ -2112,6 +2244,7 @@ mod tests {
         assert_eq!(cursor(&mut app), row("Bugs, starred", false));
         assert_eq!(sidebar(&mut app)[..2], ["STARRED", "  Bugs"]);
         press(&mut app, "home");
+        press(&mut app, "down");
         press(&mut app, "down");
         press(&mut app, "space");
         // Its row went, so the keyboard is on the one that took its place.

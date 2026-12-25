@@ -12,7 +12,6 @@ use std::{
     time::Instant,
 };
 
-use chrono::Utc;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Pixels,
     Render, RenderOnce, Role, SharedString, Subscription, Task, WeakEntity, Window,
@@ -34,11 +33,8 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf,
-    api::ApiError,
     ask::Questions,
     facts::Index,
-    jql::parse,
-    query::{for_jira, run},
     search::{self, FoundIn, Part, Typed, around, fit},
     site::SiteUrl,
     store::Viewed,
@@ -51,7 +47,7 @@ use crate::{
         full_screen_label, standup_label,
     },
     create::Start,
-    edit::{Moves, People, ask, assignee, many::work_items, note, status, why},
+    edit::{Moves, People, ask, assignee, many::work_items, note, status},
     panel::menu::{self, Entry},
     screens::Screen,
     shell::{Board, LocalCopy, Places, Shell},
@@ -65,9 +61,6 @@ const WIDTH: Pixels = px(640.);
 const FEW: usize = 5;
 /// How many rows a page has. Someone who doesn't find it in these types some more.
 const MANY: usize = 200;
-/// How many work items Jira is asked for when only it can answer a filter.
-const FROM_JIRA: u32 = 1000;
-const OFFLINE: &str = "Jira has to answer this filter, and there's no connection";
 
 /// The fit of something that isn't found by its name. Lower is better.
 const IN_TEXT: i64 = 5;
@@ -235,32 +228,8 @@ enum Page {
     Only(Kind),
     /// The boards of a space.
     Space(String),
-    Filter(Filter),
     Status(Entity<ListState<Moves>>),
     Assignee(Entity<ListState<People>>),
-}
-
-struct Filter {
-    id: String,
-    name: SharedString,
-    jql: String,
-    answer: Answer,
-}
-
-enum Answer {
-    /// The work items aren't read yet.
-    NotYet,
-    Jirst {
-        ids: Vec<u64>,
-        /// Work items of other spaces can be missing.
-        only_copied_spaces: bool,
-    },
-    Asking(#[allow(dead_code, reason = "stops when it is dropped")] Task<()>),
-    Jira {
-        ids: Vec<u64>,
-        has_more: bool,
-    },
-    Problem(SharedString),
 }
 
 /// A key that isn't in the local copy.
@@ -374,15 +343,6 @@ impl Palette {
     /// Something came in from sync.
     pub fn news(&mut self, places: Places, cx: &mut Context<Self>) {
         self.places = places;
-        if let Page::Filter(open) = &mut self.page
-            && let Some(now) = self.places.filters.iter().find(|it| it.id == open.id)
-        {
-            let jql = now.json["jql"].as_str().unwrap_or_default();
-            if jql != open.jql {
-                (open.jql, open.answer) = (jql.into(), Answer::NotYet);
-            }
-            open.name = now.name.clone().into();
-        }
         self.refresh(cx);
     }
 
@@ -401,10 +361,6 @@ impl Palette {
 
     /// Makes the list again. The same row stays selected.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let is_ours = matches!(&self.page, Page::Filter(it) if matches!(it.answer, Answer::NotYet | Answer::Jirst { .. }));
-        if is_ours {
-            self.answer(cx);
-        }
         let selected = self.selected(cx);
         self.build(selected, cx);
     }
@@ -497,36 +453,6 @@ impl Palette {
                     lines,
                 }]
             }
-            Page::Filter(filter) => {
-                let ids: &[u64] = match &filter.answer {
-                    Answer::Jirst { ids, .. } | Answer::Jira { ids, .. } => ids,
-                    _ => &[],
-                };
-                let index = self.board_area.read(cx).index();
-                let is_wanted = |id: &&u64| {
-                    let item = index.and_then(|index| index.item(**id));
-                    let fits = |name: &str| text.is_empty() || fit(text, name).is_some();
-                    item.is_some_and(|it| fits(&summary(it)) || fits(&it.key))
-                };
-                let ids = ids.iter().filter(is_wanted).take(MANY + 1);
-                let lines = ids.filter_map(|id| self.item_line(*id, None, 0, cx));
-                let mut lines = cut(lines.collect());
-                let url = format!("{}/issues/?filter={}", self.site, filter.id);
-                let label = "Open filter in browser";
-                let has_browser = match &filter.answer {
-                    // Alone in the list, it would be what Enter does.
-                    Answer::NotYet | Answer::Asking(_) => false,
-                    Answer::Problem(_) => true,
-                    _ => fit_any(text, &[label]).is_some(),
-                };
-                if has_browser {
-                    lines.push(in_browser(label.into(), url));
-                }
-                vec![Group {
-                    title: SharedString::default(),
-                    lines,
-                }]
-            }
             Page::Status(..) | Page::Assignee(..) => Vec::new(),
         };
         self.is_cut = is_cut;
@@ -571,9 +497,7 @@ impl Palette {
                 let all = self.places.filters.iter().filter_map(|filter| {
                     let fit = fit_any(text, &[&filter.name])?;
                     let row = Row::Filter(filter.id.clone());
-                    let mut line = plain(row, &filter.name, Some(IconName::Funnel), fit);
-                    line.asks_more();
-                    Some(line)
+                    Some(plain(row, &filter.name, Some(IconName::Funnel), fit))
                 });
                 sorted(all.collect(), max)
             }
@@ -841,76 +765,6 @@ impl Palette {
         }
     }
 
-    // Filters.
-
-    fn open_filter(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let filters = &self.places.filters;
-        let Some(filter) = filters.iter().find(|filter| filter.id == id) else {
-            return;
-        };
-        let filter = Filter {
-            id: id.into(),
-            name: filter.name.clone().into(),
-            jql: filter.json["jql"].as_str().unwrap_or_default().into(),
-            answer: Answer::NotYet,
-        };
-        let viewed = Viewed::Filter(id.into());
-        let _ = self.shell.update(cx, |shell, _| shell.viewed(&viewed));
-        self.go(Page::Filter(filter), window, cx);
-        self.answer(cx);
-        self.build(None, cx);
-    }
-
-    /// Runs the filter that is open: here when Jirst can, and otherwise at Jira.
-    fn answer(&mut self, cx: &mut Context<Self>) {
-        let Page::Filter(filter) = &self.page else {
-            return;
-        };
-        let area = self.board_area.read(cx);
-        let (Some(index), Some(names)) = (area.index(), area.names()) else {
-            return;
-        };
-        let query = parse(&filter.jql);
-        let here = query.as_ref().ok();
-        let here = here.and_then(|query| run(query, names, index, Utc::now()).ok());
-        let answer = match here {
-            Some(results) => Answer::Jirst {
-                ids: results.ids,
-                only_copied_spaces: results.only_copied_spaces,
-            },
-            None => {
-                // Jira also reads what Jirst can't.
-                let jql = query.map_or(filter.jql.clone(), |query| for_jira(&query));
-                let (questions, id) = (self.questions.clone(), filter.id.clone());
-                let asking = ask(questions, move |it| it.query(&jql, FROM_JIRA + 1), cx);
-                Answer::Asking(cx.spawn(async move |this, cx| {
-                    let answer = match asking.await {
-                        Ok(mut ids) => {
-                            let has_more = ids.len() > FROM_JIRA as usize;
-                            ids.truncate(FROM_JIRA as usize);
-                            Answer::Jira { ids, has_more }
-                        }
-                        Err(ApiError::Offline) => Answer::Problem(OFFLINE.into()),
-                        Err(error) => Answer::Problem(why(&error).into()),
-                    };
-                    let _ = this.update(cx, |this, cx| {
-                        // It is another one when someone went back in the meantime.
-                        if let Page::Filter(filter) = &mut this.page
-                            && filter.id == id
-                        {
-                            filter.answer = answer;
-                            // Until now, there was nothing to choose from.
-                            this.build(None, cx);
-                        }
-                    });
-                }))
-            }
-        };
-        if let Page::Filter(filter) = &mut self.page {
-            filter.answer = answer;
-        }
-    }
-
     /// Whether work items can't be found yet.
     fn is_reading(&self, cx: &App) -> bool {
         let looks_in_them = matches!(self.page, Page::Everything | Page::Only(Kind::Items));
@@ -921,36 +775,6 @@ impl Palette {
     fn about(&self, cx: &App) -> Option<SharedString> {
         let area = self.board_area.read(cx);
         let mut parts: Vec<String> = Vec::new();
-        if let Page::Filter(filter) = &self.page {
-            match &filter.answer {
-                Answer::NotYet => return Some("Reading your work items".into()),
-                Answer::Asking(_) => return Some("Jira is answering this".into()),
-                Answer::Problem(reason) => return Some(reason.clone()),
-                Answer::Jirst {
-                    only_copied_spaces, ..
-                } => {
-                    if *only_copied_spaces {
-                        parts.push("Only the spaces you copied are here".into());
-                    }
-                }
-                Answer::Jira { ids, has_more } => {
-                    let is_missing =
-                        |id: &&u64| area.index().is_none_or(|it| it.item(**id).is_none());
-                    if *has_more {
-                        parts.push(format!("Only the first {FROM_JIRA} from Jira"));
-                    }
-                    match ids.iter().filter(is_missing).count() {
-                        0 => {}
-                        1 => {
-                            parts.push("1 work item isn't copied, so it isn't in this list".into())
-                        }
-                        count => parts.push(format!(
-                            "{count} work items aren't copied, so they aren't in this list"
-                        )),
-                    }
-                }
-            }
-        }
         let typed = search::read(self.text().0, &self.site);
         if matches!(self.page, Page::Everything) && matches!(typed, Typed::OtherSite(_)) {
             return Some("This link goes to another site".into());
@@ -962,10 +786,6 @@ impl Palette {
             return Some("Reading your work items".into());
         }
         let has_nothing = match &self.page {
-            Page::Filter(it) => match &it.answer {
-                Answer::Jirst { ids, .. } | Answer::Jira { ids, .. } => ids.is_empty(),
-                _ => false,
-            },
             Page::Space(id) => self.boards("", 1, Some(id)).is_empty(),
             _ => false,
         };
@@ -1120,7 +940,11 @@ impl Palette {
             }
             Row::Browser(url) => self.browse(&url, window, cx),
             Row::Space(id) => self.go(Page::Space(id), window, cx),
-            Row::Filter(id) => self.open_filter(&id, window, cx),
+            Row::Filter(id) => {
+                self.close_and(window, cx, |shell, window, cx| {
+                    shell.open_filter(&id, window, cx);
+                });
+            }
             Row::All(kind) => {
                 let query = self.query.clone();
                 self.go(Page::Only(kind), window, cx);
@@ -1192,7 +1016,6 @@ impl Palette {
         let placeholder = match &self.page {
             Page::Only(kind) => format!("Search {}", kind.name().to_lowercase()),
             Page::Space(_) => "Search boards".into(),
-            Page::Filter(_) => "Search in this filter".into(),
             _ => "Search work items, boards and actions".into(),
         };
         let groups = self.groups.iter().enumerate().map(|(section, group)| {
@@ -1217,8 +1040,7 @@ impl Palette {
         let rows: Vec<Vec<Row>> = rows.collect();
         let (this, that, palette) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         // The line below says that it isn't here yet.
-        let is_waiting = matches!(&self.page, Page::Filter(it) if matches!(it.answer, Answer::NotYet | Answer::Asking(_)))
-            || self.is_reading(cx);
+        let is_waiting = self.is_reading(cx);
         let mut command = Command::new(&self.command)
             .filterable(false)
             .bordered(false)
@@ -1307,7 +1129,6 @@ impl Palette {
                 let space = self.places.spaces.iter().find(|space| space.id == *id);
                 space.map_or("Space".into(), |space| space.name.clone().into())
             }
-            Page::Filter(filter) => filter.name.clone(),
             Page::Status(..) => about_item("Change status of"),
             Page::Assignee(..) => about_item("Assign"),
         })

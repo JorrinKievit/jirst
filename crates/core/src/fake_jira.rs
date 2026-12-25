@@ -7,6 +7,7 @@ mod lists;
 mod writing;
 
 pub use files::media_id;
+pub use lists::NOT_YOUR_ROLE;
 pub use writing::{COLOUR, EPIC_STATUS, ESTIMATE, SPRINT, TIME_BOARD, comment, sprint};
 
 use std::{

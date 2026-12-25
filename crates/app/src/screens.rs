@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     all_work::AllWork,
+    filters::FiltersPage,
     releases::{self, Releases, page::Page},
     shell::Shell,
     shortcuts, space,
@@ -54,6 +55,8 @@ const KEPT: usize = 10;
 pub enum Screen {
     Board(String),
     AllWork,
+    /// Every filter that this person can see.
+    Filters,
     // Without a board they are about a business space, and otherwise a tab of that board.
     Summary {
         space: String,
@@ -92,7 +95,7 @@ impl Screen {
             | Screen::Calendar { space, board }
             | Screen::SpaceList { space, board, .. }
             | Screen::Releases { space, board, .. } => Some((space, board.as_deref())),
-            Screen::Board(_) | Screen::AllWork => None,
+            Screen::Board(_) | Screen::AllWork | Screen::Filters => None,
             #[cfg(test)]
             Screen::MadeUp(_) => None,
         }
@@ -147,11 +150,18 @@ pub struct TopEntry {
 }
 
 /// In the order on screen. A later screen adds its line here.
-const ENTRIES: &[TopEntry] = &[TopEntry {
-    name: "All work",
-    icon: IconName::List,
-    screen: || Screen::AllWork,
-}];
+const ENTRIES: &[TopEntry] = &[
+    TopEntry {
+        name: "All work",
+        icon: IconName::List,
+        screen: || Screen::AllWork,
+    },
+    TopEntry {
+        name: "Filters",
+        icon: IconName::Funnel,
+        screen: || Screen::Filters,
+    },
+];
 
 /// Where someone is, and where they were.
 pub struct Screens {
@@ -213,6 +223,13 @@ impl Screens {
         view.clone().downcast().ok()
     }
 
+    /// The page "Filters", also when another screen is open.
+    pub fn filters_page(&self) -> Option<Entity<FiltersPage>> {
+        let mut views = self.views.iter();
+        let (_, view) = views.find(|(it, _)| *it == Screen::Filters)?;
+        view.clone().downcast().ok()
+    }
+
     /// The entry of the sidebar that is open.
     pub fn entry(&self) -> Option<&'static TopEntry> {
         let here = &self.here.as_ref()?.screen;
@@ -256,6 +273,12 @@ fn make(
             let (this, area) = (cx.weak_entity(), shell.board_area.clone());
             let (copy, session) = (shell.copy.clone(), shell.session());
             let view = cx.new(|cx| AllWork::new(this, area, copy, session, window, cx));
+            Some(view.into())
+        }
+        Screen::Filters => {
+            let (this, copy) = (cx.weak_entity(), shell.copy.clone());
+            let site = shell.session().credentials.site.clone();
+            let view = cx.new(|cx| FiltersPage::new(this, copy, &site, window, cx));
             Some(view.into())
         }
         Screen::Summary { .. } => Some(cx.new(|_| space::summary::Summary).into()),
@@ -325,7 +348,7 @@ impl Shell {
     fn board_of(&self, screen: &Screen) -> Option<String> {
         match screen {
             Screen::Board(id) => Some(id.clone()),
-            Screen::AllWork => None,
+            Screen::AllWork | Screen::Filters => None,
             Screen::Summary { board, .. }
             | Screen::Timeline { board, .. }
             | Screen::Calendar { board, .. }

@@ -41,7 +41,7 @@ use gpui_kit::{
 use jirst_core::{
     ask::Questions,
     edits::Person,
-    site_changes::{ChangeError, SiteChange},
+    site_changes::{ChangeError, FilterForm, Share, SiteChange},
 };
 use serde_json::Value;
 
@@ -55,6 +55,7 @@ type Content = Rc<dyn Fn(&WaitingDialog, &Window, &mut Context<WaitingDialog>) -
 type Press = Rc<dyn Fn(&mut WaitingDialog, &mut Window, &mut Context<WaitingDialog>)>;
 type IsChanged = Rc<dyn Fn(&App) -> bool>;
 type Fill = Rc<dyn Fn(&Value, &mut Window, &mut App)>;
+type ShareName = Rc<dyn Fn(&Share) -> SharedString>;
 type Had = Rc<dyn Fn(&mut App)>;
 type Done = Box<dyn FnOnce(&mut Shell, Option<String>, &mut Window, &mut Context<Shell>)>;
 
@@ -65,6 +66,55 @@ struct FailedNote;
 struct Failed {
     error: ChangeError,
     change: SiteChange,
+}
+
+/// A filter that Jira has, but not shared with everyone it had to be. The next try goes on with it,
+/// also when it was new.
+struct HalfDone {
+    id: String,
+    /// Everything but the viewers is in Jira like this.
+    there: FilterForm,
+    /// Who saw it before the first try, and who had to after it.
+    before: Vec<Share>,
+    tried: Vec<Share>,
+}
+
+impl HalfDone {
+    fn after(old: Option<HalfDone>, made: Option<&str>, change: &SiteChange) -> Option<HalfDone> {
+        let (id, before, to) = match change {
+            SiteChange::CreateFilter(to) => {
+                // It is made without the roles.
+                let mut first = to.viewers.clone();
+                first.retain(|it| !matches!(it, Share::Role { .. }));
+                (made?, first, to)
+            }
+            SiteChange::EditFilter { id, from, to } => (&**id, from.viewers.clone(), to),
+            _ => return old,
+        };
+        let (before, tried) = match old {
+            Some(old) => (old.before, old.tried),
+            None => (before, to.viewers.clone()),
+        };
+        Some(HalfDone {
+            id: id.into(),
+            there: to.clone(),
+            before,
+            tried,
+        })
+    }
+
+    /// Jira can have any part of the shares now. So the next try always says that they change,
+    /// also to what they were at first, and never that they stay.
+    fn next(&self, to: FilterForm) -> SiteChange {
+        let is_undo = to.has_viewers(&self.before);
+        let viewers = if is_undo { &self.tried } else { &self.before };
+        let from = FilterForm {
+            viewers: viewers.clone(),
+            ..self.there.clone()
+        };
+        let id = self.id.clone();
+        SiteChange::EditFilter { id, from, to }
+    }
 }
 
 pub struct WaitingDialog {
@@ -81,6 +131,8 @@ pub struct WaitingDialog {
     is_danger: bool,
     /// To say who someone is, because Jira gives only ids.
     people: Vec<Person>,
+    /// The same for who can see something.
+    share_name: Option<ShareName>,
     /// Has the keyboard while the fields are off, so Escape still works.
     focus: FocusHandle,
     /// The fields that `content` shows, by the name that Jira gives them.
@@ -88,6 +140,7 @@ pub struct WaitingDialog {
     /// What Jira said about those.
     wrong: Vec<(String, SharedString)>,
     failed: Option<Failed>,
+    half: Option<HalfDone>,
     /// What someone else changed and this person saw, so the next change may replace it.
     seen: Vec<Value>,
     is_busy: bool,
@@ -120,10 +173,12 @@ impl WaitingDialog {
             had: None,
             is_danger: false,
             people: Vec::new(),
+            share_name: None,
             focus: cx.focus_handle(),
             fields: Vec::new(),
             wrong: Vec::new(),
             failed: None,
+            half: None,
             seen: Vec::new(),
             is_busy: false,
             is_closed: false,
@@ -167,6 +222,15 @@ impl WaitingDialog {
     /// Who can be in the values of someone else.
     pub fn knows(mut self, people: Vec<Person>) -> WaitingDialog {
         self.people = people;
+        self
+    }
+
+    /// What to call someone who can see or change it.
+    pub fn knows_shares(
+        mut self,
+        name: impl Fn(&Share) -> SharedString + 'static,
+    ) -> WaitingDialog {
+        self.share_name = Some(Rc::new(name));
         self
     }
 
@@ -215,6 +279,10 @@ impl WaitingDialog {
         self.is_busy || self.is_conflict()
     }
 
+    pub fn is_busy(&self) -> bool {
+        self.is_busy
+    }
+
     /// Whether Jira may do it, also when someone closes this. Then there is nothing to cancel or
     /// discard.
     fn may_happen(&self) -> bool {
@@ -253,6 +321,12 @@ impl WaitingDialog {
         if !self.can_send() {
             return;
         }
+        let change = match (change, &self.half) {
+            (SiteChange::CreateFilter(to) | SiteChange::EditFilter { to, .. }, Some(half)) => {
+                half.next(to)
+            }
+            (change, _) => change,
+        };
         let change = self.seen.iter().fold(change, |it, seen| it.settled(seen));
         let done: Done = Box::new(done);
         self.is_busy = true;
@@ -270,6 +344,7 @@ impl WaitingDialog {
             );
         let title = self.title.clone();
         let had = self.had.clone();
+        let share_name = self.share_name.clone();
         let is_releasing = matches!(change, SiteChange::ReleaseFinished { .. });
         let answering = cx.spawn_in(window, async move |this, cx| {
             let answer = asking.await;
@@ -283,13 +358,19 @@ impl WaitingDialog {
                         // It has only begun, and a line above the board says how it goes.
                         Ok(_) if is_releasing => return,
                         Ok(_) => Notification::success("Jira has it now"),
-                        Err(error) => failed_note(error),
+                        Err(error) => match share_name.as_deref().zip(half_shared(error)) {
+                            Some((name, share)) => stays(half_said(error, &name(share))),
+                            None => failed_note(error),
+                        },
                     };
                     return window.push_notification(message.title(title), cx);
                 };
                 match answer {
                     Ok(made) => {
-                        this.update(cx, |this, cx| this.close(window, cx));
+                        let made = this.update(cx, |this, cx| {
+                            this.close(window, cx);
+                            made.or(this.half.take().map(|half| half.id))
+                        });
                         let _ = shell.update(cx, |shell, cx| done(shell, made, window, cx));
                     }
                     Err(error) => {
@@ -320,6 +401,14 @@ impl WaitingDialog {
         cx: &mut Context<Self>,
     ) {
         self.is_busy = false;
+        if self.id.is_none() {
+            // Nobody saw it yet, because there was nothing to fill in.
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| {
+                WaitingDialog::open(&this, window, cx);
+                this.read(cx).focus.clone().focus(window, cx);
+            });
+        }
         if let ChangeError::Refused { fields, .. } = &error {
             let is_shown = |name: &str| self.fields.iter().any(|(it, _)| *it == name);
             let shown = fields.iter().filter(|(name, _)| is_shown(name));
@@ -331,6 +420,9 @@ impl WaitingDialog {
             if let Some((_, focus)) = first {
                 focus.focus(window, cx);
             }
+        }
+        if let ChangeError::HalfShared { made, .. } = &error {
+            self.half = HalfDone::after(self.half.take(), made.as_deref(), &change);
         }
         self.failed = Some(Failed { error, change });
         if self.is_conflict() {
@@ -400,7 +492,11 @@ impl WaitingDialog {
     fn trouble(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let failed = self.failed.as_ref()?;
         let is_shown = |name: &str| self.fields.iter().any(|(it, _)| *it == name);
-        let mut said = why(&failed.error, is_shown);
+        let share_name = self.share_name.as_deref().zip(half_shared(&failed.error));
+        let mut said = match share_name {
+            Some((name, share)) => half_said(&failed.error, &name(share)),
+            None => why(&failed.error, is_shown),
+        };
         if said.is_empty() {
             return None;
         }
@@ -424,7 +520,10 @@ impl WaitingDialog {
         });
         let is_lost = matches!(
             failed.error,
-            ChangeError::Refused { .. } | ChangeError::SignIn | ChangeError::Store(_)
+            ChangeError::Refused { .. }
+                | ChangeError::HalfShared { .. }
+                | ChangeError::SignIn
+                | ChangeError::Store(_)
         );
         let line = match is_lost {
             true => problem(said.clone(), cx),
@@ -464,6 +563,13 @@ impl WaitingDialog {
     fn both(&self, theirs: &Value, change: &SiteChange, cx: &mut Context<Self>) -> AnyElement {
         let mine = change.wanted();
         let said = |value: &Value| {
+            if let Some(name) = &self.share_name
+                && let Ok(shares) = serde_json::from_value::<Vec<Share>>(value.clone())
+                && !shares.is_empty()
+            {
+                let names: Vec<_> = shares.iter().map(|it| name(it)).collect();
+                return names.join(", ").into();
+            }
             let id = value["id"].as_str().filter(|_| value["name"] == "");
             let person = id.and_then(|id| self.people.iter().find(|it| it.id == id));
             person.map_or_else(|| said(value), |it| it.name.clone().into())
@@ -561,6 +667,7 @@ fn why(error: &ChangeError, is_shown: impl Fn(&str) -> bool) -> String {
             texts.join(" ")
         }
         ChangeError::Unsure { .. } => "Jira hasn't answered. It may still happen.".into(),
+        ChangeError::HalfShared { .. } => half_said(error, "someone you chose"),
         ChangeError::SlowDown { .. } => format!("{error}."),
         ChangeError::SignIn => {
             "Jira didn't accept your token. Close this and sign in again at the bottom of the window."
@@ -579,6 +686,33 @@ pub(crate) fn failed_note(error: &ChangeError) -> Notification {
         }
         error => why(error, |_| false),
     };
+    stays(text)
+}
+
+/// The share where it stopped.
+fn half_shared(error: &ChangeError) -> Option<&Share> {
+    match error {
+        ChangeError::HalfShared { share, .. } => Some(share),
+        _ => None,
+    }
+}
+
+fn half_said(error: &ChangeError, name: &str) -> String {
+    match error {
+        ChangeError::HalfShared {
+            added: true,
+            reason,
+            ..
+        } => format!("Saved, but Jira didn't share it with {name}. {reason}"),
+        ChangeError::HalfShared { reason, .. } => {
+            format!("Saved, but Jira still shares it with {name}. {reason}")
+        }
+        error => error.to_string(),
+    }
+}
+
+/// A message that stays until someone closes it.
+fn stays(text: String) -> Notification {
     Notification::error(text)
         .id1::<FailedNote>(SharedString::from(Utc::now().to_rfc3339()))
         .autohide(false)
@@ -638,8 +772,6 @@ fn label(name: &str) -> SharedString {
 }
 
 /// The value of a field of a form, for people.
-// ponytail: someone else's sharing has only ids, so it says how many there are. The first dialog
-// with sharing can look up the names, as `knows` does for people.
 fn said(value: &Value) -> SharedString {
     if let Some(name) = value["name"].as_str().filter(|name| !name.is_empty()) {
         return name.to_string().into();
@@ -678,7 +810,10 @@ impl Render for WaitingDialog {
         // Wide enough for the longest of both, so nothing moves when it starts to wait.
         let cancel = Button::new("cancel")
             .min_w(px(72.))
-            .label(if self.may_happen() { "Close" } else { "Cancel" })
+            .label(match self.may_happen() || self.half.is_some() {
+                true => "Close",
+                false => "Cancel",
+            })
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
         let send = Button::new("send")
             .min_w(px(96.))

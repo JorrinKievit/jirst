@@ -45,6 +45,7 @@ icon_assets!(
         GitMerge,
         GitPullRequest,
         GitPullRequestClosed,
+        Globe,
         GripVertical,
         Heading1,
         Heading2,
@@ -82,6 +83,7 @@ icon_assets!(
         TextQuote,
         Trash,
         UserPlus,
+        Users,
         Volume2,
         VolumeX,
         X,
@@ -130,6 +132,7 @@ mod tests {
             format!("{src}/panel"),
             format!("{src}/edit"),
             format!("{src}/fields"),
+            format!("{src}/filters"),
         ]
         .map(|dir| {
             let files = std::fs::read_dir(dir).unwrap();

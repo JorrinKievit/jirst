@@ -28,11 +28,10 @@ const RECENT: usize = 5;
 impl AllWork {
     /// Reads the filters again.
     pub(super) fn read_filters(&mut self) {
+        self.filters = self.copy.filters();
+        self.follow_filter();
         let store = self.copy.store.borrow();
         let Some(store) = store.as_ref() else { return };
-        // Unreadable ones are only missing here.
-        let filters = store.references(jirst_core::model::RefKind::Filter);
-        self.filters = filters.unwrap_or_default();
         let viewed = store.viewed().unwrap_or_default().into_iter();
         let recent = viewed.filter_map(|(it, _)| match it {
             Viewed::Filter(id) => Some(id),

@@ -247,6 +247,16 @@ pub enum ChangeError {
     /// Jira may still do it. After this time, trying again can't do it twice.
     #[error("Jira hasn't answered")]
     Unsure { again_at: DateTime<Utc> },
+    /// Everything else of the filter is saved. Nothing after this share was tried.
+    #[error("Jira changed only part of who can see this")]
+    HalfShared {
+        share: Share,
+        /// Whether it had to be added, and not taken away.
+        added: bool,
+        reason: String,
+        /// The id of the filter, when it is new. The next try has to be an edit of that one.
+        made: Option<String>,
+    },
     #[error("This needs a connection")]
     Offline,
     #[error("Jira asked us to wait")]
@@ -391,6 +401,14 @@ struct Memory {
     creating: Vec<SiteChange>,
     moving: Vec<Moving>,
     adding: Vec<Adding>,
+    sharing: Vec<Sharing>,
+}
+
+/// A filter whose shares are only partly changed, so the next try knows that nobody else did it.
+struct Sharing {
+    id: String,
+    /// Who can see it after each of the steps, because Jirst doesn't know which of them worked.
+    states: Vec<Vec<Share>>,
 }
 
 /// A move of a sprint without an answer. After a while the same swaps mean moving it back.
@@ -877,33 +895,25 @@ impl Run<'_> {
                 self.forget(RefKind::Component, id)?;
             }
 
-            SiteChange::CreateFilter(filter) => return self.create_filter(change, filter),
-            SiteChange::EditFilter { id, from, to } => {
-                self.edit(RefKind::Filter, id, from, to, |now, changes| {
-                    let now = FilterForm::of(now);
-                    let lists = [
-                        ("viewers", &now.viewers, &to.viewers),
-                        ("editors", &now.editors, &to.editors),
-                    ];
-                    for (name, old, new) in lists {
-                        if changes.contains_key(name) {
-                            can_send(old)?;
-                            can_send(new)?;
-                        }
-                    }
-                    self.put(&filter(id), &body::<FilterForm>(changes))
-                })?;
+            SiteChange::CreateFilter(filter) => {
+                let made = self.create_filter(change, filter);
+                let id = match &made {
+                    Ok(id) => id,
+                    Err(Stop::Say(ChangeError::HalfShared { made, .. })) => made,
+                    Err(_) => &None,
+                };
+                if let Some(id) = id {
+                    // As in Jira. Without the star it is still there, on the page Filters.
+                    self.star(id, true).ok();
+                }
+                return made;
             }
+            SiteChange::EditFilter { id, from, to } => self.edit_filter(id, from, to)?,
             SiteChange::DeleteFilter { id } => {
                 self.send(Method::DELETE, &filter(id), None)?;
                 self.forget(RefKind::Filter, id)?;
             }
-            SiteChange::StarFilter { id, on } => {
-                let method = if *on { Method::PUT } else { Method::DELETE };
-                let path = format!("{}/favourite", filter(id));
-                let answer = self.send(method, &path, None)?;
-                self.keep(RefKind::Filter, id, &answer)?;
-            }
+            SiteChange::StarFilter { id, on } => self.star(id, *on)?,
             SiteChange::GiveFilter { id, to } => {
                 let path = format!("{}/owner", filter(id));
                 self.put(&path, &json!({"accountId": to}))?;
@@ -1204,12 +1214,149 @@ impl Run<'_> {
         Ok(made["relatedWorkId"].as_str().map(String::from))
     }
 
+    fn star(&self, id: &str, on: bool) -> Result<(), Stop> {
+        let method = if on { Method::PUT } else { Method::DELETE };
+        let answer = self.send(method, &format!("{}/favourite", filter(id)), None)?;
+        self.keep(RefKind::Filter, id, &answer)
+    }
+
     fn create_filter(&self, change: &SiteChange, filter: &FilterForm) -> Done {
-        can_send(&filter.viewers)?;
-        can_send(&filter.editors)?;
+        can_share(filter)?;
+        // Jira would store a role as everyone in its space, so those are added afterwards.
+        let mut first = filter.clone();
+        first.viewers.retain(|it| !is_role(it));
         let find = || self.my_filters(&filter.name);
-        let (body, path) = (filter.body(), "/rest/api/3/filter");
-        self.create_named(change, RefKind::Filter, filter, find, path, &body)
+        let (body, path) = (first.body(), "/rest/api/3/filter");
+        let made = self.create_named(change, RefKind::Filter, &first, find, path, &body)?;
+        let role = filter.viewers.iter().find(|it| is_role(it));
+        let Some((id, role)) = made.as_ref().zip(role) else {
+            return Ok(made);
+        };
+        // The filter is there, so the next try has to be an edit of it, whatever went wrong.
+        match self.share(id, &first.viewers, &filter.tidy().viewers) {
+            Ok(()) => Ok(made),
+            Err(Stop::Say(ChangeError::HalfShared {
+                share,
+                added,
+                reason,
+                ..
+            })) => Err(ChangeError::HalfShared {
+                share,
+                added,
+                reason,
+                made,
+            }
+            .into()),
+            Err(stop) => Err(ChangeError::HalfShared {
+                share: role.clone(),
+                added: true,
+                reason: match stop {
+                    Stop::Jira(failed) => failed.error.to_string(),
+                    Stop::Say(error) => error.to_string(),
+                },
+                made,
+            }
+            .into()),
+        }
+    }
+
+    fn edit_filter(&self, id: &str, from: &FilterForm, to: &FilterForm) -> Result<(), Stop> {
+        let there = self.client.one(RefKind::Filter, id)?;
+        let there = there.ok_or(ApiError::NotFound)?.json;
+        let now = FilterForm::of(&there);
+        let mut from = from.clone();
+        // Someone who changes only the name or the query leaves the shares as they are in Jira.
+        let has_new_viewers = !is_same(&from.tidy().viewers, &to.tidy().viewers);
+        let is_ours = lock(&self.ask.changing.memory)
+            .sharing
+            .iter()
+            .filter(|it| it.id == id)
+            .any(|it| it.states.iter().any(|state| is_same(state, &now.viewers)));
+        if has_new_viewers && is_ours {
+            from.viewers = now.viewers.clone();
+        }
+        let mut changes = differences(&from, to, &now)?;
+        if changes.contains_key("viewers") || changes.contains_key("editors") {
+            can_share(&now)?;
+            can_share(to)?;
+        }
+        let wanted = to.tidy().viewers;
+        let has_role = now.viewers.iter().chain(&wanted).any(is_role);
+        let one_by_one = has_role && changes.remove("viewers").is_some();
+        if one_by_one && there["owner"]["accountId"] != *self.ask.account_id() {
+            return Err(refused(
+                "Only the owner can change who sees a filter that is shared with a role.",
+            )
+            .into());
+        }
+        let answer = match changes.is_empty() {
+            true => there,
+            false => self.put(&filter(id), &body::<FilterForm>(changes))?,
+        };
+        match one_by_one {
+            true => self.share(id, &now.viewers, &wanted),
+            false => {
+                self.shared(id);
+                self.keep(RefKind::Filter, id, &answer)
+            }
+        }
+    }
+
+    /// Changes who sees a filter one share at a time, because a list can't have a role in it.
+    /// What goes is first, so when it stops halfway fewer people see it and never more.
+    fn share(&self, id: &str, old: &[Share], wanted: &[Share]) -> Result<(), Stop> {
+        lock(&self.ask.changing.memory).sharing.push(Sharing {
+            id: id.into(),
+            states: states(old, wanted),
+        });
+        let result = self.share_one_by_one(id, wanted);
+        if result.is_ok() {
+            self.shared(id);
+        }
+        // Also after a failure, because some of it can have worked.
+        let stored = self.keep(RefKind::Filter, id, &Value::Null);
+        result.and(stored)
+    }
+
+    fn share_one_by_one(&self, id: &str, wanted: &[Share]) -> Result<(), Stop> {
+        let path = format!("{}/permission", filter(id));
+        let there = || self.client.whole_list(&path);
+        let half = |share: &Share, added: bool, failed: Failed| match failed.error {
+            ApiError::Refused { .. } | ApiError::NotAllowed | ApiError::NotFound => {
+                // The other field says the same about whoever asked.
+                let said = failed.fields.iter().find(|(name, _)| name == "shares");
+                let reason = said.map(|(_, text)| text.clone());
+                Stop::Say(ChangeError::HalfShared {
+                    share: share.clone(),
+                    added,
+                    reason: reason.unwrap_or_else(|| failed.error.to_string()),
+                    made: None,
+                })
+            }
+            _ => failed.into(),
+        };
+        let now: Vec<Share> = there()?.iter().map(Share::of).collect();
+        for share in now.iter().filter(|it| has_to_go(it, wanted)) {
+            // Every change gives all of them new ids.
+            let all = there()?;
+            let Some(old) = all.iter().find(|it| Share::of(it) == *share) else {
+                continue;
+            };
+            let path = format!("{path}/{}", old["id"]);
+            self.send(Method::DELETE, &path, None)
+                .map_err(|failed| half(share, false, failed))?;
+        }
+        for share in wanted.iter().filter(|it| !now.contains(it)) {
+            self.send(Method::POST, &path, share.alone().as_ref())
+                .map_err(|failed| half(share, true, failed))?;
+        }
+        Ok(())
+    }
+
+    /// Nothing is half done any more.
+    fn shared(&self, id: &str) {
+        let memory = &mut lock(&self.ask.changing.memory);
+        memory.sharing.retain(|it| it.id != id);
     }
 
     /// The filters of this person with this text in their name.
@@ -1434,7 +1581,38 @@ fn equal<F: Form>(form: &F, json: &Value) -> bool {
     ours.iter().all(|(name, value)| same(value, &theirs[name]))
 }
 
-/// Refuses a list that Jira would change into something else.
+fn is_same(a: &[Share], b: &[Share]) -> bool {
+    a.iter().all(|it| b.contains(it)) && b.iter().all(|it| a.contains(it))
+}
+
+/// Everyone takes the place of all others by itself.
+fn has_to_go(share: &Share, wanted: &[Share]) -> bool {
+    wanted != [Share::Everyone] && !wanted.contains(share) && *share != Share::Hidden
+}
+
+/// Who can see a filter before and after each step of changing that one share at a time.
+fn states(old: &[Share], wanted: &[Share]) -> Vec<Vec<Share>> {
+    let mut now = old.to_vec();
+    let mut all = vec![now.clone()];
+    for share in old.iter().filter(|it| has_to_go(it, wanted)) {
+        now.retain(|it| it != share);
+        all.push(now.clone());
+    }
+    for share in wanted.iter().filter(|it| !old.contains(it)) {
+        if *share == Share::Everyone {
+            now.clear();
+        }
+        now.push(share.clone());
+        all.push(now.clone());
+    }
+    all
+}
+
+fn is_role(share: &Share) -> bool {
+    matches!(share, Share::Role { .. })
+}
+
+/// Refuses sharing that Jira would change into something else.
 fn can_send(shares: &[Share]) -> Result<(), ChangeError> {
     match shares.iter().all(|share| share.json().is_some()) {
         true => Ok(()),
@@ -1442,6 +1620,14 @@ fn can_send(shares: &[Share]) -> Result<(), ChangeError> {
             "This is shared in a way that Jirst can't change. Change sharing in the browser.",
         )),
     }
+}
+
+/// A filter can get roles, but only for those who see it.
+fn can_share(filter: &FilterForm) -> Result<(), ChangeError> {
+    let mut viewers = filter.viewers.clone();
+    viewers.retain(|it| !is_role(it));
+    can_send(&viewers)?;
+    can_send(&filter.editors)
 }
 
 fn swap(order: &mut [String], one: &str, other: &str) {

@@ -11,7 +11,7 @@ use super::*;
 use crate::{
     ask::Questions,
     edits::Person,
-    fake_jira::{ACCOUNT_ID, FakeJira, Trouble, item},
+    fake_jira::{ACCOUNT_ID, FakeJira, NOT_YOUR_ROLE, Trouble, item},
     model::Account,
     store::DbKey,
     sync::{OpenBoard, SyncHandle, Syncer},
@@ -473,7 +473,11 @@ fn makes_each_thing() {
     for (change, kind, name) in cases {
         let id = s.change(change).unwrap().unwrap();
         assert_eq!(s.here(kind, &id).unwrap().name, name);
-        assert_eq!(s.sent().len(), 1, "{name}");
+        let sent = s.sent();
+        // A new filter gets a star, as in Jira.
+        let is_filter = kind == RefKind::Filter;
+        assert_eq!(sent.len(), 1 + usize::from(is_filter), "{name}");
+        assert!(!is_filter || s.json(kind, &id)["favourite"] == true);
         assert_eq!(s.order(kind).last(), Some(&id));
     }
     assert!(s.app.unfinished().unwrap().is_empty());
@@ -698,7 +702,10 @@ fn created_but_no_answer() {
         s.fake.break_reading(false);
         s.sent();
         let id = s.change(change).unwrap().unwrap();
-        assert_eq!(s.sent(), [], "{kind:?}");
+        let mut sent = s.sent();
+        // It is there, and only had no star yet.
+        sent.retain(|(path, _)| !path.ends_with("/favourite"));
+        assert_eq!(sent, [], "{kind:?}");
         assert_eq!(s.fake.list(kind).len(), before + 1);
         assert!(s.here(kind, &id).is_some());
     }
@@ -1411,4 +1418,323 @@ fn settle_a_conflict() {
     let new = new_sprint("Sprint 9");
     assert!(new.settled(&theirs) == new);
     assert_eq!(new.wanted(), Value::Null);
+}
+
+fn role(id: u64) -> Share {
+    Share::Role {
+        space: "1".into(),
+        role: id.to_string(),
+    }
+}
+
+fn group(id: &str) -> Share {
+    Share::Group { id: id.into() }
+}
+
+/// Filter 41 with these shares in Jira.
+fn shared(s: &Setup, viewers: Value, editors: Value) -> FilterForm {
+    s.fake
+        .set_in_list(RefKind::Filter, 41, "sharePermissions", viewers);
+    s.fake
+        .set_in_list(RefKind::Filter, 41, "editPermissions", editors);
+    s.sent();
+    FilterForm::of(&s.fake.list(RefKind::Filter)[0])
+}
+
+fn edit_shares(
+    s: &Setup,
+    from: &FilterForm,
+    viewers: Vec<Share>,
+) -> Result<Option<String>, ChangeError> {
+    let (id, from) = ("41".into(), from.clone());
+    let to = FilterForm {
+        viewers,
+        ..from.clone()
+    };
+    s.change(SiteChange::EditFilter { id, from, to })
+}
+
+fn viewers(s: &Setup) -> Vec<Share> {
+    let there = FilterForm::of(&s.fake.list(RefKind::Filter)[0]).viewers;
+    assert!(there == FilterForm::of(&s.json(RefKind::Filter, "41")).viewers);
+    there
+}
+
+fn admins() -> Value {
+    json!({"id": 2, "type": "project", "project": {"id": "1"},
+        "role": {"id": 10002, "name": "Admins"}})
+}
+
+fn paths(s: &Setup) -> Vec<String> {
+    s.sent().into_iter().map(|(path, _)| path).collect()
+}
+
+#[test]
+fn hidden_shares_stay() {
+    let s = setup();
+    let hidden = json!([{"id": 1, "type": "project-unknown"}]);
+    for (see, change) in [(hidden.clone(), json!([])), (json!([]), hidden.clone())] {
+        let from = shared(&s, see.clone(), change.clone());
+        let mut viewers = from.viewers.clone();
+        viewers.push(group("g"));
+        let refused = edit_shares(&s, &from, viewers);
+        assert!(reason(refused).contains("in the browser"));
+        let mut to = from.clone();
+        to.name = "Other".into();
+        to.editors.push(group("g"));
+        let id = "41".to_string();
+        let edit = |to| SiteChange::EditFilter {
+            id: id.clone(),
+            from: from.clone(),
+            to,
+        };
+        assert!(reason(s.change(edit(to.clone()))).contains("in the browser"));
+        assert_eq!(s.sent(), []);
+        to.editors = from.editors.clone();
+        to.name = format!("Other {}", see.as_array().unwrap().len());
+        s.change(edit(to.clone())).unwrap();
+        assert_eq!(s.sent()[0].1, json!({"name": to.name}));
+    }
+}
+
+#[test]
+fn reads_a_role() {
+    let filter = json!({"sharePermissions": [admins()], "editPermissions": [admins()]});
+    let form = FilterForm::of(&filter);
+    assert!(form.viewers == [role(10002)] && form.editors == [Share::Hidden]);
+}
+
+#[test]
+fn share_a_role() {
+    let s = setup();
+    let old = json!([{"id": 7, "type": "group", "group": {"groupId": "g"}},
+        {"id": 8, "type": "group", "group": {"groupId": "h"}}]);
+    let from = shared(&s, old, json!([]));
+    let mut to = from.clone();
+    to.name = "Shared".into();
+    to.editors = vec![group("e")];
+    to.viewers = vec![role(10002), Share::Person { id: "kim".into() }];
+    let id = "41".into();
+    s.change(SiteChange::EditFilter { id, from, to }).unwrap();
+    let sent = s.sent();
+    let first = json!({"name": "Shared",
+        "editPermissions": [{"type": "group", "group": {"groupId": "e"}}]});
+    let path = "/rest/api/3/filter/41";
+    assert_eq!(sent[0], (format!("PUT {path}"), first));
+    assert_eq!(sent[1].0, format!("DELETE {path}/permission/7"));
+    // That one gave the other a new id.
+    assert!(sent[2].0.starts_with(&format!("DELETE {path}/permission/")));
+    let added = json!({"type": "projectRole", "projectId": "1", "projectRoleId": "10002"});
+    assert_eq!(sent[3], (format!("POST {path}/permission"), added));
+    assert_eq!(sent[4].1, json!({"type": "user", "accountId": "kim"}));
+    assert_eq!(sent.len(), 5);
+    assert!(viewers(&s) == [role(10002), Share::Person { id: "kim".into() }]);
+
+    let from = FilterForm::of(&s.json(RefKind::Filter, "41"));
+    let owner = json!({"accountId": "kim"});
+    s.fake.set_in_list(RefKind::Filter, 41, "owner", owner);
+    let text = reason(edit_shares(&s, &from, vec![group("g")]));
+    assert!(text.contains("Only the owner"), "{text}");
+    assert_eq!(s.sent(), []);
+}
+
+#[test]
+fn a_new_filter_for_a_role() {
+    let s = setup();
+    let mut new = filter_form("New");
+    new.viewers = vec![group("g"), role(NOT_YOUR_ROLE)];
+    let half = |change| match s.change(change) {
+        Err(ChangeError::HalfShared {
+            added: true, made, ..
+        }) => made,
+        other => panic!("{other:?}"),
+    };
+    let id = half(SiteChange::CreateFilter(new.clone())).unwrap();
+    let sent = s.sent();
+    let list = json!([{"type": "group", "group": {"groupId": "g"}}]);
+    assert_eq!(sent[0].1["sharePermissions"], list);
+    let there = s.fake.list(RefKind::Filter);
+    assert!(there[1]["id"] == *id && there[1]["favourite"] == true);
+
+    // The next try edits the one that is there, also with another name.
+    let from = FilterForm::of(&there[1]);
+    let to = FilterForm {
+        name: "Newer".into(),
+        viewers: vec![group("g"), role(10002)],
+        ..new.clone()
+    };
+    let edit = SiteChange::EditFilter { id, from, to };
+    s.change(edit).unwrap();
+    let there = s.fake.list(RefKind::Filter);
+    assert_eq!((there.len(), &there[1]["name"]), (2, &json!("Newer")));
+    assert!(FilterForm::of(&there[1]).viewers == [group("g"), role(10002)]);
+
+    // Another new one never takes the place of one that is half done.
+    half(SiteChange::CreateFilter(new.clone())).unwrap();
+    new.jql = "project = TWO".into();
+    new.viewers.clear();
+    let _ = s.change(SiteChange::CreateFilter(new));
+    let there = s.fake.list(RefKind::Filter);
+    assert_ne!(there[2]["jql"], "project = TWO");
+}
+
+#[test]
+fn undo_half_shared() {
+    let s = setup();
+    let from = shared(&s, json!([]), json!([]));
+    let tried = FilterForm {
+        viewers: vec![group("h"), role(NOT_YOUR_ROLE)],
+        ..from.clone()
+    };
+    let half = edit_shares(&s, &from, tried.viewers.clone());
+    assert!(matches!(half, Err(ChangeError::HalfShared { .. })));
+    assert!(viewers(&s) == [group("h")]);
+    // From what was tried, back to what it was.
+    edit_shares(&s, &tried, Vec::new()).unwrap();
+    assert!(viewers(&s).is_empty());
+}
+
+#[test]
+fn half_shared_and_then_private() {
+    let s = setup();
+    let from = shared(&s, json!([]), json!([]));
+    let half = edit_shares(&s, &from, vec![group("h"), role(NOT_YOUR_ROLE)]);
+    assert!(matches!(half, Err(ChangeError::HalfShared { .. })));
+    let from = FilterForm::of(&s.fake.list(RefKind::Filter)[0]);
+    assert!(from.viewers == [group("h")]);
+    // Someone makes it private in the browser, and sync hasn't seen that.
+    shared(&s, json!([]), json!([]));
+    let to = FilterForm {
+        jql: "project = NEW".into(),
+        ..from.clone()
+    };
+    let id = "41".into();
+    s.change(SiteChange::EditFilter { id, from, to }).unwrap();
+    assert_eq!(s.sent()[0].1, json!({"jql": "project = NEW"}));
+    assert!(viewers(&s).is_empty());
+}
+
+#[test]
+fn role_you_are_not_in() {
+    let s = setup();
+    let mut theirs = admins();
+    theirs["role"]["id"] = json!(NOT_YOUR_ROLE);
+    let from = shared(&s, json!([theirs]), json!([]));
+    edit_shares(&s, &from, vec![role(NOT_YOUR_ROLE), group("g")]).unwrap();
+    let path = "POST /rest/api/3/filter/41/permission".to_string();
+    assert_eq!(s.sent(), [(path, json!({"type": "group", "groupId": "g"}))]);
+    assert!(viewers(&s) == [role(NOT_YOUR_ROLE), group("g")]);
+}
+
+#[test]
+fn half_shared() {
+    let s = setup();
+    let old = json!([{"id": 7, "type": "group", "group": {"groupId": "g"}}]);
+    let from = shared(&s, old, json!([]));
+    let wanted = vec![group("h"), role(NOT_YOUR_ROLE), group("i")];
+    match edit_shares(&s, &from, wanted) {
+        Err(ChangeError::HalfShared {
+            share,
+            added,
+            reason,
+            ..
+        }) => {
+            assert!(share == role(NOT_YOUR_ROLE) && added);
+            assert_eq!(reason, "You aren't in this role");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(viewers(&s) == [group("h")]);
+    // Without that role it works, and it isn't seen as a change by someone else.
+    s.sent();
+    edit_shares(&s, &from, vec![group("h"), group("i")]).unwrap();
+    assert!(viewers(&s) == [group("h"), group("i")]);
+
+    // Someone who should go still sees it, and then nobody new does.
+    let from = shared(&s, json!([admins()]), json!([]));
+    s.fake.trouble(Trouble::Refuse(400, "Not today"));
+    let half = edit_shares(&s, &from, vec![group("h")]);
+    assert!(matches!(
+        half,
+        Err(ChangeError::HalfShared { added: false, .. })
+    ));
+    assert!(viewers(&s) == [role(10002)]);
+    assert_eq!(paths(&s).len(), 1);
+
+    // Someone else shared it since.
+    s.fake.set_in_list(
+        RefKind::Filter,
+        41,
+        "sharePermissions",
+        json!([{"id": 9, "type": "group", "group": {"groupId": "x"}}]),
+    );
+    let changed = edit_shares(&s, &from, vec![group("h")]);
+    assert!(matches!(changed, Err(ChangeError::Changed { .. })));
+}
+
+#[test]
+fn editors_can_see() {
+    let s = setup();
+    let space = Share::Space { id: "1".into() };
+    let from = shared(&s, json!([]), json!([]));
+    let to = FilterForm {
+        viewers: vec![space.clone(), group("g")],
+        editors: vec![space],
+        ..from.clone()
+    };
+    let edit = |from: &FilterForm| {
+        let (id, from, to) = ("41".into(), from.clone(), to.clone());
+        s.change(SiteChange::EditFilter { id, from, to }).unwrap();
+        s.sent()
+    };
+    let list = json!([{"type": "group", "group": {"groupId": "g"}}]);
+    assert_eq!(edit(&from)[0].1["sharePermissions"], list);
+    let there = FilterForm::of(&s.fake.list(RefKind::Filter)[0]);
+    assert_eq!(edit(&there), []);
+    assert_eq!(edit(&from), []);
+}
+
+#[test]
+fn everyone_is_alone() {
+    let s = setup();
+    let from = shared(&s, json!([admins()]), json!([]));
+    let wanted = vec![role(10002), Share::Everyone, group("g")];
+    edit_shares(&s, &from, wanted.clone()).unwrap();
+    assert_eq!(paths(&s), ["POST /rest/api/3/filter/41/permission"]);
+    assert!(viewers(&s) == [Share::Everyone]);
+
+    let from = shared(&s, json!([]), json!([]));
+    edit_shares(&s, &from, vec![group("g"), Share::Everyone]).unwrap();
+    let everyone = json!({"sharePermissions": [{"type": "authenticated"}]});
+    assert_eq!(s.sent()[0].1, everyone);
+}
+
+#[test]
+fn who_to_share_with() {
+    let s = setup();
+    let roles = json!([
+        {"id": 10002, "name": "Administrators", "translatedName": "Beheerders"},
+        {"id": 10003, "name": "atlassian-addons-project-access"},
+    ]);
+    s.fake
+        .set_answer("/rest/api/3/project/1/roledetails", 200, roles);
+    let all = s.ask.roles("1").unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!((&*all[0].id, &*all[0].name), ("10002", "Beheerders"));
+
+    let who = |id: &str, kind: &str| json!({"accountId": id, "displayName": id, "accountType": kind, "active": true});
+    let people = json!([who("kim", "atlassian"), who("bot", "app")]);
+    s.fake.set_answer("/rest/api/3/user/search", 200, people);
+    let all = s.ask.people_on_site("k").unwrap();
+    assert!(all.len() == 1 && all[0].id == "kim");
+
+    let path = "/rest/api/3/filter/defaultShareScope";
+    for (scope, shares) in [
+        ("PRIVATE", false),
+        ("AUTHENTICATED", true),
+        ("GLOBAL", true),
+    ] {
+        s.fake.set_answer(path, 200, json!({"scope": scope}));
+        assert_eq!(s.ask.shares_new_ones().unwrap(), shares);
+    }
 }

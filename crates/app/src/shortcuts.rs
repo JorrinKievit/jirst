@@ -64,6 +64,8 @@ pub const PANEL: &str = "WorkItem";
 pub const CARDS: &str = "Cards";
 /// The key context of the tabs above a screen.
 pub const TABS: &str = "Tabs";
+/// The key context of a list where the arrows go through the rows.
+pub const LIST: &str = "RowList";
 /// The key context of the list of boards.
 pub const SIDEBAR: &str = "Sidebar";
 
@@ -422,9 +424,12 @@ pub fn init(cx: &mut App) {
     for key in ["up", "down", "left", "right"] {
         bindings.push(KeyBinding::new(key, NoAction, Some(PANEL)));
     }
-    // The tabs do these themselves.
+    // The tabs and the rows of a list do these themselves.
     for key in ["left", "right"] {
         bindings.push(KeyBinding::new(key, NoAction, Some(TABS)));
+    }
+    for key in ["up", "down"] {
+        bindings.push(KeyBinding::new(key, NoAction, Some(LIST)));
     }
     cx.bind_keys(bindings);
 }

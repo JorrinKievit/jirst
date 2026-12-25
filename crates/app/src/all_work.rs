@@ -3,10 +3,11 @@
 mod basic;
 pub mod cell;
 mod columns;
+mod saved;
 mod side;
 pub mod table;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{
     cell::Cell,
@@ -22,8 +23,8 @@ use std::{
 
 use chrono::Utc;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, IntoElement, Pixels, Render, Role, SharedString,
-    Subscription, Task, WeakEntity, Window,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, IntoElement, Pixels, Render, Role,
+    SharedString, Subscription, Task, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -55,6 +56,7 @@ use crate::{
     shell::{LocalCopy, Shell, ago, thousands},
     theme::ActiveRoles,
     ui::{Note, notes_below, problem},
+    waiting_dialog::WaitingDialog,
 };
 
 /// The setting with what was open last.
@@ -114,6 +116,9 @@ struct Saved {
     basic: bool,
     /// The order without the sorts of the headers, as JQL.
     own_order: Option<String>,
+    /// The query that its filter had when it was opened.
+    #[serde(default)]
+    filter_jql: Option<String>,
 }
 
 fn yes() -> bool {
@@ -162,6 +167,11 @@ pub struct AllWork {
     search: Search,
     /// What a third click on a header goes back to.
     own_order: Vec<Order>,
+    /// The query that its filter had when it was opened. Another one is an edit.
+    filter_jql: Option<String>,
+    /// The new query of a filter, on its way to Jira.
+    saving: Option<Entity<WaitingDialog>>,
+    save_focus: FocusHandle,
     /// `None` until something answered this search or one before it.
     found: Option<Found>,
     /// The query of the rows on screen.
@@ -213,6 +223,7 @@ impl AllWork {
             side_hidden: false,
             basic: true,
             own_order: None,
+            filter_jql: None,
         });
         let table = cx.new(|cx| {
             let (shell, area, copy) = (shell.clone(), area.clone(), copy.clone());
@@ -232,6 +243,9 @@ impl AllWork {
             is_basic: saved.basic,
             basic,
             own_order: order_of(saved.own_order.as_ref().unwrap_or(&saved.search.jql)),
+            filter_jql: saved.filter_jql,
+            saving: None,
+            save_focus: cx.focus_handle(),
             search: saved.search,
             found: None,
             shown: None,
@@ -306,6 +320,7 @@ impl AllWork {
                 clause: None,
                 order: self.own_order.clone(),
             })),
+            filter_jql: self.filter_jql.clone(),
         };
         if let Ok(saved) = serde_json::to_string(&saved) {
             self.set(LAST, saved);
@@ -317,6 +332,7 @@ impl AllWork {
         self.own_order = order_of(&search.jql);
         self.typing = Task::ready(());
         let is_other = self.search.filter() != search.filter();
+        self.filter_jql = search.filter().map(|_| search.jql.clone());
         self.search = search;
         if let Some(id) = self.search.filter().map(String::from) {
             if let Some(store) = self.copy.store.borrow_mut().as_mut() {
@@ -825,6 +841,7 @@ impl AllWork {
             )
             .children(refresh)
             .child(div().flex_1())
+            .children(self.save_new(cx))
             .child(configure)
     }
 
@@ -968,6 +985,7 @@ impl Render for AllWork {
                 .flex_1()
                 .min_w_0()
                 .h_full()
+                .children(self.filter_line(cx))
                 .child(self.query_line(cx))
                 .child(self.count_line(cx))
                 .child(div().flex_1().min_h_0().child(content))

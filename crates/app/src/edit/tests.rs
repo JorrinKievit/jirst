@@ -68,6 +68,10 @@ pub(crate) struct Fake {
     pub web_links: Mutex<Option<Vec<WebLink>>>,
     /// What is linked to every version. Without it, Jira is offline.
     pub related: Mutex<Option<Vec<RelatedWork>>>,
+    /// The roles of every space.
+    pub roles: Mutex<Vec<Named>>,
+    /// Whether everyone sees new filters, as this person chose in Jira.
+    pub shares_new_ones: Mutex<bool>,
     /// The rows that someone had Jirst go on with. The answers are in `changing`.
     pub went_on: Mutex<Vec<i64>>,
     /// The attachments that the pictures in a text are, for every text. Without them, Jira is
@@ -158,6 +162,18 @@ impl Questions for Fake {
             .clone()
             .ok_or(ApiError::Offline)
     }
+    fn people_on_site(&self, text: &str) -> Answer<Vec<Person>> {
+        self.mentionable(Among::Space(""), text)
+    }
+    fn groups(&self, _: &str) -> Answer<Vec<Named>> {
+        Ok(vec![named("g", "Installers")])
+    }
+    fn roles(&self, _: &str) -> Answer<Vec<Named>> {
+        Ok(self.roles.lock().unwrap().clone())
+    }
+    fn shares_new_ones(&self) -> Answer<bool> {
+        Ok(*self.shares_new_ones.lock().unwrap())
+    }
     fn work_types(&self, _: &str) -> Answer<Vec<Named>> {
         let all = self.creates.lock().unwrap();
         match all.is_empty() {
@@ -173,6 +189,13 @@ impl Questions for Fake {
     fn statuses(&self, _: &str) -> Answer<Vec<(Named, Vec<StatusRef>)>> {
         let all = self.creates.lock().unwrap();
         Ok(all.iter().map(|it| (it.0.clone(), it.2.clone())).collect())
+    }
+}
+
+pub(crate) fn named(id: &str, name: &str) -> Named {
+    Named {
+        id: id.into(),
+        name: name.into(),
     }
 }
 

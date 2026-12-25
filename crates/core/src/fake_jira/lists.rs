@@ -55,6 +55,18 @@ impl FakeJira {
 
 type Answer = (u16, Value);
 
+/// Jira refuses to share with a role that someone isn't in.
+pub const NOT_YOUR_ROLE: u64 = 10_009;
+
+/// After each change to who sees a filter, all of that has other ids.
+fn new_ids(shares: &mut [Value], mut last: u64) -> u64 {
+    for share in shares {
+        last += 1;
+        share["id"] = json!(last);
+    }
+    last
+}
+
 /// Changes one of the values of a field that holds several, and removes it when there is no new
 /// one.
 fn swap_value(field: &mut Value, id: &str, new: Option<&Value>) -> bool {
@@ -405,6 +417,42 @@ impl State {
             }
             (Method::Put, ["owner"]) => {
                 all[at]["owner"] = json!({"accountId": body["accountId"]});
+                (204, Value::Null)
+            }
+            (Method::Get, ["permission"]) => (200, all[at]["sharePermissions"].clone()),
+            (Method::Post, ["permission"]) => {
+                let text = |name: &str| body[name].as_str().unwrap_or_default();
+                let share = match text("type") {
+                    "group" => json!({"type": "group", "group": {"groupId": body["groupId"]}}),
+                    "user" => json!({"type": "user", "user": {"accountId": body["accountId"]}}),
+                    "project" => {
+                        json!({"type": "project", "project": {"id": body["projectId"]}})
+                    }
+                    "projectRole" => {
+                        let role: u64 = text("projectRoleId").parse().unwrap();
+                        json!({"type": "project", "project": {"id": body["projectId"]},
+                            "role": {"id": role}})
+                    }
+                    _ => json!({"type": "loggedin"}),
+                };
+                if share["role"]["id"] == NOT_YOUR_ROLE {
+                    return wrong("shares", "You aren't in this role");
+                }
+                let shares = all[at]["sharePermissions"].as_array_mut().unwrap();
+                if share["type"] == "loggedin" {
+                    shares.clear();
+                }
+                shares.push(share);
+                self.last_id = new_ids(shares, self.last_id);
+                (200, all[at]["sharePermissions"].clone())
+            }
+            (Method::Delete, ["permission", share]) => {
+                let shares = all[at]["sharePermissions"].as_array_mut().unwrap();
+                let Some(place) = shares.iter().position(|it| is(it, share)) else {
+                    return gone();
+                };
+                shares.remove(place);
+                self.last_id = new_ids(shares, self.last_id);
                 (204, Value::Null)
             }
             (Method::Put | Method::Delete, ["columns"]) => (200, Value::Null),

@@ -34,6 +34,8 @@ const CARDS: usize = 1000;
 /// Jira looks through this many people, and gives only those that fit. It takes no more.
 const PEOPLE: &str = "1000";
 const SETTINGS: &str = "/rest/api/3/mypreferences";
+/// The role that Jira gives apps in every space.
+const APP_ROLE: &str = "atlassian-addons-project-access";
 const LEVELS_KEEP: TimeDelta = TimeDelta::days(1);
 
 /// Blocking, so call it on a background thread. A trait, because the screen tests answer the
@@ -108,6 +110,18 @@ pub trait Questions: Send + Sync {
     }
     /// Groups with this text in their name.
     fn groups(&self, _text: &str) -> Result<Vec<Named>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// The roles of a space, to share something with.
+    fn roles(&self, _space: &str) -> Result<Vec<Named>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// Everyone on the site with this text in their name or address.
+    fn people_on_site(&self, _text: &str) -> Result<Vec<Person>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// Whether this person chose in Jira that everyone sees their new filters and dashboards.
+    fn shares_new_ones(&self) -> Result<bool, ApiError> {
         Err(ApiError::Offline)
     }
     /// The active and future sprints of the boards of a space, also the ones without work items.
@@ -493,10 +507,15 @@ impl Ask {
         }
         let query = [place, ("query", text), ("maxResults", PEOPLE)];
         let answer = self.client()?.get(path, &query);
-        self.sure(answer.and_then(|answer| match answer {
-            Value::Array(all) => Ok(all),
-            _ => Err(ApiError::Unexpected("no people".into())),
-        }))
+        self.sure(answer.and_then(whole))
+    }
+}
+
+/// An answer that is a list.
+fn whole(answer: Value) -> Result<Vec<Value>, ApiError> {
+    match answer {
+        Value::Array(all) => Ok(all),
+        _ => Err(ApiError::Unexpected("no list".into())),
     }
 }
 
@@ -782,6 +801,38 @@ impl Questions for Ask {
             })
         };
         Ok(all.iter().filter_map(group).collect())
+    }
+
+    fn roles(&self, space: &str) -> Result<Vec<Named>, ApiError> {
+        let path = format!("/rest/api/3/project/{space}/roledetails");
+        let query = [("excludeOtherServiceRoles", "true")];
+        let answer = self.client()?.get(&path, &query);
+        let all = self.sure(answer.and_then(whole))?;
+        let role = |role: &Value| {
+            let name = role["translatedName"].as_str().or(role["name"].as_str())?;
+            Some(Named {
+                id: role["id"].to_string().trim_matches('"').into(),
+                name: name.into(),
+            })
+        };
+        // Apps have a role of their own, and nobody is in that one.
+        let all = all.iter().filter(|it| it["name"] != APP_ROLE);
+        Ok(all.filter_map(role).collect())
+    }
+
+    fn people_on_site(&self, text: &str) -> Result<Vec<Person>, ApiError> {
+        let query = [("query", text), ("maxResults", "50")];
+        let answer = self.client()?.get("/rest/api/3/user/search", &query);
+        let mut all = self.sure(answer.and_then(whole))?;
+        all.retain(|it| it["accountType"] == "atlassian" && it["active"] != false);
+        Ok(all.iter().filter_map(Person::of).collect())
+    }
+
+    fn shares_new_ones(&self) -> Result<bool, ApiError> {
+        let answer = self
+            .client()?
+            .get("/rest/api/3/filter/defaultShareScope", &[])?;
+        Ok(answer["scope"] != "PRIVATE")
     }
 
     fn sprints(&self, space: &str) -> Result<Vec<SprintChoice>, ApiError> {

@@ -308,13 +308,33 @@ impl FilterForm {
     }
 }
 
+impl FilterForm {
+    /// Whether Jira would store these viewers the same as the ones in here.
+    pub fn has_viewers(&self, viewers: &[Share]) -> bool {
+        let other = FilterForm {
+            viewers: viewers.to_vec(),
+            ..self.clone()
+        };
+        let (ours, theirs) = (self.tidy().viewers, other.tidy().viewers);
+        ours.iter().all(|it| theirs.contains(it)) && theirs.iter().all(|it| ours.contains(it))
+    }
+}
+
 impl Form for FilterForm {
     fn tidy(&self) -> FilterForm {
+        let mut viewers = self.viewers.clone();
+        // Who may change it may see it, so Jira keeps those only there.
+        viewers.retain(|share| *share == Share::Hidden || !self.editors.contains(share));
+        let has_more = viewers.contains(&Share::Hidden) || viewers.contains(&Share::Public);
+        if viewers.contains(&Share::Everyone) && !has_more {
+            viewers = vec![Share::Everyone];
+        }
         FilterForm {
             name: self.name.trim().into(),
             description: self.description.trim().into(),
             jql: self.jql.trim().into(),
-            ..self.clone()
+            viewers,
+            editors: self.editors.clone(),
         }
     }
 
@@ -395,7 +415,8 @@ fn shares(json: &Value) -> (Vec<Share>, Vec<Share>) {
 }
 
 impl Share {
-    fn of(json: &Value) -> Share {
+    /// From one of the shares of a filter or dashboard.
+    pub fn of(json: &Value) -> Share {
         let id = |value: &Value| value.as_str().map(String::from);
         let share = match json["type"].as_str() {
             Some("authenticated" | "loggedin") => Some(Share::Everyone),
@@ -428,6 +449,21 @@ impl Share {
             Share::Group { id } => json!({"type": "group", "group": {"groupId": id}}),
             Share::Person { id } => json!({"type": "user", "user": {"accountId": id}}),
             Share::Role { .. } | Share::Hidden => return None,
+        })
+    }
+
+    /// How Jira wants it when it is added on its own, which also works for a role.
+    pub(super) fn alone(&self) -> Option<Value> {
+        Some(match self {
+            Share::Everyone => json!({"type": "authenticated"}),
+            Share::Public => json!({"type": "global"}),
+            Share::Space { id } => json!({"type": "project", "projectId": id}),
+            Share::Role { space, role } => {
+                json!({"type": "projectRole", "projectId": space, "projectRoleId": role})
+            }
+            Share::Group { id } => json!({"type": "group", "groupId": id}),
+            Share::Person { id } => json!({"type": "user", "accountId": id}),
+            Share::Hidden => return None,
         })
     }
 }
