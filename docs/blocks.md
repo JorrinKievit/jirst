@@ -85,7 +85,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B104 | 4 | Cumulative flow, control chart and cycle time: task 5 of the same plan. Skills are listed there | F095-F097 | B102, B103 | busy |  |
 | B105 | 4 | Epics and versions: task 6 of the same plan. Skills are listed there | F098, F099 | B52, B53, B103 | busy |  |
 | B106 | 4 | Reports about work items: task 7 of the same plan. Skills are listed there | F172, F173 | B102, B103 | done | base B103 (merged). Not in it: a click on the average age chart opens nothing, because the core only counts there. `SourcePicker` in `reports/source.rs` is made for gadgets too |
-| B107 | 4 | Insights: task 8 of the same plan. Skills are listed there | F087, F170 | B50, B103 | todo | |
+| B107 | 4 | Insights: task 8 of the same plan. Skills are listed there | F087, F170 | B50, B103 | busy |  |
 | B108 | 4 | Dashboards in the local copy: task 1 of [dashboards](superpowers/plans/2026-12-24-21-dashboards.md) | part of F101-F103 | B73, B101, B102 | done |  |
 | B109 | 4 | View dashboards, with the gadgets that are lists: task 2 of the same plan. Skills are listed there | F101, F175 | B58, B108 | done | base B108 (merged). Tried on Windows with a dashboard on the test site |
 | B110 | 4 | Gadgets with charts and numbers: task 3 of the same plan. Skills are listed there | part of F103 | B74, B106, B109 | todo | |
@@ -106,7 +106,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B209 | 5 | Dependencies and pictures: task 3 of the same plan. Skills are listed there | F113, part of F201 | B208 | done |  |
 | B210 | 5 | What is in a plan: task 1 of [plans](superpowers/plans/2026-12-24-32-plans.md). Copying a plan from Jira is tested against the fake Jira only, as the design says. `plan::open` for 10,000 work items and 500 steps took 125 to 145 ms with other builds running, over its 100 ms. Measure it again at the end of the part | part of F114, F115 | B207 | done |  |
 | B211 | 5 | Teams, capacity and the schedule: task 2 of the same plan. With it, `plan::open` for 10,000 work items took 116 to 285 ms while the computer was busy, of which 17 ms or more is new. Measure it again at the end of the part, with B210 | part of F115, F116 | B210 | done |  |
-| B212 | 5 | A plan on screen: task 3 of the same plan. Skills are listed there | part of F114, F115 | B32, B208, B210 | review | base B209 |
+| B212 | 5 | A plan on screen: task 3 of the same plan. Skills are listed there | part of F114, F115 | B32, B208, B210 | review | base B209 (merged) |
 | B213 | 5 | Teams, capacity and schedule on screen: task 5 of the same plan. Skills are listed there | F115 | B211, B212 | todo | |
 | B214 | 5 | Program board: task 6 of the same plan. Skills are listed there | F116 | B211, B212 | todo | |
 | B215 | 5 | Overview, calendar, dependencies and releases of a plan: task 7 of the same plan. Skills are listed there | F114, F202 | B53, B201, B204, B211, B212 | todo | |
