@@ -77,6 +77,13 @@ impl DbKey {
         Ok(DbKey(key))
     }
 
+    /// Opens an encrypted database. Only the first read tells whether the key fits.
+    pub(crate) fn connect(&self, path: &Path) -> Result<Connection, StoreError> {
+        let db = Connection::open(path)?;
+        db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", self.to_hex()))?;
+        Ok(db)
+    }
+
     pub(crate) fn to_hex(&self) -> String {
         self.0.iter().fold(String::new(), |mut hex, byte| {
             let _ = write!(hex, "{byte:02x}");
@@ -133,14 +140,13 @@ pub struct Store {
 
 impl Store {
     pub fn open(path: &Path, key: &DbKey) -> Result<Store, StoreError> {
-        let mut db = Connection::open(path)?;
+        let mut db = key.connect(path)?;
         db.busy_handler(Some(|tries| {
             LAST_WAIT.store(Utc::now().timestamp_millis(), Ordering::Relaxed);
             std::thread::sleep(Duration::from_millis(2));
             // About 5 seconds.
             tries < 2500
         }))?;
-        db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))?;
         // The first read is what tells whether the key fits.
         let layout =
             |db: &Connection| db.pragma_query_value(None, "user_version", |row| row.get(0));

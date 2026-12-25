@@ -1,0 +1,653 @@
+//! Attachments on this computer: the ones Jirst keeps, and the ones someone opens or saves.
+
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+
+use crate::{
+    session::{Session, delete_copy},
+    store::{DbKey, StoreError},
+};
+
+/// How many bytes are kept together.
+const LIMIT: u64 = 200 * 1024 * 1024;
+/// A larger file isn't kept.
+const LARGEST: usize = 50 * 1024 * 1024;
+
+/// The layout this version reads and writes. A file with another one starts again.
+const LAYOUT: i64 = 1;
+/// The bytes are on their own, because marking a file as used writes its whole row again.
+const TABLES: &str = "
+    CREATE TABLE file (id INTEGER PRIMARY KEY, attachment TEXT NOT NULL,
+        thumbnail INTEGER NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL,
+        UNIQUE (attachment, thumbnail));
+    CREATE INDEX file_used ON file (used);
+    CREATE TABLE content (id INTEGER PRIMARY KEY, bytes BLOB NOT NULL);";
+
+/// Windows allows 255 characters in a name and Linux 255 bytes, but Office wants a short path.
+const LONGEST_NAME: usize = 150;
+/// What comes after the last dot is only an ending when it is short.
+const LONGEST_ENDING: usize = 16;
+
+/// Names that Windows keeps for devices, next to `com1` and the like.
+const RESERVED: [&str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"];
+
+/// What a click opens. Not the old Office files, because nobody can see whether one has macros.
+const MAY_OPEN: [&str; 33] = [
+    "avif", "bmp", "gif", "heic", "jpeg", "jpg", "png", "tif", "tiff", "webp", // pictures
+    "csv", "json", "log", "md", "pdf", "tsv", "txt", // text
+    "docx", "odp", "ods", "odt", "pptx", "xlsx", // office
+    "aac", "avi", "flac", "m4a", "m4v", "mkv", "mov", "mp3", "mp4", "wav", // audio and video
+];
+
+/// The name of an attachment as a plain file name that works on every system.
+pub fn safe_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !changes_the_look(*c))
+        .map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .collect();
+    // Windows drops dots and spaces at the end, which would give the file another ending.
+    let around = |c: char| c == '.' || c.is_whitespace();
+    let name = name.trim_matches(around);
+    let (stem, ending) = match name.rsplit_once('.') {
+        Some((stem, ending)) if ending.len() <= LONGEST_ENDING => (stem, Some(ending)),
+        _ => (name, None),
+    };
+    let room = LONGEST_NAME - ending.map_or(0, |ending| ending.len() + 1);
+    let stem = stem[..stem.floor_char_boundary(room)].trim_end_matches(around);
+    let name = match ending {
+        Some(ending) => format!("{stem}.{ending}"),
+        // Cut in the middle of a long ending, what is left can be another one, such as `exe`.
+        None => match stem.rsplit_once('.') {
+            Some((start, end)) if end.len() <= LONGEST_ENDING => format!("{start}_{end}"),
+            _ => stem.into(),
+        },
+    };
+    if name.is_empty() {
+        return "file".into();
+    }
+    if is_reserved(&name) {
+        return format!("_{name}");
+    }
+    name
+}
+
+/// Characters that nobody sees, and that can make `exe.pdf` of `fdp.exe`.
+fn changes_the_look(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{feff}'
+        | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Windows goes by what is before the first dot, so `con.tar.gz` is a device too.
+fn is_reserved(name: &str) -> bool {
+    // This one changes how Windows shows the folder it is in.
+    if name.eq_ignore_ascii_case("desktop.ini") {
+        return true;
+    }
+    let first = name.split('.').next().unwrap_or_default();
+    let first = first.trim_end().to_lowercase();
+    let port = first.strip_prefix("com").or(first.strip_prefix("lpt"));
+    let mut number = port.unwrap_or_default().chars();
+    let numbered = matches!(number.next(), Some('0'..='9' | '¹' | '²' | '³'));
+    RESERVED.contains(&&*first) || (numbered && number.next().is_none())
+}
+
+/// Whether a click may open this file. Others are only saved, because opening them can run them.
+pub fn may_open(name: &str) -> bool {
+    let name = safe_name(name);
+    let ending = Path::new(&name).extension().and_then(|end| end.to_str());
+    ending.is_some_and(|end| MAY_OPEN.contains(&&*end.to_ascii_lowercase()))
+}
+
+/// Writes an attachment to where another program can open it. The same one is written once.
+pub fn write_opened(dir: &Path, attachment: &str, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    // ponytail: one at a time, so two clicks on a file don't write it twice.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(|error| error.into_inner());
+    let opened = dir.join("opened");
+    let folder = opened.join(safe_name(attachment));
+    let path = folder.join(safe_name(name));
+    if path.exists() {
+        return Ok(path);
+    }
+    fs::create_dir_all(&folder)?;
+    // Under another name first, so a stop halfway leaves no half file with the right name.
+    let new = opened.join("new");
+    let _ = remove(&new);
+    fs::write(&new, bytes)?;
+    mark_as_downloaded(&new)?;
+    let mut permissions = fs::metadata(&new)?.permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&new, permissions)?;
+    fs::rename(&new, &path)?;
+    Ok(path)
+}
+
+/// Deletes the opened files, and gives the names of those that are still in use.
+pub fn empty_opened(dir: &Path) -> io::Result<Vec<String>> {
+    let mut in_use = Vec::new();
+    empty(&dir.join("opened"), &mut in_use)?;
+    in_use.sort();
+    Ok(in_use)
+}
+
+fn empty(folder: &Path, in_use: &mut Vec<String>) -> io::Result<()> {
+    let entries = match fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            empty(&entry.path(), in_use)?;
+        } else if remove(&entry.path()).is_err() {
+            in_use.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    // This fails when something is left, and an empty folder that stays does no harm.
+    let _ = fs::remove_dir(folder);
+    Ok(())
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    // Windows doesn't delete a file that is read-only.
+    #[cfg(windows)]
+    let old = {
+        let old = fs::metadata(path)?.permissions();
+        let mut permissions = old.clone();
+        permissions.set_readonly(false);
+        fs::set_permissions(path, permissions)?;
+        old
+    };
+    let removed = fs::remove_file(path);
+    // Otherwise someone could change a file that the next start deletes.
+    #[cfg(windows)]
+    if removed.is_err() {
+        let _ = fs::set_permissions(path, old);
+    }
+    removed
+}
+
+/// Saves a file for the person, under a name that isn't taken yet.
+pub fn save(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    let name = safe_name(name);
+    let (stem, ending) = match name.rsplit_once('.') {
+        Some((stem, ending)) => (stem, format!(".{ending}")),
+        None => (&*name, String::new()),
+    };
+    let mut path = folder.join(&name);
+    let mut number = 0;
+    let mut file = loop {
+        match File::create_new(&path) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                number += 1;
+                path = folder.join(format!("{stem} ({number}){ending}"));
+            }
+            file => break file?,
+        }
+    };
+    if let Err(error) = file.write_all(bytes) {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
+    drop(file);
+    // Some disks can't keep the mark. Browsers save the file there too.
+    let _ = mark_as_downloaded(&path);
+    Ok(path)
+}
+
+/// As browsers do, so Office opens the file protected and Windows warns for a program.
+fn mark_as_downloaded(path: &Path) -> io::Result<()> {
+    if cfg!(windows) {
+        let mut mark = path.as_os_str().to_owned();
+        mark.push(":Zone.Identifier");
+        fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n")?;
+    }
+    Ok(())
+}
+
+/// The attachments that Jirst keeps, encrypted, so they show without a connection.
+/// They have a file of their own, so a large picture never holds up sync.
+pub struct Files {
+    db: Connection,
+    path: PathBuf,
+    key: DbKey,
+    limit: u64,
+}
+
+impl Files {
+    pub fn open(session: &Session) -> Result<Files, StoreError> {
+        let (path, key) = (session.files_path(), session.db_key.clone());
+        let db = match connect(&path, &key) {
+            Err(error) if is_damage(&error) => start_again(&path, &key)?,
+            db => db?,
+        };
+        Ok(Files {
+            db,
+            path,
+            key,
+            limit: LIMIT,
+        })
+    }
+
+    pub fn get(
+        &mut self,
+        attachment: &str,
+        thumbnail: bool,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        match self.read(attachment, thumbnail) {
+            Err(error) if is_damage(&error) => {
+                self.start_again()?;
+                Ok(None)
+            }
+            found => found,
+        }
+    }
+
+    /// Keeps a file. The ones that were used longest ago make room for it.
+    pub fn put(
+        &mut self,
+        attachment: &str,
+        thumbnail: bool,
+        bytes: &[u8],
+    ) -> Result<(), StoreError> {
+        match self.write(attachment, thumbnail, bytes) {
+            Err(error) if is_damage(&error) => {
+                self.start_again()?;
+                self.write(attachment, thumbnail, bytes)
+            }
+            done => done,
+        }
+    }
+
+    fn start_again(&mut self) -> Result<(), StoreError> {
+        // Closes the file, because Windows doesn't delete one that is open.
+        self.db = Connection::open_in_memory()?;
+        self.db = start_again(&self.path, &self.key)?;
+        Ok(())
+    }
+
+    fn read(&mut self, attachment: &str, thumbnail: bool) -> Result<Option<Vec<u8>>, StoreError> {
+        let sql = "SELECT id, bytes FROM file JOIN content USING (id)
+                   WHERE attachment = ?1 AND thumbnail = ?2";
+        let mut query = self.db.prepare_cached(sql)?;
+        let found: Option<(i64, Vec<u8>)> = query
+            .query_row(params![attachment, thumbnail], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        let Some((id, bytes)) = found else {
+            return Ok(None);
+        };
+        let sql = "UPDATE file SET used = (SELECT max(used) + 1 FROM file)
+                   WHERE id = ?1 AND used < (SELECT max(used) FROM file)";
+        self.db.prepare_cached(sql)?.execute([id])?;
+        Ok(Some(bytes))
+    }
+
+    fn write(&mut self, attachment: &str, thumbnail: bool, bytes: &[u8]) -> Result<(), StoreError> {
+        if bytes.len() > LARGEST {
+            return Ok(());
+        }
+        let size = bytes.len() as i64;
+        let change = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let forget = |id: i64| -> Result<(), StoreError> {
+            change.execute("DELETE FROM file WHERE id = ?1", [id])?;
+            change.execute("DELETE FROM content WHERE id = ?1", [id])?;
+            Ok(())
+        };
+        let sql = "SELECT id FROM file WHERE attachment = ?1 AND thumbnail = ?2";
+        let old = change.query_row(sql, params![attachment, thumbnail], |row| row.get(0));
+        if let Some(old) = old.optional()? {
+            forget(old)?;
+        }
+        let sql = "SELECT coalesce(sum(size), 0) FROM file";
+        let mut total: i64 = change.query_row(sql, [], |row| row.get(0))?;
+        while total + size > self.limit as i64 {
+            let sql = "SELECT id, size FROM file ORDER BY used LIMIT 1";
+            let oldest = change.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)));
+            let Some((id, freed)): Option<(i64, i64)> = oldest.optional()? else {
+                break;
+            };
+            forget(id)?;
+            total -= freed;
+        }
+        let sql = "INSERT INTO file (attachment, thumbnail, size, used)
+                   VALUES (?1, ?2, ?3, (SELECT coalesce(max(used), 0) + 1 FROM file))";
+        change.execute(sql, params![attachment, thumbnail, size])?;
+        let sql = "INSERT INTO content (id, bytes) VALUES (?1, ?2)";
+        change.execute(sql, params![change.last_insert_rowid(), bytes])?;
+        Ok(change.commit()?)
+    }
+}
+
+/// Whether the file itself is wrong. A full disk or a file in use isn't.
+fn is_damage(error: &StoreError) -> bool {
+    match error {
+        StoreError::WrongKey => true,
+        StoreError::Sqlite(error) => error.sqlite_error_code() == Some(ErrorCode::DatabaseCorrupt),
+        _ => false,
+    }
+}
+
+/// Everything in it can be fetched again.
+fn start_again(path: &Path, key: &DbKey) -> Result<Connection, StoreError> {
+    delete_copy(path).map_err(|_| StoreError::WrongKey)?;
+    connect(path, key)
+}
+
+fn connect(path: &Path, key: &DbKey) -> Result<Connection, StoreError> {
+    let mut db = key.connect(path)?;
+    // The first read is what tells whether the key fits.
+    let layout = |db: &Connection| db.pragma_query_value(None, "user_version", |row| row.get(0));
+    let _: i64 = layout(&db)?;
+    // Without the limit, the log stays as large as the largest file that went through it.
+    db.execute_batch(
+        "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+         PRAGMA journal_size_limit = 1000000;",
+    )?;
+    let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    match layout(&change)? {
+        0 => {
+            change.execute_batch(TABLES)?;
+            change.pragma_update(None, "user_version", LAYOUT)?;
+        }
+        LAYOUT => {}
+        _ => return Err(StoreError::WrongKey),
+    }
+    change.commit()?;
+    Ok(db)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{
+        model::{Account, Credentials, Token},
+        site::SiteUrl,
+    };
+
+    fn session(dir: &TempDir) -> Session {
+        Session {
+            credentials: Credentials {
+                site: SiteUrl::parse("example").unwrap(),
+                email: "sam@example.com".into(),
+                token: Token::new("made-up"),
+            },
+            account: Account {
+                account_id: "sam".into(),
+                display_name: "Sam".into(),
+            },
+            db_path: dir.path().join("example.db"),
+            db_key: DbKey::random().unwrap(),
+        }
+    }
+
+    fn new_files() -> (TempDir, Files) {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::open(&session(&dir)).unwrap();
+        (dir, files)
+    }
+
+    #[test]
+    fn safe_names() {
+        let long = "x".repeat(300);
+        let long_ending = format!("a.{long}");
+        for (name, safe) in [
+            ("Offer 12.pdf", "Offer 12.pdf"),
+            ("Prijs €5 ± 顧客 👩‍👩‍👧.png", "Prijs €5 ± 顧客 👩‍👩‍👧.png"),
+            (r"..\..\start.bat", "_.._start.bat"),
+            ("a/b.png", "a_b.png"),
+            ("C:x", "C_x"),
+            ("x.pdf:evil.exe", "x.pdf_evil.exe"),
+            ("CON.txt", "_CON.txt"),
+            ("con", "_con"),
+            ("Com1 .tar.gz", "_Com1 .tar.gz"),
+            ("LPT¹.txt", "_LPT¹.txt"),
+            ("CONTRACT.txt", "CONTRACT.txt"),
+            ("desktop.ini", "_desktop.ini"),
+            ("desktop.png", "desktop.png"),
+            ("x.pdf.", "x.pdf"),
+            ("x.pdf . .", "x.pdf"),
+            ("invoice\u{202e}fdp.exe", "invoicefdp.exe"),
+            ("a\nb\0.txt", "ab.txt"),
+            ("what?<*>|\".txt", "what______.txt"),
+            ("", "file"),
+            ("..", "file"),
+            (" \u{202e}", "file"),
+            (
+                &format!("{long}.docx"),
+                &format!("{}.docx", "x".repeat(145)),
+            ),
+            (&long, &"x".repeat(150)),
+            // Shorter, it would be a program.
+            (
+                &format!("{}.exe{long}", "x".repeat(146)),
+                &format!("{}_exe", "x".repeat(146)),
+            ),
+            (&long_ending, &format!("a.{}", "x".repeat(148))),
+            // Cut between letters, and without a space in front of the ending.
+            (
+                &format!("{}.pdf", "顧".repeat(300)),
+                &format!("{}.pdf", "顧".repeat(48)),
+            ),
+            (
+                &format!("{} {long}.pdf", "x".repeat(145)),
+                &format!("{}.pdf", "x".repeat(145)),
+            ),
+        ] {
+            assert_eq!(safe_name(name), safe, "{name:?}");
+            assert_eq!(safe_name(safe), safe, "again: {safe:?}");
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(safe), "x").unwrap();
+            let files = fs::read_dir(dir.path()).unwrap();
+            let names: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
+            assert_eq!(names, [safe], "on disk");
+        }
+    }
+
+    #[test]
+    fn what_a_click_opens() {
+        for name in [
+            "a.png",
+            "A.JPG",
+            "b.pdf",
+            "c.txt",
+            "d.csv",
+            "e.json",
+            "f.docx",
+            "g.xlsx",
+            "h.pptx",
+            "i.mp3",
+            "j.mp4",
+            "invoice.exe.pdf",
+            "x.pdf.",
+        ] {
+            assert!(may_open(name), "{name}");
+        }
+        for name in [
+            "a.exe",
+            "b.bat",
+            "c.lnk",
+            "d.html",
+            "e.svg",
+            "f.docm",
+            "invoice.pdf.exe",
+            "README",
+            "",
+            ".pdf",
+            "pdf",
+            "invoice\u{202e}fdp.exe",
+            "x.pdf:evil.exe",
+            "x.exe .",
+            "x.url",
+            "x.pdf/x.scr",
+        ] {
+            assert!(!may_open(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn files_stay_under_200_mb() {
+        let (_dir, mut files) = new_files();
+        assert_eq!(files.limit, 200 * 1024 * 1024);
+        files.limit = 1000;
+        for attachment in ["1", "2", "3"] {
+            files.put(attachment, false, &[7; 300]).unwrap();
+        }
+        files.put("1", true, &[8; 50]).unwrap();
+        // Used again, so 2 is now the one that was used longest ago.
+        assert_eq!(files.get("1", false).unwrap(), Some(vec![7; 300]));
+        files.put("4", false, &[9; 300]).unwrap();
+        assert_eq!(files.get("2", false).unwrap(), None);
+        for (attachment, thumbnail) in [("1", false), ("3", false), ("1", true), ("4", false)] {
+            assert!(files.get(attachment, thumbnail).unwrap().is_some());
+        }
+        // The same one again takes no extra room.
+        files.put("4", false, &[9; 300]).unwrap();
+        assert!(files.get("1", false).unwrap().is_some());
+        // What went away is gone from the file too.
+        let sql = "SELECT count(*), sum(length(bytes)) FROM content";
+        let read = |row: &rusqlite::Row| Ok((row.get(0)?, row.get(1)?));
+        let kept: (i64, i64) = files.db.query_row(sql, [], read).unwrap();
+        assert_eq!(kept, (4, 950));
+
+        files.limit = LIMIT;
+        files.put("5", false, &vec![0; LARGEST + 1]).unwrap();
+        assert_eq!(files.get("5", false).unwrap(), None);
+        assert!(files.get("1", false).unwrap().is_some());
+    }
+
+    #[test]
+    fn files_are_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session(&dir);
+        let mut files = Files::open(&session).unwrap();
+        let picture = b"made-up picture ".repeat(1000);
+        files.put("10001", false, &picture).unwrap();
+        for file in fs::read_dir(dir.path()).unwrap() {
+            let bytes = fs::read(file.unwrap().path()).unwrap();
+            assert!(!bytes.windows(15).any(|part| part == b"made-up picture"));
+        }
+        drop(files);
+        let mut files = Files::open(&session).unwrap();
+        assert_eq!(files.get("10001", false).unwrap(), Some(picture));
+    }
+
+    /// Everything in it can be fetched again, so nobody has to be asked.
+    #[test]
+    fn unreadable_files_start_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = session(&dir);
+        let mut files = Files::open(&session).unwrap();
+        files.put("1", false, b"x").unwrap();
+        drop(files);
+        session.db_key = DbKey::random().unwrap();
+        let mut files = Files::open(&session).unwrap();
+        assert_eq!(files.get("1", false).unwrap(), None);
+        files.put("1", false, b"y").unwrap();
+        assert_eq!(files.get("1", false).unwrap().as_deref(), Some(&b"y"[..]));
+    }
+
+    #[test]
+    fn damaged_files_start_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session(&dir);
+        let damage = || {
+            let mut files = Files::open(&session).unwrap();
+            files.put("1", false, &[7; 100_000]).unwrap();
+            drop(files);
+            // Only the first page stays, so opening it works.
+            let mut bytes = fs::read(session.files_path()).unwrap();
+            bytes[4096..].fill(1);
+            fs::write(session.files_path(), bytes).unwrap();
+            Files::open(&session).unwrap()
+        };
+        let mut files = damage();
+        assert_eq!(files.get("1", false).unwrap(), None);
+        files.put("1", false, b"y").unwrap();
+        assert_eq!(files.get("1", false).unwrap().as_deref(), Some(&b"y"[..]));
+        drop(files);
+
+        let mut files = damage();
+        files.put("2", false, b"z").unwrap();
+        assert_eq!(files.get("2", false).unwrap().as_deref(), Some(&b"z"[..]));
+    }
+
+    #[test]
+    fn opens_inside_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_opened(dir.path(), "10001", r"..\..\start.pdf", b"x").unwrap();
+        let folder = dir.path().join("opened").join("10001");
+        assert_eq!(path, folder.join("_.._start.pdf"));
+        assert!(fs::metadata(&path).unwrap().permissions().readonly());
+        // It can still be open in another program.
+        let again = write_opened(dir.path(), "10001", r"..\..\start.pdf", b"x").unwrap();
+        assert_eq!(again, path);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        let other = write_opened(dir.path(), "../..", "a.txt", b"x").unwrap();
+        assert!(other.starts_with(dir.path().join("opened")));
+
+        assert_eq!(empty_opened(dir.path()).unwrap(), Vec::<String>::new());
+        assert!(!dir.path().join("opened").exists());
+        assert_eq!(empty_opened(dir.path()).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn saves_next_to_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.pdf", "a (1).pdf", "a (2).pdf"] {
+            let path = save(dir.path(), "a.pdf", name.as_bytes()).unwrap();
+            assert_eq!(path, dir.path().join(name));
+        }
+        assert_eq!(fs::read(dir.path().join("a.pdf")).unwrap(), b"a.pdf");
+        save(dir.path(), "README", b"x").unwrap();
+        let path = save(dir.path(), "README", b"x").unwrap();
+        assert_eq!(path, dir.path().join("README (1)"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn marked_as_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        for path in [
+            write_opened(dir.path(), "1", "a.docx", b"x").unwrap(),
+            save(dir.path(), "a.docx", b"x").unwrap(),
+        ] {
+            let mut mark = path.into_os_string();
+            mark.push(":Zone.Identifier");
+            assert!(fs::read_to_string(mark).unwrap().contains("ZoneId=3"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_in_use_is_skipped() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let open = write_opened(dir.path(), "1", "a.pdf", b"x").unwrap();
+        let closed = write_opened(dir.path(), "2", "b.pdf", b"x").unwrap();
+        // As Word and Acrobat do: others may read it, and not delete it.
+        let program = fs::File::options().read(true).share_mode(1).open(&open);
+        assert_eq!(empty_opened(dir.path()).unwrap(), ["a.pdf"]);
+        assert!(open.exists() && !closed.exists());
+        // Otherwise someone can change it, and the next start throws that away.
+        assert!(fs::metadata(&open).unwrap().permissions().readonly());
+        drop(program);
+        assert_eq!(empty_opened(dir.path()).unwrap(), Vec::<String>::new());
+    }
+}

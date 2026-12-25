@@ -381,7 +381,7 @@ impl SyncHandle { pub fn ask(&self) -> Ask;                                     
 
 ---
 
-### Task 4: Work item panel (B18)
+### Task 4: Work item panel (B66: steps 1 and 2, B67: rich text, B18: the rest)
 
 **Files:** Create `crates/core/src/{details,files}.rs`, `crates/app/src/panel.rs`, `crates/app/src/panel/{rich_text,fields,attachments,comments}.rs`. Modify `crates/core/src/{session,lib}.rs`, `crates/app/src/{shell,board}.rs`
 
@@ -392,12 +392,15 @@ impl SyncHandle { pub fn ask(&self) -> Ask;                                     
 ```rust
 // details.rs
 pub enum Shown { Text(String), Number(f64), Date(NaiveDate), Time(DateTime<Utc>), Person(Person), People(Vec<Person>),
-    Tags(Vec<String>), Rich(Value), Link(String), WorkItem { key: String, summary: String }, Unknown }
+    Tags(Vec<String>), Rich(Value), Link(String) /* a safe one */, WorkItem { key: String, summary: String }, Unknown }
 pub struct Detail { pub field: String, pub name: String, pub value: Shown }
 pub fn details(item: &WorkItem, fields: &[Reference]) -> Vec<Detail>;
 // files.rs
 pub fn safe_name(name: &str) -> String;
 pub fn may_open(name: &str) -> bool;
+pub fn write_opened(dir: &Path, attachment: &str, name: &str, bytes: &[u8]) -> io::Result<PathBuf>;   // `dir` is the data folder
+pub fn empty_opened(dir: &Path) -> io::Result<Vec<String>>;      // the names of files that are still in use
+pub fn save(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf>;          // `name (1).pdf` when the name is taken
 impl Files { pub fn open(session: &Session) -> Result<Files, StoreError>;       // an encrypted file next to the local copy
     pub fn get(&mut self, attachment: &str, thumbnail: bool) -> Result<Option<Vec<u8>>, StoreError>;
     pub fn put(&mut self, attachment: &str, thumbnail: bool, bytes: &[u8]) -> Result<(), StoreError>; }
@@ -408,7 +411,7 @@ impl Panel { pub fn open(&mut self, id: u64, cx: &mut Context<Self>); pub fn bac
 
 Skills: `emil-design-foundations`, `emil-typography`, `emil-surfaces`, `emil-ui-polish`, `emil-break-ui`, `emil-fix-layout-shift`.
 
-- [ ] **Step 1: Write the failing core tests**
+- [x] **Step 1: Write the failing core tests**
 
 | Test | Asserts |
 |---|---|
@@ -420,7 +423,11 @@ Skills: `emil-design-foundations`, `emil-typography`, `emil-surfaces`, `emil-ui-
 | `files_stay_under_200_mb` | the file that was used longest ago goes first; one over 50 MB isn't kept |
 | `files_are_encrypted` | no bytes of a stored picture are in the file, and signing out deletes the file and the folder with opened files |
 
-- [ ] **Step 2: Implement both.** `Files` is a second database with the same key, `<host>-<account id>-files.db`, so a large picture never holds up sync. To open a file, write it read-only to `opened/<attachment id>/<safe name>` in the data folder. That folder is emptied at start, where a file that is still open elsewhere is skipped. Signing out empties it before anything else and stops with "Close invoice.pdf first" when Windows doesn't allow it, so a failed sign-out never leaves half a copy. On Windows, also write `ZoneId=3` to the `Zone.Identifier` stream of files that are opened or saved, as browsers do, so Office opens them protected.
+- [x] **Step 2: Implement both.** `Files` is a second database with the same key, `<host>-<account id>-files.db`, so a large picture never holds up sync. To open a file, write it read-only to `opened/<attachment id>/<safe name>` in the data folder. That folder is emptied at start, where a file that is still open elsewhere is skipped. Signing out empties it before anything else and stops with "Close invoice.pdf first" when Windows doesn't allow it, so a failed sign-out never leaves half a copy. On Windows, also write `ZoneId=3` to the `Zone.Identifier` stream of files that are opened or saved, as browsers do, so Office opens them protected.
+
+  Fields that the first test doesn't name, such as resolution and environment, come between the custom fields by name. Original estimate, remaining estimate and time spent come after the estimate, with the text that Jira gives in `timetracking`. The Σ fields, the old epic fields other than the epic's name, and fields that hold codes, such as "Time in Status", are left out. SLA and approval fields give `Unknown`, because their name alone would hide the time that is left or the decision. A field without a value isn't in the list, so the panel itself says "Unassigned".
+
+  A click doesn't open `doc`, `xls` and `ppt`: unlike the newer kinds, their name doesn't tell whether they have macros. `Files` starts again when it can't be read, because everything in it can be fetched again. Close every `Files` before signing out.
 
 - [ ] **Step 3: Write the failing screen tests**
 

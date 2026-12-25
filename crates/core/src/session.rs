@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{ApiError, Client},
+    files,
     model::{Account, Credentials, Token},
     site::SiteUrl,
     store::DbKey,
@@ -68,6 +69,9 @@ pub enum SessionError {
     NoKeychain,
     #[error("Jirst can't use its folder: {0}")]
     Folder(#[from] io::Error),
+    /// Another program has this attachment open.
+    #[error("Close {0} first.")]
+    InUse(String),
 }
 
 impl From<SecretsError> for SessionError {
@@ -83,6 +87,15 @@ pub struct Session {
     pub account: Account,
     pub db_path: PathBuf,
     pub db_key: DbKey,
+}
+
+impl Session {
+    /// Where [`Files`](crate::files::Files) keeps attachments.
+    pub(crate) fn files_path(&self) -> PathBuf {
+        let mut name = self.db_path.file_stem().unwrap_or_default().to_owned();
+        name.push("-files.db");
+        self.db_path.with_file_name(name)
+    }
 }
 
 /// What `session.json` holds. No secrets.
@@ -218,8 +231,13 @@ pub fn resume(dir: &Path, secrets: &dyn Secrets) -> Result<Option<Session>, Sess
     }))
 }
 
-/// Deletes the local copy and the sign-in. Close every `Store` first.
+/// Deletes the local copy, the attachments and the sign-in. Close every `Store` and `Files` first.
 pub fn sign_out(dir: &Path, secrets: &dyn Secrets, session: Session) -> Result<(), SessionError> {
+    // First, because only this can fail on what someone has open, and then nothing is lost yet.
+    if let Some(name) = files::empty_opened(dir)?.into_iter().next() {
+        return Err(SessionError::InUse(name));
+    }
+    delete_copy(&session.files_path())?;
     delete_copy(&session.db_path)?;
     let site = &session.credentials.site;
     let (token_name, key_name) = secret_names(site, &session.account.account_id);
@@ -268,6 +286,7 @@ mod tests {
     use super::*;
     use crate::{
         fake_jira::{ACCOUNT_ID, FakeJira},
+        files::Files,
         store::Store,
         sync::{SyncHandle, Syncer},
     };
@@ -393,6 +412,10 @@ mod tests {
         );
         let session = sign_in_to(&fake, dir.path(), &secrets, "one");
         drop(Store::open(&session.db_path, &session.db_key).unwrap());
+        let mut kept = Files::open(&session).unwrap();
+        kept.put("1", false, b"x").unwrap();
+        drop(kept);
+        files::write_opened(dir.path(), "1", "a.pdf", b"x").unwrap();
         // As if the app was killed while syncing.
         let mut log = session.db_path.clone().into_os_string();
         log.push("-wal");
@@ -401,6 +424,29 @@ mod tests {
         sign_out(dir.path(), &secrets, session).unwrap();
         assert_eq!(files(dir.path()), Vec::<String>::new());
         assert!(secrets.secrets.lock().unwrap().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sign_out_waits_for_an_open_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (fake, dir, secrets) = (
+            FakeJira::start(),
+            tempfile::tempdir().unwrap(),
+            Memory::default(),
+        );
+        let session = sign_in_to(&fake, dir.path(), &secrets, "one");
+        drop(Store::open(&session.db_path, &session.db_key).unwrap());
+        let path = files::write_opened(dir.path(), "1", "invoice.pdf", b"x").unwrap();
+        let program = File::options().read(true).share_mode(1).open(path).unwrap();
+        let error = sign_out(dir.path(), &secrets, session.clone()).unwrap_err();
+        assert_eq!(error.to_string(), "Close invoice.pdf first.");
+        assert!(session.db_path.exists());
+        assert!(resume(dir.path(), &secrets).unwrap().is_some());
+        drop(program);
+        sign_out(dir.path(), &secrets, session).unwrap();
+        assert_eq!(files(dir.path()), Vec::<String>::new());
     }
 
     #[test]

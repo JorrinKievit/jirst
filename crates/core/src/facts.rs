@@ -131,7 +131,7 @@ impl Named {
     }
 }
 
-fn date(text: &str) -> Option<NaiveDate> {
+pub(crate) fn date(text: &str) -> Option<NaiveDate> {
     // Without the length, a single digit for the month would be a date too.
     let date = (text.len() == 10).then(|| NaiveDate::parse_from_str(text, "%Y-%m-%d"));
     date?.ok()

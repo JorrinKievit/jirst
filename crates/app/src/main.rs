@@ -37,6 +37,7 @@ use gpui_kit::{
 use jirst_core::{
     api::Client,
     edits::EditState,
+    files,
     model::Credentials,
     session::{self, Keychain, Secrets, Session, SessionError},
     store::{Store, StoreError},
@@ -564,7 +565,11 @@ fn main() {
     }
     let dir = session::data_dir().ok_or("Jirst can't find a folder for its files.".to_string());
     let locked = dir.and_then(|dir| match session::lock(&dir) {
-        Ok(lock) => Ok((dir, lock)),
+        Ok(lock) => {
+            // Someone can still have one open. It goes away at a later start.
+            let _ = files::empty_opened(&dir);
+            Ok((dir, lock))
+        }
         Err(error) => Err(error.to_string()),
     });
     gpui_kit::application()
