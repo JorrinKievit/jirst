@@ -54,6 +54,7 @@ actions!(
         TickRow,
         TickAll,
         ColumnMenu,
+        CopyRows,
         ToggleEpics,
         ToggleVersions,
         Today,
@@ -459,6 +460,13 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Table,
             keys: &["ctrl-a"],
             action: || Box::new(TickAll),
+        },
+        Shortcut {
+            name: "Copy the selected rows",
+            group: Table,
+            place: Place::Table,
+            keys: &["ctrl-c"],
+            action: || Box::new(CopyRows),
         },
         Shortcut {
             name: "Menu of the column",

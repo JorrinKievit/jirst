@@ -42,6 +42,7 @@ use jirst_core::{
 };
 
 use crate::{
+    all_work::export::only,
     board::{
         BoardArea, Offered, SprintAct, State, board_url,
         card::{browse_url, shown_key, summary, work_type},
@@ -107,10 +108,12 @@ enum Act {
     Sidebar,
     StandUp,
     FullScreen,
+    ExportThese,
+    ExportAll,
 }
 
 impl Act {
-    const ALL: [Act; 8] = [
+    const ALL: [Act; 10] = [
         Act::Create,
         Act::Star,
         Act::Sync,
@@ -119,6 +122,8 @@ impl Act {
         Act::Sidebar,
         Act::StandUp,
         Act::FullScreen,
+        Act::ExportThese,
+        Act::ExportAll,
     ];
 
     fn icon(self) -> IconName {
@@ -131,6 +136,7 @@ impl Act {
             Act::Sidebar => IconName::PanelLeft,
             Act::StandUp => IconName::Play,
             Act::FullScreen => IconName::Maximize2,
+            Act::ExportThese | Act::ExportAll => IconName::Download,
         }
     }
 
@@ -690,6 +696,7 @@ impl Palette {
                 Act::Create | Act::Shortcuts | Act::Settings | Act::Sidebar => true,
                 Act::StandUp => self.places.has_standup.is_some(),
                 Act::FullScreen => self.places.is_full.is_some(),
+                Act::ExportThese | Act::ExportAll => self.places.can_export.is_some(),
             };
             let label = match act {
                 Act::Create => "Create work item",
@@ -701,10 +708,17 @@ impl Palette {
                 Act::Sidebar => "Show or hide the sidebar",
                 Act::StandUp => standup_label(self.places.has_standup == Some(true)),
                 Act::FullScreen => full_screen_label(self.places.is_full == Some(true)),
+                Act::ExportThese => "Export to CSV, these columns",
+                Act::ExportAll => "Export to CSV, all fields",
             };
             if let Some(fit) = fit_any(text, &[label]).filter(|_| can) {
                 let mut line = plain(Row::Act(act), label, Some(act.icon()), fit);
                 line.has_keys(act.keys(has_shortcuts));
+                if matches!(act, Act::ExportThese | Act::ExportAll)
+                    && let Some(selected @ 1..) = self.places.can_export
+                {
+                    line.about(only(selected));
+                }
                 lines.push(line);
             }
         }
@@ -1139,6 +1153,12 @@ impl Palette {
                 area.update(cx, |area, cx| area.toggle_standup(window, cx));
             }
             Act::FullScreen => shell.toggle_full_screen(window, cx),
+            Act::ExportThese | Act::ExportAll => {
+                if let Some(all_work) = shell.screens.all_work() {
+                    let all_fields = act == Act::ExportAll;
+                    all_work.update(cx, |it, cx| it.export(all_fields, window, cx));
+                }
+            }
         });
     }
 

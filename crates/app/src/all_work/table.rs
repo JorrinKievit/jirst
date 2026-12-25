@@ -37,6 +37,7 @@ use jirst_core::{
     edits::is_new,
     forms::Purpose,
     model::{Reference, WorkItem},
+    query::links,
     session::Session,
     store::{DbKey, Store},
 };
@@ -48,14 +49,16 @@ use super::{
 use crate::{
     board::{
         BoardArea, End,
-        card::{shown_key, summary},
+        card::{link_to, shown_key, summary},
         selection::{Selection, TOO_MANY},
     },
     edit::{ask, why},
+    editor::clipboard,
     fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, Left, can_edit, value_of},
     panel::rich_text::Around,
+    releases::done,
     shell::{LocalCopy, Shell, thousands},
-    shortcuts::{CloseRow, ColumnMenu, EditCell, OpenTreeRow, TREE, TickAll, TickRow},
+    shortcuts::{CloseRow, ColumnMenu, CopyRows, EditCell, OpenTreeRow, TREE, TickAll, TickRow},
     theme::ActiveRoles,
 };
 
@@ -1044,6 +1047,43 @@ impl WorkTable {
         ids.copied().collect()
     }
 
+    /// Puts the selected rows on the clipboard, or else the one where the keyboard is. `false` when
+    /// there is none.
+    fn copy_rows(&self, cx: &mut Context<Self>) -> bool {
+        let mut ids = self.selected(cx);
+        if ids.is_empty() {
+            ids.extend(self.current(cx));
+        }
+        let Some(shell) = self.shell() else {
+            return false;
+        };
+        let site = &shell.read(cx).session().credentials.site;
+        let area = self.area.read(cx);
+        let Some(index) = area.index() else {
+            return false;
+        };
+        let rows = ids.iter().filter_map(|id| {
+            let item = index.item(*id)?;
+            Some((
+                shown_key(&item.key),
+                summary(item),
+                link_to(site, &item.key),
+            ))
+        });
+        let rows: Vec<_> = rows.collect();
+        let lines = rows.iter();
+        let (text, html) =
+            links(lines.map(|(key, summary, link)| (&**key, &**summary, link.as_deref())));
+        let said = match rows.len() {
+            0 => return false,
+            1 => format!("Copied {}", rows[0].0),
+            count => format!("Copied {} work items", thousands(count as u64)),
+        };
+        clipboard::write(&text, &html, cx);
+        shell.update(cx, |shell, cx| shell.notify(done(said), cx));
+        true
+    }
+
     /// Where to open something about the chosen cell.
     pub fn spot(&self, cx: &App) -> Option<gpui_kit::Point<Pixels>> {
         let rows = self.rows(cx);
@@ -1591,6 +1631,11 @@ impl Render for WorkTable {
                 }
             }))
             .on_action(cx.listener(|this, _: &TickAll, _, cx| this.tick_all(cx)))
+            .on_action(cx.listener(|this, _: &CopyRows, _, cx| {
+                if !this.copy_rows(cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &ColumnMenu, window, cx| {
                 this.open_column_menu(window, cx);
             }))

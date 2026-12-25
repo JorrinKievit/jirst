@@ -133,7 +133,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F073 | Choose and sort columns | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/change-the-view-of-search-results/) |
 | F074 | Create, edit and share filters | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/save-your-search-as-a-filter/) |
 | F075 | Starred filters | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-filters/) |
-| F076 | Export results to CSV | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/export-search-results/) |
+| F076 | Export results to CSV | 3 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/export-search-results/) |
 | F143 | Subscribe to a filter and mail results | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-filters/) |
 | F144 | Export to Word, XML, RSS, Google Sheets, print and forms | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/export-search-results/) |
 

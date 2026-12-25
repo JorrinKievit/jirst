@@ -3,6 +3,7 @@
 pub(crate) mod basic;
 pub mod cell;
 mod columns;
+pub mod export;
 mod saved;
 mod side;
 pub mod table;
@@ -64,6 +65,11 @@ use crate::{
 const LAST: &str = "app.all_work";
 /// From this width on there is room for the list of filters beside the table.
 const ROOMY: Pixels = px(640.);
+/// Below this width, the buttons above the table have no text. The list of filters is not in it.
+const TIGHT: Pixels = px(600.);
+/// What "Refresh (3 new, 1 gone)" needs there, and how far an export is.
+const REFRESH: Pixels = px(190.);
+const EXPORTING: Pixels = px(340.);
 /// After the last key, before a query runs that Jirst can answer.
 const TYPING: Duration = Duration::from_millis(100);
 /// After the last bit of scrolling, before the place is saved.
@@ -136,7 +142,10 @@ enum Trouble {
 /// What there is to say about the rows, next to how many there are.
 struct Found {
     by: AnsweredBy,
-    missing: usize,
+    /// Everything it found, in order.
+    all: Vec<u64>,
+    /// Those that aren't copied, so there are no rows for them.
+    not_here: Vec<u64>,
     complete: bool,
     failed: bool,
     only_copied_spaces: bool,
@@ -161,6 +170,7 @@ impl Drop for Asking {
 }
 
 pub struct AllWork {
+    session: Session,
     shell: WeakEntity<Shell>,
     area: Entity<BoardArea>,
     copy: LocalCopy,
@@ -177,6 +187,10 @@ pub struct AllWork {
     /// The new query of a filter, on its way to Jira.
     saving: Option<Entity<WaitingDialog>>,
     save_focus: FocusHandle,
+    /// The file that is being written.
+    export: Option<export::Export>,
+    export_focus: FocusHandle,
+    stop_focus: FocusHandle,
     /// `None` until something answered this search or one before it.
     found: Option<Found>,
     /// The query of the rows on screen.
@@ -240,6 +254,7 @@ impl AllWork {
         let (editor, listening) = Self::editor(&saved.search.jql, &area, window, cx);
         let basic = basic::Controls::new(&area, window, cx);
         let mut this = AllWork {
+            session: session.clone(),
             shell,
             area,
             copy,
@@ -251,6 +266,9 @@ impl AllWork {
             filter_jql: saved.filter_jql,
             saving: None,
             save_focus: cx.focus_handle(),
+            export: None,
+            export_focus: cx.focus_handle(),
+            stop_focus: cx.focus_handle(),
             search: saved.search,
             found: None,
             shown: None,
@@ -596,15 +614,20 @@ impl AllWork {
     fn sorted(&self, query: &Query, cx: &App) -> Option<Results> {
         let shown = self.shown.as_ref().filter(|it| it.clause == query.clause)?;
         let found = self.found.as_ref().filter(|it| it.complete)?;
-        let ids = self.table.read(cx).ids(cx);
         let ids = match shown.order == query.order {
-            true => ids.to_vec(),
-            false => self.in_order(&query.order, ids, cx)?.ids,
+            true => found.all.clone(),
+            false => {
+                let here = self.table.read(cx).ids(cx);
+                let mut ids = self.in_order(&query.order, here, cx)?.ids;
+                // Nobody knows where these belong.
+                ids.extend(&found.not_here);
+                ids
+            }
         };
         Some(Results {
             ids,
             by: found.by.clone(),
-            missing: found.missing,
+            missing: found.not_here.len(),
             complete: true,
             failed: false,
             only_copied_spaces: false,
@@ -620,14 +643,17 @@ impl AllWork {
             failed,
             only_copied_spaces,
         } = results;
+        let (all, mut not_here) = (ids.clone(), Vec::new());
         if missing > 0 {
             // Nothing can be shown of them. A line below the table counts them.
-            let area = self.area.read(cx);
-            ids.retain(|id| area.index().is_some_and(|index| index.item(*id).is_some()));
+            let index = self.area.read(cx).index();
+            let is_here = |id: &u64| index.is_some_and(|index| index.item(*id).is_some());
+            (ids, not_here) = ids.into_iter().partition(is_here);
         }
         self.found = Some(Found {
             by,
-            missing,
+            all,
+            not_here,
             complete,
             failed,
             only_copied_spaces,
@@ -758,7 +784,7 @@ impl AllWork {
                 again,
             );
             if !found.complete {
-                let count = self.table.read(cx).ids(cx).len() + found.missing;
+                let count = self.table.read(cx).ids(cx).len() + found.not_here.len();
                 let rest = is_idle.then(|| {
                     small("load-rest", "Load the rest")
                         .on_click(cx.listener(|this, _, _, cx| this.load_rest(cx)))
@@ -774,7 +800,7 @@ impl AllWork {
         if found.only_copied_spaces {
             add("Only the spaces you copied are here".into(), "", None);
         }
-        match found.missing {
+        match found.not_here.len() {
             0 => {}
             1 => add("1 work item isn't copied yet".into(), "", None),
             count => {
@@ -794,6 +820,20 @@ impl AllWork {
             self.ask(query, part, true, cx);
             cx.notify();
         }
+    }
+
+    /// Whether there is no room for text on the buttons above the table.
+    fn is_tight(&self) -> bool {
+        let width = self.width.get();
+        let (new, gone) = self.news;
+        let is_exporting = self.export.as_ref().is_some_and(|it| it.has_text());
+        let taken = [
+            (width >= ROOMY && !self.is_side_hidden, side::WIDTH),
+            (new + gone > 0, REFRESH),
+            (is_exporting, EXPORTING),
+        ];
+        let taken = taken.into_iter().filter(|(is_there, _)| *is_there);
+        taken.fold(width, |room, (_, takes)| room - takes) < TIGHT
     }
 
     /// How many there are, and what can be done with all of them.
@@ -824,7 +864,11 @@ impl AllWork {
             .ghost()
             .small()
             .icon(IconName::Columns2)
-            .label("Configure columns")
+            .accessibility_label("Configure columns")
+            .map(|button| match self.is_tight() {
+                true => button.tooltip("Configure columns"),
+                false => button.label("Configure columns"),
+            })
             .disabled(why_not.is_some())
             .when_some(why_not, |button, why| button.tooltip(why))
             .on_click(cx.listener(|this, _, window, cx| this.configure(window, cx)));
@@ -838,14 +882,17 @@ impl AllWork {
                 div()
                     .id("count")
                     .aria_label(text.clone())
+                    .whitespace_nowrap()
                     .text_color(cx.roles().text_muted)
                     .child(text)
                     .test_support(),
             )
             .children(refresh)
             .child(div().flex_1())
+            .children(self.export_line(cx))
             .children(self.save_new(cx))
             .child(configure)
+            .child(self.export_button(cx))
     }
 
     fn query_line(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -972,7 +1019,7 @@ impl Render for AllWork {
         let (width, this) = (self.width.clone(), cx.weak_entity());
         let measure = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
             let was = width.replace(bounds.size.width);
-            if (was >= ROOMY) != (bounds.size.width >= ROOMY) {
+            if was != bounds.size.width {
                 let this = this.clone();
                 cx.defer(move |cx| drop(this.update(cx, |_, cx| cx.notify())));
             }

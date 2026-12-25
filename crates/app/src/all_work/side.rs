@@ -1,7 +1,7 @@
 //! The list of filters next to the table: Jira's own, the starred ones and the last used ones.
 
 use gpui_kit::{
-    AnyElement, Context, IntoElement, Role, SharedString,
+    AnyElement, Context, IntoElement, Pixels, Role, SharedString,
     base::TestSupportExt,
     component::{
         Sizable,
@@ -21,6 +21,8 @@ use crate::{
     theme::ActiveRoles,
     ui::{LONG_NAME, chosen, section},
 };
+
+pub(super) const WIDTH: Pixels = px(200.);
 
 /// How many filters "Recent" has.
 const RECENT: usize = 5;
@@ -122,7 +124,7 @@ impl AllWork {
             .aria_label("Filters")
             .test_support()
             .flex_shrink_0()
-            .w(px(200.))
+            .w(WIDTH)
             .h_full()
             .border_r_1()
             .border_color(cx.roles().line)

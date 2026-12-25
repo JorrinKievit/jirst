@@ -189,7 +189,11 @@ impl AllWork {
             .ghost()
             .small()
             .icon(IconName::Funnel)
-            .label("Save filter")
+            .accessibility_label("Save filter")
+            .map(|button| match self.is_tight() {
+                true => button.tooltip("Save filter"),
+                false => button.label("Save filter"),
+            })
             .disabled(why_not.is_some())
             .when_some(why_not, |button, why| button.tooltip(why));
         Some(save.on_click(cx.listener(|this, _, window, cx| this.save_as(window, cx))))

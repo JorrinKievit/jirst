@@ -238,6 +238,30 @@ pub fn save(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Writes a file where someone wants it. Only when all of it is there it gets its name, so what had
+/// that name stays until then, and also when `write` fails.
+pub fn write_whole(
+    path: &Path,
+    write: impl FnOnce(&mut io::BufWriter<File>) -> io::Result<()>,
+) -> io::Result<()> {
+    let now = chrono::Utc::now().timestamp_micros();
+    // In the same folder, because a file can't get a name on another disk.
+    let half = path.with_file_name(format!("jirst-{}-{now}.part", std::process::id()));
+    let file = File::create_new(&half)?;
+    let whole = || {
+        let mut out = io::BufWriter::new(file);
+        write(&mut out)?;
+        // A full disk can say so only now.
+        out.into_inner()?.sync_all()?;
+        fs::rename(&half, path)
+    };
+    let written = whole();
+    if written.is_err() {
+        let _ = fs::remove_file(&half);
+    }
+    written
+}
+
 /// As browsers do, so Office opens the file protected and Windows warns for a program.
 fn mark_as_downloaded(path: &Path) -> io::Result<()> {
     if cfg!(windows) {
@@ -542,6 +566,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let files = Files::open(&session(&dir)).unwrap();
         (dir, files)
+    }
+
+    #[test]
+    fn whole_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.csv");
+        let names = || fs::read_dir(dir.path()).unwrap().count();
+        let full = |out: &mut io::BufWriter<File>| {
+            out.write_all(b"half")?;
+            out.flush()?;
+            Err(io::ErrorKind::StorageFull.into())
+        };
+        let error = write_whole(&path, full).unwrap_err();
+        assert_eq!((error.kind(), names()), (io::ErrorKind::StorageFull, 0));
+        write_whole(&path, |out| out.write_all(b"one")).unwrap();
+        // What was there stays when the next one fails, and goes when it doesn't.
+        write_whole(&path, full).unwrap_err();
+        assert_eq!((fs::read(&path).unwrap(), names()), (b"one".into(), 1));
+        write_whole(&path, |out| out.write_all(b"two")).unwrap();
+        assert_eq!((fs::read(&path).unwrap(), names()), (b"two".into(), 1));
+        assert!(write_whole(&dir.path().join("gone/a.csv"), |_| Ok(())).is_err());
     }
 
     #[test]

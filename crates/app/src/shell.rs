@@ -193,6 +193,8 @@ pub(crate) struct Places {
     /// Whether a stand-up goes on. `None` when there can't be one here.
     pub has_standup: Option<bool>,
     pub can_sync: bool,
+    /// How many rows are selected in "All work". `None` when it has nothing for a file.
+    pub can_export: Option<usize>,
     pub has_shortcuts: bool,
 }
 
@@ -765,6 +767,12 @@ impl Shell {
                 false => None,
             },
             can_sync: self.can_sync(),
+            can_export: self.screens.all_work().and_then(|it| {
+                let it = it.read(cx);
+                it.why_not_exported(cx)
+                    .is_none()
+                    .then(|| it.ticked(cx).len())
+            }),
             has_shortcuts: self.has_shortcuts,
         }
     }

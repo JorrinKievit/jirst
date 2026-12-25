@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use crate::{
     adf,
     details::Shown,
+    editor::html::escape,
     jql::Names,
     model::{Reference, WorkItem},
     query::cell,
@@ -65,6 +66,26 @@ pub fn for_clipboard(rows: &[Vec<Plain>]) -> String {
         cells.collect::<Vec<_>>().join("\t")
     });
     rows.collect::<Vec<_>>().join("\n")
+}
+
+/// Work items to paste somewhere else, as text and as html: a line each, with the key, the summary
+/// and the link. Each starts with its key, so no spreadsheet runs a summary. One that Jira doesn't
+/// have yet has no link.
+pub fn links<'a>(
+    items: impl Iterator<Item = (&'a str, &'a str, Option<&'a str>)>,
+) -> (String, String) {
+    let (mut texts, mut html) = (Vec::new(), String::new());
+    for (key, summary, link) in items {
+        let link_text = link.map(|link| format!(" {link}")).unwrap_or_default();
+        texts.push(format!("{key} {summary}{link_text}"));
+        let (key, summary) = (escape(key), escape(summary));
+        let key = match link {
+            Some(link) => format!("<a href=\"{}\">{key}</a>", escape(link)),
+            None => key,
+        };
+        html += &format!("<p>{key} {summary}</p>");
+    }
+    (texts.join("\n"), html)
 }
 
 fn write_line(out: &mut impl Write, cells: impl Iterator<Item = String>) -> io::Result<()> {
@@ -171,6 +192,21 @@ mod tests {
         assert_eq!(String::from_utf8(out).unwrap(), file);
         let copied = "What\tLeft\n'=1+1, \"x\"\t-3\na =b -1\t'-3";
         assert_eq!(for_clipboard(&rows), copied);
+    }
+
+    #[test]
+    fn copied_links() {
+        let items = [
+            ("AB-1", "a < b & \"c\"", Some("https://x/browse/AB-1")),
+            ("New", "=1+1", None),
+        ];
+        let (text, html) = links(items.into_iter());
+        assert_eq!(text, "AB-1 a < b & \"c\" https://x/browse/AB-1\nNew =1+1");
+        assert_eq!(
+            html,
+            "<p><a href=\"https://x/browse/AB-1\">AB-1</a> a &lt; b &amp; &quot;c&quot;</p>\
+             <p>New =1+1</p>"
+        );
     }
 
     #[test]

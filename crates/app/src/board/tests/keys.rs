@@ -412,6 +412,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Open the row: Right",
         "Close the row: Left",
         "Select everything: Ctrl+A",
+        "Copy the selected rows: Ctrl+C",
         "Menu of the column: Alt+Down",
         "Go to today: T",
         "Next month: Page Down",
@@ -439,7 +440,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 34 + editor);
+    assert_eq!(labels(&mut app).len(), 35 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {

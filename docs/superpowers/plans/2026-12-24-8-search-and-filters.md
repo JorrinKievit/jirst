@@ -79,6 +79,7 @@ Measured on the test site on 2026-12-24.
 - **Subscriptions and mailing results** open the browser (F143). "Copy link" is here.
 - **Word, XML, RSS, Google Sheets, print and forms** open the browser (F144).
 - **A text in a CSV file that Excel would run** gets a `'` in front, also after a `;` or a line break inside it, because Excel wants `;` between cells in some countries. An item of a list on a new line, `- a`, stays as it is. Jira's help only warns about it.
+- **Excel that wants `;` between cells**, such as a Dutch one, shows a CSV file in one column when you open it. Import it there with a comma as the separator. Tried on 2026-12-25: no formula runs either way.
 - **Excel changes some texts in a CSV file**, such as `00123` or `3-4`, as it does with any CSV file.
 - **"Viewed recently" is what you opened in Jirst.**
 - **For you** has no approvals, pull requests, suggested spaces or agents.
@@ -379,18 +380,18 @@ Skills: `emil-forms-and-inputs`, `emil-design-foundations`, `emil-interaction-de
 
 Skills: `emil-interaction-details`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
 | `choices` | "CSV, these columns" and "CSV, all fields"; only the selected rows when there are any; other formats under "More in browser" |
 | `file` | asks where, with `Quotes 2026-12-24.csv` as the name, made safe by `safe_name`; written under another name first and then renamed, so a stop halfway leaves no half file |
 | `progress` | with more than 1,000: "Writing 4,200 of 10,000" and "Stop"; the app stays usable |
-| `not_everything` | results that aren't complete are loaded first; work items that aren't copied are named by their number |
+| `not_everything` | results that aren't complete are loaded first; work items that aren't copied are named by their number; deleted ones are left out |
 | `disk_full` | the reason, and no file |
 | `copy_rows` | Ctrl+C on selected rows copies key, summary and link, as text and html |
 
-- [ ] **Step 2: Build it. Step 3: Try it on Windows:** open a file with accents, a formula and a line break in Excel or LibreOffice when it is there, and otherwise read it back with another program. **Commit:** `feat: export to CSV`. Set F076 to `done`.
+- [x] **Step 2: Build it. Step 3: Try it on Windows:** open a file with accents, a formula and a line break in Excel or LibreOffice when it is there, and otherwise read it back with another program. **Commit:** `feat: export to CSV`. Set F076 to `done`.
 
 ---
 

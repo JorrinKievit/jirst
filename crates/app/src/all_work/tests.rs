@@ -1085,3 +1085,235 @@ fn switch(cx: &mut TestAppContext) {
     app.click("filter-All work items");
     assert!(is_on_screen(&mut app, "by-status"));
 }
+
+/// Chooses something from the menu "Export", and saves it as `name`.
+fn export(app: &mut TestApp, what: &str, name: &str) -> std::path::PathBuf {
+    app.click("export");
+    click_label(app, what);
+    save_as(app, name)
+}
+
+fn save_as(app: &mut TestApp, name: &str) -> std::path::PathBuf {
+    let path = app.dir.path().join(name);
+    let to = path.clone();
+    app.cx.simulate_new_path_selection(move |_| Some(to));
+    frames(app);
+    path
+}
+
+fn lines(path: &std::path::Path) -> Vec<String> {
+    let file = std::fs::read_to_string(path).unwrap();
+    let file = file.strip_prefix('\u{feff}').unwrap();
+    file.lines().map(String::from).collect()
+}
+
+#[gpui_kit::test]
+fn export_choices(cx: &mut TestAppContext) {
+    let mut items = five();
+    items[0].fields["summary"] = json!("=HYPERLINK(1)");
+    let mut app = start(cx, items);
+    search(&mut app, "ORDER BY issuekey ASC");
+    let these = lines(&export(&mut app, export::THESE, "these.csv"));
+    let head = "Work type,Key,Summary,Assignee,Reporter,Priority,Status,Resolution,Created,\
+                Updated,Due date";
+    assert_eq!((&*these[0], these.len()), (head, 6));
+    assert!(
+        these[1].contains(",AB-1,'=HYPERLINK(1),Kim,"),
+        "{}",
+        these[1]
+    );
+    assert!(has_label(&mut app, "Export"));
+
+    let all = lines(&export(&mut app, export::ALL, "all.csv"));
+    assert_eq!(all[0], format!("{head},Images,Labels,Space"));
+    assert!(all[2].contains("\"roof, check\""), "{}", all[2]);
+
+    tick(&mut app, 3);
+    tick(&mut app, 1);
+    app.click("export");
+    assert!(has_label(&mut app, "Only the 2 selected"));
+    click_label(&mut app, "More in browser");
+    let url = app.cx.opened_url().unwrap();
+    assert!(url.ends_with("/issues/?jql=ORDER+BY+issuekey+ASC"), "{url}");
+    let some = lines(&export(&mut app, export::THESE, "some.csv"));
+    assert_eq!(some.len(), 3);
+    assert!(some[1].contains("AB-2") && some[2].contains("AB-4"));
+
+    // Also from the palette.
+    press(&mut app, "ctrl-k");
+    type_text(&mut app, "export");
+    let label = "Export to CSV, these columns, Only the 2 selected";
+    assert!(has_label(&mut app, label));
+    press(&mut app, "enter");
+    let path = save_as(&mut app, "palette.csv");
+    assert_eq!(lines(&path), some);
+}
+
+#[gpui_kit::test]
+fn export_file(cx: &mut TestAppContext) {
+    let mut app = start(cx, five());
+    let named = |app: &mut TestApp| {
+        let view = view(app);
+        app.cx.read(|cx| view.read(cx).file_name(cx))
+    };
+    let today = Utc::now().date_naive();
+    assert_eq!(named(&mut app), format!("All work items {today}.csv"));
+    store(&mut app, |store| {
+        let odd = filter("100", "Of: Kim/Ann", "assignee = Kim", true, true);
+        store.replace_references(RefKind::Filter, &[odd]).unwrap();
+    });
+    news(&mut app, SyncEvent::ReferencesChanged);
+    frames(&mut app);
+    app.click("starred-filter-100");
+    frames(&mut app);
+    assert_eq!(named(&mut app), format!("Of_ Kim_Ann {today}.csv"));
+
+    let long = "é".repeat(200);
+    store(&mut app, |store| {
+        let long = filter("100", &long, "assignee = Kim", true, true);
+        store.replace_references(RefKind::Filter, &[long]).unwrap();
+    });
+    news(&mut app, SyncEvent::ReferencesChanged);
+    frames(&mut app);
+    assert!(named(&mut app).ends_with(&format!("é {today}.csv")));
+    // Of another query it isn't the name.
+    let to = view(&mut app);
+    app.window(|window, cx| {
+        to.update(cx, |it, cx| it.change_query("assignee = Ann", window, cx));
+    });
+    frames(&mut app);
+    assert_eq!(named(&mut app), format!("Work items {today}.csv"));
+
+    // A name without an ending, and the second time that file is there.
+    export(&mut app, export::THESE, "Acme B.V");
+    let first = app.dir.path().join("Acme B.V.csv");
+    assert_eq!(lines(&first).len(), 2);
+    std::fs::write(&first, "mine").unwrap();
+    export(&mut app, export::THESE, "Acme B.V");
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "mine");
+    let said = |app: &mut TestApp| app.window(|window, cx| window.notifications(cx).len());
+    let before = said(&mut app);
+
+    // Someone cancels.
+    app.click("export");
+    click_label(&mut app, export::THESE);
+    let view = view(&mut app);
+    assert!(app.cx.read(|cx| view.read(cx).export.is_some()));
+    app.cx.simulate_new_path_selection(|_| None);
+    frames(&mut app);
+    assert!(app.cx.read(|cx| view.read(cx).export.is_none()));
+    assert_eq!(said(&mut app), before);
+
+    // What can't be written leaves nothing behind.
+    let files = app.files().len();
+    export(&mut app, export::THESE, "gone/a.csv");
+    assert_eq!(said(&mut app), before + 1);
+    assert_eq!(app.files().len(), files);
+}
+
+#[gpui_kit::test]
+fn export_progress(cx: &mut TestAppContext) {
+    let items = (1..=1200).map(|id| item(id, TO_DO, json!({})));
+    let mut app = start(cx, items.collect());
+    app.click("export");
+    click_label(&mut app, export::THESE);
+    let to = view(&mut app);
+    let progress = |app: &mut TestApp| {
+        app.cx
+            .read(|cx| to.read(cx).export.as_ref().unwrap().progress.clone())
+    };
+    let now = progress(&mut app);
+    // Nothing to stop while someone chooses where.
+    app.wait(Duration::from_millis(100));
+    assert!(!is_on_screen(&mut app, "stop-export"));
+    now.is_going.store(true, Relaxed);
+    app.wait(Duration::from_millis(100));
+    assert!(has_label(&mut app, "Getting work items from Jira"));
+    now.total.store(10_000, Relaxed);
+    now.done.store(4_200, Relaxed);
+    app.wait(Duration::from_millis(100));
+    assert!(has_label(&mut app, "Writing 4,200 of 10,000"));
+    // Everything else goes on.
+    click_cell(&mut app, 0, 2, Modifiers::default());
+    app.click("stop-export");
+    assert!(has_label(&mut app, "Stopping…"));
+    let path = save_as(&mut app, "stopped.csv");
+    assert!(!path.exists());
+    assert!(
+        !app.files()
+            .iter()
+            .any(|it| it.extension() == Some("part".as_ref()))
+    );
+    assert!(!is_on_screen(&mut app, "stop-export"));
+    let path = export(&mut app, export::THESE, "whole.csv");
+    assert_eq!(lines(&path).len(), 1201);
+}
+
+#[gpui_kit::test]
+fn export_loads_the_rest(cx: &mut TestAppContext) {
+    let mut app = start(cx, five());
+    let fake = connect(&mut app, Fake::default());
+    type Page = Result<(Vec<u64>, Option<String>), ApiError>;
+    let answers = |pages: Vec<Page>| {
+        fake.pages.lock().unwrap().extend(pages);
+    };
+    let first = || Ok((vec![2, 4], Some("more".into())));
+    answers(vec![first()]);
+    search(&mut app, "status was Done ORDER BY issuekey ASC");
+    assert!(has_label(&mut app, "Only the first 2 are here"));
+
+    // Half of them would look like all of them.
+    answers(vec![first(), Err(ApiError::Offline)]);
+    assert!(!export(&mut app, export::THESE, "half.csv").exists());
+    assert_eq!(app.window(|window, cx| window.notifications(cx).len()), 1);
+
+    answers(vec![first(), Ok((vec![99, 5], None))]);
+    let all = lines(&export(&mut app, export::THESE, "all.csv"));
+    assert_eq!(all.len(), 5);
+    assert!(
+        all[3].contains(",99,This work item isn't copied,"),
+        "{}",
+        all[3]
+    );
+    assert!(all[4].contains(",AB-5,"));
+
+    // The same when they are here already: 99 stays where it was. One that is deleted goes.
+    answers(vec![Ok((vec![2, 99, 5, 4], None))]);
+    search(&mut app, "status was Doing ORDER BY issuekey ASC");
+    store(&mut app, |store| store.remove_work_items(&[5]).unwrap());
+    let all = lines(&export(&mut app, export::THESE, "here.csv"));
+    let keys: Vec<_> = all[1..]
+        .iter()
+        .map(|it| it.split(',').nth(1).unwrap())
+        .collect();
+    assert_eq!(keys, ["AB-2", "99", "AB-4"]);
+
+    answers(vec![first()]);
+    search(&mut app, "status was Done ORDER BY issuekey ASC");
+    // Selected rows are all here.
+    tick(&mut app, 0);
+    app.sync_says(SyncEvent::Offline);
+    assert_eq!(lines(&export(&mut app, export::THESE, "one.csv")).len(), 2);
+    tick(&mut app, 0);
+    let to = view(&mut app);
+    let why_not = app.cx.read(|cx| to.read(cx).why_not_exported(cx));
+    assert!(why_not.unwrap().contains("no connection"));
+}
+
+#[gpui_kit::test]
+fn copy_rows(cx: &mut TestAppContext) {
+    let mut app = start(cx, five());
+    search(&mut app, "ORDER BY issuekey ASC");
+    let copied = |app: &mut TestApp| {
+        press(app, "ctrl-c");
+        app.cx.read_from_clipboard().unwrap().text().unwrap()
+    };
+    click_cell(&mut app, 1, 9, Modifiers::default());
+    let link = "https://example.atlassian.net/browse";
+    let second = format!("AB-2 Check the roof {link}/AB-2");
+    assert_eq!(copied(&mut app), second);
+    tick(&mut app, 3);
+    tick(&mut app, 1);
+    let both = format!("{second}\nAB-4 Call back {link}/AB-4");
+    assert_eq!(copied(&mut app), both);
+}
