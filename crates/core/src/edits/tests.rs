@@ -303,6 +303,32 @@ fn every_kind_shows() {
     assert_eq!(s.comments(), ["New"]);
 }
 
+/// Filters go by this date, such as the one for parents that were finished a while ago.
+#[test]
+fn new_category_has_its_date() {
+    let mut s = setup();
+    let category = |status: &mut StatusRef, key: &str| {
+        status.json["statusCategory"] = json!({"key": key});
+    };
+    let store = &mut s.syncer.store;
+    let mut item = store.work_item("AB-1").unwrap().unwrap();
+    item.fields["status"]["statusCategory"] = json!({"key": "new"});
+    item.fields["statuscategorychangedate"] = json!("2020-01-01T10:00:00.000+0000");
+    store.save_work_items(&[item]).unwrap();
+    let mut moved_to = |to: &str, key: &str| {
+        let mut change = go("1", to);
+        if let Change::Status { from, to, .. } = &mut change {
+            category(from, "new");
+            category(to, key);
+        }
+        store.add_edit(1, change, Utc::now()).unwrap();
+        let item = store.work_item("AB-1").unwrap().unwrap();
+        item.fields["statuscategorychangedate"].as_str().unwrap()[..4].to_string()
+    };
+    assert_eq!(moved_to("2", "new"), "2020");
+    assert_ne!(moved_to("3", "done"), "2020");
+}
+
 #[test]
 fn edit_counts_as_a_change() {
     let mut s = setup();

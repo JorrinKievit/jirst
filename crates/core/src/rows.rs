@@ -682,6 +682,7 @@ pub(crate) mod tests {
         store::{DbKey, Store, TIME_ZONE},
     };
 
+    pub(crate) const FEATURE: u64 = 13;
     pub(crate) const EPIC: u64 = 10;
     pub(crate) const STORY: u64 = 11;
     pub(crate) const SUBTASK: u64 = 12;
@@ -697,6 +698,19 @@ pub(crate) mod tests {
         pub names: Names,
         items: Vec<WorkItem>,
         _dir: TempDir,
+    }
+
+    pub(crate) const BLOCKS: &str = "10000";
+    pub(crate) const RELATES: &str = "10003";
+
+    /// A link as Jira has it on one of its two work items. Outward means that this one "blocks".
+    pub(crate) fn link(id: &str, kind: &str, outward: bool, other: u64) -> Value {
+        let side = if outward {
+            "outwardIssue"
+        } else {
+            "inwardIssue"
+        };
+        json!({"id": id, "type": {"id": kind}, side: {"id": other.to_string()}})
     }
 
     /// Ranked by its id, and to do.
@@ -726,7 +740,7 @@ pub(crate) mod tests {
         a
     }
 
-    fn status(id: u64) -> Value {
+    pub(crate) fn status(id: u64) -> Value {
         json!({"status": {"id": id.to_string(), "name": "Old name"}})
     }
 
@@ -783,6 +797,7 @@ pub(crate) mod tests {
                         kind(STORY, "Story", 0),
                         kind(EPIC, "Epic", 1),
                         kind(SUBTASK, "Sub-task", -1),
+                        kind(FEATURE, "Feature", 2),
                     ],
                 ),
                 (
@@ -790,6 +805,15 @@ pub(crate) mod tests {
                     vec![
                         json!({"id": "9", "name": "High"}),
                         json!({"id": "5", "name": "Low"}),
+                    ],
+                ),
+                (
+                    RefKind::LinkType,
+                    vec![
+                        json!({"id": BLOCKS, "name": "Blocks", "inward": "is blocked by",
+                            "outward": "blocks"}),
+                        json!({"id": RELATES, "name": "Relates", "inward": "relates to",
+                            "outward": "relates to"}),
                     ],
                 ),
                 (
@@ -833,7 +857,8 @@ pub(crate) mod tests {
             }
         }
 
-        /// 10,000 work items: an epic with 8 stories, one of which has a sub-task, and so on.
+        /// 10,000 work items: an epic with 8 stories, one of which has a sub-task, and so on. About
+        /// 300 of them block the next one.
         pub fn large() -> Site {
             let items = (1..=10_000u64).map(|id| {
                 let mix = id * 7919 % 10_007;
@@ -850,6 +875,11 @@ pub(crate) mod tests {
                     SPRINT: [{"id": 5 + mix % 5, "name": "Sprint"}],
                     START: format!("2027-02-{day:02}"),
                     RANK: format!("0|{mix:06}"),
+                    "issuelinks": match id % 33 {
+                        0 => vec![link(&id.to_string(), BLOCKS, true, id + 1)],
+                        1 if id > 1 => vec![link(&(id - 1).to_string(), BLOCKS, false, id - 1)],
+                        _ => vec![],
+                    },
                 });
                 item(id, kind, and(fields, above.map_or(json!({}), parent)))
             });

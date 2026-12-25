@@ -42,6 +42,7 @@ pub struct Names {
     sprints: List,
     filters: List,
     boards: List,
+    link_types: List,
     account_id: Arc<str>,
     zone: Option<Tz>,
     week_start: Option<Weekday>,
@@ -168,6 +169,7 @@ impl Names {
             sprints: list(RefKind::Sprint)?,
             filters: list(RefKind::Filter)?,
             boards: list(RefKind::Board)?,
+            link_types: list(RefKind::LinkType)?,
             account_id: account_id.into(),
             zone: store.time_zone()?,
             week_start: store.week_start()?,
@@ -343,6 +345,12 @@ impl Names {
             name == "Flagged" && type_of(&it.json["schema"]) == "multicheckboxes"
         };
         Some(&self.fields.all.iter().find(is_flag)?.id)
+    }
+
+    /// The id of every type of link, with what Jira says about it, such as its name and what it is
+    /// called on each side.
+    pub fn link_types(&self) -> impl Iterator<Item = (&str, &Json)> {
+        self.link_types.all.iter().map(|it| (&*it.id, &it.json))
     }
 
     /// How long a day and a week of work are on this site.

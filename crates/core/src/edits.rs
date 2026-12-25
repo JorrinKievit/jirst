@@ -31,7 +31,7 @@ pub(crate) use stored::{add_steps, all_edits, board_with_edits, edits_of, with_e
 pub use time::entry_words;
 
 /// What the id of a comment, a link, a file or logged time starts with while Jira doesn't have it.
-const OWN: &str = "edit-";
+pub(crate) const OWN: &str = "edit-";
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Person {
@@ -913,7 +913,13 @@ fn apply(
             item.fields["updated"] = json!(made);
         }
         match &edit.change {
-            Change::Status { to, .. } => item.fields["status"] = to.json.clone(),
+            Change::Status { to, .. } => {
+                let category = |status: &Value| status["statusCategory"]["key"].clone();
+                if category(&item.fields["status"]) != category(&to.json) {
+                    item.fields["statuscategorychangedate"] = json!(made);
+                }
+                item.fields["status"] = to.json.clone();
+            }
             // A new one is stored the way it looks. `Store::board_settings` has what is on a board.
             Change::Action { .. } | Change::Create(_) | Change::OnBoard { .. } => {}
             Change::Epic { colour, done } => {
