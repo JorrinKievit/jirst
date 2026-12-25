@@ -12,13 +12,14 @@ use super::{
     create::{self, create_of},
     epics,
     fields::{self, ORIGINAL, REMAINING},
-    files, is_new, links, new_key, time,
+    files, is_new, lifecycle, links, new_key, time,
 };
 use crate::{
     api::Moves,
     board::{Backlog, BoardSettings},
     duration::WorkTime,
     model::WorkItem,
+    search::save_words,
     store::{
         Draft, MY_ID, MY_NAME, OTHER_END, Store, StoreError, read_board, read_setting,
         read_work_time, save_facts, save_work_item, subtasks_of, write_facts,
@@ -90,6 +91,12 @@ impl Store {
         let is_done = first.state == EditState::Sent;
         let after = if is_done { &[][..] } else { &[id] };
         let is_rich = change.is_rich();
+        let step = Step {
+            item: first.item,
+            change: change.clone(),
+            after: Vec::new(),
+        };
+        lifecycle::check(&saving, &[step])?;
         add(&saving, first.item, change, now, after)?;
         files::follow_pictures(&saving, first.item, is_rich)?;
         refresh_facts(&saving, first.item)?;
@@ -103,6 +110,7 @@ impl Store {
     /// nothing left to do doesn't wait.
     pub fn add_chain(&mut self, steps: Vec<Step>, now: DateTime<Utc>) -> Result<(), EditError> {
         let saving = self.change()?;
+        lifecycle::check(&saving, &steps)?;
         add_steps(&saving, steps, now)?;
         Ok(saving.commit()?)
     }
@@ -122,7 +130,9 @@ impl Store {
             after,
         };
         let saving = self.change()?;
-        add_steps(&saving, vec![step], now)?;
+        let steps = vec![step];
+        lifecycle::check(&saving, &steps)?;
+        add_steps(&saving, steps, now)?;
         for place in places {
             let sql = "DELETE FROM draft WHERE item = ?1 AND place = ?2";
             saving.execute(sql, params![item as i64, place])?;
@@ -146,6 +156,7 @@ impl Store {
         let left = time_left(&saving, edit.item)?;
         match edit.state {
             EditState::Sending | EditState::Sent => return Ok(false),
+            _ if edit.is_moving() => return Ok(false),
             _ if edit.is_create() => create::discard(&saving, edit.item)?,
             _ if edit.change.is_file() => files::take_back(&saving, &edit)?,
             // What waited for it can go.
@@ -174,6 +185,9 @@ impl Store {
         let Some(mut edit) = read_edit(&saving, id)? else {
             return Ok(());
         };
+        if lifecycle::is_on_its_way(&saving, &edit)? {
+            return Err(EditError::Moving);
+        }
         let left = time_left(&saving, edit.item)?;
         let state = std::mem::replace(&mut edit.state, EditState::Waiting);
         match &state {
@@ -338,7 +352,7 @@ impl Store {
             .filter(|it| it.state != EditState::Sent)
             .map(Edit::subject)
             .collect();
-        for edit in edits {
+        for edit in &edits {
             let is_rank = matches!(edit.change, Change::Rank { .. });
             match &edit.state {
                 EditState::Refused { .. } | EditState::Unsure => continue,
@@ -360,6 +374,10 @@ impl Store {
                     continue;
                 }
                 EditState::Waiting if held_up.contains(&edit.queue()) => continue,
+                EditState::Waiting if lifecycle::is_held_up(&self.db, edit, &edits)? => {
+                    held_up.insert(edit.queue());
+                    continue;
+                }
                 EditState::Waiting
                     if !edit.may_have_arrived && unclear.contains(&edit.subject()) =>
                 {
@@ -377,7 +395,7 @@ impl Store {
             let later = |at: &DateTime<Utc>| *at > now && *at < now + TimeDelta::minutes(10);
             let next = edit.next_try.filter(later);
             if next.is_none() && !tried.contains(&edit.id) {
-                return Ok((Some(edit), None));
+                return Ok((Some(edit.clone()), None));
             }
             if let Some(next) = next {
                 soonest = Some(soonest.map_or(next, |soonest| soonest.min(next)));
@@ -602,6 +620,15 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let saving = self.change()?;
         let mut lists_changed = false;
+        if edits
+            .iter()
+            .any(|it| matches!(it.change, Change::Delete { .. }))
+        {
+            // First, so a sub-task that has another parent now isn't deleted along.
+            for other in others {
+                lists_changed |= save_work_item(&saving, other)?;
+            }
+        }
         for edit in edits {
             let item = own.iter().find(|item| item.id == edit.item);
             lists_changed |= finish_edit(&saving, edit, item)?;
@@ -634,7 +661,7 @@ impl Store {
     }
 
     /// Changes one edit, if it is there, and what follows from it.
-    fn on_edit<T>(
+    pub(super) fn on_edit<T>(
         &mut self,
         id: i64,
         act: impl FnOnce(&Transaction, &mut Edit) -> Result<T, StoreError>,
@@ -748,6 +775,11 @@ fn finish_edit(
     }
     let mut lists_changed = false;
     match item {
+        None if matches!(edit.change, Change::Delete { .. }) => {
+            let mut family = subtasks_of(saving, edit.item)?;
+            family.push(edit.item);
+            lifecycle::forget(saving, &family)?;
+        }
         Some(item) => lists_changed = save_work_item(saving, item)?,
         None => {
             let id = edit.item as i64;
@@ -829,6 +861,9 @@ fn with_edits_and(
             let time = WorkTime::default();
             fields::put(db, &mut item.fields, field, from, to, &time)?;
         }
+        if !edit.is_refused() && edit.change.is_lifecycle() {
+            lifecycle::apply(db, &mut item, edit)?;
+        }
     }
     Ok(item)
 }
@@ -885,6 +920,9 @@ pub(super) fn add(
 ) -> Result<Option<i64>, EditError> {
     files::fill_in_change(saving, &mut change)?;
     if let Some(done) = files::prepare(saving, item, &mut change)? {
+        return Ok(done);
+    }
+    if let Some(done) = lifecycle::prepare(saving, item, &mut change)? {
         return Ok(done);
     }
     if let Change::Create(new) = &mut change {
@@ -1473,7 +1511,11 @@ pub(super) fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<V
         | Change::Vote { .. }
         | Change::Share { .. }
         | Change::AddFile { .. }
-        | Change::RemoveFile { .. } => None,
+        | Change::RemoveFile { .. }
+        | Change::Move(_)
+        | Change::Archive
+        | Change::Restore
+        | Change::Delete { .. } => None,
     })
 }
 
@@ -1569,11 +1611,17 @@ fn refresh(saving: &Transaction, item_id: u64, words: bool) -> Result<(), StoreE
     };
     match words {
         true => save_facts(saving, &item)?,
-        false => write_facts(saving, &with_edits(saving, item)?)?,
+        false => drop(write_facts(saving, &with_edits(saving, item)?)?),
     }
     for subtask in subtasks {
         if let Some(subtask) = crate::store::work_item_in_jira(saving, subtask)? {
-            write_facts(saving, &with_edits_and(saving, subtask, &edits)?)?;
+            let sql = "SELECT 1 FROM facts WHERE id = ?1";
+            let was_seen = saving.prepare_cached(sql)?.exists([subtask.id as i64])?;
+            let subtask = with_edits_and(saving, subtask, &edits)?;
+            // It comes back when its parent isn't deleted or archived after all.
+            if write_facts(saving, &subtask)? && !was_seen {
+                save_words(saving, &subtask)?;
+            }
         }
     }
     Ok(())

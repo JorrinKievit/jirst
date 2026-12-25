@@ -841,12 +841,14 @@ fn read(answer: Result<Response<Body>, ureq::Error>, max: u64) -> Result<Vec<u8>
 /// What Jira says is wrong, in general and per field.
 pub(crate) fn messages(answer: &Value) -> Vec<String> {
     let general = answer["errorMessages"].as_array().into_iter().flatten();
-    let per_field = answer["errors"]
-        .as_object()
-        .into_iter()
-        .flat_map(|errors| errors.values());
+    let errors = &answer["errors"];
+    let per_field = errors.as_object().into_iter().flat_map(|it| it.values());
+    // Requests for many work items at once have a list, or one of these per kind of error.
+    let bulk = errors.as_array().into_iter().flatten();
+    let bulk = bulk.chain(per_field.clone()).map(|it| &it["message"]);
+    let all = general.chain(per_field).chain(bulk);
     let mut messages = Vec::new();
-    for message in general.chain(per_field).filter_map(Value::as_str) {
+    for message in all.filter_map(Value::as_str) {
         // Jira can say the same about two fields, such as `parent` and `parentId`.
         if !messages.iter().any(|it| it == message) {
             messages.push(message.to_string());

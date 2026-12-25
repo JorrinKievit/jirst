@@ -17,6 +17,8 @@
 //! With `JIRST_MOVES=B46` and `JIRST_SPRINTS=41,42` it moves every work item with that label in the
 //! space of the first one, which is an epic there, to that sprint and back. The third is on the
 //! team-managed board 18. Someone else moves one in between, with `scripts/test-jira.sh`.
+//! With `JIRST_LIFE=1` it moves the first work item to the space and work type of the third and back,
+//! archives it and restores it. It deletes nothing.
 
 use std::{
     env,
@@ -33,8 +35,8 @@ use jirst_core::{
     adf::from_markdown,
     api::Client,
     edits::{
-        Change, EditState, FileFrom, Left, LinkEnd, NewItem, Person, Place, StatusRef, Step,
-        TimeEntry, Transition, bring_along, new_id, new_key, new_mark,
+        Change, EditState, FileFrom, Left, LinkEnd, MoveTo, NewItem, Person, Place, StatusRef,
+        Step, TimeEntry, Transition, bring_along, new_id, new_key, new_mark,
     },
     files::Files,
     model::{Credentials, RefKind, Token, WorkItem},
@@ -124,6 +126,12 @@ fn main() -> Result<(), Any> {
     let is_rest = env::var("JIRST_REST").is_ok();
     if let Ok(label) = env::var("JIRST_MOVES") {
         let result = run.moves(&label, commented_id);
+        drop((run, files));
+        fs::remove_dir_all(dir)?;
+        return result;
+    }
+    if env::var("JIRST_LIFE").is_ok() {
+        let result = run.life(commented_id);
         drop((run, files));
         fs::remove_dir_all(dir)?;
         return result;
@@ -303,6 +311,64 @@ impl Run {
             let steps = vec![step(on_board, Change::OnBoard { board, on })];
             self.app.add_chain(steps, Utc::now())?;
             self.send("on a team-managed board and off", 0)?;
+        }
+        Ok(())
+    }
+
+    /// Moves with the sub-tasks and a comment that waits, archives and restores.
+    fn life(&mut self, there: u64) -> Result<(), Any> {
+        let place = |fields: &Value| MoveTo {
+            space: fields["project"].clone(),
+            work_type: fields["issuetype"].clone(),
+            parent: None,
+            statuses: Vec::new(),
+            fields: Default::default(),
+            task: None,
+        };
+        let back = place(&self.in_jira(self.id)?);
+        let there = place(&self.in_jira(there)?);
+        let comments = self.jira_comments()?.len();
+        self.add(say("B44 goes along"))?;
+        for (what, to, is_lost) in [("there", there, false), ("back, answer lost", back, true)] {
+            self.add(Change::Move(to.clone()))?;
+            let late = self.add(say("B44 late")).is_err();
+            println!("no change while it moves: {late}");
+            if is_lost {
+                self.client.myself()?;
+                LOSE_ANSWERS.store(true, Ordering::Relaxed);
+                println!("sync: {:?}", self.syncer.send_edits(Utc::now()));
+                LOSE_ANSWERS.store(false, Ordering::Relaxed);
+            }
+            for seconds in [0, 10, 20, 30] {
+                self.send(what, seconds)?;
+                if self.app.edits()?.is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            let item = self.app.work_item_in_jira(self.id)?.ok_or("gone")?;
+            self.key = item.key.clone();
+            println!(
+                "  in that space: {}",
+                item.fields["project"]["id"] == to.space["id"]
+            );
+            println!("  equals Jira: {}", item.fields == self.in_jira(self.id)?);
+            for subtask in item.fields["subtasks"].as_array().into_iter().flatten() {
+                let key = subtask["key"].as_str().unwrap_or_default();
+                println!("  sub-task is here: {}", self.app.work_item(key)?.is_some());
+            }
+        }
+        println!("comments more: {}", self.jira_comments()?.len() - comments);
+        for change in [Change::Archive, Change::Restore] {
+            let what = format!("{change:?}");
+            self.add(change)?;
+            self.send(&what, 0)?;
+            self.syncer.compare_ids()?;
+            let ids = self.app.work_item_ids()?;
+            println!(
+                "  seen after a look at what is gone: {}",
+                ids.contains(&self.id)
+            );
         }
         Ok(())
     }

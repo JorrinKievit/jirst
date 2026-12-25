@@ -69,7 +69,11 @@ Measured on the test site on 2026-12-24.
 - `POST /rest/api/3/bulk/issues/move` gives a `taskId`. One work item took 1.5 seconds, with a sub-task 2 seconds. `GET /rest/api/3/bulk/queue/{taskId}` says when it is done and which failed.
 - The id stays, the key changes, and the old key still finds it. Sub-tasks come along. Components and versions are dropped without a word.
 - With `inferStatusDefaults` false, a status that the new workflow doesn't have needs a `targetStatus`, or the whole request gives 400.
+- The target is `<space id>,<work type id>`, with `,<parent id>` for a sub-task. A work item becomes a sub-task that way, and the same without a parent makes it one of its own. `processedAccessibleIssues` holds numbers. An unknown task gives 404.
+- `targetStatus` has each new status with the old ones that become it. Sub-tasks don't need one of their own. A field in `targetMandatoryFields` that the new space doesn't require is ignored without a word, so `raw` and `adf` values are only tested against the fake.
+- These requests give their reasons as `{"errors": [{"message": "…"}]}`.
 - `PUT /rest/api/3/issue/archive` worked for the site admin, although `mypermissions` says `ARCHIVE_ISSUES` is false. The documentation asks for a Jira admin. An archived work item is gone from search, its `updated` stays the same, and `bulkfetch` still gives it, with `softArchived.isArchived`. JQL can't list archived ones.
+- Archiving takes the sub-tasks along, and so does restoring. A sub-task by itself, one that is archived already and an unknown id all give the same 400. Just after restoring, search doesn't find them yet. `PUT /issue` on an archived one gives 400 about the field.
 - `DELETE /issue` with sub-tasks gives 400 without `deleteSubtasks=true`. A second time gives 404. In a company-managed space on the Free plan even its admin got 403.
 - Deleting an epic keeps its children. They lose their parent, but their `updated` doesn't change.
 
@@ -240,7 +244,7 @@ When a `Create` is sent and a text of its create form still waits for files, the
 
 ### Task 3: Pending edits for moving, archiving and deleting (B44)
 
-**Files:** Create `crates/core/src/edits/lifecycle.rs`. Modify `crates/core/src/{edits,store,sync,api,ask,fake_jira,lib}.rs`, `crates/core/src/edits/send.rs`
+**Files:** Create `crates/core/src/{edits,fake_jira}/lifecycle.rs`. Modify `crates/core/src/{edits,store,sync,api,ask,fake_jira,lib}.rs`, `crates/core/src/edits/send.rs`
 
 **Interfaces:**
 - Consumes: tasks 2 and 3 of plan 4, with `Questions::statuses`; `compare_ids` of plan 1. It uses nothing of tasks 1 and 2 of this plan.
@@ -250,9 +254,12 @@ When a `Create` is sent and a text of its create form still waits for files, the
 pub enum Change { /* as before */ Move(MoveTo), Archive, Restore, Delete { subtasks: Vec<(u64, String)> } }   // those the question named, with their keys
 pub struct MoveTo { pub space: Value, pub work_type: Value, pub parent: Option<u64>, pub statuses: Vec<(String, String)>, pub fields: Map<String, Value>, pub task: Option<String> }
 pub enum EditError { /* as before */ Moving }
+impl Edit { pub fn is_moving(&self) -> bool; }   // Jira is busy with it, so it can't be stopped any more
 ```
 
-- [ ] **Step 1: Write the failing tests**
+An archived work item stays in the local copy without facts: `Store::work_item` gives it with `softArchived.isArchived`, and no list or search finds it. One that waits to be deleted isn't given at all. `MoveTo::statuses` has pairs of the old and the new id. The sub-tasks in `Delete` aren't in `Change::names`, or deleting would wait for a new sub-task that Jira refused.
+
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
@@ -267,9 +274,11 @@ pub enum EditError { /* as before */ Moving }
 | `children_of_a_deleted_parent` | after `Delete`, and after `compare_ids` removes a work item, its children are fetched again, because their `updated` stays the same |
 | `archived_is_not_gone_for_good` | `Restore` brings it back without waiting for the next check |
 
-- [ ] **Step 2: Implement.** Between the question about sub-tasks and `DELETE` with `deleteSubtasks=true` there is still a moment in which someone can add one. Without sub-tasks, leave `deleteSubtasks` out, so Jira itself refuses then.
+- [x] **Step 2: Implement.** Between the question about sub-tasks and `DELETE` with `deleteSubtasks=true` there is still a moment in which someone can add one. Without sub-tasks, leave `deleteSubtasks` out, so Jira itself refuses then.
 
 - [ ] **Step 3: Try it on the test site** in BFOB, where you may delete: each kind, moving to BFOA and back with a sub-task and a waiting comment, and a delete with a sub-task that `scripts/test-jira.sh` adds just before. Write what is new under "What Jira really does".
+
+  Done on 2026-12-25 with `JIRST_LIFE=1` of the example `send_edits`: moving there and back with two sub-tasks and a waiting comment, with the answer lost, archiving and restoring. Not done: deleting through Jirst, because the agent's safety check stopped requests that delete. That part is only tested against the fake, so B35 has to try it.
 
 - [ ] **Step 4: Run all tests. Commit:** `feat: pending edits for moving and deleting`.
 

@@ -223,6 +223,9 @@ impl State {
                 false => not_found,
             });
         }
+        if known && let Some(answer) = self.lifecycle(method, path, body) {
+            return Some(answer);
+        }
         let rest = path.strip_prefix("/rest/api/3/issue/")?;
         // About forms, not about a work item.
         if rest.starts_with("createmeta/") {
@@ -250,6 +253,7 @@ impl State {
                 }
                 (200, answer)
             }
+            (Method::Delete, []) => self.delete_item(at, query.contains_key("deleteSubtasks")),
             (Method::Get, ["editmeta"]) => (200, self.items[at]["editmeta"].clone()),
             (Method::Put, []) => {
                 for (field, value) in body["fields"].as_object().into_iter().flatten() {

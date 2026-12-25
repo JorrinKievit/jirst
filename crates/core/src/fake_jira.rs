@@ -1,6 +1,7 @@
 //! A small Jira on 127.0.0.1 for tests. It only knows the JQL that sync sends.
 
 mod files;
+mod lifecycle;
 mod lists;
 mod writing;
 
@@ -91,6 +92,7 @@ struct State {
     reading_broken: bool,
     after_references: Option<(RefKind, Hook)>,
     files: files::FakeFiles,
+    moves: lifecycle::Moves,
     time_zone: Option<String>,
     /// The first day of the week. Sunday when not set.
     week_start: Option<Weekday>,
@@ -638,6 +640,7 @@ impl State {
             .items
             .iter()
             .filter(|item| !self.search_is_behind || item["made_here"].is_null())
+            .filter(|item| !lifecycle::is_archived(item))
             .filter(|item| conditions.split(" AND ").all(|part| matches(item, part)))
             .collect();
         match order {

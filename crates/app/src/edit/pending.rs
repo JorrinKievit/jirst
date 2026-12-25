@@ -106,6 +106,7 @@ pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> 
         }
         Change::EditTime { to, .. } => (entry(&to.json()), entry(theirs)),
         Change::RemoveTime { .. } => (entry(&Value::Null), entry(theirs)),
+        Change::Delete { .. } => change.both(theirs)?,
         // Nobody can be in the way of these.
         Change::Action { .. }
         | Change::Rank { .. }
@@ -122,7 +123,10 @@ pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> 
         | Change::Vote { .. }
         | Change::Share { .. }
         | Change::AddFile { .. }
-        | Change::RemoveFile { .. } => return None,
+        | Change::RemoveFile { .. }
+        | Change::Move(_)
+        | Change::Archive
+        | Change::Restore => return None,
     })
 }
 
@@ -176,6 +180,10 @@ fn refused_title(edit: &Edit) -> String {
         Change::Share { .. } => format!("{key} isn't shared"),
         Change::AddFile { name, .. } => format!("{name} isn't attached to {key}"),
         Change::RemoveFile { name, .. } => format!("{name} isn't deleted from {key}"),
+        Change::Move(_) => format!("{key} isn't moved, or not all of it"),
+        Change::Archive => format!("{key} isn't archived"),
+        Change::Restore => format!("{key} is still archived"),
+        Change::Delete { .. } => format!("{key} isn't deleted"),
     }
 }
 
@@ -187,6 +195,7 @@ pub(super) fn state_text(edit: &Edit, sync: &Status, now: DateTime<Utc>) -> Stri
     match (&edit.state, &edit.change) {
         (EditState::Sending, _) => "Sending…".into(),
         (EditState::Sent, _) => "Saved in Jira".into(),
+        _ if edit.is_moving() => "Jira is moving it…".into(),
         _ if is_failing(edit, now) => {
             let at = edit.next_try.unwrap_or(now).with_timezone(&Local);
             // A comment that can be there already isn't sent again before that is clear.
@@ -214,7 +223,9 @@ pub(super) fn state_text(edit: &Edit, sync: &Status, now: DateTime<Utc>) -> Stri
 }
 
 pub(super) fn is_failing(edit: &Edit, now: DateTime<Utc>) -> bool {
-    edit.state == EditState::Waiting && edit.next_try.is_some_and(|at| at > now)
+    edit.state == EditState::Waiting
+        && !edit.is_moving()
+        && edit.next_try.is_some_and(|at| at > now)
 }
 
 pub(super) fn acts(edit: &Edit, now: DateTime<Utc>) -> Vec<Act> {
@@ -224,6 +235,7 @@ pub(super) fn acts(edit: &Edit, now: DateTime<Utc>) -> Vec<Act> {
     );
     match &edit.state {
         EditState::Sending | EditState::Sent => Vec::new(),
+        EditState::Waiting if edit.is_moving() => Vec::new(),
         EditState::Waiting if is_failing(edit, now) => {
             vec![Act::Retry("Try now"), Act::Discard("Discard")]
         }

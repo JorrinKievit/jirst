@@ -8,8 +8,8 @@ use ureq::http::Method;
 
 use super::{
     Change, Edit, EditState, Left, StatusRef, Transition, epics,
-    fields::{self, TIME},
-    is_new, links, people,
+    fields::{self, TIME, parent_of_subtask},
+    is_new, lifecycle, links, people,
     stored::{SERVICE_SPACE, STILL_WORKING},
     time,
 };
@@ -280,6 +280,7 @@ impl Syncer {
         let next = match edit.change {
             Change::Create(_) => self.create(edit, now),
             Change::AddFile { .. } => self.send_file(edit, now),
+            Change::Move(_) => self.move_item(edit, now),
             _ => self.look(edit, now()),
         };
         let next = next.and_then(|next| match next {
@@ -382,10 +383,17 @@ impl Syncer {
         self.check_stop()?;
         self.store.trying_edit(edit.id, now())?;
         match self.client.change(method, path, body.as_ref()) {
-            Ok(_) => Ok(Next::Arrived),
+            Ok(answer) => Ok(match lifecycle::nothing_done(&answer) {
+                Some(reason) => refuse(reason),
+                None => Next::Arrived,
+            }),
             Err(failed) => {
                 let is_gone = matches!(failed.error, ApiError::Refused { status: 404, .. });
-                if is_gone && matches!(edit.change, Change::RemoveFile { .. }) {
+                let removes = matches!(
+                    edit.change,
+                    Change::RemoveFile { .. } | Change::Delete { .. }
+                );
+                if is_gone && removes {
                     // Someone else was faster.
                     self.check_sign_in()?;
                     return Ok(Next::Arrived);
@@ -605,9 +613,11 @@ impl Syncer {
                 Next::Send(Method::POST, path, Some(body))
             }
             Change::RemoveFile { id, .. } => self.look_at_old_file(edit.item, id)?,
+            Change::Archive | Change::Restore | Change::Delete { .. } => self.look_at_life(edit)?,
             // These have a way of their own.
             Change::Create(_)
             | Change::AddFile { .. }
+            | Change::Move(_)
             | Change::Rank { .. }
             | Change::OnBoard { .. } => return Err(StoreError::Damaged.into()),
             // The same link again changes nothing.
@@ -837,7 +847,39 @@ impl Syncer {
             let other = edit.change.link().map(|(_, _, other)| other.id);
             ids.extend(other.filter(|other| *other != edit.item));
         }
+        // What looks different besides them, with the keys that it had.
+        let (mut keys, mut files, mut deleted) = (Vec::new(), Vec::new(), Vec::new());
+        for edit in edits.iter().filter(|edit| edit.change.is_lifecycle()) {
+            keys.extend(self.store.subtask_keys(&edit.key)?);
+            let mut family = self.store.subtasks_in_jira(edit.item)?;
+            family.push(edit.item);
+            if matches!(edit.change, Change::Move(_) | Change::Delete { .. }) {
+                ids.extend(self.store.relatives(&family)?);
+            }
+            match edit.change {
+                Change::Delete { .. } => {
+                    files.extend(self.store.files_of(&family)?);
+                    ids.extend(family);
+                    deleted.push(edit.item);
+                }
+                _ => ids.extend(family),
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
         let mut items = self.client.work_items(&ids)?;
+        // Jira can still give them for a moment. A sub-task that someone gave another parent is still
+        // there, with what waits for it.
+        items.retain(|item| {
+            let is_below = parent_of_subtask(item).is_some_and(|it| deleted.contains(&it));
+            !is_below && !deleted.contains(&item.id)
+        });
+        for edit in edits {
+            if edit.change == Change::Restore {
+                // Jira's search takes a while to find them again.
+                self.store.remember_restored(&items, Utc::now())?;
+            }
+        }
         let subtasks = self.moved_along(&items)?;
         items.retain(|item| subtasks.iter().all(|it| it.id != item.id));
         items.extend(subtasks);
@@ -851,8 +893,7 @@ impl Syncer {
             .partition(|item| edits.iter().any(|edit| edit.item == item.id));
         self.check_lists(&own)?;
         self.check_lists(&others)?;
-        let mut keys: Vec<String> = others.iter().map(|item| item.key.clone()).collect();
-        let mut files = Vec::new();
+        keys.extend(others.iter().map(|item| item.key.clone()));
         let mut is_gone = false;
         for edit in edits {
             keys.extend(edit.keys());

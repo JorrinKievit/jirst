@@ -537,11 +537,24 @@ impl Store {
         Ok(made.unwrap_or_default())
     }
 
-    /// The work items that Jirst made so recently that Jira's search may not have them.
+    /// The work items that Jirst made or restored so recently that Jira's search may not have them.
     pub(crate) fn just_made(&self, now: DateTime<Utc>) -> Result<HashSet<u64>, StoreError> {
         let mut made = self.made()?;
         made.retain(|it| (now - it.at).abs() < SEARCH_IS_BEHIND);
-        Ok(made.into_iter().map(|it| it.id).collect())
+        let made = made.into_iter().map(|it| it.id);
+        Ok(made.chain(self.restoring()?).collect())
+    }
+
+    /// The same goes for work items that came out of the archive.
+    pub(super) fn remember_restored(
+        &mut self,
+        items: &[WorkItem],
+        now: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        for item in items {
+            self.remember_made((item.id, &item.key), "", now)?;
+        }
+        Ok(())
     }
 
     fn remember_made(

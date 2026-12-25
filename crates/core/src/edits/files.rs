@@ -306,6 +306,7 @@ impl Change {
                 texts
             }
             Change::RemoveTime { from, .. } => vec![from],
+            Change::Move(to) => to.fields.values_mut().collect(),
             Change::Assignee { .. }
             | Change::Rank { .. }
             | Change::Items { .. }
@@ -320,7 +321,10 @@ impl Change {
             | Change::Vote { .. }
             | Change::Share { .. }
             | Change::AddFile { .. }
-            | Change::RemoveFile { .. } => Vec::new(),
+            | Change::RemoveFile { .. }
+            | Change::Archive
+            | Change::Restore
+            | Change::Delete { .. } => Vec::new(),
         }
     }
 
@@ -329,6 +333,7 @@ impl Change {
         match self {
             Change::Field { from, to, .. } => from["type"] == "doc" || to["type"] == "doc",
             Change::Status { form, .. } | Change::Action { form, .. } => form.is_some(),
+            Change::Move(to) => !to.fields.is_empty(),
             Change::AddComment { .. }
             | Change::EditComment { .. }
             | Change::DeleteComment { .. }
@@ -349,6 +354,7 @@ impl Change {
                 json!(entry.note).to_string()
             }
             Change::Status { form, .. } | Change::Action { form, .. } => json!(form).to_string(),
+            Change::Move(to) => json!(to.fields).to_string(),
             _ => return HashSet::new(),
         };
         marks_in(&sent).into_iter().map(String::from).collect()

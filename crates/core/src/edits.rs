@@ -5,6 +5,7 @@ mod create;
 mod epics;
 pub(crate) mod fields;
 mod files;
+mod lifecycle;
 mod links;
 mod many;
 mod people;
@@ -28,6 +29,8 @@ pub use fields::open_sprint;
 pub(crate) use fields::{moved_sprint, subtasks};
 pub use files::{FileFrom, bring_along, new_mark, without_waiting};
 pub(crate) use files::{UPLOAD_LIMIT, Upload, pictures_as_names};
+pub use lifecycle::MoveTo;
+pub(crate) use lifecycle::{is_deleted, is_hidden};
 pub use many::{MOST_AT_ONCE, Move, shared_fields, shared_moves};
 pub(crate) use stored::{add_steps, all_edits, board_with_edits, edits_of, with_edits};
 pub use time::entry_words;
@@ -248,6 +251,17 @@ pub enum Change {
         id: String,
         name: String,
     },
+    /// To another space, work type or parent, with its sub-tasks.
+    Move(MoveTo),
+    /// Its sub-tasks go along with these three.
+    Archive,
+    Restore,
+    /// The sub-tasks are those that the question named, with their keys. Jira gets this only
+    /// while there are no others. They aren't in [`Change::names`], because it doesn't have to
+    /// wait for a new one: that goes away with it.
+    Delete {
+        subtasks: Vec<(u64, String)>,
+    },
 }
 
 /// One of several changes that are saved together.
@@ -321,6 +335,8 @@ pub enum EditError {
     Circle,
     #[error("The address of a web link has to start with https:// or http://")]
     Address,
+    #[error("This work item is being moved. Try again when that is done.")]
+    Moving,
     #[error("Log at least a minute")]
     NoTime,
     /// The largest size in bytes.
@@ -354,6 +370,7 @@ debug_as!(LinkEnd, it => "LinkEnd({})", it.id);
 debug_as!(TimeEntry, it => "TimeEntry({} s)", it.seconds);
 debug_as!(WebLink, it => "WebLink({})", it.id);
 debug_as!(NewItem, it => "NewItem({})", it.space["id"]);
+debug_as!(MoveTo, it => "MoveTo({})", it.space["id"]);
 debug_as!(FileFrom, it => "{}", match it {
     FileFrom::Kept(_) => "Kept",
     FileFrom::Disk { .. } => "Disk",
@@ -437,6 +454,10 @@ enum Subject {
     /// that is still at another work item isn't known.
     File(u64, String),
     OldFile(String),
+    /// Of a work item: whether it is archived.
+    Archived(u64),
+    Moved(u64),
+    Deleted(u64),
 }
 
 impl Change {
@@ -445,6 +466,7 @@ impl Change {
         let id = match self {
             Change::Link { other, .. } | Change::Unlink { other, .. } => Some(other.id),
             Change::Create(new) => new.parent(),
+            Change::Move(to) => to.parent,
             Change::Field { field, to, .. } if field == "parent" => create::item_in(to),
             Change::Rank { place, .. } => match place {
                 Place::Before(id) | Place::After(id) => Some(*id),
@@ -486,6 +508,10 @@ impl Change {
             Change::Share { .. } => "Share",
             Change::AddFile { .. } => "AddFile",
             Change::RemoveFile { .. } => "RemoveFile",
+            Change::Move(_) => "Move",
+            Change::Archive => "Archive",
+            Change::Restore => "Restore",
+            Change::Delete { .. } => "Delete",
         }
     }
 
@@ -580,11 +606,24 @@ impl Change {
             Change::Share { to, .. } => format!("Shared with {}", people::names(to)),
             Change::AddFile { name, .. } => format!("New file: {name}"),
             Change::RemoveFile { name, .. } => format!("Deleted file: {name}"),
+            Change::Move(to) => {
+                let name = |value: &Value| value["name"].as_str().unwrap_or_default().to_string();
+                format!("Move to {} as {}", name(&to.space), name(&to.work_type))
+            }
+            Change::Archive => "Archive".into(),
+            Change::Restore => "Restore".into(),
+            Change::Delete { subtasks } if subtasks.is_empty() => "Delete".into(),
+            Change::Delete { subtasks } => format!("Delete with {}", lifecycle::keys(subtasks)),
         }
     }
 
-    /// The new value of a field or colour and the one that Jira has, in words. `None` for any other change.
+    /// The new value of a field or colour and the one that Jira has, in words. For deleting, the
+    /// sub-tasks that were named and those that are there. `None` for any other change.
     pub fn both(&self, theirs: &Value) -> Option<(String, String)> {
+        if let Change::Delete { subtasks } = self {
+            let theirs: Vec<_> = serde_json::from_value(theirs.clone()).unwrap_or_default();
+            return Some((lifecycle::keys(subtasks), lifecycle::keys(&theirs)));
+        }
         if let Change::Epic {
             colour: Some((_, to)),
             ..
@@ -635,7 +674,11 @@ impl Change {
             | Change::Vote { .. }
             | Change::Share { .. }
             | Change::AddFile { .. }
-            | Change::RemoveFile { .. } => None,
+            | Change::RemoveFile { .. }
+            | Change::Move(_)
+            | Change::Archive
+            | Change::Restore
+            | Change::Delete { .. } => None,
         }
     }
 
@@ -661,6 +704,9 @@ impl Change {
                     *from = value.as_str().unwrap_or_default().into();
                 }
             }
+            Change::Delete { subtasks } => {
+                *subtasks = serde_json::from_value(value.clone()).unwrap_or_default();
+            }
             Change::Action { .. }
             | Change::Rank { .. }
             | Change::AddComment { .. }
@@ -676,7 +722,10 @@ impl Change {
             | Change::Vote { .. }
             | Change::Share { .. }
             | Change::AddFile { .. }
-            | Change::RemoveFile { .. } => {}
+            | Change::RemoveFile { .. }
+            | Change::Move(_)
+            | Change::Archive
+            | Change::Restore => {}
         }
     }
 
@@ -863,6 +912,9 @@ impl Edit {
             Change::Share { .. } => Subject::Share(self.id),
             Change::AddFile { name, .. } => Subject::File(self.item, name.clone()),
             Change::RemoveFile { id, .. } => Subject::OldFile(id.clone()),
+            Change::Archive | Change::Restore => Subject::Archived(self.item),
+            Change::Move(_) => Subject::Moved(self.item),
+            Change::Delete { .. } => Subject::Deleted(self.item),
         }
     }
 
@@ -996,6 +1048,9 @@ fn apply(
             }),
             Change::RemoveFile { id, .. } => {
                 change_files(item, |all| all.retain(|it| it["id"] != **id));
+            }
+            Change::Move(_) | Change::Archive | Change::Restore | Change::Delete { .. } => {
+                lifecycle::apply(db, item, edit)?;
             }
         }
     }

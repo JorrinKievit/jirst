@@ -378,7 +378,7 @@ impl Store {
 
     /// The work items that an older Jirst stored without what search needs.
     pub(crate) fn without_words(&self) -> Result<Vec<u64>, StoreError> {
-        let sql = "SELECT id FROM work_item WHERE id NOT IN (SELECT rowid FROM words) ORDER BY id";
+        let sql = "SELECT id FROM facts WHERE id NOT IN (SELECT rowid FROM words) ORDER BY id";
         let mut query = self.db.prepare(sql)?;
         let ids = query.query_map([], |row| Ok(row.get::<_, i64>(0)? as u64))?;
         Ok(ids.collect::<rusqlite::Result<_>>()?)

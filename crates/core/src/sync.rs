@@ -753,6 +753,11 @@ impl Syncer {
         let mut gone: Vec<u64> = here.difference(&there).copied().collect();
         let just_made = self.store.just_made(Utc::now())?;
         gone.retain(|id| !just_made.contains(id));
+        // Jira doesn't mark these as changed when their parent goes away. They go before anything
+        // is removed, so it happens again when this stops halfway.
+        let relatives = self.store.relatives(&gone)?;
+        let relatives = self.client.work_items(&relatives)?;
+        self.save(relatives)?;
         let keys = self.store.remove_work_items(&gone)?;
         if !keys.is_empty() {
             self.send(SyncEvent::WorkItemsChanged { keys });

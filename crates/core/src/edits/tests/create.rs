@@ -1,5 +1,7 @@
 //! New work items, and edits that wait for others.
 
+use serde_json::Map;
+
 use super::*;
 use crate::{
     ask::{FieldKind, FormField, Questions},
@@ -484,6 +486,17 @@ fn real_id_takes_over() {
         other: LinkEnd { id, shown },
     };
     s.add(2, link);
+    let to = MoveTo {
+        space: json!({"id": "1", "key": "AB"}),
+        work_type: json!({"id": "11", "subtask": true}),
+        parent: Some(id),
+        statuses: Vec::new(),
+        fields: Map::new(),
+        task: None,
+    };
+    s.add(3, Change::Move(to));
+    let subtasks = vec![(id, new_key(id))];
+    s.add(1, Change::Delete { subtasks });
     assert!(s.everything().contains(&id.to_string()));
     s.changed();
 
@@ -547,6 +560,14 @@ fn real_id_takes_over() {
         })
         .collect();
     assert_eq!(places, [Place::After(real), Place::Before(real)]);
+    let edits = s.edits();
+    let subtasks = vec![(real, key)];
+    assert!(edits.iter().any(|it| it.change
+        == Change::Delete {
+            subtasks: subtasks.clone()
+        }));
+    let is_below = |it: &Edit| matches!(&it.change, Change::Move(to) if to.parent == Some(real));
+    assert!(edits.iter().any(is_below));
 }
 
 #[test]

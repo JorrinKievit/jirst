@@ -1,6 +1,7 @@
 mod create;
 mod fields;
 mod files;
+mod lifecycle;
 mod moves;
 mod rest;
 

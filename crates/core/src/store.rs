@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::{
     board::{Answer, Answers, BoardSettings, BoardView, Cover},
     duration::WorkTime,
-    edits::{NOT_IN_JIRA, board_with_edits, is_new, with_edits},
+    edits::{NOT_IN_JIRA, board_with_edits, is_deleted, is_hidden, is_new, with_edits},
     facts::{self, Fact, Facts},
     log::{CLOSED_SPRINTS, mark_old},
     model::{RefKind, Reference, WorkItem},
@@ -451,7 +451,8 @@ impl Store {
         Ok(lists_changed)
     }
 
-    /// A work item with its pending edits, as people see it.
+    /// A work item with its pending edits, as people see it. Also an archived one that is still
+    /// here, but not one that waits to be deleted.
     pub fn work_item(&self, key: &str) -> Result<Option<WorkItem>, StoreError> {
         // Both from the same moment. Otherwise an edit can be gone when its result isn't here yet.
         let now = self.db.unchecked_transaction()?;
@@ -460,9 +461,8 @@ impl Store {
             .prepare_cached(sql)?
             .query_row([key], |row| Ok(read_work_item(row)))
             .optional()?;
-        row.transpose()?
-            .map(|item| with_edits(&now, item))
-            .transpose()
+        let item = row.transpose()?.map(|item| with_edits(&now, item));
+        Ok(item.transpose()?.filter(|item| !is_deleted(item)))
     }
 
     /// The key that a work item has now. It gets another one in another space.
@@ -496,7 +496,7 @@ impl Store {
         Ok(keys.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// All work items with their pending edits.
+    /// All work items with their pending edits, without archived ones.
     pub fn work_items(&self) -> Result<Vec<WorkItem>, StoreError> {
         let now = self.db.unchecked_transaction()?;
         let sql = "SELECT id, key, space_key, updated, fields FROM work_item";
@@ -504,6 +504,7 @@ impl Store {
         query
             .query_map([], |row| Ok(read_work_item(row)))?
             .map(|row| with_edits(&now, row??))
+            .filter(|item| !item.as_ref().is_ok_and(is_hidden))
             .collect()
     }
 
@@ -585,9 +586,10 @@ impl Store {
         Ok(None)
     }
 
-    /// Of the work items that Jira has. New ones aren't in it.
+    /// Of the work items that Jira has. New and archived ones aren't in it, and those that wait to
+    /// be deleted neither.
     pub fn work_item_ids(&self) -> Result<HashSet<u64>, StoreError> {
-        let sql = "SELECT id FROM work_item WHERE id < ?1";
+        let sql = "SELECT id FROM facts WHERE id < ?1";
         let mut query = self.db.prepare_cached(sql)?;
         let ids = query.query_map([NOT_IN_JIRA as i64], |row| row.get::<_, i64>(0))?;
         Ok(ids
@@ -910,7 +912,7 @@ impl Store {
     /// What was opened in Jirst, the last first, without what is gone from the site.
     pub fn viewed(&self) -> Result<Vec<(Viewed, DateTime<Utc>)>, StoreError> {
         let sql = "SELECT kind, id, at FROM viewed
-                   WHERE CASE kind WHEN 'item' THEN id IN (SELECT id FROM work_item)
+                   WHERE CASE kind WHEN 'item' THEN id IN (SELECT id FROM facts)
                          ELSE (kind, id) IN (SELECT kind, id FROM reference) END
                    ORDER BY at DESC, rowid DESC";
         let mut query = self.db.prepare_cached(sql)?;
@@ -1070,12 +1072,20 @@ fn derive(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
 /// Stores the facts and words of a work item with its pending edits. It comes as Jira gave it.
 pub(crate) fn save_facts(change: &Transaction, item: &WorkItem) -> Result<(), StoreError> {
     let with_edits = with_edits(change, item.clone())?;
-    write_facts(change, &with_edits)?;
-    save_words(change, &with_edits)
+    match write_facts(change, &with_edits)? {
+        true => save_words(change, &with_edits),
+        false => Ok(()),
+    }
 }
 
-/// Takes a work item with its pending edits.
-pub(crate) fn write_facts(change: &Transaction, item: &WorkItem) -> Result<(), StoreError> {
+/// Takes a work item with its pending edits. One that is archived or waits to be deleted has no
+/// facts, so nothing that lists work items finds it. Tells whether this one has.
+pub(crate) fn write_facts(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
+    if is_hidden(item) {
+        let sql = "DELETE FROM facts WHERE id = ?1";
+        change.prepare_cached(sql)?.execute([item.id as i64])?;
+        return Ok(false);
+    }
     let Facts {
         id,
         key,
@@ -1087,7 +1097,7 @@ pub(crate) fn write_facts(change: &Transaction, item: &WorkItem) -> Result<(), S
     change
         .prepare_cached(sql)?
         .execute(params![id as i64, data])?;
-    Ok(())
+    Ok(true)
 }
 
 /// Writes the facts of a stored copy again, without the words because those stay the same.
@@ -1101,7 +1111,7 @@ fn write_all_facts(change: &Transaction) -> Result<(), StoreError> {
             Err(StoreError::Damaged) => {
                 change.execute("DELETE FROM facts WHERE id = ?1", [id])?;
             }
-            item => write_facts(change, &item?)?,
+            item => drop(write_facts(change, &item?)?),
         }
     }
     Ok(())
