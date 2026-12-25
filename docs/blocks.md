@@ -66,7 +66,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B52 | 3 | Epics and versions next to the backlog: task 7 of the same plan. Skills are listed there | F085, F086, F145 | B46, B50, B73 | done | base B50 (merged). Tried on Windows in BFIA and BFIB. An epic that is marked as done can only be opened again with "Undo" in the message |
 | B53 | 3 | Releases: task 8 of the same plan. Skills are listed there | F088, F089, F141 | B32, B47, B49, B71 | done | base B32 (merged). Tried on Windows in BFIB and BFIK; the "This needs a connection" that B47 saw did not come back |
 | B54 | 3 | Components: task 9 of the same plan. Skills are listed there | F090 | B47, B58 | review |  |
-| B55 | 3 | Split a work item: task 10 of the same plan. Skills are listed there | F133 | B30, B43, B50 | busy |  |
+| B55 | 3 | Split a work item: task 10 of the same plan. Skills are listed there | F133 | B30, B43, B50 | review |  |
 | B56 | 3 | Stand-up and full screen: task 11 of the same plan. Skills are listed there | F031, F138 | B14, B22, B23 | done | F138 is done on the board. B50 builds it on the backlog, and sets the row to `done` |
 | B57 | 3 | Queries, choices and columns: task 1 of [search and filters](superpowers/plans/2026-12-24-8-search-and-filters.md) | part of F014, F070-F074, F076, F128 | B17, B66 | done |  |
 | B58 | 3 | All work: task 2 of the same plan. Skills are listed there | F070, F073 | B28, B40, B49, B57 | done | With the "With B58" parts of tasks 3 and 4: F071 and F072 |
