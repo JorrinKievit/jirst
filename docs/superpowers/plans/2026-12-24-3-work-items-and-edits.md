@@ -676,7 +676,7 @@ Skills: `emil-ui-research` for command palettes, `emil-forms-and-inputs`, `emil-
 
 This block makes the list, the key contexts, the dialog, the sidebar as one tab stop, and the keys for moving over the board, `[`, `?` and Escape. The other keys come with what they do:
 
-- **With B18:** `O`, Enter and Alt+left, `panel_follows_selection`, and the panel in `tab_order`.
+- **With B18:** `O`, Enter and Alt+left, `panel_follows_selection`, and the panel in `tab_order`. The key on a card opens Jira only with the mouse, because `Link` of GPUI Kit takes no focus: give the panel a button or a shortcut for it.
 - **With B19:** `A` and `I`, and `selection_follows_the_card` after a status change.
 - **With B20:** `M`.
 - **With B21:** `S` then `T` and `S` then `B`.
@@ -698,12 +698,13 @@ Skills: `emil-touch-and-accessibility`, `emil-interaction-details`.
 | Escape | Close what is on top: menu, dialog, panel, then the selection |
 | Alt+left | Back in the panel |
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
 | `every_shortcut_works` | each row of the list does its action, on the board and with the panel open |
 | `typing_is_typing` | no shortcut without Ctrl works in a text field, an open menu or a dialog |
+| `goes_up_to_a_lane_not_seen_yet`, `jumps_past_cards_not_seen_yet`, `a_card_higher_than_the_view` | the selected card is on screen after one key, also past cards that were never drawn |
 | `moves_through_lanes` | `J` at the end of a cell goes to the next lane; collapsed lanes and columns are skipped; the selected card scrolls into view |
 | `selection_follows_the_card` | after `S T`, a status change or a sync, the same card is selected; when it goes, the next one is |
 | `panel_follows_selection` | with the panel open, `J` and `K` open the next work item, as in Jira |
@@ -712,11 +713,11 @@ Skills: `emil-touch-and-accessibility`, `emil-interaction-details`.
 | `sidebar_is_one_tab_stop` | Tab enters and leaves it; arrows, Home and End move and scroll, Enter opens, `S` stars; a screen reader hears the name, the star and that it is selected |
 | `tab_order` | sidebar, board header, filters, board, panel, status bar; focus is always visible; closing the panel returns to its card |
 
-- [ ] **Step 2: Build it** with key contexts of GPUI, so a text field never sees the shortcuts. The "Search" button in the header of the board shows Ctrl+K and opens the palette.
+- [x] **Step 2: Build it** with key contexts of GPUI, so a text field never sees the shortcuts. The "Search" button in the header of the board shows Ctrl+K and opens the palette.
 
-- [ ] **Step 3: Try it on Windows** with a US, a Dutch and a German keyboard layout: `?`, `/` and `[` are in other places there. If a key can't be typed without Alt Gr, the palette and the buttons still do it.
+- [x] **Step 3: Try it on Windows** with a US, a Dutch and a German keyboard layout: `?`, `/` and `[` are in other places there. If a key can't be typed without Alt Gr, the palette and the buttons still do it. The Windows test `keys_work_on_other_keyboards` checks how GPUI matches a character that needs Alt Gr. This computer has only the US International layout, so nobody typed them on a real Dutch or German one.
 
-- [ ] **Step 4: Commit:** `feat: keyboard shortcuts`. Set F012 to `done`.
+- [x] **Step 4: Commit:** `feat: keyboard shortcuts`. Set F012 to `done`.
 
 ---
 
@@ -725,6 +726,8 @@ Skills: `emil-touch-and-accessibility`, `emil-interaction-details`.
 **Files:** Any file in `crates/app`, `DESIGN.md`
 
 - [ ] **Step 1: All screens together.** Go through sign-in, sidebar, board, filters, view settings, panel, forms, comments, dragging, palette, pending edits and the shortcut dialog with `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`, one skill at a time. Fix what they find. The same thing must look and be called the same everywhere.
+
+  From the design review of B23: GPUI Kit draws the ring of a focused button at half opacity. That is about 2.2:1 on a selected card in light and 2.7:1 in dark, and it has to be 3:1.
 
 - [ ] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "What would make it a failure" of the [spec](../specs/2026-12-23-part-1-boards-design.md) in the running Windows app. Anything missing that isn't under "Different from the design" of one of the plans gets fixed, or a row in the feature map and a block. Do the whole of part 1 once without a mouse.
 

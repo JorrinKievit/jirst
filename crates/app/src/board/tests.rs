@@ -1,3 +1,5 @@
+mod keys;
+
 use std::{cell::RefCell, rc::Rc};
 
 use chrono::{NaiveDate, TimeDelta, Utc};
@@ -1963,6 +1965,11 @@ fn keyboard_keeps_its_place(cx: &mut TestAppContext) {
     assert!(is_focused(&mut app, "view-settings"));
     press(&mut app, "enter");
     assert!(is_focused(&mut app, "group-by"));
+    // Also from a field.
+    click_label(&mut app, "Name of swimlane 1");
+    press(&mut app, "escape");
+    assert!(!is_on_screen(&mut app, "settings-panel"));
+    assert!(is_focused(&mut app, "view-settings"));
 }
 
 #[gpui_kit::test]

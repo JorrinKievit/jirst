@@ -1,0 +1,354 @@
+//! The keys of Jirst. The key bindings, the list on screen and the palette all come from
+//! [`shortcuts`]. A screen adds its own lines there, and says with `on_action` what they do.
+
+use std::rc::Rc;
+
+use gpui_kit::{
+    Action, AnyElement, App, FontWeight, IntoElement, KeyBinding, KeyBindingContextPredicate,
+    Keystroke, Role, SharedString, Window, actions,
+    base::TestSupportExt,
+    component::{h_flex, kbd::Kbd, switch::Switch, v_flex},
+    div,
+    prelude::*,
+};
+
+use crate::{theme::ActiveRoles, ui::section};
+
+actions!(
+    jirst,
+    [
+        NextCard,
+        PreviousCard,
+        NextColumn,
+        PreviousColumn,
+        ToggleSidebar,
+        ShowShortcuts,
+        Close,
+        RowUp,
+        RowDown,
+        FirstRow,
+        LastRow,
+        OpenRow,
+        StarBoard,
+    ]
+);
+
+/// The key context of the main window. Menus are in it, dialogs aren't.
+const MAIN: &str = "Main";
+/// Next to it, while shortcuts are on.
+const ON: &str = "Shortcuts";
+/// The key context of the list of boards.
+pub const SIDEBAR: &str = "Sidebar";
+
+/// Where a shortcut works.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// In the main window, but not where someone types or chooses from a menu.
+    Main,
+    /// There, and in a text field.
+    AlsoWhileTyping,
+    /// In the list of boards.
+    Sidebar,
+}
+
+/// The headings in the list on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Everywhere,
+    Sidebar,
+    Board,
+}
+
+impl Group {
+    const ALL: [Group; 3] = [Group::Everywhere, Group::Sidebar, Group::Board];
+
+    fn name(self) -> &'static str {
+        match self {
+            Group::Everywhere => "Everywhere",
+            Group::Sidebar => "Sidebar",
+            Group::Board => "Board",
+        }
+    }
+}
+
+pub struct Shortcut {
+    /// What it does, for the list and the palette.
+    pub name: &'static str,
+    pub group: Group,
+    pub place: Place,
+    /// Each of them does it, as GPUI writes keys: "s t" is `S` and then `T`.
+    pub keys: &'static [&'static str],
+    pub action: fn() -> Box<dyn Action>,
+}
+
+/// All of them, in the order of the list on screen.
+pub fn shortcuts() -> &'static [Shortcut] {
+    use Group::{Board, Everywhere, Sidebar};
+    const ALL: &[Shortcut] = &[
+        Shortcut {
+            name: "Show or hide the sidebar",
+            group: Everywhere,
+            place: Place::Main,
+            keys: &["["],
+            action: || Box::new(ToggleSidebar),
+        },
+        Shortcut {
+            name: "Keyboard shortcuts",
+            group: Everywhere,
+            place: Place::Main,
+            keys: &["?"],
+            action: || Box::new(ShowShortcuts),
+        },
+        Shortcut {
+            name: "Close what is on top",
+            group: Everywhere,
+            place: Place::AlsoWhileTyping,
+            keys: &["escape"],
+            action: || Box::new(Close),
+        },
+        Shortcut {
+            name: "Next board",
+            group: Sidebar,
+            place: Place::Sidebar,
+            keys: &["down"],
+            action: || Box::new(RowDown),
+        },
+        Shortcut {
+            name: "Previous board",
+            group: Sidebar,
+            place: Place::Sidebar,
+            keys: &["up"],
+            action: || Box::new(RowUp),
+        },
+        Shortcut {
+            name: "First board",
+            group: Sidebar,
+            place: Place::Sidebar,
+            keys: &["home"],
+            action: || Box::new(FirstRow),
+        },
+        Shortcut {
+            name: "Last board",
+            group: Sidebar,
+            place: Place::Sidebar,
+            keys: &["end"],
+            action: || Box::new(LastRow),
+        },
+        Shortcut {
+            name: "Open the board",
+            group: Sidebar,
+            place: Place::Sidebar,
+            keys: &["enter"],
+            action: || Box::new(OpenRow),
+        },
+        Shortcut {
+            name: "Star the board",
+            group: Sidebar,
+            place: Place::Sidebar,
+            keys: &["s", "space"],
+            action: || Box::new(StarBoard),
+        },
+        Shortcut {
+            name: "Next card",
+            group: Board,
+            place: Place::Main,
+            keys: &["j", "down"],
+            action: || Box::new(NextCard),
+        },
+        Shortcut {
+            name: "Previous card",
+            group: Board,
+            place: Place::Main,
+            keys: &["k", "up"],
+            action: || Box::new(PreviousCard),
+        },
+        Shortcut {
+            name: "Next column",
+            group: Board,
+            place: Place::Main,
+            keys: &["n", "right"],
+            action: || Box::new(NextColumn),
+        },
+        Shortcut {
+            name: "Previous column",
+            group: Board,
+            place: Place::Main,
+            keys: &["p", "left"],
+            action: || Box::new(PreviousColumn),
+        },
+    ];
+    ALL
+}
+
+/// Whether these keys start with a character that people also type. Those can be turned off.
+fn is_typed(keys: &str) -> bool {
+    let first = keys.split(' ').next().unwrap_or_default();
+    first.chars().count() == 1
+}
+
+/// The key context of the main window.
+pub fn main_context(is_on: bool) -> &'static str {
+    match is_on {
+        true => "Main Shortcuts",
+        false => MAIN,
+    }
+}
+
+fn context(place: Place, keys: &str) -> String {
+    let window = if is_typed(keys) { ON } else { MAIN };
+    let in_menu = "PopoverContent || PopupMenu";
+    match place {
+        Place::Main => format!("{window} && !(Input || {in_menu})"),
+        Place::AlsoWhileTyping => format!("{window} && !({in_menu})"),
+        Place::Sidebar => format!("{window} > {SIDEBAR}"),
+    }
+}
+
+/// Binds all keys. Call it once, after `gpui_kit::init`.
+pub fn init(cx: &mut App) {
+    let bind = |keys: &str, action: Box<dyn Action>, place, cx: &App| {
+        let place = KeyBindingContextPredicate::parse(&context(place, keys));
+        let place = Rc::new(place.expect("a key context of ours"));
+        let binding = KeyBinding::load(keys, action, Some(place), false, None, cx);
+        binding.expect("a key of ours")
+    };
+    let mut bindings = Vec::new();
+    for shortcut in shortcuts() {
+        let keys = shortcut.keys.iter();
+        bindings.extend(keys.map(|keys| bind(keys, (shortcut.action)(), shortcut.place, cx)));
+    }
+    cx.bind_keys(bindings);
+}
+
+/// How to say these keys, such as "S then T".
+fn spoken(keys: &str) -> String {
+    let keys = keys.split(' ').map(|key| {
+        match Keystroke::parse_with_os(key, gpui_kit::OperatingSystem::Windows) {
+            Ok(key) => Kbd::format(&key),
+            Err(_) => key.into(),
+        }
+    });
+    keys.collect::<Vec<_>>().join(" then ")
+}
+
+/// The list of all shortcuts, with the switch to turn them off.
+pub fn list(
+    is_on: bool,
+    set: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let muted = cx.roles().text_muted;
+    let word = |word: &'static str| div().text_xs().text_color(muted).child(word);
+    let groups = Group::ALL.into_iter().filter_map(|group| {
+        let lines = shortcuts().iter().filter(|it| it.group == group);
+        let lines = lines.filter_map(|shortcut| {
+            let keys = shortcut.keys.iter().filter(|keys| is_on || !is_typed(keys));
+            let keys: Vec<&str> = keys.copied().collect();
+            if keys.is_empty() {
+                return None;
+            }
+            let label = keys.iter().map(|keys| spoken(keys)).collect::<Vec<_>>();
+            let label = format!("{}: {}", shortcut.name, label.join(" or "));
+            let mut hints = h_flex().flex_shrink_0().gap_1p5();
+            for (at, keys) in keys.into_iter().enumerate() {
+                hints = hints.when(at > 0, |hints| hints.child(word("or")));
+                for (at, key) in keys.split(' ').enumerate() {
+                    hints = hints
+                        .when(at > 0, |hints| hints.child(word("then")))
+                        .child(Kbd::label(spoken(key)));
+                }
+            }
+            let line = h_flex()
+                .id(SharedString::from(shortcut.name))
+                .role(Role::ListItem)
+                .aria_label(label)
+                .min_h_7()
+                .gap_4()
+                .justify_between()
+                .child(shortcut.name)
+                .child(hints);
+            Some(line.test_support())
+        });
+        let lines: Vec<_> = lines.collect();
+        let title = section(group.name(), cx).pb_1();
+        (!lines.is_empty()).then(|| {
+            v_flex()
+                .id(group.name())
+                .role(Role::List)
+                .aria_label(group.name())
+                .child(title)
+                .children(lines)
+        })
+    });
+    let groups: Vec<_> = groups.collect();
+    let hint = "When this is off, the arrow keys, Enter and Escape still work.";
+    v_flex()
+        .pt_2()
+        .gap_5()
+        .text_sm()
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    div().font_weight(FontWeight::NORMAL).child(
+                        Switch::new("use-shortcuts")
+                            .label("Use keyboard shortcuts")
+                            .checked(is_on)
+                            .on_change(set),
+                    ),
+                )
+                .child(div().text_xs().text_color(muted).child(hint)),
+        )
+        .children(groups)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_said_as_people_say_them() {
+        assert_eq!(spoken("s t"), "S then T");
+        assert_eq!(spoken("?"), "?");
+        assert_eq!(spoken("ctrl-k"), "Ctrl+K");
+        assert_eq!(spoken("down"), "Down");
+    }
+
+    /// What Windows reports for these keys on a German keyboard, where they are typed with Shift or
+    /// Alt Gr.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn keys_work_on_other_keyboards() {
+        use gpui_kit::Modifiers;
+        let alt_gr = Modifiers {
+            control: true,
+            alt: true,
+            ..Modifiers::none()
+        };
+        for (key, modifiers, types) in [("?", Modifiers::none(), "?"), ("8", alt_gr, "[")] {
+            let typed = Keystroke {
+                modifiers,
+                key: key.into(),
+                key_char: Some(types.into()),
+            };
+            let ours = shortcuts().iter().flat_map(|it| it.keys);
+            let ours = ours.filter(|keys| **keys == types);
+            let mut ours = ours.map(|keys| KeyBinding::new(keys, Close, None));
+            assert_eq!(ours.next().unwrap().match_keystrokes(&[typed]), Some(false));
+        }
+    }
+
+    /// Two shortcuts with the same key would fight.
+    #[test]
+    fn every_key_does_one_thing() {
+        let mut seen = Vec::new();
+        for shortcut in shortcuts() {
+            for keys in shortcut.keys {
+                let one = (*keys, shortcut.place == Place::Sidebar);
+                assert!(!seen.contains(&one), "{keys}");
+                seen.push(one);
+            }
+        }
+    }
+}

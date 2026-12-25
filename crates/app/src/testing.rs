@@ -25,6 +25,7 @@ use tempfile::TempDir;
 use crate::{
     Jirst, Screen, Services, StartSync, State,
     shell::Shell,
+    shortcuts,
     sign_in::{Problem, SignIn},
     theme,
 };
@@ -142,6 +143,7 @@ impl<'a> TestApp<'a> {
         cx.update(|cx| {
             gpui_kit::init(cx);
             theme::init(cx);
+            shortcuts::init(cx);
         });
         let events = Arc::new(Mutex::new(None));
         let to_sync = events.clone();

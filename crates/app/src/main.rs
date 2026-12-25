@@ -7,6 +7,7 @@ mod gallery;
 mod panel;
 mod sample;
 mod shell;
+mod shortcuts;
 mod sign_in;
 #[cfg(test)]
 mod testing;
@@ -578,6 +579,7 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::init(cx);
+            shortcuts::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();

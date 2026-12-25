@@ -52,7 +52,7 @@ pub struct Lanes {
 }
 
 /// About as high as these rows are, for the ones that aren't drawn.
-const TITLE: f32 = 36.;
+pub(super) const TITLE: f32 = 36.;
 const AROUND_CARDS: f32 = 16.;
 
 /// What a collapsed lane is remembered by. Two kinds of lanes can have the same ids.
@@ -99,6 +99,20 @@ impl Lanes {
             item_ix: row,
             offset_in_item: px(offset.max(0.)),
         });
+    }
+
+    /// The row with the cards of this lane, unless it is collapsed.
+    pub(super) fn cards_row(&self, lane: usize) -> Option<usize> {
+        let mut rows = self.rows.iter();
+        rows.position(|(row, at)| *at == lane && matches!(row, Row::Cards(_)))
+    }
+
+    /// Where a card starts and ends in its cell.
+    pub(super) fn span(&self, cards: &[board::Card], at: usize) -> (f32, f32) {
+        let heights = self.heights.borrow();
+        let height = |card: &board::Card| heights.get(&card.id).copied().unwrap_or(USUAL_HEIGHT);
+        let top: f32 = cards[..at].iter().map(height).sum();
+        (top, top + height(&cards[at]))
     }
 
     /// About, when there are cards that were never drawn.

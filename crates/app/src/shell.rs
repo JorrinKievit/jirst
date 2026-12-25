@@ -12,11 +12,13 @@ use std::{
 use async_channel::Receiver;
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FontWeight, IntoElement, Pixels,
-    Render, SharedString, Subscription, Task, Window,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight,
+    IntoElement, Pixels, Render, Role, ScrollStrategy, SharedString, Subscription, Task, Window,
+    base::TestSupportExt,
     component::{
-        Icon, IconName, Sizable, VirtualListScrollHandle,
+        ActiveTheme, Icon, IconName, Sizable, VirtualListScrollHandle, WindowExt,
         button::{Button, ButtonVariants},
+        dialog::DialogEntrance,
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
         menu::{DropdownMenu, PopupMenuItem},
@@ -38,8 +40,12 @@ use jirst_core::{
 };
 
 use crate::{
-    board::{BoardArea, BoardEvent, board_url},
-    theme::ActiveRoles,
+    board::{BoardArea, BoardEvent, Step, board_url},
+    shortcuts::{
+        self, Close, FirstRow, LastRow, NextCard, NextColumn, OpenRow, PreviousCard,
+        PreviousColumn, RowDown, RowUp, SIDEBAR, ShowShortcuts, StarBoard, ToggleSidebar,
+    },
+    theme::{ActiveRoles, ring},
     ui::{LONG_NAME, chosen, person, section},
 };
 
@@ -48,6 +54,9 @@ const STARRED: &str = "app.starred_boards";
 /// Newest first. The first one is the open board.
 const RECENT: &str = "app.recent_boards";
 const RECENT_COUNT: usize = 5;
+/// These two are "true" or "false".
+const SIDEBAR_HIDDEN: &str = "app.sidebar_hidden";
+const SHORTCUTS_OFF: &str = "app.shortcuts_off";
 
 /// What the main window asks the app to do.
 pub enum ShellEvent {
@@ -220,8 +229,20 @@ pub struct Shell {
     /// What the status bar shows now, to redraw only when it changes.
     status_text: String,
     scroll: VirtualListScrollHandle,
+    /// Anywhere in the window. It has the keyboard when nothing else does, because otherwise no
+    /// shortcut works.
+    focus: FocusHandle,
+    /// The list of boards, which is one tab stop.
+    list_focus: FocusHandle,
+    account_focus: FocusHandle,
+    /// Of the button that brings the sidebar back.
+    toggle_focus: FocusHandle,
+    /// The section and id of the board that the keyboard is on in that list.
+    cursor: Option<(&'static str, String)>,
+    is_sidebar_hidden: bool,
+    has_shortcuts: bool,
     _tasks: [Task<()>; 2],
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 5],
 }
 
 impl EventEmitter<ShellEvent> for Shell {}
@@ -250,12 +271,25 @@ impl Shell {
                 }
             }
         });
-        let focus = cx.observe_window_activation(window, |this, window, _| {
+        let active = cx.observe_window_activation(window, |this, window, _| {
             if let Some(sync) = &this.sync {
                 sync.send(Command::Focused(window.is_window_active()));
             }
         });
         let (starred, recent) = (ids(&store, STARRED), ids(&store, RECENT));
+        let is_on = |setting| store.setting(setting).ok().flatten().as_deref() == Some("true");
+        let (is_sidebar_hidden, shortcuts_off) = (is_on(SIDEBAR_HIDDEN), is_on(SHORTCUTS_OFF));
+        let (focus, list_focus) = (cx.focus_handle(), cx.focus_handle().tab_stop(true));
+        focus.focus(window, cx);
+        let lost = cx.on_focus_lost(window, |this, window, cx| {
+            let nearest = window.focus_lost_restore_target(cx);
+            nearest.as_ref().unwrap_or(&this.focus).focus(window, cx);
+        });
+        let entering = cx.on_focus(&list_focus, window, |this, window, cx| {
+            if window.last_input_was_keyboard() {
+                this.scroll_to_cursor(cx);
+            }
+        });
         let copy = LocalCopy::new(store);
         let board_area = cx.new(|cx| BoardArea::new(&session, copy.clone(), window, cx));
         let watching = cx.subscribe(&board_area, |this, _, event, _| match event {
@@ -285,8 +319,15 @@ impl Shell {
             status: Status::Starting,
             status_text: Status::Starting.text(Utc::now()),
             scroll: VirtualListScrollHandle::new(),
+            focus,
+            list_focus,
+            account_focus: cx.focus_handle(),
+            toggle_focus: cx.focus_handle(),
+            cursor: None,
+            is_sidebar_hidden,
+            has_shortcuts: !shortcuts_off,
             _tasks: [listening, ticking],
-            _subscriptions: [focus, watching, quitting],
+            _subscriptions: [active, watching, quitting, lost, entering],
         };
         shell.load();
         let last = shell.recent.first();
@@ -327,6 +368,11 @@ impl Shell {
     #[cfg(test)]
     pub fn board_area(&self) -> &Entity<BoardArea> {
         &self.board_area
+    }
+
+    #[cfg(test)]
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus
     }
 
     /// Has the board area show the current board.
@@ -419,8 +465,13 @@ impl Shell {
             &self.recent
         };
         let ids = serde_json::json!(ids).to_string();
+        self.set(setting, &ids, cx);
+        self.rows = self.make_rows();
+    }
+
+    fn set(&mut self, setting: &str, value: &str, cx: &mut Context<Self>) {
         let saved = match self.copy.store.borrow_mut().as_mut() {
-            Some(store) => store.set_setting(setting, &ids),
+            Some(store) => store.set_setting(setting, value),
             None => Ok(()),
         };
         if let Err(error) = saved {
@@ -428,8 +479,132 @@ impl Shell {
                 reason: error.to_string(),
             };
         }
-        self.rows = self.make_rows();
         cx.notify();
+    }
+
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_sidebar_hidden = !self.is_sidebar_hidden;
+        let gone = [&self.list_focus, &self.account_focus];
+        if self.is_sidebar_hidden && gone.iter().any(|it| it.is_focused(window)) {
+            self.toggle_focus.focus(window, cx);
+        }
+        self.set(SIDEBAR_HIDDEN, &self.is_sidebar_hidden.to_string(), cx);
+    }
+
+    fn use_shortcuts(&mut self, is_on: bool, cx: &mut Context<Self>) {
+        self.has_shortcuts = is_on;
+        self.set(SHORTCUTS_OFF, &(!is_on).to_string(), cx);
+    }
+
+    fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let is_on = this.upgrade().is_some_and(|it| it.read(cx).has_shortcuts);
+            let this = this.clone();
+            let set = move |is_on: &bool, window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| this.use_shortcuts(*is_on, cx));
+                window.refresh();
+            };
+            dialog
+                .bg(cx.roles().menu)
+                .title("Keyboard shortcuts")
+                .entrance(DialogEntrance::None)
+                .w(px(440.))
+                .child(shortcuts::list(is_on, set, cx))
+        });
+    }
+
+    /// Closes one thing: first the field someone types in, then the panel, then the selection.
+    /// Menus and dialogs close by themselves.
+    fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let contexts = window.context_stack();
+        let is_in = |name| contexts.iter().any(|context| context.contains(name));
+        // Someone who types in the panel is done with the panel, not only with the field.
+        let is_typing = is_in("Input") && !is_in("ViewSettings");
+        self.board_area.update(cx, |area, cx| match is_typing {
+            true => area.leave_field(window, cx),
+            false => area.close_top(window, cx),
+        });
+    }
+
+    fn step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        self.board_area
+            .update(cx, |area, cx| area.step(step, window, cx));
+    }
+
+    /// The places of boards in `rows`.
+    fn board_rows(&self) -> Vec<usize> {
+        let rows = self.rows.iter().enumerate();
+        let boards = rows.filter(|(_, row)| matches!(row, Row::Board { .. }));
+        boards.map(|(at, _)| at).collect()
+    }
+
+    /// The section and id of the board in this row.
+    fn board_in(&self, row: usize) -> Option<(&'static str, String)> {
+        match self.rows.get(row)? {
+            Row::Board { section, index } => Some((section, self.boards[*index].id.clone())),
+            _ => None,
+        }
+    }
+
+    /// The row that the keyboard is on. At first that is the open board.
+    fn cursor_row(&self) -> Option<usize> {
+        let boards = self.board_rows();
+        let find = |is_it: &dyn Fn(&str, &str) -> bool| {
+            let mut boards = boards.iter().copied();
+            boards.find(|row| {
+                let board = self.board_in(*row);
+                board.is_some_and(|(section, id)| is_it(section, &id))
+            })
+        };
+        let cursor = self.cursor.as_ref();
+        let cursor = cursor.and_then(|(at, it)| find(&|section, id| section == *at && id == it));
+        let open = || find(&|_, id| self.current.as_deref() == Some(id));
+        cursor.or_else(open).or_else(|| boards.first().copied())
+    }
+
+    fn scroll_to_cursor(&mut self, cx: &mut Context<Self>) {
+        let Some(row) = self.cursor_row() else { return };
+        self.cursor = self.board_in(row);
+        // With the first board its headings come into view too.
+        let is_first = self.board_rows().first() == Some(&row);
+        let row = if is_first { 0 } else { row };
+        self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    /// Moves the keyboard in the list of boards. `to` gets the place it has among the boards, and
+    /// the last place.
+    fn move_cursor(&mut self, to: fn(usize, usize) -> usize, cx: &mut Context<Self>) {
+        let boards = self.board_rows();
+        let row = self.cursor_row();
+        let Some(at) = boards.iter().position(|it| Some(*it) == row) else {
+            return;
+        };
+        self.cursor = self.board_in(boards[to(at, boards.len() - 1)]);
+        self.scroll_to_cursor(cx);
+    }
+
+    /// Does something with the board that the keyboard is on.
+    fn with_cursor(
+        &mut self,
+        act: fn(&mut Self, &str, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.cursor_row() else { return };
+        let Some((section, id)) = self.board_in(row) else {
+            return;
+        };
+        self.cursor = Some((section, id.clone()));
+        self.keep_in_place(section, &id, |this| act(this, &id, cx));
+        let boards = self.board_rows();
+        let is_there = |it: &usize| self.board_in(*it) == self.cursor;
+        if !boards.iter().any(is_there) {
+            // A star less took its row away. The next one is in that place now.
+            let next = boards.iter().find(|it| **it >= row).or(boards.last());
+            self.cursor = next.and_then(|row| self.board_in(*row));
+        }
+        self.scroll_to_cursor(cx);
     }
 
     fn board(&self, id: &str) -> Option<&Board> {
@@ -580,7 +755,7 @@ impl Shell {
         }
     }
 
-    fn row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, row: Row, has_cursor: bool, cx: &mut Context<Self>) -> AnyElement {
         let roles = cx.roles();
         let line = h_flex().w_full().h(row.height()).px_2();
         match row {
@@ -616,6 +791,7 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .justify_start()
+                    .tab_stop(false)
                     .accessibility_label(board.name.clone())
                     .child(
                         h_flex()
@@ -638,7 +814,8 @@ impl Shell {
                         true => open.tooltip(board.name.clone()),
                         false => open.tooltip(format!("{}, opens in the browser", board.name)),
                     })
-                    .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                        this.point_at(section, &to_open, window, cx);
                         // The second click of a double-click belongs to the first.
                         if click.click_count() == 1 {
                             this.keep_in_place(section, &to_open, |this| {
@@ -660,29 +837,65 @@ impl Shell {
                     .ghost()
                     .small()
                     .icon(icon)
+                    .tab_stop(false)
                     .tooltip(label)
                     .accessibility_label(format!("{label}: {}", board.name))
-                    .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                        this.point_at(section, &to_star, window, cx);
                         if click.click_count() == 1 {
                             this.keep_in_place(section, &to_star, |this| this.star(&to_star, cx));
                         }
                     }));
+                let mut label = board.name.to_string();
+                if starred {
+                    label += ", starred";
+                }
+                if !board.is_software {
+                    label += ", opens in the browser";
+                }
                 line.id(row_id)
+                    .role(Role::ListBoxOption)
+                    .aria_label(label)
+                    .aria_selected(is_open)
+                    .when(has_cursor, |line| line.aria_active_descendant())
                     .when(section == "spaces", |line| line.pl_4())
-                    .gap_1()
-                    .child(chosen(open, is_open, cx))
-                    .child(star)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_1()
+                            .rounded(cx.theme().radius)
+                            .when(has_cursor, |row| {
+                                row.shadow(vec![ring(roles.accent_text, 2.)])
+                                    .bg(roles.chrome)
+                            })
+                            .child(chosen(open, is_open, cx))
+                            .child(star),
+                    )
+                    .test_support()
                     .into_any_element()
             }
         }
     }
 
+    /// After a click the keys go on from there.
+    fn point_at(
+        &mut self,
+        section: &'static str,
+        board_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cursor = Some((section, board_id.into()));
+        self.list_focus.focus(window, cx);
+    }
+
     fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let roles = cx.roles();
-        let (this, that) = (cx.weak_entity(), cx.weak_entity());
+        let (this, that, shell) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         let name = SharedString::from(self.session.account.display_name.clone());
         let can_sync = self.can_sync();
         let account = Button::new("account")
+            .track_focus(&self.account_focus)
             .ghost()
             .w_full()
             .px_2()
@@ -703,11 +916,16 @@ impl Shell {
             )
             .when(name.len() >= LONG_NAME, |account| account.tooltip(name))
             .dropdown_menu(move |menu, _, _| {
-                let (this, that) = (this.clone(), that.clone());
+                let (this, that, shell) = (this.clone(), that.clone(), shell.clone());
                 let sync_now = PopupMenuItem::new("Sync now").disabled(!can_sync);
                 menu.item(sync_now.on_click(move |_, _, cx| {
                     let _ = this.update(cx, |this, cx| this.sync_now(cx));
                 }))
+                .item(
+                    PopupMenuItem::new("Keyboard shortcuts").on_click(move |_, window, cx| {
+                        let _ = shell.update(cx, |this, cx| this.show_shortcuts(window, cx));
+                    }),
+                )
                 .separator()
                 .item(PopupMenuItem::new("Sign out").on_click(move |_, _, cx| {
                     let _ = that.update(cx, |_, cx| cx.emit(ShellEvent::SignOut));
@@ -718,10 +936,14 @@ impl Shell {
             cx.entity(),
             "sidebar",
             Rc::new(sizes.collect()),
-            |this, range: Range<usize>, _, cx| {
-                let rows = this.rows[range].to_vec();
+            |this, range: Range<usize>, window, cx| {
+                let has_keyboard =
+                    this.list_focus.is_focused(window) && window.last_input_was_keyboard();
+                let cursor = this.cursor_row().filter(|_| has_keyboard);
+                let rows = this.rows[range.clone()].to_vec();
                 rows.into_iter()
-                    .map(|row| this.row(row, cx))
+                    .zip(range)
+                    .map(|(row, at)| this.row(row, cursor == Some(at), cx))
                     .collect::<Vec<_>>()
             },
         );
@@ -732,6 +954,32 @@ impl Shell {
             .child(div().py_2().px_2().child(account))
             .child(
                 div()
+                    .id("boards")
+                    .role(Role::ListBox)
+                    .aria_label("Boards")
+                    .key_context(SIDEBAR)
+                    .test_support()
+                    .track_focus(&self.list_focus)
+                    .on_action(cx.listener(|this, _: &RowUp, _, cx| {
+                        this.move_cursor(|at, _| at.saturating_sub(1), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &RowDown, _, cx| {
+                        this.move_cursor(|at, last| (at + 1).min(last), cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &FirstRow, _, cx| this.move_cursor(|_, _| 0, cx)),
+                    )
+                    .on_action(
+                        cx.listener(|this, _: &LastRow, _, cx| {
+                            this.move_cursor(|_, last| last, cx)
+                        }),
+                    )
+                    .on_action(cx.listener(|this, _: &OpenRow, _, cx| {
+                        this.with_cursor(Shell::open_board, cx)
+                    }))
+                    .on_action(
+                        cx.listener(|this, _: &StarBoard, _, cx| this.with_cursor(Shell::star, cx)),
+                    )
                     .flex_1()
                     .min_h_0()
                     .child(list.size_full().track_scroll(&self.scroll))
@@ -739,30 +987,49 @@ impl Shell {
             )
     }
 
+    /// The top of the area next to the sidebar, with the name of the board.
+    fn header(&self, board: Option<&Board>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (icon, label) = match self.is_sidebar_hidden {
+            true => (IconName::PanelLeftOpen, "Show sidebar"),
+            false => (IconName::PanelLeftClose, "Hide sidebar"),
+        };
+        let toggle = Button::new("toggle-sidebar")
+            .ghost()
+            .small()
+            .icon(Icon::new(icon).text_color(cx.roles().text_muted))
+            .accessibility_label(label)
+            .map(|toggle| match self.has_shortcuts {
+                true => toggle.tooltip_with_action(label, &ToggleSidebar, None),
+                false => toggle.tooltip(label),
+            })
+            .track_focus(&self.toggle_focus)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
+        let title = board.map(|board| {
+            let name = board.name.clone();
+            div()
+                .id("board-title")
+                .truncate()
+                .child(name.clone())
+                .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+        });
+        h_flex()
+            .flex_shrink_0()
+            .h(px(48.))
+            .pl_2p5()
+            .pr_4()
+            .gap_1p5()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(toggle)
+            .children(title)
+    }
+
     fn main_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let roles = cx.roles();
         let board = self.current_board().and_then(|id| self.board(id));
         let area = v_flex().size_full().bg(roles.page);
+        let area = area.child(self.header(board, cx));
         match board {
-            Some(board) => area
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .h(px(48.))
-                        .px_4()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child({
-                            let name = board.name.clone();
-                            div()
-                                .id("board-title")
-                                .truncate()
-                                .child(name.clone())
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(name.clone()).build(window, cx)
-                                })
-                        }),
-                )
-                .child(div().flex_1().min_h_0().child(self.board_area.clone())),
+            Some(_) => area.child(div().flex_1().min_h_0().child(self.board_area.clone())),
             None => {
                 let (title, text) = self.nothing_open();
                 let header = EmptyHeader::new()
@@ -854,12 +1121,34 @@ impl Render for Shell {
         }
         let sidebar = resizable_panel()
             .size(px(260.))
-            .size_range(px(180.)..px(480.));
+            .size_range(px(180.)..px(480.))
+            .visible(!self.is_sidebar_hidden);
         let panels = h_resizable("shell")
             .child(sidebar.child(self.sidebar(cx)))
             .child(resizable_panel().child(self.main_area(cx)));
         v_flex()
             .size_full()
+            .key_context(shortcuts::main_context(self.has_shortcuts))
+            .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|this, _: &NextCard, window, cx| this.step(Step::Next, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &PreviousCard, window, cx| {
+                this.step(Step::Previous, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextColumn, window, cx| {
+                this.step(Step::NextColumn, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousColumn, window, cx| {
+                this.step(Step::PreviousColumn, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowShortcuts, window, cx| this.show_shortcuts(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &Close, window, cx| this.close_top(window, cx)))
             .child(div().flex_1().min_h_0().child(panels))
             .child(self.status_bar(cx))
     }
@@ -1054,6 +1343,123 @@ mod tests {
         assert_eq!(app.cx.opened_url().as_deref(), Some(expected));
         assert_eq!(current(&mut app), None);
         assert_eq!(sidebar(&mut app)[0], "SPACES");
+    }
+
+    /// What a screen reader hears for the row that the keyboard is on.
+    fn cursor(app: &mut TestApp) -> (String, bool) {
+        let shell = app.shell();
+        let row = app.cx.read(|cx| {
+            let shell = shell.read(cx);
+            let (section, id) = shell.board_in(shell.cursor_row().unwrap()).unwrap();
+            format!("row-{section}-{id}")
+        });
+        app.window(|window, _| {
+            let row = window.find(row);
+            assert!(row.visible());
+            (row.label().unwrap().into(), row.selected().unwrap())
+        })
+    }
+
+    fn press(app: &mut TestApp, key: &str) {
+        app.window(|window, cx| window.press(key, cx));
+        app.settle();
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_is_one_tab_stop(cx: &mut TestAppContext) {
+        let mut all = site();
+        all.extend((50..99).map(|id| {
+            let name = format!("Zoo {id}");
+            board(&id.to_string(), &name, None, "")
+        }));
+        let mut app = TestApp::signed_in(cx, all);
+        let is_focused = |app: &mut TestApp, id: &'static str| {
+            app.window(|window, _| window.find(id).focused() == Some(true))
+        };
+        press(&mut app, "tab");
+        assert!(is_focused(&mut app, "account"));
+        press(&mut app, "tab");
+        assert!(is_focused(&mut app, "boards"));
+        let row = |name: &str, is_open| (name.to_string(), is_open);
+        assert_eq!(cursor(&mut app), row("Alpha board", false));
+
+        // The arrows skip headings, and stop at the ends.
+        press(&mut app, "up");
+        assert_eq!(cursor(&mut app), row("Alpha board", false));
+        press(&mut app, "down");
+        press(&mut app, "down");
+        assert_eq!(cursor(&mut app), row("Beta board", false));
+        press(&mut app, "end");
+        assert_eq!(cursor(&mut app), row("Zoo 98", false));
+        press(&mut app, "down");
+        assert_eq!(cursor(&mut app), row("Zoo 98", false));
+        press(&mut app, "home");
+        assert_eq!(cursor(&mut app), row("Alpha board", false));
+
+        // It opens and stars where it is, and rows that come in above it don't move it.
+        press(&mut app, "enter");
+        assert_eq!(current(&mut app).as_deref(), Some("10"));
+        assert_eq!(cursor(&mut app), row("Alpha board", true));
+        press(&mut app, "down");
+        press(&mut app, "s");
+        assert_eq!(cursor(&mut app), row("Bugs, starred", false));
+        assert_eq!(sidebar(&mut app)[..2], ["STARRED", "  Bugs"]);
+        press(&mut app, "home");
+        press(&mut app, "space");
+        // Its row went, so the keyboard is on the one that took its place.
+        assert_eq!(cursor(&mut app), row("Alpha board", true));
+        assert_eq!(sidebar(&mut app)[0], "RECENT");
+        press(&mut app, "end");
+
+        press(&mut app, "tab");
+        assert!(is_focused(&mut app, "toggle-sidebar"));
+        press(&mut app, "shift-tab");
+        assert!(is_focused(&mut app, "boards"));
+        assert_eq!(cursor(&mut app), row("Zoo 98", false));
+
+        // After a click the keys go on from there.
+        press(&mut app, "home");
+        app.click("board-spaces-20");
+        press(&mut app, "down");
+        let marketing = row("Marketing, opens in the browser", false);
+        assert_eq!(cursor(&mut app), marketing);
+        press(&mut app, "enter");
+        assert!(app.cx.opened_url().unwrap().ends_with("rapidView=40"));
+        assert_eq!(current(&mut app).as_deref(), Some("20"));
+    }
+
+    #[gpui_kit::test]
+    fn hidden_sidebar_stays_hidden(cx: &mut TestAppContext) {
+        let mut app = TestApp::signed_in(cx, site());
+        let has_sidebar =
+            |app: &mut TestApp| app.window(|window, _| window.try_find("boards").is_some());
+        // Also without a board.
+        press(&mut app, "[");
+        for _ in 0..2 {
+            assert!(!has_sidebar(&mut app));
+            app.restart();
+        }
+        app.click("toggle-sidebar");
+        assert!(has_sidebar(&mut app));
+
+        // From in the sidebar the keyboard goes to the button that brings it back.
+        for id in ["account", "boards"] {
+            let is_on = |app: &mut TestApp, id: &'static str| {
+                app.window(|window, _| window.find(id).focused() == Some(true))
+            };
+            for _ in 0..9 {
+                if !is_on(&mut app, id) {
+                    press(&mut app, "tab");
+                }
+            }
+            press(&mut app, "[");
+            assert!(!has_sidebar(&mut app));
+            assert!(is_on(&mut app, "toggle-sidebar"), "{id}");
+            press(&mut app, "enter");
+            assert!(has_sidebar(&mut app));
+        }
+        app.restart();
+        assert!(has_sidebar(&mut app));
     }
 
     #[test]

@@ -287,6 +287,7 @@ fn colors(roles: &Roles, mode: ThemeMode) -> BTreeMap<&'static str, String> {
         ("list.highlight.foreground", roles.accent_text),
         ("progress.bar.background", roles.accent_text),
         ("skeleton.background", roles.hover),
+        ("switch.background", roles.line_input),
         ("scrollbar.background", gpui_kit::transparent_black()),
         ("scrollbar.thumb.background", roles.text_muted.alpha(0.4)),
         (
@@ -471,6 +472,7 @@ mod tests {
                     ("page", theme.background, roles.page),
                     ("menu", theme.popover, roles.menu),
                     ("input", theme.input, roles.line_input),
+                    ("switch, off", theme.switch, roles.line_input),
                     ("primary button", theme.button_primary, roles.accent),
                     ("danger button", theme.button_danger, roles.danger_fill),
                     ("ghost button, hovered", theme.button_hover, roles.hover),

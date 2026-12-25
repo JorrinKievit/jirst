@@ -1,10 +1,11 @@
 //! A work item on a board: what a card shows, and how it looks.
 
 use gpui_kit::{
-    App, ClickEvent, ElementId, FontWeight, IntoElement, MouseButton, RenderOnce, Role,
-    SharedString, Window,
+    App, Bounds, ClickEvent, ElementId, FontWeight, IntoElement, MouseButton, Pixels, RenderOnce,
+    Role, SharedString, Window,
     assets::IconName,
     base::TestSupportExt,
+    canvas,
     component::{
         ActiveTheme, Icon, Sizable,
         button::{Button, ButtonVariants},
@@ -15,7 +16,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    relative,
+    px, relative,
 };
 use jirst_core::{
     board::{self, CardColour},
@@ -225,6 +226,7 @@ fn subtasks(
     all: Vec<Subtask>,
     is_expanded: bool,
     selected: Option<u64>,
+    (is_current, has_ring): (bool, bool),
     on_expand: Option<Act<ClickEvent>>,
     on_subtask: Option<Act<u64>>,
     cx: &App,
@@ -239,6 +241,8 @@ fn subtasks(
     let toggle = Button::new("subtasks")
         .ghost()
         .xsmall()
+        // Tab would otherwise stop at every card of the board.
+        .tab_stop(is_current)
         .accessibility_label(format!("{label}: {count}"))
         .child(
             h_flex()
@@ -249,22 +253,87 @@ fn subtasks(
         )
         .when_some(on_expand, |toggle, act| toggle.on_click(act));
     let on_subtask = on_subtask.map(std::rc::Rc::new);
-    let rows = all.into_iter().filter(|_| is_expanded).map(|subtask| {
-        let act = on_subtask.clone();
-        let is_selected = selected == Some(subtask.id);
-        let done = if subtask.is_done { "Done" } else { "" };
+    let rows = all.into_iter().filter(|_| is_expanded);
+    let rows = rows.map(|subtask| SubtaskRow {
+        is_selected: selected == Some(subtask.id),
+        has_ring: has_ring && selected == Some(subtask.id),
+        subtask,
+        is_current,
+        on_click: on_subtask.clone(),
+    });
+    v_flex()
+        // The text of the button lines up with the rest of the card.
+        .mx_neg_1()
+        .child(
+            h_flex().child(
+                div()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(toggle),
+            ),
+        )
+        .children(rows)
+}
+
+#[derive(IntoElement)]
+struct SubtaskRow {
+    subtask: Subtask,
+    is_selected: bool,
+    /// Whether the keyboard is on the board, with this one selected.
+    has_ring: bool,
+    /// Whether it is in the card that the keyboard is on.
+    is_current: bool,
+    on_click: Option<std::rc::Rc<Act<u64>>>,
+}
+
+impl RenderOnce for SubtaskRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let subtask = self.subtask;
+        let id = SharedString::from(format!("subtask-{}", subtask.key));
+        let had_focus = window.use_keyed_state(id.clone(), cx, |_, _| false);
+        let focus = window.use_keyed_state((ElementId::from(id.clone()), "focus"), cx, |_, cx| {
+            cx.focus_handle()
+        });
+        let focus = focus.read(cx).clone();
+        // It can be below the edge of the view when Tab gets here.
+        let follow = {
+            let focus = focus.clone();
+            let follow = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                let is_focused = focus.is_focused(window);
+                let had_focus = had_focus.update(cx, |had, _| std::mem::replace(had, is_focused));
+                if is_focused && !had_focus {
+                    window.request_autoscroll(bounds.dilate(px(4.)));
+                }
+            };
+            canvas(follow, |_, _, _, _| {}).absolute().inset_0()
+        };
+        let roles = cx.roles();
+        let radius = cx.theme().radius_tokens().sm;
+        // Not a shadow, because that shows through a row without a background.
+        let has_focus = focus.is_focused(window);
+        let has_ring = self.has_ring || has_focus && window.last_input_was_keyboard();
+        let ring = has_ring.then(|| {
+            let ring = div().absolute().inset_0().rounded(radius).border_2();
+            ring.border_color(roles.accent_text)
+        });
         h_flex()
-            .id(SharedString::from(format!("subtask-{}", subtask.key)))
+            .id(id)
             .role(Role::ListItem)
             .aria_label(format!("{} {}", subtask.key, subtask.summary))
-            .aria_description(done)
-            .aria_selected(is_selected)
+            .aria_description(if subtask.is_done { "Done" } else { "" })
+            .aria_selected(self.is_selected)
+            // As on a card. GPUI doesn't allow it on what has the focus itself.
+            .when(self.is_selected && !has_focus, |row| {
+                row.aria_active_descendant()
+            })
+            .test_support()
+            .track_focus(&focus.tab_index(0).tab_stop(self.is_current))
+            .relative()
             .h_6()
             .px_1()
             .gap_1p5()
-            .rounded(cx.theme().radius_tokens().sm)
+            .rounded(radius)
             .text_xs()
-            .map(|row| match is_selected {
+            .map(|row| match self.is_selected {
                 true => row.bg(roles.selected),
                 false => row
                     .hover(|row| row.bg(roles.hover))
@@ -286,22 +355,12 @@ fn subtasks(
                     .min_w_0()
                     .child(name("summary", subtask.summary)),
             )
-            .when_some(act, |row, act| {
+            .when_some(self.on_click, |row, act| {
                 row.on_click(move |_, window, cx| act(&subtask.id, window, cx))
             })
-            .test_support()
-    });
-    v_flex()
-        // The text of the button lines up with the rest of the card.
-        .mx_neg_1()
-        .child(
-            h_flex().child(
-                div()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(toggle),
-            ),
-        )
-        .children(rows)
+            .child(follow)
+            .children(ring)
+    }
 }
 
 /// As wide as the icon next to the key, so the text after it starts at the same place.
@@ -334,8 +393,10 @@ impl RenderOnce for Card {
             CardState::Rest if has_selected && !self.is_expanded => CardState::Open,
             state => state,
         };
+        // The keyboard is on the sub-task when you see it, and else on its card.
+        let is_on_subtask = has_selected && self.is_expanded;
         let shadow = match state {
-            _ if self.is_focused => vec![ring(roles.accent_text, 2.)],
+            _ if self.is_focused && !is_on_subtask => vec![ring(roles.accent_text, 2.)],
             CardState::Rest => raised_shadow(cx),
             CardState::Open => vec![ring(roles.accent_text, 1.)],
             CardState::Lifted => lifted_shadow(cx),
@@ -371,6 +432,10 @@ impl RenderOnce for Card {
             .aria_label(label)
             .aria_description(description.join(", "))
             .aria_selected(state == CardState::Open)
+            // For screen readers the keyboard is on this card, while it is on the board.
+            .when(state == CardState::Open, |card| {
+                card.aria_active_descendant()
+            })
             .when_some(strip, |card, (_, colour)| {
                 let strip = div().absolute().left_1().top_2p5().bottom_2p5().w_0p5();
                 card.relative().child(strip.rounded_full().bg(colour))
@@ -408,6 +473,10 @@ impl RenderOnce for Card {
                     all_subtasks,
                     is_expanded,
                     selected,
+                    (
+                        has_selected || state == CardState::Open,
+                        self.is_focused && is_on_subtask,
+                    ),
                     expand,
                     open,
                     cx,

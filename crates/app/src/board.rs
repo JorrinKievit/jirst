@@ -3,6 +3,7 @@
 pub mod card;
 mod filters;
 mod lanes;
+mod moves;
 #[cfg(test)]
 mod tests;
 mod view_settings;
@@ -18,13 +19,14 @@ use std::{
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     IntoElement, ListAlignment, ListOffset, ListState, MouseButton, Render, Role, ScrollHandle,
     SharedString, Stateful, Subscription, Task, Window,
     assets::IconName,
     base::TestSupportExt,
+    canvas,
     component::{
-        Icon, Sizable,
+        ActiveTheme, Icon, Sizable,
         button::{Button, ButtonVariants},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
@@ -53,6 +55,7 @@ use crate::{
     ui::{ColumnHeader, Limit, column, count_text, name},
 };
 use card::{Card, CardState};
+pub use moves::Step;
 
 /// Changes come in bursts, and a large board takes a while to work out.
 const REST: Duration = Duration::from_millis(100);
@@ -286,6 +289,14 @@ pub struct BoardArea {
     panel: Option<view_settings::Panel>,
     /// The focus of the button that opens it.
     opens_panel: FocusHandle,
+    /// The keyboard is on the board. The cards aren't tab stops of their own.
+    pub focus: FocusHandle,
+    /// In the last frame. GPUI also calls `on_focus` when someone comes back to the window.
+    had_focus: bool,
+    /// Whether to show that the keyboard is on the board.
+    has_ring: bool,
+    /// How many more frames the selected card is brought into view.
+    revealing: usize,
     _reading: Task<()>,
     _ticking: Task<()>,
     _typing: Subscription,
@@ -316,6 +327,7 @@ impl BoardArea {
                 }
             }
         });
+        let focus = cx.focus_handle();
         let copied = copy.store.borrow().as_ref().map(is_copied);
         let mut area = BoardArea {
             copy,
@@ -339,6 +351,10 @@ impl BoardArea {
             menu: None,
             panel: None,
             opens_panel: cx.focus_handle(),
+            focus,
+            had_focus: false,
+            has_ring: false,
+            revealing: 0,
             _reading: Task::ready(()),
             _ticking: ticking,
             _typing: typing,
@@ -565,6 +581,7 @@ impl BoardArea {
                 column.show(cards);
             }
             open.lanes.show(open.board.as_ref(), &board, &open.view);
+            open.selected = open.selected_on(&board);
             open.board = Some(board);
         }
         let watch = OpenBoard {
@@ -1162,12 +1179,15 @@ impl BoardArea {
             return div().into_any_element();
         };
         let id = card.id;
+        let is_selected = open.selected == Some(id)
+            || open.selected.is_some_and(|it| card.subtasks.contains(&it));
         let state = match open.selected == Some(id) {
             true => CardState::Open,
             false => CardState::Rest,
         };
         let card = Card::new(content)
             .state(state)
+            .focused(is_selected && self.has_ring)
             .colour(card.colour)
             .expanded(open.expanded.contains(&id))
             .selected_subtask(open.selected)
@@ -1180,7 +1200,10 @@ impl BoardArea {
                 }
                 cx.notify();
             }))
-            .on_subtask(cx.listener(|this, id, _, cx| this.select(Some(*id), cx)));
+            .on_subtask(cx.listener(|this, id, window, cx| {
+                this.select(Some(*id), cx);
+                this.focus.focus(window, cx);
+            }));
         div().pb_1p5().child(card).into_any_element()
     }
 }
@@ -1219,11 +1242,52 @@ impl Render for BoardArea {
         let is_filtered = self.open.as_ref().is_some_and(|open| open.is_filtered());
         let has_bar = nothing.is_none() || is_filtered;
         let bar = has_bar.then(|| self.filter_bar(cx)).flatten();
+        let has_focus = self.focus.is_focused(window);
+        self.has_ring = has_focus && window.last_input_was_keyboard();
+        // Someone can have scrolled the selected card away.
+        if self.has_ring && !self.had_focus {
+            self.revealing = moves::TRIES;
+        }
+        self.had_focus = has_focus;
+        let has_cards = nothing.is_none();
         let body = match nothing {
             Some(nothing) => Some(self.empty(nothing, cx)),
             None => self.columns(cx),
         };
-        let body = v_flex().flex_1().min_w_0().min_h_0().children(body);
+        // Around everything, until a card is selected.
+        let ring = (self.has_ring && has_cards && !self.shows_selected()).then(|| {
+            let ring = div()
+                .absolute()
+                .inset_0()
+                .mx_2()
+                .mt_neg_1()
+                .mb_1()
+                .border_2();
+            ring.rounded(cx.theme().radius_lg)
+                .border_color(cx.roles().accent_text)
+        });
+        let check = (self.revealing > 0).then(|| {
+            let area = cx.weak_entity();
+            let check = move |_, window: &mut Window, cx: &mut App| {
+                window.defer(cx, move |_, cx| {
+                    let _ = area.update(cx, |area, cx| area.reveal_again(cx));
+                });
+            };
+            canvas(check, |_, _, _, _| {}).absolute().size_0()
+        });
+        let body = v_flex()
+            .id("board")
+            .role(Role::Group)
+            .aria_label("Board")
+            .test_support()
+            .track_focus(&self.focus.clone().tab_stop(has_cards))
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .children(body)
+            .children(ring)
+            .children(check);
         v_flex()
             .size_full()
             .children(self.sprints(cx))

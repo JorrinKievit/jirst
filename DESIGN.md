@@ -37,7 +37,7 @@ Values are OKLCH: lightness, chroma, hue. To repair contrast, change only the li
 | `text` | 0.24 0.015 215 | 0.94 0.005 215 | All text to read |
 | `text_muted` | 0.48 0.018 215 | 0.74 0.012 215 | Text next to the main thing: keys, counts, times, field names |
 | `line` | 0.9 0.006 215 | 0.32 0.011 215 | Between two areas. Decoration, so it may be faint |
-| `line_input` | 0.61 0.015 215 | 0.615 0.014 215 | The edge of something you type in or press, and an empty star. At least 3:1 |
+| `line_input` | 0.61 0.015 215 | 0.615 0.014 215 | The edge of something you type in or press, an empty star, and a switch that is off. At least 3:1 |
 
 ### Accent
 
@@ -128,7 +128,7 @@ Text that is cut off gets a tooltip with all of it. The exception is a card, bec
 
 ## Motion
 
-GPUI Kit's speeds, from `theme.motion_tokens()`: fast (120 ms) for tooltips, normal (180 ms) for dialogs, slow (280 ms) for a card that lands. What happens hundreds of times a day has none: switching boards, opening a work item or a menu, search, and everything from the keyboard.
+GPUI Kit's speeds, from `theme.motion_tokens()`: fast (120 ms) for tooltips, normal (180 ms) for dialogs, slow (280 ms) for a card that lands. What happens hundreds of times a day has none: switching boards, opening a work item or a menu, search, and everything from the keyboard, also a dialog that a key opens.
 
 ## Components
 
@@ -140,6 +140,9 @@ Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
 - **The strip on a card**: 2 pixels, inside its left edge, in the colour someone chose in "View settings". A screen reader gets "Card colour: Red".
 - **Swimlane**: a chevron, the icon of what it is about, its title and "3 work items", with a link to the work item if it's about one. The titles of the columns stay above the lanes. Each lane has troughs of its own.
 - **Filter bar**: search first, then people, lists, custom filters and "Clear filters". A list says how many are chosen: "Label: 2". It stays open while you choose, and a filter that is on has the look of `chosen()`. Someone who is chosen gets a ring. "Clear filters" has its own room on the right, so the first filter doesn't move the board. The search is 200 pixels wide, a custom filter at most 240, and a list 280 by at most 320.
+- **Sidebar**: the list of boards is one tab stop. The row that the keyboard is on gets a ring of 2 pixels in `accent_text`, around the name and the star. The button that hides the sidebar is left of the name of the board, so it's in the same place when the sidebar is gone.
+- **Keyboard on the board**: the cards together are one tab stop. After it come the buttons above the columns and those in the selected card. A selected card has a thin edge and a fill; when the keyboard is there, the edge is 2 pixels. A sub-task has the ring itself while you see it. While no card is selected, the ring is around the whole board. Rings show only after a key, not after a click.
+- **Keyboard shortcuts**: a dialog with a line per shortcut, the name on the left and the keys on the right. Turned off, a key that types a character isn't in the list any more, because it doesn't work.
 - **View settings**: a panel on the right, 320 pixels, beside the columns so you see what a choice does. A choice is a button with a menu, because a board can have six of them. What belongs to a choice, such as its queries, is 8 pixels below it, and the next choice 16. A colour that can be changed has a small arrow. Something wrong in a query is said below that query, when you leave it, and goes as soon as it is right.
 - **ColumnHeader**: name and count: "7", or "3 of 7" while a filter hides some. The limit only shows when it is broken, with an icon: "5, max 4". Not for other headings: use `section`.
 - **A line about the board**: small muted text with an icon, below the columns. What differs from Jira gets `Info`, what is wrong gets `TriangleAlert` in `warning`. A tooltip explains, and a link button at the end solves it. Below, because lines come and go while you work, and a card must not move under the pointer.

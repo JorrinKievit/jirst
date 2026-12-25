@@ -38,7 +38,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F009 | Sidebar with spaces and boards | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/switch-between-projects-and-boards/) |
 | F010 | Starred and recent boards | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/navigate-to-your-work/) |
 | F011 | Command palette | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-command-palette/) |
-| F012 | Keyboard shortcuts | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-keyboard-shortcuts/) |
+| F012 | Keyboard shortcuts | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-keyboard-shortcuts/) |
 | F013 | Personal settings | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-your-jira-personal-settings/) |
 | F014 | For you page | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-for-you-page/) |
 | F015 | Space summary | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-summary-view/) |

@@ -3,8 +3,8 @@
 use std::mem;
 
 use gpui_kit::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent,
-    Role, ScrollHandle, SharedString, Subscription, Window,
+    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Role,
+    ScrollHandle, SharedString, Subscription, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -788,12 +788,7 @@ impl BoardArea {
             .child(v_flex().gap_2().child(colours).children(legend));
         let panel = div()
             .id("settings-panel")
-            // An open menu takes it first.
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.toggle_panel(window, cx);
-                }
-            }))
+            .key_context("ViewSettings")
             .w(px(320.))
             .flex_shrink_0()
             .h_full()
