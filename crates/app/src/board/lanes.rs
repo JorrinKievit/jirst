@@ -345,12 +345,12 @@ impl BoardArea {
     fn lane_row(&self, row: usize, view: Option<Range<f32>>, cx: &mut Context<Self>) -> AnyElement {
         let found = self.open.as_ref().and_then(|open| {
             let (row, at) = open.lanes.rows.get(row)?;
-            Some((row, open.board.as_ref()?.lanes.get(*at)?))
+            Some((row, *at, open.board.as_ref()?.lanes.get(*at)?))
         });
         match found {
-            Some((Row::Title(_), lane)) => self.lane_title(lane, cx),
-            Some((Row::Cards(_), lane)) => self.lane_cards(lane, view, cx),
-            Some((Row::Hidden, _)) => {
+            Some((Row::Title(_), _, lane)) => self.lane_title(lane, cx),
+            Some((Row::Cards(_), number, lane)) => self.lane_cards(lane, number, view, cx),
+            Some((Row::Hidden, ..)) => {
                 let line = h_flex()
                     .w_full()
                     .justify_end()
@@ -451,6 +451,7 @@ impl BoardArea {
     fn lane_cards(
         &self,
         lane: &board::Lane,
+        number: usize,
         view: Option<Range<f32>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -473,7 +474,9 @@ impl BoardArea {
         });
         let area = cx.entity_id();
         let cells = lane.cells.iter().enumerate().map(|(at, cards)| {
+            let drew = self.drew_trough(number, at);
             let cell = sized(column(cx), is_collapsed(at)).id(("cell", at));
+            let cell = cell.on_prepaint(move |bounds, _, _| drew(bounds));
             if is_collapsed(at) {
                 return self.opens_column(cell, at, cx).into_any_element();
             }

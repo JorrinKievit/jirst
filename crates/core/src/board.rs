@@ -12,6 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
 use crate::{
+    edits::Transition,
     facts::{Basics, Fact, Facts, Index, Named},
     jql::{Bound, Names, WorkType, parse},
 };
@@ -388,6 +389,8 @@ pub struct Board {
     pub asks: Vec<String>,
     /// Ids of the spaces its work items are in.
     pub spaces: Vec<String>,
+    /// Whether people decide the order of its cards. See [`is_ranked`].
+    pub is_ranked: bool,
 }
 
 pub struct ColumnHead {
@@ -599,6 +602,77 @@ struct Draft<'a> {
     subtasks: Vec<Seen<'a>>,
 }
 
+/// Whether the cards are in the order that people give them, and not in one of the filter.
+///
+/// Jira doesn't always show us the filter. Then its answer tells: whether the work items that
+/// nobody changed since are in the order of their ranks.
+pub fn is_ranked(
+    settings: &BoardSettings,
+    answers: &Answers,
+    index: &Index,
+    names: &Names,
+    now: DateTime<Utc>,
+) -> bool {
+    if let Some(query) = settings.filter.as_deref().and_then(|jql| parse(jql).ok()) {
+        if let Ok(bound) = query.bind(names, index, now) {
+            return bound.is_by_rank();
+        }
+        if !query.order.is_empty() {
+            return query.is_by_rank(names);
+        }
+    }
+    let Some(Answer::Ids { ids, at }) = answers.get("") else {
+        return false;
+    };
+    let items = ids.iter().filter_map(|id| index.item(*id));
+    let same = |item: &&Facts| item.basics().updated.is_some_and(|updated| updated < *at);
+    let found: Vec<&Facts> = items.filter(same).collect();
+    let mut ranked = found.clone();
+    Bound::by_rank(&settings.rank_field, names).sort(&mut ranked, index);
+    let order = |items: &[&Facts]| -> Vec<u64> { items.iter().map(|it| it.id).collect() };
+    // One card is in every order.
+    found.len() > 1 && order(&found) == order(&ranked)
+}
+
+/// Where a card in the hand can go.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// It has this status already.
+    Here,
+    Status {
+        transition: Transition,
+    },
+    NotAllowed,
+    /// Jirst has to ask Jira.
+    Unknown,
+}
+
+/// What dropping a card on a column can do, per status of that column. `transitions` are those
+/// that Jira has for the card, and `now_in` is the status it shows.
+pub fn targets(
+    column: &Column,
+    transitions: Option<&[Transition]>,
+    now_in: &str,
+) -> Vec<(String, Target)> {
+    let target = |status: &str| {
+        if status == now_in {
+            return Target::Here;
+        }
+        let Some(all) = transitions else {
+            return Target::Unknown;
+        };
+        let there = all.iter().filter(|it| !it.looped && it.to.id == status);
+        match there.min_by_key(|it| it.has_form) {
+            Some(it) => Target::Status {
+                transition: it.clone(),
+            },
+            None => Target::NotAllowed,
+        }
+    };
+    let statuses = column.statuses.iter();
+    statuses.map(|it| (it.clone(), target(it))).collect()
+}
+
 /// Works out what is on a board. Only looks at what it is given, and never asks Jira.
 pub fn build(
     settings: &BoardSettings,
@@ -618,13 +692,21 @@ pub fn build(
         not_copied: HashSet::new(),
         custom_fields: HashSet::new(),
     };
+    let is_ranked = is_ranked(settings, answers, index, names, now);
     let found = match queries.run("", settings.filter.as_deref()) {
         Some(Found::Here(bound)) => {
             let mut found = index.iter().filter(|item| bound.matches(item)).collect();
             bound.sort(&mut found, index);
             found
         }
-        Some(Found::AtJira(ids, _)) => ids.iter().filter_map(|id| index.item(*id)).collect(),
+        Some(Found::AtJira(ids, _)) => {
+            let mut found = ids.iter().filter_map(|id| index.item(*id)).collect();
+            if is_ranked {
+                // Someone can have moved cards since Jira answered.
+                Bound::by_rank(&settings.rank_field, names).sort(&mut found, index);
+            }
+            found
+        }
         None => Vec::new(),
     };
     let mut reader = Reader::new(settings, view, index, names, &mut queries);
@@ -713,6 +795,7 @@ pub fn build(
         hidden_done,
         asks,
         spaces,
+        is_ranked,
     }
 }
 

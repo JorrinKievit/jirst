@@ -5,6 +5,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
+    edits::{Change, Place, StatusRef},
     model::{RefKind, Reference, WorkItem},
     store::{DbKey, Store, TIME_ZONE},
     sync::choose_spaces,
@@ -1116,4 +1117,111 @@ fn priority_levels() {
     // Their own icons.
     assert_eq!(levels(&[("1", ""), ("2", ""), ("3", "")]), [0, 2, 4]);
     assert_eq!(levels(&[("1", "")]), [2]);
+}
+
+#[test]
+fn ranked_boards() {
+    let by_priority = |id: &str| json!({"priority": {"id": id, "name": "x"}});
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, by_priority("5")),
+        item(2, TO_DO, TASK, by_priority("9")),
+        item(3, TO_DO, TASK, by_priority("5")),
+        item(4, TO_DO, SUBTASK, parent(1)),
+    ]);
+    let ranked = |s: &mut Setup, filter: Option<&str>| {
+        s.settings.filter = filter.map(String::from);
+        s.build().is_ranked
+    };
+    assert!(ranked(&mut s, Some("ORDER BY Rank")));
+    assert!(ranked(&mut s, Some("ORDER BY Rank ASC, key")));
+    assert!(!ranked(&mut s, Some("ORDER BY priority, Rank")));
+    assert!(!ranked(&mut s, Some("ORDER BY Rank DESC")));
+    assert!(!ranked(&mut s, Some("project = AB")));
+    // Only Jira can answer the first part, and Jirst can still read the order.
+    let asks = "assignee in membersOf(x) ORDER BY";
+    assert!(ranked(&mut s, Some(&format!("{asks} Rank"))));
+    assert!(!ranked(&mut s, Some(&format!("{asks} priority"))));
+    // A filter that Jira doesn't show us. The sub-task goes with its parent.
+    assert!(!ranked(&mut s, None));
+    s.answer("", &[1, 4, 2, 3]);
+    assert!(ranked(&mut s, None));
+    s.answer("", &[2, 1, 4, 3]);
+    assert!(!ranked(&mut s, None));
+}
+
+#[test]
+fn moved_since_jira_answered() {
+    let mut s = setup((1..=3).map(|id| item(id, TO_DO, TASK, json!({}))).collect());
+    s.settings.filter = None;
+    s.answer("", &[1, 2, 3]);
+    let change = Change::Rank {
+        field: RANK.into(),
+        place: Place::Before(1),
+        shown: "0|000000".into(),
+    };
+    let later = now() + Duration::seconds(5);
+    s.store.add_edit(3, change, later).unwrap();
+    s.index.reload(&s.store, &["AB-3".into()]).unwrap();
+    assert!(s.build().is_ranked);
+    assert_eq!(s.cards(), "3 1 2 |  |");
+}
+
+fn transition(id: &str, to: u64, has_form: bool) -> Transition {
+    let to = json!({"id": to.to_string(), "name": "x"});
+    Transition {
+        id: id.into(),
+        name: "x".into(),
+        to: StatusRef::of(&to).unwrap(),
+        has_form,
+        looped: false,
+    }
+}
+
+#[test]
+fn targets_per_status() {
+    let column = Column {
+        name: "Busy".into(),
+        statuses: [TO_DO, DOING, DONE].map(|id| id.to_string()).to_vec(),
+        min: None,
+        max: None,
+    };
+    let mut looped = transition("4", DONE, false);
+    looped.looped = true;
+    let all = [
+        transition("1", DOING, true),
+        transition("2", DOING, false),
+        transition("3", TO_DO, false),
+        looped,
+    ];
+    let found = |all: Option<&[Transition]>| -> Vec<Target> {
+        let found = targets(&column, all, &TO_DO.to_string());
+        assert_eq!(found[1].0, DOING.to_string());
+        found.into_iter().map(|(_, target)| target).collect()
+    };
+    let to = Target::Status {
+        transition: all[1].clone(),
+    };
+    assert_eq!(found(Some(&all)), [Target::Here, to, Target::NotAllowed]);
+    let unknown = [Target::Here, Target::Unknown, Target::Unknown];
+    assert_eq!(found(None), unknown);
+}
+
+#[test]
+fn finished_card_stays() {
+    let long_ago = json!({"updated": "2026-11-20T10:00:00.000+0000"});
+    let mut s = setup(vec![item(1, TO_DO, TASK, long_ago)]);
+    let status = |id: u64| {
+        let json = json!({"id": id.to_string(), "name": "x"});
+        StatusRef::of(&json).unwrap()
+    };
+    let change = Change::Status {
+        from: status(TO_DO),
+        to: status(DONE),
+        transition: "1".into(),
+        form: None,
+    };
+    let later = now() + Duration::seconds(5);
+    s.store.add_edit(1, change, later).unwrap();
+    s.index.reload(&s.store, &["AB-1".into()]).unwrap();
+    assert_eq!(s.cards(), "|  | 1");
 }

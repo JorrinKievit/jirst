@@ -42,12 +42,12 @@ use jirst_core::{
 };
 
 use crate::{
-    board::{BoardArea, BoardEvent, Step, board_url},
+    board::{BoardArea, BoardEvent, End, Step, board_url},
     edit::Editing,
     shortcuts::{
-        self, Assign, AssignToMe, CardMenu, Close, FirstRow, LastRow, NextCard, NextColumn,
-        OpenRow, PreviousCard, PreviousColumn, RowDown, RowUp, SIDEBAR, ShowShortcuts, StarBoard,
-        ToggleSidebar,
+        self, Assign, AssignToMe, CardMenu, Close, FirstRow, LastRow, MoveToBottom, MoveToTop,
+        NextCard, NextColumn, OpenRow, PreviousCard, PreviousColumn, RowDown, RowUp, SIDEBAR,
+        ShowShortcuts, StarBoard, ToggleSidebar,
     },
     theme::{ActiveRoles, ring},
     ui::{LONG_NAME, chosen, person, section},
@@ -313,6 +313,17 @@ impl Shell {
                     }
                 }
                 BoardEvent::Menu(item) => this.open_card_menu(*item, window, cx),
+                BoardEvent::AskMoves(item) => this.ask_moves(*item, cx),
+                BoardEvent::Dropped {
+                    item,
+                    transition,
+                    place,
+                } => this.drop_item(*item, transition.clone(), *place, window, cx),
+                BoardEvent::Say(text) => this.say(text.clone(), cx),
+                BoardEvent::LetGo(text) => {
+                    cx.stop_active_drag(window);
+                    this.say(text.clone(), cx);
+                }
                 // For the work item panel.
                 BoardEvent::Selected(_) => {}
             },
@@ -552,6 +563,15 @@ impl Shell {
 
     fn selected_item(&self, cx: &App) -> Option<u64> {
         self.board_area.read(cx).selected()
+    }
+
+    /// Moves the selected card to one end of its column.
+    fn rank(&mut self, to: End, cx: &mut Context<Self>) {
+        self.board_area.update(cx, |area, cx| {
+            if let Some(item) = area.selected() {
+                area.rank(item, to, cx);
+            }
+        });
     }
 
     fn step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
@@ -1192,6 +1212,8 @@ impl Render for Shell {
                     this.open_card_menu(item, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &MoveToTop, _, cx| this.rank(End::Top, cx)))
+            .on_action(cx.listener(|this, _: &MoveToBottom, _, cx| this.rank(End::Bottom, cx)))
             .child(div().flex_1().min_h_0().child(panels))
             .child(self.status_bar(cx))
             .children(self.floating(window, cx))

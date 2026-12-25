@@ -27,7 +27,8 @@ use crate::{
 };
 
 const UNDO: &str = "Undo your change";
-const UNKNOWN_OFFLINE: &str = "Jirst doesn't know where this can go yet, and there's no connection";
+pub(super) const UNKNOWN_OFFLINE: &str =
+    "Jirst doesn't know where this can go yet, and there's no connection";
 
 pub(super) fn status_of(item: &WorkItem) -> Option<StatusRef> {
     StatusRef::of(&item.fields["status"])
@@ -273,6 +274,16 @@ pub(super) fn menu(list: &Entity<ListState<Moves>>, cx: &App) -> AnyElement {
 }
 
 impl Shell {
+    /// The moves of a work item, when they are here.
+    pub(super) fn known_moves(&self, item: u64) -> Option<Vec<Transition>> {
+        // Those that are here belong to the status it had before someone else moved it.
+        if self.item_in_jira(item).as_ref().and_then(status_of) != self.status_in_jira(item) {
+            return None;
+        }
+        let store = self.copy.store.borrow();
+        store.as_ref()?.transitions(item).ok()?
+    }
+
     /// Opens the menu with the moves of a work item.
     pub fn choose_status(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
         let in_jira = self.status_in_jira(item);
@@ -280,13 +291,7 @@ impl Shell {
         let Some((in_jira, shown)) = in_jira.zip(shown) else {
             return;
         };
-        let known = {
-            let store = self.copy.store.borrow();
-            store.as_ref().and_then(|it| it.transitions(item).ok()?)
-        };
-        // The ones that are here belong to the status it had before someone else moved it.
-        let copied = self.item_in_jira(item).as_ref().and_then(status_of);
-        let known = known.filter(|_| copied.is_some_and(|it| it.id == in_jira.id));
+        let known = self.known_moves(item);
         let mut moves = Moves::new(cx.weak_entity(), item, in_jira, shown);
         let is_known = known.is_some();
         match known {

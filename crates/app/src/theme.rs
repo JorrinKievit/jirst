@@ -195,6 +195,23 @@ pub fn picture_edge(cx: &App) -> Hsla {
     ink.alpha(0.1)
 }
 
+/// Over something that can't be used right now. What is below still shows through.
+pub fn veil(cx: &App) -> Hsla {
+    cx.roles().page.alpha(0.6)
+}
+
+/// How strong a card or sub-task shows on the board while it is in the hand.
+pub const LEFT_BEHIND: f32 = 0.4;
+
+pub fn left_behind<E: Styled>(element: E) -> E {
+    element.opacity(LEFT_BEHIND)
+}
+
+/// Around what is only a copy or on its way out. 1 shows it as it is, 0 not at all.
+pub fn faded(strength: f32) -> Div {
+    div().opacity(strength)
+}
+
 /// Behind selected text.
 pub fn selection(cx: &App) -> Hsla {
     cx.theme().selection

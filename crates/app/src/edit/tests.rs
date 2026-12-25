@@ -1,3 +1,5 @@
+mod drag;
+
 use std::sync::Mutex;
 
 use chrono::{DateTime, Local, TimeDelta};

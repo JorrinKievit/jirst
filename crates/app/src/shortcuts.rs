@@ -33,6 +33,8 @@ actions!(
         Assign,
         AssignToMe,
         CardMenu,
+        MoveToTop,
+        MoveToBottom,
     ]
 );
 
@@ -194,6 +196,20 @@ pub fn shortcuts() -> &'static [Shortcut] {
             action: || Box::new(AssignToMe),
         },
         Shortcut {
+            name: "Move to top",
+            group: Board,
+            place: Place::Main,
+            keys: &["s t"],
+            action: || Box::new(MoveToTop),
+        },
+        Shortcut {
+            name: "Move to bottom",
+            group: Board,
+            place: Place::Main,
+            keys: &["s b"],
+            action: || Box::new(MoveToBottom),
+        },
+        Shortcut {
             name: "More actions for a card",
             group: Board,
             place: Place::Main,
@@ -223,6 +239,10 @@ fn context(place: Place, keys: &str) -> String {
     let in_menu = "PopoverContent || PopupMenu";
     let typing = format!("Input || {}", crate::editor::CONTEXT);
     match place {
+        // Only `S` is a key of the sidebar, and it would wait there for a second one.
+        Place::Main if keys.contains(' ') => {
+            format!("{window} && !({typing} || {in_menu} || {SIDEBAR})")
+        }
         Place::Main => format!("{window} && !({typing} || {in_menu})"),
         Place::AlsoWhileTyping => format!("{window} && !({in_menu})"),
         Place::Sidebar => format!("{window} > {SIDEBAR}"),

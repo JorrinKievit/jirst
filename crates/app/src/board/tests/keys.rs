@@ -386,6 +386,8 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Previous column: P or Left",
         "Assign: A",
         "Assign to me: I",
+        "Move to top: S then T",
+        "Move to bottom: S then B",
         "More actions for a card: Shift+F10",
     ];
     let editor = crate::editor::SHORTCUTS.len();

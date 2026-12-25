@@ -1,6 +1,7 @@
 //! The open board: its columns and cards, and what there is to say about them.
 
 pub mod card;
+mod drag;
 mod filters;
 mod lanes;
 mod moves;
@@ -21,9 +22,9 @@ use std::{
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, IntoElement, ListAlignment, ListOffset, ListState, MouseButton, Pixels, Render,
-    Role, ScrollHandle, SharedString, Stateful, Subscription, Task, Window,
+    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, IntoElement, ListAlignment, ListOffset, ListState, MouseButton, Pixels,
+    Render, Role, ScrollHandle, SharedString, Stateful, Subscription, Task, Window,
     assets::IconName,
     base::TestSupportExt,
     canvas,
@@ -43,7 +44,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     board::{self, Answers, Board, BoardSettings, BoardView, Filters, HideDone, Note, Swimlanes},
-    edits::{Change, Person, Place},
+    edits::{self, Change, Person, Transition},
     facts::{Fact, Facts, Index, Named},
     jql::Names,
     rank,
@@ -58,7 +59,8 @@ use crate::{
     theme::ActiveRoles,
     ui::{ColumnHeader, Limit, column, count_text, name},
 };
-use card::{Card, CardState};
+use card::{Card, CardState, InHand};
+pub use drag::End;
 pub use moves::Step;
 
 /// Changes come in bursts, and a large board takes a while to work out.
@@ -81,6 +83,18 @@ pub enum BoardEvent {
     Cards(Vec<u64>),
     /// Someone wants to do something with this work item.
     Menu(u64),
+    /// Where can this work item go? [`BoardArea::know_moves`] takes the answer.
+    AskMoves(u64),
+    /// Someone gave a work item another status, another place or both.
+    Dropped {
+        item: u64,
+        transition: Option<Transition>,
+        place: Option<edits::Place>,
+    },
+    /// Something to know about a drop.
+    Say(String),
+    /// The same, and the card can't stay in the hand.
+    LetGo(String),
 }
 
 /// Where a board is on the site.
@@ -311,6 +325,8 @@ pub struct BoardArea {
     marks: HashMap<u64, SharedString>,
     /// Where the selected card was drawn last.
     selected_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    dragging: drag::Dragging,
+    _looking_away: Subscription,
     _reading: Task<()>,
     _ticking: Task<()>,
     _typing: Subscription,
@@ -339,6 +355,11 @@ impl BoardArea {
                 if this.update(cx, |this, cx| this.refresh_soon(cx)).is_err() {
                     return;
                 }
+            }
+        });
+        let looking_away = cx.observe_window_activation(window, |this, window, cx| {
+            if this.is_dragging() && !window.is_window_active() {
+                this.put_down(window, cx);
             }
         });
         let focus = cx.focus_handle();
@@ -371,6 +392,8 @@ impl BoardArea {
             revealing: 0,
             marks: HashMap::new(),
             selected_bounds: Rc::default(),
+            dragging: drag::Dragging::default(),
+            _looking_away: looking_away,
             _reading: Task::ready(()),
             _ticking: ticking,
             _typing: typing,
@@ -414,6 +437,7 @@ impl BoardArea {
         }
         self.save_queries(cx);
         self.menu = None;
+        self.let_go();
         self.open = Some(Open {
             id: board_id.into(),
             is_stale: true,
@@ -438,6 +462,7 @@ impl BoardArea {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.save_queries(cx);
         self.menu = None;
+        self.let_go();
         if self.open.take().is_some() {
             cx.emit(BoardEvent::Watch(None));
             cx.notify();
@@ -491,9 +516,21 @@ impl BoardArea {
         }
     }
 
-    /// Shows what this person changed, without the rest that news from sync gets.
-    pub fn show_changes(&mut self, keys: impl Iterator<Item = String>, cx: &mut Context<Self>) {
-        self.changed.extend(keys);
+    /// Shows what this person changed, without the rest that news from sync gets. A newer choice
+    /// also changes what a dropped card waits for.
+    pub fn show_changes(
+        &mut self,
+        item: u64,
+        key: Option<String>,
+        change: Option<&Change>,
+        cx: &mut Context<Self>,
+    ) {
+        match change {
+            Some(Change::Status { .. }) => _ = self.moved(item),
+            Some(Change::Rank { .. }) => self.ranked(item),
+            _ => {}
+        }
+        self.changed.extend(key);
         self.refresh(cx);
     }
 
@@ -518,21 +555,21 @@ impl BoardArea {
     }
 
     /// The change that gives a work item a place in the order of the board.
-    pub fn rank_change(&self, item: u64, place: Place) -> Option<Change> {
+    pub fn rank_change(&self, item: u64, place: edits::Place) -> Option<Change> {
         let field = self.open.as_ref()?.settings.as_ref()?.rank_field.clone();
         let index = self.index.as_ref()?;
         let rank = |it: &Facts| match it.get(&field) {
             Some(Fact::Text(rank)) => Some(rank.to_string()),
             _ => None,
         };
-        let (Place::Before(next) | Place::After(next)) = place;
+        let (edits::Place::Before(next) | edits::Place::After(next)) = place;
         let next = rank(index.item(next)?)?;
         let others = index.iter().filter(|it| it.id != item).filter_map(rank);
         let shown = match place {
-            Place::Before(_) => {
+            edits::Place::Before(_) => {
                 rank::between(others.filter(|it| *it < next).max().as_deref(), Some(&next))
             }
-            Place::After(_) => {
+            edits::Place::After(_) => {
                 rank::between(Some(&next), others.filter(|it| *it > next).min().as_deref())
             }
         };
@@ -609,6 +646,9 @@ impl BoardArea {
 
     /// Brings the index and the open board up to date with the local copy.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.holds_back(cx) {
+            return;
+        }
         match self.try_refresh(cx) {
             Err(error) => self.unreadable = Some(error.to_string()),
             // Without the index there is nothing to show, so its error stays.
@@ -639,17 +679,24 @@ impl BoardArea {
                 self.names_are_stale = false;
             }
         }
-        let Some(open) = &mut self.open else {
+        let Some(mut open) = self.open.take() else {
             return Ok(());
         };
+        self.show_board(&mut open, cx);
+        self.open = Some(open);
+        Ok(())
+    }
+
+    fn show_board(&self, open: &mut Open, cx: &mut Context<Self>) {
         let (mut asks, mut spaces) = (Vec::new(), Vec::new());
         if let Some(settings) = &open.settings {
             let (Some(index), Some(names)) = (&self.index, &self.names) else {
                 // Not telling sync yet: it deletes the answers to queries that nobody asks.
-                return Ok(());
+                return;
             };
             let now = (self.clock)();
-            let board = board::build(settings, &open.view, index, names, &open.answers, now);
+            let mut board = board::build(settings, &open.view, index, names, &open.answers, now);
+            self.put_waiting(&open.id, &mut board);
             (asks, spaces) = (board.asks.clone(), board.spaces.clone());
             // Without swimlanes there is one lane, or none.
             let columns = match (open.view.swimlanes, board.lanes.as_slice()) {
@@ -688,7 +735,6 @@ impl BoardArea {
             open.watched = Some(watch.clone());
             cx.emit(BoardEvent::Watch(Some(watch)));
         }
-        Ok(())
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -1197,6 +1243,8 @@ impl BoardArea {
         let open = self.open.as_ref()?;
         let (is_collapsed, header) = self.column_header(at, cx)?;
         let trough = sized(column(cx), is_collapsed).id(("column", at));
+        let drew = self.drew_trough(0, at);
+        let trough = trough.on_prepaint(move |bounds, _, _| drew(bounds));
         let trough = trough.h_full().child(header);
         if is_collapsed {
             let trough = self.opens_column(trough, at, cx);
@@ -1293,6 +1341,7 @@ impl BoardArea {
             .on_menu(cx.listener(move |_, subtask: &Option<u64>, _, cx| {
                 cx.emit(BoardEvent::Menu(subtask.unwrap_or(id)));
             }))
+            .grip(self.grip(id, cx))
             .focused(is_selected && self.has_ring)
             .colour(card.colour)
             .expanded(open.expanded.contains(&id))
@@ -1310,14 +1359,16 @@ impl BoardArea {
                 this.select(Some(*id), cx);
                 this.focus.focus(window, cx);
             }));
-        let bounds = self.selected_bounds.clone();
-        div()
-            .pb_1p5()
-            .when(is_selected, |row| {
-                row.on_prepaint(move |at, _, _| bounds.set(Some(at)))
-            })
-            .child(card)
-            .into_any_element()
+        let bounds = is_selected.then(|| self.selected_bounds.clone());
+        let drew = self.drew_card(id);
+        let card = crate::theme::faded(self.strength(id)).child(card);
+        let card = card.on_prepaint(move |at, _, _| {
+            drew(at);
+            if let Some(bounds) = &bounds {
+                bounds.set(Some(at));
+            }
+        });
+        div().pb_1p5().child(card).into_any_element()
     }
 }
 
@@ -1363,6 +1414,9 @@ impl Render for BoardArea {
         }
         self.had_focus = has_focus;
         let has_cards = nothing.is_none();
+        // With what the last frame drew, so before the columns are drawn again.
+        let drag_layer = self.drag_layer(window, cx);
+        let drew_body = self.drew_body();
         let body = match nothing {
             Some(nothing) => Some(self.empty(nothing, cx)),
             None => self.columns(cx),
@@ -1398,7 +1452,13 @@ impl Render for BoardArea {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .on_prepaint(move |bounds, _, _| drew_body(bounds))
+            .on_drag_move(cx.listener(|this, _: &DragMoveEvent<InHand>, window, cx| {
+                this.drag_moves(window, cx);
+            }))
+            .on_drop(cx.listener(|this, _: &InHand, window, cx| this.drop_card(window, cx)))
             .children(body)
+            .children(drag_layer)
             .children(ring)
             .children(check);
         v_flex()

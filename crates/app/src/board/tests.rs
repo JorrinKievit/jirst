@@ -53,7 +53,7 @@ pub(crate) fn item(id: u64, status: usize, fields: Value) -> WorkItem {
     }
 }
 
-fn subtask(id: u64, parent: u64, status: usize) -> WorkItem {
+pub(crate) fn subtask(id: u64, parent: u64, status: usize) -> WorkItem {
     let parent = json!({"id": parent.to_string(), "key": format!("AB-{parent}")});
     let kind = json!({"id": "13", "name": "Sub-task"});
     item(id, status, json!({"parent": parent, "issuetype": kind}))
@@ -89,7 +89,7 @@ pub(crate) fn settings(id: &str) -> BoardSettings {
 pub(crate) fn lists(store: &mut Store) {
     let rank = "com.pyxis.greenhopper.jira:gh-lexo-rank";
     let field = |id: &str, name: &str, custom: &str| json!({"id": id, "name": name, "clauseNames": [name], "schema": {"custom": custom}});
-    let status = |id: usize, category: &str| json!({"id": id.to_string(), "name": "x", "statusCategory": {"key": category}});
+    let status = |id: usize, category: &str| json!({"id": id.to_string(), "name": (["To do", "Doing", "Done"][id]), "statusCategory": {"key": category}});
     let kind = |id: &str, name: &str, level: i64| json!({"id": id, "name": name, "subtask": level < 0, "hierarchyLevel": level});
     let icon = |id: &str, icon: &str| json!({"id": id, "name": "x", "iconUrl": icon});
     for (kind, all) in [
@@ -1005,7 +1005,7 @@ fn view(app: &mut TestApp) -> BoardView {
         .read(|cx| area.read(cx).open.as_ref().unwrap().view.clone())
 }
 
-fn change_view(app: &mut TestApp, change: impl FnOnce(&mut BoardView)) {
+pub(crate) fn change_view(app: &mut TestApp, change: impl FnOnce(&mut BoardView)) {
     area(app).update(app.cx, |area, cx| area.change_view(change, cx));
     app.settle();
 }

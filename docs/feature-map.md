@@ -54,8 +54,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F020 | Assignee, epic, label and work type filters | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/show-or-hide-issues-on-your-board/) |
 | F021 | Swimlanes, including JQL | 1 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-swimlanes/) |
 | F022 | Card colours | 1 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
-| F023 | Drag to another status | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/transition-an-issue/) |
-| F024 | Drag to change rank | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/rank-an-issue/) |
+| F023 | Drag to another status | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/transition-an-issue/) |
+| F024 | Drag to change rank | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/rank-an-issue/) |
 | F025 | Extra fields on cards | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
 | F026 | Card covers | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-card-covers/) |
 | F027 | Days in column | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |

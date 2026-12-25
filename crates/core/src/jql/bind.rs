@@ -199,6 +199,11 @@ impl Names {
         })
     }
 
+    /// What the screen calls a status.
+    pub fn status_name(&self, id: &str) -> Option<&str> {
+        Some(&self.statuses.by_id(id)?.shown)
+    }
+
     /// Whether Jira counts this status as done.
     pub fn is_done(&self, status: &str) -> bool {
         self.statuses.by_id(status).is_some_and(is_done)
@@ -530,6 +535,34 @@ impl Query {
         });
         let order = order.collect::<Result<_, _>>()?;
         Ok(Bound { condition, order })
+    }
+
+    /// Whether it goes by rank before anything else, also when only Jira can answer the rest.
+    pub(crate) fn is_by_rank(&self, names: &Names) -> bool {
+        let first = self.order.first();
+        first.is_some_and(|order| {
+            let kind = names.field(&order.field).map(|(_, kind)| kind);
+            kind == Some(Kind::Rank) && order.descending != Some(true)
+        })
+    }
+}
+
+impl Bound {
+    /// Finds everything, in the order of this field with ranks.
+    pub(crate) fn by_rank(field: &str, names: &Names) -> Bound {
+        let types = names.work_types.all.iter().filter(|it| is_subtask(it));
+        let by = SortBy::Rank {
+            field: field.into(),
+            subtask_types: types.map(|it| it.id.clone()).collect(),
+        };
+        Bound {
+            condition: Condition::All(Vec::new()),
+            order: vec![(by, false)],
+        }
+    }
+
+    pub(crate) fn is_by_rank(&self) -> bool {
+        matches!(self.order.first(), Some((SortBy::Rank { .. }, false)))
     }
 }
 

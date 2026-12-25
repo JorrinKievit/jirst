@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Bounds, ClickEvent, ElementId, FontWeight, IntoElement, MouseButton, Pixels, RenderOnce,
-    Role, SharedString, Window,
+    App, Bounds, ClickEvent, Context, ElementId, Entity, FontWeight, IntoElement, MouseButton,
+    Pixels, Point, Render, RenderOnce, Role, SharedString, Window,
     assets::IconName,
     base::TestSupportExt,
     canvas,
@@ -161,6 +161,52 @@ pub struct Card {
     on_click: Option<Act<ClickEvent>>,
     on_expand: Option<Act<ClickEvent>>,
     on_subtask: Option<Act<u64>>,
+    grip: Option<Grip>,
+}
+
+type Lift = dyn Fn(Option<u64>, Point<Pixels>, &mut Window, &mut App) -> Entity<Carried>;
+
+/// What makes a card something you can pick up.
+#[derive(Clone)]
+pub struct Grip {
+    /// Takes the card, or the sub-task with this id, in the hand.
+    pub lift: Rc<Lift>,
+    /// Where a sub-task was drawn.
+    pub drawn: Rc<dyn Fn(u64, Bounds<Pixels>)>,
+    /// What is in the hand now.
+    pub held: Option<u64>,
+}
+
+/// The value of a drag. What is in the hand is in the board area.
+pub struct InHand;
+
+/// A card while it is in the hand.
+pub struct Carried {
+    /// `None` when it went just before someone took it.
+    pub content: Option<CardContent>,
+    /// As high as the one on the board, so the pointer keeps it where it took it.
+    pub is_expanded: bool,
+    pub colour: Option<CardColour>,
+    pub width: Pixels,
+}
+
+impl Render for Carried {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let card = self.content.clone().map(|content| {
+            // The pointer is always on this card, and its key would light up as a link.
+            let content = CardContent {
+                href: None,
+                ..content
+            };
+            let card = Card::new(content).state(CardState::Lifted);
+            card.colour(self.colour).expanded(self.is_expanded)
+        });
+        // GPUI draws this outside the window's own view, so it doesn't inherit the colour.
+        div()
+            .w(self.width)
+            .text_color(cx.roles().text)
+            .children(card)
+    }
 }
 
 impl Card {
@@ -178,7 +224,14 @@ impl Card {
             on_click: None,
             on_expand: None,
             on_subtask: None,
+            grip: None,
         }
+    }
+
+    /// Lets people drag the card and the sub-tasks in it.
+    pub fn grip(mut self, grip: Grip) -> Card {
+        self.grip = Some(grip);
+        self
     }
 
     pub fn state(mut self, state: CardState) -> Card {
@@ -250,6 +303,7 @@ fn subtasks(
     on_expand: Option<Act<ClickEvent>>,
     on_subtask: Option<Act<u64>>,
     on_menu: Option<Act<Option<u64>>>,
+    grip: Option<Grip>,
     cx: &App,
 ) -> impl IntoElement {
     let roles = cx.roles();
@@ -283,6 +337,7 @@ fn subtasks(
         is_current,
         on_click: on_subtask.clone(),
         on_menu: on_menu.clone(),
+        grip: grip.clone(),
     });
     v_flex()
         // The text of the button lines up with the rest of the card.
@@ -307,6 +362,7 @@ struct SubtaskRow {
     is_current: bool,
     on_click: Option<Act<u64>>,
     on_menu: Option<Act<Option<u64>>>,
+    grip: Option<Grip>,
 }
 
 impl RenderOnce for SubtaskRow {
@@ -321,7 +377,11 @@ impl RenderOnce for SubtaskRow {
         // It can be below the edge of the view when Tab gets here.
         let follow = {
             let focus = focus.clone();
+            let drawn = self.grip.as_ref().map(|grip| grip.drawn.clone());
             let follow = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                if let Some(drawn) = &drawn {
+                    drawn(subtask.id, bounds);
+                }
                 let is_focused = focus.is_focused(window);
                 let had_focus = had_focus.update(cx, |had, _| std::mem::replace(had, is_focused));
                 if is_focused && !had_focus {
@@ -387,6 +447,12 @@ impl RenderOnce for SubtaskRow {
             )
             .when_some(self.on_click, |row, act| {
                 row.on_click(move |_, window, cx| act(&subtask.id, window, cx))
+            })
+            .when_some(self.grip, |row, grip| {
+                let row = row.when(grip.held == Some(subtask.id), crate::theme::left_behind);
+                row.on_drag(InHand, move |_, at, window, cx| {
+                    (grip.lift)(Some(subtask.id), at, window, cx)
+                })
             })
             .child(follow)
             .children(ring)
@@ -458,7 +524,11 @@ impl RenderOnce for Card {
             .child(key);
         let key_text = div().id("key").min_w_0().child(key_text).test_support();
         v_flex()
-            .id(self.id.clone())
+            // The card that stays on the board while this one is in the hand has that id.
+            .id(match state {
+                CardState::Lifted => "lifted".into(),
+                _ => self.id,
+            })
             .role(Role::ListItem)
             .aria_label(label)
             .aria_description(description.join(", "))
@@ -511,6 +581,7 @@ impl RenderOnce for Card {
                     expand,
                     open,
                     self.on_menu.clone(),
+                    self.grip.clone(),
                     cx,
                 ))
             })
@@ -546,6 +617,11 @@ impl RenderOnce for Card {
             )
             .when_some(self.on_click, |card, act| {
                 card.on_click(move |click, window, cx| act(click, window, cx))
+            })
+            .when_some(self.grip, |card, grip| {
+                card.on_drag(InHand, move |_, at, window, cx| {
+                    (grip.lift)(None, at, window, cx)
+                })
             })
             .when_some(self.on_menu, |card, act| {
                 let is_current = has_selected || state == CardState::Open;

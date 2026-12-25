@@ -39,9 +39,9 @@ use jirst_core::{
 };
 use serde_json::{Value, json};
 
-use super::{ask, assignee, assignee::People, pending::clamped, status, why};
+use super::{ask, assignee, assignee::People, pending::clamped, status, status_change, why};
 use crate::{
-    board::card::browse_url,
+    board::{BoardArea, card::browse_url},
     shell::Shell,
     theme::ActiveRoles,
     ui::{name as cut_off, person, problem, wrong, wrong_control},
@@ -507,8 +507,10 @@ impl Shell {
         view.update(cx, |form, cx| {
             form.ask(self.editing.questions.clone(), window, cx);
         });
+        let area = self.board_area.downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let (form, closing) = (view.clone(), view.clone());
+            let (area, leaving) = (area.clone(), area.clone());
             dialog
                 .bg(cx.roles().menu)
                 .title(title.clone())
@@ -519,7 +521,7 @@ impl Shell {
                 .on_cancel(move |_, window, cx| {
                     let is_changed = closing.read(cx).is_changed(cx);
                     if is_changed {
-                        ask_close(window, cx);
+                        ask_close(item, leaving.clone(), window, cx);
                     }
                     !is_changed
                 })
@@ -528,14 +530,18 @@ impl Shell {
                     // It closes itself when it is saved.
                     false
                 })
+                .on_close(move |_, _, cx| {
+                    let _ = area.update(cx, |area, cx| area.put_back(item, cx));
+                })
                 .child(view.clone())
         });
     }
 }
 
 /// Before a form goes that someone filled in.
-fn ask_close(window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, |dialog, _, cx| {
+fn ask_close(item: u64, area: WeakEntity<BoardArea>, window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, move |dialog, _, cx| {
+        let area = area.clone();
         let buttons = DialogButtonProps::default()
             .ok_text("Discard")
             .ok_variant(ButtonVariant::Danger);
@@ -545,8 +551,9 @@ fn ask_close(window: &mut Window, cx: &mut App) {
             .title("Discard what you filled in?")
             .button_props(buttons)
             .show_cancel(true)
-            .on_ok(|_, window, cx| {
+            .on_ok(move |_, window, cx| {
                 window.close_all_dialogs(cx);
+                let _ = area.update(cx, |area, cx| area.put_back(item, cx));
                 false
             })
     });
@@ -1072,7 +1079,7 @@ impl Shell {
             None => return Err("Jirst is closing".into()),
         };
         done.map_err(|error| error.to_string())?;
-        self.edited(edit.item, cx);
+        self.edited(edit.item, status_change(edit), cx);
         Ok(())
     }
 }
@@ -1144,7 +1151,13 @@ impl Render for MoveForm {
         let cancel = Button::new("cancel")
             .label("Cancel")
             .track_focus(&self.cancel)
-            .on_click(|_, window, cx| window.close_dialog(cx));
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.close_dialog(cx);
+                let _ = this.shell.update(cx, |shell, cx| {
+                    let area = &shell.board_area;
+                    area.update(cx, |area, cx| area.put_back(this.item, cx));
+                });
+            }));
         let again = Button::new("ask-again")
             .label("Try again")
             .on_click(cx.listener(|this, _, window, cx| {

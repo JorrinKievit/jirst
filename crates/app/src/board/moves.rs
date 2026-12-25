@@ -25,20 +25,20 @@ pub enum Step {
 
 /// Where a card is on a board. Without swimlanes everything is in lane 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Place {
-    lane: usize,
-    column: usize,
+pub(super) struct Place {
+    pub lane: usize,
+    pub column: usize,
     /// In its cell, from the top.
-    at: usize,
+    pub at: usize,
 }
 
-fn cell(board: &Board, lane: usize, column: usize) -> &[board::Card] {
+pub(super) fn cell(board: &Board, lane: usize, column: usize) -> &[board::Card] {
     let cell = board.lanes.get(lane).and_then(|it| it.cells.get(column));
     cell.map_or(&[], Vec::as_slice)
 }
 
 /// The card of this work item, or the one it is a sub-task in.
-fn place_of(board: &Board, id: u64) -> Option<Place> {
+pub(super) fn place_of(board: &Board, id: u64) -> Option<Place> {
     for (lane, all) in board.lanes.iter().enumerate() {
         for (column, cards) in all.cells.iter().enumerate() {
             let is_it = |card: &board::Card| card.id == id || card.subtasks.contains(&id);
@@ -419,6 +419,7 @@ mod tests {
             hidden_done: 0,
             asks: Vec::new(),
             spaces: Vec::new(),
+            is_ranked: true,
         }
     }
 

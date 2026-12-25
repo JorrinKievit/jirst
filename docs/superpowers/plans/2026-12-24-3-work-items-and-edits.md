@@ -570,16 +570,33 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-touch-and-acc
 
 ```rust
 // core board.rs
-pub fn is_ranked(settings: &BoardSettings, answers: &Answers, index: &Index) -> bool;
-pub enum Target { Status { transition: Transition }, NotAllowed, Unknown }
+pub fn is_ranked(settings: &BoardSettings, answers: &Answers, index: &Index, names: &Names, now: DateTime<Utc>) -> bool;   // also in Board::is_ranked
+pub enum Target { Here, Status { transition: Transition }, NotAllowed, Unknown }
 pub fn targets(column: &Column, transitions: Option<&[Transition]>, now_in: &str) -> Vec<(String, Target)>;   // per status of the column
 // app board.rs
-impl BoardArea { pub fn rank_selected(&mut self, to: End, cx: &mut Context<Self>); }     // End::Top, End::Bottom
+impl BoardArea {
+    pub fn place_at(&self, item: u64, to: End) -> Option<Place>;     // End::Top, End::Bottom. None when it is there, or without ranking
+    pub fn rank(&mut self, item: u64, to: End, cx: &mut Context<Self>);
+}
+// app edit/drop.rs, on Shell
+pub(crate) fn drop_item(&mut self, item: u64, transition: Option<Transition>, place: Option<Place>, window: &mut Window, cx: &mut Context<Self>);
 ```
+
+**As built:**
+- The board only says what a drop means, with `BoardEvent::Dropped`. `Shell::drop_item` saves it, so a drop does the same as the menu.
+- When Jira answers the board's filter, the answer is older than someone's own moves. So `build` sorts such a board by rank itself when `is_ranked`. It compares only work items that nobody changed since the answer.
+- While a card is in the hand, news from sync waits (`BoardArea::holds_back`). A dropped card that waits for Jira's answer or a form shows in its new column (`Waiting`).
+- "All sub-tasks are done" is asked after every move that finishes the last one, also from the menu: `Shell::save_edit` sees them all.
+- A sub-task ranks only with its siblings, and other cards only with cards that aren't sub-tasks, because Jira keeps a sub-task with its parent.
+- In the card of its parent a sub-task is where it was, on every board. GPUI starts a drag after 2 pixels, so a sloppy click there must not change its status.
+- When no card of a column is in view, such as below a short column in a swimlane, a drop changes only the status. Without a line, nobody can see which rank it would get.
+- A newer choice, or taking the card again, cancels a drop that still waits for Jira's answer.
+- No board of the test site has a column with several statuses, so only tests have shown the split column.
+- "Move to top" and "Move to bottom" go to the ends of the column in the card's own swimlane.
 
 Skills: `emil-gestures`, `emil-interaction-details`, `emil-interrupt-ui`, `emil-performance`.
 
-- [ ] **Step 1: Write the failing core tests**
+- [x] **Step 1: Write the failing core tests**
 
 | Test | Asserts |
 |---|---|
@@ -587,7 +604,7 @@ Skills: `emil-gestures`, `emil-interaction-details`, `emil-interrupt-ui`, `emil-
 | `targets_per_status` | statuses that the workflow doesn't allow are `NotAllowed`; two transitions to one status give the one without a form; the status the card has now needs no transition |
 | `finished_card_stays` | a card last changed a month ago with a status edit to done is on the board |
 
-- [ ] **Step 2: Write the failing screen tests**
+- [x] **Step 2: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -595,7 +612,7 @@ Skills: `emil-gestures`, `emil-interaction-details`, `emil-interrupt-ui`, `emil-
 | `column_with_two_statuses` | splits in a part per status while a card is over it; parts that aren't allowed say so and don't accept it |
 | `drop_with_a_rank` | dropped between two cards in a column with one status: a status and a rank edit, with `Place` next to a visible neighbour; the same place gives no edit; in a split column the rank stays |
 | `no_ranking_here` | on a board that isn't ranked, dropping in the same column does nothing, and the column says "Ordered by the board's filter" |
-| `unknown_transitions` | the drag starts, the columns say "Asking Jira…" and then show what is allowed; dropped before the answer, the card waits there until it comes; offline it goes back with "Jirst doesn't know where this can go yet, and there's no connection" |
+| `unknown_transitions` | the drag starts, the column under the pointer says "Asking Jira…", and then all show what is allowed; dropped before the answer, the card waits there until it comes; offline it goes back with "Jirst doesn't know where this can go yet, and there's no connection" |
 | `form_while_dropping` | the card stays in the new column behind the form; Cancel puts it back |
 | `other_lane` | a drop in another swimlane changes only status and rank; the card then goes back to its own lane, and a message says what decides the lane |
 | `sub_task` | a sub-task in its parent's card can be dragged to a status; it ranks only between its siblings |
@@ -605,13 +622,20 @@ Skills: `emil-gestures`, `emil-interaction-details`, `emil-interrupt-ui`, `emil-
 | `escape_puts_it_back` | also when the window loses focus |
 | `top_and_bottom` | "Move to top" and "Move to bottom" in the card's menu, for the cards of its column that show |
 
-- [ ] **Step 3: Build it.** Give `open_cards` the first 1,000 cards after a build, when they changed. Cards follow the pointer without delay and don't tilt. Give the column under the pointer a clear outline and show the drop place as a line, so nothing else moves while dragging. Every drag can also be done with the card's menu: "Change status" and "Move to top" or "Move to bottom".
+- [x] **Step 3: Build it.** Give `open_cards` the first 1,000 cards after a build, when they changed. Cards follow the pointer without delay and don't tilt. Give the column under the pointer a clear outline and show the drop place as a line, so nothing else moves while dragging. Every drag can also be done with the card's menu: "Change status" and "Move to top" or "Move to bottom".
 
-- [ ] **Step 4: Try it on Windows** on all boards of the test site, and with `make_site` with 10,000 cards. Compare the rank with what Jira's API gives afterwards.
+- [x] **Step 4: Try it on Windows** on all boards of the test site, and with `make_site` with 10,000 cards. Compare the rank with what Jira's API gives afterwards.
 
-- [ ] **Step 5: Measure.** `JIRST_TIMING=1` also prints the slowest frame and the number of frames over 16.7 ms per drag. Write the debug numbers here.
+- [x] **Step 5: Measure.** `JIRST_TIMING=1` also prints the slowest frame and the number of frames over 16.7 ms per drag. Write the debug numbers here.
 
-- [ ] **Step 6: Commit:** `feat: drag cards`. Set F023 and F024 to `done`.
+  Debug build on Windows, 1400 by 1000 at 200%, while other builds used the computer. The time is from the board's render to its paint. The 10,000 cards made every frame slower, and no frame stayed under 16.7 ms in either. The release build decides whether the target is met, at the end of the part.
+
+  | Board | Slowest frame of a drag | Frames over 16.7 ms |
+  |---|---|---|
+  | BTWO, 15 cards | 84-104 ms | all |
+  | `make_site`, 10,000 cards | 170-196 ms | all |
+
+- [x] **Step 6: Commit:** `feat: drag cards`. Set F023 and F024 to `done`.
 
 ---
 

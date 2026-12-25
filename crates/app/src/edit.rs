@@ -3,6 +3,7 @@
 //! they all do the same.
 
 mod assignee;
+mod drop;
 mod form;
 mod pending;
 mod status;
@@ -36,7 +37,11 @@ use jirst_core::{
 };
 use serde_json::Value;
 
-use crate::{board::card::browse_url, shell::Shell, theme::ActiveRoles};
+use crate::{
+    board::{End, card::browse_url},
+    shell::Shell,
+    theme::ActiveRoles,
+};
 use assignee::People;
 use status::Moves;
 
@@ -132,6 +137,11 @@ fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// An older edit that is sent or taken back now says nothing about a newer rank.
+fn status_change(edit: &Edit) -> Option<&Change> {
+    Some(&edit.change).filter(|change| matches!(change, Change::Status { .. }))
+}
+
 impl Shell {
     /// Saves a change, shows it and sends it. `false` when it couldn't be saved. Then a message
     /// says why.
@@ -158,6 +168,8 @@ impl Shell {
         comment: Option<Value>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let closes = drop::closes(&change);
+        let newest = change.clone();
         let saved = match self.copy.store.borrow_mut().as_mut() {
             Some(store) => store
                 .add_move(item, change, comment, Utc::now())
@@ -165,16 +177,20 @@ impl Shell {
             None => Err("Jirst is closing".into()),
         };
         saved?;
-        self.edited(item, cx);
+        self.edited(item, Some(&newest), cx);
+        if let Some(to) = closes {
+            self.offer_parent(item, to, cx);
+        }
         Ok(())
     }
 
-    /// Shows what changed, and has sync look at the edits.
-    fn edited(&mut self, item: u64, cx: &mut Context<Self>) {
+    /// Shows what changed, and has sync look at the edits. `change` when a dropped card that still
+    /// waits for Jira has to know about it.
+    fn edited(&mut self, item: u64, change: Option<&Change>, cx: &mut Context<Self>) {
         self.read_edits(cx);
         let key = self.item(item).map(|item| item.key);
         self.board_area
-            .update(cx, |area, cx| area.show_changes(key.into_iter(), cx));
+            .update(cx, |area, cx| area.show_changes(item, key, change, cx));
         if let Some(sync) = &self.sync {
             sync.send(Command::Send);
         }
@@ -420,6 +436,10 @@ impl Shell {
             .and_then(|it| Person::of(&it.fields["assignee"]));
         let is_mine = now.is_some_and(|it| it.id == self.me().id);
         let url = browse_url(&self.session().credentials.site, &key);
+        let area = self.board_area.read(cx);
+        let ends = [("Move to top", End::Top), ("Move to bottom", End::Bottom)];
+        let ends = ends.map(|(name, end)| (name, end, area.place_at(item, end).is_some()));
+        let area = self.board_area.downgrade();
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
             type Act = fn(&mut Shell, u64, &mut Window, &mut Context<Shell>);
             let entry = |name: &'static str, act: Act| {
@@ -438,6 +458,16 @@ impl Shell {
                 .item(entry("Change status", Shell::choose_status))
                 .item(entry("Assign", Shell::choose_assignee))
                 .item(entry("Assign to me", to_me).disabled(is_mine))
+                .when(ends.iter().any(|(.., can)| *can), |menu| {
+                    let ends = ends.into_iter().map(|(name, end, can)| {
+                        let area = area.clone();
+                        let entry = PopupMenuItem::new(name).disabled(!can);
+                        entry.on_click(move |_, _, cx| {
+                            let _ = area.update(cx, |area, cx| area.rank(item, end, cx));
+                        })
+                    });
+                    ends.fold(menu.separator(), |menu, end| menu.item(end))
+                })
                 .separator()
                 .item(PopupMenuItem::link("Open in browser", url.to_string()))
         });
