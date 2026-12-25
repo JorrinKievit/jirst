@@ -36,6 +36,7 @@ use crate::{
     assets::LOGO,
     board::card::{Card, CardContent, CardState, Subtask},
     editor,
+    jql_editor::{JqlEditor, sample},
     panel::rich_text::{Around, Open, Picture, RichText},
     sample::{PEOPLE, SampleBoard},
     sample_charts::SampleCharts,
@@ -55,17 +56,19 @@ enum Page {
     Components,
     RichText,
     Editor,
+    Jql,
     Charts,
     Board,
 }
 
-const PAGES: [(Page, &str); 8] = [
+const PAGES: [(Page, &str); 9] = [
     (Page::Colors, "Colours"),
     (Page::Type, "Type"),
     (Page::Shape, "Shape, motion and icons"),
     (Page::Components, "Components"),
     (Page::RichText, "Rich text"),
     (Page::Editor, "Editor"),
+    (Page::Jql, "JQL editor"),
     (Page::Charts, "Charts"),
     (Page::Board, "Board"),
 ];
@@ -80,6 +83,8 @@ pub struct Gallery {
     page: Page,
     board: Entity<SampleBoard>,
     pub editor: Entity<editor::RichText>,
+    /// Short, long, with a mistake and empty.
+    queries: [Entity<JqlEditor>; 4],
     /// Usual rich text, and the worst there can be.
     documents: [Rc<[Block]>; 2],
     around: Rc<Around>,
@@ -108,6 +113,19 @@ impl Gallery {
         });
         let opened = cx.new(|_| SharedString::from("Nothing pressed yet"));
         cx.observe(&opened, |_, _, cx| cx.notify()).detach();
+        let queries = [
+            "status = Done AND assignee = currentUser() ORDER BY created DESC".to_string(),
+            format!(
+                "project = FERRY AND (assignee in ({}, membersOf(\"harbour desk\")) OR labels is \
+                 EMPTY)\nAND status was not in (Done, \"To do\") AND created >= -7d\n\
+                 ORDER BY priority, created",
+                sample::SOMEONE
+            ),
+            "status = Done assignee = nobody".into(),
+            String::new(),
+        ];
+        let queries = queries
+            .map(|jql| cx.new(|cx| JqlEditor::new(&jql, sample::Sample::default(), window, cx)));
         let mut input = |value: &'static str| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -126,6 +144,7 @@ impl Gallery {
                 adf::read(&document).into()
             }),
             around: around.clone(),
+            queries,
             worst: false,
             opened,
             _appearance: appearance,
@@ -361,6 +380,26 @@ impl Gallery {
             .gap_4()
             .child(h_flex().gap_1().children(choices).child(opened.ml_4()))
             .child(h_flex().items_start().gap_6().children(sizes))
+    }
+
+    fn jql(&self, cx: &mut Context<Self>) -> Div {
+        let [short, long, mistake, empty] = &self.queries;
+        let all = [
+            ("In a panel", 288., short),
+            ("Several lines", 680., long),
+            ("With a mistake", 680., mistake),
+            ("Empty. Type in it", 680., empty),
+        ];
+        let all = all.map(|(name, width, editor)| {
+            let wrong = editor.read(cx).wrong().map(String::from);
+            let wrong = wrong.map(|text| {
+                let line = div().text_xs().text_color(cx.roles().danger);
+                line.child(text)
+            });
+            let editor = v_flex().gap_1().child(editor.clone()).children(wrong);
+            cell(name, cx).w(px(width)).child(editor)
+        });
+        v_flex().gap_8().children(all)
     }
 
     fn components(&self, cx: &mut Context<Self>) -> Div {
@@ -807,6 +846,7 @@ impl Render for Gallery {
                     Page::Type => self.text_styles(cx),
                     Page::Shape => self.shape(cx),
                     Page::RichText => self.rich_text(cx),
+                    Page::Jql => self.jql(cx),
                     _ => self.components(cx),
                 };
                 div()

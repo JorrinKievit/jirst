@@ -7,6 +7,7 @@ mod charts;
 mod edit;
 mod editor;
 mod gallery;
+mod jql_editor;
 mod panel;
 mod sample;
 mod sample_charts;
@@ -585,6 +586,7 @@ fn main() {
             theme::init(cx);
             shortcuts::init(cx);
             editor::init(cx);
+            jql_editor::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -637,6 +639,7 @@ fn show_gallery() {
             gpui_kit::init(cx);
             theme::init(cx);
             editor::init(cx);
+            jql_editor::init(cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
                 ..WindowOptions::default()

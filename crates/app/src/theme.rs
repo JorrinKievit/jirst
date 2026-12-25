@@ -54,7 +54,7 @@ roles! {
     selected: (0.925, 0.035, 205.), (0.32, 0.05, 205.);
 
     text: (0.24, 0.015, 215.), (0.94, 0.005, 215.);
-    text_muted: (0.48, 0.018, 215.), (0.74, 0.012, 215.);
+    text_muted: (0.48, 0.018, 215.), (0.755, 0.012, 215.);
     line: (0.90, 0.006, 215.), (0.32, 0.011, 215.);
     line_input: (0.61, 0.015, 215.), (0.615, 0.014, 215.);
 
@@ -210,6 +210,11 @@ pub fn left_behind<E: Styled>(element: E) -> E {
 /// Around what is only a copy or on its way out. 1 shows it as it is, 0 not at all.
 pub fn faded(strength: f32) -> Div {
     div().opacity(strength)
+}
+
+/// Behind the text of an input, as GPUI Kit draws it. See-through in dark.
+pub fn input_background(cx: &App) -> Hsla {
+    cx.theme().input_background()
 }
 
 /// Behind selected text.

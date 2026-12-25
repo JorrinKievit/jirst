@@ -1,6 +1,9 @@
 //! What can come next in a query, while someone types it.
 
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -10,7 +13,7 @@ use crate::{
     jql::{
         Kind, Names,
         parse::{PREDICATES, Token, in_word, scan},
-        pieces::{Place, Walk},
+        pieces::{PieceKind, Place, Walk, pieces},
         quote,
     },
 };
@@ -464,6 +467,80 @@ impl Finder<'_> {
     }
 }
 
+/// An account id in a query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonIn {
+    /// In bytes, with the quotes around it.
+    pub range: Range<usize>,
+    pub id: String,
+    /// `None` when no work item here has them.
+    pub name: Option<String>,
+}
+
+/// Where a query names a person. What can't be an account id is in it too, without a name.
+pub fn people(text: &str, names: &Names, index: &Index) -> Vec<PersonIn> {
+    // The fields that have people, and what stands for one of them.
+    let mut fields = vec!["assignee".to_string(), "reporter".into(), "creator".into()];
+    let mut found: Vec<PersonIn> = Vec::new();
+    let mut field = String::new();
+    let (mut in_field, mut has_people, mut is_person) = (false, false, false);
+    for piece in pieces(text) {
+        let part = &text[piece.range.clone()];
+        match piece.kind {
+            PieceKind::Field => {
+                // `cf[10019]` is four of them.
+                if !in_field {
+                    field.clear();
+                }
+                field += &unquoted(part);
+                has_people = false;
+                if let Some((id, Some(Kind::Person))) = names.field_id(&field) {
+                    has_people = true;
+                    if !fields.iter().any(|it| it == id) {
+                        fields.push(id.into());
+                    }
+                }
+                is_person = has_people;
+            }
+            // After `status changed by` too.
+            PieceKind::Keyword if PREDICATES.iter().any(|it| part.eq_ignore_ascii_case(it)) => {
+                is_person = match part.to_ascii_lowercase().as_str() {
+                    "by" => true,
+                    "from" | "to" => has_people,
+                    _ => false,
+                };
+            }
+            PieceKind::Value | PieceKind::Text if is_person => found.push(PersonIn {
+                range: piece.range.clone(),
+                id: unquoted(part),
+                name: None,
+            }),
+            _ => {}
+        }
+        in_field = piece.kind == PieceKind::Field;
+    }
+    if found.is_empty() {
+        return found;
+    }
+    let mut known: HashMap<&str, &str> = HashMap::new();
+    let wanted: HashSet<&str> = found.iter().map(|it| &*it.id).collect();
+    for person in fields.iter().flat_map(|field| index.named_in(field)) {
+        if wanted.contains(&*person.id) {
+            // Someone who got another name has both. Always the same one, so it doesn't flicker.
+            let name = known.entry(&person.id).or_insert(&person.name);
+            *name = (*name).max(&person.name);
+        }
+    }
+    let real: Vec<_> = found
+        .iter()
+        .map(|it| known.get(&*it.id).map(|name| name.to_string()))
+        .collect();
+    for (person, name) in found.iter_mut().zip(real) {
+        person.name = name;
+    }
+    found
+}
+
 const USER: &str = "com.atlassian.jira.user.ApplicationUser";
 const DATE: &str = "java.util.Date";
 
@@ -639,6 +716,41 @@ mod tests {
         ] {
             assert_eq!(ask(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn people_in_a_query() {
+        let site = Site::with(|json| {
+            edit(json, "BELV-1", |fields| {
+                fields["assignee"] = json!({"accountId": "712020:a-b", "displayName": "Alex B"});
+            });
+        });
+        let find = |text: &str| -> Vec<(String, Option<String>)> {
+            let all = people(text, &site.names, &site.index).into_iter();
+            all.map(|it| (text[it.range].into(), it.name)).collect()
+        };
+        let alex = |part: &str| (part.to_string(), Some("Alex B".to_string()));
+        for part in ["712020:a-b", "\"712020:a-b\""] {
+            for query in [
+                format!("assignee = {part}"),
+                format!("status = Done and reporter in ({part}, currentUser())"),
+                format!("status changed from Done by {part} order by key"),
+                format!("assignee changed after -1d from {part}"),
+                // Half a query.
+                format!("reporter != {part} and ("),
+            ] {
+                assert_eq!(find(&query), [alex(part)], "{query}");
+            }
+        }
+        assert_eq!(find("assignee = nobody"), [("nobody".into(), None)]);
+        for query in [
+            "labels = 712020:a-b",
+            "status changed by 712020:a-b to 712020:a-b and labels = x",
+        ] {
+            let found = find(query).len();
+            assert_eq!(found, usize::from(query.contains(" by ")), "{query}");
+        }
+        assert_eq!(find("assignee is EMPTY"), []);
     }
 
     #[test]

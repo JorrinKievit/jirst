@@ -1,10 +1,10 @@
 //! The panel in which someone chooses how a board looks to them.
 
-use std::mem;
+use std::{mem, sync::Arc};
 
 use gpui_kit::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Role,
-    ScrollHandle, SharedString, Subscription, Window,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Role,
+    ScrollHandle, SharedString, Subscription, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -22,17 +22,20 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
+    ask::Questions,
     board::{
         Backlog, BoardKind, BoardView, CardColour, ColourBy, ColourQuery, Colours, HideDone,
         NamedQuery, Note, Subtasks, Swimlanes,
     },
-    jql::parse,
+    jql::{Query, parse},
+    query::{Asked, PersonIn, people, suggest},
 };
 
 use super::{BoardArea, lanes::key};
 use crate::{
+    jql_editor::{JqlEditor, JqlEvent, Knows, help},
     theme::ActiveRoles,
-    ui::{card_colour, section, wrong},
+    ui::{card_colour, section},
 };
 
 const GROUP_BY: &str = "group-by";
@@ -84,15 +87,45 @@ pub struct Panel {
 }
 
 /// How much higher the panel gets with one more query.
-const ROW: f32 = 80.;
+const ROW: f32 = 82.;
 
 /// A query to type in. The view has the last one without mistakes, at the same place.
 struct Row {
     /// Of a swimlane.
     name: Option<Entity<InputState>>,
-    jql: Entity<InputState>,
-    mistake: Option<&'static str>,
+    jql: Entity<JqlEditor>,
     _typing: Vec<Subscription>,
+}
+
+impl Knows for WeakEntity<BoardArea> {
+    fn suggest(&self, jql: &str, caret: usize, cx: &App) -> Option<Asked> {
+        let area = self.upgrade()?;
+        let area = area.read(cx);
+        let (names, index) = (area.names.as_ref()?, area.index.as_ref()?);
+        Some(suggest(jql, caret, &area.words, names, index))
+    }
+
+    fn people(&self, jql: &str, cx: &App) -> Vec<PersonIn> {
+        let Some(area) = self.upgrade() else {
+            return Vec::new();
+        };
+        let area = area.read(cx);
+        let known = area.names.as_ref().zip(area.index.as_ref());
+        known.map_or(Vec::new(), |(names, index)| people(jql, names, index))
+    }
+
+    fn can_answer(&self, query: &Query, cx: &App) -> bool {
+        let Some(area) = self.upgrade() else {
+            return true;
+        };
+        let area = area.read(cx);
+        let known = area.names.as_ref().zip(area.index.as_ref());
+        known.is_none_or(|(names, index)| query.bind(names, index, (area.clock)()).is_ok())
+    }
+
+    fn questions(&self, cx: &App) -> Option<Arc<dyn Questions>> {
+        self.upgrade()?.read(cx).questions.clone()
+    }
 }
 
 impl Panel {
@@ -178,25 +211,23 @@ impl BoardArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Row {
-        let mut input = |text: &str, hint: &'static str| {
-            let text = text.to_string();
+        let name = name.map(|name| {
+            let name = name.to_string();
             cx.new(|cx| {
-                let input = InputState::new(window, cx).placeholder(hint);
-                input.default_value(text)
+                let input = InputState::new(window, cx).placeholder("Name");
+                input.default_value(name)
             })
-        };
-        let name = name.map(|name| input(name, "Name"));
-        let jql = input(jql, "JQL, such as priority = High");
-        let mut typing = vec![cx.subscribe(&jql, move |this, input, event, cx| {
-            let Some(at) = this.place(list, &input) else {
+        });
+        let knows = cx.weak_entity();
+        let jql = cx.new(|cx| JqlEditor::new(jql, knows, window, cx));
+        let mut typing = vec![cx.subscribe(&jql, move |this, jql, event, cx| {
+            let Some(at) = this.place(list, &jql) else {
                 return;
             };
             match event {
-                // Only what is known to be wrong follows every key. Someone halfway a query
-                // hasn't made a mistake, and Jira may have to answer it.
-                InputEvent::Change => this.check(list, at, cx),
-                InputEvent::Blur | InputEvent::PressEnter { .. } => this.save(list, at, cx),
-                _ => {}
+                // Someone halfway a query hasn't chosen it yet, and Jira may have to answer it.
+                JqlEvent::Changed => cx.notify(),
+                JqlEvent::Run | JqlEvent::Left => this.save(list, at, cx),
             }
         })];
         typing.extend(name.as_ref().map(|name| {
@@ -219,25 +250,13 @@ impl BoardArea {
         Row {
             name,
             jql,
-            mistake: None,
             _typing: typing,
         }
     }
 
-    fn place(&mut self, list: Queries, jql: &Entity<InputState>) -> Option<usize> {
+    fn place(&mut self, list: Queries, jql: &Entity<JqlEditor>) -> Option<usize> {
         let mut rows = self.panel.as_mut()?.rows(list).iter();
         rows.position(|row| row.jql == *jql)
-    }
-
-    /// Takes the message away as soon as the mistake is gone.
-    fn check(&mut self, list: Queries, at: usize, cx: &mut Context<Self>) {
-        let row = self.panel.as_mut().map(|panel| &mut panel.rows(list)[at]);
-        if let Some(row) = row
-            && row.mistake.is_some()
-        {
-            row.mistake = parse(&row.jql.read(cx).value()).err().map(|it| it.message);
-            cx.notify();
-        }
     }
 
     /// Uses this query from now on. With a mistake in it, the last one stays.
@@ -246,18 +265,16 @@ impl BoardArea {
         let Some(panel) = self.panel.as_mut().filter(|panel| panel.board == open.id) else {
             return;
         };
-        let row = &mut panel.rows(list)[at];
-        let jql = row.jql.read(cx).value().trim().to_string();
-        let parsed = match jql.is_empty() {
-            true => Ok(()),
-            false => parse(&jql).map(|_| ()),
-        };
-        row.mistake = parsed.err().map(|error| error.message);
+        let row = &panel.rows(list)[at];
+        let editor = row.jql.read(cx);
+        let jql = editor.text().trim().to_string();
+        // Jira can refuse one that reads well.
+        let is_right = parse(&jql).is_ok() && editor.wrong().is_none();
         let old = match list {
             Queries::Lanes => open.view.queries.get(at).map(|it| &it.jql),
             Queries::Colours => open.view.colours.queries.get(at).map(|it| &it.jql),
         };
-        match row.mistake.is_none() && old != Some(&jql) {
+        match is_right && old != Some(&jql) {
             true => self.change_view(|view| set_jql(view, list, at, jql), cx),
             false => cx.notify(),
         }
@@ -306,8 +323,9 @@ impl BoardArea {
         let name = (list == Queries::Lanes).then_some(&*query.name);
         let row = self.row(list, name, &query.jql, window, cx);
         if query.jql.is_empty() {
-            let first = row.name.as_ref().unwrap_or(&row.jql);
-            first.update(cx, |input, cx| input.focus(window, cx));
+            let name = row.name.as_ref().map(|name| name.focus_handle(cx));
+            let first = name.unwrap_or_else(|| row.jql.focus_handle(cx));
+            first.focus(window, cx);
         }
         let Some(panel) = &mut self.panel else { return };
         panel.rows(list).push(row);
@@ -530,9 +548,14 @@ impl BoardArea {
     }
 
     /// What there is to say about a query, and whether it is wrong.
-    fn about_query(&self, row: &Row, jql: &str) -> Option<(SharedString, bool)> {
-        if let Some(mistake) = row.mistake {
-            return Some((mistake.into(), true));
+    fn about_query(&self, row: &Row, jql: &str, cx: &App) -> Option<(SharedString, bool)> {
+        let editor = row.jql.read(cx);
+        if let Some(wrong) = editor.wrong() {
+            return Some((wrong.to_string().into(), true));
+        }
+        // The rest is about the query that is in use.
+        if editor.text().trim() != jql {
+            return None;
         }
         let board = self.board()?;
         for note in &board.notes {
@@ -550,12 +573,7 @@ impl BoardArea {
         asks.then(|| ("Jira answers this one".into(), false))
     }
 
-    fn query_rows(
-        &self,
-        list: Queries,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn query_rows(&self, list: Queries, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (open, panel) = (self.open.as_ref()?, self.panel.as_ref()?);
         let (rows, what) = match list {
             Queries::Lanes => (&panel.lanes, "swimlane"),
@@ -617,20 +635,14 @@ impl BoardArea {
                 }
                 _ => div().into_any_element(),
             };
-            let about = self.about_query(row, jql);
-            let is_wrong = about.as_ref().is_some_and(|(_, is_wrong)| *is_wrong);
-            let input = Input::new(&row.jql)
-                .id(SharedString::from(format!("jql-{list:?}-{at}")))
-                .aria_label(format!("JQL of {what} {place}"));
-            let is_focused = row.jql.focus_handle(cx).is_focused(window);
-            let input = match is_wrong {
-                true => wrong(input, is_focused, cx).into_any_element(),
-                false => input.into_any_element(),
-            };
+            let about = self.about_query(row, jql, cx);
+            row.jql.update(cx, |editor, cx| {
+                editor.set_name(format!("JQL of {what} {place}"), cx);
+            });
             let about = about.map(|(text, is_wrong)| {
                 div()
                     .id("about")
-                    .role(Role::Note)
+                    .role(if is_wrong { Role::Alert } else { Role::Note })
                     .aria_label(text.clone())
                     .text_xs()
                     .text_color(if is_wrong {
@@ -644,14 +656,14 @@ impl BoardArea {
             let line = v_flex()
                 // Moves along with the query, so the focus does too.
                 .id(("query", row.jql.entity_id()))
-                .gap_1()
+                .gap_1p5()
                 .child(
                     h_flex()
                         .gap_1()
                         .child(div().flex_1().min_w_0().child(first))
                         .child(tools),
                 )
-                .child(input)
+                .child(row.jql.clone())
                 .children(about);
             Some(line)
         });
@@ -672,16 +684,27 @@ impl BoardArea {
             Queries::Lanes => "A card goes to the first query that finds it.",
             Queries::Colours => "The first query that finds a card gives its colour.",
         };
-        let hint = div().text_xs().text_color(roles.text_muted).child(hint);
+        let help = help(match list {
+            Queries::Lanes => "jql-help-lanes",
+            Queries::Colours => "jql-help-colours",
+        });
+        let hint = h_flex()
+            .items_start()
+            .gap_2()
+            .text_xs()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(roles.text_muted)
+                    .child(hint),
+            )
+            .child(help);
         let all = v_flex().gap_3().child(hint).children(lines);
         Some(all.child(h_flex().child(add)).into_any_element())
     }
 
-    pub(super) fn view_settings(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub(super) fn view_settings(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let scroll = &self.panel.as_ref()?.scroll;
         let open = self.open.as_ref()?;
         let (view, settings) = (&open.view, open.settings.as_ref()?);
@@ -719,8 +742,8 @@ impl BoardArea {
             BoardArea::group_by,
             cx,
         );
-        let lanes = (view.swimlanes == Swimlanes::Queries)
-            .then(|| self.query_rows(Queries::Lanes, window, cx));
+        let lanes =
+            (view.swimlanes == Swimlanes::Queries).then(|| self.query_rows(Queries::Lanes, cx));
         // A board with sprints keeps finished work until the sprint ends.
         let hide = (!settings.kind.has_sprints()).then(|| {
             self.choice(
@@ -773,7 +796,7 @@ impl BoardArea {
             cx,
         );
         let legend = match view.colours.by {
-            ColourBy::Queries => self.query_rows(Queries::Colours, window, cx),
+            ColourBy::Queries => self.query_rows(Queries::Colours, cx),
             _ => self.legend(cx),
         };
         let content = v_flex()

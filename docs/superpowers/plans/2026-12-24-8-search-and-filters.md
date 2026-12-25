@@ -239,19 +239,26 @@ Skills: `emil-ui-research` for tables, `emil-design-foundations`, `emil-performa
 
 ### Task 3: JQL editor (B59)
 
-**Files:** Create `crates/app/src/jql_editor.rs`. Modify `crates/app/src/board/view_settings.rs`, `crates/app/src/gallery.rs`
+**Files:** Create `crates/app/src/jql_editor.rs`, `crates/app/src/jql_editor/{sample,tests}.rs`. Modify `crates/app/src/board/view_settings.rs`, `crates/app/src/gallery.rs`, `crates/core/src/query/suggest.rs`
 
 This block builds the editor in the gallery and uses it for swimlanes and card colours.
 
 **With B58:** the query of "All work" (`all_work.rs`), with `run`, `runs_while_typing` and step 4. F071 is `done` with this part.
 
 **Interfaces:**
-- Consumes: `jql::pieces`, `suggest`, `Questions::{check, suggestions}`, GPUI Kit's `Editor` with its popup list.
-- Produces: `JqlEditor::new(text: &str, window, cx)` with `JqlEvent::{Changed, Run}`, `pub fn text(&self) -> String` and `pub fn wrong(&self) -> Option<&str>`.
+- Consumes: `jql::pieces`, `suggest`, `Questions::{check, suggestions}`, GPUI Kit's `Textarea`. Its `Editor` was the plan, but that one refuses tokens, so a person can't be one unit, and its list goes back to the first row when more suggestions come in.
+- Produces: `JqlEditor::new(text: &str, knows: impl Knows, window, cx)` with `JqlEvent::{Changed, Run, Left}`, `pub fn text(&self) -> String`, `pub fn wrong(&self) -> Option<&str>`, `pub fn set_name(&mut self, name: String, cx)` for screen readers, and `help(id)`, the link to Jira's page. The screen around it implements `Knows`, which gives the editor names, index and `Questions`, and shows what `wrong` says below it. `query::people` finds the account ids in a query.
+
+Good to know:
+
+- The first suggestion is chosen only when it completes what was typed. After a space nothing is chosen, so Enter runs the query and Tab leaves the field.
+- While the list is open, the name of the text says which suggestion is chosen, because a screen reader only follows the focus.
+- GPUI Kit draws no background behind text with a token in it, so a value has a line under it.
+- Jira is asked what is wrong only about a query that Jirst can't answer itself.
 
 Skills: `emil-ui-research` for query editors, `emil-forms-and-inputs`, `emil-color`, `emil-interaction-details`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -265,9 +272,11 @@ Skills: `emil-ui-research` for query editors, `emil-forms-and-inputs`, `emil-col
 | `help` | "JQL help" opens Jira's page about it |
 | `used_elsewhere` | the queries for swimlanes and card colours of plan 2 use this editor, with their own messages as before |
 
-- [ ] **Step 2: Build it. Step 3: Try it on Windows** with the twenty queries of plan 2 that go to Jira, and with a US and a Dutch keyboard. **Step 4: Measure** a keypress in a query of 2,000 characters. Write the debug number here.
+- [x] **Step 2: Build it. Step 3: Try it on Windows** with the twenty queries of plan 2 that go to Jira, and with a US and a Dutch keyboard. **Step 4: Measure** a keypress in a query of 2,000 characters. Write the debug number here.
 
-- [ ] **Step 5: Commit:** `feat: JQL editor`. Set F071 to `done`.
+Done on Windows: 22 of those queries say the same as Jira. Still to do: a US and a Dutch keyboard, because the driver types text and no keys, and switching the layout would change it for the owner too. A keypress in 2,059 characters takes 130 to 210 ms in a debug build, with a few frames of the test window in it. `keypress_in_a_long_query` measures it in the release build at the end of the part.
+
+- [x] **Step 5: Commit:** `feat: JQL editor`. F071 gets `done` with B58.
 
 ---
 

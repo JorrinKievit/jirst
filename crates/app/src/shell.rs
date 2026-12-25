@@ -302,7 +302,12 @@ impl Shell {
             }
         });
         let copy = LocalCopy::new(store);
-        let board_area = cx.new(|cx| BoardArea::new(&session, copy.clone(), window, cx));
+        let questions = sync.as_ref().map(|sync| {
+            let questions: Arc<dyn Questions> = Arc::new(sync.ask());
+            questions
+        });
+        let board_area =
+            cx.new(|cx| BoardArea::new(&session, copy.clone(), questions.clone(), window, cx));
         let watching = cx.subscribe_in(
             &board_area,
             window,
@@ -332,10 +337,6 @@ impl Shell {
                 BoardEvent::Selected(item) => this.open_item(*item, window, cx),
             },
         );
-        let questions = sync.as_ref().map(|sync| {
-            let questions: Arc<dyn Questions> = Arc::new(sync.ask());
-            questions
-        });
         let shell = cx.weak_entity();
         let panel = cx.new(|cx| {
             let (session, copy) = (session.clone(), copy.clone());

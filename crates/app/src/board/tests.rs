@@ -1686,6 +1686,42 @@ fn lane_query_with_a_mistake(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn queries_know_this_site(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    app.click("view-settings");
+    app.click("group-by");
+    click_label(&mut app, "Queries");
+    fill(&mut app, "Name of swimlane 1", "");
+    press(&mut app, "backspace");
+    fill(&mut app, "JQL of swimlane 1", "assignee = an");
+    // The list stands under the text, whose place is known a frame later.
+    app.peek(|_, _| ());
+    app.window(|window, _| {
+        let first = window.find(("jql-suggestion", 0usize));
+        assert_eq!(first.label(), Some("Ann"));
+    });
+    press(&mut app, "enter");
+    assert!(!is_on_screen(&mut app, ("jql-suggestion", 0usize)));
+    // It took the suggestion, and didn't run yet.
+    assert_eq!(view(&mut app).queries[0].jql, "priority = \"x\"");
+    press(&mut app, "shift-enter");
+    type_text(&mut app, "AND assignee is not EMPTY");
+    press(&mut app, "ctrl-enter");
+    let query = "assignee = a\nAND assignee is not EMPTY";
+    assert_eq!(view(&mut app).queries[0].jql, query);
+    let title = "assignee = a AND assignee is not EMPTY, 2 work items";
+    assert_eq!(lanes(&mut app)[0], (title.to_string(), true));
+
+    // Jira refuses the next one, so the last one stays when someone leaves the field.
+    let jira = std::sync::Arc::new(crate::jql_editor::sample::Jira::default());
+    area(&mut app).update(app.cx, |area, _| area.questions = Some(jira));
+    type_text(&mut app, " AND harbor = 1");
+    // Before Jira was asked.
+    click_label(&mut app, "Name of swimlane 1");
+    assert_eq!(view(&mut app).queries[0].jql, query);
+}
+
+#[gpui_kit::test]
 fn typed_query_survives_quitting(cx: &mut TestAppContext) {
     let mut app = start(cx, settings("10"), people_items());
     app.click("view-settings");

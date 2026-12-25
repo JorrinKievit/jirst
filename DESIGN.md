@@ -35,7 +35,7 @@ Values are OKLCH: lightness, chroma, hue. To repair contrast, change only the li
 | Role | Light | Dark | Job |
 |---|---|---|---|
 | `text` | 0.24 0.015 215 | 0.94 0.005 215 | All text to read |
-| `text_muted` | 0.48 0.018 215 | 0.74 0.012 215 | Text next to the main thing: keys, counts, times, field names |
+| `text_muted` | 0.48 0.018 215 | 0.755 0.012 215 | Text next to the main thing: keys, counts, times, field names |
 | `line` | 0.9 0.006 215 | 0.32 0.011 215 | Between two areas. Decoration, so it may be faint |
 | `line_input` | 0.61 0.015 215 | 0.615 0.014 215 | The edge of something you type in or press, an empty star, and a switch that is off. At least 3:1 |
 
@@ -61,11 +61,11 @@ Values are OKLCH: lightness, chroma, hue. To repair contrast, change only the li
 | `star` | 0.62 0.13 75 | 0.8 0.13 78 | A filled star |
 | `danger_tint` | 0.945 0.025 20 | 0.295 0.05 22 | Behind text: an error panel or a red label that someone wrote in Jira |
 | `warning_tint` | 0.95 0.04 85 | 0.3 0.04 78 | The same for a warning panel or a yellow label |
-| `info` | 0.44 0.14 255 | 0.83 0.08 250 | The icon of an info panel, the text of a blue label |
+| `info` | 0.44 0.14 255 | 0.83 0.08 250 | The icon of an info panel, the text of a blue label, a function in a query |
 | `info_tint` | 0.945 0.025 250 | 0.29 0.05 255 | Behind it |
-| `note` | 0.46 0.17 305 | 0.83 0.1 305 | The icon of a note panel, the text of a purple label |
+| `note` | 0.46 0.17 305 | 0.83 0.1 305 | The icon of a note panel, the text of a purple label, a word such as `AND` in a query |
 | `note_tint` | 0.945 0.028 305 | 0.29 0.055 305 | Behind it |
-| `success` | 0.42 0.1 152 | 0.84 0.12 155 | The icon of a tip panel, a success panel or a decision, the text of a green label |
+| `success` | 0.42 0.1 152 | 0.84 0.12 155 | The icon of a tip panel, a success panel or a decision, the text of a green label, a value in a query |
 | `success_tint` | 0.945 0.035 152 | 0.285 0.045 155 | Behind it |
 
 ### Statuses. Jira gives every status one of these three
@@ -164,6 +164,7 @@ Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
 - **Keyboard on the board**: the cards together are one tab stop. After it come the buttons above the columns and those in the selected card. A selected card has a thin edge and a fill; when the keyboard is there, the edge is 2 pixels. A sub-task has the ring itself while you see it. While no card is selected, the ring is around the whole board. Rings show only after a key, not after a click.
 - **Keyboard shortcuts**: a dialog with a line per shortcut, the name on the left and the keys on the right. Turned off, a key that types a character isn't in the list any more, because it doesn't work.
 - **View settings**: a panel on the right, 320 pixels, beside the columns so you see what a choice does. A choice is a button with a menu, because a board can have six of them. What belongs to a choice, such as its queries, is 8 pixels below it, and the next choice 16. A colour that can be changed has a small arrow. Something wrong in a query is said below that query, when you leave it, and goes as soon as it is right.
+- **JqlEditor**: a query, in [jql_editor.rs](crates/app/src/jql_editor.rs). It looks like an input, in the normal font because a panel is narrow, and grows from one line to six. "Expand" gives it line numbers and a grip to make it higher. Every part has a shape of its own too: a field is semibold, a word such as `AND` semibold and slanted, a function slanted, a value has a thin line under it, and an operator is plain and muted. A person is one piece with their name. What is wrong has a wavy line in `danger`, and the screen says why below the field. The list of suggestions stands under the word it completes, without animation. Not for one word to search for: use an input.
 - **"…" on a card**: top right, over the card, while the pointer is on it, or on the selected card after a key. It opens the same menu as a right click and Shift+F10: "Change status", "Assign", "Assign to me", "Move to top", "Move to bottom", "Open in browser". It has no room of its own, because summaries need it more.
 - **Dragging a card**: the card in the hand follows the pointer without delay and doesn't tilt. The one on the board stays in its place at 40% (`LEFT_BEHIND`), and nothing else moves. The column under the pointer gets an edge of 2 pixels in `accent_text`, and a line of 2 pixels shows the place. It has round ends beside the column, because the card in the hand covers the rest. A column that doesn't take the card fades behind `page` at 60% (`veil`). The column under the pointer says why it is special in a small text at its top: "Not allowed from here", "Asking Jira…", "Jirst doesn't know if it can go here", "Ordered by the board's filter" or "Stays in its own swimlane". One with several statuses shows a part per status over its cards, below its name. The part under the pointer has the edge in `accent_text` on `selected`, the others `line` on `sunken`, and one that doesn't take the card has muted text. When dropped, the card flies to its place in 280 ms. That is only a picture: the card is there at once, and can be taken again. A sub-task doesn't fly, because it stays in the card of its parent.
 - **Mark on a card**: an amber triangle beside the assignee, when an edit needs someone. It says what is wrong in a tooltip and to a screen reader: "Someone else changed this". The menu of that card then starts with "Show pending edit". On a parent it can be about a sub-task, and then it starts with the key of that one. An edit that only waits gets no mark, because the status bar counts those.

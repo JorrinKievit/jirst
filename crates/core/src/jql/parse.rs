@@ -41,6 +41,10 @@ pub fn parse(text: &str) -> Result<Query, JqlError> {
     let order = parser.order()?;
     match parser.peek() {
         Token::End => Ok(Query { clause, order }),
+        // `status = Done labels = x` and `summary ~ faster quotes`.
+        Token::Word(_) | Token::Quoted(_) if clause.is_some() && order.is_empty() => {
+            Err(parser.error("Put AND or OR before this, or quotes around a value with spaces"))
+        }
         _ => Err(parser.error("This doesn't belong here")),
     }
 }

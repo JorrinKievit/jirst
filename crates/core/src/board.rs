@@ -1265,7 +1265,8 @@ fn lane(about: Option<Ref>, by: Swimlanes, columns: usize, index: &Index) -> Lan
     let item = about.filter(|_| is_item);
     Lane {
         id: about.map_or(String::new(), |about| about.id.into()),
-        title: title.into(),
+        // A query without a name can have several lines.
+        title: title.replace('\n', " "),
         item: item.and_then(|item| item.id.parse().ok()),
         count: 0,
         cells: vec![Vec::new(); columns],

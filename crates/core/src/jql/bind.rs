@@ -27,6 +27,7 @@ use crate::{
 const MOST_FILTERS: usize = 100;
 
 /// What names in a query refer to. Made from the references in the store.
+#[derive(Default)]
 pub struct Names {
     fields: List,
     statuses: List,
@@ -72,6 +73,7 @@ impl fmt::Debug for NotLocal {
 }
 
 /// Things of one kind, in Jira's order.
+#[derive(Default)]
 struct List {
     all: Vec<Thing>,
     by_id: HashMap<Arc<str>, usize>,

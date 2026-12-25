@@ -17,6 +17,7 @@ use std::{
     iter, mem,
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -43,10 +44,12 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
+    ask::Questions,
     board::{self, Answers, Board, BoardSettings, BoardView, Filters, HideDone, Note, Swimlanes},
     edits::{self, Change, Person, Transition},
     facts::{Fact, Facts, Index, Named},
     jql::Names,
+    query::JqlWords,
     rank,
     session::Session,
     site::SiteUrl,
@@ -293,7 +296,11 @@ pub struct BoardArea {
     /// `None` until it is read.
     index: Option<Index>,
     names: Option<Names>,
+    /// The fields and functions of JQL. They come with the names.
+    words: JqlWords,
     names_are_stale: bool,
+    /// For the queries in "View settings". `None` without sync.
+    questions: Option<Arc<dyn Questions>>,
     /// Work items that changed since the index was last brought up to date.
     changed: Vec<String>,
     /// Why the local copy can't be read.
@@ -339,6 +346,7 @@ impl BoardArea {
     pub fn new(
         session: &Session,
         copy: LocalCopy,
+        questions: Option<Arc<dyn Questions>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> BoardArea {
@@ -374,7 +382,9 @@ impl BoardArea {
             account_id: session.account.account_id.clone(),
             index: None,
             names: None,
+            words: JqlWords::default(),
             names_are_stale: true,
+            questions,
             changed: Vec::new(),
             unreadable: None,
             is_copying: !matches!(copied, Some(Ok(true))),
@@ -688,6 +698,7 @@ impl BoardArea {
             self.changed.clear();
             if self.names_are_stale {
                 self.names = Some(Names::load(store, &self.account_id)?);
+                self.words = store.jql_words()?;
                 self.names_are_stale = false;
             }
         }
@@ -1484,7 +1495,7 @@ impl Render for BoardArea {
                     .min_h_0()
                     .items_stretch()
                     .child(body)
-                    .children(self.view_settings(window, cx)),
+                    .children(self.view_settings(cx)),
             )
             .children(self.note_lines(cx))
     }
