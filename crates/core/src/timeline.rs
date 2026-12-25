@@ -513,7 +513,7 @@ impl DragFrom<'_> {
     }
 
     /// `None` when it has this date already, or the site doesn't have the field.
-    fn to_day(self, item: &Facts, field: &str, day: NaiveDate) -> Option<Step> {
+    pub(crate) fn to_day(self, item: &Facts, field: &str, day: NaiveDate) -> Option<Step> {
         if field.is_empty() {
             return None;
         }
@@ -565,7 +565,7 @@ impl DragFrom<'_> {
         Some(self.step(item, field, from, to.in_work_item()))
     }
 
-    fn step(&self, item: &Facts, field: &str, from: Value, to: Value) -> Step {
+    pub(crate) fn step(&self, item: &Facts, field: &str, from: Value, to: Value) -> Step {
         Step {
             item: item.id,
             change: Change::Field {

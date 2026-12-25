@@ -19,14 +19,14 @@ use std::{
     sync::Arc,
 };
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Tz;
 use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    board::CardColour,
+    board::{CardColour, Sprint},
     edits::{
         Change, EditError, NewItem, Step, add_steps, differences, is_new, new_id,
         scenario::{seen_now, to_save, values_of, with_steps},
@@ -34,15 +34,16 @@ use crate::{
     facts::{Fact, Facts, Index},
     jql::Names,
     model::{RefKind, WorkItem},
-    spans::{DateRules, From, Span, spans, start_field},
+    spans::{DateRules, From, Span, spans, sprint_days, start_field},
     store::{Store, StoreError, read_setting, set_setting},
     timeline::{Dependencies, TimelineView, dependencies, linked},
 };
 
-pub use capacity::{PlanTeam, Style};
+pub use capacity::{Load, Period, PeriodState, PlanTeam, Style, loads, periods, spread};
 pub use estimates::{Estimate, Estimated, PointsIn};
 pub use file::{from_file, to_file};
 pub use program::ProgramBoard;
+pub use schedule::{Allowed, Overwrite, Schedule, Why, schedule};
 pub use scope::{Outside, why_not};
 pub use warnings::Warning;
 
@@ -542,6 +543,12 @@ pub struct Opened {
     /// The ones in `items` that are only there for something below them.
     pub outside: HashMap<u64, Outside>,
     changed: HashMap<u64, WorkItem>,
+    /// What counts for capacity, in the order of `items`.
+    work: Vec<capacity::Work>,
+    /// The first and last day of every sprint that has both.
+    sprint_days: HashMap<u64, (NaiveDate, NaiveDate)>,
+    /// The place of the team whose source finds the work item.
+    found_for: HashMap<u64, usize>,
 }
 
 impl Opened {
@@ -605,6 +612,19 @@ pub fn open(
         _ => HashMap::new(),
     };
     let estimates = estimates::estimates(&items, plan, &points, &index, names);
+    let places: HashMap<u64, usize> = items.iter().enumerate().map(|(at, id)| (*id, at)).collect();
+    let mut work = capacity::work(&items, plan, &places, &estimates, &index, names);
+    let left = capacity::left_below(&items, &work, &places, &index);
+    let left = match left.is_empty() {
+        true => HashMap::new(),
+        false => {
+            let points = estimates::points(&left, &found, store, &index, names)?;
+            estimates::estimates(&left, plan, &points, &index, names)
+        }
+    };
+    capacity::count(&mut work, &places, &left, &index, names);
+    let sprints: Vec<Sprint> = names.sprints().into_iter().map(|(it, _)| it).collect();
+    let sprint_days = sprint_days(&sprints, zone);
     let warnings = warnings::warnings(&warnings::Look {
         plan,
         items: &items,
@@ -613,7 +633,7 @@ pub fn open(
         spans: &all_spans,
         dependencies: &dependencies,
         today: now.with_timezone(&zone).date_naive(),
-        zone,
+        sprint_days: &sprint_days,
     });
     Ok(Opened {
         items,
@@ -627,6 +647,9 @@ pub fn open(
         gone: found.gone,
         outside,
         changed,
+        work,
+        sprint_days,
+        found_for: found.teams,
     })
 }
 

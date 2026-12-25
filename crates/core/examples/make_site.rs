@@ -6,9 +6,12 @@
 //! Epics and most of their children have a start and due date. So have the sprints, three
 //! of which are still to come, and four versions. 300 pairs of work items have a "blocks" link.
 //!
+//! The plan "Made-up plan" has the first and fifth space, each with a team. One goes by the sprints
+//! of board 1 and the other by those of board 4.
+//!
 //! JIRST_DIR=/some/empty/folder cargo run -p jirst-core --example make_site
 
-use std::{env, error::Error, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, env, error::Error, path::PathBuf, sync::Arc};
 
 use chrono::{DateTime, Duration, Utc};
 use jirst_core::{
@@ -16,6 +19,7 @@ use jirst_core::{
     edits::Person,
     log::{Entry, Fetched, Logged},
     model::{Account, Credentials, RefKind, Reference, Token, WorkItem},
+    plan::{Plan, PlanTeam, Source, Style},
     session::{self, Keychain},
     site::SiteUrl,
     store::Store,
@@ -80,7 +84,7 @@ const LABELS: [&str; 6] = [
     "tiny",
 ];
 /// Id, name in JQL and type of the fields that the work items have.
-const FIELDS: [(&str, &str, &str); 18] = [
+const FIELDS: [(&str, &str, &str); 19] = [
     ("summary", "summary", "string"),
     ("project", "project", "project"),
     ("status", "status", "status"),
@@ -99,9 +103,17 @@ const FIELDS: [(&str, &str, &str); 18] = [
     (POINTS, "Story Points", "number"),
     ("fixVersions", "fixVersion", "array"),
     (START, "Start date", "date"),
+    (TEAM, "Team", "team"),
 ];
 const SPRINT: &str = "customfield_10020";
 const POINTS: &str = "customfield_10041";
+const TEAM: &str = "customfield_10001";
+/// The id and name of each team, its space and the board with its sprints.
+const TEAMS: [(&str, &str, u64, u64); 2] = [
+    // This one first, because board 1 finds the work of both.
+    ("made-up-team-2", "顧客サポートと導入支援チーム", 5, 4),
+    ("made-up-team-1", "Harbour", 1, 1),
+];
 /// The fields of [`history`], and the others that sync asks for.
 const LOGGED: [&str; 9] = [
     "status",
@@ -119,6 +131,8 @@ const SPRINTS: u64 = 21;
 /// After those. No work item is in them yet.
 const FUTURE_SPRINTS: u64 = 3;
 const SPRINT_DAYS: i64 = 10;
+/// Board 4 has these: an active one and the ones after it. No work item is in them yet.
+const SECOND_SPRINTS: std::ops::RangeInclusive<u64> = 31..=34;
 
 fn status(at: usize) -> Value {
     let (name, category, key, category_name) = STATUSES[at];
@@ -150,6 +164,16 @@ fn sprint_start(id: u64, now: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 fn sprint(id: u64, now: DateTime<Utc>) -> Value {
+    if SECOND_SPRINTS.contains(&id) {
+        // As the ones of board 1 from the active one.
+        let first = *SECOND_SPRINTS.start();
+        let mut json = sprint(SPRINTS + id - first, now);
+        json["id"] = json!(id);
+        json["name"] = json!(format!("Second {}", id - first + 1));
+        json["boardId"] = json!(4);
+        json["originBoardId"] = json!(4);
+        return json;
+    }
     let start = sprint_start(id, now);
     let end = start + Duration::days(SPRINT_DAYS);
     let mut json = json!({"id": id, "name": format!("Sprint {id}"), "boardId": 1,
@@ -288,6 +312,11 @@ fn work_item(id: u64, now: DateTime<Utc>) -> (WorkItem, Vec<Entry>) {
             {"type": "paragraph", "content": [{"type": "text", "text": text}]}
         ]},
     });
+    // One in 10 has no team.
+    let team = TEAMS.iter().find(|(.., its, _)| *its == space);
+    if let Some((id, name, ..)) = team.filter(|_| !mix.is_multiple_of(10)) {
+        fields[TEAM] = json!({"id": id, "name": name});
+    }
     // One in 13 has no assignee.
     let person = (mix % 13) as usize;
     if let Some(name) = PEOPLE.get(person) {
@@ -417,23 +446,25 @@ fn board_settings(id: u64, now: DateTime<Utc>) -> BoardSettings {
             min: (at == 4).then_some(900),
             max: (at == 2).then_some(4),
         });
-    let sprints = match id {
-        1 => vec![Sprint {
-            id: SPRINTS,
-            name: format!("Sprint {SPRINTS}"),
-            goal: None,
-            start: Some(sprint_start(SPRINTS, now)),
-            end: Some(sprint_start(SPRINTS + 1, now)),
-            active: true,
-            board: 1,
-            completed: None,
-        }],
-        _ => Vec::new(),
+    let active = match id {
+        1 => Some((SPRINTS, format!("Sprint {SPRINTS}"))),
+        4 => Some((*SECOND_SPRINTS.start(), "Second 1".into())),
+        _ => None,
+    };
+    let sprint = |(sprint, name)| Sprint {
+        id: sprint,
+        name,
+        goal: None,
+        start: Some(sprint_start(SPRINTS, now)),
+        end: Some(sprint_start(SPRINTS + 1, now)),
+        active: true,
+        board: id,
+        completed: None,
     };
     BoardSettings {
         id: id.to_string(),
         kind: match id {
-            1 => BoardKind::Scrum,
+            1 | 4 => BoardKind::Scrum,
             _ => BoardKind::Kanban,
         },
         filter: Some(match id {
@@ -444,19 +475,48 @@ fn board_settings(id: u64, now: DateTime<Utc>) -> BoardSettings {
         columns: columns.collect(),
         limits: LimitCounts::All,
         custom_filters: Vec::new(),
-        sprints,
+        sprints: active.map(sprint).into_iter().collect(),
         backlog: match id {
-            1 => Backlog::None,
+            1 | 4 => Backlog::None,
             _ => Backlog::Statuses(Vec::new()),
         },
         rank_field: "customfield_10019".into(),
-        estimate: (id == 1).then(|| POINTS.into()),
+        estimate: (id == 1 || id == 4).then(|| POINTS.into()),
     }
 }
 
 fn name(kind: &str, id: u64) -> String {
     let hard = HARD_NAMES.get(id as usize - 1);
     hard.map_or_else(|| format!("{kind} {id}"), |name| name.to_string())
+}
+
+/// Of two spaces, with a team for each.
+fn plan() -> Plan {
+    let team = |(id, name, _, board): (&str, &str, u64, u64)| PlanTeam {
+        id: id.into(),
+        name: name.into(),
+        people: (0..4)
+            .map(|at| Person {
+                id: format!("made-up-{at}"),
+                name: PEOPLE[at].into(),
+                email: None,
+            })
+            .collect(),
+        style: Style::Sprints,
+        source: Some(Source::Board(board.to_string())),
+        weeks: 2,
+        capacity: 30.0,
+        other: BTreeMap::new(),
+    };
+    Plan {
+        name: "Made-up plan".into(),
+        sources: TEAMS
+            .iter()
+            .map(|(.., space, _)| Source::Space(space.to_string()))
+            .collect(),
+        teams: TEAMS.map(team).into(),
+        ..Plan::default()
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -504,6 +564,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "Rank" => "com.pyxis.greenhopper.jira:gh-lexo-rank",
             "Sprint" => "com.pyxis.greenhopper.jira:gh-sprint",
             "Story Points" => "com.atlassian.jira.plugin.system.customfieldtypes:float",
+            "Team" => "com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team",
             "Start date" => "com.atlassian.jira.plugin.system.customfieldtypes:datepicker",
             _ => "",
         };
@@ -545,7 +606,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         let json = sprint(id, now);
         reference(RefKind::Sprint, id, format!("Sprint {id}"), json)
     };
-    let open = (SPRINTS..=SPRINTS + FUTURE_SPRINTS).map(sprint);
+    let open = (SPRINTS..=SPRINTS + FUTURE_SPRINTS).chain(SECOND_SPRINTS);
+    let open = open.map(sprint);
     store.save_references(&open.collect::<Vec<_>>())?;
     store.save_closed_sprints("1", &(1..SPRINTS).map(sprint).collect::<Vec<_>>())?;
     // What sync writes down after the first copy. Without it every board says it's incomplete.
@@ -560,6 +622,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect();
     let changes: usize = histories.iter().map(|(.., entries)| entries.len()).sum();
     store.save_log(&histories, &LOGGED.map(String::from))?;
+    store.add_plan(&plan())?;
     println!(
         "{WORK_ITEMS} work items with {changes} changes, {SPACES} spaces and {BOARDS} boards are ready"
     );

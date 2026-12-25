@@ -8,7 +8,7 @@ use chrono_tz::Tz;
 use crate::{
     board::Sprint,
     details::type_of,
-    facts::{Fact, Index, Named},
+    facts::{Fact, Facts, Index, Named},
     jql::Names,
     model::Reference,
 };
@@ -149,7 +149,7 @@ struct Fields<'a> {
     versions: &'a [Named],
 }
 
-struct Dates<'a> {
+pub(crate) struct Dates<'a> {
     rules: &'a DateRules,
     names: &'a Names,
     levels: HashMap<&'a str, i64>,
@@ -159,7 +159,7 @@ struct Dates<'a> {
 }
 
 impl<'a> Dates<'a> {
-    fn new(rules: &'a DateRules, names: &'a Names, zone: Tz) -> Dates<'a> {
+    pub(crate) fn new(rules: &'a DateRules, names: &'a Names, zone: Tz) -> Dates<'a> {
         let sprints: Vec<Sprint> = names.sprints().into_iter().map(|(it, _)| it).collect();
         Dates {
             rules,
@@ -169,6 +169,18 @@ impl<'a> Dates<'a> {
             order: SprintOrder::new(names),
             sprints: sprint_days(&sprints, zone),
         }
+    }
+
+    /// Those of one work item with these sprints, without looking at its children.
+    pub(crate) fn alone(&self, item: &Facts, sprints: &[Named]) -> Span {
+        let fields = Fields {
+            start: item.get(&self.rules.start),
+            end: item.get(&self.rules.end),
+            kind: item.first("issuetype"),
+            sprints,
+            versions: item.items("fixVersions"),
+        };
+        self.of(&fields, &Below::default())
     }
 
     fn of(&self, item: &Fields, below: &Below) -> Span {
@@ -220,7 +232,7 @@ impl<'a> Dates<'a> {
     }
 }
 
-fn named(fact: Option<&Fact>) -> &[Named] {
+pub(crate) fn named(fact: Option<&Fact>) -> &[Named] {
     match fact {
         Some(Fact::Items(items)) => items,
         _ => &[],

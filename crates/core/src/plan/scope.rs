@@ -33,6 +33,9 @@ pub(super) struct Found {
     pub items: Vec<(u64, Option<String>)>,
     /// The place of each in `items`.
     pub places: HashMap<u64, usize>,
+    /// The place of the first team in the plan whose source finds it. Also of work that isn't in
+    /// the plan.
+    pub teams: HashMap<u64, usize>,
     pub waits: Vec<Source>,
     pub gone: Vec<Source>,
 }
@@ -47,10 +50,15 @@ pub(super) fn found(
     now: DateTime<Utc>,
 ) -> Result<Found, StoreError> {
     let mut found = Found::default();
-    for source in &plan.sources {
+    let is_in = |source: &&Source| plan.sources.contains(source);
+    let of_teams = plan.teams.iter().filter_map(|team| team.source.as_ref());
+    // These only say whose work it is.
+    let of_teams = of_teams.filter(|source| !is_in(source));
+    for source in plan.sources.iter().chain(of_teams) {
+        let is_in = is_in(&source);
         let (kind, id) = source.reference();
         let Some((_, json)) = names.thing(kind, id) else {
-            found.gone.push(source.clone());
+            found.gone.extend(is_in.then(|| source.clone()));
             continue;
         };
         let ids = match source {
@@ -79,7 +87,7 @@ pub(super) fn found(
             }
         };
         let Some(mut ids) = ids else {
-            found.waits.push(source.clone());
+            found.waits.extend(is_in.then(|| source.clone()));
             continue;
         };
         ids.retain(|id| index.item(*id).is_some());
@@ -87,7 +95,14 @@ pub(super) fn found(
             Source::Board(id) => Some(id),
             _ => None,
         };
-        for id in ids {
+        let mut teams = plan.teams.iter();
+        if let Some(team) = teams.position(|it| it.source.as_ref() == Some(source)) {
+            for id in &ids {
+                let first = found.teams.entry(*id).or_insert(team);
+                *first = team.min(*first);
+            }
+        }
+        for id in ids.into_iter().filter(|_| is_in) {
             let at = *found.places.entry(id).or_insert_with(|| {
                 found.items.push((id, None));
                 found.items.len() - 1

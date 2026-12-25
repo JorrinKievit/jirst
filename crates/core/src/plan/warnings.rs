@@ -3,14 +3,12 @@
 use std::collections::HashMap;
 
 use chrono::NaiveDate;
-use chrono_tz::Tz;
 
-use super::{Plan, Style, scope::team_of};
+use super::{Plan, Style, capacity::open_of, scope::team_of};
 use crate::{
-    board::Sprint,
     facts::{Fact, Index},
     jql::Names,
-    spans::{From, Span, sprint_days},
+    spans::{From, Span},
     timeline::Dependencies,
 };
 
@@ -41,7 +39,7 @@ pub(super) struct Look<'a> {
     pub spans: &'a HashMap<u64, Span>,
     pub dependencies: &'a Dependencies,
     pub today: NaiveDate,
-    pub zone: Tz,
+    pub sprint_days: &'a HashMap<u64, (NaiveDate, NaiveDate)>,
 }
 
 pub(super) fn warnings(look: &Look) -> Vec<(u64, Warning)> {
@@ -50,11 +48,10 @@ pub(super) fn warnings(look: &Look) -> Vec<(u64, Warning)> {
         index,
         names,
         spans,
+        sprint_days,
         ..
     } = look;
     let end_field = &plan.dates.rules(names).end;
-    let sprints: Vec<Sprint> = names.sprints().into_iter().map(|(it, _)| it).collect();
-    let sprints = sprint_days(&sprints, look.zone);
     let day = |side: Option<(NaiveDate, From)>| side.map(|it| it.0);
     let sprint_field = names.sprint_field();
     let team_field = names.field_of_type("atlassian-team");
@@ -99,9 +96,9 @@ pub(super) fn warnings(look: &Look) -> Vec<(u64, Warning)> {
             warn(end < look.today, warning);
         }
         let sprints_of = sprint_field.map_or(&[][..], |field| item.items(field));
-        let is_open = |id: &str| names.is_closed(id) != Some(true);
-        if let Some(sprint) = sprints_of.iter().rfind(|sprint| is_open(&sprint.id)) {
-            let days = sprint.id.parse().ok().and_then(|id: u64| sprints.get(&id));
+        if let Some(sprint) = open_of(sprints_of, names) {
+            let id = sprint.id.parse().ok();
+            let days = id.and_then(|id: u64| sprint_days.get(&id));
             let is_outside = days.zip(start);
             let is_outside = is_outside.is_some_and(|((a, b), it)| !(*a..=*b).contains(&it));
             warn(is_outside, Warning::OutsideItsSprint);
