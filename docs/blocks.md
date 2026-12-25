@@ -43,7 +43,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B31 | 2 | Attachments: task 4 of the same plan. Skills are listed there | F043, F131 | B29, B42, B43 | review |  |
 | B32 | 2 | Links, child items and parent: task 5 of the same plan. Skills are listed there | F045-F047 | B28, B29, B30 | done |  |
 | B33 | 2 | Activity and logged time: task 6 of the same plan. Skills are listed there | F048, F049, F129, F135, F136 | B28, B30, B42 | done |  |
-| B34 | 2 | Watch, vote, share and development: task 7 of the same plan. Skills are listed there | F050, F051, F062 | B28, B30, B71 | review |  |
+| B34 | 2 | Watch, vote, share and development: task 7 of the same plan. Skills are listed there | F050, F051, F062 | B28, B30, B71 | review | Resumed once on 2026-12-25: it waited for output that never came |
 | B35 | 2 | Clone, move, archive and delete: task 8 of the same plan. Skills are listed there | F052-F055 | B28, B29, B30, B43, B44 | done | BFOA-108 to BFOA-120, BFOA-123 and BFOA-124 (label b35) are left: the test account may not delete in BFOA |
 | B36 | 2 | Arrange fields and personal settings: task 9 of the same plan. Skills are listed there | F013, F061 | B28, B30 | done | base B28 (merged) |
 | B37 | 2 | Service spaces and Confluence: task 10 of the same plan | F037, F063 | B32, B33, B35, B40, B42 | todo | Confluence and Jira Service Management are on the test site since 2026-12-25, both on the Free plan. "Add app" in the administration starts a trial that becomes paid, so leave it alone |
@@ -73,7 +73,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B14, B57 | done | base B57 (merged) |
 | B60 | 3 | Choose filters: task 4 of the same plan. Skills are listed there | F072, F128 | B14, B57, B72 | done | F072 is done on the board. B58 builds it in "All work", and sets the row to `done` |
 | B61 | 3 | Filters: task 5 of the same plan. Skills are listed there | F074, F075 | B58, B59 | done | base B58 (merged) |
-| B62 | 3 | Export to CSV: task 6 of the same plan. Skills are listed there | F076 | B58 | todo | |
+| B62 | 3 | Export to CSV: task 6 of the same plan. Skills are listed there | F076 | B58 | busy |  |
 | B63 | 3 | Make and delete boards: task 7 of the same plan. Skills are listed there | F032, F139 | B49, B73 | todo | |
 | B64 | 3 | For you: task 8 of the same plan. Skills are listed there | F014 | B33, B58 | todo | |
 | B65 | 3 | Polish all part 3 screens, and the end of part 3: task 9 of the same plan. Skills are listed there | none | B46-B64, B73 | todo | From B49: in a dialog that waits for Jira, opening a work item from the list "These changes aren't in Jira yet" closes the dialog and loses what was filled in. Keep it. From B61: on the Filters page, Tab can miss the rows after you scroll with the mouse. When saving the query of a filter conflicts, "Use theirs" also drops what was typed since pressing Save. The JQL suggestions can open after you left the editor. Scrolling through 2,000 filters isn't measured yet. From B52: in the panel with epics or versions every row has three tab stops, and it has no arrow keys. Filtering on several of them there needs the mouse, because a click by keyboard has no Ctrl. When another panel takes the last room, the panel goes without a message. A filter "Parent is not" on a new epic keeps its temporary id |
