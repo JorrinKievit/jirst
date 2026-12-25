@@ -879,7 +879,21 @@ impl Run<'_> {
                 return self.create_named(change, kind, component, find, path, &body);
             }
             SiteChange::EditComponent { id, from, to } => {
-                self.edit(RefKind::Component, id, from, to, |_, changes| {
+                self.edit(RefKind::Component, id, from, to, |now, changes| {
+                    // Each of these two can be someone else's, and then nobody saw that they don't
+                    // go together. Jira takes it, and does as the space says.
+                    let theirs = ComponentForm::of(now).json();
+                    let after = |name: &str| changes.get(name).unwrap_or(&theirs[name]);
+                    let is_about = ["lead", "assignee"].iter().any(|it| changes.contains_key(*it));
+                    let has_none = after("lead").is_null()
+                        && *after("assignee") == json!(DefaultAssignee::Lead);
+                    if is_about && has_none {
+                        // Or the form would start with the old lead again.
+                        self.keep(RefKind::Component, id, now)?;
+                        let text = "Someone else changed the lead or the default assignee just now. \
+                                    Close this and edit it again.";
+                        return Err(refused(text).into());
+                    }
                     let path = format!("/rest/api/3/component/{id}");
                     self.put(&path, &body::<ComponentForm>(changes))
                 })?;

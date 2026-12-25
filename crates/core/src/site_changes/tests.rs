@@ -580,6 +580,22 @@ fn someone_else_changed_it() {
         .unwrap();
     assert_eq!(s.sent()[0].1, json!({"name": "Offers"}));
 
+    // The lead is gone, so the component lead can't be the default assignee.
+    let from = ComponentForm::of(&s.json(RefKind::Component, "31"));
+    let to = ComponentForm {
+        assignee: DefaultAssignee::Lead,
+        ..from.clone()
+    };
+    s.fake
+        .set_in_list(RefKind::Component, 31, "lead", Value::Null);
+    let id = "31".to_string();
+    let edit = SiteChange::EditComponent { id, from, to };
+    let answer = s.change(edit);
+    assert!(matches!(answer, Err(ChangeError::Refused { .. })));
+    assert_eq!(s.sent(), []);
+    let now = ComponentForm::of(&s.json(RefKind::Component, "31"));
+    assert!(now.lead.is_none());
+
     let shares = json!([{"id": 7, "type": "group", "group": {"groupId": "g"}}]);
     s.fake
         .set_in_list(RefKind::Filter, 41, "sharePermissions", shares);

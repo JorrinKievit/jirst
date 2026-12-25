@@ -417,9 +417,7 @@ impl Shell {
             let dialog = rows.iter().fold(dialog, |dialog, it| {
                 let name = it.row.name;
                 let right = move |dialog: &mut WaitingDialog, cx: &mut Context<WaitingDialog>| {
-                    if dialog.wrong(name).is_some() {
-                        dialog.set_wrong(name, None, cx);
-                    }
+                    dialog.typed(name, cx);
                 };
                 // Lives as long as the input, which the dialog has.
                 match &it.control {
@@ -466,11 +464,20 @@ impl Shell {
                     let Some(value) = theirs.get(it.row.own) else {
                         continue;
                     };
-                    // Jira gives only the id of a person.
+                    if let Kind::Field(FieldKind::Choice(all)) = &it.row.kind {
+                        let theirs = all.iter().find(|it| *value == *it.id);
+                        let theirs = theirs.map(|it| json!({"id": &*it.id, "name": &*it.name}));
+                        it.set(&theirs.unwrap_or_default(), window, cx);
+                        continue;
+                    }
+                    // Jira gives only the id of the driver of a version.
                     let id = value["id"].as_str();
                     let person = id.map(|id| match known.iter().find(|it| it.id == id) {
                         Some(person) => person.json(),
-                        None => json!({"accountId": id, "displayName": super::SOMEONE}),
+                        None => {
+                            let name = value["name"].as_str().filter(|name| !name.is_empty());
+                            json!({"accountId": id, "displayName": name.unwrap_or(super::SOMEONE)})
+                        }
                     });
                     it.set(&person.unwrap_or_else(|| value.clone()), window, cx);
                 }

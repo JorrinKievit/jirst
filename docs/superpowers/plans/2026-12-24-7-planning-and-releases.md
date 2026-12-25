@@ -93,6 +93,7 @@ Measured on the test site on 2026-12-24.
 - Components: create, change and delete worked in company-managed and team-managed spaces, also with only `ADMINISTER`. Deleting with `moveIssuesTo` changes `updated` of the work items.
 - Making a component needs `project` with the key of the space. The id gives 404, and only `projectId` 400.
 - `leadAccountId: null` does nothing, and an empty one removes the lead of a component.
+- `assigneeType: "COMPONENT_LEAD"` without a lead is accepted. `realAssigneeType` is then `PROJECT_DEFAULT`, so Jira does as the space says. Jirst asks for a lead first.
 - `GET /rest/api/3/project/{key}/features` says which tabs a space has, such as `jsw.classic.releases`, `jsw.agility.releases` and `jsw.classic.components`. `PUT /project/{key}/features/{feature}` turns one on. In BFIB the releases are off, and there the form of a work item has no `fixVersions` and no `components`.
 
 ## Different from Jira
@@ -561,14 +562,14 @@ Known limits: a driver who is on no work item here shows as "Someone without wor
 
 ### Task 9: Components (B54)
 
-**Files:** Create `crates/app/src/components.rs`. Modify `crates/app/src/{screens,palette}.rs`
+**Files:** Create `crates/app/src/components.rs`. Modify `crates/app/src/{screens,waiting_dialog}.rs` and `releases/dialog.rs`. The palette gets "Go to components" from the tabs.
 
 **Interfaces:**
 - Consumes: `SiteChange`, `WaitingDialog`, `Index`, `Questions::assignable` with `Among::Space`, `AllWork::search`.
 
 Skills: `emil-forms-and-inputs`, `emil-design-foundations`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -580,7 +581,7 @@ Skills: `emil-forms-and-inputs`, `emil-design-foundations`.
 | `compass` | a component with `ari` can't be changed here, and has "Open in browser" |
 | `may_not` | no buttons without permission |
 
-- [ ] **Step 2: Build it. Step 3: Try it on Windows** in BFIA. **Commit:** `feat: components`. Set F090 to `done`.
+- [x] **Step 2: Build it. Step 3: Try it on Windows** in BFIA. **Commit:** `feat: components`. Set F090 to `done`.
 
 ---
 

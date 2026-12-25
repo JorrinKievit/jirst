@@ -6,6 +6,7 @@ mod assets;
 mod avatars;
 mod board;
 mod charts;
+mod components;
 mod create;
 mod dashboards;
 mod edit;

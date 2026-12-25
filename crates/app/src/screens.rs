@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     all_work::AllWork,
+    components::{self, Components},
     dashboards::{list::Dashboards, page::DashboardPage},
     filters::FiltersPage,
     releases::{self, Releases, page::Page},
@@ -94,6 +95,10 @@ pub enum Screen {
         board: Option<String>,
         version: Option<String>,
     },
+    Components {
+        space: String,
+        board: Option<String>,
+    },
     /// The reports of a board, or one of them.
     Reports {
         board: String,
@@ -112,7 +117,8 @@ impl Screen {
             | Screen::Timeline { space, board }
             | Screen::Calendar { space, board }
             | Screen::SpaceList { space, board, .. }
-            | Screen::Releases { space, board, .. } => Some((space, board.as_deref())),
+            | Screen::Releases { space, board, .. }
+            | Screen::Components { space, board } => Some((space, board.as_deref())),
             Screen::Board(_)
             | Screen::Backlog(_)
             | Screen::AllWork
@@ -149,7 +155,7 @@ pub struct Tab {
     pub screen: fn(Option<&BoardSettings>, &str) -> Screen,
 }
 
-/// In the order on screen. A later screen adds its line here: Components after Releases.
+/// In the order on screen. A later screen adds its line here.
 const TABS: &[Tab] = &[
     space::SUMMARY,
     BOARD,
@@ -159,6 +165,7 @@ const TABS: &[Tab] = &[
     space::LIST,
     reports::REPORTS,
     releases::RELEASES,
+    components::COMPONENTS,
 ];
 
 const BOARD: Tab = Tab {
@@ -398,6 +405,9 @@ fn make(
                 Some(version) => Page::new(shell, place, version.clone(), window, cx).into(),
             })
         }
+        Screen::Components { space, board: _ } => {
+            Some(Components::new(shell, space.clone(), window, cx).into())
+        }
         Screen::Reports {
             board,
             report,
@@ -474,7 +484,8 @@ impl Shell {
             | Screen::Timeline { board, .. }
             | Screen::Calendar { board, .. }
             | Screen::SpaceList { board, .. }
-            | Screen::Releases { board, .. } => board.clone(),
+            | Screen::Releases { board, .. }
+            | Screen::Components { board, .. } => board.clone(),
             #[cfg(test)]
             Screen::MadeUp(name) if name == "Alone" => None,
             #[cfg(test)]

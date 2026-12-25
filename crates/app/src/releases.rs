@@ -45,7 +45,7 @@ use crate::{
     ui::{chosen, clamped, name, person},
 };
 use release::version_menu;
-pub use release::{OFFLINE, done, work_items};
+pub use release::{OFFLINE, done, first, work_items};
 
 /// For a person whose name isn't in the local copy, because Jira gives only their id.
 // ponytail: someone who drives a version and has no work item here keeps this name. Asking Jira for

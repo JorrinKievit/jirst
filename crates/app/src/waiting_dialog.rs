@@ -57,6 +57,7 @@ type IsChanged = Rc<dyn Fn(&App) -> bool>;
 type Fill = Rc<dyn Fn(&Value, &mut Window, &mut App)>;
 type ShareName = Rc<dyn Fn(&Share) -> SharedString>;
 type Had = Rc<dyn Fn(&mut App)>;
+type Check = Rc<dyn Fn(&SiteChange) -> Option<(&'static [&'static str], SharedString)>>;
 type Done = Box<dyn FnOnce(&mut Shell, Option<String>, &mut Window, &mut Context<Shell>)>;
 
 /// Marks the message about a change that failed after its dialog was closed.
@@ -125,6 +126,9 @@ pub struct WaitingDialog {
     press: Press,
     is_changed: Option<IsChanged>,
     fill: Option<Fill>,
+    check: Option<Check>,
+    /// The fields that `check` had a problem with. Each of them can solve it.
+    checked: &'static [&'static str],
     /// Runs when Jira has it, also after someone closed the dialog.
     had: Option<Had>,
     /// Whether the button deletes something.
@@ -170,6 +174,8 @@ impl WaitingDialog {
             press: Rc::new(press),
             is_changed: None,
             fill: None,
+            check: None,
+            checked: &[],
             had: None,
             is_danger: false,
             people: Vec::new(),
@@ -211,6 +217,15 @@ impl WaitingDialog {
     /// For what sync doesn't tell about: runs when Jira has it, also after someone closed this.
     pub fn when_done(&mut self, had: impl Fn(&mut App) + 'static) {
         self.had = Some(Rc::new(had));
+    }
+
+    /// For fields that don't go together: says which, and what to do about it. That is shown at the
+    /// first one, and it isn't sent.
+    pub fn check_with(
+        &mut self,
+        check: impl Fn(&SiteChange) -> Option<(&'static [&'static str], SharedString)> + 'static,
+    ) {
+        self.check = Some(Rc::new(check));
     }
 
     /// For a button that deletes something.
@@ -308,6 +323,19 @@ impl WaitingDialog {
         cx.notify();
     }
 
+    /// Someone changed this field, so what was said about it is old.
+    pub fn typed(&mut self, field: &'static str, cx: &mut Context<Self>) {
+        let together = match self.checked.contains(&field) {
+            true => std::mem::take(&mut self.checked),
+            false => &[],
+        };
+        for field in [field].iter().chain(together) {
+            if self.wrong(field).is_some() {
+                self.set_wrong(field, None, cx);
+            }
+        }
+    }
+
     /// Makes a change, unless one is on its way or Jira may still be doing the last one. `done`
     /// gets the id of what was made. It doesn't run when someone closed the dialog before that:
     /// they get a message, and stay where they are.
@@ -328,6 +356,16 @@ impl WaitingDialog {
             (change, _) => change,
         };
         let change = self.seen.iter().fold(change, |it, seen| it.settled(seen));
+        let problem = self.check.as_ref().and_then(|check| check(&change));
+        if let Some((fields, text)) = problem {
+            self.checked = fields;
+            let first = fields.first().copied().unwrap_or_default();
+            self.set_wrong(first, Some(text), cx);
+            if let Some((_, focus)) = self.fields.iter().find(|(name, _)| *name == first) {
+                focus.focus(window, cx);
+            }
+            return;
+        }
         let done: Done = Box::new(done);
         self.is_busy = true;
         self.failed = None;
@@ -772,7 +810,7 @@ fn label(name: &str) -> SharedString {
 }
 
 /// The value of a field of a form, for people.
-fn said(value: &Value) -> SharedString {
+pub(crate) fn said(value: &Value) -> SharedString {
     if let Some(name) = value["name"].as_str().filter(|name| !name.is_empty()) {
         return name.to_string().into();
     }

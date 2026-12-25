@@ -799,7 +799,7 @@ impl Shell {
 }
 
 /// The choice that changes nothing.
-fn first(name: &str) -> Named {
+pub fn first(name: &str) -> Named {
     Named {
         id: "".into(),
         name: name.into(),

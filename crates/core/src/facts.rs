@@ -506,6 +506,13 @@ impl Index {
         self.uses.get(field).into_iter().flat_map(HashMap::keys)
     }
 
+    /// How many work items have this one in this field, whatever it was called then.
+    pub fn count_in(&self, field: &str, id: &str) -> usize {
+        let uses = self.uses.get(field).into_iter().flatten();
+        let uses = uses.filter(|(named, _)| *named.id == *id);
+        uses.map(|(_, count)| *count as usize).sum()
+    }
+
     /// The ids of [`Index::named_in`].
     pub fn ids_in(&self, field: &str) -> impl Iterator<Item = &Arc<str>> {
         self.named_in(field).map(|named| &named.id)
