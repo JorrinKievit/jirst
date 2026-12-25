@@ -72,7 +72,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B58 | 3 | All work: task 2 of the same plan. Skills are listed there | F070, F073 | B28, B40, B49, B57 | done | With the "With B58" parts of tasks 3 and 4: F071 and F072 |
 | B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B14, B57 | done | base B57 (merged) |
 | B60 | 3 | Choose filters: task 4 of the same plan. Skills are listed there | F072, F128 | B14, B57, B72 | done | F072 is done on the board. B58 builds it in "All work", and sets the row to `done` |
-| B61 | 3 | Filters: task 5 of the same plan. Skills are listed there | F074, F075 | B58, B59 | busy | base B58 (merged) |
+| B61 | 3 | Filters: task 5 of the same plan. Skills are listed there | F074, F075 | B58, B59 | review | base B58 (merged) |
 | B62 | 3 | Export to CSV: task 6 of the same plan. Skills are listed there | F076 | B58 | todo | |
 | B63 | 3 | Make and delete boards: task 7 of the same plan. Skills are listed there | F032, F139 | B49, B73 | todo | |
 | B64 | 3 | For you: task 8 of the same plan. Skills are listed there | F014 | B33, B58 | todo | |
