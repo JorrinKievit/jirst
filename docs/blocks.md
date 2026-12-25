@@ -25,7 +25,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B19 | 1 | Change status and assignee: task 5 of the same plan. Skills are listed there | F008, F035, F036 | B17 | done | base B14, B17, B23 (all merged) |
 | B20 | 1 | Comments and mentions: task 6 of the same plan. Skills are listed there | F038 | B18, B19 | todo | |
 | B21 | 1 | Dragging cards: task 7 of the same plan. Skills are listed there | F023, F024 | B14, B19 | done | base B19 (merged) |
-| B22 | 1 | Command palette: the rest of task 8 of the same plan. Skills are listed there | F011, F068, F069 | B18, B19, B68 | busy | base B18 |
+| B22 | 1 | Command palette: the rest of task 8 of the same plan. Skills are listed there | F011, F068, F069 | B18, B19, B68 | busy | base B18 (merged) |
 | B23 | 1 | Keyboard shortcuts, and the sidebar as one tab stop: task 9 of the same plan. It makes the list, and every block after it adds its own keys. Skills are listed there | F012 | B14 | done |  |
 | B24 | 1 | Polish all part 1 screens, and the end of part 1: task 10 of the same plan. Skills are listed there | none | B18-B23 | todo | From B21: dragging with 10,000 cards took up to 196 ms per frame in the debug build, so measure it in the release build |
 | B66 | 1 | Details and files: steps 1 and 2 of task 4 of [work items and edits](superpowers/plans/2026-12-24-3-work-items-and-edits.md) | part of F034, F044 | B12 | done |  |
@@ -53,7 +53,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B40 | 2 | Flags and several cards at once: task 3 of the same plan. Skills are listed there | F028, F029, F056 | B20, B21, B23, B45, B71, B72 | todo | |
 | B41 | 2 | Polish all part 2 screens, and the end of part 2: task 4 of the same plan. Skills are listed there | none | B25-B36, B38-B40, B42-B45, B69, B71, B72 | todo | |
 | B42 | 2 | Write descriptions, comments and summaries with the editor: task 5 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Skills are listed there | F041, F060, F205 | B20, B23, B26, B27 | todo | |
-| B43 | 2 | Pending edits for files: task 2 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F043 | B45, B66 | todo | |
+| B43 | 2 | Pending edits for files: task 2 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F043 | B45, B66 | busy | base B45 |
 | B44 | 2 | Pending edits for moving, archiving and deleting: task 3 of the same plan | part of F052-F055 | B45 | todo | |
 | B45 | 2 | New work items and edits that wait: task 3 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F030, F040 | B26, B68 | review | base B26 (merged) |
 | B46 | 3 | Many moves in one request: task 1 of [planning and releases](superpowers/plans/2026-12-24-7-planning-and-releases.md) | part of F084, F145 | B45 | todo | |
