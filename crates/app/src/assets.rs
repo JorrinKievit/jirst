@@ -49,9 +49,12 @@ icon_assets!(
         MessageSquare,
         Milestone,
         Minimize2,
+        Pause,
         Pencil,
         Pilcrow,
+        Play,
         Puzzle,
+        Settings2,
         SlidersHorizontal,
         SquareCheck,
         StickyNote,
@@ -59,6 +62,9 @@ icon_assets!(
         Table,
         Tag,
         TextQuote,
+        UserPlus,
+        Volume2,
+        VolumeX,
         X,
         Zap
     ]

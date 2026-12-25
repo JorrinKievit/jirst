@@ -483,6 +483,8 @@ pub struct Board {
     /// Without the empty ones, so a board without cards has none.
     pub lanes: Vec<Lane>,
     pub options: FilterOptions,
+    /// Everyone with work on it, by name. The filters of this person don't change it.
+    pub people: Vec<Workload>,
     pub notes: Vec<Note>,
     /// How many cards aren't here because they were finished a while ago.
     pub hidden_done: usize,
@@ -542,6 +544,16 @@ pub struct FilterOptions {
     pub labels: Vec<Option<Named>>,
     /// The id is of one of the types with this name. [`Filters`] takes the name.
     pub work_types: Vec<Named>,
+}
+
+/// How many work items someone has on a board, by what kind of status they are in. Sub-tasks count
+/// too.
+pub struct Workload {
+    /// `None` is "Unassigned", which comes last.
+    pub who: Option<Named>,
+    pub to_do: usize,
+    pub in_progress: usize,
+    pub done: usize,
 }
 
 /// Something about the board that isn't as in Jira, or not yet.
@@ -869,6 +881,7 @@ pub fn build(
     let in_parent = !stories && view.subtasks_on(spaces.len()) == Subtasks::InParent;
     let (mut cards, hidden_done) = cards(seen, in_parent);
     let options = options(&cards, &view.filters, index);
+    let people = people(&cards, names);
     if stories {
         // A story with sub-tasks on the board is the title of their lane.
         let subtasks = cards.iter().filter(|it| it.card.subtask);
@@ -935,6 +948,7 @@ pub fn build(
         columns,
         lanes,
         options,
+        people,
         notes,
         hidden_done,
         asks,
@@ -1334,6 +1348,46 @@ fn options<'a>(cards: &[Draft<'a>], chosen: &'a Filters, index: &'a Index) -> Fi
             .map(|(name, id)| named(id, name))
             .collect(),
     }
+}
+
+fn people(cards: &[Draft], names: &Names) -> Vec<Workload> {
+    // First per status, so each status is looked up only once per person.
+    let mut counts: HashMap<(Option<&str>, &str), (&str, usize)> = HashMap::new();
+    let seen = cards
+        .iter()
+        .flat_map(|it| it.subtasks.iter().chain([&it.card]));
+    for it in seen {
+        let status = it.item.basics().status.map_or("", |status| &*status.id);
+        let who = (it.assignee.map(|who| who.id), status);
+        let name = it.assignee.map_or("", |who| who.name);
+        counts.entry(who).or_insert((name, 0)).1 += 1;
+    }
+    let mut people: HashMap<Option<&str>, Workload> = HashMap::new();
+    for ((who, status), (name, count)) in counts {
+        let theirs = people.entry(who).or_insert_with(|| Workload {
+            who: who.map(|id| Named {
+                id: id.into(),
+                name: name.into(),
+            }),
+            to_do: 0,
+            in_progress: 0,
+            done: 0,
+        });
+        *match names.status_category(status) {
+            Some("done") => &mut theirs.done,
+            Some("indeterminate") => &mut theirs.in_progress,
+            _ => &mut theirs.to_do,
+        } += count;
+    }
+    let mut people: Vec<Workload> = people.into_values().collect();
+    people.sort_by_cached_key(|it| {
+        let who = it.who.as_ref();
+        (
+            who.is_none(),
+            who.map(|who| (who.name.to_lowercase(), who.id.clone())),
+        )
+    });
+    people
 }
 
 fn lanes(

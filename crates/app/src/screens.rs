@@ -394,6 +394,9 @@ impl Shell {
             }
         }
         self.show_board(cx);
+        if !self.can_be_full() {
+            self.full_screen(false, window, cx);
+        }
         if let Some(on) = self.screens.on() {
             self.screens.scroll.scroll_to_item(on);
         }

@@ -1,4 +1,5 @@
 mod keys;
+mod standup;
 
 use std::{cell::RefCell, rc::Rc};
 

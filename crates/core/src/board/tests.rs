@@ -676,6 +676,31 @@ fn options_come_from_the_board() {
 }
 
 #[test]
+fn people_have_their_work_whatever_the_filters() {
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, person("b")),
+        item(2, DOING, SUBTASK, and(parent(1), person("a"))),
+        item(3, DONE, TASK, person("b")),
+        item(4, TO_DO, TASK, json!({})),
+        item(5, NOWHERE, TASK, person("c")),
+    ]);
+    s.view.filters.assignees = vec![Some("gone".into())];
+    let people = |s: &Setup| {
+        let people = s.build().people.into_iter();
+        let people = people.map(|it| {
+            let who = it.who.map_or("nobody".into(), |who| who.name.to_string());
+            format!("{who} {} {} {}", it.to_do, it.in_progress, it.done)
+        });
+        people.collect::<Vec<_>>()
+    };
+    let expected = ["Person a 0 1 0", "Person b 1 0 1", "nobody 1 0 0"];
+    assert_eq!(people(&s), expected);
+    // A story that is the title of a lane is still theirs.
+    s.view.swimlanes = Swimlanes::Stories;
+    assert_eq!(people(&s), expected);
+}
+
+#[test]
 fn query_needs_jira() {
     let mut s = setup((1..=3).map(|id| item(id, TO_DO, TASK, json!({}))).collect());
     let local = s.settings.filter.clone();

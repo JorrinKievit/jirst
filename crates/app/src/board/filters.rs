@@ -13,6 +13,7 @@ use gpui_kit::{
         h_flex,
         input::Input,
         list::{List, ListDelegate, ListItem, ListState},
+        menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
     },
     div,
@@ -21,7 +22,7 @@ use gpui_kit::{
 };
 use jirst_core::{board::Filters, facts::Named};
 
-use super::{Action, BoardArea, flip};
+use super::{Action, BoardArea, BoardEvent, flip, standup_label};
 use crate::{
     theme::{ActiveRoles, ring},
     ui::{chosen, name, person},
@@ -200,6 +201,14 @@ impl Choices {
             let open = area.read(cx).open.as_ref();
             open.is_some_and(|open| is_chosen(&open.view.filters, self.field, &choice.id))
         })
+    }
+}
+
+/// What the button or action does.
+pub fn full_screen_label(is_full: bool) -> &'static str {
+    match is_full {
+        true => "Exit full screen",
+        false => "Enter full screen",
     }
 }
 
@@ -404,6 +413,39 @@ impl BoardArea {
         buttons.collect()
     }
 
+    pub(super) fn full_screen_button(&self, cx: &mut Context<Self>) -> Button {
+        let is_full = self.is_full;
+        let label = full_screen_label(is_full);
+        let icon = match is_full {
+            true => IconName::Minimize2,
+            false => IconName::Maximize2,
+        };
+        Button::new("full-screen")
+            .ghost()
+            .icon(icon)
+            .tooltip(label)
+            .accessibility_label(label)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(BoardEvent::FullScreen(!is_full))))
+    }
+
+    /// The menu "…", where Jira has these too.
+    fn more_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let area = cx.weak_entity();
+        let is_on = self.has_standup() == Some(true);
+        Button::new("more-actions")
+            .ghost()
+            .icon(IconName::Ellipsis)
+            .tooltip("More actions")
+            .accessibility_label("More actions")
+            .dropdown_menu(move |menu, _, _| {
+                let area = area.clone();
+                let item = PopupMenuItem::new(standup_label(is_on));
+                menu.item(item.on_click(move |_, window, cx| {
+                    let _ = area.update(cx, |area, cx| area.toggle_standup(window, cx));
+                }))
+            })
+    }
+
     pub(super) fn filter_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.open.as_ref()?;
         open.board.as_ref()?;
@@ -452,6 +494,8 @@ impl BoardArea {
             .icon(IconName::SlidersHorizontal)
             .label("View settings")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)));
+        let more = self.more_actions(cx);
+        let full_screen = self.full_screen_button(cx);
         let filters = h_flex()
             .flex_1()
             .min_w_0()
@@ -474,6 +518,8 @@ impl BoardArea {
             .child(clear.flex_shrink_0())
             .children(lanes)
             .child(settings)
+            .child(full_screen)
+            .child(more)
             .test_support();
         Some(bar.into_any_element())
     }

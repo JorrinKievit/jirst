@@ -379,6 +379,11 @@ impl BoardArea {
         true
     }
 
+    /// Whether "View settings" is open.
+    pub fn has_panel(&self) -> bool {
+        self.panel.is_some()
+    }
+
     /// Closes the panel, or takes the selection away.
     pub fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_some() {
@@ -416,6 +421,7 @@ mod tests {
             columns: Vec::new(),
             lanes: lanes.collect(),
             options: Default::default(),
+            people: Vec::new(),
             notes: Vec::new(),
             hidden_done: 0,
             asks: Vec::new(),

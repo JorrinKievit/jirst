@@ -62,7 +62,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F028 | Flag a work item | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/flag-an-issue/) |
 | F029 | Move several cards at once | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/change-the-status-of-multiple-issues/) |
 | F030 | Create a card on the board | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-edit-and-delete-work-items-on-the-board/) |
-| F031 | Stand-up mode | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/run-a-standup-meeting-in-jira/) |
+| F031 | Stand-up mode | 3 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/run-a-standup-meeting-in-jira/) |
 | F032 | Create a board from a filter | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-board-based-on-filters/) |
 | F126 | Search on the board | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/show-or-hide-issues-on-your-board/) |
 | F132 | Linked work items on cards | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |

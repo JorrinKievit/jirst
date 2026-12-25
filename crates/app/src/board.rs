@@ -6,6 +6,7 @@ mod drag;
 mod filters;
 mod lanes;
 mod moves;
+mod standup;
 #[cfg(test)]
 pub(crate) mod tests;
 mod view_settings;
@@ -67,7 +68,9 @@ use crate::{
 use card::{Card, CardState, InHand};
 pub use create::NewCard;
 pub use drag::{End, FASTEST, pull};
+pub use filters::full_screen_label;
 pub use moves::Step;
+pub use standup::{WIDTH as STANDUP, standup_label};
 
 /// Changes come in bursts, and a large board takes a while to work out.
 const REST: Duration = Duration::from_millis(100);
@@ -105,6 +108,10 @@ pub enum BoardEvent {
     Say(String),
     /// The same, and the card can't stay in the hand.
     LetGo(String),
+    /// Someone wants the board to fill the window, or not any more.
+    FullScreen(bool),
+    /// The time of someone in the stand-up is up.
+    Bell,
 }
 
 /// Where a board is on the site.
@@ -286,11 +293,30 @@ struct Open {
     opened: Option<Instant>,
     /// What someone was typing on it, while another board is open.
     adding: Option<create::Adding>,
+    /// It goes on while someone looks at another screen.
+    standup: Option<standup::StandUp>,
 }
 
 impl Open {
     fn is_filtered(&self) -> bool {
         self.view.filters != Filters::default()
+    }
+
+    /// What to remember. The filters of a stand-up go when it ends, or when Jirst stops.
+    fn lasting_view(&self) -> BoardView {
+        let mut view = self.view.clone();
+        if let Some(standup) = &self.standup {
+            view.filters = standup.before.clone();
+        }
+        view
+    }
+
+    /// Takes what is remembered. A stand-up keeps its own filters.
+    fn take_view(&mut self, view: BoardView) {
+        let ours = mem::replace(&mut self.view, view).filters;
+        if let Some(standup) = &mut self.standup {
+            standup.before = mem::replace(&mut self.view.filters, ours);
+        }
     }
 }
 
@@ -346,6 +372,11 @@ pub struct BoardArea {
     selected_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     dragging: drag::Dragging,
     creating: create::Creating,
+    /// Whether it fills the window. The main window decides.
+    pub is_full: bool,
+    standup_choices: standup::Choices,
+    /// Of the button "Next" of a stand-up.
+    next_focus: FocusHandle,
     _looking_away: Subscription,
     _reading: Task<()>,
     _ticking: Task<()>,
@@ -384,6 +415,7 @@ impl BoardArea {
             }
         });
         let focus = cx.focus_handle();
+        let standup_choices = standup::Choices::load(&copy);
         let copied = copy.store.borrow().as_ref().map(is_copied);
         let mut area = BoardArea {
             copy,
@@ -418,6 +450,9 @@ impl BoardArea {
             selected_bounds: Rc::default(),
             dragging: drag::Dragging::default(),
             creating: create::Creating::default(),
+            is_full: false,
+            standup_choices,
+            next_focus: cx.focus_handle(),
             _looking_away: looking_away,
             _reading: Task::ready(()),
             _ticking: ticking,
@@ -488,6 +523,7 @@ impl BoardArea {
                 expanded: HashSet::new(),
                 opened: Some(Instant::now()),
                 adding: None,
+                standup: None,
             },
         });
         self.creating.adding = self.open.as_mut().and_then(|open| open.adding.take());
@@ -513,7 +549,9 @@ impl BoardArea {
         };
         open.adding = creating.adding;
         if self.kept.len() == KEPT {
-            self.kept.remove(0);
+            // One with a stand-up stays as long as it can.
+            let oldest = self.kept.iter().position(|open| open.standup.is_none());
+            self.kept.remove(oldest.unwrap_or_default());
         }
         self.kept.push(open);
         true
@@ -548,7 +586,7 @@ impl BoardArea {
         let Some(open) = &mut self.open else { return };
         change(&mut open.view);
         let saved = match self.copy.store.borrow_mut().as_mut() {
-            Some(store) => store.set_board_view(&open.id, &open.view),
+            Some(store) => store.set_board_view(&open.id, &open.lasting_view()),
             None => Ok(()),
         };
         match saved {
@@ -802,7 +840,7 @@ impl BoardArea {
             && open.is_stale
         {
             open.settings = store.board_settings(&open.id)?;
-            open.view = store.board_view(&open.id)?;
+            open.take_view(store.board_view(&open.id)?);
             open.answers = store.board_answers(&open.id)?;
             open.is_stale = false;
         }
@@ -861,6 +899,9 @@ impl BoardArea {
             if open.cards.as_ref() != Some(&cards) {
                 cx.emit(BoardEvent::Cards(cards.clone()));
                 open.cards = Some(cards);
+            }
+            if let Some(standup) = &mut open.standup {
+                standup.meet(&board.people);
             }
             open.board = Some(board);
         }
@@ -1549,6 +1590,14 @@ impl Render for BoardArea {
         let is_filtered = self.is_filtered();
         let has_bar = nothing.is_none() || is_filtered;
         let bar = has_bar.then(|| self.filter_bar(cx)).flatten();
+        // The way back stays there, also without a board to filter.
+        let bar = bar.or_else(|| {
+            let line = h_flex().flex_shrink_0().justify_end().px_4().py_2();
+            let line = self
+                .is_full
+                .then(|| line.child(self.full_screen_button(cx)));
+            line.map(IntoElement::into_any_element)
+        });
         let has_focus = self.focus.is_focused(window);
         self.has_ring = has_focus && window.last_input_was_keyboard();
         // Someone can have scrolled the selected card away.
@@ -1609,6 +1658,8 @@ impl Render for BoardArea {
             .children(check);
         v_flex()
             .size_full()
+            // Otherwise the header above it gives this room.
+            .when(self.is_full, |area| area.pt_2())
             .children(self.sprints(cx))
             .children(bar)
             .child(
@@ -1616,6 +1667,7 @@ impl Render for BoardArea {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
+                    .children(self.standup(cx))
                     .child(body)
                     .children(self.view_settings(cx)),
             )

@@ -42,7 +42,7 @@ use jirst_core::{
 };
 
 use crate::{
-    board::{BoardArea, BoardEvent, End, Step, board_url},
+    board::{BoardArea, BoardEvent, End, STANDUP, Step, board_url},
     create::{CreateForm, Start, dock},
     edit::Editing,
     panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST},
@@ -137,6 +137,10 @@ pub(crate) struct Places {
     pub current: Option<(String, bool)>,
     /// The other tabs and entries of the sidebar, with "Go to" before their name.
     pub screens: Vec<(SharedString, Screen)>,
+    /// Whether the screen fills the window. `None` when it can't.
+    pub is_full: Option<bool>,
+    /// Whether a stand-up goes on. `None` when there can't be one here.
+    pub has_standup: Option<bool>,
     pub can_sync: bool,
     pub has_shortcuts: bool,
 }
@@ -277,6 +281,8 @@ pub struct Shell {
     /// The section and id of the board that the keyboard is on in that list.
     cursor: Option<(&'static str, String)>,
     is_sidebar_hidden: bool,
+    /// The screen fills the window. Only for this session.
+    is_full: bool,
     pub(crate) has_shortcuts: bool,
     _tasks: [Task<()>; 2],
     _panel: [Subscription; 2],
@@ -365,6 +371,8 @@ impl Shell {
                     this.say(text.clone(), cx);
                 }
                 BoardEvent::Selected(item) => this.open_item(*item, window, cx),
+                BoardEvent::FullScreen(on) => this.full_screen(*on, window, cx),
+                BoardEvent::Bell => window.play_system_bell(),
             },
         );
         let shell = cx.weak_entity();
@@ -413,6 +421,7 @@ impl Shell {
             toggle_focus: cx.focus_handle(),
             cursor: None,
             is_sidebar_hidden,
+            is_full: false,
             has_shortcuts: !shortcuts_off,
             _tasks: [listening, ticking],
             _panel: [following, closing],
@@ -585,7 +594,7 @@ impl Shell {
         self.board(self.current_board()?)?.space_id.clone()
     }
 
-    pub(crate) fn places(&self) -> Places {
+    pub(crate) fn places(&self, cx: &App) -> Places {
         let mut boards = self.boards.clone();
         let is_copied = |id: &str| {
             let is_known = self.spaces.iter().any(|space| space.id == id);
@@ -606,6 +615,11 @@ impl Shell {
             filters: filters.unwrap_or_default(),
             current: current.map(|id| (id.clone(), self.starred.contains(&id))),
             screens: self.screens.others(),
+            is_full: self.can_be_full().then_some(self.is_full),
+            has_standup: match self.screens.is_board() {
+                true => cx.read_entity(&self.board_area, |area, _| area.has_standup()),
+                false => None,
+            },
             can_sync: self.can_sync(),
             has_shortcuts: self.has_shortcuts,
         }
@@ -651,7 +665,46 @@ impl Shell {
         cx.notify();
     }
 
+    /// Whether the open screen can fill the window.
+    pub(crate) fn can_be_full(&self) -> bool {
+        self.screens.is_board()
+    }
+
+    /// Takes away everything around the screen, or brings it back.
+    pub fn full_screen(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let on = on && self.can_be_full();
+        if self.is_full == on {
+            return;
+        }
+        self.is_full = on;
+        let gone = [&self.list_focus, &self.account_focus, &self.toggle_focus];
+        let had_keyboard = gone.iter().any(|it| it.is_focused(window));
+        self.board_area.update(cx, |area, cx| {
+            area.is_full = on;
+            if on && had_keyboard {
+                area.focus.focus(window, cx);
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.full_screen(!self.is_full, window, cx);
+    }
+
+    fn shows_sidebar(&self) -> bool {
+        !self.is_sidebar_hidden && !self.is_full
+    }
+
     pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_full {
+            // Someone who wants the sidebar now gets it.
+            self.full_screen(false, window, cx);
+            if !self.is_sidebar_hidden {
+                return;
+            }
+        }
         self.is_sidebar_hidden = !self.is_sidebar_hidden;
         let gone = [&self.list_focus, &self.account_focus];
         if self.is_sidebar_hidden && gone.iter().any(|it| it.is_focused(window)) {
@@ -683,7 +736,8 @@ impl Shell {
         });
     }
 
-    /// Closes one thing: first the field someone types in, then the panel, then the selection.
+    /// Closes one thing: first the field someone types in, then the panel, then full screen, then
+    /// the selection.
     /// Menus and dialogs close by themselves.
     fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let contexts = window.context_stack();
@@ -692,6 +746,9 @@ impl Shell {
         let is_typing = is_in("Input") && !is_in("ViewSettings");
         if !is_typing && !is_in("ViewSettings") && self.panel.read(cx).item().is_some() {
             return self.close_panel(window, cx);
+        }
+        if self.is_full && !is_typing && !self.board_area.read(cx).has_panel() {
+            return self.full_screen(false, window, cx);
         }
         self.board_area.update(cx, |area, cx| match is_typing {
             true => area.leave_field(window, cx),
@@ -767,7 +824,7 @@ impl Shell {
 
     fn sidebar_width(&self, cx: &App) -> Pixels {
         match self.widths.read(cx).sizes().first() {
-            _ if self.is_sidebar_hidden => px(0.),
+            _ if !self.shows_sidebar() => px(0.),
             Some(width) => *width,
             None => px(260.),
         }
@@ -777,7 +834,11 @@ impl Shell {
     fn widest_panel(&self, window: &Window, cx: &App) -> Option<Pixels> {
         const BOARD: Pixels = px(280.);
         let window = window.viewport_size().width;
-        let left = window - self.sidebar_width(cx) - BOARD;
+        let standup = match self.board_area.read(cx).has_standup() {
+            Some(true) => STANDUP,
+            _ => px(0.),
+        };
+        let left = window - self.sidebar_width(cx) - standup - BOARD;
         (window >= SMALL_WINDOW && left >= NARROWEST).then(|| left.min(WIDEST))
     }
 
@@ -987,7 +1048,7 @@ impl Shell {
         let is_news = !matches!(event, SyncEvent::Progress { .. });
         self.take_in(event, cx);
         if let Some(palette) = self.palette().filter(|_| is_news).cloned() {
-            let places = self.places();
+            let places = self.places(cx);
             palette.update(cx, |palette, cx| palette.news(places, cx));
         }
     }
@@ -1384,7 +1445,9 @@ impl Shell {
         let space = self.current_space().and_then(|id| self.space(id));
         let space = space.map(|it| it.name.clone().into());
         let title = board.map(|it| it.name.clone()).or(entry).or(space);
-        let area = area.child(self.header(title, cx)).children(self.tabs(cx));
+        let area = area.when(!self.is_full, |area| {
+            area.child(self.header(title, cx)).children(self.tabs(cx))
+        });
         let view = self.screens.view();
         let view = view.or_else(|| board.map(|_| self.board_area.clone().into()));
         match view {
@@ -1483,7 +1546,7 @@ impl Render for Shell {
             .size(px(260.))
             .size_range(px(180.)..px(480.))
             .fixed()
-            .visible(!self.is_sidebar_hidden);
+            .visible(self.shows_sidebar());
         let covers = self.panel_covers(window, cx);
         let is_beside = !covers && self.panel.read(cx).item().is_some();
         let widths = self.widths.read(cx).sizes();

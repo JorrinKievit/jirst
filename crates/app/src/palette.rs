@@ -48,6 +48,7 @@ use crate::{
     board::{
         BoardArea, board_url,
         card::{browse_url, shown_key, summary, work_type},
+        full_screen_label, standup_label,
     },
     create::Start,
     edit::{Moves, People, ask, assignee, note, status, why},
@@ -110,16 +111,20 @@ enum Act {
     Shortcuts,
     Settings,
     Sidebar,
+    StandUp,
+    FullScreen,
 }
 
 impl Act {
-    const ALL: [Act; 6] = [
+    const ALL: [Act; 8] = [
         Act::Create,
         Act::Star,
         Act::Sync,
         Act::Shortcuts,
         Act::Settings,
         Act::Sidebar,
+        Act::StandUp,
+        Act::FullScreen,
     ];
 
     fn icon(self) -> IconName {
@@ -130,6 +135,8 @@ impl Act {
             Act::Shortcuts => IconName::Info,
             Act::Settings => IconName::Settings,
             Act::Sidebar => IconName::PanelLeft,
+            Act::StandUp => IconName::Play,
+            Act::FullScreen => IconName::Maximize2,
         }
     }
 
@@ -320,7 +327,7 @@ impl Palette {
         let entries = item.as_ref().map(|(id, _)| shell.actions(*id, cx));
         let entries = entries.unwrap_or_default();
         let (copy, board_area) = (shell.copy.clone(), shell.board_area.clone());
-        let (site, places) = (shell.session().credentials.site.clone(), shell.places());
+        let (site, places) = (shell.session().credentials.site.clone(), shell.places(cx));
         let questions = shell.editing.questions.clone();
         let shell = cx.weak_entity();
         cx.new(|cx| {
@@ -618,6 +625,8 @@ impl Palette {
                 Act::Star => self.places.current.is_some(),
                 Act::Sync => self.places.can_sync,
                 Act::Create | Act::Shortcuts | Act::Settings | Act::Sidebar => true,
+                Act::StandUp => self.places.has_standup.is_some(),
+                Act::FullScreen => self.places.is_full.is_some(),
             };
             let label = match act {
                 Act::Create => "Create work item",
@@ -627,6 +636,8 @@ impl Palette {
                 Act::Shortcuts => "Keyboard shortcuts",
                 Act::Settings => "Personal settings",
                 Act::Sidebar => "Show or hide the sidebar",
+                Act::StandUp => standup_label(self.places.has_standup == Some(true)),
+                Act::FullScreen => full_screen_label(self.places.is_full == Some(true)),
             };
             if let Some(fit) = fit_any(text, &[label]).filter(|_| can) {
                 let mut line = plain(Row::Act(act), label, Some(act.icon()), fit);
@@ -1124,6 +1135,11 @@ impl Palette {
             Act::Shortcuts => shell.show_shortcuts(window, cx),
             Act::Settings => shell.open_settings(window, cx),
             Act::Sidebar => shell.toggle_sidebar(window, cx),
+            Act::StandUp => {
+                let area = shell.board_area.clone();
+                area.update(cx, |area, cx| area.toggle_standup(window, cx));
+            }
+            Act::FullScreen => shell.toggle_full_screen(window, cx),
         });
     }
 
