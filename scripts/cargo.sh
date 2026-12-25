@@ -20,11 +20,11 @@ if [[ ! -d $CARGO_TARGET_DIR && -d $cache/seed ]]; then
   fi
   exec 8>&-
 fi
-for n in 1 2 3 4; do
-  exec 9>"$cache/run-$n.lock"
-  if flock -n 9; then exec nice cargo "$@"; fi
+# When all are taken, the first one that is free again.
+while true; do
+  for n in 1 2 3 4; do
+    exec 9>"$cache/run-$n.lock"
+    if flock -n 9; then exec nice cargo "$@"; fi
+  done
+  sleep 1
 done
-# All are taken, so wait for one of them. A random one, because otherwise everyone waits for the same one.
-exec 9>"$cache/run-$((RANDOM % 4 + 1)).lock"
-flock 9
-exec nice cargo "$@"
