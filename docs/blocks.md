@@ -35,7 +35,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B70 | 1 | Make the build shorter: go through every `todo` block of all parts and its task in the plans. Take out each Need that is only about changing the same file, and split blocks where the core half, a chart, a component or a calculation can start earlier, as the planning rules in [swarm.md](swarm.md) say. The longest chain of `todo` blocks was 27 on 2026-12-25: write down here what it became. Use B71 to B99 for new blocks, fix the tasks in the plans to match, and leave blocks that are `busy`, in `review` or `done` alone. Other threads change blocks.md at the same time, so push early. Only documents, no code: skip the tests and Windows, and let one reviewer check that every Need a block really has is still there and every feature map row is still covered | none | B07 | done | the longest chain of `todo` blocks became 10. With eight at once that is about 12 rounds |
 | B25 | 2 | The document while you edit it: task 1 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Columns next to each other, picture captions and task items with blocks in them can only be moved or deleted whole, not edited inside | part of F060 | B15 | done |  |
 | B26 | 2 | Pending edits for fields: task 2 of the same plan | part of F041, F042, F057-F059 | B17 | busy |  |
-| B27 | 2 | The editor on screen: the rest of task 4 of the same plan, with mentions, pictures and `looks_like_the_panel`. Skills are listed there | part of F060 | B17, B66, B67, B69 | busy | base B69 |
+| B27 | 2 | The editor on screen: the rest of task 4 of the same plan, with mentions, pictures and `looks_like_the_panel`. Skills are listed there | part of F060 | B17, B66, B67, B69 | busy | base B69 (merged) |
 | B72 | 2 | A field to edit, in the gallery: steps 1 and 2 of task 6 of the same plan. Skills are listed there | part of F042, F057-F059 | B26, B27, B68 | todo | |
 | B28 | 2 | Edit all fields: the rest of task 6 of the same plan. Skills are listed there | F042, F057-F059 | B19, B22, B23, B72 | todo | |
 | B29 | 2 | Create work items: task 7 of the same plan. Skills are listed there | F030, F040 | B21, B22, B23, B45, B72 | todo | |
@@ -70,7 +70,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B56 | 3 | Stand-up and full screen: task 11 of the same plan. Skills are listed there | F031, F138 | B14, B22, B23 | todo | |
 | B57 | 3 | Queries, choices and columns: task 1 of [search and filters](superpowers/plans/2026-12-24-8-search-and-filters.md) | part of F014, F070-F074, F076, F128 | B17, B66 | review |  |
 | B58 | 3 | All work: task 2 of the same plan. Skills are listed there | F070, F073 | B28, B40, B49, B57 | todo | |
-| B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B14, B57 | todo | |
+| B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B14, B57 | busy | base B57 |
 | B60 | 3 | Choose filters: task 4 of the same plan. Skills are listed there | F072, F128 | B14, B57, B72 | todo | |
 | B61 | 3 | Filters: task 5 of the same plan. Skills are listed there | F074, F075 | B58, B59 | todo | |
 | B62 | 3 | Export to CSV: task 6 of the same plan. Skills are listed there | F076 | B58 | todo | |
