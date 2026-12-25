@@ -8,14 +8,17 @@ mkdir -p "$home/jirst-build" "$HOME/.cache/jirst"
 here=$PWD
 slot=
 # A folder this worktree used last comes first, because its Jirst is still built there.
-for folders in mine all; do
-  for n in 1 2 3; do
-    [[ $folders == all || $(cat "$HOME/.cache/jirst/win-$n.worktree" 2>/dev/null) == "$here" ]] || continue
-    exec 9>"$HOME/.cache/jirst/win-$n.lock"
-    if flock -n 9; then slot=$n; break 2; fi
+# When all are busy, the first one that is free again.
+until [[ $slot ]]; do
+  for folders in mine all; do
+    for n in 1 2 3; do
+      [[ $folders == all || $(cat "$HOME/.cache/jirst/win-$n.worktree" 2>/dev/null) == "$here" ]] || continue
+      exec 9>"$HOME/.cache/jirst/win-$n.lock"
+      if flock -n 9; then slot=$n; break 2; fi
+    done
   done
+  [[ $slot ]] || sleep 2
 done
-if [[ -z $slot ]]; then slot=1; exec 9>"$HOME/.cache/jirst/win-1.lock"; flock 9; fi
 echo "$here" >"$HOME/.cache/jirst/win-$slot.worktree"
 dest="$home/jirst-build/$slot"
 mkdir -p "$dest"
