@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use super::{
     ask,
     comment::{About, CommentEditor, CommentEvent, Purpose},
-    status, status_change, why,
+    older_change, status, why,
 };
 use crate::{
     board::{
@@ -540,7 +540,7 @@ impl Shell {
             None => return Err("Jirst is closing".into()),
         };
         done.map_err(|error| error.to_string())?;
-        self.edited(edit.item, status_change(edit), cx);
+        self.edited(edit.item, older_change(edit), cx);
         Ok(())
     }
 }

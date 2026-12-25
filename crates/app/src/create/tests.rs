@@ -52,18 +52,21 @@ fn statuses() -> Vec<StatusRef> {
     [TO_DO, DOING, DONE].map(status).to_vec()
 }
 
+pub(crate) fn may_create() -> May {
+    May {
+        create: true,
+        ..May::default()
+    }
+}
+
 /// Has Jirst know these forms of the space with this id.
-pub(crate) fn know(store: &mut Store, space: &str, story: Vec<FormField>) {
+pub(crate) fn know(store: &mut Store, space: &str, story: Vec<FormField>, may: &May) {
     let kinds = [("11", "Story"), ("13", "Sub-task"), ("10", "Epic")];
     let forms = kinds.map(|(id, name)| named(id, name));
     let statuses = forms.clone().map(|kind| (kind, statuses())).to_vec();
     let fields = [story, subtask(), epic()];
     let forms: Vec<_> = forms.into_iter().zip(fields).collect();
-    let may = May {
-        create: true,
-        ..May::default()
-    };
-    let saved = store.save_space(space, &forms, &statuses, &may, Utc::now());
+    let saved = store.save_space(space, &forms, &statuses, may, Utc::now());
     saved.unwrap();
 }
 
@@ -74,7 +77,7 @@ fn start(cx: &mut TestAppContext) -> TestApp<'_> {
 
 fn start_with(cx: &mut TestAppContext, fields: Vec<FormField>) -> TestApp<'_> {
     let mut app = open(cx);
-    store(&mut app, |store| know(store, "1", fields));
+    store(&mut app, |store| know(store, "1", fields, &may_create()));
     // Room for a whole form.
     let large = gpui_kit::size(px(1200.), px(1400.));
     app.cx.simulate_window_resize(app.handle, large);
@@ -82,12 +85,12 @@ fn start_with(cx: &mut TestAppContext, fields: Vec<FormField>) -> TestApp<'_> {
     app
 }
 
-fn dialog(app: &mut TestApp) -> bool {
+pub(crate) fn dialog(app: &mut TestApp) -> bool {
     is_on_screen(app, "create-form")
 }
 
 /// The new work items that wait, with their fields.
-fn new_ones(app: &mut TestApp) -> Vec<(u64, NewItem)> {
+pub(crate) fn new_ones(app: &mut TestApp) -> Vec<(u64, NewItem)> {
     let edits = edits(app).into_iter();
     let new = edits.filter_map(|edit| match edit.change {
         Change::Create(new) => Some((edit.item, new)),
@@ -171,7 +174,7 @@ fn another_space_or_type(cx: &mut TestAppContext) {
     store(&mut app, |store| {
         let both = [space("1", "AB", "Alpha"), space("2", "CD", "Beta")];
         store.replace_references(RefKind::Space, &both).unwrap();
-        know(store, "2", epic());
+        know(store, "2", epic(), &may_create());
     });
     app.sync_says(SyncEvent::ReferencesChanged);
     press(&mut app, "c");
@@ -398,7 +401,7 @@ fn a_parent_is_in_the_same_space(cx: &mut TestAppContext) {
     store(&mut app, |store| {
         let both = [space("1", "AB", "Alpha"), space("2", "CD", "Beta")];
         store.replace_references(RefKind::Space, &both).unwrap();
-        know(store, "2", story());
+        know(store, "2", story(), &may_create());
     });
     app.sync_says(SyncEvent::ReferencesChanged);
     press(&mut app, "c");

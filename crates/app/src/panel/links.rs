@@ -1,35 +1,33 @@
-//! The linked work items, by relation.
+//! The linked work items, in a table with their relation first.
 
-use gpui_kit::{
-    AnyElement, Context, IntoElement, Role, SharedString, base::TestSupportExt, component::v_flex,
-    div, prelude::*,
-};
-use jirst_core::jql::Names;
+use gpui_kit::{AnyElement, App, Context, IntoElement, prelude::*};
+use jirst_core::{facts::Facts, model::WorkItem};
 use serde_json::Value;
 
-use super::{Content, Panel, part, related::Row};
+use super::{
+    Open, Panel, part,
+    tables::{Filled, Which},
+};
 use crate::{
-    board::card::work_type_of,
-    theme::ActiveRoles,
-    ui::{Priority, StatusCategory, WorkType},
+    board::card::shown_key,
+    table::{ItemRow, Setup},
 };
 
-/// Linked work items with the same relation to the open one.
-pub(super) struct Group {
-    /// In the words of the site, such as "is blocked by".
-    relation: SharedString,
-    items: Vec<Linked>,
-}
-
 /// A linked work item as the open one describes it. If it's in the local copy, that is newer.
-struct Linked {
+pub(super) struct Linked {
+    /// The id of the link.
+    link: String,
+    /// In the words of the site, such as "is blocked by".
+    relation: String,
     id: Option<u64>,
     key: String,
     fields: Value,
 }
 
-pub(super) fn read(all: &Value) -> Vec<Group> {
-    let mut groups: Vec<Group> = Vec::new();
+/// Those with the same relation are together.
+pub(super) fn read(all: &Value) -> Vec<Linked> {
+    let mut found: Vec<Linked> = Vec::new();
+    let mut relations: Vec<String> = Vec::new();
     for link in all.as_array().into_iter().flatten() {
         // Each link has one of the two: the other end is the open work item itself.
         let ends = [("inwardIssue", "inward"), ("outwardIssue", "outward")];
@@ -39,95 +37,67 @@ pub(super) fn read(all: &Value) -> Vec<Group> {
                 continue;
             };
             let relation = link["type"][relation].as_str().unwrap_or("is linked to");
-            let linked = Linked {
+            if !relations.iter().any(|it| it == relation) {
+                relations.push(relation.into());
+            }
+            found.push(Linked {
+                link: link["id"].as_str().unwrap_or_default().into(),
+                relation: relation.into(),
                 id: item["id"].as_str().and_then(|id| id.parse().ok()),
                 key: key.into(),
                 fields: item["fields"].clone(),
-            };
-            match groups.iter_mut().find(|group| group.relation == relation) {
-                Some(group) => group.items.push(linked),
-                None => groups.push(Group {
-                    relation: relation.to_string().into(),
-                    items: vec![linked],
-                }),
+            });
+        }
+    }
+    found.sort_by_key(|it| relations.iter().position(|name| *name == it.relation));
+    found
+}
+
+pub(super) fn rows(panel: &Panel, all: &[Linked], setup: &Setup, cx: &App) -> Option<Filled> {
+    let (index, names) = panel.facts(cx)?;
+    let may_link = panel.content().is_some_and(|it| it.may.link);
+    let time = panel.work_time();
+    let mut relations: Vec<&str> = Vec::new();
+    let mut rows = Vec::new();
+    for linked in all {
+        let place = relations.iter().position(|it| *it == linked.relation);
+        let place = place.unwrap_or_else(|| {
+            relations.push(&linked.relation);
+            relations.len() - 1
+        });
+        let here = linked.id.and_then(|id| index.item(id));
+        let mut row = match here {
+            Some(item) => ItemRow::new(item, setup, names, &time),
+            None => {
+                let item = Facts::of(&WorkItem {
+                    id: linked.id.unwrap_or(0),
+                    key: linked.key.clone(),
+                    space_key: String::new(),
+                    updated: Default::default(),
+                    fields: linked.fields.clone(),
+                });
+                let mut row = ItemRow::new(&item, setup, names, &time);
+                row.id = None;
+                row
             }
-        }
-    }
-    groups
-}
-
-impl Row {
-    fn of_link(linked: &Linked, names: &Names) -> Row {
-        let text = |value: &Value| {
-            value
-                .as_str()
-                .map(|text| SharedString::from(text.to_string()))
         };
-        let fields = &linked.fields;
-        let category = StatusCategory::of(fields["status"]["statusCategory"]["key"].as_str());
-        let level = fields["priority"]["id"].as_str();
-        let level = level.and_then(|id| names.priority_level(id));
-        let key = SharedString::from(linked.key.clone());
-        let kind = fields["issuetype"]["id"].as_str();
-        Row {
-            summary: text(&fields["summary"]).unwrap_or(key.clone()),
-            key,
-            kind: kind.map_or(WorkType::Other, |id| work_type_of(id, names)),
-            priority: level
-                .zip(text(&fields["priority"]["name"]))
-                .map(|(level, name)| (Priority::ALL[level], name)),
-            // Jira doesn't say who has it.
-            assignee: None,
-            status: text(&fields["status"]["name"]).map(|name| (name, category)),
-            is_done: category == StatusCategory::Done,
+        row = row.relation(&linked.relation, place);
+        if may_link && !linked.link.is_empty() {
+            let label = format!("Remove the link to {}", shown_key(&linked.key));
+            row.remove = Some((label.into(), linked.link.clone()));
         }
+        rows.push((row, here));
     }
+    Some(panel.with_rights(rows, names))
 }
 
-pub(super) fn render(
-    panel: &Panel,
-    content: &Content,
-    cx: &mut Context<Panel>,
-) -> Option<AnyElement> {
+pub(super) fn render(panel: &Panel, open: &Open, cx: &mut Context<Panel>) -> Option<AnyElement> {
+    let content = open.content.as_ref()?;
     if content.links.is_empty() {
         return None;
     }
-    let groups: Vec<_> = {
-        let (index, names) = panel.facts(cx)?;
-        let groups = content.links.iter().map(|group| {
-            let rows = group.items.iter().map(|linked| {
-                let here = linked.id.and_then(|id| index.item(id));
-                match here {
-                    Some(item) => (Row::of(item, names), true),
-                    None => (Row::of_link(linked, names), false),
-                }
-            });
-            (group.relation.clone(), rows.collect::<Vec<_>>())
-        });
-        groups.collect()
-    };
-    let groups = groups.into_iter().map(|(relation, rows)| {
-        let rows = rows.into_iter();
-        let rows: Vec<_> = rows
-            .map(|(row, is_here)| panel.row(row, is_here, cx))
-            .collect();
-        let title = div()
-            .text_xs()
-            .text_color(cx.roles().text_muted)
-            .child(relation.clone());
-        v_flex()
-            .id(relation.clone())
-            .role(Role::Group)
-            .aria_label(relation)
-            .test_support()
-            .child(title)
-            .child(v_flex().mx_neg_2().children(rows))
-    });
-    let groups: Vec<_> = groups.collect();
-    let links = part("Linked work items", None, cx);
-    Some(
-        links
-            .child(v_flex().gap_3().children(groups))
-            .into_any_element(),
-    )
+    let table = open.tables.as_ref()?.links.clone();
+    let columns = panel.columns_button(Which::Links, cx);
+    let links = part("Linked work items", Some(columns), cx).child(table);
+    Some(links.into_any_element())
 }

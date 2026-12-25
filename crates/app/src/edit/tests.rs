@@ -1,5 +1,6 @@
 mod comment;
 mod drag;
+mod link;
 
 use std::{collections::VecDeque, sync::Mutex};
 
@@ -10,7 +11,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     ask::{Among, FieldKind, FormField},
-    edits::EditState,
+    edits::{EditState, WebLink},
     facts::Named,
     model::{RefKind, Reference},
     query::{Columns, Suggestion},
@@ -52,6 +53,8 @@ pub(crate) struct Fake {
     pub changes: Mutex<Vec<SiteChange>>,
     /// What someone can create in every space: the work types, with their fields and statuses.
     pub creates: Mutex<Vec<Creatable>>,
+    /// The links to other sites of every work item. Without them, Jira is offline.
+    pub web_links: Mutex<Option<Vec<WebLink>>>,
 }
 
 impl Questions for Fake {
@@ -60,6 +63,16 @@ impl Questions for Fake {
     }
     fn form(&self, _: u64, _: &str) -> Answer<Vec<FormField>> {
         self.form.lock().unwrap().clone().ok_or(ApiError::Offline)
+    }
+    fn edit_form(&self, _: u64) -> Answer<Vec<FormField>> {
+        self.form.lock().unwrap().clone().ok_or(ApiError::Offline)
+    }
+    fn web_links(&self, _: u64) -> Answer<Vec<WebLink>> {
+        self.web_links
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(ApiError::Offline)
     }
     fn assignable(&self, _: Among, text: &str) -> Answer<Vec<Person>> {
         self.asked.lock().unwrap().push(text.into());

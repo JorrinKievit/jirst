@@ -87,9 +87,9 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F042 | Edit all other fields | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/update-a-work-items-details/) |
 | F043 | Upload and delete attachments | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/add-an-attachment-to-an-issue/) |
 | F044 | View child items and links | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
-| F045 | Link work items | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
-| F046 | Web links | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
-| F047 | Change child items and parent | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-the-child-work-item-table/) |
+| F045 | Link work items | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
+| F046 | Web links | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
+| F047 | Change child items and parent | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-the-child-work-item-table/) |
 | F048 | History | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-the-different-types-of-activity-on-an-issue/) |
 | F049 | Log time | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/log-time-on-an-issue/) |
 | F050 | Watch and vote | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |

@@ -156,6 +156,9 @@ impl Store {
         follow_time_left(&saving, left)?;
         files::follow_pictures(&saving, edit.item, edit.change.is_rich())?;
         refresh_facts(&saving, edit.item)?;
+        if let Some((_, _, other)) = edit.change.link() {
+            refresh_facts(&saving, other.id)?;
+        }
         // Without this choice of a parent, two new ones would be below each other.
         if is_in_circle(&saving, edit.item)? {
             return Err(EditError::Circle);
@@ -666,6 +669,8 @@ pub(crate) fn add_steps(
     let mut items = Vec::new();
     let mut rich = HashSet::new();
     let mut only_moved = HashSet::new();
+    // A link shows on its other end too.
+    let mut linked = Vec::new();
     for step in steps {
         let mut after = Vec::new();
         for at in step.after {
@@ -681,6 +686,7 @@ pub(crate) fn add_steps(
         if step.change.is_rich() {
             rich.insert(step.item);
         }
+        linked.extend(step.change.other_end().map(|other| other.id));
         ids.push(add(saving, step.item, step.change, now, &after)?);
     }
     for item in &items {
@@ -689,6 +695,9 @@ pub(crate) fn add_steps(
             true => refresh_place(saving, *item)?,
             false => refresh_facts(saving, *item)?,
         }
+    }
+    for item in linked {
+        refresh_facts(saving, item)?;
     }
     for item in items {
         if is_in_circle(saving, item)? {

@@ -98,6 +98,14 @@ pub fn entries() -> Vec<Entry> {
             run: Shell::edit_description,
         },
         Entry {
+            name: "Link work item",
+            group: Group::Change,
+            icon: IconName::Link,
+            key: None,
+            shown: |_, may| may.link,
+            run: Shell::choose_link,
+        },
+        Entry {
             name: TO_TOP,
             group: Group::Order,
             icon: IconName::ArrowUp,

@@ -452,6 +452,11 @@ impl Change {
         id.into_iter().collect()
     }
 
+    /// The other end of a link that this makes or removes.
+    pub fn other_end(&self) -> Option<&LinkEnd> {
+        self.link().map(|(_, _, other)| other)
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             Change::Status { .. } => "Status",

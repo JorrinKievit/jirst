@@ -238,7 +238,7 @@ impl Panel {
             .child(writing.editor.clone())
             // Below it, so the text doesn't move while someone types.
             .children(theirs)
-            .on_prepaint(self.reveal(open))
+            .on_prepaint(open.reveals(&open.fields.reveal))
             .into_any_element()
     }
 
@@ -406,7 +406,9 @@ impl Panel {
         // The text stays in line with what is below it, with and without the editor around it.
         let heading = heading.mx(px(-8.)).my(px(-4.));
         match in_place {
-            Some(_) => heading.on_prepaint(self.reveal(open)).into_any_element(),
+            Some(_) => heading
+                .on_prepaint(open.reveals(&open.fields.reveal))
+                .into_any_element(),
             None => heading.into_any_element(),
         }
     }

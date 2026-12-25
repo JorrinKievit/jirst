@@ -927,9 +927,9 @@ fn ranked_by_jiras_answer(cx: &mut TestAppContext) {
 /// Every status of its form takes it, and a drag goes on when Jira gives it its key.
 #[gpui_kit::test]
 fn drag_a_new_one(cx: &mut TestAppContext) {
-    use crate::create::tests::{is_made, know, make, story};
+    use crate::create::tests::{is_made, know, make, may_create, story};
     let mut app = six(cx);
-    store(&mut app, |store| know(store, "1", story()));
+    store(&mut app, |store| know(store, "1", story(), &may_create()));
     let id = make(&mut app, "Paint the shed");
     let label = "New Paint the shed";
     let to = column(&mut app, DONE);

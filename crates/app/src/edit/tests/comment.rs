@@ -30,6 +30,13 @@ fn save(app: &mut TestApp, comments: Vec<Value>) {
     news(app, changed(&[1]));
 }
 
+/// The comments are below everything else.
+fn make_room(app: &mut TestApp) {
+    let large = gpui_kit::size(px(1200.), px(1000.));
+    app.cx.simulate_window_resize(app.handle, large);
+    app.settle();
+}
+
 /// Work item 1 is in the panel, with these comments.
 fn with_comments(cx: &mut TestAppContext, comments: Vec<Value>) -> TestApp<'_> {
     let mut app = open(cx);
@@ -39,6 +46,7 @@ fn with_comments(cx: &mut TestAppContext, comments: Vec<Value>) -> TestApp<'_> {
         store.set_setting("me.name", "Sam").unwrap();
     });
     save(&mut app, comments);
+    make_room(&mut app);
     app.click("card-AB-1");
     app
 }
@@ -57,6 +65,7 @@ fn write(app: &mut TestApp) {
 }
 
 /// What is in the field for a new comment, or in the one of this comment.
+#[track_caller]
 fn field(app: &mut TestApp, id: Option<&str>) -> String {
     let panel = panel(app);
     app.window(|_, _| {});
@@ -247,6 +256,7 @@ fn draft_stays(cx: &mut TestAppContext) {
     write(&mut app);
     type_text(&mut app, "ting");
     app.restart();
+    make_room(&mut app);
     // Someone changed it elsewhere in the meantime. That still has to come out.
     save(&mut app, vec![comment("5", ME, text("Other"))]);
     app.click("card-AB-1");

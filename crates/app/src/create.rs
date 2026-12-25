@@ -244,7 +244,7 @@ pub(crate) fn first_status(statuses: &[StatusRef]) -> Option<&StatusRef> {
 /// The fields of a work item that this form has too, for a linked work item, a child or a clone.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "for links and child items, B32")
+    expect(dead_code, reason = "for a copy of a work item, B35")
 )]
 pub fn copy_fields(from: &WorkItem, form: &Form) -> Map<String, Value> {
     let fields = form.fields.iter().filter(|it| !is_apart(it));

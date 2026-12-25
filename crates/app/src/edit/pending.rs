@@ -28,7 +28,7 @@ use jirst_core::{
 };
 use serde_json::Value;
 
-use super::{What, status_change};
+use super::{What, older_change};
 use crate::{
     board::card::{link_to, shown_key},
     shell::{Shell, Status, ago},
@@ -813,7 +813,7 @@ impl Shell {
             None => return,
         };
         match done {
-            Ok(()) => self.edited(edit.item, status_change(edit), cx),
+            Ok(()) => self.edited(edit.item, older_change(edit), cx),
             Err(error) => self.say_not_saved(error.to_string(), cx),
         }
     }
@@ -832,7 +832,7 @@ impl Shell {
         };
         match done {
             Ok(true) => {
-                self.edited(edit.item, status_change(edit), cx);
+                self.edited(edit.item, older_change(edit), cx);
                 // Their value may not be here yet.
                 if matches!(edit.state, EditState::Conflict { .. })
                     && let Some(sync) = &self.sync

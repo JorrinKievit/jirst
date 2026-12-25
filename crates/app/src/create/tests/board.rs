@@ -49,7 +49,7 @@ fn board_with(
         item(id, at, fields)
     });
     let mut app = start_board(cx, settings, items.to_vec());
-    store(&mut app, |store| know(store, "1", form));
+    store(&mut app, |store| know(store, "1", form, &may_create()));
     app
 }
 
@@ -312,7 +312,7 @@ fn boards_with_more_spaces(cx: &mut TestAppContext) {
     store(&mut app, |store| {
         let both = [space("1", "AB", "Alpha"), space("2", "CD", "Beta")];
         store.replace_references(RefKind::Space, &both).unwrap();
-        know(store, "2", epic());
+        know(store, "2", epic(), &may_create());
         store.save_work_items(&[item(4, DOING, beta)]).unwrap();
     });
     app.sync_says(SyncEvent::ReferencesChanged);

@@ -309,11 +309,13 @@ Skills: `emil-gestures` for dropping, `emil-interaction-details`, `emil-break-ui
 
 ### Task 5: Links, child items and parent (B32)
 
-**Files:** Create `crates/app/src/table.rs`. Modify `crates/app/src/panel/{links,children,parent,menu}.rs`
+**Files:** Create `crates/app/src/{table,item_picker}.rs`, `crates/app/src/edit/link.rs`, `crates/app/src/panel/{add,tables,web_links}.rs`. Modify `crates/app/src/panel/{links,children,parent,menu}.rs`
 
 **Interfaces:**
-- Consumes: `Link`, `Unlink`, `WebLink`, `RemoveWebLink`, `Shell::create`, `copy_fields`, `FieldEditor`, `search::find`, `RefKind::LinkType`.
-- Produces: `ItemPicker` (search a work item by key or words, with a filter on what is allowed) and `ItemTable::new(name, columns, rows, cx)`.
+- Consumes: `Link`, `Unlink`, `WebLink`, `RemoveWebLink`, `Shell::create`, `FieldEditor`, `search::{find_where, find_parents}`, `RefKind::LinkType`.
+- Produces:
+  - `ItemPicker::list(shell, look, asks, choose, window, cx)`: a list to search a work item by key, words or link. `look` says what can be chosen, usually with `search::find_where`. With `asks`, Jira is asked for a key that isn't here. `item_picker::draw` draws it. `Shell::choose_parent` is the one for a parent.
+  - `ItemTable::new(name, window, cx)` and `show(setup, titles, rows, cx)`. A row is `ItemRow::new(facts, setup, names, time)`, with the fields that can be changed in `can`. It emits `ItemTableEvent`: open, edit, remove, or a new `Setup` (columns, widths and sort) for the screen to store.
 
 Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-details`, `emil-fix-layout-shift`.
 
@@ -332,7 +334,7 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 | `child_table` | five rows, then "Show all"; up to seven columns, chosen, sorted, moved and resized, per space and work type, remembered; the relation stays the first column for links |
 | `edit_in_the_table` | status, priority, assignee and other fields that `can_edit`, without opening the child; time tracking not |
 | `open_from_the_table` | a click on the key or summary opens it here, with "Back" |
-| `parent_at_the_top` | "Add parent" or the parent's key; the picker offers one level up in the same or another space; "Remove parent"; not for a sub-task |
+| `parent_at_the_top` | "Add parent" or the parent's key; the picker offers one level up in the same or another space, but Jira refuses another space when one of the two is team-managed; "Remove parent"; not for a sub-task |
 | `whole_branch` | `ABC-1 / ABC-90 / ABC-114` shows every level, and each opens |
 
 - [ ] **Step 2: Build it. Step 3: Try it on Windows** in BFOA and BFOB, also a link between the two and a child of an epic with 200 children from `make_site`.

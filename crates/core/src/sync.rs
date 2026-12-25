@@ -720,6 +720,8 @@ impl Syncer {
             self.check_stop()?;
             let page = self.client.search(&jql, "*all", PAGE, next.as_deref())?;
             let items = self.complete(page.items)?;
+            // The screen reads everything about these again.
+            self.keep_learned()?;
             self.save(items)?;
             (self.sending, self.saw_changes) = (Duration::ZERO, true);
             // After weeks offline this can take a while.

@@ -6,6 +6,7 @@ pub(crate) mod assignee;
 pub(crate) mod comment;
 mod drop;
 mod form;
+mod link;
 mod pending;
 pub(crate) mod status;
 #[cfg(test)]
@@ -42,12 +43,14 @@ use serde_json::Value;
 
 use crate::{
     board::card::{browse_url, shown_key},
+    item_picker::ItemPicker,
     palette::Palette,
     shell::Shell,
     shortcuts,
     theme::ActiveRoles,
 };
-pub(crate) use assignee::People;
+pub(crate) use assignee::{People, REST};
+pub(crate) use link::levels;
 pub(crate) use status::Moves;
 
 /// How wide the lists of statuses and people are.
@@ -88,6 +91,13 @@ enum What {
     Assignee(Entity<ListState<People>>),
     Pending(FocusHandle),
     Palette(Entity<Palette>),
+    /// Work items to choose one from.
+    Items {
+        list: Entity<ListState<ItemPicker>>,
+        label: &'static str,
+        /// The work item whose parent can go.
+        remove: Option<u64>,
+    },
 }
 
 impl What {
@@ -98,6 +108,7 @@ impl What {
             What::Assignee(list) => list.focus_handle(cx),
             What::Pending(handle) => handle.clone(),
             What::Palette(palette) => palette.focus_handle(cx),
+            What::Items { list, .. } => list.focus_handle(cx),
         };
         handle.focus(window, cx);
     }
@@ -163,11 +174,13 @@ pub(crate) fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// What the board has to know of an edit that is sent or taken back now. An older one says nothing
+/// What the board has to know about an older edit that is sent or taken back now. It says nothing
 /// about a newer rank.
-fn status_change(edit: &Edit) -> Option<&Change> {
-    Some(&edit.change)
-        .filter(|change| matches!(change, Change::Status { .. } | Change::OnBoard { .. }))
+fn older_change(edit: &Edit) -> Option<&Change> {
+    let is_link = edit.change.other_end().is_some();
+    Some(&edit.change).filter(|change| {
+        is_link || matches!(change, Change::Status { .. } | Change::OnBoard { .. })
+    })
 }
 
 impl Shell {
@@ -263,6 +276,14 @@ impl Shell {
             .update(cx, |area, cx| area.show_changes(item, key, change, cx));
         self.panel
             .update(cx, |panel, cx| panel.show_changes(item, cx));
+        // The other end of a link shows it too.
+        if let Some(other) = change.and_then(Change::other_end).map(|it| it.id) {
+            let key = self.item(other).map(|item| item.key);
+            self.board_area
+                .update(cx, |area, cx| area.show_changes(other, key, None, cx));
+            self.panel
+                .update(cx, |panel, cx| panel.show_changes(other, cx));
+        }
         if let Some(sync) = &self.sync {
             sync.send(Command::Send);
         }
@@ -603,6 +624,20 @@ impl Shell {
             What::Palette(palette) => ("", palette.clone().into_any_element()),
             What::Status(list) => ("Change status", wide(status::menu(list, None, cx))),
             What::Assignee(list) => ("Assign", wide(assignee::menu(list, None, cx))),
+            What::Items {
+                list,
+                label,
+                remove,
+            } => {
+                let (list, remove) = (list.clone(), *remove);
+                (
+                    *label,
+                    div()
+                        .w(px(360.))
+                        .child(link::menu(&list, remove, cx))
+                        .into_any_element(),
+                )
+            }
             What::Pending(_) => {
                 corner = Anchor::BottomLeft;
                 at = self.editing.pending_button.get().origin - point(px(0.), px(4.));

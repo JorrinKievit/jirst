@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use chrono::NaiveDate;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, IntoElement, Pixels, Role,
-    SharedString, Stateful, Window,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, IntoElement, Role, SharedString,
+    Stateful, Window,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
     component::{
@@ -351,28 +351,6 @@ pub(super) fn render(
 }
 
 impl Panel {
-    /// Scrolls to an editor that was opened with a key, the first time that it is drawn.
-    pub(super) fn reveal(
-        &self,
-        open: &Open,
-    ) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
-        let (reveal, scroll) = (open.fields.reveal.clone(), open.scroll.clone());
-        move |bounds, window, _| {
-            if !reveal.take() {
-                return;
-            }
-            let view = scroll.bounds();
-            let over = (bounds.bottom() - view.bottom()).max(px(0.));
-            let under = (view.top() - bounds.top()).max(px(0.));
-            if over + under > px(0.) {
-                let mut offset = scroll.offset();
-                offset.y += under - over;
-                scroll.set_offset(offset);
-                window.refresh();
-            }
-        }
-    }
-
     /// A field with its name in front. Its value and its editor take the same room.
     fn field(
         &self,
@@ -393,7 +371,7 @@ impl Panel {
         let cell = match in_place {
             Some(it) => {
                 let cell = cell.min_h(it.height).child(it.editor.clone());
-                cell.on_prepaint(self.reveal(open))
+                cell.on_prepaint(open.reveals(&open.fields.reveal))
             }
             None => {
                 let height = open.fields.heights.get(&field.id).cloned();

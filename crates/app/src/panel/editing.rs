@@ -33,7 +33,7 @@ use crate::{
 
 /// How long a form is used before Jira is asked again.
 const KEEP: TimeDelta = TimeDelta::hours(1);
-const OFFLINE: &str = "Jirst needs a connection once to know what you can change here";
+pub(super) const OFFLINE: &str = "Jirst needs a connection once to know what you can change here";
 
 /// What someone can fill in, for all work items of one space and work type.
 #[derive(Clone)]
@@ -116,6 +116,12 @@ impl Content {
     }
 }
 
+/// Whether the keyboard is in a text, wherever that is.
+pub(super) fn is_typing(window: &Window) -> bool {
+    let is_text = |it: &KeyContext| it.contains("Input") || it.contains("RichText");
+    window.context_stack().iter().any(is_text)
+}
+
 impl Panel {
     /// Gives every field its place, and a button when it can be changed.
     pub(super) fn place_fields(&mut self, cx: &App) {
@@ -150,14 +156,24 @@ impl Panel {
     /// The newest form that is here for this work item.
     pub(super) fn form_of(&self, store: &Store, item: &WorkItem) -> Option<Form> {
         let about = FormOf::of(item)?;
+        self.newest_form(store, &about.space, &about.work_type, is_new(item.id))
+    }
+
+    /// The same for all work items of one space and work type.
+    pub(super) fn newest_form(
+        &self,
+        store: &Store,
+        space: &str,
+        work_type: &str,
+        is_new: bool,
+    ) -> Option<Form> {
         // Until Jira has it, someone changes what it is made with.
-        let purpose = match is_new(item.id) {
+        let purpose = match is_new {
             true => Purpose::Create,
             false => Purpose::Edit,
         };
-        let stored = store.form(&about.space, &about.work_type, purpose);
-        let mut stored = stored.ok().flatten();
-        if let Some(form) = stored.as_mut().filter(|_| is_new(item.id)) {
+        let mut stored = store.form(space, work_type, purpose).ok().flatten();
+        if let Some(form) = stored.as_mut().filter(|_| is_new) {
             // Those open in the browser, and it has no page yet.
             form.fields.retain(|field| field.kind != FieldKind::Unknown);
         }
@@ -165,10 +181,10 @@ impl Panel {
             fields: form.fields.into(),
             at: form.at,
         });
-        if is_new(item.id) {
+        if is_new {
             return stored;
         }
-        let heard = self.forms.get(&(about.space, about.work_type)).cloned();
+        let heard = self.forms.get(&(space.into(), work_type.into())).cloned();
         [stored, heard].into_iter().flatten().max_by_key(|it| it.at)
     }
 
@@ -237,6 +253,39 @@ impl Panel {
         }
     }
 
+    /// Jira gave a form. Sync stores it a moment later.
+    pub(super) fn learn_form(&mut self, about: FormOf, fields: Vec<FormField>) {
+        let form = Form {
+            fields: fields.into(),
+            at: Utc::now(),
+        };
+        self.forms.insert((about.space, about.work_type), form);
+    }
+
+    /// The editor of a field of a work item that is here.
+    pub(super) fn editor_for(
+        &self,
+        item: &WorkItem,
+        form: &FormField,
+        estimate_of: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<FieldEditor>> {
+        let names = self.board_area.read(cx).names();
+        let value = value_of(item, form, names);
+        let about = FormOf::of(item)?;
+        let known = Known {
+            copy: &self.copy,
+            board_area: &self.board_area,
+            me: self.me(),
+            questions: self.questions.clone(),
+        };
+        let around = self.open.as_ref()?.around.clone();
+        let help = Help::read(known, &about, around, cx);
+        let place = self.place(item, estimate_of, help, cx)?;
+        Some(cx.new(|cx| FieldEditor::new(form, &value, place, window, cx)))
+    }
+
     fn form_came(
         &mut self,
         about: FormOf,
@@ -246,12 +295,8 @@ impl Panel {
         let Some(open) = &mut self.open else { return };
         match answer {
             Ok(fields) => {
-                let form = Form {
-                    fields: fields.into(),
-                    at: Utc::now(),
-                };
                 open.fields.no_form = None;
-                self.forms.insert((about.space, about.work_type), form);
+                self.learn_form(about, fields);
                 self.read(cx);
             }
             Err(error) => {
@@ -320,8 +365,7 @@ impl Panel {
             && (is_known || open.fields.no_form.is_some())
         {
             // Someone types somewhere else by now.
-            let is_typing = |it: &KeyContext| it.contains("Input") || it.contains("RichText");
-            if window.context_stack().iter().any(is_typing) {
+            if is_typing(window) {
                 if let Some(open) = &mut self.open {
                     open.fields.wanted = None;
                 }
@@ -364,28 +408,16 @@ impl Panel {
         }) else {
             return false;
         };
-        let names = self.board_area.read(cx).names();
-        let value = value_of(&content.item, &form, names);
         let estimate_of = known.estimate_of.clone();
         let is_below = self
             .open
             .as_ref()
             .is_some_and(|it| it.fields.is_below(known));
-        let (item, id) = (&content.item, content.item.id);
-        let (Some(about), Some(open)) = (FormOf::of(item), &self.open) else {
+        let id = content.item.id;
+        let editor = self.editor_for(&content.item, &form, estimate_of, window, cx);
+        let Some(editor) = editor else {
             return false;
         };
-        let known = Known {
-            copy: &self.copy,
-            board_area: &self.board_area,
-            me: self.me(),
-            questions: self.questions.clone(),
-        };
-        let help = Help::read(known, &about, open.around.clone(), cx);
-        let Some(place) = self.place(item, estimate_of, help, cx) else {
-            return false;
-        };
-        let editor = cx.new(|cx| FieldEditor::new(&form, &value, place, window, cx));
         let listening = cx.subscribe_in(&editor, window, move |this, editor, event, window, cx| {
             let left = match event {
                 FieldEvent::Changed => return,
@@ -451,7 +483,7 @@ impl Panel {
         });
     }
 
-    fn save(&mut self, item: u64, change: Change, cx: &mut Context<Self>) {
+    pub(super) fn save(&mut self, item: u64, change: Change, cx: &mut Context<Self>) {
         if let (Change::Estimate { to, .. }, Some(open)) = (&change, &mut self.open) {
             open.fields.estimate = Some(*to);
         }
@@ -464,6 +496,13 @@ impl Panel {
 
     /// Someone goes away from a field without leaving it first, such as with the palette.
     pub(super) fn finish(&mut self, cx: &mut Context<Self>) {
+        match self.take_over(cx) {
+            Some((item, _, Ok(change))) => self.save(item, change, cx),
+            Some((_, name, Err(wrong))) => {
+                self.tell(format!("{name} isn't saved. {wrong}").into(), cx);
+            }
+            None => {}
+        }
         let name = self.open.as_ref().and_then(|open| {
             let field = &open.fields.in_place.as_ref()?.field;
             let mut all = open.content.as_ref()?.fields.iter();
@@ -481,6 +520,9 @@ impl Panel {
 
     /// Closes the field that is open, and gives what someone changed there, or why that is wrong.
     pub fn take_change(&mut self, cx: &mut Context<Self>) -> Option<(u64, Result<Change, String>)> {
+        if let Some((item, _, change)) = self.take_over(cx) {
+            return Some((item, change));
+        }
         let open = self.open.as_mut()?;
         let done = open.fields.in_place.take()?;
         if let Err(wrong) = done.editor.update(cx, |editor, cx| editor.end(cx)) {
@@ -489,7 +531,7 @@ impl Panel {
         Some((open.view.id, Ok(done.editor.read(cx).change(cx)?)))
     }
 
-    fn tell(&self, text: SharedString, cx: &mut Context<Self>) {
+    pub(super) fn tell(&self, text: SharedString, cx: &mut Context<Self>) {
         let shell = self.shell.clone();
         cx.defer(move |cx| {
             let _ = shell.update(cx, |shell, cx| {

@@ -28,7 +28,11 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf::{self, Block, Media},
+    duration::WorkTime,
     edits::Person,
+    facts::Facts,
+    jql::Names,
+    model::WorkItem,
     site_changes::{ChangeError, SiteChange, VersionForm},
 };
 use serde_json::{Value, json};
@@ -46,6 +50,7 @@ use crate::{
     sample_fields::SampleFields,
     screens::tab_row,
     sign_in::title,
+    table::{ItemRow, ItemTable, RELATION, Setup, WORK},
     theme::{ActiveRoles, contrast, lifted_shadow, raised_shadow},
     ui::{
         ColumnHeader, Limit, Lozenge, Priority, READING, StatusCategory, TIGHT, WorkType, chosen,
@@ -100,6 +105,7 @@ pub struct Gallery {
     /// What was pressed last in the rich text.
     opened: Entity<SharedString>,
     fields: Entity<SampleFields>,
+    items: Entity<ItemTable>,
     charts: Entity<SampleCharts>,
     empty_input: Entity<InputState>,
     filled_input: Entity<InputState>,
@@ -179,6 +185,7 @@ impl Gallery {
                 editor::RichText::new(document.as_ref(), about, window, cx)
             }),
             fields: cx.new(|cx| SampleFields::new(window, cx)),
+            items: items(window, cx),
             charts: cx.new(SampleCharts::new),
             checked: true,
             tab: 1,
@@ -740,6 +747,11 @@ impl Gallery {
                         .child(Empty::new().header(nothing)),
                 ])),
             )
+            .child(
+                group("Tables", cx).child(wrap([cell("Linked work items", cx)
+                    .w(px(420.))
+                    .child(self.items.clone())])),
+            )
             .child(group("Cards", cx).child(wrap(cards)))
             .child(group("Column headers", cx).child(wrap(headers)))
             .text_color(roles.text)
@@ -825,6 +837,45 @@ fn sample_dialog(name: &Entity<InputState>, trouble: Trouble, window: &mut Windo
 }
 
 /// Two people that Jirst knows, and two that only Jira does, half a second later.
+/// Linked work items, which can be sorted, moved and resized. Priority can be changed.
+fn items(window: &mut Window, cx: &mut App) -> Entity<ItemTable> {
+    let setup = Setup::of(&[RELATION, WORK, "priority", "assignee"]);
+    let titles = [
+        (RELATION, "Relation"),
+        (WORK, "Work"),
+        ("priority", "Priority"),
+        ("assignee", "Assignee"),
+    ];
+    let titles = titles.map(|(id, title)| (id.to_string(), title.into()));
+    let names = Names::default();
+    let rows = (0..18).map(|at: u64| {
+        let relation = usize::from(at > 3);
+        let who = json!({"accountId": "a", "displayName": "Aleksandra Wiśniewska"});
+        let item = WorkItem {
+            id: at + 1,
+            key: format!("FERRY-{}", at + 1),
+            space_key: "FERRY".into(),
+            updated: Default::default(),
+            fields: json!({
+                "summary": if at == 1 { LONG } else { "Buy a ticket" },
+                "priority": {"id": "1", "name": "High"},
+                "assignee": if at.is_multiple_of(3) { json!(null) } else { who },
+            }),
+        };
+        let row = ItemRow::new(&Facts::of(&item), &setup, &names, &WorkTime::default());
+        let mut row = row.relation(["is blocked by", "relates to"][relation], relation);
+        row.can = Rc::new(["priority".to_string()].into());
+        row.remove = Some(("Remove the link".into(), at.to_string()));
+        row
+    });
+    let rows = rows.collect();
+    let table = cx.new(|cx| ItemTable::new("Linked work items", window, cx));
+    table.update(cx, |table, cx| {
+        table.show(setup, titles.into(), rows, cx);
+    });
+    table
+}
+
 fn people() -> editor::Mentionable {
     let person = |index: usize| Person {
         id: index.to_string(),

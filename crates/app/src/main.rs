@@ -9,6 +9,7 @@ mod edit;
 mod editor;
 mod fields;
 mod gallery;
+mod item_picker;
 mod jql_editor;
 mod palette;
 mod panel;
@@ -21,6 +22,7 @@ mod shell;
 mod shortcuts;
 mod sign_in;
 mod space;
+mod table;
 #[cfg(test)]
 mod testing;
 mod theme;

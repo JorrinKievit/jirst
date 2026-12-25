@@ -505,7 +505,7 @@ Skills: `emil-gestures`, `emil-color` for the 14 colours, `emil-component-design
 **Files:** Create `crates/app/src/releases.rs`, `crates/app/src/releases/{page,dialog,release}.rs`, `crates/core/src/releases.rs`. Modify `crates/app/src/{screens,palette,board}.rs`, `crates/core/src/{ask,api,fake_jira,lib}.rs`
 
 **Interfaces:**
-- Consumes: `SiteChange`, `Store::{unfinished, drop_unfinished}`, `Ask::go_on`, `BoardSettings::last_column`, `WaitingDialog`, `Names`, `Index`, `ItemTable` of plan 5.
+- Consumes: `SiteChange`, `Store::{unfinished, drop_unfinished}`, `Ask::go_on`, `BoardSettings::last_column`, `WaitingDialog`, `Names`, `Index`, `ItemTable` of plan 5 (see what its task 5 produces).
 - Produces:
 
 ```rust

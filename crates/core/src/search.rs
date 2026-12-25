@@ -15,7 +15,7 @@ use crate::{
     adf,
     edits::with_edits,
     facts::{Fact, Facts, Index},
-    model::WorkItem,
+    model::{RefKind, WorkItem},
     site::SiteUrl,
     store::{Store, StoreError, work_item_in_jira},
 };
@@ -122,6 +122,15 @@ pub fn find(words: &str, index: &Index, store: &Store, max: usize) -> Result<Vec
     find_among(words, index, store, max, |_| true)
 }
 
+/// Whether work items of these two spaces, by id, can be parent and child. A team-managed space
+/// has its own work types, so Jira keeps its epics inside it.
+pub fn shares_parents(store: &Store) -> Result<impl Fn(&str, &str) -> bool, StoreError> {
+    let spaces = store.references(RefKind::Space)?.into_iter();
+    let team_managed = spaces.filter(|it| it.json["simplified"] == true);
+    let team_managed: HashSet<String> = team_managed.map(|it| it.id).collect();
+    Ok(move |a: &str, b: &str| a == b || !(team_managed.contains(a) || team_managed.contains(b)))
+}
+
 /// The work items that can be the parent of one with this level in this space, by key or words.
 /// Without a text the last changed ones. Those of the space itself come first, and a sub-task
 /// has to stay in it. `space` is an id, and `levels` are those of the work types by their id.
@@ -133,23 +142,45 @@ pub fn find_parents(
     max: usize,
 ) -> Result<Vec<u64>, StoreError> {
     let is_here = |facts: &Facts| facts.first("project").is_some_and(|it| *it.id == *space);
+    let shares = shares_parents(store)?;
+    let can = |facts: &Facts| {
+        facts
+            .first("project")
+            .is_some_and(|it| shares(&it.id, space))
+    };
     let fits = |facts: &Facts| {
         let work_type = facts.first("issuetype");
         let above = work_type.and_then(|it| levels.get(&*it.id)) == Some(&(level + 1));
-        above && (level >= 0 || is_here(facts))
+        above
+            && if level >= 0 {
+                can(facts)
+            } else {
+                is_here(facts)
+            }
     };
-    let mut found: Vec<u64> = if text.trim().is_empty() {
-        let mut all: Vec<&Facts> = index.iter().filter(|it| fits(it)).collect();
-        all.sort_by_key(|it| Reverse((it.basics().updated, it.id)));
-        all.into_iter().map(|it| it.id).collect()
-    } else {
-        // Without a limit, because the ones of this space can be further down.
-        let hits = find_among(text, index, store, usize::MAX, fits)?;
-        hits.into_iter().map(|it| it.id).collect()
-    };
+    // Without a limit, because the ones of this space can be further down.
+    let mut found = find_where(text, index, store, usize::MAX, fits)?;
     found.sort_by_key(|id| !index.item(*id).is_some_and(is_here));
     found.truncate(max);
     Ok(found)
+}
+
+/// The work items that fit, by key or words. Without a text the last changed ones.
+pub fn find_where(
+    text: &str,
+    index: &Index,
+    store: &Store,
+    max: usize,
+    fits: impl Fn(&Facts) -> bool,
+) -> Result<Vec<u64>, StoreError> {
+    if text.trim().is_empty() {
+        let mut all: Vec<&Facts> = index.iter().filter(|it| fits(it)).collect();
+        all.sort_by_key(|it| Reverse((it.basics().updated, it.id)));
+        all.truncate(max);
+        return Ok(all.into_iter().map(|it| it.id).collect());
+    }
+    let hits = find_among(text, index, store, max, fits)?;
+    Ok(hits.into_iter().map(|it| it.id).collect())
 }
 
 fn find_among(
@@ -779,5 +810,25 @@ mod tests {
         // A sub-task stays in its space.
         assert_eq!(find("", ("10", -1), 9), [2]);
         assert_eq!(find("", ("10", 1), 9), [0; 0]);
+
+        // An epic of a team-managed space is only for that space.
+        let space = json!({"id": "20", "name": "B", "simplified": true});
+        let space = crate::model::Reference {
+            kind: crate::model::RefKind::Space,
+            id: "20".into(),
+            name: "B".into(),
+            json: space,
+        };
+        store.save_references(&[space]).unwrap();
+        let find = |child| find_parents("", child, &levels, (&index, &store), 9).unwrap();
+        assert_eq!(find(("10", 0)), [6, 1]);
+        assert_eq!(find(("20", 0)), [4]);
+
+        // Any other rule, with and without words.
+        let odd =
+            |text: &str, max| find_where(text, &index, &store, max, |it| it.id % 2 == 1).unwrap();
+        assert_eq!(odd("", 2), [5, 3]);
+        assert_eq!(odd("office", 9), [0; 0]);
+        assert_eq!(odd("ab-5", 9), [5]);
     }
 }

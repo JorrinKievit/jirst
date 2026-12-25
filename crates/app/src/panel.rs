@@ -3,6 +3,7 @@
 //! The parts of it are in files of their own. This one has the layout, and knows what is open.
 
 mod activity;
+mod add;
 mod attachments;
 mod children;
 mod comments;
@@ -18,10 +19,12 @@ mod pictures;
 mod pins;
 mod related;
 pub mod rich_text;
+mod tables;
 #[cfg(test)]
 mod tests;
 mod top;
 mod viewer;
+mod web_links;
 
 use std::{
     cell::{Cell, RefCell},
@@ -57,7 +60,7 @@ use jirst_core::{
     api::ApiError,
     ask::{Questions, Threads},
     details,
-    edits::{Person, open_sprint},
+    edits::{Person, WebLink, open_sprint},
     facts, files,
     forms::May,
     model::{RefKind, Reference, WorkItem},
@@ -75,7 +78,7 @@ use crate::{
     },
     edit::{
         comment::{CommentEditor, unfinished_description},
-        me,
+        levels, me,
     },
     fields::Help,
     shell::{LocalCopy, Shell, ago},
@@ -84,12 +87,14 @@ use crate::{
     ui::{Lozenge, StatusCategory, name},
 };
 use attachments::{Attachment, Transfer};
+use children::Adding;
 use comments::{Comment, Order};
 use fields::Field;
-use links::Group;
+use links::Linked;
 use pictures::{Pictures, Unnamed};
 use pins::{Dragged, Pins};
 use rich_text::{Around, RichText};
+use tables::{Over, Tables};
 
 const WIDTH: &str = "app.panel_width";
 const FULL: &str = "app.panel_full";
@@ -117,7 +122,6 @@ pub enum PanelEvent {
 struct View {
     id: u64,
     scroll: Point<Pixels>,
-    children: usize,
     attachments: usize,
     comments: usize,
 }
@@ -127,7 +131,6 @@ impl View {
         View {
             id,
             scroll: Point::default(),
-            children: ROWS,
             attachments: ROWS,
             comments: ROWS,
         }
@@ -149,7 +152,13 @@ struct Content {
     pins: Pins,
     attachments: Vec<Attachment>,
     comments: Vec<Comment>,
-    links: Vec<Group>,
+    links: Vec<Linked>,
+    web_links: Vec<WebLink>,
+    may: May,
+    /// How high its work type is: an epic is 1 and a sub-task -1.
+    level: i64,
+    /// Someone can give it another parent.
+    can_move: bool,
     /// When Jira said what someone can change, if it did.
     form_at: Option<DateTime<Utc>>,
 }
@@ -173,6 +182,20 @@ struct Open {
     going: Option<Task<()>>,
     /// The texts whose pictures Jira was asked about.
     asked: HashSet<Unnamed>,
+    /// `None` until it is drawn.
+    tables: Option<Tables>,
+    /// Something changed that the tables show.
+    is_stale: bool,
+    over: Option<Over>,
+    /// Listens to the list of columns.
+    choosing: Option<Subscription>,
+    /// Someone is adding a child item.
+    adding: Option<Adding>,
+    /// Its line just opened, and can be out of view.
+    reveal_child: Rc<Cell<bool>>,
+    has_asked_web: bool,
+    /// What Jira just answered, until sync stored it.
+    heard_web: Option<Vec<WebLink>>,
     /// Also when Jira can't tell.
     has_asked_threads: bool,
     /// Why nobody knows which comments are replies.
@@ -195,6 +218,30 @@ struct Open {
     _viewing: Task<()>,
 }
 
+impl Open {
+    /// Scrolls to what just opened, once it is clear where that is.
+    fn reveals(
+        &self,
+        reveal: &Rc<Cell<bool>>,
+    ) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let (reveal, scroll) = (reveal.clone(), self.scroll.clone());
+        move |bounds, window, _| {
+            if !reveal.take() {
+                return;
+            }
+            let view = scroll.bounds();
+            let over = (bounds.bottom() - view.bottom()).max(px(0.));
+            let under = (view.top() - bounds.top()).max(px(0.));
+            if over + under > px(0.) {
+                let mut offset = scroll.offset();
+                offset.y += under - over;
+                scroll.set_offset(offset);
+                window.refresh();
+            }
+        }
+    }
+}
+
 pub struct Panel {
     copy: LocalCopy,
     session: Session,
@@ -207,6 +254,11 @@ pub struct Panel {
     assignee_at: Rc<Cell<Bounds<Pixels>>>,
     /// The same for its "...".
     menu_at: Rc<Cell<Bounds<Pixels>>>,
+    /// And for the buttons that add something, the parent, and the columns of the tables.
+    add_at: Rc<Cell<Bounds<Pixels>>>,
+    existing_at: Rc<Cell<Bounds<Pixels>>>,
+    parent_at: Rc<Cell<Bounds<Pixels>>>,
+    columns_at: [Rc<Cell<Bounds<Pixels>>>; 2],
     /// `None` without sync. Then nothing can be asked.
     pub questions: Option<Arc<dyn Questions>>,
     /// Where "Download" saves.
@@ -216,6 +268,8 @@ pub struct Panel {
     forms: editing::Forms,
     /// The work items that show their empty fields too.
     unfolded: HashSet<u64>,
+    /// Summaries of new child items that aren't made yet, per parent.
+    half_typed: HashMap<u64, String>,
     /// The pinned field in the hand.
     dragged: Option<Dragged>,
     open: Option<Open>,
@@ -261,6 +315,9 @@ impl Panel {
         let following = cx.observe(&board_area, |this, area, cx| {
             let Some(id) = this.item() else { return };
             // Its cards and the list of sprints can come later than the work item.
+            if let Some(open) = &mut this.open {
+                open.is_stale = true;
+            }
             let area = area.read(cx);
             let is_other = this.content().is_some_and(|it| {
                 let sprint = area.names().and_then(|names| open_sprint(&it.item, names));
@@ -277,11 +334,16 @@ impl Panel {
             status_at: Rc::default(),
             assignee_at: Rc::default(),
             menu_at: Rc::default(),
+            add_at: Rc::default(),
+            existing_at: Rc::default(),
+            parent_at: Rc::default(),
+            columns_at: Default::default(),
             questions,
             downloads: files::downloads(),
             fields: None,
             forms: HashMap::new(),
             unfolded: HashSet::new(),
+            half_typed: HashMap::new(),
             dragged: None,
             open: None,
             before: Vec::new(),
@@ -422,6 +484,14 @@ impl Panel {
             is_incomplete: false,
             going: None,
             asked: HashSet::new(),
+            tables: None,
+            is_stale: true,
+            over: None,
+            choosing: None,
+            adding: None,
+            reveal_child: Rc::default(),
+            has_asked_web: false,
+            heard_web: None,
             has_asked_threads: false,
             no_replies: None,
             is_unread: false,
@@ -451,6 +521,7 @@ impl Panel {
             open.key.clone_from(&content.item.key);
         }
         open.content = content;
+        open.is_stale = true;
         self.follow_description(cx);
         self.place_fields(cx);
         self.finish_hidden(cx);
@@ -458,6 +529,7 @@ impl Panel {
         self.load(cx);
         self.ask_form(cx);
         self.ask_estimate(cx);
+        self.ask_web_links(cx);
         cx.notify();
     }
 
@@ -482,6 +554,22 @@ impl Panel {
         let form = self.form_of(store, &item);
         let place = self.place(&item, None, Help::for_texts(&self.copy), cx);
         let may = place.as_ref().and_then(|it| store.may(&it.space).ok()?);
+        let may = may.unwrap_or_else(May::everything);
+        let heard = self.open.as_ref().and_then(|open| open.heard_web.as_ref());
+        let web_links = match heard {
+            Some(all) => store.web_links_in(id, all)?,
+            None => store.web_links(id)?,
+        };
+        let levels = levels(&store.references(RefKind::WorkType)?);
+        let level = item.fields["issuetype"]["id"].as_str();
+        let level = level
+            .and_then(|kind| levels.get(kind).copied())
+            .unwrap_or(0);
+        let has_field = match self.form_of(store, &item) {
+            Some(form) => form.fields.iter().any(|it| it.id == "parent"),
+            None => true,
+        };
+        let can_move = may.edit && has_field && levels.values().any(|it| *it == level + 1);
         let board_area = self.board_area.read(cx);
         let estimate = board_area.estimate_of(id);
         let told = self.open.as_ref().and_then(|open| open.fields.estimate);
@@ -498,7 +586,7 @@ impl Panel {
         });
         let rules = fields::Rules {
             form: form.as_ref().map_or(&[], |form| &form.fields),
-            may: may.unwrap_or_else(May::everything),
+            may: may.clone(),
             estimate: estimate.clone(),
             place: place.as_ref(),
             names: board_area.names(),
@@ -519,11 +607,26 @@ impl Panel {
             attachments: attachments::read(&item.fields["attachment"]),
             comments,
             links: links::read(&item.fields["issuelinks"]),
+            web_links,
+            may,
+            level,
+            can_move,
             item,
         }))
     }
 
     pub fn on_sync(&mut self, event: &SyncEvent, cx: &mut Context<Self>) {
+        // The local copy has something newer than what Jira answered.
+        let is_news = match (event, &self.open) {
+            (SyncEvent::WorkItemsChanged { keys }, Some(open)) => keys.contains(&open.key),
+            _ => false,
+        };
+        if is_news
+            && let Some(open) = &mut self.open
+            && open.heard_web.take().is_some()
+        {
+            self.read(cx);
+        }
         let Some(open) = &self.open else {
             if matches!(event, SyncEvent::ReferencesChanged) {
                 self.fields = None;
@@ -549,6 +652,7 @@ impl Panel {
             SyncEvent::Synced { .. } if open.is_incomplete => {
                 self.load(cx);
                 self.ask_form(cx);
+                self.ask_web_links(cx);
             }
             _ => {}
         }
@@ -558,6 +662,9 @@ impl Panel {
     pub fn is_real(&mut self, was: u64, id: u64, cx: &mut Context<Self>) {
         for view in self.before.iter_mut().filter(|view| view.id == was) {
             view.id = id;
+        }
+        if let Some(text) = self.half_typed.remove(&was) {
+            self.half_typed.insert(id, text);
         }
         if let Some(open) = self.open.as_mut().filter(|open| open.view.id == was) {
             open.view.id = id;
@@ -779,6 +886,7 @@ impl Panel {
             .gap_2()
             .child(self.summary(open, content, cx))
             .children(lozenge)
+            .child(add::render(self, content, cx))
             .children(troubles.ok().flatten())
             .children(not_there.ok().flatten());
         let main = v_flex()
@@ -787,7 +895,8 @@ impl Panel {
             .child(self.description(open, content, cx))
             .children(self.attachments(open, content, cx))
             .children(children::render(self, open, cx))
-            .children(links::render(self, content, cx))
+            .children(links::render(self, open, cx))
+            .children(web_links::render(self, open, cx))
             .children(development::render(self, content, cx));
         let details = part("Details", None, cx)
             .child(fields::render(self, open, content, window, cx))
@@ -886,6 +995,7 @@ impl Render for Panel {
                 let _ = this.update(cx, |this, cx| this.show_field(cx));
             });
         }
+        self.fill_tables(window, cx);
         if let Some(opened) = self.opened.take() {
             window.on_next_frame(move |_, _| {
                 println!("panel drawn after {} ms", opened.elapsed().as_millis());
@@ -931,6 +1041,7 @@ impl Render for Panel {
                     .when_some(scroll, |body, scroll| body.vertical_scrollbar(&scroll)),
             )
             .children(top::lock_editor(self))
+            .children(self.drawn_over(cx))
             .children(ring)
     }
 }

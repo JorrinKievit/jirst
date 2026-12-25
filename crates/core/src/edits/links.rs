@@ -227,6 +227,15 @@ fn web_links(db: &Connection, item: u64) -> Result<Vec<WebLink>, StoreError> {
         let link: Value = serde_json::from_str(&json?).map_err(|_| StoreError::Damaged)?;
         all.extend(WebLink::of(&link));
     }
+    with_waiting(db, item, all)
+}
+
+/// The web links that Jira has, with what waits.
+fn with_waiting(
+    db: &Connection,
+    item: u64,
+    mut all: Vec<WebLink>,
+) -> Result<Vec<WebLink>, StoreError> {
     for edit in edits_of(db, item)? {
         if edit.is_refused() {
             continue;
@@ -277,8 +286,14 @@ impl Store {
         web_links(&now, item)
     }
 
+    /// The same for what Jira just answered, because sync stores that a moment later.
+    pub fn web_links_in(&self, item: u64, answer: &[WebLink]) -> Result<Vec<WebLink>, StoreError> {
+        let now = self.db.unchecked_transaction()?;
+        with_waiting(&now, item, answer.to_vec())
+    }
+
     /// Replaces the web links of a work item with those that Jira gave.
-    pub(crate) fn save_web_links(&mut self, item: u64, all: &[Value]) -> Result<(), StoreError> {
+    pub fn save_web_links(&mut self, item: u64, all: &[Value]) -> Result<(), StoreError> {
         let saving = self.change()?;
         saving.execute("DELETE FROM web_link WHERE item = ?1", [item as i64])?;
         let known = "SELECT 1 FROM work_item WHERE id = ?1";

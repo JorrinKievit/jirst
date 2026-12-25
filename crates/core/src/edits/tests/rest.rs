@@ -1006,3 +1006,38 @@ fn time_left_after_theirs() {
     s.is_settled();
     assert_eq!(s.time().2, 200);
 }
+
+/// What the board and the lists know of the other end changes with the link too.
+#[test]
+fn both_ends_know_the_link() {
+    let mut s = setup();
+    let links = |s: &Setup, key: &str| {
+        let facts = s.syncer.store.facts(key).unwrap().unwrap();
+        facts.links().len()
+    };
+    let before = links(&s, "AB-2");
+    s.add(1, link(true, 2));
+    assert_eq!(links(&s, "AB-2"), before + 1);
+    let edit = s.edits()[0].id;
+    s.syncer.store.discard_edit(edit).unwrap();
+    assert_eq!(links(&s, "AB-2"), before);
+}
+
+/// Jira's answer shows with what waits, before sync stored it.
+#[test]
+fn waiting_links_over_an_answer() {
+    let mut s = setup();
+    let there = |id: u64| WebLink {
+        id,
+        url: format!("https://example.com/{id}"),
+        title: format!("Page {id}"),
+        waiting: false,
+    };
+    s.add(1, remove_web(&there(1)));
+    s.add(1, web(Some(2), "https://example.com/2", "Renamed"));
+    s.add(1, web(None, "https://example.com/new", "New"));
+    let answer = [there(1), there(2), there(3)];
+    let shown = s.syncer.store.web_links_in(1, &answer).unwrap();
+    let shown: Vec<_> = shown.iter().map(|it| (&*it.title, it.waiting)).collect();
+    assert_eq!(shown, [("Renamed", true), ("Page 3", false), ("New", true)]);
+}

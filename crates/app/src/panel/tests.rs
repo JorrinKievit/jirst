@@ -491,7 +491,7 @@ fn not_copied(cx: &mut TestAppContext) {
     ];
     let mut app = start(cx, settings("10"), items);
     app.click("card-AB-1");
-    assert!(has(&mut app, "CD-7 Elsewhere, Klaar"));
+    assert!(has(&mut app, "CD-7 Elsewhere"));
     // Without a connection.
     app.click("item-CD-7");
     let page = "https://example.atlassian.net/browse/CD-7";
@@ -526,7 +526,7 @@ fn child_items(cx: &mut TestAppContext) {
     app.click("parent");
     assert_eq!(opened(&mut app).as_deref(), Some("AB-1"));
     assert!(has(&mut app, "2 of 5 done"));
-    assert!(has(&mut app, "AB-2 Work item 2, x, Hoog priority, Kim"));
+    assert!(has(&mut app, "AB-2 Work item 2"));
     assert!(!is_on_screen(&mut app, "item-AB-7"));
     // A change of a child shows too.
     let mut fields = person("k", "Kim");
@@ -550,12 +550,12 @@ fn links_by_kind(cx: &mut TestAppContext) {
     items.extend((2..=5).map(|id| item(id, TO_DO, json!({}))));
     let mut app = start(cx, settings("10"), items);
     app.click("card-AB-1");
-    let groups = labels(&mut app, Role::Group);
-    let links: Vec<_> = groups
-        .iter()
-        .filter(|it| it.contains("bloc") || it.contains("rel"))
-        .collect();
-    assert_eq!(links, ["is blocked by", "relates to", "blocks"]);
+    let panel = panel(&mut app);
+    let keys = app.cx.read(|cx| {
+        let table = panel.read(cx).table("Linked").unwrap();
+        table.read(cx).keys(cx)
+    });
+    assert_eq!(keys, ["AB-2", "AB-5", "AB-3", "AB-4"]);
 }
 
 #[gpui_kit::test]
