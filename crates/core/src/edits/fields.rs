@@ -84,6 +84,31 @@ pub(super) fn only_open(db: &Connection, value: &Value) -> Result<Value, StoreEr
     Ok(Value::Null)
 }
 
+/// The work item whose sprint this one is in, when it is a sub-task.
+pub(super) fn parent_of_subtask(item: &WorkItem) -> Option<u64> {
+    let is_subtask = item.fields["issuetype"]["subtask"] == true;
+    is_subtask.then(|| super::create::item_in(&item.fields["parent"]))?
+}
+
+/// The ids that Jira gives for the sub-tasks of a work item.
+pub(crate) fn subtasks(item: &WorkItem) -> impl Iterator<Item = u64> {
+    let all = item.fields["subtasks"].as_array().into_iter().flatten();
+    all.filter_map(super::create::item_in)
+}
+
+/// Whether two versions of a work item are in other sprints.
+pub(crate) fn moved_sprint(old: &WorkItem, new: &WorkItem) -> bool {
+    let ids = |item: &WorkItem, field: &str| -> Vec<Value> {
+        let all = list(&item.fields[field]).iter();
+        all.map(|sprint| sprint["id"].clone()).collect()
+    };
+    let both = [old, new]
+        .into_iter()
+        .filter_map(|it| it.fields.as_object());
+    let mut sprints = both.flatten().filter(|(_, value)| is_sprint(value));
+    sprints.any(|(field, _)| ids(old, field) != ids(new, field))
+}
+
 /// The same for what Jira just gave.
 pub(super) fn open_in_jira(sprints: &Value) -> Value {
     let mut open = list(sprints).iter().filter(|it| it["state"] != "closed");

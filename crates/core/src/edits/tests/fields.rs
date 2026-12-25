@@ -79,7 +79,7 @@ fn add_lists(store: &mut Store) {
     store.replace_references(RefKind::Sprint, &sprints).unwrap();
 }
 
-fn with_lists() -> Setup {
+pub(super) fn with_lists() -> Setup {
     let mut s = setup();
     add_lists(&mut s.syncer.store);
     s
@@ -95,7 +95,7 @@ fn finds(store: &Store, jql: &str) -> bool {
     bound.matches(index.item(1).unwrap())
 }
 
-fn board(id: &str, kind: BoardKind) -> BoardSettings {
+pub(super) fn board(id: &str, kind: BoardKind) -> BoardSettings {
     BoardSettings {
         id: id.into(),
         kind,
@@ -525,7 +525,7 @@ fn sends_each_field() {
             named("5", "Bug"),
             one("issuetype", json!({"id": "5"})),
         ),
-        (SPRINT, sprint(4, "active"), one(SPRINT, json!(4))),
+        (SPRINT, sprint(4, "active"), json!({"issues": ["1"]})),
         ("summary", json!("Better"), one("summary", json!("Better"))),
         (
             "description",
@@ -562,8 +562,11 @@ fn sends_each_field() {
         };
         s.add(1, field(id, from, to));
         s.send().unwrap();
-        let request = String::from("PUT /rest/api/3/issue/1");
-        assert_eq!(s.fake.writes(), [(request, body)], "{id}");
+        let request = match id {
+            SPRINT => "POST /rest/agile/1.0/sprint/4/issue",
+            _ => "PUT /rest/api/3/issue/1",
+        };
+        assert_eq!(s.fake.writes(), [(request.into(), body)], "{id}");
         assert_eq!(s.edits(), [], "{id}");
         let jira = s.syncer.client.work_items(&[1]).unwrap().remove(0);
         assert!(s.shown(1) == jira, "{id}");
@@ -578,7 +581,7 @@ fn sends_each_field() {
         (
             SPRINT,
             json!([sprint(4, "active")]),
-            one(SPRINT, Value::Null),
+            json!({"issues": ["1"]}),
         ),
         (
             "timeoriginalestimate",
@@ -777,7 +780,7 @@ fn reopened_sprint_can_be_chosen() {
     s.fake.set_field(1, SPRINT, json!([sprint(4, "active")]));
     s.add(1, field(SPRINT, sprint(4, "active"), sprint(3, "active")));
     s.send().unwrap();
-    assert_eq!(s.fake.writes()[0].1, json!({"fields": {SPRINT: 3}}));
+    assert_eq!(s.writes(), ["POST /rest/agile/1.0/sprint/3/issue"]);
     let mut s = with_lists();
     s.add(
         1,

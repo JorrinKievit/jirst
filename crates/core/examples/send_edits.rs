@@ -14,6 +14,9 @@
 //! With `JIRST_REST=1` it only makes and removes links, logged time, watchers, votes and shares.
 //! With `JIRST_FILES=B43` it only sends files and pictures: to the first work item, to a new one in
 //! its space with that label, and to the second one, which can be in another space.
+//! With `JIRST_MOVES=B46` and `JIRST_SPRINTS=41,42` it moves every work item with that label in the
+//! space of the first one, which is an epic there, to that sprint and back. The third is on the
+//! team-managed board 18. Someone else moves one in between, with `scripts/test-jira.sh`.
 
 use std::{
     env,
@@ -119,6 +122,12 @@ fn main() -> Result<(), Any> {
     };
     let label = env::var("JIRST_NEW").or(env::var("JIRST_FILES")).ok();
     let is_rest = env::var("JIRST_REST").is_ok();
+    if let Ok(label) = env::var("JIRST_MOVES") {
+        let result = run.moves(&label, commented_id);
+        drop((run, files));
+        fs::remove_dir_all(dir)?;
+        return result;
+    }
     let mut result = match &label {
         Some(label) if env::var("JIRST_FILES").is_ok() => run.files(label, other, &mut files),
         Some(label) => run.new_ones(label),
@@ -186,6 +195,116 @@ impl Run {
         self.delete_newest()?;
         self.trouble()?;
         self.conflict_and_form()
+    }
+
+    /// Moves many to a sprint and back, and the epic to another colour.
+    fn moves(&mut self, label: &str, on_board: u64) -> Result<(), Any> {
+        let sprints = env::var("JIRST_SPRINTS")?;
+        let (one, two) = sprints.split_once(',').ok_or("two sprints")?;
+        let sprint = |id: &str| -> Result<Value, Any> {
+            let id: u64 = id.parse()?;
+            Ok(json!({"id": id, "name": "B46", "state": "future"}))
+        };
+        let space = self.key.split('-').next().ok_or("no key")?.to_string();
+        let mut items = self.app.work_items()?;
+        items.retain(|it| {
+            let labels = it.fields["labels"].as_array();
+            it.space_key == space && labels.is_some_and(|all| all.contains(&json!(label)))
+        });
+        let is_subtask = |it: &WorkItem| it.fields["issuetype"]["subtask"] == true;
+        let (subtasks, mut items): (Vec<_>, Vec<_>) = items.into_iter().partition(is_subtask);
+        items.retain(|it| it.id != self.id);
+        let ids: Vec<u64> = items.iter().map(|it| it.id).collect();
+        println!("{} work items and {} sub-tasks", ids.len(), subtasks.len());
+        let to_sprint = |from: Value, to: Value| Change::Field {
+            field: "customfield_10020".into(),
+            name: "Sprint".into(),
+            from,
+            to,
+        };
+        let step = |item, change| Step {
+            item,
+            change,
+            after: Vec::new(),
+        };
+        let compare = |run: &Run| -> Result<(), Any> {
+            let all: Vec<u64> = ids
+                .iter()
+                .copied()
+                .chain(subtasks.iter().map(|it| it.id))
+                .collect();
+            let theirs = run.client.work_items(&all)?;
+            let differ = theirs.iter().filter(|theirs| {
+                let ours = run.app.work_item_in_jira(theirs.id).ok().flatten();
+                ours.as_ref() != Some(theirs)
+            });
+            println!("  {} differ from Jira", differ.count());
+            Ok(())
+        };
+
+        let there = |id| to_sprint(Value::Null, id);
+        let drop: Vec<Step> = ids
+            .iter()
+            .map(|id| Ok(step(*id, there(sprint(one)?))))
+            .collect::<Result<_, Any>>()?;
+        self.app.add_chain(drop, Utc::now())?;
+        let body = json!({"issues": [ids[3].to_string()]}).to_string();
+        let path = format!("/rest/agile/1.0/sprint/{two}/issue");
+        let other = std::process::Command::new("scripts/test-jira.sh")
+            .args(["POST", &path, &body])
+            .status()?;
+        println!("someone else moved one: {}", other.success());
+        self.send("all to a sprint", 0)?;
+        self.discard()?;
+        let theirs = self.client.work_items(&[ids[3]])?;
+        self.app.save_work_items(&theirs)?;
+        compare(self)?;
+
+        let mut back = Vec::new();
+        for (at, id) in ids.iter().enumerate() {
+            let place = match at {
+                0 => Place::Before(self.id),
+                at => Place::After(ids[at - 1]),
+            };
+            let from = sprint(if at == 3 { two } else { one })?;
+            back.push(step(*id, to_sprint(from, Value::Null)));
+            back.push(step(
+                *id,
+                Change::Rank {
+                    field: "customfield_10019".into(),
+                    place,
+                    shown: "0|x".into(),
+                },
+            ));
+        }
+        self.app.add_chain(back, Utc::now())?;
+        self.send("back, in another order", 0)?;
+        compare(self)?;
+        let ranks: Vec<String> = ids
+            .iter()
+            .map(|id| self.rank(*id))
+            .collect::<Result<_, _>>()?;
+        println!("  in that order: {}", ranks.is_sorted());
+
+        for colour in ["dark_teal", "orange"] {
+            let change = self.app.epic_colour(self.id, colour)?.ok_or("no colour")?;
+            println!("{change:?}");
+            self.add(change)?;
+            let done = Some(colour == "orange");
+            self.add(Change::Epic { colour: None, done })?;
+            self.send("colour and done", 0)?;
+            println!(
+                "  has it: {}",
+                self.in_jira(self.id)?["customfield_10017"] == colour
+            );
+        }
+        for on in [true, false] {
+            let board = "18".into();
+            let steps = vec![step(on_board, Change::OnBoard { board, on })];
+            self.app.add_chain(steps, Utc::now())?;
+            self.send("on a team-managed board and off", 0)?;
+        }
+        Ok(())
     }
 
     fn rest(&mut self, me: &Person, others: &[u64]) -> Result<(), Any> {

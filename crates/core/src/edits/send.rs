@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use ureq::http::Method;
 
 use super::{
-    Change, Edit, EditState, Left, Place, StatusRef, Transition,
+    Change, Edit, EditState, Left, StatusRef, Transition, epics,
     fields::{self, TIME},
     is_new, links, people,
     stored::{SERVICE_SPACE, STILL_WORKING},
@@ -97,31 +97,178 @@ impl Syncer {
             }
             tried.insert(edit.id);
             if edit.state == EditState::Sent {
-                self.fetch_sent(&edit, now())?;
+                let sent = self.store.claim_batch(edit.id, &self.alone)?;
+                tried.extend(sent.iter().map(|edit| edit.id));
+                self.fetch_sent(&sent, now())?;
                 continue;
             }
-            let Some(mut edit) = self.store.claim_edit(edit.id)? else {
+            let mut edits = self.store.claim_batch(edit.id, &self.alone)?;
+            let Some(edit) = edits.first_mut() else {
                 continue;
             };
-            self.tell_about(&edit);
-            let result = self.send_one(&mut edit, &now);
-            if self.is_uploading(edit.id) {
+            let id = edit.id;
+            let result = if edit.change.is_move() {
+                tried.extend(edits.iter().map(|edit| edit.id));
+                self.tell_about(&edits)?;
+                self.send_moves(&edits, &now)
+            } else {
+                let mut edit = edit.clone();
+                self.tell_about(&edits)?;
+                let result = self.send_one(&mut edit, &now);
+                edits = vec![edit];
+                result.map(|arrived| if arrived { edits.clone() } else { Vec::new() })
+            };
+            if self.is_uploading(id) {
                 tried.extend(self.files_in_line()?);
-                self.tell_about(&edit);
+                self.tell_about(&edits)?;
                 continue;
             }
-            // Whatever went wrong, it doesn't stay claimed.
-            self.store.release_edit(edit.id)?;
-            self.tell_about(&edit);
-            if result? {
-                self.fetch_sent(&edit, now())?;
+            // Whatever went wrong, they don't stay claimed.
+            let ids: Vec<i64> = edits.iter().map(|edit| edit.id).collect();
+            self.store.put_back_edits(&ids, None)?;
+            self.tell_about(&edits)?;
+            if edits.len() > 1 {
+                // One by one from here on.
+                tried.retain(|id| !(ids.contains(id) && self.alone.contains(id)));
+            }
+            let arrived = result?;
+            if !arrived.is_empty() {
+                self.fetch_sent(&arrived, now())?;
             }
         }
         Ok(())
     }
 
-    pub(super) fn tell_about(&mut self, edit: &Edit) {
-        self.send(SyncEvent::WorkItemsChanged { keys: edit.keys() });
+    pub(super) fn tell_about(&mut self, edits: &[Edit]) -> Result<(), StoreError> {
+        let mut keys = Vec::new();
+        for edit in edits {
+            keys.extend(edit.keys());
+            if edit.change.is_sprint() {
+                keys.extend(self.store.subtask_keys(&edit.key)?);
+            }
+        }
+        self.send(SyncEvent::WorkItemsChanged { keys });
+        // They are equal, so there is one board.
+        if let Some(Change::OnBoard { board, .. }) = edits.first().map(|edit| &edit.change) {
+            let id = board.clone();
+            self.send(SyncEvent::BoardChanged { id });
+        }
+        Ok(())
+    }
+
+    /// Sends equal moves in one request. Gives those that Jira has now. An error here is one that
+    /// stops all of sync.
+    fn send_moves(
+        &mut self,
+        edits: &[Edit],
+        now: &impl Fn() -> DateTime<Utc>,
+    ) -> Result<Vec<Edit>, SyncError> {
+        let next = match self.look_at_moves(edits) {
+            Ok(next) => next,
+            Err(SyncError::Api(error)) => {
+                self.failed(edits, error, now)?;
+                return Ok(Vec::new());
+            }
+            Err(error) => return Err(error),
+        };
+        if next.iter().any(Option::is_some) {
+            // In a public space, a dead token gives what everyone can see.
+            self.check_sign_in()?;
+        }
+        let (mut arrived, mut going) = (Vec::new(), Vec::new());
+        for (edit, next) in edits.iter().zip(next) {
+            match next {
+                None => going.push(edit.clone()),
+                Some(next) => {
+                    if self.came_of(edit, Ok(next), now)? {
+                        arrived.push(edit.clone());
+                    }
+                }
+            }
+        }
+        let items: Vec<u64> = going.iter().map(|edit| edit.item).collect();
+        let Some(first) = going.first() else {
+            return Ok(arrived);
+        };
+        let request = first.change.move_request(&items);
+        let (path, body) = request.ok_or(StoreError::Damaged)?;
+        let method = match first.change {
+            Change::Rank { .. } => Method::PUT,
+            _ => Method::POST,
+        };
+        self.check_stop()?;
+        let ids: Vec<i64> = going.iter().map(|edit| edit.id).collect();
+        self.store.trying_edits(&ids, now())?;
+        let answer = match self.client.change(method, &path, Some(&body)) {
+            Ok(answer) => answer,
+            Err(failed) => {
+                // An earlier try can still arrive, whatever happened to this one.
+                let earlier = going.iter().any(|edit| edit.may_have_arrived);
+                let may_have_arrived = failed.may_have_arrived || earlier;
+                self.store.tried_edits(&ids, may_have_arrived, now())?;
+                self.failed(&going, failed.error, now)?;
+                return Ok(arrived);
+            }
+        };
+        let refused = refused_ones(&answer);
+        let is_named = |(item, _): &(Option<u64>, String)| {
+            item.is_some_and(|item| going.iter().any(|edit| edit.item == item))
+        };
+        if going.len() > 1 && !refused.iter().all(is_named) {
+            // Jira doesn't say which one, and the same move twice changes nothing.
+            self.alone.extend(ids);
+            return Ok(arrived);
+        }
+        let mut done = Vec::new();
+        for edit in going {
+            let reasons = refused.iter().filter(|(item, _)| {
+                // The only one, whatever Jira calls it.
+                *item == Some(edit.item) || ids.len() == 1
+            });
+            let reasons: Vec<&str> = reasons.map(|(_, reason)| &**reason).collect();
+            match reasons.is_empty() {
+                true => done.push(edit),
+                false => {
+                    self.came_of(&edit, Ok(refuse(reasons.join(" "))), now)?;
+                }
+            }
+        }
+        let ids: Vec<i64> = done.iter().map(|edit| edit.id).collect();
+        self.store.edits_arrived(&ids)?;
+        arrived.extend(done);
+        Ok(arrived)
+    }
+
+    /// Compares moves with what Jira has now. `None` for one that can go. A place and a board have
+    /// nothing to compare.
+    fn look_at_moves(&self, edits: &[Edit]) -> Result<Vec<Option<Next>>, SyncError> {
+        self.check_stop()?;
+        let mut news = edits.iter().flat_map(|edit| {
+            let names = edit.change.names();
+            names.into_iter().chain([edit.item])
+        });
+        if news.any(is_new) {
+            // It waits for that one, so this can't be. Jira would only say that it's gone.
+            return Err(StoreError::Damaged.into());
+        }
+        let Some(Change::Field { field, .. }) = edits.first().map(|edit| &edit.change) else {
+            return Ok(edits.iter().map(|_| None).collect());
+        };
+        let ids: Vec<String> = edits.iter().map(|edit| edit.item.to_string()).collect();
+        let body = json!({"issueIdsOrKeys": ids, "fields": [field]});
+        let answer = self.client.post("/rest/api/3/issue/bulkfetch", &body)?;
+        let all = answer["issues"]
+            .as_array()
+            .ok_or_else(|| ApiError::Unexpected("no work items".into()))?;
+        let look = edits.iter().zip(&ids).map(|(edit, id)| {
+            let Some(item) = all.iter().find(|item| item["id"] == **id) else {
+                return Some(refuse(GONE));
+            };
+            let (from, to) = edit.change.values()?;
+            let theirs = sprint_now(&item["fields"][field.as_str()], &from);
+            compare(field, &from, &to, theirs)
+        });
+        Ok(look.collect())
     }
 
     /// Tells whether Jira has it now. An error here is one that stops all of sync.
@@ -171,20 +318,31 @@ impl Syncer {
             Err(SyncError::Api(error)) => error,
             Err(error) => return Err(error),
         };
+        self.failed(std::slice::from_ref(edit), error, now)?;
+        Ok(false)
+    }
+
+    /// Jira didn't do this. When it refuses several together, each goes on its own.
+    fn failed(
+        &mut self,
+        edits: &[Edit],
+        error: ApiError,
+        now: &impl Fn() -> DateTime<Utc>,
+    ) -> Result<(), SyncError> {
         if matches!(error, ApiError::SignIn | ApiError::SlowDown { .. }) {
             return Err(error.into());
         }
         // With a dead token, Jira can't find anything. Without a connection, this fails too.
         self.check_sign_in()?;
-        match reason(&error) {
-            Some(reason) => {
+        match (reason(&error), edits) {
+            (Some(reason), [edit]) => {
                 let state = EditState::Refused { reason };
                 self.stop(edit, state)?;
                 if let Change::Create(new) = &edit.change {
                     // What we know about its form can be old.
                     let space = new.space["id"].as_str().unwrap_or_default();
                     self.store.ask_space_again(space)?;
-                    return Ok(false);
+                    return Ok(());
                 }
                 let not_allowed = matches!(
                     error,
@@ -194,9 +352,13 @@ impl Syncer {
                     self.ask_forms_again(edit.item)?;
                 }
             }
-            None => self.store.put_back_edit(edit.id, Some(now()))?,
+            (Some(_), _) => self.alone.extend(edits.iter().map(|edit| edit.id)),
+            (None, _) => {
+                let ids: Vec<i64> = edits.iter().map(|edit| edit.id).collect();
+                self.store.put_back_edits(&ids, Some(now()))?;
+            }
         }
-        Ok(false)
+        Ok(())
     }
 
     /// Has the person look at an edit, and at those that waited for it.
@@ -219,8 +381,8 @@ impl Syncer {
     ) -> Result<Next, SyncError> {
         self.check_stop()?;
         self.store.trying_edit(edit.id, now())?;
-        let answer = match self.client.change(method, path, body.as_ref()) {
-            Ok(answer) => answer,
+        match self.client.change(method, path, body.as_ref()) {
+            Ok(_) => Ok(Next::Arrived),
             Err(failed) => {
                 let is_gone = matches!(failed.error, ApiError::Refused { status: 404, .. });
                 if is_gone && matches!(edit.change, Change::RemoveFile { .. }) {
@@ -231,28 +393,9 @@ impl Syncer {
                 // An earlier try can still arrive, whatever happened to this one.
                 let may_have_arrived = failed.may_have_arrived || edit.may_have_arrived;
                 self.store.tried_edit(edit.id, may_have_arrived, now())?;
-                return Err(failed.error.into());
+                Err(failed.error.into())
             }
-        };
-        // Ranking gives an answer per work item.
-        let entries = answer["entries"].as_array().into_iter().flatten();
-        let refused = entries.filter_map(|entry| {
-            let errors = entry["errors"].as_array().into_iter().flatten();
-            let mut errors: Vec<String> = errors
-                .filter_map(|error| error.as_str().map(String::from))
-                .collect();
-            errors.extend(messages(entry));
-            let status = entry["status"].as_u64().unwrap_or(200);
-            (status >= 400 || !errors.is_empty()).then(|| match errors.is_empty() {
-                true => format!("Jira refused this ({status})"),
-                false => errors.join(" "),
-            })
-        });
-        let refused: Vec<String> = refused.collect();
-        Ok(match refused.is_empty() {
-            true => Next::Arrived,
-            false => refuse(refused.join(" ")),
-        })
+        }
     }
 
     /// Compares an edit with what Jira has now, and works out the request for it.
@@ -352,18 +495,6 @@ impl Syncer {
                 let body = json!({"accountId": id(to)});
                 Next::Send(Method::PUT, format!("{path}/assignee"), Some(body))
             }
-            // A place, not a value, so there is nothing to compare.
-            Change::Rank { field, place, .. } => {
-                let mut body = json!({"issues": [edit.item.to_string()]});
-                match place {
-                    Place::Before(id) => body["rankBeforeIssue"] = json!(id.to_string()),
-                    Place::After(id) => body["rankAfterIssue"] = json!(id.to_string()),
-                }
-                if let Some(Ok(id)) = field.strip_prefix("customfield_").map(str::parse::<u64>) {
-                    body["rankCustomFieldId"] = json!(id);
-                }
-                Next::Send(Method::PUT, "/rest/agile/1.0/issue/rank".into(), Some(body))
-            }
             Change::AddComment { body } => {
                 let marker = json!([{"key": MARKER, "value": {"id": edit.marker}}]);
                 let body = json!({"body": body, "properties": marker});
@@ -461,8 +592,24 @@ impl Syncer {
                 let path = format!("{path}?boardId={board}");
                 Next::Send(Method::PUT, path, Some(json!({"value": value})))
             }
+            Change::Epic { colour, done } => {
+                if let (Some((from, to)), Some(field)) = (&*colour, self.store.colour_field()?) {
+                    let theirs = self.field_in_jira(&path, &field, &Value::Null)?;
+                    if let Some(next) = compare(&field, &json!(from), &json!(to), theirs) {
+                        return Ok(next);
+                    }
+                }
+                let to = colour.as_ref().map(|(_, to)| &**to);
+                let body = epics::body(to, *done).ok_or(StoreError::Damaged)?;
+                let path = format!("/rest/agile/1.0/epic/{}", edit.item);
+                Next::Send(Method::POST, path, Some(body))
+            }
             Change::RemoveFile { id, .. } => self.look_at_old_file(edit.item, id)?,
-            Change::Create(_) | Change::AddFile { .. } => return Err(StoreError::Damaged.into()),
+            // These have a way of their own.
+            Change::Create(_)
+            | Change::AddFile { .. }
+            | Change::Rank { .. }
+            | Change::OnBoard { .. } => return Err(StoreError::Damaged.into()),
             // The same link again changes nothing.
             Change::Link {
                 kind,
@@ -588,16 +735,7 @@ impl Syncer {
     /// What a field has now, to compare with what an edit starts from.
     fn field_in_jira(&self, path: &str, field: &str, from: &Value) -> Result<Value, SyncError> {
         let mut item = self.client.get(path, &[("fields", field)])?;
-        let now = item["fields"][field].take();
-        if !fields::is_sprint(&now) {
-            return Ok(now);
-        }
-        let open = fields::open_in_jira(&now);
-        // Our sprint was closed meanwhile, and nobody chose another one.
-        if open.is_null() && fields::has_closed(&now, from) {
-            return Ok(from.clone());
-        }
-        Ok(open)
+        Ok(sprint_now(&item["fields"][field].take(), from))
     }
 
     /// A comment, logged time or a web link. `None` when it is gone and the work item isn't.
@@ -677,54 +815,115 @@ impl Syncer {
         }
     }
 
-    /// Fetches the version that has the edit in it, and saves it in the place of the edit.
-    pub(super) fn fetch_sent(&mut self, edit: &Edit, now: DateTime<Utc>) -> Result<(), SyncError> {
-        let result = self.finish(edit);
+    /// Fetches the versions that have these edits in them, and saves those in their place.
+    pub(super) fn fetch_sent(
+        &mut self,
+        edits: &[Edit],
+        now: DateTime<Utc>,
+    ) -> Result<(), SyncError> {
+        let result = self.finish(edits);
         if or_stop(result)?.is_some() {
             self.check_sign_in()?;
-            self.store.put_back_edit(edit.id, Some(now))?;
-            self.tell_about(edit);
+            let ids: Vec<i64> = edits.iter().map(|edit| edit.id).collect();
+            self.store.put_back_edits(&ids, Some(now))?;
+            self.tell_about(edits)?;
         }
         Ok(())
     }
 
-    fn finish(&mut self, edit: &Edit) -> Result<(), SyncError> {
-        let other = edit.change.link().map(|(_, _, other)| other.id);
-        let other = other.filter(|other| *other != edit.item);
-        let ids: Vec<u64> = [Some(edit.item), other].into_iter().flatten().collect();
-        let items = self.client.work_items(&ids)?;
-        let (own, others): (Vec<_>, Vec<_>) =
-            items.into_iter().partition(|item| item.id == edit.item);
-        let (item, other) = (own.first(), others.first());
+    fn finish(&mut self, edits: &[Edit]) -> Result<(), SyncError> {
+        let mut ids: Vec<u64> = edits.iter().map(|edit| edit.item).collect();
+        for edit in edits {
+            let other = edit.change.link().map(|(_, _, other)| other.id);
+            ids.extend(other.filter(|other| *other != edit.item));
+        }
+        let mut items = self.client.work_items(&ids)?;
+        let subtasks = self.moved_along(&items)?;
+        items.retain(|item| subtasks.iter().all(|it| it.id != item.id));
+        items.extend(subtasks);
+        // Sync finds nothing new in these afterwards.
+        let was = self.versions_here(&items)?;
+        let changed = items.iter().filter(|item| !was.contains(item));
+        let changed: Vec<_> = changed.cloned().collect();
+        self.follow(&changed, &was)?;
+        let (own, others): (Vec<_>, Vec<_>) = items
+            .into_iter()
+            .partition(|item| edits.iter().any(|edit| edit.item == item.id));
         self.check_lists(&own)?;
         self.check_lists(&others)?;
-        let mut keys = edit.keys();
-        match item {
-            Some(item) => {
-                if edit.change.is_web_link() {
-                    let links = self.client.web_links(edit.item)?;
-                    self.store.save_web_links(edit.item, &links)?;
-                    // An answer to a question from before this is old.
-                    self.forms.web_links_at.insert(edit.item, Instant::now());
+        let mut keys: Vec<String> = others.iter().map(|item| item.key.clone()).collect();
+        let mut files = Vec::new();
+        let mut is_gone = false;
+        for edit in edits {
+            keys.extend(edit.keys());
+            match own.iter().find(|item| item.id == edit.item) {
+                Some(item) => {
+                    if edit.change.is_web_link() {
+                        let links = self.client.web_links(edit.item)?;
+                        self.store.save_web_links(edit.item, &links)?;
+                        // An answer to a question from before this is old.
+                        self.forms.web_links_at.insert(edit.item, Instant::now());
+                    }
+                    if item.key != edit.key {
+                        keys.push(item.key.clone());
+                    }
                 }
-                if item.key != edit.key {
-                    keys.push(item.key.clone());
-                }
+                None => is_gone = true,
             }
-            // The edit can have hidden it from us. A dead token looks the same.
-            None => self.check_sign_in()?,
+            // These go away with it.
+            files.extend(self.sent_files(edit.item)?);
         }
-        // These go away with it.
-        let files = self.sent_files(edit.item)?;
-        if self.store.finish_edit(edit, item, other)? {
+        if is_gone {
+            // The edit can have hidden it from us. A dead token looks the same.
+            self.check_sign_in()?;
+        }
+        if self.store.finish_edits(edits, &own, &others)? {
             self.send(SyncEvent::ReferencesChanged);
         }
         for file in &files {
             self.let_go_of_file(file)?;
         }
         self.send(SyncEvent::WorkItemsChanged { keys });
+        if let Some(Change::OnBoard { board, .. }) = edits.first().map(|edit| &edit.change) {
+            let id = board.clone();
+            self.send(SyncEvent::BoardChanged { id });
+        }
         Ok(())
     }
+}
+
+/// The open sprint that a work item has in Jira, to compare with the one an edit starts from.
+/// Every other value stays as it is.
+fn sprint_now(now: &Value, from: &Value) -> Value {
+    if !fields::is_sprint(now) {
+        return now.clone();
+    }
+    let open = fields::open_in_jira(now);
+    // Our sprint was closed meanwhile, and nobody chose another one.
+    match open.is_null() && fields::has_closed(now, from) {
+        true => from.clone(),
+        false => open,
+    }
+}
+
+/// Ranking can answer per work item. Gives those that Jira refused, with why.
+fn refused_ones(answer: &Value) -> Vec<(Option<u64>, String)> {
+    let entries = answer["entries"].as_array().into_iter().flatten();
+    let refused = entries.filter_map(|entry| {
+        let errors = entry["errors"].as_array().into_iter().flatten();
+        let mut errors: Vec<String> = errors
+            .filter_map(|error| error.as_str().map(String::from))
+            .collect();
+        errors.extend(messages(entry));
+        let status = entry["status"].as_u64().unwrap_or(200);
+        let id = &entry["issueId"];
+        let id = id.as_u64().or_else(|| id.as_str()?.parse().ok());
+        (status >= 400 || !errors.is_empty()).then(|| match errors.is_empty() {
+            true => (id, format!("Jira refused this ({status})")),
+            false => (id, errors.join(" ")),
+        })
+    });
+    refused.collect()
 }
 
 /// Whatever isn't sent back would be gone, and then everyone could read it.

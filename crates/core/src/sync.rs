@@ -18,7 +18,7 @@ use crate::{
     ask::{Ask, Cards, CardsSlot},
     board::refresh::Boards,
     duration::WorkTime,
-    edits::{UPLOAD_LIMIT, Upload},
+    edits::{UPLOAD_LIMIT, Upload, moved_sprint},
     files::Files,
     forms::Forms,
     log::{Histories, HistoryState},
@@ -177,6 +177,8 @@ pub struct Syncer {
     saw_changes: bool,
     /// It stopped sending to look at that.
     pub(crate) more_to_send: bool,
+    /// Edits that Jira refused together with others, so each goes on its own.
+    pub(crate) alone: HashSet<i64>,
 }
 
 /// Limits the local copy to these spaces. Needs the list of spaces in the store.
@@ -268,6 +270,7 @@ impl Syncer {
             send_at_most: SEND_AT_MOST,
             saw_changes: false,
             more_to_send: false,
+            alone: HashSet::new(),
         }
     }
 
@@ -819,6 +822,10 @@ impl Syncer {
                 changed.push(item);
             }
         }
+        let subtasks = self.moved_along(&changed)?;
+        changed.retain(|item| subtasks.iter().all(|it| it.id != item.id));
+        was.extend(self.versions_here(&subtasks)?);
+        changed.extend(subtasks);
         if !changed.is_empty() {
             self.check_lists(&changed)?;
             self.follow(&changed, &was)?;
@@ -829,6 +836,38 @@ impl Syncer {
             self.send(SyncEvent::WorkItemsChanged { keys });
         }
         Ok(())
+    }
+
+    /// The sub-tasks of those of these work items that are in another sprint than in the local copy.
+    /// Jira moves them along without marking them as changed. Ask before anything is saved, so it
+    /// happens again when the connection drops here.
+    pub(crate) fn moved_along(&mut self, items: &[WorkItem]) -> Result<Vec<WorkItem>, SyncError> {
+        let mut ids = HashSet::new();
+        for item in items {
+            let old = match self.store.work_item_in_jira(item.id) {
+                Err(StoreError::Damaged) => None,
+                old => old?,
+            };
+            if old.is_some_and(|old| old.updated <= item.updated && moved_sprint(&old, item)) {
+                ids.extend(crate::edits::subtasks(item));
+                ids.extend(self.store.subtasks_in_jira(item.id)?);
+            }
+        }
+        let ids: Vec<u64> = ids.into_iter().collect();
+        let subtasks = self.client.work_items(&ids)?;
+        self.meet_new(subtasks)
+    }
+
+    /// The versions of these work items that are in the local copy.
+    pub(crate) fn versions_here(&self, items: &[WorkItem]) -> Result<Vec<WorkItem>, SyncError> {
+        let mut found = Vec::new();
+        for item in items {
+            match self.store.work_item_in_jira(item.id) {
+                Err(StoreError::Damaged) => {}
+                version => found.extend(version?),
+            }
+        }
+        Ok(found)
     }
 
     /// Remembers whether the lists of the site miss something that these work items have.

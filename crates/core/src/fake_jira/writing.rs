@@ -12,6 +12,9 @@ use crate::model::RefKind;
 /// The fields that the fake knows as the sprint, and as the estimate of every board.
 pub const SPRINT: &str = "customfield_10020";
 pub const ESTIMATE: &str = "customfield_10041";
+/// The colour and "Epic Status" of an epic.
+pub const COLOUR: &str = "customfield_10017";
+pub const EPIC_STATUS: &str = "customfield_10012";
 /// The board that estimates in time.
 pub const TIME_BOARD: &str = "70";
 
@@ -141,6 +144,25 @@ impl State {
                 true => self.rank(body),
                 false => (401, json!({})),
             });
+        }
+        if *method == Method::Post
+            && let Some(path) = path.strip_prefix("/rest/agile/1.0/")
+        {
+            let answer = match path.split('/').collect::<Vec<_>>()[..] {
+                ["sprint", id, "issue"] => {
+                    Some(self.go_to_sprint(json!(id.parse::<u64>().ok()), body))
+                }
+                ["backlog", "issue"] => Some(self.go_to_sprint(Value::Null, body)),
+                ["board" | "backlog", _, "issue"] => Some(match self.moved(body) {
+                    Ok(_) => (204, Value::Null),
+                    Err(refused) => refused,
+                }),
+                ["epic", id] => Some(self.epic(id, body)),
+                _ => None,
+            };
+            if let Some(answer) = answer {
+                return Some(if known { answer } else { (401, json!({})) });
+            }
         }
         if path == "/rest/api/3/comment/list" {
             let ids = body["ids"].as_array().unwrap();
@@ -616,6 +638,63 @@ impl State {
         comments.as_array_mut().unwrap()
     }
 
+    /// The places of the work items to move. Like the real one, it does nothing when one is gone.
+    fn moved(&self, body: &Value) -> Result<Vec<usize>, (u16, Value)> {
+        let ids = body["issues"].as_array().unwrap();
+        assert!(ids.len() <= 50, "Jira takes at most 50");
+        let mut places = Vec::new();
+        for id in ids {
+            let id = id.as_str().unwrap();
+            let gone = json!({"errorMessages": [], "errors": {id: "The issue does not exist"}});
+            places.push(self.place(id).ok_or((400, gone))?);
+        }
+        Ok(places)
+    }
+
+    /// Sub-tasks go along, and don't count as changed.
+    fn go_to_sprint(&mut self, sprint: Value, body: &Value) -> (u16, Value) {
+        let places = match self.moved(body) {
+            Ok(places) => places,
+            Err(refused) => return refused,
+        };
+        for at in places {
+            if self.items[at]["fields"]["issuetype"]["subtask"] == true {
+                continue;
+            }
+            self.put_field(at, SPRINT, &sprint);
+            self.touch(at);
+            let id = self.items[at]["id"].clone();
+            for other in 0..self.items.len() {
+                let fields = &self.items[other]["fields"];
+                if fields["issuetype"]["subtask"] == true && fields["parent"]["id"] == id {
+                    self.put_field(other, SPRINT, &sprint);
+                }
+            }
+        }
+        (204, Value::Null)
+    }
+
+    fn epic(&mut self, id: &str, body: &Value) -> (u16, Value) {
+        let Some(at) = self.place(id) else {
+            return (404, json!({"errorMessages": ["The epic is gone"]}));
+        };
+        if let Some(colour) = body["color"]["key"].as_str() {
+            // Only the two that the tests use.
+            let name = match colour {
+                "color_1" => "dark_grey",
+                "color_7" => "purple",
+                other => panic!("the fake doesn't know {other}"),
+            };
+            self.items[at]["fields"][COLOUR] = json!(name);
+        }
+        if let Some(done) = body["done"].as_bool() {
+            let option = json!({"id": "10018", "value": "Done"});
+            self.items[at]["fields"][EPIC_STATUS] = if done { option } else { Value::Null };
+        }
+        self.touch(at);
+        (200, json!({"id": id}))
+    }
+
     /// The rank says next to which work item it was put.
     fn rank(&mut self, body: &Value) -> (u16, Value) {
         let place = ["rankBeforeIssue", "rankAfterIssue"]
@@ -630,16 +709,25 @@ impl State {
             );
         }
         let field = format!("customfield_{}", body["rankCustomFieldId"]);
-        for id in body["issues"].as_array().unwrap() {
+        let ids = body["issues"].as_array().unwrap();
+        assert!(ids.len() <= 50, "Jira takes at most 50");
+        let mut entries = Vec::new();
+        for id in ids {
             let id = id.as_str().unwrap();
             let Some(at) = self.place(id) else {
-                let entry = json!({"issueId": id, "status": 404, "errors": ["It can't be ranked"]});
-                return (207, json!({"entries": [entry]}));
+                let id: u64 = id.parse().unwrap();
+                let errors = ["It can't be ranked"];
+                entries.push(json!({"issueId": id, "status": 404, "errors": errors}));
+                continue;
             };
             self.items[at]["fields"][&field] = json!(place);
             self.touch(at);
+            entries.push(json!({"issueId": id.parse::<u64>().unwrap(), "status": 200}));
         }
-        (204, Value::Null)
+        match entries.iter().any(|entry| entry["status"] == 404) {
+            true => (207, json!({"entries": entries})),
+            false => (204, Value::Null),
+        }
     }
 }
 

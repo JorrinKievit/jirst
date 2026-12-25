@@ -64,6 +64,9 @@ Measured on the test site on 2026-12-24.
 - A closed sprint gives 400. A finished work item, one of another space, and an epic are accepted.
 - `PUT /issue` with the sprint's number does the same for one work item.
 - `PUT /issue/rank` takes several and keeps their order.
+- One work item that is gone makes Jira refuse the whole request with 400, for a sprint, a board and a rank. The reason comes under `errors`, by the id that was sent. Nothing is moved then.
+- A sub-task that came along is right in `bulkfetch` at once, for a sprint and for the backlog.
+- 60 work items to a sprint took 13 seconds here, with the look before and the new versions after it. Back, with a new order, took 21 seconds. Measured in a debug build on 2026-12-25.
 
 **Backlogs**
 
@@ -74,6 +77,7 @@ Measured on the test site on 2026-12-24.
 **Epics**
 
 - Their colour is the field with custom type `jsw-issue-color`. It takes purple, blue, green, teal, yellow, orange, grey, and each of those with `dark_` in front. In a team-managed space the edit form has it. In a company-managed one it doesn't, and `POST /rest/agile/1.0/epic/{id}` with `color.key` is the documented way: `color_1` to `color_14` are dark_grey, dark_yellow, yellow, dark_blue, dark_teal, green, purple, dark_purple, orange, blue, teal, grey, dark_green, dark_orange. Read the field for the result: `issueColor` in the answer is old.
+- Setting the colour or `done` changes `updated`, and `bulkfetch` has it at once. `done: true` gives "Epic Status" the value "Done", also on a site in Dutch, and `done: false` empties it.
 - `done: true` there sets "Epic Status" and not the status. It gives 400 for a team-managed epic.
 
 **Versions and components**
@@ -135,13 +139,15 @@ pub enum Change { /* as before */
 pub(crate) fn batch(waiting: &[Edit], first: usize) -> Vec<usize>;
 ```
 
-There is no new kind of edit for a sprint: it stays the `Field` of plan 4, which is about the open sprint only.
+There is no new kind of edit for a sprint: it stays the `Field` of plan 4, which is about the open sprint only. It always goes to `/sprint/{id}/issue` or `/backlog/issue`, also for one work item, so a sprint that isn't on the edit screen works the same alone as with others.
 
-- [ ] **Step 1: Write the failing tests**
+`Store::epic_colour(epic, to)` gives the change for a colour. An `Epic` with both a colour and `done` is saved as two edits, because only the colour can be in conflict.
+
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
-| `fifty_in_one_request` | 120 work items to one sprint are three requests to `/sprint/{id}/issue`, and three `bulkfetch`; the edits and the new versions change place in one transaction per request |
+| `fifty_in_one_request` | 120 work items to one sprint are three requests to `/sprint/{id}/issue`, each with one `bulkfetch` to compare before it and one for the new versions after it; the edits and the new versions change place in one transaction per request |
 | `only_equal_moves` | another sprint, another board, an edit that waits for something else, one that isn't untouched and a new work item without an id aren't taken along |
 | `to_the_backlog` | `to` null goes to `/backlog/issue` |
 | `one_refused` | the request with 50 gives 400: they go one by one, 49 arrive and one is `Refused` with its own reason |
@@ -149,16 +155,16 @@ There is no new kind of edit for a sprint: it stays the `Field` of plan 4, which
 | `conflict_in_a_batch` | one of them is in another open sprint by now: that one is a `Conflict`, the others go |
 | `ranks_of_one_drop` | `[a before x, b after a, c after b]` in one chain is one request with three `issues` and `rankBeforeIssue`; an answer 207 refuses only the ones it names; a rank of another drop in between ends the batch, so the order of plan 3 stays |
 | `sprint_and_rank` | dropping 50 between two rows in another sprint is two requests that change something |
-| `sub_tasks_follow` | the edit shows on the sub-tasks too, in `work_item`, `Facts` and JQL; after a sprint of a work item changed, by us or in sync, its sub-tasks are fetched again |
+| `sub_tasks_follow` | the edit shows on the sub-tasks too, in `work_item`, `Facts` and JQL; after a sprint of a work item changed, by us or in sync, its sub-tasks are fetched again. Also when an edit of something else brings that change, and for a sub-task that the story doesn't list |
 | `sub_task_has_no_sprint_of_its_own` | an edit of the sprint of a sub-task is refused before saving |
 | `on_board` | goes to `/board/{id}/issue` or `/backlog/{id}/issue`; `Backlog::Items` has it at once, and Jira's list replaces that |
 | `epic_colour` | with the field in the form a `Field`, otherwise `Epic`, with the name and `color_N` from the table above; read back from the field |
 
-- [ ] **Step 2: Implement.** `send_edits` asks `batch` after it claims an edit, and claims the rest in the same transaction. Everything after that is as for one edit, per work item.
+- [x] **Step 2: Implement.** `send_edits` asks `batch` after it claims an edit, and claims the rest in the same transaction. Everything after that is as for one edit, per work item.
 
-- [ ] **Step 3: Try it on the test site** with `send_edits.rs`: 60 new work items in BFIA to a sprint and back, with one that `scripts/test-jira.sh` moves in between. Write what is new under "What Jira really does".
+- [x] **Step 3: Try it on the test site** with `send_edits.rs`: 60 new work items in BFIA to a sprint and back, with one that `scripts/test-jira.sh` moves in between. Write what is new under "What Jira really does".
 
-- [ ] **Step 4: Run all tests. Commit:** `feat: move many work items in one request`.
+- [x] **Step 4: Run all tests. Commit:** `feat: move many work items in one request`.
 
 ---
 

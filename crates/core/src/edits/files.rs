@@ -305,6 +305,8 @@ impl Change {
             | Change::Rank { .. }
             | Change::Items { .. }
             | Change::Estimate { .. }
+            | Change::OnBoard { .. }
+            | Change::Epic { .. }
             | Change::Link { .. }
             | Change::Unlink { .. }
             | Change::WebLink { .. }
@@ -885,9 +887,9 @@ impl Syncer {
         let next = self.after_upload(&edit, done, now);
         let result = self.came_of(&edit, next, now);
         self.store.release_edit(edit.id)?;
-        self.tell_about(&edit);
+        self.tell_about(std::slice::from_ref(&edit))?;
         if result? {
-            self.fetch_sent(&edit, now())?;
+            self.fetch_sent(std::slice::from_ref(&edit), now())?;
         }
         Ok(())
     }

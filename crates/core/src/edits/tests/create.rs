@@ -1281,8 +1281,8 @@ fn place_next_to_one_that_waits() {
     s.send().unwrap();
     assert_eq!(s.edits(), []);
     let places = s.bodies("PUT /rest/agile/1.0/issue/rank");
-    let order: Vec<_> = places.iter().map(|it| it["issues"][0].clone()).collect();
-    assert_eq!(order, ["1", "2", "3"]);
+    assert_eq!(places.len(), 1);
+    assert_eq!(places[0]["issues"], json!(["1", "2", "3"]));
 }
 
 #[test]

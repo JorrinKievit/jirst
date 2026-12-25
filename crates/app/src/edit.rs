@@ -156,9 +156,11 @@ pub(crate) fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// An older edit that is sent or taken back now says nothing about a newer rank.
+/// What the board has to know of an edit that is sent or taken back now. An older one says nothing
+/// about a newer rank.
 fn status_change(edit: &Edit) -> Option<&Change> {
-    Some(&edit.change).filter(|change| matches!(change, Change::Status { .. }))
+    Some(&edit.change)
+        .filter(|change| matches!(change, Change::Status { .. } | Change::OnBoard { .. }))
 }
 
 impl Shell {

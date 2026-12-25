@@ -354,10 +354,7 @@ fn complete_without_a_restart() {
         for _ in 0..3 {
             s.round();
         }
-        assert_eq!(
-            s.lines(),
-            ["PUT /rest/api/3/issue/1", "PUT /rest/api/3/issue/2"]
-        );
+        assert_eq!(s.lines(), ["POST /rest/agile/1.0/sprint/12/issue"]);
         assert_eq!(s.sprints_in_jira(2), [9, 12]);
     }
 }
@@ -601,7 +598,8 @@ fn edits_on_their_way_in() {
     into(&mut s);
     s.change_beside_sync(&complete(OpenWork::Sprint(12)))
         .unwrap();
-    assert_eq!(s.lines()[..2], ["PUT /rest/api/3/issue/4", CLOSE]);
+    let into_it = "POST /rest/agile/1.0/sprint/9/issue";
+    assert_eq!(s.lines()[..2], [into_it, CLOSE]);
     s.round();
     assert_eq!(s.sprints_in_jira(4), [9, 12]);
 

@@ -8,18 +8,20 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::{
-    Change, Edit, EditError, EditState, Person, Step, Transition, apply,
+    Change, Edit, EditError, EditState, Person, Step, Transition, apply, batch,
     create::{self, create_of},
+    epics,
     fields::{self, ORIGINAL, REMAINING},
     files, is_new, links, new_key, time,
 };
 use crate::{
     api::Moves,
+    board::{Backlog, BoardSettings},
     duration::WorkTime,
     model::WorkItem,
     store::{
-        Draft, MY_ID, MY_NAME, OTHER_END, Store, StoreError, read_setting, read_work_time,
-        save_facts, save_work_item,
+        Draft, MY_ID, MY_NAME, OTHER_END, Store, StoreError, read_board, read_setting,
+        read_work_time, save_facts, save_work_item, subtasks_of, write_facts,
     },
 };
 
@@ -406,15 +408,63 @@ impl Store {
         .map(Option::flatten)
     }
 
+    /// The edits that can go in one request with this one, which comes first. Marks all of them as
+    /// being sent, like [`Store::claim_edit`], or leaves them as they are when they were sent. None
+    /// when the person took it back. Those in `alone` don't go with others.
+    pub(super) fn claim_batch(
+        &mut self,
+        id: i64,
+        alone: &HashSet<i64>,
+    ) -> Result<Vec<Edit>, StoreError> {
+        let saving = self.change()?;
+        let all = all_edits(&saving)?;
+        let Some(first) = all.iter().position(|edit| edit.id == id) else {
+            return Ok(Vec::new());
+        };
+        let is_sent = all[first].state == EditState::Sent;
+        if !is_sent && !all[first].change.is_move() {
+            drop(saving);
+            return Ok(self.claim_edit(id)?.into_iter().collect());
+        }
+        let mut found = batch::batch(&all, first);
+        if !is_sent {
+            let is_alone = |at: &usize| alone.contains(&all[*at].id);
+            let end = found.iter().position(is_alone);
+            // The places after one that goes alone depend on it.
+            found.truncate(end.unwrap_or(found.len()).max(1));
+        }
+        let mut claimed = Vec::with_capacity(found.len());
+        for at in found {
+            let mut edit = all[at].clone();
+            if !is_sent {
+                if edit.state != EditState::Waiting || !edit.after.is_empty() {
+                    continue;
+                }
+                edit.state = EditState::Sending;
+                write(&saving, &edit)?;
+            }
+            claimed.push(edit);
+        }
+        saving.commit()?;
+        Ok(claimed)
+    }
+
     /// The request that changes something goes out now, so from here on it may have arrived.
     pub(super) fn trying_edit(&mut self, id: i64, now: DateTime<Utc>) -> Result<(), StoreError> {
-        self.on_edit(id, |_, edit| {
+        self.trying_edits(&[id], now)
+    }
+
+    pub(super) fn trying_edits(
+        &mut self,
+        ids: &[i64],
+        now: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        self.on_edits(ids, |_, edit| {
             edit.may_have_arrived = true;
             edit.first_try.get_or_insert(now);
             edit.last_try = Some(now);
             Ok(())
-        })?;
-        Ok(())
+        })
     }
 
     /// That request failed.
@@ -424,12 +474,20 @@ impl Store {
         may_have_arrived: bool,
         now: DateTime<Utc>,
     ) -> Result<(), StoreError> {
-        self.on_edit(id, |_, edit| {
+        self.tried_edits(&[id], may_have_arrived, now)
+    }
+
+    pub(super) fn tried_edits(
+        &mut self,
+        ids: &[i64],
+        may_have_arrived: bool,
+        now: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        self.on_edits(ids, |_, edit| {
             edit.may_have_arrived = may_have_arrived;
             edit.last_try = Some(now);
             Ok(())
-        })?;
-        Ok(())
+        })
     }
 
     /// Lets an edit wait that is being sent or fetched. `failed` is the time at which it did, for
@@ -439,7 +497,15 @@ impl Store {
         id: i64,
         failed: Option<DateTime<Utc>>,
     ) -> Result<(), StoreError> {
-        self.on_edit(id, |_, edit| {
+        self.put_back_edits(&[id], failed)
+    }
+
+    pub(super) fn put_back_edits(
+        &mut self,
+        ids: &[i64],
+        failed: Option<DateTime<Utc>>,
+    ) -> Result<(), StoreError> {
+        self.on_edits(ids, |_, edit| {
             let_wait(edit);
             if let Some(now) = failed {
                 let wait = RETRY_AFTER[(edit.tries as usize).min(RETRY_AFTER.len() - 1)];
@@ -447,8 +513,7 @@ impl Store {
                 edit.next_try = Some(now + TimeDelta::seconds(wait));
             }
             Ok(())
-        })?;
-        Ok(())
+        })
     }
 
     /// Lets an edit wait again if it's still claimed.
@@ -471,14 +536,17 @@ impl Store {
 
     /// Jira has it. What waited for it can go.
     pub(super) fn edit_arrived(&mut self, id: i64) -> Result<(), StoreError> {
-        self.on_edit(id, |saving, edit| {
+        self.edits_arrived(&[id])
+    }
+
+    pub(super) fn edits_arrived(&mut self, ids: &[i64]) -> Result<(), StoreError> {
+        self.on_edits(ids, |saving, edit| {
             edit.state = EditState::Sent;
             (edit.tries, edit.next_try) = (0, None);
             let sql = "DELETE FROM edit_after WHERE waits_for = ?1";
-            saving.prepare_cached(sql)?.execute([id])?;
+            saving.prepare_cached(sql)?.execute([edit.id])?;
             Ok(())
-        })?;
-        Ok(())
+        })
     }
 
     /// The person has to look at it. Jira doesn't have it. Gives the keys of the work items with
@@ -520,43 +588,30 @@ impl Store {
         Ok(())
     }
 
-    /// Replaces an edit that arrived with what Jira has now, or removes the work item when it
-    /// can't be seen any more. Tells whether that changed the lists of sprints, versions or
-    /// components. `other` is the other end of a link.
-    pub(super) fn finish_edit(
+    /// Replaces edits that arrived with what Jira has now, all or none, or removes a work item
+    /// that can't be seen any more. Tells whether that changed the lists of sprints, versions or
+    /// components. `others` are the other end of a link, and sub-tasks that came along.
+    pub(super) fn finish_edits(
         &mut self,
-        edit: &Edit,
-        item: Option<&WorkItem>,
-        other: Option<&WorkItem>,
+        edits: &[Edit],
+        own: &[WorkItem],
+        others: &[WorkItem],
     ) -> Result<bool, StoreError> {
         let saving = self.change()?;
-        delete(&saving, edit.id)?;
-        // What came in was fetched after these arrived too.
-        let (mut arrived, waiting): (Vec<_>, Vec<_>) = edits_of(&saving, edit.item)?
-            .into_iter()
-            .partition(|other| {
-                // The work item doesn't have these, or another one has them too.
-                let is_apart = other.change.link().is_some() || other.change.is_web_link();
-                other.state == EditState::Sent && !is_apart
-            });
-        arrived.iter().try_for_each(|it| delete(&saving, it.id))?;
-        arrived.push(edit.clone());
-        if let Some(item) = item {
-            start_from_copy(&saving, &arrived, waiting, item)?;
-        }
         let mut lists_changed = false;
-        match item {
-            Some(item) => lists_changed = save_work_item(&saving, item)?,
-            None => {
-                let id = edit.item as i64;
-                saving.execute("DELETE FROM work_item WHERE id = ?1", [id])?;
-                saving.execute("DELETE FROM facts WHERE id = ?1", [id])?;
-            }
+        for edit in edits {
+            let item = own.iter().find(|item| item.id == edit.item);
+            lists_changed |= finish_edit(&saving, edit, item)?;
         }
-        if let Some(other) = other {
+        for other in others {
             lists_changed |= save_work_item(&saving, other)?;
         }
-        refresh_facts(&saving, edit.item)?;
+        for edit in edits {
+            match edit.change.is_move() {
+                true => refresh_place(&saving, edit.item)?,
+                false => refresh_facts(&saving, edit.item)?,
+            }
+        }
         saving.commit()?;
         Ok(lists_changed)
     }
@@ -582,19 +637,22 @@ impl Store {
         act: impl FnOnce(&Transaction, &mut Edit) -> Result<T, StoreError>,
     ) -> Result<Option<T>, StoreError> {
         let saving = self.change()?;
-        let Some(mut edit) = read_edit(&saving, id)? else {
-            return Ok(None);
-        };
-        let was_refused = edit.is_refused();
-        let left = time_left(&saving, edit.item)?;
-        let result = act(&saving, &mut edit)?;
-        write(&saving, &edit)?;
-        if edit.is_refused() != was_refused {
-            follow_time_left(&saving, left)?;
-            refresh_facts(&saving, edit.item)?;
-        }
+        let result = change_edit(&saving, id, act)?;
         saving.commit()?;
-        Ok(Some(result))
+        Ok(result)
+    }
+
+    /// The same for several, all or none.
+    fn on_edits(
+        &mut self,
+        ids: &[i64],
+        mut act: impl FnMut(&Transaction, &mut Edit) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let saving = self.change()?;
+        for id in ids {
+            change_edit(&saving, *id, &mut act)?;
+        }
+        Ok(saving.commit()?)
     }
 }
 
@@ -607,6 +665,7 @@ pub(crate) fn add_steps(
     let mut ids: Vec<Option<i64>> = Vec::with_capacity(steps.len());
     let mut items = Vec::new();
     let mut rich = HashSet::new();
+    let mut only_moved = HashSet::new();
     for step in steps {
         let mut after = Vec::new();
         for at in step.after {
@@ -614,6 +673,10 @@ pub(crate) fn add_steps(
         }
         if !items.contains(&step.item) {
             items.push(step.item);
+            only_moved.insert(step.item);
+        }
+        if !step.change.is_move() {
+            only_moved.remove(&step.item);
         }
         if step.change.is_rich() {
             rich.insert(step.item);
@@ -622,7 +685,10 @@ pub(crate) fn add_steps(
     }
     for item in &items {
         files::follow_pictures(saving, *item, rich.contains(item))?;
-        refresh_facts(saving, *item)?;
+        match only_moved.contains(item) {
+            true => refresh_place(saving, *item)?,
+            false => refresh_facts(saving, *item)?,
+        }
     }
     for item in items {
         if is_in_circle(saving, item)? {
@@ -632,11 +698,128 @@ pub(crate) fn add_steps(
     Ok(())
 }
 
+fn change_edit<T>(
+    saving: &Transaction,
+    id: i64,
+    act: impl FnOnce(&Transaction, &mut Edit) -> Result<T, StoreError>,
+) -> Result<Option<T>, StoreError> {
+    let Some(mut edit) = read_edit(saving, id)? else {
+        return Ok(None);
+    };
+    let was_refused = edit.is_refused();
+    let left = time_left(saving, edit.item)?;
+    let result = act(saving, &mut edit)?;
+    write(saving, &edit)?;
+    if edit.is_refused() != was_refused {
+        follow_time_left(saving, left)?;
+        refresh_facts(saving, edit.item)?;
+    }
+    Ok(Some(result))
+}
+
+fn finish_edit(
+    saving: &Transaction,
+    edit: &Edit,
+    item: Option<&WorkItem>,
+) -> Result<bool, StoreError> {
+    delete(saving, edit.id)?;
+    // What came in was fetched after these arrived too.
+    let (mut arrived, waiting): (Vec<_>, Vec<_>) =
+        edits_of(saving, edit.item)?.into_iter().partition(|other| {
+            // The work item doesn't have these, or others have them too.
+            let is_apart = other.change.link().is_some()
+                || other.change.is_web_link()
+                || matches!(other.change, Change::OnBoard { .. });
+            other.state == EditState::Sent && !is_apart
+        });
+    arrived.iter().try_for_each(|it| delete(saving, it.id))?;
+    arrived.push(edit.clone());
+    if let Some(item) = item {
+        start_from_copy(saving, &arrived, waiting, item)?;
+    }
+    let mut lists_changed = false;
+    match item {
+        Some(item) => lists_changed = save_work_item(saving, item)?,
+        None => {
+            let id = edit.item as i64;
+            saving.execute("DELETE FROM work_item WHERE id = ?1", [id])?;
+            saving.execute("DELETE FROM facts WHERE id = ?1", [id])?;
+        }
+    }
+    if let Change::OnBoard { board, on } = &edit.change {
+        // Jira's own list takes the place of this one.
+        put_on_board(saving, board, edit.item, *on)?;
+    }
+    Ok(lists_changed)
+}
+
+/// Keeps in the local copy that a work item is on a board, or in its backlog.
+fn put_on_board(saving: &Transaction, id: &str, item: u64, on: bool) -> Result<(), StoreError> {
+    let Some(mut settings) = read_board(saving, id)? else {
+        return Ok(());
+    };
+    move_on_board(&mut settings, item, on);
+    let sql = "UPDATE board SET settings = ?2 WHERE id = ?1";
+    let values = params![id, to_json(&settings)?];
+    saving.prepare_cached(sql)?.execute(values)?;
+    Ok(())
+}
+
+fn move_on_board(settings: &mut BoardSettings, item: u64, on: bool) {
+    if let Backlog::Items(ids) = &mut settings.backlog {
+        ids.retain(|id| *id != item);
+        ids.extend((!on).then_some(item));
+    }
+}
+
+/// The settings of a board, with the work items that wait to go to its backlog or out of it.
+pub(crate) fn board_with_edits(
+    db: &Connection,
+    mut settings: BoardSettings,
+) -> Result<BoardSettings, StoreError> {
+    if matches!(settings.backlog, Backlog::Items(_)) {
+        let filter = "WHERE json_extract(change, '$.OnBoard.board') = ?1";
+        for edit in read_edits(db, filter, [&settings.id])? {
+            if let Change::OnBoard { on, .. } = edit.change
+                && !edit.is_refused()
+            {
+                move_on_board(&mut settings, edit.item, on);
+            }
+        }
+    }
+    Ok(settings)
+}
+
 /// A work item from Jira with its pending edits.
-pub(crate) fn with_edits(db: &Connection, mut item: WorkItem) -> Result<WorkItem, StoreError> {
+pub(crate) fn with_edits(db: &Connection, item: WorkItem) -> Result<WorkItem, StoreError> {
+    let of_parent = match fields::parent_of_subtask(&item) {
+        Some(parent) => edits_of(db, parent)?,
+        None => Vec::new(),
+    };
+    with_edits_and(db, item, &of_parent)
+}
+
+/// The same, with the edits of the parent when this is a sub-task: Jira moves it along to the
+/// sprint of its parent.
+fn with_edits_and(
+    db: &Connection,
+    mut item: WorkItem,
+    of_parent: &[Edit],
+) -> Result<WorkItem, StoreError> {
     let edits = edits_about(db, item.id)?;
     if !edits.is_empty() {
         apply(db, &mut item, &edits, &me(db)?, &read_work_time(db)?)?;
+    }
+    for edit in of_parent {
+        if let Change::Field {
+            field, from, to, ..
+        } = &edit.change
+            && edit.change.is_sprint()
+            && !edit.is_refused()
+        {
+            let time = WorkTime::default();
+            fields::put(db, &mut item.fields, field, from, to, &time)?;
+        }
     }
     Ok(item)
 }
@@ -704,6 +887,23 @@ pub(super) fn add(
             create::add_later(saving, item, &new, later, now)?;
             return Ok(id);
         }
+    }
+    if let Change::Epic {
+        colour: Some(colour),
+        done: Some(done),
+    } = &change
+    {
+        // Each on its own, because only the colour can be in the way of someone else's.
+        let done = Change::Epic {
+            colour: None,
+            done: Some(*done),
+        };
+        let colour = Change::Epic {
+            colour: Some(colour.clone()),
+            done: None,
+        };
+        add(saving, item, done, now, after)?;
+        return add(saving, item, colour, now, after);
     }
     let mut news = change.names();
     news.extend((!matches!(change, Change::Create(_))).then_some(item));
@@ -777,13 +977,20 @@ fn add_or_merge(
     if let Some(id) = change.made_by() {
         return change_unsent(saving, id, change);
     }
-    let sql = "SELECT key, ifnull(json_extract(fields, '$.summary'), '') FROM work_item
+    let sql = "SELECT key, ifnull(json_extract(fields, '$.summary'), ''),
+                   ifnull(json_extract(fields, '$.issuetype.subtask'), 0) FROM work_item
                WHERE id = ?1";
-    let known: Option<(String, String)> = saving
+    let known: Option<(String, String, bool)> = saving
         .prepare_cached(sql)?
-        .query_row([item as i64], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_row([item as i64], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
         .optional()?;
-    let (key, summary) = known.ok_or(EditError::Gone)?;
+    let (key, summary, is_subtask) = known.ok_or(EditError::Gone)?;
+    if is_subtask && change.is_sprint() {
+        // Jira would say that it's fine, and do nothing.
+        return Err(EditError::SprintOfSubtask);
+    }
     if let Change::Field {
         field, from, to, ..
     } = &mut change
@@ -1239,8 +1446,13 @@ pub(super) fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<V
         Change::Field { field, .. } | Change::Estimate { field, .. } => {
             Some(fields::only_open(saving, &item.fields[field.as_str()])?)
         }
+        Change::Epic {
+            colour: Some(_), ..
+        } => epics::colour_field(saving)?.map(|field| item.fields[field].take()),
         Change::Action { .. }
         | Change::Rank { .. }
+        | Change::OnBoard { .. }
+        | Change::Epic { .. }
         | Change::AddComment { .. }
         | Change::Create(_)
         | Change::Link { .. }
@@ -1324,11 +1536,36 @@ fn those(
 
 /// Brings what follows from the edits of a work item up to date.
 pub(super) fn refresh_facts(saving: &Transaction, item: u64) -> Result<(), StoreError> {
-    if is_new(item) {
-        create::wait_for_parent(saving, item)?;
+    refresh(saving, item, true)
+}
+
+/// The same after a move. The words that search finds stay as they are, and those take most of the
+/// time.
+fn refresh_place(saving: &Transaction, item: u64) -> Result<(), StoreError> {
+    refresh(saving, item, false)
+}
+
+fn refresh(saving: &Transaction, item_id: u64, words: bool) -> Result<(), StoreError> {
+    if is_new(item_id) {
+        create::wait_for_parent(saving, item_id)?;
     }
-    if let Some(item) = crate::store::work_item_in_jira(saving, item)? {
-        save_facts(saving, &item)?;
+    let Some(item) = crate::store::work_item_in_jira(saving, item_id)? else {
+        return Ok(());
+    };
+    // They are in the sprint that this one is in.
+    let subtasks = subtasks_of(saving, item_id)?;
+    let edits = match subtasks.is_empty() {
+        true => Vec::new(),
+        false => edits_of(saving, item_id)?,
+    };
+    match words {
+        true => save_facts(saving, &item)?,
+        false => write_facts(saving, &with_edits(saving, item)?)?,
+    }
+    for subtask in subtasks {
+        if let Some(subtask) = crate::store::work_item_in_jira(saving, subtask)? {
+            write_facts(saving, &with_edits_and(saving, subtask, &edits)?)?;
+        }
     }
     Ok(())
 }

@@ -389,10 +389,17 @@ impl Index {
         Ok(index)
     }
 
-    /// Reads these work items again. Forgets the ones that are gone.
+    /// Reads these work items again, and their sub-tasks, which are in the sprint of their parent.
+    /// Forgets the ones that are gone.
     pub fn reload(&mut self, store: &Store, keys: &[String]) -> Result<(), StoreError> {
+        let mut keys = keys.to_vec();
+        for at in 0..keys.len() {
+            keys.extend(store.subtask_keys(&keys[at])?);
+        }
+        keys.sort_unstable();
+        keys.dedup();
         let many = keys.len() > MANY;
-        for key in keys {
+        for key in &keys {
             match store.facts(key)? {
                 Some(facts) => {
                     let id = facts.id;

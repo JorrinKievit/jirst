@@ -585,6 +585,11 @@ impl BoardArea {
         match change {
             Some(Change::Status { .. }) => _ = self.moved(item),
             Some(Change::Rank { .. }) => self.ranked(item),
+            Some(Change::OnBoard { board, .. }) => {
+                if let Some(open) = self.open.as_mut().filter(|open| open.id == *board) {
+                    open.is_stale = true;
+                }
+            }
             _ => {}
         }
         self.changed.extend(key);

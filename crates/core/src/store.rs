@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::{
     board::{Answer, Answers, BoardSettings, BoardView, Cover},
     duration::WorkTime,
-    edits::{NOT_IN_JIRA, is_new, with_edits},
+    edits::{NOT_IN_JIRA, board_with_edits, is_new, with_edits},
     facts::{self, Fact, Facts},
     log::{CLOSED_SPRINTS, mark_old},
     model::{RefKind, Reference, WorkItem},
@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 14;
+const LAYOUT: i64 = 15;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -174,6 +174,11 @@ const LAYOUT_13: &str = "
 
 /// Whether someone filled in something else since an earlier try to make a sprint or a version.
 const LAYOUT_14: &str = "ALTER TABLE unfinished ADD COLUMN refill INTEGER NOT NULL DEFAULT 0;";
+
+/// The parent of a sub-task, and nothing for any other work item. The index has the same words.
+const PARENT_OF_SUBTASK: &str = "iif(json_valid(fields),
+        iif(json_extract(fields, '$.issuetype.subtask'),
+            CAST(json_extract(fields, '$.parent.id') AS INTEGER), NULL), NULL)";
 
 /// Jira's order of references.
 const IN_ORDER: &str = "position, id";
@@ -360,6 +365,13 @@ impl Store {
             if found < 14 {
                 change.execute_batch(LAYOUT_14)?;
             }
+            if found < 15 {
+                // Finds the sub-tasks of a work item, also those that its own version doesn't list.
+                change.execute(
+                    &format!("CREATE INDEX work_item_parent ON work_item ({PARENT_OF_SUBTASK})"),
+                    [],
+                )?;
+            }
             // Last, because it needs all tables.
             if found < 2 {
                 add_facts(&change, "")?;
@@ -463,6 +475,25 @@ impl Store {
     /// A work item as Jira last gave it.
     pub fn work_item_in_jira(&self, id: u64) -> Result<Option<WorkItem>, StoreError> {
         work_item_in_jira(&self.db, id)
+    }
+
+    /// The ids of the sub-tasks of a work item that are here and that Jira has.
+    pub(crate) fn subtasks_in_jira(&self, item: u64) -> Result<Vec<u64>, StoreError> {
+        let mut ids = subtasks_of(&self.db, item)?;
+        ids.retain(|id| !is_new(*id));
+        Ok(ids)
+    }
+
+    /// The keys of the sub-tasks of a work item that are here. With a plain `id`, SQLite would
+    /// compare as numbers and read every work item instead of the index.
+    pub(crate) fn subtask_keys(&self, key: &str) -> Result<Vec<String>, StoreError> {
+        let sql = format!(
+            "SELECT key FROM work_item
+             WHERE {PARENT_OF_SUBTASK} = (SELECT +id FROM work_item WHERE key = ?1)"
+        );
+        let mut query = self.db.prepare_cached(&sql)?;
+        let keys = query.query_map([key], |row| row.get(0))?;
+        Ok(keys.collect::<rusqlite::Result<_>>()?)
     }
 
     /// All work items with their pending edits.
@@ -633,13 +664,15 @@ impl Store {
         sorted_references(&self.db, kind, IN_ORDER)
     }
 
-    /// What Jira told about a board. `None` when it has to be fetched first, also after an update
+    /// What Jira told about a board, with the work items that wait to go to its backlog or out of
+    /// it. `None` when it has to be fetched first, also after an update
     /// of Jirst that reads more of it.
     pub fn board_settings(&self, id: &str) -> Result<Option<BoardSettings>, StoreError> {
-        let sql = "SELECT settings FROM board WHERE id = ?1";
-        let mut query = self.db.prepare_cached(sql)?;
-        let json: Option<String> = query.query_row([id], |row| row.get(0)).optional()?;
-        Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
+        // Both from the same moment, as in `work_item`.
+        let now = self.db.unchecked_transaction()?;
+        read_board(&now, id)?
+            .map(|settings| board_with_edits(&now, settings))
+            .transpose()
     }
 
     /// The boards that have readable settings here.
@@ -1006,7 +1039,7 @@ pub(crate) fn save_facts(change: &Transaction, item: &WorkItem) -> Result<(), St
 }
 
 /// Takes a work item with its pending edits.
-fn write_facts(change: &Transaction, item: &WorkItem) -> Result<(), StoreError> {
+pub(crate) fn write_facts(change: &Transaction, item: &WorkItem) -> Result<(), StoreError> {
     let Facts {
         id,
         key,
@@ -1163,6 +1196,24 @@ fn insert_references(change: &Transaction, all: &[Reference]) -> Result<(), Stor
         change.prepare_cached(sql)?.execute(values)?;
     }
     Ok(())
+}
+
+/// The ids of the sub-tasks of a work item that are here.
+pub(crate) fn subtasks_of(db: &Connection, item: u64) -> Result<Vec<u64>, StoreError> {
+    let sql = format!("SELECT id FROM work_item WHERE {PARENT_OF_SUBTASK} = ?1");
+    let mut query = db.prepare_cached(&sql)?;
+    let ids = query.query_map([item as i64], |row| row.get::<_, i64>(0))?;
+    Ok(ids
+        .map(|id| Ok(id? as u64))
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// What Jira told about a board, without the edits.
+pub(crate) fn read_board(db: &Connection, id: &str) -> Result<Option<BoardSettings>, StoreError> {
+    let sql = "SELECT settings FROM board WHERE id = ?1";
+    let mut query = db.prepare_cached(sql)?;
+    let json: Option<String> = query.query_row([id], |row| row.get(0)).optional()?;
+    Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
 }
 
 pub(crate) fn read_setting(db: &Connection, name: &str) -> Result<Option<String>, StoreError> {
@@ -1777,6 +1828,23 @@ mod tests {
             let first = ["status".to_string(), "child".into()];
             assert_eq!(store.history_missing(&first[..1], 9).unwrap(), [3]);
             assert_eq!(store.history_missing(&first, 9).unwrap(), [1, 2, 3]);
+        }
+    }
+
+    #[test]
+    fn sub_tasks_come_from_the_index() {
+        let (_dir, _path, _key, store) = new_store();
+        for value in ["?1", "(SELECT +id FROM work_item WHERE key = ?1)"] {
+            let sql = format!(
+                "EXPLAIN QUERY PLAN SELECT key FROM work_item WHERE {PARENT_OF_SUBTASK} = {value}"
+            );
+            let mut query = store.db.prepare(&sql).unwrap();
+            let steps = query.query_map(["1"], |row| row.get::<_, String>(3));
+            let steps: Vec<String> = steps.unwrap().map(Result::unwrap).collect();
+            assert!(
+                steps.iter().any(|it| it.contains("work_item_parent")),
+                "{steps:?}"
+            );
         }
     }
 

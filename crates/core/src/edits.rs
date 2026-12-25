@@ -1,6 +1,8 @@
 //! Changes that Jira doesn't have yet, and how a work item looks with them.
 
+mod batch;
 mod create;
+mod epics;
 pub(crate) mod fields;
 mod files;
 mod links;
@@ -22,9 +24,10 @@ use crate::{adf, duration::WorkTime, model::WorkItem, store::StoreError};
 
 pub use create::{NOT_IN_JIRA, NewItem, is_new, new_id, new_key};
 pub use fields::open_sprint;
+pub(crate) use fields::{moved_sprint, subtasks};
 pub use files::{FileFrom, bring_along, new_mark, without_waiting};
 pub(crate) use files::{UPLOAD_LIMIT, Upload};
-pub(crate) use stored::{add_steps, all_edits, edits_of, with_edits};
+pub(crate) use stored::{add_steps, all_edits, board_with_edits, edits_of, with_edits};
 pub use time::entry_words;
 
 /// What the id of a comment, a link, a file or logged time starts with while Jira doesn't have it.
@@ -164,6 +167,18 @@ pub enum Change {
         from: Option<f64>,
         to: Option<f64>,
     },
+    /// Whether it is on a team-managed board that has a backlog and no sprints, or in that backlog.
+    OnBoard {
+        board: String,
+        on: bool,
+    },
+    /// Of an epic in a company-managed space. The colours are those of before and after, from
+    /// [`Store::epic_colour`](crate::store::Store::epic_colour). Without one of the two, that one
+    /// stays as it is.
+    Epic {
+        colour: Option<(String, String)>,
+        done: Option<bool>,
+    },
     /// The work item itself, with a temporary id from [`new_id`].
     Create(NewItem),
     /// A link to another work item. `kind` is as Jira lists it. Outward means that this one
@@ -298,6 +313,8 @@ pub enum EditError {
         "Jirst can't write comments in a service space yet, because the customer would see them"
     )]
     ServiceSpace,
+    #[error("A sub-task is always in the sprint of its parent")]
+    SprintOfSubtask,
     #[error("These changes would wait for each other forever")]
     Circle,
     #[error("The address of a web link has to start with https:// or http://")]
@@ -396,6 +413,9 @@ enum Subject {
     Comment(String),
     NewComment(i64),
     Field(u64, String),
+    OnBoard(u64, String),
+    EpicColour(u64),
+    EpicDone(u64),
     New(u64),
     /// Its kind, and the work item that "blocks" the other. The same from both sides.
     Link(String, u64, u64),
@@ -443,6 +463,8 @@ impl Change {
             Change::Field { .. } => "Field",
             Change::Items { .. } => "Items",
             Change::Estimate { .. } => "Estimate",
+            Change::OnBoard { .. } => "OnBoard",
+            Change::Epic { .. } => "Epic",
             Change::Create(_) => "Create",
             Change::Link { .. } => "Link",
             Change::Unlink { .. } => "Unlink",
@@ -501,6 +523,19 @@ impl Change {
             Change::Estimate {
                 field, from, to, ..
             } => fields::words(field, "Estimate", &json!(from), &json!(to)),
+            Change::OnBoard { on: true, .. } => "Moved to the board".into(),
+            Change::OnBoard { on: false, .. } => "Moved to the backlog".into(),
+            Change::Epic { colour, done } => {
+                let colour = colour.as_ref().map(|(from, to)| {
+                    format!("Colour: {} to {}", epics::words(from), epics::words(to))
+                });
+                let done = done.map(|done| match done {
+                    true => "Marked as done".into(),
+                    false => "Marked as not done".into(),
+                });
+                let parts: Vec<String> = [colour, done].into_iter().flatten().collect();
+                parts.join("; ")
+            }
             Change::Create(new) => {
                 format!(
                     "New {}",
@@ -540,8 +575,16 @@ impl Change {
         }
     }
 
-    /// The new value of a field and the one that Jira has, in words. `None` for any other change.
+    /// The new value of a field or colour and the one that Jira has, in words. `None` for any other change.
     pub fn both(&self, theirs: &Value) -> Option<(String, String)> {
+        if let Change::Epic {
+            colour: Some((_, to)),
+            ..
+        } = self
+        {
+            let theirs = theirs.as_str().unwrap_or_default();
+            return Some((epics::words(to), epics::words(theirs)));
+        }
         let (Change::Field { field, .. } | Change::Estimate { field, .. }) = self else {
             return None;
         };
@@ -563,12 +606,17 @@ impl Change {
             Change::DeleteComment { from, .. } => Some((from.clone(), Value::Null)),
             Change::Field { from, to, .. } => Some((from.clone(), to.clone())),
             Change::Estimate { from, to, .. } => Some((json!(from), json!(to))),
+            Change::Epic { colour, .. } => {
+                let (from, to) = colour.as_ref()?;
+                Some((json!(from), json!(to)))
+            }
             Change::EditTime { from, to, .. } => Some((from.clone(), to.json())),
             Change::RemoveTime { from, .. } => Some((from.clone(), Value::Null)),
             Change::Action { .. }
             | Change::Rank { .. }
             | Change::AddComment { .. }
             | Change::Items { .. }
+            | Change::OnBoard { .. }
             | Change::Create(_)
             | Change::Link { .. }
             | Change::Unlink { .. }
@@ -600,10 +648,16 @@ impl Change {
             }
             Change::Field { from, .. } => *from = value.clone(),
             Change::Estimate { from, .. } => *from = value.as_f64(),
+            Change::Epic { colour, .. } => {
+                if let Some((from, _)) = colour {
+                    *from = value.as_str().unwrap_or_default().into();
+                }
+            }
             Change::Action { .. }
             | Change::Rank { .. }
             | Change::AddComment { .. }
             | Change::Items { .. }
+            | Change::OnBoard { .. }
             | Change::Create(_)
             | Change::Link { .. }
             | Change::Unlink { .. }
@@ -627,6 +681,8 @@ impl Change {
                 fields::same(field, a, b)
             }
             Change::EditTime { .. } | Change::RemoveTime { .. } => time::same(a, b),
+            // An epic without a colour has no value.
+            Change::Epic { .. } => a.as_str().unwrap_or_default() == b.as_str().unwrap_or_default(),
             _ => adf::same(a, b),
         }
     }
@@ -690,7 +746,13 @@ impl Change {
     fn is_wish(&self) -> bool {
         self.link().is_some()
             || self.is_web_link()
-            || matches!(self, Change::Watch { .. } | Change::Vote { .. })
+            || matches!(
+                self,
+                Change::Watch { .. }
+                    | Change::Vote { .. }
+                    | Change::OnBoard { .. }
+                    | Change::Epic { colour: None, .. }
+            )
     }
 
     /// Whether Jira does it as often as we ask, and shows nothing of it. So when one may have
@@ -758,6 +820,9 @@ impl Edit {
             Change::Field { field, .. }
             | Change::Items { field, .. }
             | Change::Estimate { field, .. } => Subject::Field(self.item, field.clone()),
+            Change::OnBoard { board, .. } => Subject::OnBoard(self.item, board.clone()),
+            Change::Epic { colour: None, .. } => Subject::EpicDone(self.item),
+            Change::Epic { .. } => Subject::EpicColour(self.item),
             Change::Create(_) => Subject::New(self.item),
             Change::Link {
                 kind,
@@ -848,8 +913,12 @@ fn apply(
         }
         match &edit.change {
             Change::Status { to, .. } => item.fields["status"] = to.json.clone(),
-            // A new one is stored the way it looks.
-            Change::Action { .. } | Change::Create(_) => {}
+            // A new one is stored the way it looks. `Store::board_settings` has what is on a board.
+            Change::Action { .. } | Change::Create(_) | Change::OnBoard { .. } => {}
+            Change::Epic { colour, done } => {
+                let colour = colour.as_ref().map(|(_, to)| &**to);
+                epics::apply(db, item, colour, *done)?;
+            }
             Change::Assignee { to: Some(to), .. } => item.fields["assignee"] = to.json(),
             Change::Assignee { to: None, .. } => {
                 if let Some(fields) = item.fields.as_object_mut() {

@@ -77,7 +77,9 @@ pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> 
         Change::Assignee { to, .. } => (who(to).into(), who(&Person::of(theirs)).into()),
         Change::EditComment { to, .. } => (comment(to), comment(theirs)),
         Change::DeleteComment { .. } => (comment(&Value::Null), comment(theirs)),
-        Change::Field { .. } | Change::Estimate { .. } => return change.both(theirs),
+        Change::Field { .. } | Change::Estimate { .. } | Change::Epic { .. } => {
+            return change.both(theirs);
+        }
         Change::EditTime { to, .. } => (entry(&to.json()), entry(theirs)),
         Change::RemoveTime { .. } => (entry(&Value::Null), entry(theirs)),
         // Nobody can be in the way of these.
@@ -85,6 +87,7 @@ pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> 
         | Change::Rank { .. }
         | Change::AddComment { .. }
         | Change::Items { .. }
+        | Change::OnBoard { .. }
         | Change::Create(_)
         | Change::Link { .. }
         | Change::Unlink { .. }
@@ -126,6 +129,15 @@ fn refused_title(edit: &Edit) -> String {
             format!("{key}: {name} isn't changed")
         }
         Change::Estimate { .. } => format!("{key}: Estimate isn't changed"),
+        Change::OnBoard { on: true, .. } => format!("{key} is still in the backlog"),
+        Change::OnBoard { on: false, .. } => format!("{key} is still on the board"),
+        Change::Epic {
+            colour: Some(_), ..
+        } => format!("{key}: Colour isn't changed"),
+        Change::Epic {
+            done: Some(true), ..
+        } => format!("{key} isn't marked as done"),
+        Change::Epic { .. } => format!("{key} is still marked as done"),
         Change::Create(_) => format!("Jira didn't create '{}'", edit.summary),
         Change::Link { .. } => format!("The link on {key} isn't added"),
         Change::Unlink { .. } => format!("The link on {key} isn't removed"),
