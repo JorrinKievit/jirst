@@ -63,7 +63,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B49 | 3 | Screens and tabs: task 4 of the same plan. Skills are listed there | part of F014, F070, F077, F088, F090 | B22, B23, B73 | done | base B22, B73 (both merged) |
 | B50 | 3 | The backlog on screen: task 5 of the same plan. Skills are listed there | F077, F078, F084, F138 | B28, B29, B38, B40, B48, B49 | review | base B48 (merged). From B56: full screen works on the board. For the backlog, add it to `Shell::can_be_full`, take `full_screen_label` for its button, and give it the same room at the top. From B48: the plain item list of board 8 has as many work items as in Jira, but in another order. The sorting code is older than B48, and the cause is unknown |
 | B51 | 3 | Sprints: task 6 of the same plan. Skills are listed there | F079-F083 | B47, B50 | todo | From B47: closing the app for real halfway through completing a sprint isn't tried yet |
-| B52 | 3 | Epics and versions next to the backlog: task 7 of the same plan. Skills are listed there | F085, F086, F145 | B46, B50, B73 | todo | |
+| B52 | 3 | Epics and versions next to the backlog: task 7 of the same plan. Skills are listed there | F085, F086, F145 | B46, B50, B73 | busy | base B50 |
 | B53 | 3 | Releases: task 8 of the same plan. Skills are listed there | F088, F089, F141 | B32, B47, B49, B71 | done | base B32 (merged). Tried on Windows in BFIB and BFIK; the "This needs a connection" that B47 saw did not come back |
 | B54 | 3 | Components: task 9 of the same plan. Skills are listed there | F090 | B47, B58 | todo | |
 | B55 | 3 | Split a work item: task 10 of the same plan. Skills are listed there | F133 | B30, B43, B50 | todo | |
@@ -87,7 +87,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B106 | 4 | Reports about work items: task 7 of the same plan. Skills are listed there | F172, F173 | B102, B103 | todo | |
 | B107 | 4 | Insights: task 8 of the same plan. Skills are listed there | F087, F170 | B50, B103 | todo | |
 | B108 | 4 | Dashboards in the local copy: task 1 of [dashboards](superpowers/plans/2026-12-24-21-dashboards.md) | part of F101-F103 | B73, B101, B102 | done |  |
-| B109 | 4 | View dashboards, with the gadgets that are lists: task 2 of the same plan. Skills are listed there | F101, F175 | B58, B108 | busy | base B108 |
+| B109 | 4 | View dashboards, with the gadgets that are lists: task 2 of the same plan. Skills are listed there | F101, F175 | B58, B108 | busy | base B108 (merged) |
 | B110 | 4 | Gadgets with charts and numbers: task 3 of the same plan. Skills are listed there | part of F103 | B74, B106, B109 | todo | |
 | B111 | 4 | Create and edit dashboards: task 4 of the same plan. Skills are listed there | F102, F103 | B61, B106, B109 | todo | |
 | B112 | 4 | Wallboard: task 5 of the same plan. Skills are listed there | F105 | B36, B56, B109 | todo | |
