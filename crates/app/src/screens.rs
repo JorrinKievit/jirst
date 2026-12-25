@@ -37,6 +37,7 @@ use crate::{
     dashboards::{list::Dashboards, page::DashboardPage},
     filters::FiltersPage,
     for_you::ForYou,
+    notifications::Notifications,
     plan::{PlanScreen, PlansPage},
     releases::{self, Releases, page::Page},
     reports::{self, Report, Subject},
@@ -76,6 +77,8 @@ pub enum Screen {
     },
     /// The backlog of this board.
     Backlog(String),
+    /// What others did to your work.
+    Notifications,
     /// The list of them.
     Dashboards,
     /// One of them, by its id.
@@ -133,6 +136,7 @@ impl Screen {
             | Screen::ForYou
             | Screen::AllWork
             | Screen::Filters
+            | Screen::Notifications
             | Screen::Reports { .. }
             | Screen::Dashboards
             | Screen::Dashboard(_)
@@ -325,6 +329,11 @@ impl Screens {
         self.view()?.downcast().ok()
     }
 
+    /// The notifications, when those are open.
+    pub fn notifications(&self) -> Option<Entity<Notifications>> {
+        self.view()?.downcast().ok()
+    }
+
     /// The id of the dashboard that is open.
     pub fn dashboard(&self) -> Option<&str> {
         match &self.here.as_ref()?.screen {
@@ -429,6 +438,7 @@ fn make(
             let view = cx.new(|cx| FiltersPage::new(this, copy, &site, window, cx));
             Some(view.into())
         }
+        Screen::Notifications => Some(Notifications::new(shell, window, cx).into()),
         Screen::Dashboards => Some(Dashboards::new(shell, window, cx).into()),
         Screen::Dashboard(id) => Some(DashboardPage::new(shell, id.clone(), window, cx).into()),
         Screen::Plans => {
@@ -553,7 +563,8 @@ impl Shell {
             | Screen::Dashboards
             | Screen::Dashboard(_)
             | Screen::Plans
-            | Screen::Plan { .. } => None,
+            | Screen::Plan { .. }
+            | Screen::Notifications => None,
             Screen::Summary { board, .. }
             | Screen::Timeline { board, .. }
             | Screen::Calendar { board, .. }
@@ -731,6 +742,9 @@ impl Shell {
                     if let Ok(page) = view.clone().downcast::<ForYou>() {
                         // Someone was elsewhere in the meantime.
                         page.update(cx, |page, cx| page.read_again(cx));
+                    }
+                    if let Ok(list) = view.clone().downcast::<Notifications>() {
+                        list.update(cx, |list, cx| list.read(cx));
                     }
                     Some(view)
                 }

@@ -79,6 +79,8 @@ pub const ADD_VOTE: &str = "Add vote";
 pub const REMOVE_VOTE: &str = "Remove vote";
 pub const SHOW_VOTERS: &str = "Show voters";
 const SHARE: &str = "Share";
+const MUTE: &str = "Mute";
+const UNMUTE: &str = "Unmute";
 
 fn is_watched(item: &WorkItem) -> bool {
     item.fields["watches"]["isWatching"] == true
@@ -317,6 +319,24 @@ pub fn entries() -> Vec<Entry> {
             several: None,
         },
         Entry {
+            name: MUTE,
+            group: Group::Mine,
+            icon: IconName::BellOff,
+            key: None,
+            shown: |_, _| true,
+            run: |shell, item, _, cx| shell.mute(item, true, cx),
+            several: None,
+        },
+        Entry {
+            name: UNMUTE,
+            group: Group::Mine,
+            icon: IconName::Bell,
+            key: None,
+            shown: |_, _| true,
+            run: |shell, item, _, cx| shell.mute(item, false, cx),
+            several: None,
+        },
+        Entry {
             name: SHARE,
             group: Group::Share,
             icon: IconName::Share2,
@@ -525,6 +545,7 @@ impl Shell {
         let is_archived = closed == Some(Closed::Archived);
         let is_plain = self.level_of(&item) == 0;
         let has_votes = self.site_has(Store::has_votes);
+        let is_muted = self.is_muted(id);
         let has_watchers = self.site_has(Store::has_watchers);
         all.retain(|entry| {
             (entry.shown)(&item, &may)
@@ -542,6 +563,8 @@ impl Shell {
                     SHARE => closed.is_none(),
                     ADD_FLAG => has_flags && !area.is_flagged(id),
                     REMOVE_FLAG => has_flags && area.is_flagged(id),
+                    MUTE => !is_muted && !is_new(id),
+                    UNMUTE => is_muted,
                     REMOVE_COVER => self.has_cover(id, cx),
                     LOG_TIME => self.has_time(&item),
                     RESTORE => is_archived,

@@ -16,6 +16,8 @@ icon_assets!(
         ArrowUpToLine,
         AtSign,
         Baseline,
+        Bell,
+        BellOff,
         Bold,
         Bookmark,
         Bug,
@@ -157,6 +159,7 @@ mod tests {
             format!("{src}/space"),
             format!("{src}/space/list"),
             format!("{src}/reports"),
+            format!("{src}/notifications"),
         ]
         .map(|dir| {
             let files = std::fs::read_dir(dir).unwrap();

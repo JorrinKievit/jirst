@@ -302,7 +302,7 @@ impl Settings {
 }
 
 /// Settings that belong together, below their heading.
-fn group(title: &'static str, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
+pub(crate) fn group(title: &'static str, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
     v_flex()
         .id(title)
         .role(Role::Group)
@@ -381,6 +381,19 @@ impl Render for Settings {
                     let _ = shell.update(cx, |shell, cx| shell.show_shortcuts(window, cx));
                 });
             }));
+        let notifications = Button::new("choose-notifications")
+            .link()
+            .small()
+            .label("Notification settings")
+            .on_click(cx.listener(|this, _, window, cx| {
+                window.close_dialog(cx);
+                let shell = this.shell.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.open_notification_settings(window, cx);
+                    });
+                });
+            }));
         v_flex()
             .pt_2()
             .gap_6()
@@ -411,7 +424,8 @@ impl Render for Settings {
                             .child("Appearance of wallboards")
                             .child(wallboards),
                     )
-                    .child(h_flex().gap_3().child(use_shortcuts).child(see_all)),
+                    .child(h_flex().gap_3().child(use_shortcuts).child(see_all))
+                    .child(h_flex().child(notifications)),
             )
     }
 }

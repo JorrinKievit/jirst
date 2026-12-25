@@ -442,9 +442,16 @@ fn actions_go_by_permissions(cx: &mut TestAppContext) {
         .filter(|it| (it.shown)(&item, &nothing))
         .collect();
     let left: Vec<_> = left.iter().map(|it| it.name).collect();
-    let mine = ["Watch", "Add vote", "Select cover", "Remove cover"];
+    let mine = [
+        "Watch",
+        "Add vote",
+        "Select cover",
+        "Remove cover",
+        "Mute",
+        "Unmute",
+    ];
     let links = ["Share", "Copy link", "Copy key", "Open in browser"];
-    assert_eq!(left, [mine, links].concat());
+    assert_eq!(left, [&mine[..], &links].concat());
     // It is mine already.
     app.window(|_, cx| shell.update(cx, |shell, cx| shell.assign_to_me(1, cx)));
     let has_it = app.window(|_, cx| {

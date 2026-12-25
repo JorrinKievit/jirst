@@ -58,6 +58,7 @@ use crate::{
     filters,
     insights::{Insights, InsightsEvent},
     new_files,
+    notifications::Notices,
     panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST, pictures},
     releases::OFFLINE,
     reports::Source,
@@ -68,9 +69,9 @@ use crate::{
         EditLabels, FirstRow, Forward, LastRow, LogTime, MoveToBottom, MoveToTop, NextCard,
         NextColumn, NextPage, OpenCard, OpenRow, PasteFiles, PreviousCard, PreviousColumn,
         PreviousPage, RowDown, RowUp, SIDEBAR, SelectNext, SelectPrevious, ShowFilters,
-        ShowPalette, ShowShortcuts, ShowToday, StarBoard, Today, ToggleEpics, ToggleSidebar,
-        ToggleVersions, ToggleWatch, UndoPlan, ZoomMonths, ZoomPeriod, ZoomQuarters, ZoomWeeks,
-        ZoomYears,
+        ShowPalette, ShowShortcuts, ShowToday, StarBoard, Today, ToggleEpics, ToggleRead,
+        ToggleSidebar, ToggleVersions, ToggleWatch, UndoPlan, ZoomMonths, ZoomPeriod, ZoomQuarters,
+        ZoomWeeks, ZoomYears,
     },
     theme::{ActiveRoles, Appearance, ring, seen, unseen},
     timeline::Timeline,
@@ -357,6 +358,7 @@ pub struct Shell {
     pub(crate) sync: Option<SyncHandle>,
     pub(crate) window: AnyWindowHandle,
     pub(crate) editing: Editing,
+    pub(crate) notices: Notices,
     /// A new work item that isn't created yet, in its dialog or in the bar.
     pub(crate) creating: Option<Entity<CreateForm>>,
     spaces: Vec<Reference>,
@@ -434,7 +436,8 @@ impl Shell {
                 }
             }
         });
-        let active = cx.observe_window_activation(window, |this, window, _| {
+        let active = cx.observe_window_activation(window, |this, window, cx| {
+            this.window_active(window.is_window_active(), cx);
             if let Some(sync) = &this.sync {
                 let is_seen = window.is_window_active() || this.wallboard.is_some();
                 sync.send(Command::Focused(is_seen));
@@ -579,6 +582,7 @@ impl Shell {
             session,
             window: window.window_handle(),
             editing: Editing::new(questions),
+            notices: Notices::new(window),
             creating: None,
             starred,
             shown_recent: recent.clone(),
@@ -631,6 +635,16 @@ impl Shell {
         shell.read_edits(cx);
         shell.read_releasing(cx);
         shell.restore_create(cx);
+        shell.notices_changed(cx);
+        let (this, window) = (cx.weak_entity(), shell.window);
+        cx.on_system_notification_response(move |answer, cx| {
+            let action = answer.action_id.as_deref();
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |shell, cx| {
+                    shell.on_desktop_click(&answer.tag, action, window, cx);
+                })
+            });
+        });
         shell
     }
 
@@ -858,6 +872,12 @@ impl Shell {
                 .others()
                 .into_iter()
                 .chain(self.reports_here())
+                .chain(
+                    self.screens
+                        .notifications()
+                        .is_none()
+                        .then(|| ("Go to Notifications".into(), Screen::Notifications)),
+                )
                 .collect(),
             is_full: self.can_be_full().then_some(self.is_full),
             has_standup: match self.screens.is_board() {
@@ -1126,6 +1146,7 @@ impl Shell {
             Some(table) => table.read(cx).current(cx),
             None => match self.calendar() {
                 Some(calendar) => calendar.read(cx).current(),
+                None if let Some(list) = self.screens.notifications() => list.read(cx).current(),
                 None => self.board_area.read(cx).current(),
             },
         }
@@ -1202,6 +1223,15 @@ impl Shell {
         if let Some(calendar) = self.calendar() {
             return calendar.update(cx, |calendar, cx| calendar.step(step, window, cx));
         }
+        if let Some(list) = self.screens.notifications() {
+            list.update(cx, |list, cx| list.step(step, window, cx));
+            // Reading comes with looking at it for a while, so going past one doesn't count.
+            let item = list.read(cx).current();
+            if let Some(item) = item.filter(|_| self.panel.read(cx).item().is_some()) {
+                self.open_item(item, window, cx);
+            }
+            return;
+        }
         self.board_area
             .update(cx, |area, cx| area.step(step, window, cx));
         if self.panel.read(cx).item().is_some() {
@@ -1239,7 +1269,10 @@ impl Shell {
     }
 
     fn step_more(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        if self.step_row(step, true, window, cx) || self.calendar().is_some() {
+        if self.step_row(step, true, window, cx)
+            || self.calendar().is_some()
+            || self.screens.notifications().is_some()
+        {
             return;
         }
         self.board_area
@@ -1250,6 +1283,9 @@ impl Shell {
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_on_calendar(window, cx) {
             return;
+        }
+        if let Some(list) = self.screens.notifications() {
+            return list.update(cx, |list, cx| list.open_current(window, cx));
         }
         let current = match self.work_table(cx) {
             Some(table) => table.read(cx).current(cx),
@@ -1330,6 +1366,7 @@ impl Shell {
             _ if self.shows_insights(window, cx) && self.widest_panel(window, cx).is_none() => {
                 self.insights.read(cx).focus.clone()
             }
+            _ if let Some(list) = self.screens.notifications() => list.focus_handle(cx),
             _ if self.screens.is_board() => self.board_area.read(cx).focus.clone(),
             // Only when it is still there.
             _ => {
@@ -1779,16 +1816,17 @@ impl Shell {
             // It has no event of its own when an edit goes on.
             SyncEvent::WorkItemsChanged { .. } => {
                 Avatars::news(cx);
+                // Those of a work item that is gone went too.
+                self.notices_changed(cx);
                 return self.read_edits(cx);
             }
             SyncEvent::Created { was, id, key } => return self.is_real(was, id, key, cx),
             SyncEvent::Uploading { edit, percent } => return self.is_uploading(edit, percent, cx),
-            // Nothing shows notices yet. The board area shows the others.
+            SyncEvent::Notices { new, is_first } => return self.take_notices(&new, is_first, cx),
             // It says when this person worked on something.
             SyncEvent::HistoryChanged { .. } => return self.tell_for_you(cx),
-            SyncEvent::Notices { .. }
-            | SyncEvent::DashboardChanged { .. }
-            | SyncEvent::BoardFailed { .. } => return,
+            // The board area shows these.
+            SyncEvent::DashboardChanged { .. } | SyncEvent::BoardFailed { .. } => return,
             // A tab can depend on the settings.
             SyncEvent::BoardChanged { .. } => {
                 self.read_tabs();
@@ -2324,6 +2362,7 @@ impl Shell {
             .font_weight(FontWeight::SEMIBOLD)
             .child(toggle)
             .child(div().flex_1().min_w_0().children(title))
+            .child(self.bell(cx))
             .child(search)
             .child(create)
     }
@@ -2337,7 +2376,8 @@ impl Shell {
         let space = space.map(|it| it.name.clone().into());
         let title = self.plan_title(cx).or(board.map(|it| it.name.clone()));
         let title = title.or_else(|| self.dashboard_name(cx));
-        let title = title.or(entry).or(space);
+        let bell = self.screens.notifications().map(|_| "Notifications".into());
+        let title = title.or(entry).or(space).or(bell);
         let area = area.when(!self.is_full, |area| {
             area.child(self.header(title, cx)).children(self.tabs(cx))
         });
@@ -2609,6 +2649,11 @@ impl Render for Shell {
                     this.toggle_watch(items, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &ToggleRead, window, cx| {
+                if let Some(list) = this.screens.notifications() {
+                    list.update(cx, |list, cx| list.toggle_read(window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &EditDescription, window, cx| {
                 if this.refuses_in_plan(cx) {
                     return;
@@ -2654,6 +2699,10 @@ impl Render for Shell {
                     return;
                 }
                 this.open_selected(window, cx);
+                // There the keyboard goes on to the next one.
+                if this.screens.notifications().is_some() {
+                    return;
+                }
                 // Someone who opens it with a key wants to read it.
                 if this.panel.read(cx).item().is_some() {
                     this.panel.read(cx).focus.clone().focus(window, cx);

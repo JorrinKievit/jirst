@@ -549,7 +549,10 @@ impl Panel {
                     // Without it, only the palette and the page For you miss one.
                     let _ = store.view(&item, Utc::now());
                 }
-                let _ = this.shell.update(cx, |shell, cx| shell.tell_for_you(cx));
+                let _ = this.shell.update(cx, |shell, cx| {
+                    shell.tell_for_you(cx);
+                    shell.notices_changed(cx);
+                });
             });
         });
         self.open = Some(Open {
@@ -1127,7 +1130,7 @@ pub(crate) fn moment(value: &Value) -> Option<String> {
 }
 
 /// How long ago, or the date after a week.
-fn when(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub(crate) fn when(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     match (now - at).num_days() {
         ..7 => ago(at, now),
         _ => date_text(at),

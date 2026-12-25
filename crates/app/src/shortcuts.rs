@@ -75,6 +75,7 @@ actions!(
         OpenBar,
         PasteFiles,
         UndoPlan,
+        ToggleRead,
     ]
 );
 
@@ -148,10 +149,11 @@ pub enum Group {
     Table,
     Calendar,
     Timeline,
+    Notifications,
 }
 
 impl Group {
-    const ALL: [Group; 7] = [
+    const ALL: [Group; 8] = [
         Group::Everywhere,
         Group::Sidebar,
         Group::Board,
@@ -159,6 +161,7 @@ impl Group {
         Group::Table,
         Group::Calendar,
         Group::Timeline,
+        Group::Notifications,
     ];
 
     fn name(self) -> &'static str {
@@ -170,6 +173,7 @@ impl Group {
             Group::Table => "Lists of work items",
             Group::Calendar => "Calendar",
             Group::Timeline => "Timeline",
+            Group::Notifications => "Notifications",
         }
     }
 }
@@ -594,6 +598,13 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Bars,
             keys: &["enter"],
             action: || Box::new(OpenBar),
+        },
+        Shortcut {
+            name: "Mark as read or unread",
+            group: Group::Notifications,
+            place: Place::Main,
+            keys: &["u"],
+            action: || Box::new(ToggleRead),
         },
     ];
     ALL

@@ -431,6 +431,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Scroll to earlier days: Left",
         "Scroll to later days: Right",
         "Open the work item of the bar: Enter",
+        "Mark as read or unread: U",
     ];
     let editor = crate::editor::SHORTCUTS.len();
     let listed = labels(&mut app);

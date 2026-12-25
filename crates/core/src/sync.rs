@@ -86,6 +86,8 @@ pub enum SyncEvent {
     /// called [`Store::told`] for and that no event had. At most one per round.
     Notices {
         new: Vec<String>,
+        /// They came in before now, such as while Jirst was closed.
+        is_first: bool,
     },
     /// What changed on these work items is here now. It comes after `WorkItemsChanged`.
     HistoryChanged {
@@ -352,7 +354,7 @@ impl Syncer {
             .collect();
         self.announced = Some(all.into_iter().collect());
         if !new.is_empty() {
-            self.send(SyncEvent::Notices { new });
+            self.send(SyncEvent::Notices { new, is_first });
         }
         Ok(())
     }

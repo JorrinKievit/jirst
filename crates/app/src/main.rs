@@ -10,6 +10,7 @@ mod components;
 mod create;
 mod create_board;
 mod dashboards;
+mod desktop;
 mod edit;
 mod editor;
 mod fields;
@@ -21,6 +22,7 @@ mod insights;
 mod item_picker;
 mod jql_editor;
 mod new_files;
+mod notifications;
 mod palette;
 mod panel;
 mod plan;
@@ -393,7 +395,7 @@ impl Jirst {
         let (dir, secrets) = (self.services.dir.clone(), self.services.secrets.clone());
         let old = session.clone();
         let sync = self.closing.take();
-        let signing_out = cx.background_spawn(async move {
+        let leaving = cx.background_spawn(async move {
             // Sync has the file open until its last request is done.
             if let Some(sync) = sync {
                 sync.stop();
@@ -402,13 +404,29 @@ impl Jirst {
             if let (Some(agreed), Ok(unsent)) = (agreed, unsent_edits(&old))
                 && unsent.len() > agreed
             {
-                return Ok(false);
+                return None;
             }
-            session::sign_out(&dir, &*secrets, old).map(|()| true)
+            // Only the local copy knows what can still be on the desktop.
+            let tags = desktop_tags(&old);
+            Some((old, tags))
         });
         self._screen = None;
         self.state = State::SigningOut(cx.spawn_in(window, async move |this, cx| {
-            let result = signing_out.await;
+            let result = match leaving.await {
+                None => Ok(false),
+                Some((old, tags)) => {
+                    let gone = cx.update(|_, cx| {
+                        let gone = tags.iter().map(|tag| cx.dismiss_system_notification(tag));
+                        gone.chain([desktop::clear(cx)]).collect::<Vec<_>>()
+                    });
+                    for it in gone.unwrap_or_default() {
+                        it.await;
+                    }
+                    let signing_out =
+                        async move { session::sign_out(&dir, &*secrets, old).map(|()| true) };
+                    cx.background_executor().spawn(signing_out).await
+                }
+            };
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(true) => {
                     avatars::Avatars::stop(cx);
@@ -492,10 +510,15 @@ impl Jirst {
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
+                        let tags = desktop_tags(&session);
                         if let Err(error) = session::delete_copy(&session.db_path) {
                             let error = Notification::error(error.to_string());
                             return window.push_notification(error, cx);
                         }
+                        for tag in &tags {
+                            cx.dismiss_system_notification(tag).detach();
+                        }
+                        desktop::clear(cx).detach();
                         this.open(session.clone(), window, cx);
                     });
                     true
@@ -506,6 +529,16 @@ impl Jirst {
 
 const LOST_EDITS: &str = "Changes that Jira doesn't have yet will be lost.";
 const LOST_HERE: &str = "So will the plans, saved views and templates on this computer.";
+
+/// The messages that can still be on the desktop. None when the local copy can't be read.
+fn desktop_tags(session: &Session) -> Vec<String> {
+    let store = Store::open(&session.db_path, &session.db_key);
+    let tags = store.and_then(|store| store.desktop_tags());
+    tags.unwrap_or_default()
+        .into_iter()
+        .map(|it| it.0)
+        .collect()
+}
 
 /// Every plan in the local copy. Without an answer there is nothing to name.
 fn plans(session: &Session) -> Vec<plan::Kept> {
@@ -637,6 +670,9 @@ fn main() {
                 }
             })
             .detach();
+            if let Ok((dir, _)) = &locked {
+                desktop::init(dir, cx);
+            }
             let window_size = match &locked {
                 Ok(_) => size(px(1280.), px(800.)),
                 Err(_) => size(px(420.), px(160.)),

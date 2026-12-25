@@ -250,7 +250,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (shell, undo) = (cx.weak_entity(), Rc::new(undo));
-        let said = done(said).autohide(true).action(move |_, _, cx| {
+        let said = done(said).action(move |_, _, cx| {
             let (shell, undo) = (shell.clone(), undo.clone());
             Button::new(button)
                 .label("Undo")
@@ -265,7 +265,8 @@ impl Shell {
                     });
                 }))
         });
-        self.notify(said, cx);
+        // After the action, which turns it off.
+        self.notify(said.autohide(true), cx);
     }
 
     /// Changes something that can be taken back, so without a question. `then` runs when it is

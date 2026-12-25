@@ -37,6 +37,11 @@ url = "2.5"
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "inhibit"] }
 
+# To remove messages from before a restart, and to give them a picture. GPUI uses both already.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["UI_Notifications"] }
+windows-registry = "0.6"
+
 # Puts the icon in the Windows program. GPUI uses it already.
 [build-dependencies]
 embed-resource = "3"

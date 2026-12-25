@@ -549,21 +549,20 @@ impl Shell {
         }
         let to = report(Report::Sprint, id, board);
         let shell = cx.weak_entity();
-        let note = done(said)
-            .autohide(true)
-            .action(move |_: &mut Notification, _, cx| {
-                let (shell, to) = (shell.clone(), to.clone());
-                Button::new("view-sprint-report")
-                    .label("View sprint report")
-                    .on_click(cx.listener(move |note, _, window, cx| {
-                        note.dismiss(window, cx);
-                        let (shell, to) = (shell.clone(), to.clone());
-                        window.defer(cx, move |window, cx| {
-                            let _ = shell.update(cx, |shell, cx| shell.go(to, window, cx));
-                        });
-                    }))
-            });
-        self.notify(note, cx);
+        let note = done(said).action(move |_: &mut Notification, _, cx| {
+            let (shell, to) = (shell.clone(), to.clone());
+            Button::new("view-sprint-report")
+                .label("View sprint report")
+                .on_click(cx.listener(move |note, _, window, cx| {
+                    note.dismiss(window, cx);
+                    let (shell, to) = (shell.clone(), to.clone());
+                    window.defer(cx, move |window, cx| {
+                        let _ = shell.update(cx, |shell, cx| shell.go(to, window, cx));
+                    });
+                }))
+        });
+        // After the action, which turns it off.
+        self.notify(note.autohide(true), cx);
     }
 
     fn sprint_report(

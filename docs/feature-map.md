@@ -195,8 +195,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 
 | ID | Feature | Part | Source | Status | Jira help |
 |---|---|---|---|---|---|
-| F106 | Assigned, mentioned and watched updates | 4 | Local | todo |  |
-| F107 | Desktop notifications | 4 | Local | todo |  |
+| F106 | Assigned, mentioned and watched updates | 4 | Local | done | Changes by someone else were only tried against the fake Jira |
+| F107 | Desktop notifications | 4 | Local | done | Changes by someone else were only tried against the fake Jira |
 | F108 | Jira's own notification list | - | Browser | - |  |
 
 ## Other views

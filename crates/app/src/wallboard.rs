@@ -763,6 +763,7 @@ impl Shell {
         if let Some(sync) = &self.sync {
             sync.send(Command::Focused(window.is_window_active()));
         }
+        self.window_active(window.is_window_active(), cx);
         self.focus.focus(window, cx);
         // Sync kept the ones of the wallboard fresh.
         self.dashboard_opened(cx);

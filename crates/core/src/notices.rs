@@ -883,12 +883,27 @@ impl Store {
         })?)
     }
 
-    /// For all notices about these work items, or about any when there are none given.
-    pub fn mark_read(&mut self, items: Option<&[u64]>, read: bool) -> Result<(), StoreError> {
-        let sql = "UPDATE notice SET read = ?2 WHERE read <> ?2
-                   AND (?1 IS NULL OR item IN (SELECT value FROM json_each(?1)))";
-        let items = items.map(|items| json!(items).to_string());
-        self.db.prepare_cached(sql)?.execute(params![items, read])?;
+    /// For the notices about these work items: the direct ones, the others, or both.
+    pub fn mark_read(&mut self, items: &[u64], direct: Option<bool>) -> Result<(), StoreError> {
+        let sql = "UPDATE notice SET read = 1 WHERE (?2 IS NULL OR direct = ?2)
+                   AND item IN (SELECT value FROM json_each(?1))";
+        self.db
+            .execute(sql, params![json!(items).to_string(), direct])?;
+        Ok(())
+    }
+
+    /// Marks all direct ones as read, or all others. Gives the ids of those that weren't yet.
+    pub fn mark_all_read(&mut self, direct: bool) -> Result<Vec<String>, StoreError> {
+        let sql = "UPDATE notice SET read = 1 WHERE NOT read AND direct = ?1 RETURNING id";
+        let mut query = self.db.prepare_cached(sql)?;
+        let ids = query.query_map([direct], |row| row.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Takes back that these were read.
+    pub fn mark_unread(&mut self, notices: &[String]) -> Result<(), StoreError> {
+        let sql = "UPDATE notice SET read = 0 WHERE id IN (SELECT value FROM json_each(?1))";
+        self.db.execute(sql, [json!(notices).to_string()])?;
         Ok(())
     }
 
@@ -952,6 +967,16 @@ impl Store {
             }
         }
         Ok(all)
+    }
+
+    /// Those of them that are about nothing unread any more.
+    pub fn finished_tags(&self) -> Result<Vec<String>, StoreError> {
+        let sql = "SELECT DISTINCT tag FROM desktop WHERE tag NOT IN
+                       (SELECT tag FROM desktop JOIN notice ON notice.item = desktop.item
+                        WHERE direct AND NOT read)";
+        let mut query = self.db.prepare_cached(sql)?;
+        let tags = query.query_map([], |row| row.get(0))?;
+        Ok(tags.collect::<rusqlite::Result<_>>()?)
     }
 
     /// After that message was dismissed.

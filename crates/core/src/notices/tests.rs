@@ -159,7 +159,7 @@ impl Setup {
     fn events(&mut self) -> Vec<Vec<String>> {
         let all = std::iter::from_fn(|| self.events.try_recv().ok());
         let all = all.filter_map(|event| match event {
-            SyncEvent::Notices { new } => Some(new),
+            SyncEvent::Notices { new, .. } => Some(new),
             _ => None,
         });
         all.collect()
@@ -942,12 +942,22 @@ fn reading_and_the_desktop() {
     s.store().view(&Viewed::Item(MINE), now).unwrap();
     assert_eq!(s.store().unread().unwrap(), (1, 1));
     assert_eq!(shown(&mut s, None, true, 9), ["4: 5 (1)", "3: 2 (1)"]);
-    s.store().mark_read(Some(&[MINE]), false).unwrap();
-    assert_eq!(s.store().unread().unwrap(), (2, 2));
-    s.store().mark_read(None, true).unwrap();
-    assert_eq!(s.store().unread().unwrap(), (0, 0));
-
     let ids = |all: &[&str]| all.iter().map(|it| it.to_string()).collect::<Vec<_>>();
+    s.store().mark_unread(&ids(&["1", "4"])).unwrap();
+    assert_eq!(s.store().unread().unwrap(), (2, 2));
+    s.store().mark_read(&[MINE], Some(true)).unwrap();
+    assert_eq!(s.store().unread().unwrap(), (1, 2));
+    s.store().mark_read(&[MINE], None).unwrap();
+    assert_eq!(s.store().unread().unwrap(), (1, 1));
+    let mut marked = s.store().mark_all_read(true).unwrap();
+    assert_eq!(s.store().unread().unwrap(), (0, 1));
+    marked.extend(s.store().mark_all_read(false).unwrap());
+    assert_eq!(marked.len(), 2);
+    assert_eq!(s.store().unread().unwrap(), (0, 0));
+    // Only what was unread before comes back.
+    s.store().mark_unread(&marked).unwrap();
+    assert_eq!(shown(&mut s, None, true, 9), ["4: 5 (1)", "3: 2 (1)"]);
+
     s.store().told(&ids(&["2"]), Some("one")).unwrap();
     s.store().told(&ids(&["1", "4", "5"]), Some("two")).unwrap();
     let both = [
@@ -955,6 +965,8 @@ fn reading_and_the_desktop() {
         ("two".into(), vec![MINE, OTHER]),
     ];
     assert_eq!(s.store().desktop_tags().unwrap(), both);
+    // What is unread about 4 isn't direct, so nothing keeps the second one there.
+    assert_eq!(s.store().finished_tags().unwrap(), ["two"]);
     let found = s.store().notices(&ids(&["1", "5", "gone"])).unwrap();
     assert_eq!(
         found.iter().map(|it| &*it.id).collect::<Vec<_>>(),
@@ -967,6 +979,7 @@ fn reading_and_the_desktop() {
     // The message can still be there when the work item is gone.
     s.store().remove_work_items(&[WATCHED]).unwrap();
     assert_eq!(s.store().desktop_tags().unwrap().len(), 2);
+    assert_eq!(s.store().finished_tags().unwrap(), ["one", "two"]);
     s.store().forget_tag("one").unwrap();
     assert_eq!(s.store().desktop_tags().unwrap(), both[1..]);
 }

@@ -148,6 +148,7 @@ impl<'a> TestApp<'a> {
             crate::jql_editor::init(cx);
             crate::fields::init(cx);
             crate::create::init(cx);
+            cx.set_app_identity("Jirst.Tests", "Jirst");
         });
         let events = Arc::new(Mutex::new(None));
         let to_sync = events.clone();

@@ -48,6 +48,8 @@ From the test site and Jira's help, on 2026-12-24.
 - **A space that is new in Jira** starts to count once it is in the list of spaces and a comparison is done, which can take an hour. Jirst can't tell it from an old space that someone may see from now on, and that one has to be quiet.
 - **Work that goes away and comes back** has lost its notices, read or not. Only what is newer than the version that went is told, without a mention that someone added to an older comment meanwhile.
 - **A change to an estimate in a field that only some boards use** can go untold, because that field comes after the others.
+- **The list is a screen**, not a drawer, so it can stay open next to a work item.
+- **A message from before a restart** does nothing when you click it. On Windows it goes when nothing direct is unread any more, or when you sign out, because Windows can't remove one of them alone.
 - **Changes in a service space** are told, without saying whether a comment is internal until block B37 can tell.
 
 ---
@@ -116,24 +118,25 @@ pub enum SyncEvent { /* as before */ Notices { new: Vec<String> } }             
 
 ### Task 2: The list and the desktop (B114)
 
-**Files:** Create `crates/app/src/notifications.rs`, `crates/app/src/desktop.rs`. Modify `crates/app/src/{shell,main,settings,panel,palette,shortcuts}.rs`, `crates/app/src/panel/menu.rs`
+**Files:** Create `crates/app/src/notifications.rs`, `crates/app/src/notifications/settings.rs`, `crates/app/src/desktop.rs`. Modify `crates/app/src/{shell,main,settings,panel,palette,shortcuts}.rs`, `crates/app/src/panel/menu.rs`
 
 **With B112:** no message on the desktop during a wallboard (`not_when_you_look`). `Shell::wallboard` is there while one runs.
 
 **Interfaces:**
 - Consumes: `Store::{notice_groups, unread, mark_read, mute}`, `SyncEvent::Notices`, `Shell::go`, `Panel::open`, GPUI's system notifications.
-- Produces: `trait Desktop { fn show(&self, message: DesktopMessage, cx: &App); fn dismiss(&self, tag: &str, cx: &App); }`, so tests can look at what would be shown.
+- Adds to the core: `is_first` in `SyncEvent::Notices`, `Store::{mark_unread, finished_tags}`, and `mark_read` gives the ids that changed, for "Undo".
+- Tests look at what would be shown through GPUI's own test platform, so there is no `trait Desktop`. `desktop.rs` only has what GPUI can't do: the picture beside the name, and removing the messages from before a restart.
 
 Skills: `emil-ui-research` for notification lists, `emil-design-foundations`, `emil-interaction-details`, `emil-typography`, `emil-unslop-design`, `emil-touch-and-accessibility`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
 | `bell` | the number of unread direct ones, "9+" above nine, a dot for watching only, and words for a screen reader |
 | `list` | Direct and Watching with their numbers, "Only unread", grouped by work item under Today, Yesterday and Older; who, what, when, key and summary; the text of a comment on two lines; more while scrolling |
 | `open_one` | a click or Enter opens the work item, at the comment if there is one, and marks its notices as read; the list stays open next to it; J and K go through it |
-| `mark` | one as read or unread, and "Mark all as read" with "Undo" for five seconds |
+| `mark` | one as read or unread, and "Mark all as read" for the open tab, with "Undo" for five seconds |
 | `opened_elsewhere` | opening a work item on the board marks its notices as read too |
 | `empty` | "You're all caught up", and with "Only unread" how many read ones there are |
 | `comes_in_while_open` | new ones come at the top without moving what is under the pointer: "2 new" when you have scrolled |
@@ -146,11 +149,11 @@ Skills: `emil-ui-research` for notification lists, `emil-design-foundations`, `e
 | `settings` | per kind what to do, "Show details on the desktop", "Pause for" an hour or until tomorrow, and the muted work items; "Send a test message"; a link to Jira for its emails |
 | `mute` | in the menu of a work item, with a sign in its panel and "Unmute" |
 
-- [ ] **Step 2: Build it.** Call `set_app_identity` at the start with a name of ours, before the first message. On Windows it shows under that name and icon in the system's settings for notifications. Respecting "Do not disturb" is up to the system. The tag of a message is a random id that the store keeps in `desktop`, so the system never stores a key when details are off.
+- [x] **Step 2: Build it.** Call `set_app_identity` at the start with a name of ours, before the first message. On Windows it shows under that name and icon in the system's settings for notifications. Respecting "Do not disturb" is up to the system. The tag of a message is a random id that the store keeps in `desktop`, so the system never stores a key when details are off.
 
-- [ ] **Step 3: Try it on Windows** with `JIRST_OWN_CHANGES=1` on BRPA: each kind, a click on a message with the window minimised, details off, and five at once. Take a screenshot of the message. The owner is using this computer: send as few as possible and remove them afterwards.
+- [x] **Step 3: Try it on Windows** with `JIRST_OWN_CHANGES=1` on BRPA: each kind, a click on a message with the window minimised, details off, and five at once. Take a screenshot of the message. The owner is using this computer: send as few as possible and remove them afterwards.
 
-- [ ] **Step 4: Commit:** `feat: notifications`. Set F106 and F107 to `done`. Their notes say that changes by someone else were only tried against the fake Jira.
+- [x] **Step 4: Commit:** `feat: notifications`. Set F106 and F107 to `done`. Their notes say that changes by someone else were only tried against the fake Jira.
 
 ---
 

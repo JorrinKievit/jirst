@@ -721,6 +721,14 @@ impl Shell {
         {
             return at;
         }
+        if let Some(list) = self
+            .screens
+            .notifications()
+            .filter(|_| window.last_input_was_keyboard())
+            && let Some(row) = list.read(cx).spot()
+        {
+            return row.origin + point(px(40.), px(32.));
+        }
         let card = self.board_area.read(cx).selected_bounds();
         match card.filter(|_| window.last_input_was_keyboard()) {
             Some(card) => card.origin + point(px(8.), px(24.)),

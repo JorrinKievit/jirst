@@ -85,6 +85,7 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> impl IntoElement
             .flex_shrink_0()
             .children(content.and_then(|content| people::eye(panel, content, cx)))
             .children(content.and_then(|content| lock(panel, content, cx)))
+            .children(content.and_then(|content| mute_sign(panel, content, cx)))
             .children(
                 content
                     .filter(|it| is_there && !panel.is_narrow && it.closed.is_none())
@@ -175,6 +176,30 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> impl IntoElement
         .flex_shrink_0()
         .px(panel.margin())
         .child(panel.centred(line))
+}
+
+/// Says that this work item is quiet, and ends that.
+fn mute_sign(panel: &Panel, content: &Content, cx: &mut Context<Panel>) -> Option<AnyElement> {
+    let item = content.item.id;
+    let muted = panel.copy.store.borrow().as_ref()?.muted().ok()?;
+    if !muted.contains(&item) {
+        return None;
+    }
+    let label = "Muted, except for mentions. Unmute";
+    let button = Button::new("unmute")
+        .ghost()
+        .small()
+        .icon(IconName::BellOff)
+        .tooltip(label)
+        .accessibility_label(label)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let shell = this.shell.clone();
+            // It draws this panel, which is busy now.
+            cx.defer(move |cx| {
+                let _ = shell.update(cx, |shell, cx| shell.mute(item, false, cx));
+            });
+        }));
+    Some(button.into_any_element())
 }
 
 /// Who can see the work item. Only there when someone can change that.
