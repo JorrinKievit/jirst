@@ -591,7 +591,7 @@ Skills: `emil-forms-and-inputs`, `emil-design-foundations`.
 
 ### Task 10: Split a work item (B55)
 
-**Files:** Create `crates/app/src/board/backlog/split.rs`. Modify `crates/app/src/panel/menu.rs`
+**Files:** Create `crates/app/src/edit/split.rs`, next to the dialog for a clone, which it shares its helpers with. Modify `crates/app/src/panel/menu.rs`
 
 **Interfaces:**
 - Consumes: `copy_fields`, `add_chain`, `new_id`, `Link`, `Place`, `FieldEditor` for the estimate, `RefKind::LinkType`.
@@ -605,9 +605,9 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`.
 | `opens_from_the_backlog` | in the menu of a row, not on a board, not for a sub-task and not in business or service spaces |
 | `fields` | the work item itself with summary and estimate, and one new row, which gets the focus; "Add another"; Enter in the last one adds a row; a row can be removed; at least one new one with a summary |
 | `estimates` | shown when the work item has the field; the sum of all stands next to the old one |
-| `where_to` | in a sprint: each new one goes to the backlog, this sprint, or another open one; in the backlog and on kanban there is no choice |
-| `what_goes_along` | everything that `copy_fields` gives, also components, labels, priority, parent and versions; no comments, logged time, links or attachments. A description with pictures goes through `bring_along` |
-| `one_chain` | per new one: create, link, rank right under the original; the changes to the original are edits of their own. It all works offline; a refused one leaves the others alone |
+| `where_to` | in a sprint: each new one goes to the backlog, this sprint, or another open one; in the backlog and on kanban there is no choice. The first one starts at the backlog, and each next one at the choice before it |
+| `what_goes_along` | everything that `copy_fields` gives, also components, labels, priority, parent and versions; no comments, logged time, links or attachments, and no original or remaining estimate, which are about the work as a whole. What the create form doesn't take is named. A description with pictures goes through `bring_along` |
+| `one_chain` | per new one: create, link, and a rank right under the original. The ranks come last and in reverse, each after the original, so the order is right at the end and none names a new one that Jira refused; the changes to the original are edits of their own. It all works offline; a refused one leaves the others alone |
 | `link_type` | "Issue split" or "Work item split" when the site has it, otherwise "Relates" |
 
 - [ ] **Step 2: Build it. Step 3: Try it on Windows** in BFIA: one of 8 points into three. **Commit:** `feat: split a work item`. Set F133 to `done`.

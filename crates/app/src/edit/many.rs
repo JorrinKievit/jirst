@@ -14,8 +14,8 @@ use std::{
 
 use chrono::Utc;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role,
-    SharedString, Window,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Render,
+    Role, SharedString, Window,
     base::{ElementExt, TestSupportExt},
     component::{
         Sizable, WindowExt,
@@ -71,6 +71,23 @@ pub(super) fn show_dialog<V: Render>(
     window: &mut Window,
     cx: &mut App,
 ) {
+    show_wide_dialog(title, px(520.), lose, view, is_changed, send, window, cx);
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "only the function above and one dialog call it"
+)]
+pub(super) fn show_wide_dialog<V: Render>(
+    title: impl Into<SharedString>,
+    width: Pixels,
+    lose: &'static str,
+    view: &Entity<V>,
+    is_changed: impl Fn(&V, &App) -> bool + Clone + 'static,
+    send: impl Fn(&mut V, &mut Window, &mut Context<V>) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let (title, view) = (title.into(), view.clone());
     window.open_dialog(cx, move |dialog, _, cx| {
         let (closing, sending) = (view.clone(), view.clone());
@@ -78,7 +95,7 @@ pub(super) fn show_dialog<V: Render>(
         dialog
             .bg(cx.roles().menu)
             .title(title.clone())
-            .w(px(520.))
+            .w(width)
             // A click next to it would throw away what someone filled in.
             .overlay_closable(false)
             .entrance(DialogEntrance::None)

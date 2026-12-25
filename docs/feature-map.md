@@ -113,7 +113,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F129 | Reply in a comment's thread | 2 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F130 | Reactions on comments | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F131 | Download all attachments | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |
-| F133 | Split a work item | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-work-item-and-a-subtask/) |
+| F133 | Split a work item | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-work-item-and-a-subtask/) |
 | F134 | Rename an attachment | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/add-an-attachment-to-an-issue/) |
 | F135 | Edit and delete comments of others | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F136 | Copy a link to a comment or work log entry | 2 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |

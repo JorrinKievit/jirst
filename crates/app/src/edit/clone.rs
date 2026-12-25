@@ -168,15 +168,20 @@ impl Source {
 
     /// The attachment of each picture in a text, as far as its name tells. `None` for the others.
     fn by_name(&self, names: &[String]) -> Vec<Option<(String, String)>> {
-        let find = |name: &String| {
-            let mut all = self
-                .files()
-                .filter(|it| it["filename"] == **name && !id_in(it).starts_with("edit-"));
-            let one = all.next().filter(|_| all.next().is_none())?;
-            Some((id_in(one).to_string(), name.clone()))
-        };
-        names.iter().map(find).collect()
+        files_by_name(&self.item, names)
     }
+}
+
+/// The attachment with each of these names. `None` when there are more of them, or none that Jira
+/// has.
+pub(super) fn files_by_name(item: &WorkItem, names: &[String]) -> Vec<Option<(String, String)>> {
+    let find = |name: &String| {
+        let mut all = list(&item.fields["attachment"])
+            .filter(|it| it["filename"] == **name && !id_in(it).starts_with("edit-"));
+        let one = all.next().filter(|_| all.next().is_none())?;
+        Some((id_in(one).to_string(), name.clone()))
+    };
+    names.iter().map(find).collect()
 }
 
 fn is_clones(kind: &Value) -> bool {
@@ -983,7 +988,7 @@ impl CloneDialog {
     }
 }
 
-fn step(item: u64, change: Change) -> Step {
+pub(super) fn step(item: u64, change: Change) -> Step {
     Step {
         item,
         change,

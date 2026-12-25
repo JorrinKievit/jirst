@@ -84,7 +84,7 @@ actions!(
 
 pub fn init(cx: &mut App) {
     let bind = |form| KeyBinding::new("ctrl-enter", Send, Some(form));
-    cx.bind_keys(["CreateForm", "LogTime", "ShareForm"].map(bind));
+    cx.bind_keys(["CreateForm", "LogTime", "ShareForm", "SplitForm"].map(bind));
     cx.bind_keys([KeyBinding::new("ctrl-v", PasteFiles, Some("CreateForm"))]);
 }
 

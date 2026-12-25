@@ -1,4 +1,5 @@
 mod groups;
+mod split;
 mod sprints;
 
 use gpui_kit::{

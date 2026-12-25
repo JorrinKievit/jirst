@@ -18,6 +18,7 @@ pub(crate) mod move_item;
 mod pending;
 pub(crate) mod remove;
 mod share;
+mod split;
 pub(crate) mod status;
 #[cfg(test)]
 pub(crate) mod tests;

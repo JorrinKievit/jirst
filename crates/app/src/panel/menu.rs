@@ -69,6 +69,7 @@ const REMOVE_COVER: &str = "Remove cover";
 const CREATE_CHILD: &str = "Create child item";
 pub const LOG_TIME: &str = "Log time";
 const TO_SUBTASK: &str = "Convert to sub-task";
+const SPLIT: &str = "Split work item";
 const RESTORE: &str = "Restore";
 pub const WATCH: &str = "Watch";
 pub const STOP_WATCHING: &str = "Stop watching";
@@ -368,6 +369,15 @@ pub fn entries() -> Vec<Entry> {
             several: None,
         },
         Entry {
+            name: SPLIT,
+            group: Group::Whole,
+            icon: IconName::Split,
+            key: None,
+            shown: |item, may| may.create && may.edit && may.link && !is_subtask(item),
+            run: Shell::split_item,
+            several: None,
+        },
+        Entry {
             name: "Move",
             group: Group::Whole,
             icon: IconName::FolderInput,
@@ -522,6 +532,7 @@ impl Shell {
                     LOG_TIME => self.has_time(&item),
                     RESTORE => is_archived,
                     TO_SUBTASK => is_plain,
+                    SPLIT => self.can_split(&item, cx),
                     CREATE_CHILD => {
                         let table = self.work_table(cx);
                         table.is_some_and(|it| it.read(cx).can_create_below(id, cx))

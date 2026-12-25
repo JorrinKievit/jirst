@@ -67,7 +67,15 @@ const COUNTED: usize = 230;
 
 actions!(
     field_editor,
-    [Save, Next, Previous, Leave, OpenCalendar, EndLabel]
+    [
+        /// In a form, one line leaves this to the form.
+        Save,
+        Next,
+        Previous,
+        Leave,
+        OpenCalendar,
+        EndLabel
+    ]
 );
 
 /// The keys in an editor. Call it once, when the app starts.
@@ -1054,6 +1062,16 @@ impl FieldEditor {
     /// Whether someone changed something, right or wrong.
     pub fn is_changed(&self, cx: &App) -> bool {
         !self.is_same(cx)
+    }
+
+    /// Whether nothing is typed or chosen, right or wrong.
+    pub fn is_blank(&self, cx: &App) -> bool {
+        match &self.control {
+            Control::Line { input, .. } | Control::Day { input, .. } => {
+                input.read(cx).value().trim().is_empty()
+            }
+            _ => self.value(cx).is_ok_and(|it| it.is_null()),
+        }
     }
 
     /// Shows why Jira or the form didn't take the value, until someone changes it.

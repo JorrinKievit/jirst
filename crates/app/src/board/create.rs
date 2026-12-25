@@ -301,6 +301,38 @@ impl BoardArea {
         })
     }
 
+    /// The status that a new work item gets to be in this list, and whether that is another one
+    /// than it starts in. With it the step that keeps it there.
+    pub(crate) fn status_in_list(
+        &self,
+        list: ListKind,
+        space: &str,
+        kind: &str,
+        form: &Form,
+    ) -> (Option<(StatusRef, bool)>, Option<Step>) {
+        let first = first_status(&form.statuses);
+        let settings = self.open.as_ref().and_then(|open| open.settings.as_ref());
+        let status = settings.zip(first).and_then(|(settings, first)| {
+            let seen = self.moves_of_others(space, kind, &first.id);
+            status_in(&column_of(settings, list, ""), form, &seen)
+        });
+        let status = status.or_else(|| Some((first?.clone(), false)));
+        let on_board = self.on_board(&Spot::in_list(list, String::new(), None));
+        (status, on_board)
+    }
+
+    /// The open board and the field of the estimates on its backlog.
+    pub(crate) fn estimate_on_page(&self) -> Option<(String, String)> {
+        let field = self.page()?.estimate.clone()?;
+        Some((self.open.as_ref()?.id.clone(), field))
+    }
+
+    /// The sprint of this list, as the value of its field.
+    pub(crate) fn sprint_of_list(&self, list: ListKind) -> Option<Value> {
+        let open = self.open.as_ref()?;
+        Some(sprint_json(open.sprint(list)?, open.settings.as_ref()?))
+    }
+
     fn lane_at(&self, id: &str) -> Option<usize> {
         self.board()?.lanes.iter().position(|it| it.id == id)
     }

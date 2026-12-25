@@ -86,6 +86,7 @@ icon_assets!(
         Settings2,
         Share2,
         SlidersHorizontal,
+        Split,
         SquareCheck,
         StickyNote,
         Strikethrough,
