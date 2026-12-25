@@ -51,12 +51,17 @@ pub fn pick(person: &Person) -> Pick {
 pub fn find(place: &FieldPlace) -> Find {
     // Without a space it is about the whole site, such as who owns a filter.
     let is_anywhere = place.item.is_none() && place.space_key.is_empty();
+    let help = &place.help;
+    let me = help.people.first().filter(|_| help.is_for_others);
+    let me = me.map(|it| it.id.clone());
     let place = Where::of(place);
     Arc::new(move |jira, text| {
-        let people = match is_anywhere {
-            true => jira.people_on_site(text)?,
-            false => jira.assignable(place.among(), text)?,
+        let mut people = match (&me, is_anywhere) {
+            (Some(_), _) => jira.mentionable(place.among(), text)?,
+            (None, true) => jira.people_on_site(text)?,
+            (None, false) => jira.assignable(place.among(), text)?,
         };
+        people.retain(|it| Some(&it.id) != me.as_ref());
         Ok(people.iter().map(pick).collect())
     })
 }

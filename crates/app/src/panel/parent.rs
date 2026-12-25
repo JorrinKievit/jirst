@@ -32,6 +32,9 @@ struct Above {
 pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> Option<AnyElement> {
     let content = panel.content()?;
     let mut above = branch(panel, cx);
+    if panel.is_narrow {
+        above.truncate(1);
+    }
     let nearest = above.first().map(|it| it.key.clone());
     above.reverse();
     let steps: Vec<_> = above
@@ -48,8 +51,7 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> Option<AnyElemen
             let line = pressable(SharedString::from(id), cx)
                 .aria_label(label)
                 .test_support()
-                // The nearest one counts most when there is little room.
-                .when(is_nearest, |line| line.flex_shrink_0())
+                .min_w_0()
                 .ml_neg_1()
                 .px_1()
                 .h_6()
@@ -62,8 +64,9 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> Option<AnyElemen
                 .a11y_disabled(false);
             let slash = Icon::new(IconName::ChevronRight).size_3().flex_shrink_0();
             let change = (is_nearest && content.can_move).then(|| choose(panel, true, cx));
-            let step = h_flex().min_w_0().gap_1().child(line);
-            let step = step.when(is_nearest, |step| step.flex_shrink_0());
+            let mut step = h_flex().min_w_0().gap_1().child(line);
+            // The nearest one counts most, so it gives way last.
+            step.style().flex_shrink = Some(if is_nearest { 1. } else { 100. });
             step.children(change).child(slash).into_any_element()
         })
         .collect();

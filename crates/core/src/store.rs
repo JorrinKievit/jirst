@@ -224,6 +224,8 @@ pub(crate) const MY_NAME: &str = "me.name";
 /// How long a day and a week of work are on this site.
 pub(crate) const WORK_TIME: &str = "site.work_time";
 pub(crate) const TRACKS_TIME: &str = "site.tracks_time";
+pub(crate) const VOTES: &str = "site.votes";
+pub(crate) const WATCHES: &str = "site.watches";
 
 /// The key of the local copy. It lives in the keychain and never in debug output.
 #[derive(Clone, PartialEq, Eq)]
@@ -1054,6 +1056,15 @@ impl Store {
     /// Whether people can log time on this site. They can until sync knows better.
     pub fn tracks_time(&self) -> Result<bool, StoreError> {
         Ok(self.setting(TRACKS_TIME)?.as_deref() != Some("false"))
+    }
+
+    /// Whether people can vote on this site. They can until sync knows better, as with the next.
+    pub fn has_votes(&self) -> Result<bool, StoreError> {
+        Ok(self.setting(VOTES)?.as_deref() != Some("false"))
+    }
+
+    pub fn has_watchers(&self) -> Result<bool, StoreError> {
+        Ok(self.setting(WATCHES)?.as_deref() != Some("false"))
     }
 
     /// The first day of the week on this site, once sync knows it.

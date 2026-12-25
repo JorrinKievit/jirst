@@ -211,9 +211,21 @@ fn archive(cx: &mut TestAppContext) {
     assert!(has_label(&mut app, line));
     assert!(!is_on_screen(&mut app, "status") && !is_on_screen(&mut app, "add-link"));
     assert!(!is_on_screen(&mut app, "comment-in-browser"));
+    let before = edits(&mut app).len();
+    press(&mut app, "w");
+    assert_eq!(edits(&mut app).len(), before);
     let all = menu(&mut app, 1);
     press(&mut app, "escape");
-    assert_eq!(all, ["Copy link", "Copy key", "Open in browser", "Restore"]);
+    assert_eq!(
+        all,
+        [
+            "Copy link",
+            "Copy key",
+            "Copy git command",
+            "Open in browser",
+            "Restore"
+        ]
+    );
     app.click("restore-item");
     wait(&mut app);
     assert_eq!(cards(&mut app)[TO_DO], [1, 2]);

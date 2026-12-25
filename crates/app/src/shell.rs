@@ -62,7 +62,7 @@ use crate::{
         NextColumn, NextPage, OpenCard, OpenRow, PreviousCard, PreviousColumn, PreviousPage,
         RowDown, RowUp, SIDEBAR, SelectNext, SelectPrevious, ShowFilters, ShowPalette,
         ShowShortcuts, ShowToday, StarBoard, Today, ToggleEpics, ToggleSidebar, ToggleVersions,
-        ZoomMonths, ZoomPeriod, ZoomQuarters, ZoomWeeks, ZoomYears,
+        ToggleWatch, ZoomMonths, ZoomPeriod, ZoomQuarters, ZoomWeeks, ZoomYears,
     },
     theme::{ActiveRoles, Appearance, ring},
     timeline::Timeline,
@@ -2217,6 +2217,12 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &LogTime, window, cx| {
                 if let Some(item) = this.selected_item(window, cx) {
                     this.log_time(item, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleWatch, window, cx| {
+                let items = this.selected_items(window, cx);
+                if !items.is_empty() {
+                    this.toggle_watch(items, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &EditDescription, window, cx| {

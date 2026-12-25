@@ -618,6 +618,14 @@ fn people() {
         s.shown(1).fields["watches"],
         s.fake.get_item(1)["fields"]["watches"]
     );
+    // Changing your mind about someone else leaves it as it was.
+    let count = |s: &Setup| s.shown(1).fields["watches"]["watchCount"].clone();
+    for (id, on) in [("kim", false), ("lee", true)] {
+        s.add(1, watch(id, on));
+        assert_eq!(count(&s), if on { 3 } else { 1 });
+        s.add(1, watch(id, !on));
+        assert_eq!((count(&s), s.edits().len()), (json!(2), 0));
+    }
     s.add(1, watch("kim", false));
     s.add(1, Change::Vote { on: true });
     s.send().unwrap();

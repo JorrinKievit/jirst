@@ -1157,6 +1157,18 @@ fn add_wish(
         return Ok(earlier.pop().map(|last| last.id));
     }
     let is_link = |edit: &Edit| matches!(edit.change, Change::Link { .. });
+    // Whether someone else watches isn't in the work item, so two that undo each other go away.
+    // As one edit they would count that person twice.
+    if let Change::Watch { person, on } = &new.change
+        && let Some(last) = earlier.last()
+        && last.is_untouched()
+        && matches!(&last.change, Change::Watch { on: before, .. } if before != on)
+        && person.id != me(saving)?.id
+    {
+        delete(saving, last.id)?;
+        refresh_facts(saving, last.item)?;
+        return Ok(None);
+    }
     if let Some(mut last) = earlier.pop() {
         if new.change.link().is_some() && is_link(&last) == is_link(&new) {
             return Ok(Some(last.id));

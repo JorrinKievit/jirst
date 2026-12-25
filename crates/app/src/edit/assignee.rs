@@ -31,7 +31,7 @@ use crate::{
 /// How long after the last key Jira is asked.
 pub(crate) const REST: Duration = Duration::from_millis(250);
 
-type Choose = Rc<dyn Fn(Option<Person>, &mut Window, &mut App)>;
+pub(super) type Choose = Rc<dyn Fn(Option<Person>, &mut Window, &mut App)>;
 
 /// Who to choose from. Those we know come at once, and those of Jira below them, so nothing moves
 /// under the pointer.
@@ -50,6 +50,9 @@ pub struct People {
     note: Option<SharedString>,
     selected: Option<IndexPath>,
     choose: Choose,
+    /// For those who can see the work item, instead of who can be its assignee: the ids of those
+    /// who aren't a choice.
+    without: Option<HashSet<String>>,
     /// A new question takes the place of the last one, so an old answer never comes in.
     asking: Task<()>,
     /// Whether Jira still has to answer.
@@ -61,6 +64,7 @@ impl People {
         shell: &Shell,
         key: String,
         current: Option<String>,
+        without: Option<HashSet<String>>,
         choose: Choose,
         window: &mut Window,
         cx: &mut App,
@@ -74,7 +78,7 @@ impl People {
         let space = key.rsplit_once('-').map_or("", |(space, _)| space);
         let space = new.as_deref().unwrap_or(space);
         known.extend(shell.board_area.read(cx).people_in(space));
-        let mut seen = HashSet::new();
+        let mut seen = without.clone().unwrap_or_default();
         known.retain(|it| seen.insert(it.id.clone()));
         let mut people = People {
             questions: shell.editing.questions.clone(),
@@ -87,6 +91,7 @@ impl People {
             note: None,
             selected: None,
             choose,
+            without,
             asking: Task::ready(()),
             is_asking: false,
         };
@@ -107,6 +112,9 @@ impl People {
         };
         let known = self.known.iter().filter(fits).cloned().map(Some);
         self.found = known.collect();
+        if self.without.is_some() {
+            return;
+        }
         // Enter takes the first one, and someone called Ed means more than "unassigned".
         match query.is_empty() {
             true => self.found.insert(0, None),
@@ -119,6 +127,7 @@ impl People {
         self.is_asking = true;
         let (questions, query) = (self.questions.clone(), self.query.clone());
         let (key, space) = (self.key.clone(), self.space.clone());
+        let is_assignee = self.without.is_none();
         self.asking = cx.spawn_in(window, async move |list, cx| {
             cx.background_executor().timer(REST).await;
             let text = query.clone();
@@ -127,7 +136,10 @@ impl People {
                     questions,
                     move |it| {
                         let among = space.as_deref().map_or(Among::Item(&key), Among::Space);
-                        it.assignable(among, &text)
+                        match is_assignee {
+                            true => it.assignable(among, &text),
+                            false => it.mentionable(among, &text),
+                        }
                     },
                     cx,
                 )
@@ -158,13 +170,24 @@ impl People {
             }
             Err(error) => Some(why(error).into()),
         };
-        for person in answer.unwrap_or_default() {
+        let without = self.without.as_ref();
+        let mut people = answer.unwrap_or_default();
+        people.retain(|it| without.is_none_or(|without| !without.contains(&it.id)));
+        for person in people {
             let mut found = self.found.iter_mut().flatten();
             match found.find(|it| it.id == person.id) {
                 // The local copy doesn't have these.
                 Some(known) => known.email = person.email.or(known.email.take()),
                 None => self.found.push(Some(person)),
             }
+        }
+    }
+
+    /// What the list is for.
+    pub(super) fn label(&self) -> &'static str {
+        match self.without {
+            Some(_) => "Add watchers",
+            None => "Assign",
         }
     }
 
@@ -333,6 +356,8 @@ impl Shell {
                 shell.assign(item, who, cx);
             });
         });
-        Some(People::list(self, now.key, current, choose, window, cx))
+        Some(People::list(
+            self, now.key, current, None, choose, window, cx,
+        ))
     }
 }

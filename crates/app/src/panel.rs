@@ -180,6 +180,8 @@ struct Content {
     level: i64,
     /// Someone can give it another parent.
     can_move: bool,
+    /// People on this site can watch work items.
+    has_watchers: bool,
     /// Nothing in it can change now.
     closed: Option<Closed>,
     /// When Jira said what someone can change, if it did.
@@ -287,6 +289,7 @@ pub struct Panel {
     add_at: Rc<Cell<Bounds<Pixels>>>,
     existing_at: Rc<Cell<Bounds<Pixels>>>,
     parent_at: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) watchers_at: Rc<Cell<Bounds<Pixels>>>,
     columns_at: [Rc<Cell<Bounds<Pixels>>>; 2],
     /// `None` without sync. Then nothing can be asked.
     pub questions: Option<Arc<dyn Questions>>,
@@ -317,6 +320,8 @@ pub struct Panel {
     is_full: bool,
     /// Whether there is room for a second column. The main window knows.
     is_wide: bool,
+    /// Without room at the top for what is in the menu too.
+    is_narrow: bool,
     /// Whether the board fits next to it.
     has_room: bool,
     covered: Pixels,
@@ -327,6 +332,27 @@ pub struct Panel {
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
+
+/// Whether this key scrolls. An arrow goes as far as `line`.
+pub(crate) fn scroll_with(scroll: &ScrollHandle, key: &Keystroke, line: Pixels) -> bool {
+    // A bit of the last page stays in view.
+    let page = scroll.bounds().size.height - line;
+    let end = scroll.max_offset().y;
+    let down = match key.key.as_str() {
+        _ if key.modifiers.modified() => return false,
+        "down" => line,
+        "up" => -line,
+        "pagedown" => page,
+        "pageup" => -page,
+        "end" => end,
+        "home" => -end,
+        _ => return false,
+    };
+    let mut offset = scroll.offset();
+    offset.y = (offset.y - down).clamp(-end, Pixels::ZERO);
+    scroll.set_offset(offset);
+    true
+}
 
 impl Panel {
     pub fn new(
@@ -373,6 +399,7 @@ impl Panel {
             add_at: Rc::default(),
             existing_at: Rc::default(),
             parent_at: Rc::default(),
+            watchers_at: Rc::default(),
             columns_at: Default::default(),
             questions,
             downloads: files::downloads(),
@@ -392,6 +419,7 @@ impl Panel {
             width,
             is_full,
             is_wide: false,
+            is_narrow: false,
             has_room: true,
             covered: px(0.),
             focus: cx.focus_handle(),
@@ -476,6 +504,7 @@ impl Panel {
     pub fn fits(&mut self, width: Pixels, has_room: bool, covered: Pixels) {
         self.covered = covered;
         self.is_wide = width >= TWO_COLUMNS;
+        self.is_narrow = width < px(400.);
         self.has_room = has_room;
     }
 
@@ -613,7 +642,14 @@ impl Panel {
             delete_all_entries: false,
             ..May::everything()
         });
-        let may = if is_open { may } else { May::default() };
+        let may = match is_open {
+            true => may,
+            // Looking is still fine.
+            false => May {
+                see_development: may.see_development,
+                ..May::default()
+            },
+        };
         let heard = self.open.as_ref().and_then(|open| open.heard_web.as_ref());
         let web_links = match heard {
             Some(all) => store.web_links_in(id, all)?,
@@ -679,6 +715,7 @@ impl Panel {
             may,
             level,
             can_move,
+            has_watchers: store.has_watchers()?,
             closed,
             item,
         }))
@@ -796,27 +833,12 @@ impl Panel {
 
     /// Whether this key scrolls.
     fn scroll_with(&self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
-        const LINE: Pixels = px(60.);
-        let Some(open) = self.open.as_ref().filter(|_| !key.modifiers.modified()) else {
-            return false;
-        };
-        // A bit of the last page stays in view.
-        let page = open.scroll.bounds().size.height - LINE;
-        let end = open.scroll.max_offset().y;
-        let down = match key.key.as_str() {
-            "down" => LINE,
-            "up" => -LINE,
-            "pagedown" => page,
-            "pageup" => -page,
-            "end" => end,
-            "home" => -end,
-            _ => return false,
-        };
-        let mut offset = open.scroll.offset();
-        offset.y = (offset.y - down).clamp(-end, Pixels::ZERO);
-        open.scroll.set_offset(offset);
-        cx.notify();
-        true
+        let open = self.open.as_ref();
+        let scrolls = open.is_some_and(|open| scroll_with(&open.scroll, key, px(60.)));
+        if scrolls {
+            cx.notify();
+        }
+        scrolls
     }
 
     /// Who is signed in.
@@ -1004,9 +1026,8 @@ impl Panel {
             .children(links::render(self, open, cx))
             .children(web_links::render(self, open, cx))
             .children(development::render(self, content, cx));
-        let details = part("Details", None, cx)
-            .child(fields::render(self, open, content, window, cx))
-            .children(people::render(self, content, cx));
+        let details =
+            part("Details", None, cx).child(fields::render(self, open, content, window, cx));
         let comments = activity::render(self, open, content, cx);
         let inside = match self.is_wide {
             true => h_flex()

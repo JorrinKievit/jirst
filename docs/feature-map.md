@@ -92,8 +92,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F047 | Change child items and parent | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-the-child-work-item-table/) |
 | F048 | History | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-the-different-types-of-activity-on-an-issue/) |
 | F049 | Log time | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/log-time-on-an-issue/) |
-| F050 | Watch and vote | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
-| F051 | Share by email | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F050 | Watch and vote | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F051 | Share by email | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F052 | Clone | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/clone-an-issue/) |
 | F053 | Change work type or move to another space | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/move-multiple-issues/) |
 | F054 | Delete | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/delete-an-issue-with-your-keyboard/) |
@@ -105,7 +105,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F060 | Rich text editor shortcuts and Markdown | 2 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/markdown-and-keyboard-shortcuts/) |
 | F205 | Tick a task in a description or comment while reading it | 2 | API | done |  |
 | F061 | Arrange fields on the work item | 2 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/personalize-the-fields-layout-on-your-work-view/) |
-| F062 | Branches, commits and pull requests | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-development-information-for-an-issue/) |
+| F062 | Branches, commits and pull requests | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/view-development-information-for-an-issue/) |
 | F063 | Smart links and Confluence pages | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-a-confluence-page-to-an-epic/) |
 | F064 | Goals | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues-to-goals-in-the-issue-view/) |
 | F204 | Atlassian project field | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-the-atlassian-project-field-in-jira/) |

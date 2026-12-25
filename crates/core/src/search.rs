@@ -361,7 +361,7 @@ pub fn around(typed: &str, text: &str) -> Option<[String; 3]> {
 
 /// Makes texts equal that differ only in capitals, accents or how a letter is stored. Changing
 /// it needs a new layout of the store, which fills `words` again.
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     if text.is_ascii() {
         return text.to_ascii_lowercase();
     }

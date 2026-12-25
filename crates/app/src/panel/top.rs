@@ -7,7 +7,6 @@ use gpui_kit::{
     component::{
         ElementExt, Icon, Sizable,
         button::{Button, ButtonVariants},
-        clipboard::Clipboard,
         h_flex,
     },
     div,
@@ -16,7 +15,7 @@ use gpui_kit::{
 };
 use jirst_core::edits::is_new;
 
-use super::{Content, Panel, PanelEvent, below, parent};
+use super::{Content, Panel, PanelEvent, below, parent, people};
 use crate::{
     board::card::{shown_key, work_type_of},
     edit::move_item::may_move,
@@ -84,18 +83,24 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> impl IntoElement
     let tools = content.is_some().then(|| {
         h_flex()
             .flex_shrink_0()
+            .children(content.and_then(|content| people::eye(panel, content, cx)))
             .children(content.and_then(|content| lock(panel, content, cx)))
-            .children(is_there.then(|| {
-                // Its "Copied" belongs to this work item.
-                div().id(("link-of", panel.item().unwrap_or(0))).child(
-                    Clipboard::new("copy-link")
-                        .small()
-                        .value(panel.url())
-                        .tooltip("Copy link")
-                        .accessibility_label("Copy link"),
-                )
-            }))
-            .children(is_there.then(|| {
+            .children(
+                content
+                    .filter(|it| is_there && !panel.is_narrow && it.closed.is_none())
+                    .map(|_| {
+                        Button::new("share-item")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Share2)
+                            .tooltip("Share")
+                            .accessibility_label("Share")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.menu_here(&this.menu_at.clone(), Shell::share, window, cx);
+                            }))
+                    }),
+            )
+            .children((is_there && !panel.is_narrow).then(|| {
                 Button::new("open-item-in-browser")
                     .ghost()
                     .small()

@@ -113,6 +113,9 @@ pub struct Help {
     pub week_start: Weekday,
     /// It says what to look for, and nothing is saved.
     pub is_filter: bool,
+    /// People are those who can see the work item, without the one who is signed in. Otherwise
+    /// they are those who can be its assignee.
+    pub is_for_others: bool,
     /// In a cell of a table, which has the ring and room for one line.
     pub is_cell: bool,
     pub dates: DateStyle,
@@ -134,6 +137,7 @@ impl Default for Help {
             time: WorkTime::default(),
             week_start: Weekday::Mon,
             is_filter: false,
+            is_for_others: false,
             is_cell: false,
             dates: DateStyle::of_system(),
             pictures: Rc::default(),
@@ -426,7 +430,9 @@ impl FieldPlace {
                 let is_assignee = field.id == "assignee";
                 none = if is_assignee { "Unassigned" } else { "Nobody" };
                 source = Source::Typed(people::find(self));
-                help.people.iter().map(people::pick).collect()
+                // The first one is who is signed in.
+                let known = help.people.iter().skip(help.is_for_others.into());
+                known.map(people::pick).collect()
             }
             FieldKind::Group | FieldKind::Groups => {
                 source = Source::Typed(people::find_groups());
@@ -1326,6 +1332,8 @@ impl FieldEditor {
             _ => None,
         };
         let text = match is_empty {
+            // Whom something goes to has no "nobody".
+            true if self.place.help.is_for_others => "Choose people".into(),
             true => picks.empty(),
             false => names.join(", ").into(),
         };

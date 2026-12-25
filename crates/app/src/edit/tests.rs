@@ -4,6 +4,7 @@ mod drag;
 mod link;
 mod many;
 mod move_item;
+mod people;
 mod remove;
 
 use std::{collections::VecDeque, sync::Mutex};
@@ -77,6 +78,9 @@ pub(crate) struct Fake {
     /// The attachments that the pictures in a text are, for every text. Without them, Jira is
     /// offline.
     pub pictures: Mutex<Option<Vec<String>>>,
+    /// Who watches every work item, and who voted for it. Without them, Jira is offline.
+    pub watchers: Mutex<Option<Vec<Person>>>,
+    pub voters: Mutex<Option<Vec<Person>>>,
 }
 
 impl Questions for Fake {
@@ -161,6 +165,14 @@ impl Questions for Fake {
             .unwrap()
             .clone()
             .ok_or(ApiError::Offline)
+    }
+    fn watchers(&self, _: u64) -> Answer<Vec<Person>> {
+        let all = self.watchers.lock().unwrap().clone();
+        all.ok_or(ApiError::Offline)
+    }
+    fn voters(&self, _: u64) -> Answer<Vec<Person>> {
+        let all = self.voters.lock().unwrap().clone();
+        all.ok_or(ApiError::Offline)
     }
     fn people_on_site(&self, text: &str) -> Answer<Vec<Person>> {
         self.mentionable(Among::Space(""), text)

@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::search::fold;
+
 /// The type of the field, at the end of its full name.
 pub(crate) const FIELD_TYPE: &str = "devsummarycf";
 
@@ -23,6 +25,32 @@ pub struct Development {
     pub state: Option<PullRequestState>,
     /// `None` without builds.
     pub builds_failed: Option<bool>,
+}
+
+/// The most characters in a branch name of ours.
+const LONGEST: usize = 60;
+
+/// A name for a branch, from the key and the start of the summary. Only plain letters, digits and
+/// `-`, so every shell and every file system takes it as it is.
+pub fn branch_name(key: &str, summary: &str) -> String {
+    let mut name = key.to_string();
+    let words = fold(summary).replace(['\'', '’'], "");
+    let words = words.split(|c: char| !c.is_ascii_alphanumeric());
+    for word in words.filter(|word| !word.is_empty()) {
+        let room = LONGEST.saturating_sub(name.len() + 1);
+        let is_first = name.len() == key.len();
+        if room == 0 || (word.len() > room && !is_first) {
+            break;
+        }
+        name.push('-');
+        name.push_str(&word[..word.len().min(room)]);
+    }
+    name
+}
+
+/// Whether the field says something, also when [`read`] can't tell what.
+pub fn has_some(field: &Value) -> bool {
+    !field.is_null() && field != "" && field != "{}"
 }
 
 /// `None` when there is nothing, or when Jirst can't read it.
@@ -87,6 +115,31 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn names_a_branch() {
+        for (summary, name) in [
+            ("Quote preview", "ABC-114-quote-preview"),
+            (
+                "  Don't: 50% (één) Prüfung?! ",
+                "ABC-114-dont-50-een-prufung",
+            ),
+            ("見積プレビュー", "ABC-114"),
+            ("見積 PDF プレビュー", "ABC-114-pdf"),
+            ("", "ABC-114"),
+            ("$(rm -rf ~); `x` && \"y\"", "ABC-114-rm-rf-x-y"),
+        ] {
+            assert_eq!(branch_name("ABC-114", summary), name);
+        }
+        // Words stay whole, unless there is only one.
+        let name = branch_name("ABC-114", &"word ".repeat(30));
+        assert_eq!(name, format!("ABC-114{}", "-word".repeat(10)));
+        let name = branch_name("ABC-114", &"x".repeat(100));
+        assert_eq!(name.len(), 60);
+        // It can fit to the last character.
+        let name = branch_name("ABC-114", &format!("{} more", "x".repeat(52)));
+        assert_eq!(name, format!("ABC-114-{}", "x".repeat(52)));
+    }
 
     #[test]
     fn reads_development() {

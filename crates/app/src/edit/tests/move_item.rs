@@ -129,7 +129,15 @@ fn while_moving(cx: &mut TestAppContext) {
     assert!(!is_on_screen(&mut app, "status"));
     let all = menu(&mut app, 1);
     press(&mut app, "escape");
-    assert_eq!(all, ["Copy link", "Copy key", "Open in browser"]);
+    assert_eq!(
+        all,
+        [
+            "Copy link",
+            "Copy key",
+            "Copy git command",
+            "Open in browser"
+        ]
+    );
     // Its sub-task goes along, and can't be stopped by itself.
     with(&mut app, |shell, window, cx| {
         shell.open_item(11, window, cx)

@@ -111,32 +111,35 @@ pub fn text(it: &Shown) -> String {
     value(it).2
 }
 
-/// The icon of the furthest step, and all of them in words. `None` when there is nothing to say.
-fn development(it: &Development) -> Option<(IconName, String)> {
-    let branches = counted(it.branches, "branch", "branches");
-    let commits = counted(it.commits, "commit", "commits");
-    let requests = counted(it.pull_requests, "pull request", "pull requests");
-    let requests = match it.state {
-        Some(PullRequestState::Open) => format!("{requests}, open"),
-        Some(PullRequestState::Merged) => format!("{requests}, merged"),
-        Some(PullRequestState::Declined) => format!("{requests}, declined"),
-        None => requests,
-    };
-    let (icon, mut text) = match it {
-        Development {
-            pull_requests: 1.., ..
-        } => {
-            let icon = match it.state {
-                Some(PullRequestState::Merged) => IconName::GitMerge,
-                Some(PullRequestState::Declined) => IconName::GitPullRequestClosed,
-                _ => IconName::GitPullRequest,
-            };
-            (icon, requests)
+type Words = Option<(IconName, String)>;
+
+pub fn pull_requests(it: &Development) -> Words {
+    let text = counted(it.pull_requests, "pull request", "pull requests");
+    let (icon, text) = match it.state {
+        Some(PullRequestState::Open) => (IconName::GitPullRequest, format!("{text}, open")),
+        Some(PullRequestState::Merged) => (IconName::GitMerge, format!("{text}, merged")),
+        Some(PullRequestState::Declined) => {
+            (IconName::GitPullRequestClosed, format!("{text}, declined"))
         }
-        Development { commits: 1.., .. } => (IconName::GitCommitHorizontal, commits),
-        Development { branches: 1.., .. } => (IconName::GitBranch, branches),
-        _ => return None,
+        None => (IconName::GitPullRequest, text),
     };
+    (it.pull_requests > 0).then_some((icon, text))
+}
+
+pub fn commits(it: &Development) -> Words {
+    let text = counted(it.commits, "commit", "commits");
+    (it.commits > 0).then_some((IconName::GitCommitHorizontal, text))
+}
+
+pub fn branches(it: &Development) -> Words {
+    let text = counted(it.branches, "branch", "branches");
+    (it.branches > 0).then_some((IconName::GitBranch, text))
+}
+
+/// The icon and words of the furthest step. `None` when there is nothing to say.
+fn development(it: &Development) -> Words {
+    let furthest = pull_requests(it).or_else(|| commits(it));
+    let (icon, mut text) = furthest.or_else(|| branches(it))?;
     if it.builds_failed == Some(true) {
         text += ". A build failed";
     }

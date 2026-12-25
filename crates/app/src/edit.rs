@@ -16,9 +16,11 @@ pub(crate) mod many;
 pub(crate) mod move_item;
 mod pending;
 pub(crate) mod remove;
+mod share;
 pub(crate) mod status;
 #[cfg(test)]
 pub(crate) mod tests;
+mod watchers;
 
 use std::{
     cell::Cell,
@@ -61,7 +63,10 @@ use crate::{
     },
     item_picker::ItemPicker,
     palette::Palette,
-    panel::menu::{COMMENT, EDIT_DESCRIPTION, Entry, LOG_TIME},
+    panel::menu::{
+        ADD_VOTE, COMMENT, EDIT_DESCRIPTION, Entry, LOG_TIME, REMOVE_VOTE, SHOW_VOTERS,
+        STOP_WATCHING, WATCH,
+    },
     shell::Shell,
     shortcuts,
     theme::ActiveRoles,
@@ -69,9 +74,25 @@ use crate::{
 pub(crate) use assignee::{People, REST};
 pub(crate) use link::levels;
 pub(crate) use status::Moves;
+use watchers::Involved;
 
 /// Something in a menu.
 pub(crate) type Act = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
+
+/// What is at the right end of a line in a menu.
+enum Beside {
+    Keys(&'static str),
+    Text(SharedString),
+}
+
+/// Such as "3 votes". `None` without any.
+fn votes_text(item: &WorkItem) -> Option<SharedString> {
+    Some(match item.fields["votes"]["votes"].as_u64()? {
+        0 => return None,
+        1 => "1 vote".into(),
+        count => format!("{count} votes").into(),
+    })
+}
 
 /// How wide the lists of statuses and people are.
 const LIST: Pixels = px(300.);
@@ -105,6 +126,8 @@ pub struct Editing {
     batches: HashMap<i64, many::Batch>,
     /// The one in the list of pending edits that is open.
     open_batch: Option<i64>,
+    /// The edit that someone took back last, so it didn't arrive.
+    taken_back: Option<i64>,
     /// What the status bar says about them now.
     pending_text: Option<String>,
     /// The button in the status bar. The list opens above it.
@@ -132,7 +155,9 @@ struct Floating {
 enum What {
     Card(Entity<PopupMenu>),
     Status(Entity<ListState<Moves>>),
+    /// Also for someone else to watch it.
     Assignee(Entity<ListState<People>>),
+    Involved(Entity<Involved>),
     Pending(FocusHandle),
     Palette(Entity<Palette>),
     Cover(Entity<CoverPicker>),
@@ -151,6 +176,7 @@ impl What {
             What::Card(menu) => menu.focus_handle(cx),
             What::Status(list) => list.focus_handle(cx),
             What::Assignee(list) => list.focus_handle(cx),
+            What::Involved(involved) => involved.read(cx).first.clone(),
             What::Pending(handle) => handle.clone(),
             What::Palette(palette) => palette.focus_handle(cx),
             What::Cover(picker) => picker.read(cx).first.clone(),
@@ -177,6 +203,7 @@ impl Editing {
             has_form: false,
             batches: HashMap::new(),
             open_batch: None,
+            taken_back: None,
             pending_text: None,
             pending_button: Rc::default(),
         }
@@ -772,22 +799,35 @@ impl Shell {
             let chart = list.read(cx).chart()?.clone();
             chart.read(cx).menu_of(item, &chart, cx)
         });
+        // Of the one that the menu is about.
+        let votes = match items[..] {
+            [item] => self.item(item).and_then(|it| votes_text(&it)),
+            _ => None,
+        };
         // It only scrolls when the window is too low for all of them.
         let room = window.viewport_size().height - px(24.);
         let menu = PopupMenu::build(window, cx, |menu, window, cx| {
-            let entry = |name: &'static str, keys: Option<&'static str>, act: Act| {
+            let entry = |name: &'static str, beside: Option<Beside>, act: Act| {
                 let shell = shell.clone();
-                let line = match keys {
-                    None => PopupMenuItem::new(name),
-                    Some(keys) => PopupMenuItem::element(move |_, _| {
-                        h_flex()
-                            .w_full()
-                            .justify_between()
-                            .gap_4()
-                            .child(name)
-                            .child(Kbd::label(shortcuts::spoken(keys)))
+                let line = |label: String, beside: Beside| {
+                    PopupMenuItem::element(move |_, cx| {
+                        let line = h_flex().w_full().justify_between().gap_4().child(name);
+                        line.child(match &beside {
+                            Beside::Keys(keys) => {
+                                Kbd::label(shortcuts::spoken(keys)).into_any_element()
+                            }
+                            Beside::Text(text) => {
+                                let text = div().text_xs().child(text.clone());
+                                text.text_color(cx.roles().text_muted).into_any_element()
+                            }
+                        })
                     })
-                    .accessibility_label(name),
+                    .accessibility_label(label)
+                };
+                let line = match beside {
+                    None => PopupMenuItem::new(name),
+                    Some(Beside::Text(text)) => line(format!("{name}, {text}"), Beside::Text(text)),
+                    Some(keys) => line(name.into(), keys),
                 };
                 line.on_click(move |_, window, cx| {
                     let _ = shell.update(cx, |shell, cx| act(shell, window, cx));
@@ -803,17 +843,26 @@ impl Shell {
                         .separator()
                 });
             let mut before = None;
+            let is_vote = |name: &str| [ADD_VOTE, REMOVE_VOTE].contains(&name);
+            let can_vote = actions.iter().any(|it| is_vote(it.0.name));
             for (action, act) in actions {
                 let is_next = before
                     .replace(action.group)
                     .is_some_and(|it| it != action.group);
-                // There those keys show the epics, months and quarters.
+                // There those keys show the epics, months, quarters and weeks.
                 let is_taken = (is_backlog && action.name == EDIT_DESCRIPTION)
-                    || (on_timeline && matches!(action.name, COMMENT | LOG_TIME));
+                    || (on_timeline
+                        && matches!(action.name, COMMENT | LOG_TIME | WATCH | STOP_WATCHING));
                 let keys = action.key.filter(|_| !is_taken).map(|key| key());
                 let keys = keys.and_then(|key| shortcuts::keys_of(&*key, has_shortcuts));
                 let menu_so_far = menu.when(is_next, |menu| menu.separator());
-                menu = menu_so_far.item(entry(action.name, keys, act));
+                let has_count = match can_vote {
+                    true => is_vote(action.name),
+                    false => action.name == SHOW_VOTERS,
+                };
+                let votes = votes.clone().filter(|_| has_count).map(Beside::Text);
+                let beside = keys.map(Beside::Keys).or(votes);
+                menu = menu_so_far.item(entry(action.name, beside, act));
             }
             if let Some(more) = of_time {
                 menu = more.add_to(menu.separator(), window, cx);
@@ -852,8 +901,12 @@ impl Shell {
             What::Palette(palette) => ("", palette.clone().into_any_element()),
             What::Cover(picker) => ("Select cover", picker.clone().into_any_element()),
             What::Status(list) => ("Change status", wide(status::menu(list, None, cx))),
+            What::Involved(involved) => (
+                involved.read(cx).label(),
+                wide(involved.clone().into_any_element()),
+            ),
             What::Assignee(list) => (
-                "Assign",
+                list.read(cx).delegate().label(),
                 wide(assignee::menu(list, None, open.is_above, cx)),
             ),
             What::Items {
@@ -879,8 +932,13 @@ impl Shell {
         let content = match &open.what {
             What::Card(_) => content,
             what => {
-                let is_pending = matches!(what, What::Pending(_));
-                let button = self.editing.pending_button.clone();
+                let button = match what {
+                    What::Pending(_) => Some(self.editing.pending_button.clone()),
+                    What::Involved(it) if it.read(cx).is_watching() => {
+                        Some(self.panel.read(cx).watchers_at.clone())
+                    }
+                    _ => None,
+                };
                 v_flex()
                     .id("floating")
                     .role(Role::Dialog)
@@ -901,7 +959,8 @@ impl Shell {
                     .on_mouse_down_out(cx.listener(
                         move |this, press: &gpui_kit::MouseDownEvent, window, cx| {
                             // That button closes the list itself.
-                            if !(is_pending && button.get().contains(&press.position)) {
+                            let at = button.as_ref().map(|it| it.get());
+                            if !at.is_some_and(|it| it.contains(&press.position)) {
                                 this.close_floating(window, cx);
                             }
                         },

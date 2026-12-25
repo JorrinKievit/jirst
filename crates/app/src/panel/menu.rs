@@ -5,9 +5,11 @@ use gpui_kit::{
     Action, ClipboardItem, Context, Window, assets::IconName, component::notification::Notification,
 };
 use jirst_core::{
-    edits::{Person, is_new},
+    development::branch_name,
+    edits::{Change, Person, is_new},
     forms::May,
     model::WorkItem,
+    store::{Store, StoreError},
 };
 
 use crate::{
@@ -20,6 +22,7 @@ use crate::{
     shell::Shell,
     shortcuts::{
         Assign, AssignToMe, Comment, EditDescription, EditLabels, LogTime, MoveToBottom, MoveToTop,
+        ToggleWatch,
     },
 };
 
@@ -67,9 +70,24 @@ const CREATE_CHILD: &str = "Create child item";
 pub const LOG_TIME: &str = "Log time";
 const TO_SUBTASK: &str = "Convert to sub-task";
 const RESTORE: &str = "Restore";
+pub const WATCH: &str = "Watch";
+pub const STOP_WATCHING: &str = "Stop watching";
+pub const ADD_VOTE: &str = "Add vote";
+pub const REMOVE_VOTE: &str = "Remove vote";
+pub const SHOW_VOTERS: &str = "Show voters";
+const SHARE: &str = "Share";
 
 fn is_watched(item: &WorkItem) -> bool {
     item.fields["watches"]["isWatching"] == true
+}
+
+fn has_voted(item: &WorkItem) -> bool {
+    item.fields["votes"]["hasVoted"] == true
+}
+
+/// Jira refuses a change to the votes of a resolved one.
+fn can_vote(item: &WorkItem) -> bool {
+    item.fields["resolution"].is_null()
 }
 
 /// All of them, in the order on screen.
@@ -148,22 +166,56 @@ pub fn entries() -> Vec<Entry> {
             several: Some(|shell, items, window, cx| shell.ask_flag(items, false, window, cx)),
         },
         Entry {
-            name: "Watch",
+            name: WATCH,
             group: Group::Change,
             icon: IconName::Eye,
-            key: None,
+            key: Some(|| Box::new(ToggleWatch)),
             shown: |item, _| !is_watched(item),
             run: |shell, item, _, cx| shell.watch_all(vec![item], true, cx),
             several: Some(|shell, items, _, cx| shell.watch_all(items, true, cx)),
         },
         Entry {
-            name: "Stop watching",
+            name: STOP_WATCHING,
             group: Group::Change,
             icon: IconName::EyeOff,
-            key: None,
+            key: Some(|| Box::new(ToggleWatch)),
             shown: |item, _| is_watched(item),
             run: |shell, item, _, cx| shell.watch_all(vec![item], false, cx),
             several: Some(|shell, items, _, cx| shell.watch_all(items, false, cx)),
+        },
+        Entry {
+            name: ADD_VOTE,
+            group: Group::Change,
+            icon: IconName::ThumbsUp,
+            key: None,
+            shown: |item, _| can_vote(item) && !has_voted(item),
+            run: |shell, item, _, cx| {
+                shell.edit(item, Change::Vote { on: true }, cx);
+            },
+            several: None,
+        },
+        Entry {
+            name: REMOVE_VOTE,
+            group: Group::Change,
+            icon: IconName::ThumbsDown,
+            key: None,
+            shown: |item, _| can_vote(item) && has_voted(item),
+            run: |shell, item, _, cx| {
+                shell.edit(item, Change::Vote { on: false }, cx);
+            },
+            several: None,
+        },
+        Entry {
+            name: SHOW_VOTERS,
+            group: Group::Change,
+            icon: IconName::Users,
+            key: None,
+            shown: |item, may| {
+                let votes = item.fields["votes"]["votes"].as_u64();
+                may.see_watchers && votes.is_some_and(|votes| votes > 0)
+            },
+            run: Shell::show_voters,
+            several: None,
         },
         Entry {
             name: LOG_TIME,
@@ -249,17 +301,21 @@ pub fn entries() -> Vec<Entry> {
             several: None,
         },
         Entry {
+            name: SHARE,
+            group: Group::Share,
+            icon: IconName::Share2,
+            key: None,
+            shown: |_, _| true,
+            run: Shell::share,
+            several: None,
+        },
+        Entry {
             name: "Copy link",
             group: Group::Share,
             icon: IconName::Copy,
             key: None,
             shown: |_, _| true,
-            run: |shell, item, _, cx| {
-                if let Some(key) = shell.item(item).map(|item| item.key) {
-                    let url = browse_url(&shell.session().credentials.site, &key);
-                    shell.copy_text(url.into(), format!("Copied the link to {key}"), cx);
-                }
-            },
+            run: |shell, item, _, cx| shell.copy_item_link(item, cx),
             several: None,
         },
         Entry {
@@ -273,6 +329,15 @@ pub fn entries() -> Vec<Entry> {
                     shell.copy_text(key.clone(), format!("Copied {key}"), cx);
                 }
             },
+            several: None,
+        },
+        Entry {
+            name: "Copy git command",
+            group: Group::Share,
+            icon: IconName::GitBranch,
+            key: None,
+            shown: |_, may| may.see_development,
+            run: |shell, item, _, cx| shell.copy_git_command(item, cx),
             several: None,
         },
         Entry {
@@ -429,6 +494,8 @@ impl Shell {
         let closed = self.closed(&item);
         let is_archived = closed == Some(Closed::Archived);
         let is_plain = self.level_of(&item) == 0;
+        let has_votes = self.site_has(Store::has_votes);
+        let has_watchers = self.site_has(Store::has_watchers);
         all.retain(|entry| {
             (entry.shown)(&item, &may)
                 && (closed.is_none() || entry.group == Group::Share || entry.name == RESTORE)
@@ -436,6 +503,10 @@ impl Shell {
                 && !(matches!(entry.group, Group::Share | Group::Whole) && is_new(id))
                 && match entry.name {
                     TO_ME => !is_mine,
+                    WATCH | STOP_WATCHING => has_watchers,
+                    ADD_VOTE | REMOVE_VOTE | SHOW_VOTERS => has_votes,
+                    // Jira sends it, and the others only copy.
+                    SHARE => closed.is_none(),
                     ADD_FLAG => has_flags && !area.is_flagged(id),
                     REMOVE_FLAG => has_flags && area.is_flagged(id),
                     REMOVE_COVER => self.has_cover(id, cx),
@@ -452,6 +523,28 @@ impl Shell {
                 }
         });
         all
+    }
+
+    /// Whether the site has something turned on.
+    pub(crate) fn site_has(&self, what: fn(&Store) -> Result<bool, StoreError>) -> bool {
+        let store = self.copy.store.borrow();
+        store.as_ref().is_none_or(|it| what(it).unwrap_or(true))
+    }
+
+    pub(crate) fn copy_item_link(&self, item: u64, cx: &mut Context<Self>) {
+        if let Some(key) = self.item(item).map(|item| item.key) {
+            let url = browse_url(&self.session().credentials.site, &key);
+            self.copy_text(url.into(), format!("Copied the link to {key}"), cx);
+        }
+    }
+
+    pub(crate) fn copy_git_command(&self, item: u64, cx: &mut Context<Self>) {
+        if let Some(item) = self.item(item) {
+            let summary = item.fields["summary"].as_str().unwrap_or_default();
+            let branch = branch_name(&item.key, summary);
+            let command = format!("git checkout -b {branch}");
+            self.copy_text(command.clone(), format!("Copied {command}"), cx);
+        }
     }
 
     fn open_in_browser(&mut self, item: u64, _: &mut Window, cx: &mut Context<Self>) {

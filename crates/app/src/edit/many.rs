@@ -658,7 +658,7 @@ impl Shell {
                 });
             },
         );
-        let list = People::list(self, first.key.clone(), current, choose, window, cx);
+        let list = People::list(self, first.key.clone(), current, None, choose, window, cx);
         // The line below the list is drawn here.
         cx.observe(&list, |_, _, cx| cx.notify()).detach();
         self.float(What::Assignee(list), window, cx);
@@ -698,6 +698,20 @@ impl Shell {
         });
         let steps: Vec<Step> = steps.collect();
         self.save_all(steps, cx);
+    }
+
+    /// Starts watching, or stops when all of these are watched already.
+    pub(crate) fn toggle_watch(&mut self, items: Vec<u64>, cx: &mut Context<Self>) {
+        if !self.site_has(jirst_core::store::Store::has_watchers) {
+            return self.say("Watching is turned off on this site".into(), cx);
+        }
+        let mut all = self.items(&items, cx);
+        // Those have no "Watch" in their menu either.
+        all.retain(|it| self.closed(it).is_none());
+        let is_on = all
+            .iter()
+            .all(|it| it.fields["watches"]["isWatching"] == true);
+        self.watch_all(all.iter().map(|it| it.id).collect(), !is_on, cx);
     }
 
     /// Adds or removes the flag that everyone sees. `note` becomes a comment after that, except in

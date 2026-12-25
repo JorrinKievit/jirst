@@ -5,7 +5,7 @@ pub mod card;
 mod cover;
 pub(crate) mod create;
 mod drag;
-mod face;
+pub(crate) mod face;
 mod filters;
 mod lanes;
 mod moves;

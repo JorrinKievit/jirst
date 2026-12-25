@@ -134,11 +134,16 @@ fn is_delete(edit: &Edit) -> bool {
     matches!(edit.change, Change::Delete { .. })
 }
 
+fn is_share(edit: &Edit) -> bool {
+    matches!(edit.change, Change::Share { .. })
+}
+
 /// What someone has to look at. `None` when it goes by itself.
 pub(super) fn trouble(edit: &Edit) -> Option<String> {
     Some(match &edit.state {
         EditState::Conflict { .. } if is_delete(edit) => "It has other sub-tasks now".into(),
         EditState::Conflict { .. } => "Someone else changed this".into(),
+        EditState::Unsure if is_share(edit) => "Jirst doesn't know if this was sent".into(),
         EditState::Unsure => "Jirst doesn't know if this arrived".into(),
         EditState::NeedsForm => "Jira asks for more information".into(),
         EditState::Refused { reason } => format!("Jira refused this: {reason}"),
@@ -249,6 +254,9 @@ pub(super) fn acts(edit: &Edit, now: DateTime<Utc>) -> Vec<Act> {
             vec![Act::Retry("Delete these too"), Act::Discard("Don't delete")]
         }
         EditState::Conflict { .. } => vec![Act::Retry("Keep mine"), Act::Discard("Use theirs")],
+        EditState::Unsure if is_share(edit) => {
+            vec![Act::Retry("Send again"), Act::Discard("Don't send")]
+        }
         EditState::Unsure => vec![Act::Retry("Send again"), Act::Discard("It's done")],
         EditState::NeedsForm => vec![Act::FillIn, Act::Discard("Discard")],
         // The same answers would give the same reason, so they can be changed.
@@ -365,6 +373,7 @@ impl Shell {
                 self.say_refused(edit, cx);
             }
         }
+        self.say_shared(&old, cx);
         self.close_some_refused(cx);
         self.follow_batches(is_first, cx);
         let marks = self.marks();
@@ -675,7 +684,9 @@ impl Shell {
                     edit.change,
                     Change::AddComment { .. } | Change::EditComment { .. }
                 );
-                let is_written = is_comment || edit.change.is_filled_in();
+                let has_note =
+                    matches!(&edit.change, Change::Share { note, .. } if !note.is_empty());
+                let is_written = is_comment || has_note || edit.change.is_filled_in();
                 match is_written && text == "Discard" {
                     true => {
                         self.close_floating(window, cx);
@@ -723,6 +734,7 @@ impl Shell {
                     Change::Status { .. } | Change::Action { .. } => {
                         "Discard this move and what you filled in?"
                     }
+                    Change::Share { .. } => "Discard this message?",
                     _ => "Discard this comment?",
                 })
                 .entrance(DialogEntrance::None)
@@ -865,6 +877,7 @@ impl Shell {
         };
         match done {
             Ok(true) => {
+                self.editing.taken_back = Some(edit.id);
                 self.edited(edit.item, older_change(edit), cx);
                 // Their value may not be here yet.
                 if matches!(edit.state, EditState::Conflict { .. })

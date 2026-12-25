@@ -38,6 +38,7 @@ actions!(
         EditLabels,
         Comment,
         LogTime,
+        ToggleWatch,
         CardMenu,
         MoveToTop,
         MoveToBottom,
@@ -358,6 +359,13 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Main,
             keys: &["q"],
             action: || Box::new(LogTime),
+        },
+        Shortcut {
+            name: "Watch or stop watching",
+            group: Board,
+            place: Place::Main,
+            keys: &["w"],
+            action: || Box::new(ToggleWatch),
         },
         Shortcut {
             name: "Edit description",

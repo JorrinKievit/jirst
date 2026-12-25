@@ -81,6 +81,7 @@ Measured on the test site on 2026-12-24.
 **People**
 
 - `watches` in the fields follows right after you start or stop watching. Starting or stopping twice is fine, and the same goes for a vote. A vote for a work item you reported yourself was accepted.
+- A change to the vote on a resolved work item gives 404 with "You can't vote" as its reason, also taking one back. The voters can still be read.
 - `POST /notify` takes account ids only, no email addresses. The text can go in `textBody` or `htmlBody`. With only yourself as recipient it gives 400.
 
 **History and settings**
@@ -405,7 +406,7 @@ pub fn branch_name(key: &str, summary: &str) -> String;
 
 Skills: `emil-ui-polish`, `emil-forms-and-inputs`, `emil-touch-and-accessibility`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
@@ -417,9 +418,9 @@ Skills: `emil-ui-polish`, `emil-forms-and-inputs`, `emil-touch-and-accessibility
 | `development_section` | "2 pull requests, merged", "1 branch"; a click opens the work item in the browser; with `VIEW_DEV_TOOLS` only; unreadable: "Development" with "Open in browser" |
 | `git_command` | "Copy git command" gives `git checkout -b ABC-114-quote-preview`: letters, digits and `-`, at most 60 characters, without a `-` at the end, also for a Japanese summary |
 
-- [ ] **Step 2: Build it. Step 3: Try it on Windows** in BFOA. The test site has no development information, so that part is tested with made-up values only. Say so in the notes of the block.
+- [x] **Step 2: Build it. Step 3: Try it on Windows** in BFOA. The test site has no development information, so that part is tested with made-up values only. Say so in the notes of the block.
 
-- [ ] **Step 4: Commit:** `feat: watch, vote, share and development`. Set F050, F051 and F062 to `done`.
+- [x] **Step 4: Commit:** `feat: watch, vote, share and development`. Set F050, F051 and F062 to `done`.
 
 ---
 

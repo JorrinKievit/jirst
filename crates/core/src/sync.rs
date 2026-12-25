@@ -27,7 +27,8 @@ use crate::{
     notices::start_notices,
     site_changes::{FeaturesLater, Home},
     store::{
-        JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, TRACKS_TIME, WEEK_START, WORK_TIME,
+        JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, TRACKS_TIME, VOTES, WATCHES,
+        WEEK_START, WORK_TIME,
     },
 };
 
@@ -530,9 +531,15 @@ impl Syncer {
             let time = serde_json::to_string(&time).map_err(|_| StoreError::Damaged)?;
             self.remember(WORK_TIME, &time)?;
         }
-        let tracks_time = configuration.as_ref().map(|it| &it["timeTrackingEnabled"]);
-        if let Some(on) = tracks_time.and_then(|on| on.as_bool()) {
-            self.remember(TRACKS_TIME, &on.to_string())?;
+        for (setting, name) in [
+            (TRACKS_TIME, "timeTrackingEnabled"),
+            (VOTES, "votingEnabled"),
+            (WATCHES, "watchingEnabled"),
+        ] {
+            let on = configuration.as_ref().and_then(|it| it[name].as_bool());
+            if let Some(on) = on {
+                self.remember(setting, &on.to_string())?;
+            }
         }
         self.lists_incomplete = false;
         for (kind, list) in fetched {
@@ -2115,6 +2122,29 @@ mod tests {
             s.fake.set_answer(path, 200, answer);
             s.syncer.refresh_site_lists().unwrap();
             assert_eq!(s.syncer.store.tracks_time().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn knows_if_people_vote_and_watch() {
+        let mut s = setup(vec![]);
+        let has = |s: &Setup| {
+            let store = &s.syncer.store;
+            (store.has_votes().unwrap(), store.has_watchers().unwrap())
+        };
+        assert_eq!(has(&s), (true, true));
+        for (answer, expected) in [
+            (
+                json!({"votingEnabled": false, "watchingEnabled": true}),
+                (false, true),
+            ),
+            (json!({"watchingEnabled": false}), (false, false)),
+            (json!({"votingEnabled": true}), (true, false)),
+        ] {
+            let path = "/rest/api/3/configuration";
+            s.fake.set_answer(path, 200, answer);
+            s.syncer.refresh_site_lists().unwrap();
+            assert_eq!(has(&s), expected);
         }
     }
 
