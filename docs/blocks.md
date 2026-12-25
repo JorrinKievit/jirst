@@ -72,7 +72,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B58 | 3 | All work: task 2 of the same plan. Skills are listed there | F070, F073 | B28, B40, B49, B57 | review | base B40 (merged). The "With B58" parts of tasks 3 and 4 are in it, so F071 and F072 become `done` with it |
 | B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B14, B57 | done | base B57 (merged) |
 | B60 | 3 | Choose filters: task 4 of the same plan. Skills are listed there | F072, F128 | B14, B57, B72 | done | F072 is done on the board. B58 builds it in "All work", and sets the row to `done` |
-| B61 | 3 | Filters: task 5 of the same plan. Skills are listed there | F074, F075 | B58, B59 | todo | |
+| B61 | 3 | Filters: task 5 of the same plan. Skills are listed there | F074, F075 | B58, B59 | busy | base B58 |
 | B62 | 3 | Export to CSV: task 6 of the same plan. Skills are listed there | F076 | B58 | todo | |
 | B63 | 3 | Make and delete boards: task 7 of the same plan. Skills are listed there | F032, F139 | B49, B73 | todo | |
 | B64 | 3 | For you: task 8 of the same plan. Skills are listed there | F014 | B33, B58 | todo | |
@@ -105,7 +105,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B208 | 5 | The timeline on screen: task 2 of the same plan. Skills are listed there | F112, part of F200 | B46, B202, B207 | todo | |
 | B209 | 5 | Dependencies and pictures: task 3 of the same plan. Skills are listed there | F113, part of F201 | B208 | todo | |
 | B210 | 5 | What is in a plan: task 1 of [plans](superpowers/plans/2026-12-24-32-plans.md). Copying a plan from Jira is tested against the fake Jira only, as the design says. `plan::open` for 10,000 work items and 500 steps took 125 to 145 ms with other builds running, over its 100 ms. Measure it again at the end of the part | part of F114, F115 | B207 | done |  |
-| B211 | 5 | Teams, capacity and the schedule: task 2 of the same plan | part of F115, F116 | B210 | busy | base B210 |
+| B211 | 5 | Teams, capacity and the schedule: task 2 of the same plan | part of F115, F116 | B210 | busy | base B210 (merged) |
 | B212 | 5 | A plan on screen: task 3 of the same plan. Skills are listed there | part of F114, F115 | B32, B208, B210 | todo | |
 | B213 | 5 | Teams, capacity and schedule on screen: task 5 of the same plan. Skills are listed there | F115 | B211, B212 | todo | |
 | B214 | 5 | Program board: task 6 of the same plan. Skills are listed there | F116 | B211, B212 | todo | |
