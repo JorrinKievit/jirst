@@ -23,7 +23,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B17 | 1 | Questions to Jira: task 3 of the same plan | part of F023, F034, F035, F036, F038, F039 | B16 | done |  |
 | B18 | 1 | Work item panel: the rest of task 4 of the same plan. Skills are listed there | F034, F039, F044 | B17, B66, B67 | done | base B67, B19 (both merged) |
 | B19 | 1 | Change status and assignee: task 5 of the same plan. Skills are listed there | F008, F035, F036 | B17 | done | base B14, B17, B23 (all merged) |
-| B20 | 1 | Comments and mentions: task 6 of the same plan. Skills are listed there | F038 | B18, B19 | todo | |
+| B20 | 1 | Comments and mentions: task 6 of the same plan. Skills are listed there | F038 | B18, B19 | busy |  |
 | B21 | 1 | Dragging cards: task 7 of the same plan. Skills are listed there | F023, F024 | B14, B19 | done | base B19 (merged) |
 | B22 | 1 | Command palette: the rest of task 8 of the same plan. Skills are listed there | F011, F068, F069 | B18, B19, B68 | done | base B18 (merged) |
 | B23 | 1 | Keyboard shortcuts, and the sidebar as one tab stop: task 9 of the same plan. It makes the list, and every block after it adds its own keys. Skills are listed there | F012 | B14 | done |  |
@@ -37,8 +37,8 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B26 | 2 | Pending edits for fields: task 2 of the same plan | part of F041, F042, F057-F059 | B17 | done |  |
 | B27 | 2 | The editor on screen: the rest of task 4 of the same plan, with mentions, pictures and `looks_like_the_panel`. Skills are listed there | part of F060 | B17, B66, B67, B69 | done | base B69 (merged) |
 | B72 | 2 | A field to edit, in the gallery: steps 1 and 2 of task 6 of the same plan. Skills are listed there | part of F042, F057-F059 | B26, B27, B68 | done |  |
-| B28 | 2 | Edit all fields: the rest of task 6 of the same plan. Skills are listed there | F042, F057-F059 | B19, B22, B23, B72 | busy | base B22, B72 |
-| B29 | 2 | Create work items: task 7 of the same plan. Skills are listed there | F030, F040 | B21, B22, B23, B45, B72 | busy | base B22, B72 |
+| B28 | 2 | Edit all fields: the rest of task 6 of the same plan. Skills are listed there | F042, F057-F059 | B19, B22, B23, B72 | busy | base B22, B72 (both merged) |
+| B29 | 2 | Create work items: task 7 of the same plan. Skills are listed there | F030, F040 | B21, B22, B23, B45, B72 | busy | base B22, B72 (both merged) |
 | B30 | 2 | Pending edits for links, time and people: task 1 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F045, F046, F048-F051 | B45 | done | base B45 (merged) |
 | B31 | 2 | Attachments: task 4 of the same plan. Skills are listed there | F043, F131 | B29, B42, B43 | todo | |
 | B32 | 2 | Links, child items and parent: task 5 of the same plan. Skills are listed there | F045-F047 | B28, B29, B30 | todo | |
