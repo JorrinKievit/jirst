@@ -2,6 +2,7 @@
 //! them it is the timeline of a space or board.
 
 pub(crate) mod change;
+mod format;
 pub(crate) mod new_row;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -9,6 +10,7 @@ pub(crate) mod timeline;
 mod toolbar;
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::{Arc, atomic::AtomicBool},
@@ -17,10 +19,11 @@ use std::{
 
 use chrono::Utc;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement, Render, Role, SharedString, Subscription, Task,
-    WeakEntity, Window,
+    AnyElement, App, Context, Entity, IntoElement, Pixels, Render, Role, SharedString,
+    Subscription, Task, WeakEntity, Window,
     base::TestSupportExt,
     component::{
+        ElementExt,
         button::Button,
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
@@ -42,7 +45,7 @@ use jirst_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use self::{new_row::NewRow, timeline::Time};
+use self::{format::Format, new_row::NewRow, timeline::Time};
 use super::views::{Chosen, Views, with_real_id};
 use crate::{
     all_work::{
@@ -164,6 +167,9 @@ pub struct List {
     wanted: bool,
     adding: Option<(NewAt, Entity<NewRow>)>,
     choosing: Option<(Choosing, Adding)>,
+    format: Format,
+    /// How wide everything below the toolbar was drawn.
+    room: Rc<Cell<Pixels>>,
     answer: Option<Answer>,
     /// With the query.
     asking: Option<(String, Asking)>,
@@ -271,6 +277,8 @@ impl List {
             wanted: false,
             adding: None,
             choosing: None,
+            format: Format::new(space, session),
+            room: Rc::default(),
             answer: None,
             asking: None,
             trouble: None,
@@ -279,6 +287,7 @@ impl List {
             typing: Task::ready(()),
             _subscriptions: subscriptions,
         };
+        list.read_formats();
         if is_timeline {
             list.add_time(waits_for_kind, window, cx);
         }
@@ -293,6 +302,8 @@ impl List {
     /// changed there counts here too.
     pub fn read_again(&mut self, cx: &mut Context<Self>) {
         self.watch_again();
+        self.read_formats();
+        self.show_formats(cx);
         if let Some(view) = saved(&self.copy, &self.setting).filter(|it| *it != self.view) {
             self.view = view;
             self.views.update(cx, |views, _| views.read_again());
@@ -785,6 +796,7 @@ impl List {
             self.fields = fields;
         }
         self.show_columns(cx);
+        self.show_formats(cx);
         self.table.update(cx, |table, cx| table.news(cx));
         if is_first {
             self.show_controls(window, cx);
@@ -939,6 +951,10 @@ impl Render for List {
                 None => self.table.clone().into_any_element(),
             },
         };
+        let is_covered = self.is_covered();
+        let content = (!is_covered).then(|| div().flex_1().min_w_0().h_full().child(content));
+        let panel = self.format_panel(window, cx);
+        let (room, this) = (self.room.clone(), cx.weak_entity());
         let notes = notes_below(self.notes(cx), cx);
         let (id, label) = match self.time {
             Some(_) => ("timeline", "Timeline"),
@@ -951,7 +967,21 @@ impl Render for List {
             .bg(cx.roles().page)
             .children(self.search_line(cx))
             .child(self.count_line(cx))
-            .child(div().flex_1().min_h_0().child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .on_prepaint(move |bounds, _, cx| {
+                        let now = bounds.size.width;
+                        if room.replace(now) != now {
+                            let this = this.clone();
+                            cx.defer(move |cx| drop(this.update(cx, |_, cx| cx.notify())));
+                        }
+                    })
+                    .children(content)
+                    .children(panel),
+            )
             .children(notes.map(|notes| div().pt_2().child(notes)))
             .test_support()
     }

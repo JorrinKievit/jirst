@@ -104,6 +104,16 @@ roles! {
     card_purple: (0.52, 0.2, 305.), (0.68, 0.17, 305.);
     card_grey: (0.58, 0.01, 215.), (0.66, 0.01, 215.);
 
+    format_red: (0.918, 0.042, 12.), (0.336, 0.093, 12.);
+    format_orange: (0.915, 0.059, 66.), (0.282, 0.07, 54.);
+    format_yellow: (0.925, 0.1, 95.), (0.35, 0.072, 92.);
+    format_green: (0.915, 0.08, 146.), (0.342, 0.085, 146.);
+    format_teal: (0.928, 0.062, 183.), (0.288, 0.055, 176.);
+    format_blue: (0.914, 0.04, 269.), (0.28, 0.09, 269.);
+    format_light_blue: (0.906, 0.063, 223.), (0.347, 0.078, 238.);
+    format_purple: (0.919, 0.06, 318.), (0.346, 0.086, 304.);
+    format_grey: (0.948, 0.002, 215.), (0.35, 0., 215.);
+
     on_epic: (0.24, 0.015, 215.), (0.24, 0.015, 215.);
     epic_purple: (0.8, 0.1, 305.), (0.74, 0.12, 305.);
     epic_blue: (0.8, 0.09, 250.), (0.74, 0.11, 250.);
@@ -181,6 +191,11 @@ pub fn ring(color: Hsla, width: f32) -> BoxShadow {
     BoxShadow::new(px(0.), px(0.), color).spread_radius(px(width))
 }
 
+/// The same line on the inside, for something that can't draw past its edges.
+pub fn inner_ring(color: Hsla, width: f32) -> BoxShadow {
+    ring(color, width).inset()
+}
+
 /// An area of a chart. Its edge has the colour itself, so the grid stays visible through the rest.
 pub fn chart_wash(color: Hsla) -> Hsla {
     color.alpha(0.3)
@@ -194,6 +209,28 @@ pub fn band_wash(color: Hsla) -> Hsla {
 /// A pale one of this colour, to put text on. Nothing shows through it.
 pub fn tint_of(color: Hsla, cx: &App) -> Hsla {
     cx.roles().page.blend(color.alpha(0.3))
+}
+
+/// What is going on with something that a format rule gave a colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill {
+    Rest,
+    /// The pointer is on its row.
+    Hover,
+    Selected,
+}
+
+/// A `format_` role in that state. All text can be read on each of them.
+pub fn format_fill(color: Hsla, fill: Fill, cx: &App) -> Hsla {
+    fill_of(color, fill, cx.roles())
+}
+
+fn fill_of(color: Hsla, fill: Fill, roles: &Roles) -> Hsla {
+    color.blend(match fill {
+        Fill::Rest => return color,
+        Fill::Hover => roles.text.alpha(0.02),
+        Fill::Selected => roles.accent_text.alpha(0.07),
+    })
 }
 
 /// Over a bar whose dates come from its children. Lighter under dark words and darker under light
@@ -591,6 +628,60 @@ mod tests {
                 &["line_input"],
                 &["page", "chrome", "raised", "menu", "hover"],
             );
+        }
+    }
+
+    #[test]
+    fn format_rules_can_be_read() {
+        for (mode, roles) in [("light", &*LIGHT), ("dark", &*DARK)] {
+            let all = roles.all().into_iter();
+            let all: Vec<_> = all
+                .filter(|(name, _)| name.starts_with("format_"))
+                .collect();
+            assert_eq!(all.len(), 9);
+            for (name, color) in all {
+                for fill in [Fill::Rest, Fill::Hover, Fill::Selected] {
+                    let back = fill_of(color, fill, roles);
+                    for text in [roles.text, roles.text_muted, roles.accent_text] {
+                        let ratio = contrast(text, back);
+                        assert!(ratio >= 4.5, "{mode}: {name}, {fill:?} is {ratio:.2}");
+                    }
+                    // Of work types and priorities.
+                    let icons = [roles.epic, roles.story, roles.task, roles.bug];
+                    for icon in icons.into_iter().chain([roles.danger, roles.warning]) {
+                        let ratio = contrast(icon, back);
+                        assert!(
+                            ratio >= 3.,
+                            "{mode}: an icon on {name}, {fill:?} is {ratio:.2}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// They are all pale, so they can't differ as much as the colours of a chart. This is the most
+    /// that leaves the text readable.
+    #[test]
+    fn format_rules_differ() {
+        for (mode, least) in [("light", 4.5), ("dark", 7.)] {
+            let all = ROLES.iter().filter(|it| it.0.starts_with("format_"));
+            let all = all.map(|(name, light, dark)| {
+                let (l, c, h) = if mode == "light" { *light } else { *dark };
+                let (sin, cos) = h.to_radians().sin_cos();
+                (name, [l, c * cos, c * sin])
+            });
+            let all: Vec<_> = all.collect();
+            for (at, (name, one)) in all.iter().enumerate() {
+                for (next, other) in &all[at + 1..] {
+                    let parts = one.iter().zip(other).map(|(a, b)| (a - b).powi(2));
+                    let apart = parts.sum::<f32>().sqrt() * 100.;
+                    assert!(
+                        apart >= least,
+                        "{mode}: {name} and {next} are {apart:.1} apart"
+                    );
+                }
+            }
         }
     }
 

@@ -43,8 +43,7 @@ use crate::{
     ui::name,
 };
 
-/// The id of the column with the type, key and summary. Jira has no field with it.
-pub const WORK: &str = "work";
+pub use jirst_core::rows::WORK;
 /// How much further to the right a child is.
 const STEP: f32 = 20.;
 /// The width of the column with the boxes to tick.
@@ -569,6 +568,13 @@ impl Rows {
         Some(deferred(place).into_any_element())
     }
 
+    /// Whether what is in the hand would become a child of this row.
+    pub(super) fn is_target(&self, row: usize, cx: &App) -> bool {
+        let tree = self.tree.as_ref().filter(|it| it.is_fit);
+        let over = tree.filter(|_| cx.has_active_drag()).and_then(|it| it.over);
+        over == Some((row, Where::On))
+    }
+
     /// Lets someone pick up a row, and drop others on it or next to it.
     pub(super) fn draggable(
         &self,
@@ -619,9 +625,7 @@ impl Rows {
         let (taken, moved, dropped) = (self.table.clone(), self.table.clone(), self.table.clone());
         let picked = ids.clone();
         line.when(is_held, crate::theme::left_behind)
-            .when(mark == Some(Where::On) && tree.is_fit, |line| {
-                line.bg(roles.selected)
-            })
+            .when(self.is_target(row, cx), |line| line.bg(roles.selected))
             .children(edge)
             .children(self.add_after(row, id))
             .when(self.editing.is_none(), |line| {

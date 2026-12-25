@@ -55,7 +55,7 @@ Measured on the test site on 2026-12-24.
 - **Related spaces** are those where someone with work here was assignee, reporter or creator of a work item that changed in the last 30 days. Jira counts every action, which the API doesn't give.
 - **What happened lately** shows the 50 work items that changed last, with the fields whose history part 4 keeps. A change to another field, such as the description or the start date, isn't in it.
 - **Sprints and releases on the calendar** are on or off for you. In Jira an administrator decides for everyone.
-- **Format rules** on a paragraph field only know "Empty" and "Filled", because the text of those isn't kept in memory.
+- **Format rules** on "is not" and "doesn't contain" skip an empty field, as in JQL. On a paragraph field they only know "Empty" and "Filled", because the text of those isn't kept in memory.
 - **Block templates** that a team made in Confluence aren't there. Your own and the built-in ones are.
 - **Categories** are chosen like any other option. Adding or changing the options themselves opens the browser.
 
@@ -291,21 +291,24 @@ Skills: `emil-gestures` for rows, `emil-performance`, `emil-forms-and-inputs`, `
 **Files:** Create `crates/core/src/format.rs`, `crates/app/src/space/list/format.rs`. Modify `crates/app/src/space/list.rs`, `DESIGN.md`, `crates/app/src/theme.rs`
 
 **Interfaces:**
-- Consumes: `Facts`, `CardColour`, `ListView`.
+- Consumes: `Facts`, `CardColour`, `ListView`, `FilterOn` and `FilterField` of the filter panel. `Names` has the time zone and the category of a status.
 - Produces:
 
 ```rust
 pub struct FormatRule { pub colour: CardColour, pub whole_row: bool, pub field: String, pub when: When }    // setting `app.format.<space id>`: a list, first wins
-pub enum When { Is(Vec<String>), IsNot(Vec<String>) /* ids */, Empty, Filled, Contains(String), Not(String) /* text */,
-    Equals(f64), Above(f64), Below(f64), On(Day), Before(Day), OnOrBefore(Day), After(Day), OnOrAfter(Day) }
+pub enum When { Is(Vec<Option<Choice>>), IsNot(Vec<Option<Choice>>) /* `None` is an empty field, as in a filter */, Empty, Filled,
+    Contains(String), Not(String) /* text */, Equals(f64), Above(f64), Below(f64),
+    On(Day), Before(Day), OnOrBefore(Day), After(Day), OnOrAfter(Day) }
 pub enum Day { Fixed(NaiveDate), Today(i32) /* days from today */ }
-pub fn choices(field: &FormField) -> Vec<WhenKind>;                              // which conditions fit a field, the usual one first
-pub fn paint(rules: &[FormatRule], columns: &[String], item: &Facts, today: NaiveDate) -> Vec<Option<CardColour>>;   // one per column
+pub fn choices(field: &FilterOn) -> Vec<WhenKind>;                               // which conditions fit a field, the usual one first
+pub fn paint(rules: &[FormatRule], columns: &[&str], item: &Facts, names: &Names, today: NaiveDate) -> Vec<Option<CardColour>>;   // one per column
+pub enum Misfit { Field, Choice(String), Unused(String) }
+pub fn misfit(rule: &FormatRule, names: &Names, index: &Index) -> Option<Misfit>;   // what the panel says about a rule that no longer fits
 ```
 
 Skills: `emil-color`, `emil-forms-and-inputs`, `emil-interaction-details`.
 
-- [ ] **Step 1: Write the failing core tests**
+- [x] **Step 1: Write the failing core tests**
 
 | Test | Asserts |
 |---|---|
@@ -315,7 +318,7 @@ Skills: `emil-color`, `emil-forms-and-inputs`, `emil-interaction-details`.
 | `long_text` | "Contains" on a description: the fact is `Long`, so the field is offered only with "Empty" and "Filled" |
 | `rule_that_no_longer_fits` | a deleted field or option paints nothing, and the rule says so in the panel |
 
-- [ ] **Step 2: Write the failing screen tests**
+- [x] **Step 2: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -324,9 +327,9 @@ Skills: `emil-color`, `emil-forms-and-inputs`, `emil-interaction-details`.
 | `readable` | every colour in light and dark has at least 4.5:1 with all text on it, also with the pointer on the row and when it is selected |
 | `after_a_restart` | the rules are still there, and "Only you see these rules" is in the panel |
 
-- [ ] **Step 3: Build it, and try it on Windows** with the five examples on BSVA, light and dark.
+- [x] **Step 3: Build it, and try it on Windows** with the five examples on BSVA, light and dark.
 
-- [ ] **Step 4: Commit:** `feat: format rules`. Set F110 to `done`.
+- [x] **Step 4: Commit:** `feat: format rules`. Set F110 to `done`.
 
 ---
 

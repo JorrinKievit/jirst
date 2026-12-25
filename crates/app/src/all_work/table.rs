@@ -12,6 +12,7 @@ use std::{
     time::Instant,
 };
 
+use chrono::Utc;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
     IntoElement, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString, Stateful,
@@ -35,7 +36,9 @@ use gpui_kit::{
 use jirst_core::{
     api::ApiError,
     ask::{FieldKind, FormField},
+    board::CardColour,
     edits::is_new,
+    format::{FormatRule, paint},
     forms::Purpose,
     model::{Reference, WorkItem},
     query::links,
@@ -61,7 +64,8 @@ use crate::{
     releases::done,
     shell::{LocalCopy, Shell, thousands},
     shortcuts::{CloseRow, ColumnMenu, CopyRows, EditCell, OpenTreeRow, TREE, TickAll, TickRow},
-    theme::ActiveRoles,
+    theme::{ActiveRoles, Fill, format_fill, inner_ring},
+    ui::{card_colour, format_colour},
 };
 
 /// Fields that nobody can change, so they don't react to the pointer.
@@ -177,6 +181,8 @@ pub(super) struct Rows {
     help: Rc<Help>,
     /// What a plan changed.
     pub(super) marks: Option<Rc<Marks>>,
+    /// The rules that colour rows and cells.
+    formats: Rc<[FormatRule]>,
     /// The row and column that the keyboard is at.
     pub(super) chosen: Option<(usize, usize)>,
     /// Where that cell was drawn.
@@ -270,6 +276,37 @@ impl Rows {
             WORK => marks.on_work(id),
             field => marks.on_cell(id, field),
         }
+    }
+
+    /// The colour that the rules give a row and one of its cells.
+    fn colours(&self, row: usize, column: usize, cx: &App) -> [Option<CardColour>; 2] {
+        if self.formats.is_empty() {
+            return [None; 2];
+        }
+        let field = self.field(column).map_or("", |it| &*it.id);
+        let area = self.area.read(cx);
+        let item = self.id_at(row).zip(area.index());
+        let item = item.and_then(|(id, index)| index.item(id));
+        let Some((item, names)) = item.zip(area.names()) else {
+            return [None; 2];
+        };
+        let today = Utc::now().with_timezone(&names.zone()).date_naive();
+        let all = paint(&self.formats, &["", field], item, names, today);
+        [all[0], all[1]]
+    }
+
+    /// What a screen reader says about those.
+    fn colour_words(&self, row: usize, column: usize, cx: &App) -> Option<String> {
+        let [whole, cell] = self.colours(row, column, cx);
+        // Once is enough for a whole row.
+        let is_work = self.field(column).is_some_and(|it| it.id == WORK);
+        let whole = whole.filter(|_| is_work).map(|it| ("Row", it));
+        let cell = cell.filter(|_| cell != self.colours(row, 0, cx)[0]);
+        let cell = cell.map(|it| ("Cell", it));
+        let all = whole.into_iter().chain(cell);
+        let all = all.map(|(what, it)| format!("{what} colour: {}", card_colour(it, cx).0));
+        let all: Vec<String> = all.collect();
+        (!all.is_empty()).then(|| all.join(". "))
     }
 
     fn all_ticked(&self) -> bool {
@@ -454,6 +491,24 @@ impl TableDelegate for Rows {
         let line = div()
             .id(("row", row))
             .when(is_ticked, |it| it.bg(cx.roles().selected));
+        let colour = self.colours(row, 0, cx)[0].map(|colour| {
+            let fill = |fill| format_fill(format_colour(colour, cx), fill, cx);
+            // The box keeps the background that says it is selected.
+            let left = if is_ticked { px(BOXES) } else { px(0.) };
+            let behind = div().absolute().inset_0().left(left);
+            match is_ticked || self.is_target(row, cx) {
+                true => behind.bg(fill(Fill::Selected)),
+                false => behind
+                    .bg(fill(Fill::Rest))
+                    .group_hover("work-row", |it| it.bg(fill(Fill::Hover))),
+            }
+        });
+        // Next to a rule with the colour of `selected`, that alone would say nothing.
+        let mark = (is_ticked || self.is_target(row, cx)).then(|| {
+            let mark = div().absolute().left_0().top_0().bottom_0().w(px(2.));
+            mark.bg(cx.roles().accent_text)
+        });
+        let line = line.relative().children(colour).children(mark);
         self.draggable(row, line, cx)
     }
 
@@ -525,6 +580,9 @@ impl TableDelegate for Rows {
         let is_muted = self.is_old || self.lines[row].is_muted();
         let chosen_at = self.chosen_at.clone();
         let is_chosen = self.chosen == Some((row, column));
+        let [whole, colour] = self.colours(row, column, cx);
+        let fill = |colour, fill| format_fill(format_colour(colour, cx), fill, cx);
+        let is_selected = self.ticked.has(id) || self.is_target(row, cx);
         let mark = self.mark(row, column).zip(self.marks.as_ref());
         let mark = mark.map(|(text, marks)| (text, marks.corner(cx)));
         div()
@@ -541,8 +599,22 @@ impl TableDelegate for Rows {
             .when(!is_work, |it| it.px_2())
             .text_sm()
             .when(!is_work && !NEVER.contains(&&*field.id), |it| {
-                it.hover(|it| it.bg(cx.roles().hover))
+                // On a colour, a slightly darker one is hard to see.
+                it.hover(|it| match colour {
+                    Some(_) => it.shadow(vec![inner_ring(cx.roles().line_input, 1.)]),
+                    None => it.bg(cx.roles().hover),
+                })
             })
+            // Its own, and not that of the whole row.
+            .when_some(
+                colour.filter(|_| colour != whole),
+                |it, colour| match is_selected {
+                    true => it.bg(fill(colour, Fill::Selected)),
+                    false => it
+                        .bg(fill(colour, Fill::Rest))
+                        .group_hover("work-row", |it| it.bg(fill(colour, Fill::Hover))),
+                },
+            )
             .when(is_muted, |it| it.text_color(cx.roles().text_muted))
             .map(|it| match is_work {
                 true => it.child(content),
@@ -572,11 +644,9 @@ impl TableDelegate for Rows {
 
     fn cell_label(&self, row: usize, column: usize, cx: &App) -> Option<SharedString> {
         let words = self.words(row, column, cx)?;
-        let mark = self.mark(row, column);
-        Some(
-            mark.map_or(words.clone(), |mark| format!("{words}. {mark}"))
-                .into(),
-        )
+        let mark = self.mark(row, column).map(String::from);
+        let more = mark.into_iter().chain(self.colour_words(row, column, cx));
+        Some(more.fold(words, |all, it| format!("{all}. {it}")).into())
     }
 
     fn visible_rows_changed(
@@ -748,6 +818,7 @@ impl WorkTable {
             is_old: false,
             help: Rc::new(Help::for_texts(&copy)),
             marks: None,
+            formats: Rc::new([]),
             chosen: None,
             chosen_at: Rc::default(),
         };
@@ -965,6 +1036,16 @@ impl WorkTable {
     /// Shows what a plan changed, and the place of each row.
     pub fn set_marks(&mut self, marks: Rc<Marks>, cx: &mut Context<Self>) {
         self.change(|rows| rows.marks = Some(marks), cx);
+    }
+
+    #[cfg(test)]
+    pub fn colour_words(&self, row: usize, column: usize, cx: &App) -> Option<String> {
+        self.rows(cx).colour_words(row, column, cx)
+    }
+
+    /// Colours rows and cells by these rules.
+    pub fn set_formats(&mut self, formats: Rc<[FormatRule]>, cx: &mut Context<Self>) {
+        self.change(|rows| rows.formats = formats, cx);
     }
 
     /// Marks the rows as those of an earlier answer.

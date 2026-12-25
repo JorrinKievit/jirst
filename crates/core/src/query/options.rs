@@ -5,7 +5,8 @@ use std::{collections::HashMap, sync::Arc};
 use super::basic::{self, Choice, Reader, Test, is_filterable, is_one_for_all, is_text};
 use crate::{
     facts::{Fact, Facts, Index},
-    jql::{Kind, Names},
+    jql::{Entry, Kind, Names},
+    model::RefKind,
 };
 
 /// How someone says what a field has to be.
@@ -179,6 +180,32 @@ pub fn options<'i>(
         count,
     }));
     all
+}
+
+/// What work items of a space can have in a field that has a list on this site, in the order of that
+/// list. Also what none of them has now.
+pub fn possible(field: &str, space: &str, names: &Names, index: &Index) -> Vec<Choice> {
+    let Some(kind) = names.kind_of(field) else {
+        return Vec::new();
+    };
+    let key = names.thing(RefKind::Space, space);
+    let key = key.and_then(|(_, json)| json["key"].as_str());
+    // A space like that has its own, and none of the others.
+    let has_own = names.is_team_managed(space) && matches!(kind, Kind::Status | Kind::WorkType);
+    let entries = names.entries(kind);
+    let is_here = |it: &&Entry| match it.space {
+        Some(_) => it.space == key,
+        None => !has_own && kind != Kind::Sprint,
+    };
+    let here: Vec<&Entry> = entries.iter().filter(is_here).collect();
+    let is_same = |it: &&Entry| {
+        here.iter()
+            .any(|one| one.id == it.id || is_one_for_all(kind) && one.name == it.name)
+    };
+    let ids = entries.iter().filter(is_same).map(|it| Some(it.id.into()));
+    let ids: Vec<Option<Arc<str>>> = ids.collect();
+    let all = Reader { names, index }.named(field, kind, &ids);
+    all.into_iter().flatten().collect()
 }
 
 impl basic::Choice {

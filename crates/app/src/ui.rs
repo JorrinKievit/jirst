@@ -6,8 +6,14 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ActiveTheme, ElementExt, Icon, Selectable, Sizable, avatar::Avatar, button::Button, h_flex,
-        input::Input, tooltip::Tooltip, v_flex,
+        ActiveTheme, ElementExt, Icon, Selectable, Sizable,
+        avatar::Avatar,
+        button::{Button, ButtonVariants},
+        h_flex,
+        input::Input,
+        menu::{DropdownMenu, PopupMenuItem},
+        tooltip::Tooltip,
+        v_flex,
     },
     div, img,
     prelude::*,
@@ -248,6 +254,76 @@ pub fn card_colour(colour: CardColour, cx: &App) -> (&'static str, Hsla) {
         CardColour::Purple => ("Purple", roles.card_purple),
         CardColour::Grey => ("Grey", roles.card_grey),
     }
+}
+
+/// That colour behind a row or cell of a list. [`format_fill`] makes the states of it.
+///
+/// [`format_fill`]: crate::theme::format_fill
+pub fn format_colour(colour: CardColour, cx: &App) -> Hsla {
+    let roles = cx.roles();
+    match colour {
+        CardColour::Red => roles.format_red,
+        CardColour::Orange => roles.format_orange,
+        CardColour::Yellow => roles.format_yellow,
+        CardColour::Green => roles.format_green,
+        CardColour::Teal => roles.format_teal,
+        CardColour::Blue => roles.format_blue,
+        CardColour::LightBlue => roles.format_light_blue,
+        CardColour::Purple => roles.format_purple,
+        CardColour::Grey => roles.format_grey,
+    }
+}
+
+/// The square that shows a colour.
+pub fn colour_square(colour: CardColour, cx: &App) -> Div {
+    let shape = div().size_3p5().flex_shrink_0();
+    let shape = shape.rounded(cx.theme().radius_tokens().sm);
+    shape.bg(card_colour(colour, cx).1)
+}
+
+/// The square of a format rule: what it does to a row, in an edge that can be told apart.
+pub fn format_square(colour: CardColour, cx: &App) -> Div {
+    let edge = card_colour(colour, cx).1;
+    let shape = colour_square(colour, cx).bg(format_colour(colour, cx));
+    shape.border_2().border_color(edge)
+}
+
+/// That square as a button that opens the other colours. `name` stands next to it.
+pub fn colour_button(
+    id: SharedString,
+    about: &str,
+    name: Option<SharedString>,
+    now: CardColour,
+    square: fn(CardColour, &App) -> Div,
+    choose: impl Fn(CardColour, &mut App) + Clone + 'static,
+    cx: &App,
+) -> AnyElement {
+    let (now_name, _) = card_colour(now, cx);
+    Button::new(id)
+        .ghost()
+        .small()
+        .accessibility_label(format!("Colour of {about}: {now_name}"))
+        .tooltip(format!("{about}: {now_name}. Change colour"))
+        .child(square(now, cx))
+        .children(name.map(|name| div().ml_1().min_w_0().truncate().child(name)))
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .xsmall()
+                .text_color(cx.roles().text_muted),
+        )
+        .dropdown_menu(move |menu, _, cx| {
+            CardColour::ALL.into_iter().fold(menu, |menu, colour| {
+                let choose = choose.clone();
+                let item = PopupMenuItem::element(move |_, cx| {
+                    let line = h_flex().gap_2().child(square(colour, cx));
+                    line.child(card_colour(colour, cx).0)
+                });
+                let item = item.accessibility_label(card_colour(colour, cx).0);
+                let item = item.checked(colour == now);
+                menu.item(item.on_click(move |_, _, cx| choose(colour, cx)))
+            })
+        })
+        .into_any_element()
 }
 
 /// The colours that an epic can have, as Jira calls them.

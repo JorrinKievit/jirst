@@ -686,6 +686,36 @@ impl FieldEditor {
         editor
     }
 
+    /// One that isn't a field of a work item, such as the days of a filter. `about` is its id and
+    /// its name.
+    pub fn alone(
+        about: (String, String),
+        kind: &FieldKind,
+        value: &Value,
+        help: &Rc<Help>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<FieldEditor> {
+        let field = FormField {
+            id: about.0,
+            name: about.1,
+            required: false,
+            kind: kind.clone(),
+            default: None,
+            operations: Vec::new(),
+        };
+        let place = FieldPlace {
+            space: String::new(),
+            space_key: String::new(),
+            item: None,
+            is_subtask: false,
+            in_panel: false,
+            estimate_of: None,
+            help: help.clone(),
+        };
+        cx.new(|cx| FieldEditor::new(&field, value, place, window, cx))
+    }
+
     /// Gives it the keyboard, and opens its list.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.control {

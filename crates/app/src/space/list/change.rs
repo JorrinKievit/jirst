@@ -515,7 +515,7 @@ impl List {
         });
     }
 
-    fn say(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+    pub(super) fn say(&self, text: impl Into<String>, cx: &mut Context<Self>) {
         let (shell, text) = (self.shell.clone(), text.into());
         cx.defer(move |cx| {
             let _ = shell.update(cx, |shell, cx| shell.say(text, cx));

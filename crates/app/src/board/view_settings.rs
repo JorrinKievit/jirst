@@ -8,7 +8,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable,
+        Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         h_flex,
@@ -35,7 +35,7 @@ use super::{BoardArea, filters::Field, lanes::key};
 use crate::{
     jql_editor::{JqlEditor, JqlEvent, Knows, help},
     theme::ActiveRoles,
-    ui::{card_colour, section},
+    ui::{colour_button, colour_square, section},
 };
 
 const GROUP_BY: &str = "group-by";
@@ -442,42 +442,14 @@ impl BoardArea {
         choose: impl Fn(&mut BoardView, CardColour) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let square = |colour: CardColour, cx: &gpui_kit::App| {
-            let shape = div().size_3p5().flex_shrink_0();
-            let shape = shape.rounded(cx.theme().radius_tokens().sm);
-            shape.bg(card_colour(colour, cx).1)
-        };
-        let (now_name, _) = card_colour(now, cx);
         let area = cx.weak_entity();
-        Button::new(id)
-            .ghost()
-            .small()
-            .accessibility_label(format!("Colour of {about}: {now_name}"))
-            .tooltip(format!("{about}: {now_name}. Change colour"))
-            .child(square(now, cx))
-            .children(name.map(|name| div().min_w_0().truncate().child(name)))
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .xsmall()
-                    .text_color(cx.roles().text_muted),
-            )
-            .dropdown_menu(move |menu, _, cx| {
-                CardColour::ALL.into_iter().fold(menu, |menu, colour| {
-                    let (area, choose) = (area.clone(), choose.clone());
-                    let item = PopupMenuItem::element(move |_, cx| {
-                        let line = h_flex().gap_2().child(square(colour, cx));
-                        line.child(card_colour(colour, cx).0)
-                    });
-                    let item = item.accessibility_label(card_colour(colour, cx).0);
-                    menu.item(item.checked(colour == now).on_click(move |_, _, cx| {
-                        let choose = choose.clone();
-                        let _ = area.update(cx, |area, cx| {
-                            area.change_view(|view| choose(view, colour), cx);
-                        });
-                    }))
-                })
-            })
-            .into_any_element()
+        let choose = move |colour, cx: &mut App| {
+            let choose = choose.clone();
+            let _ = area.update(cx, |area, cx| {
+                area.change_view(|view| choose(view, colour), cx);
+            });
+        };
+        colour_button(id, about, name, now, colour_square, choose, cx)
     }
 
     /// The colours of the work types, priorities or people of this board.

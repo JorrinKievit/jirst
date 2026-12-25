@@ -48,6 +48,9 @@ pub struct Sort {
     pub down: bool,
 }
 
+/// The id of the column with the type, key and summary. Jira has no field with it.
+pub const WORK: &str = "work";
+
 /// A column of a list.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Column {

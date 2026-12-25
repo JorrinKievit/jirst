@@ -23,7 +23,7 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
-    ask::{FieldKind, FormField},
+    ask::FieldKind,
     query::{Choice, Control, FieldFilter, FilterOn, Found, Test, basic::CURRENT_USER},
 };
 use serde_json::{Value, json};
@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use super::{FilterChanged, Offers, empty_name};
 use crate::{
     fields::{
-        DateStyle, FieldEditor, FieldEvent, FieldPlace, Help,
+        DateStyle, FieldEditor, FieldEvent, Help,
         choice::{Look, Offer, Pick, Picks, Source},
         sentence,
     },
@@ -310,24 +310,11 @@ impl FilterField {
                     ..Help::default()
                 });
                 let mut editor = |name: &str, value: Value| {
-                    let field = FormField {
-                        id: format!("{} {name}", self.about.id),
-                        name: format!("{} {name}", self.about.name),
-                        required: false,
-                        kind: kind.clone(),
-                        default: None,
-                        operations: Vec::new(),
-                    };
-                    let place = FieldPlace {
-                        space: String::new(),
-                        space_key: String::new(),
-                        item: None,
-                        is_subtask: false,
-                        in_panel: false,
-                        estimate_of: None,
-                        help: help.clone(),
-                    };
-                    let editor = cx.new(|cx| FieldEditor::new(&field, &value, place, window, cx));
+                    let about = (
+                        format!("{} {name}", self.about.id),
+                        format!("{} {name}", self.about.name),
+                    );
+                    let editor = FieldEditor::alone(about, &kind, &value, &help, window, cx);
                     typing.push(cx.subscribe(&editor, |this, _, event, cx| {
                         if matches!(event, FieldEvent::Changed) {
                             this.typed(false, cx);
@@ -673,8 +660,8 @@ impl FilterField {
     /// A button with what is chosen, that opens the list.
     fn folded(&self, cx: &mut Context<Self>) -> AnyElement {
         let text = match &self.test {
-            Some(test) => summary(test, &self.about.id, self.offers.dates()),
-            None => "Any".into(),
+            Some(test) => self.offers.words(test, &self.about.id),
+            None => self.offers.nothing().into(),
         };
         let muted = cx.roles().text_muted;
         let button = Button::new("open")

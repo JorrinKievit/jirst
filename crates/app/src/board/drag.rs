@@ -9,8 +9,8 @@ use std::{
 };
 
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, Bounds, Context, CursorStyle, Entity, FontWeight,
-    IntoElement, Pixels, Point, Role, SharedString, Subscription, Window,
+    Animation, AnimationExt, AnyElement, Bounds, Context, CursorStyle, Entity, EntityId,
+    FontWeight, IntoElement, Pixels, Point, Role, ScrollHandle, SharedString, Subscription, Window,
     base::TestSupportExt,
     component::{ActiveTheme, h_flex, v_flex},
     div, point,
@@ -185,6 +185,44 @@ pub fn pull(at: Pixels, start: Pixels, end: Pixels) -> f32 {
     let before = ((start + edge - at) / edge).clamp(0., 1.);
     let after = ((at - end + edge) / edge).clamp(0., 1.);
     after - before
+}
+
+/// Scrolls a panel while something is held near its top or bottom. Call it with each frame.
+#[derive(Clone, Default)]
+pub struct EdgeScroll {
+    /// When it last did.
+    scrolled: Rc<Cell<Option<Instant>>>,
+    is_scrolling: Rc<Cell<bool>>,
+}
+
+impl EdgeScroll {
+    pub fn follow(&self, scroll: &ScrollHandle, window: &mut Window, view: EntityId) {
+        let (at, area) = (window.mouse_position(), scroll.bounds());
+        let pull = match area.contains(&at) {
+            true => pull(at.y, area.top(), area.bottom()),
+            false => 0.,
+        };
+        let (was, most) = (scroll.offset(), scroll.max_offset().y);
+        let to = move |by: Pixels| (was.y - by).clamp(-most, px(0.));
+        if to(px(pull)) == was.y {
+            return self.scrolled.set(None);
+        }
+        // The pointer can move several times in a frame.
+        if self.is_scrolling.replace(true) {
+            return;
+        }
+        let (this, scroll) = (self.clone(), scroll.clone());
+        window.on_next_frame(move |_, cx| {
+            this.is_scrolling.set(false);
+            let now = Instant::now();
+            let since = this.scrolled.replace(Some(now));
+            let since = since.map_or(0.016, |before| (now - before).as_secs_f32());
+            // After a hiccup it doesn't jump.
+            let step = px(pull * FASTEST * since.clamp(0.004, 0.032));
+            scroll.set_offset(point(was.x, to(step)));
+            cx.notify(view);
+        });
+    }
 }
 
 /// What going to one status does.

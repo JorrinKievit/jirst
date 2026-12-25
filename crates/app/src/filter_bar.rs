@@ -49,6 +49,14 @@ pub trait Offers {
     fn options(&self, field: &str, test: Option<&Test>, cx: &App) -> Vec<Found>;
     /// What is in front of a choice, by its first id.
     fn look(&self, field: &str, id: &str, cx: &App) -> Look;
+    /// What a list that folds says while nothing is chosen.
+    fn nothing(&self) -> &'static str {
+        "Any"
+    }
+    /// What that list says while something is.
+    fn words(&self, test: &Test, field: &str) -> String {
+        summary(test, field, self.dates())
+    }
     /// The account id of the person who is signed in.
     fn me(&self, cx: &App) -> String;
     /// The first day of the week, as Jira has it.

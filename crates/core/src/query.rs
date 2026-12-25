@@ -11,6 +11,6 @@ pub mod suggest;
 pub use basic::{Basic, Choice, FieldFilter, Test, filterable};
 pub use columns::{Columns, ColumnsFrom, cell};
 pub use csv::{Plain, for_clipboard, links, write_csv, write_table};
-pub use options::{Control, FilterOn, Found, options};
+pub use options::{Control, FilterOn, Found, options, possible};
 pub use results::{AnsweredBy, Results, SYSTEM_FILTERS, ask_jira, for_jira, is_history, run};
 pub use suggest::{Asked, JqlWords, PersonIn, Suggestion, SuggestionKind, people, suggest};

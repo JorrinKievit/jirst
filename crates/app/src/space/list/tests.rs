@@ -1,3 +1,4 @@
+mod format;
 pub(crate) mod timeline;
 
 use std::sync::Arc;

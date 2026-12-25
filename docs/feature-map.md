@@ -205,7 +205,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 |---|---|---|---|---|---|
 | F109 | List | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-list-view/) |
 | F200 | Saved views of a list, timeline or plan | 5 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/save-and-share-views-from-your-list/) |
-| F110 | Format rules | 5 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-format-rules/) |
+| F110 | Format rules | 5 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-format-rules/) |
 | F111 | Calendar | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-calendar/) |
 | F112 | Timeline | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-timeline-and-how-do-i-use-it/) |
 | F113 | Dependencies on the timeline | 5 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-or-remove-dependencies-on-your-timeline/) |

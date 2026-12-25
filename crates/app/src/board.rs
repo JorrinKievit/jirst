@@ -79,7 +79,7 @@ pub use backlog::{GroupEvent, amount};
 use card::{Card, CardState, InHand};
 pub use cover::CoverPicker;
 pub use create::NewCard;
-pub use drag::{End, FASTEST, cannot_go, pull};
+pub use drag::{EdgeScroll, End, FASTEST, cannot_go, pull};
 pub use face::LinkedItem;
 pub use filters::full_screen_label;
 pub use moves::Step;

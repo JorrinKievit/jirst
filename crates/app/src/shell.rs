@@ -1005,6 +1005,13 @@ impl Shell {
         }
         let contexts = window.context_stack();
         let is_in = |name| contexts.iter().any(|context| context.contains(name));
+        let close_formats = |shell: &Self, window: &mut Window, cx: &mut Context<Self>| {
+            let list = shell.screens.list();
+            list.is_some_and(|list| list.update(cx, |list, cx| list.close_formats(window, cx)))
+        };
+        if is_in("ViewSettings") && close_formats(self, window, cx) {
+            return;
+        }
         // Someone who types in the panel is done with the panel, not only with the field.
         let is_typing = is_in("Input") && !is_in("ViewSettings");
         let in_panel = self.panel.read(cx).focus.contains_focused(window, cx);
@@ -1027,6 +1034,9 @@ impl Shell {
         }
         if !is_typing && !is_in("ViewSettings") && self.panel.read(cx).item().is_some() {
             return self.close_panel(window, cx);
+        }
+        if !is_typing && close_formats(self, window, cx) {
+            return;
         }
         if !is_typing
             && let Some(plan) = self.screens.plan()

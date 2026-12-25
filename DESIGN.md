@@ -106,6 +106,22 @@ Values are OKLCH: lightness, chroma, hue. To repair contrast, change only the li
 
 Only for the strip on a card, a cover, the square that explains it, the square in front of a classification level, and the line under the title of a gadget. A white gadget has `line` there. At least 3:1 on a card.
 
+### Behind rows and cells. Someone chooses when, in "Format rules"
+
+| Role | Light | Dark | Job |
+|---|---|---|---|
+| `format_red` | 0.918 0.042 12 | 0.336 0.093 12 | Red |
+| `format_orange` | 0.915 0.059 66 | 0.282 0.07 54 | Orange |
+| `format_yellow` | 0.925 0.1 95 | 0.35 0.072 92 | Yellow |
+| `format_green` | 0.915 0.08 146 | 0.342 0.085 146 | Green |
+| `format_teal` | 0.928 0.062 183 | 0.288 0.055 176 | Teal |
+| `format_blue` | 0.914 0.04 269 | 0.28 0.09 269 | Blue |
+| `format_light_blue` | 0.906 0.063 223 | 0.347 0.078 238 | Light blue |
+| `format_purple` | 0.919 0.06 318 | 0.346 0.086 304 | Purple |
+| `format_grey` | 0.948 0.002 215 | 0.35 0 215 | Grey |
+
+Only behind the rows and cells of a list. `text`, `text_muted` and `accent_text` have at least 4.5:1 on them and the icons of work types and priorities 3:1, also with the pointer there and when the row is selected. `format_fill` makes those states. Two of them are at least 4.5 apart in light and 7 in dark, as distance in OKLab times 100, which is the most that leaves the text readable. Where someone chooses the colour, the square has an edge of 2 pixels in its `card_` colour, because a pale square is hard to tell from the next one.
+
 ### Colours of epics. Someone chooses one in Jira or here, and everyone sees it
 
 | Role | Light | Dark | Job |
@@ -192,6 +208,7 @@ Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
 - **Swimlane**: a chevron, the icon of what it is about, its title and "3 work items", with a link to the work item if it's about one. The titles of the columns stay above the lanes. Each lane has troughs of its own.
 - **Filter bar**: search first, then people, lists, custom filters and "Clear filters". A list says how many are chosen: "Label: 2". It stays open while you choose, and a filter that is on has the look of `chosen()`. Someone who is chosen gets a ring. "Clear filters" has its own room on the right, so the first filter doesn't move the board. The search is 200 pixels wide, a custom filter at most 240, and a list 280 by at most 320.
 - **Filter panel**: every field to filter on, in [filter_bar](crates/app/src/filter_bar.rs). It is 320 pixels wide, in the place of "View settings", and only one of the two is open. The title and "Add field" stay in view while the fields scroll. At the top are three filters that people use every day, as buttons that are on or off. A field is a small heading with its control below it, and "..." has "Move up", "Move down", "Pin to the bar" and "Remove field". A handle in the margin drags it, and a line of 2 pixels in `accent_text` shows the place. Near the top or bottom the panel scrolls along. A field without a filter says "Any" in `text_muted`. A list opens over the panel, with "Is" and "Is not" above it, and how many cards have each choice at the right. A date, a number and a text start with a button that says what kind of filter it is, such as "Between" or "The last". A choice counts at once. Only words in a long text wait until someone stops typing, because Jira has to look for them. A filter on a field that isn't in the panel shows below the others, so none is hidden.
+- **Format rules**: a panel of 320 pixels on the right of a list, from its "…" menu. With less than 320 beside it, it takes the place of the rows. A rule is one sentence with its colour in front, such as "Due date is before today", and "Row" or "Cell" below it. The pencil opens it in its place, one rule at a time as in Jira: first the colour with "Row" and "Cell", then the field, the condition and its value. For a list, the condition and the value are the control of the filter panel. "Save rule" and Enter apply it at once. A handle in the margin drags a rule, and the rows follow while it is in the hand. A click on the sentence opens it too. While it grows, the panel scrolls to keep it in view. Escape leaves a rule without asking, because it is a few choices. Deleting asks nothing, because "Undo" is in the place of the rule until someone opens another or closes the panel. A rule about something that is gone says so in `danger`, and one that colours nothing now in `text_muted`. A row has its colour to both edges, and a selected one keeps `selected` behind its box. In every list a selected row, and one that would get a child, has a bar of 2 pixels in `accent_text` on its left, because a colour alone can look like `selected`. A cell with a colour gets a line of 1 pixel in `line_input` under the pointer. A screen reader gets "Row colour: Red" or "Cell colour: Red".
 - **FilterBar**: a button per field, that says its filter in words: "Status: Not Done". On the board it is last in the bar, with the pinned fields and every filter that the other buttons can't say. While a button is open its words stay as they were, so nothing moves with each choice. While the panel is open it isn't there, because the panel says the same. "More" adds a field, for a screen that has no panel, and such a field has "Remove field" at the bottom of its popup. It holds no filters itself: the screen gives them, and gets what someone changes.
 - **Sidebar**: the list of boards is one tab stop. The row that the keyboard is on gets a ring of 2 pixels in `accent_text`, around the name and the star. The button that hides the sidebar is left of the name of the board, so it's in the same place when the sidebar is gone.
 - **Tabs of a board**: a row of 32 pixels between the name of the board and its filters, in [screens.rs](crates/app/src/screens.rs). The one that is open has `accent_text` and a line of 2 pixels below it, the others `text_muted`. It isn't beside the name, because a space can have nine tabs. A board with one tab has no row. When they don't fit, the row scrolls sideways and shows a scrollbar. It is one tab stop, and the line doesn't slide, because people switch all day.

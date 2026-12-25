@@ -291,6 +291,7 @@ impl List {
         let has_filter = self.only.is_none();
         // There it is in "View settings".
         let is_timeline = self.time.is_some();
+        let has_formats = self.format.is_open();
         let names = self.area.read(cx).names();
         let has_category = names.is_some_and(|it| it.category_field().is_some());
         let categories = (self.is_business && has_category).then(|| {
@@ -335,11 +336,17 @@ impl List {
                     }),
                 };
                 let categories = categories.clone();
+                let formats = entry("Format rules", |this, window, cx| {
+                    this.toggle_formats(window, cx);
+                });
                 menu.when(!is_timeline, |menu| menu.item(nested.checked(view.nested)))
                     .item(hide.checked(view.hide_done))
                     .separator()
                     .item(entry("Open all", |this, _, cx| this.open_all(cx)))
                     .item(entry("Close all", |this, _, cx| this.close_all(cx)))
+                    .when(!is_timeline, |menu| {
+                        menu.separator().item(formats.checked(has_formats))
+                    })
                     .when(has_filter, |menu| menu.separator().item(jql))
                     .when_some(categories, |menu, url| {
                         let open = PopupMenuItem::new("Edit categories in browser")

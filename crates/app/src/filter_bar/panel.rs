@@ -1,10 +1,10 @@
 //! The panel "Filter": the fields that someone wants there, in their order.
 
-use std::{rc::Rc, time::Instant};
+use std::rc::Rc;
 
 use gpui_kit::{
     AnyElement, App, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, FontWeight,
-    IntoElement, Pixels, Render, Role, ScrollHandle, SharedString, Subscription, Window,
+    IntoElement, Render, Role, ScrollHandle, SharedString, Subscription, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -16,7 +16,7 @@ use gpui_kit::{
         tooltip::Tooltip,
         v_flex,
     },
-    div, point,
+    div,
     prelude::*,
     px,
 };
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Adding, FilterChanged, FilterField, Offers, add_button};
 use crate::{
-    board::{FASTEST, pull},
+    board::EdgeScroll,
     theme::{ActiveRoles, left_behind, lifted_shadow, seen, unseen},
     ui::{chosen, name},
 };
@@ -182,9 +182,7 @@ pub struct FilterPanel {
     pub first: FocusHandle,
     /// The field in the hand.
     carried: Option<String>,
-    /// When it last scrolled for a field that is held near its top or bottom.
-    scrolled: Option<Instant>,
-    is_scrolling: bool,
+    edges: EdgeScroll,
     _keys: Subscription,
 }
 
@@ -217,8 +215,7 @@ impl FilterPanel {
             scroll: ScrollHandle::new(),
             first: cx.focus_handle(),
             carried: None,
-            scrolled: None,
-            is_scrolling: false,
+            edges: EdgeScroll::default(),
             _keys: keys,
         }
     }
@@ -448,35 +445,6 @@ impl FilterPanel {
             .into_any_element()
     }
 
-    /// Scrolls while a field is held near the top or bottom, like the board does.
-    fn scroll_at_edges(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (at, view) = (window.mouse_position(), self.scroll.bounds());
-        let pull = match view.contains(&at) {
-            true => pull(at.y, view.top(), view.bottom()),
-            false => 0.,
-        };
-        let (was, most) = (self.scroll.offset(), self.scroll.max_offset().y);
-        let to = move |by: Pixels| (was.y - by).clamp(-most, px(0.));
-        if to(px(pull)) == was.y {
-            self.scrolled = None;
-            return;
-        }
-        // The pointer can move several times in a frame.
-        if std::mem::replace(&mut self.is_scrolling, true) {
-            return;
-        }
-        cx.on_next_frame(window, move |this, _, cx| {
-            this.is_scrolling = false;
-            let now = Instant::now();
-            let since = this.scrolled.replace(now);
-            let since = since.map_or(0.016, |before| (now - before).as_secs_f32());
-            // After a hiccup it doesn't jump.
-            let step = px(pull * FASTEST * since.clamp(0.004, 0.032));
-            this.scroll.set_offset(point(was.x, to(step)));
-            cx.notify();
-        });
-    }
-
     fn row(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let roles = cx.roles();
         let field = row.field.read(cx);
@@ -591,7 +559,7 @@ impl Render for FilterPanel {
             if cx.active_drag_cursor_style() != Some(CursorStyle::ClosedHand) {
                 cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
             }
-            self.scroll_at_edges(window, cx);
+            self.edges.follow(&self.scroll, window, cx.entity_id());
         }
         let roles = cx.roles();
         let clear = self.is_filtered.then(|| {
