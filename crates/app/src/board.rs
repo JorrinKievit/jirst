@@ -53,7 +53,7 @@ use jirst_core::{
     ask::Questions,
     board::{self, Answers, Board, BoardSettings, BoardView, Filters, HideDone, Note, Swimlanes},
     edits::{self, Change, Person, Transition},
-    facts::{Fact, Facts, Index, Named},
+    facts::{Fact, Index, Named},
     jql::Names,
     query::JqlWords,
     rank,
@@ -874,43 +874,13 @@ impl BoardArea {
 
     /// The changes that give work items a place in the order of the board, one after the other.
     pub fn rank_changes(&self, items: &[u64], place: edits::Place) -> Vec<(u64, Change)> {
-        self.ranks_at(items, place).unwrap_or_default()
-    }
-
-    fn ranks_at(&self, items: &[u64], place: edits::Place) -> Option<Vec<(u64, Change)>> {
-        let field = &self.open.as_ref()?.settings.as_ref()?.rank_field;
-        let index = self.index.as_ref()?;
-        let rank = |it: &Facts| match it.get(field) {
-            Some(Fact::Text(rank)) => Some(rank.to_string()),
-            _ => None,
-        };
-        let (edits::Place::Before(next) | edits::Place::After(next)) = place;
-        let next = rank(index.item(next)?)?;
-        let moving: HashSet<u64> = items.iter().copied().collect();
-        let others = index.iter().filter(|it| !moving.contains(&it.id));
-        let others = others.filter_map(rank);
-        let (mut above, below) = match place {
-            edits::Place::Before(_) => (others.filter(|it| *it < next).max(), Some(next)),
-            edits::Place::After(_) => {
-                let below = others.filter(|it| *it > next).min();
-                (Some(next), below)
+        let settings = self.open.as_ref().and_then(|open| open.settings.as_ref());
+        match (settings, &self.index) {
+            (Some(settings), Some(index)) => {
+                rank::changes(&settings.rank_field, items, place, index).unwrap_or_default()
             }
-        };
-        let mut place = place;
-        let changes = items.iter().map(|item| {
-            let shown = rank::between(above.as_deref(), below.as_deref());
-            above = Some(shown.clone());
-            let field = field.clone();
-            let change = Change::Rank {
-                field,
-                place,
-                shown,
-            };
-            // That way they go to Jira in one request.
-            place = edits::Place::After(*item);
-            (*item, change)
-        });
-        Some(changes.collect())
+            _ => Vec::new(),
+        }
     }
 
     pub fn on_sync(&mut self, event: &SyncEvent, cx: &mut Context<Self>) {

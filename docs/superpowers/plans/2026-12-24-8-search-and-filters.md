@@ -315,7 +315,7 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 
 - [x] **Step 3: Build it. Step 4: Try it on Windows** on boards 7, 10 and 11 and in "All work", with a custom field of each kind. **Commit:** `feat: filter on every field`. Set F072 and F128 to `done`.
 
-Done on boards 7, 10 and 11. "All work" isn't there yet, so `types_and_statuses_follow_the_space`, `switch` and F072 come with B58. The same goes for `board_panel` on the backlog, with B48 and B50.
+Done on boards 7, 10 and 11. "All work" isn't there yet, so `types_and_statuses_follow_the_space`, `switch` and F072 come with B58. The backlog filters on every field since B48, and `board_panel` there comes with B50.
 
 Good to know:
 

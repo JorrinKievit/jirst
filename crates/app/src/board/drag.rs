@@ -22,6 +22,7 @@ use jirst_core::{
     edits::{self, Transition},
     facts::{Facts, Index},
     jql::Names,
+    rank,
 };
 
 use super::{
@@ -288,34 +289,6 @@ fn slot(ids: &[u64], bounds: impl Fn(u64) -> Option<Bounds<Pixels>>, y: Pixels) 
         }
     }
     last
-}
-
-/// The place between the cards before and after `at`. Only those that `counts` decide a place.
-/// `items` are those that go there. `None` when they are there already, next to each other.
-fn between(
-    ids: &[u64],
-    at: usize,
-    items: &HashSet<u64>,
-    counts: impl Fn(u64) -> bool,
-) -> Option<edits::Place> {
-    let counts = |id: &&u64| !items.contains(id) && counts(**id);
-    let around = |at: usize| {
-        let above = ids[..at].iter().rev().find(counts).copied();
-        (above, ids[at..].iter().find(counts).copied())
-    };
-    let was = ids.iter().position(|id| items.contains(id));
-    let was = was.filter(|was| {
-        let together = ids[*was..].iter().take_while(|id| items.contains(id));
-        together.count() == items.len()
-    });
-    if was.is_some_and(|was| around(was) == around(at)) {
-        return None;
-    }
-    match around(at) {
-        (_, Some(below)) => Some(edits::Place::Before(below)),
-        (Some(above), None) => Some(edits::Place::After(above)),
-        (None, None) => None,
-    }
 }
 
 fn is_subtask(item: &Facts, names: &Names) -> bool {
@@ -864,7 +837,7 @@ impl BoardArea {
             let all = all.reduce(|a, b| a.union(&b));
             let is_between = board.is_ranked && all.is_some_and(|all| all.contains(&at));
             let slot = slot(siblings, bounds, at.y).filter(|_| is_between);
-            let place = slot.and_then(|slot| between(siblings, slot, &hand.all, ranks));
+            let place = slot.and_then(|slot| rank::place(siblings, slot, &hand.all, ranks));
             return Some(Aim {
                 lane,
                 column,
@@ -893,7 +866,7 @@ impl BoardArea {
             let ids: Vec<u64> = cards.iter().map(|card| card.id).collect();
             let bounds = |id: u64| drawn.cards.get(&id).copied();
             let slot = slot(&ids, bounds, at.y);
-            place = slot.and_then(|slot| between(&ids, slot, &hand.all, ranks));
+            place = slot.and_then(|slot| rank::place(&ids, slot, &hand.all, ranks));
         }
         let bounds = |id: u64| drawn.cards.get(&id).copied();
         Some(Aim {
@@ -1097,7 +1070,7 @@ impl BoardArea {
             End::Top => 0,
             End::Bottom => ids.len(),
         };
-        between(&ids, at, &HashSet::from([item]), ranks)
+        rank::place(&ids, at, &HashSet::from([item]), ranks)
     }
 
     /// Moves a work item to one end of its column.
@@ -1525,32 +1498,6 @@ fn hint(text: SharedString, cx: &Context<BoardArea>) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn place_between_cards() {
-        use edits::Place::{After, Before};
-        let ids = [1, 2, 3];
-        let all = |_| true;
-        let one = |id| HashSet::from([id]);
-        assert_eq!(between(&ids, 0, &one(9), all), Some(Before(1)));
-        assert_eq!(between(&ids, 3, &one(9), all), Some(After(3)));
-        assert_eq!(between(&[], 0, &one(9), all), None);
-        // On both sides of itself it stays where it is.
-        assert_eq!(between(&ids, 1, &one(2), all), None);
-        assert_eq!(between(&ids, 2, &one(2), all), None);
-        assert_eq!(between(&ids, 0, &one(2), all), Some(Before(1)));
-        // 2 is a sub-task, which says nothing about the place of another card.
-        assert_eq!(between(&ids, 1, &one(9), |id| id != 2), Some(Before(3)));
-        assert_eq!(between(&ids, 2, &one(1), |id| id != 2), None);
-        assert_eq!(between(&[1, 2], 2, &one(9), |id| id != 2), Some(After(1)));
-        // Several that are next to each other stay too, and others come together.
-        let two = |a, b| HashSet::from([a, b]);
-        let ids = [1, 2, 3, 4];
-        assert_eq!(between(&ids, 2, &two(2, 3), all), None);
-        assert_eq!(between(&ids, 2, &two(2, 4), all), Some(Before(3)));
-        assert_eq!(between(&ids, 4, &two(1, 2), all), Some(After(4)));
-        assert_eq!(between(&ids, 1, &two(1, 9), all), Some(Before(2)));
-    }
 
     #[test]
     fn pulls_harder_at_the_edge() {

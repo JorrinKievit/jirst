@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    ask::SprintChoice,
     board::{CardColour, Sprint},
     edits::{Change, LinkEnd, OWN, Step},
     facts::{Fact, Facts, Index, Named},
@@ -562,8 +561,8 @@ impl DragFrom<'_> {
         }
         let there = open.iter().filter_map(|it| Some((days(it)?, it)));
         let (_, to) = there.min_by_key(|(days, it)| (*days, it.id))?;
-        let from = now.map_or(Value::Null, in_work_item);
-        Some(self.step(item, field, from, in_work_item(to)))
+        let from = now.map_or(Value::Null, Sprint::in_work_item);
+        Some(self.step(item, field, from, to.in_work_item()))
     }
 
     fn step(&self, item: &Facts, field: &str, from: Value, to: Value) -> Step {
@@ -578,16 +577,4 @@ impl DragFrom<'_> {
             after: Vec::new(),
         }
     }
-}
-
-/// A sprint the way a work item has it.
-fn in_work_item(sprint: &Sprint) -> Value {
-    let choice = SprintChoice {
-        id: sprint.id,
-        name: sprint.name.clone(),
-        active: sprint.active,
-        board: String::new(),
-        board_id: sprint.board,
-    };
-    choice.json()
 }

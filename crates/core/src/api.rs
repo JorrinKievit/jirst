@@ -529,7 +529,18 @@ impl Client {
         jql: &str,
         next: Option<&str>,
     ) -> Result<(Vec<u64>, Option<String>), ApiError> {
-        let path = format!("/rest/software/1.0/board/{board_id}/issue");
+        self.items_in(board_id, "issue", jql, next)
+    }
+
+    /// The same for a list of the board, such as `backlog` or `sprint/5/issue`.
+    pub fn items_in(
+        &self,
+        board_id: &str,
+        part: &str,
+        jql: &str,
+        next: Option<&str>,
+    ) -> Result<(Vec<u64>, Option<String>), ApiError> {
+        let path = format!("/rest/software/1.0/board/{board_id}/{part}");
         let mut query = vec![("fields", "id"), ("maxResults", "5000")];
         query.extend((!jql.is_empty()).then_some(("jql", jql)));
         query.extend(next.map(|token| ("nextPageToken", token)));

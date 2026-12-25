@@ -24,10 +24,25 @@ fn sprints<'n>(settings: &BoardSettings, names: &'n Names) -> Option<&'n str> {
     field.filter(|_| settings.kind.has_sprints())
 }
 
+fn active(settings: &BoardSettings) -> Vec<u64> {
+    settings.active_sprints().map(|it| it.id).collect()
+}
+
 impl Filters {
     /// Every field that is filtered on.
     pub fn fields(
         &self,
+        settings: &BoardSettings,
+        index: &Index,
+        names: &Names,
+    ) -> Vec<FieldFilter> {
+        self.fields_with(&active(settings), settings, index, names)
+    }
+
+    /// The same, with the sprints that count.
+    pub(crate) fn fields_with(
+        &self,
+        open: &[u64],
         settings: &BoardSettings,
         index: &Index,
         names: &Names,
@@ -64,9 +79,8 @@ impl Filters {
         });
         add("issuetype", work_types.collect());
         if let Some(field) = sprints(settings, names) {
-            let active = settings.active_sprints();
-            let chosen = active.filter(|it| self.sprints.contains(&it.id));
-            let chosen = chosen.map(|it| Some(it.id.to_string().into()));
+            let chosen = open.iter().filter(|id| self.sprints.contains(id));
+            let chosen = chosen.map(|id| Some(id.to_string().into()));
             add(field, named(field, chosen.collect()));
         }
         all.extend(self.more.iter().cloned());
@@ -142,35 +156,53 @@ impl Board {
         index: &Index,
         names: &Names,
     ) -> Vec<Found> {
-        let of_parent = is_of_parent(field, names);
-        let about = |item| match of_parent {
-            true => holder(item, index, names),
-            false => item,
-        };
-        let items = self.items.iter().filter_map(|id| index.item(*id));
-        let mut all = options(field, items.map(about), chosen, names, index);
-        if field == "parent" {
-            for parent in all.iter_mut().filter_map(|it| it.choice.as_mut()) {
-                name_parent(parent, index);
-            }
-            all.sort_by_cached_key(|it| {
-                let name = it.choice.as_ref().map(|it| it.name.to_lowercase());
-                (name.is_none(), name)
-            });
-        }
-        if sprints(settings, names) == Some(field) {
-            // Every card is in an active one. The others are those it was in before.
-            let active: Vec<String> = settings
-                .active_sprints()
-                .map(|it| it.id.to_string())
-                .collect();
-            all.retain(|it| {
-                let choice = it.choice.as_ref();
-                choice.is_some_and(|it| it.ids.iter().any(|id| active.contains(id)))
-            });
-        }
-        all
+        options_for(
+            &self.items,
+            &active(settings),
+            field,
+            chosen,
+            settings,
+            index,
+            names,
+        )
     }
+}
+
+/// The same for the work items of a board or its backlog, with the sprints that count there.
+pub(crate) fn options_for(
+    items: &[u64],
+    open: &[u64],
+    field: &str,
+    chosen: Option<&Test>,
+    settings: &BoardSettings,
+    index: &Index,
+    names: &Names,
+) -> Vec<Found> {
+    let of_parent = is_of_parent(field, names);
+    let about = |item| match of_parent {
+        true => holder(item, index, names),
+        false => item,
+    };
+    let items = items.iter().filter_map(|id| index.item(*id));
+    let mut all = options(field, items.map(about), chosen, names, index);
+    if field == "parent" {
+        for parent in all.iter_mut().filter_map(|it| it.choice.as_mut()) {
+            name_parent(parent, index);
+        }
+        all.sort_by_cached_key(|it| {
+            let name = it.choice.as_ref().map(|it| it.name.to_lowercase());
+            (name.is_none(), name)
+        });
+    }
+    if sprints(settings, names) == Some(field) {
+        // Every work item is in one of these or in none. The others are those it was in before.
+        let open: Vec<String> = open.iter().map(u64::to_string).collect();
+        all.retain(|it| {
+            let choice = it.choice.as_ref();
+            choice.is_some_and(|it| it.ids.iter().any(|id| open.contains(id)))
+        });
+    }
+    all
 }
 
 /// The work item that says which sprint and epic this one is in.

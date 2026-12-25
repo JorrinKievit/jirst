@@ -285,7 +285,7 @@ pub fn last_column(columns: &[Column]) -> &[String];                            
 
 ### Task 3: What is in a backlog (B48)
 
-**Files:** Create `crates/core/src/backlog.rs`. Modify `crates/core/src/board.rs`, `crates/core/src/{fake_jira,lib}.rs`
+**Files:** Create `crates/core/src/backlog.rs`, `crates/core/src/backlog/tests.rs`. Modify `crates/core/src/{board,rank,api,lib}.rs`, `crates/core/examples/compare_jql.rs`
 
 **With B46:** `drop_on_a_team_board`.
 
@@ -294,16 +294,18 @@ pub fn last_column(columns: &[Column]) -> &[String];                            
 - Produces:
 
 ```rust
-pub struct Filters { /* as before */ pub versions: Vec<Option<String>> }          // None: "No version"
 pub struct BoardView { /* as before */ pub backlog: BacklogView }
 pub struct BacklogView { pub collapsed: Vec<ListKind>, pub compact: bool, pub hidden: Vec<RowField>, pub fields: Vec<String> /* at most 3 */, pub panel: Option<SidePanel>, pub open_parents: Vec<u64> }
 pub enum RowField { WorkType, Key, Version, Epic, Status, Priority, Assignee, Estimate, DueDate }
 pub enum SidePanel { Epics, Versions }
+pub fn has_backlog(settings: &BoardSettings) -> bool;                            // whether the tab is there
 pub fn build(settings: &BoardSettings, view: &BoardView, index: &Index, names: &Names, answers: &Answers, now: DateTime<Utc>) -> BacklogPage;
 pub struct BacklogPage { pub lists: Vec<List>, pub epics: Vec<Group>, pub versions: Vec<Group>, pub options: FilterOptions,
-    pub notes: Vec<Note>, pub asks: Vec<String>, pub spaces: Vec<String> }
+    pub items: Vec<u64>, pub notes: Vec<Note>, pub asks: Vec<String>, pub spaces: Vec<String>,
+    pub estimate: Option<String> /* the field of the sums; time is in seconds */, pub is_ranked: bool }
+impl BacklogPage { pub fn options_for(..) -> Vec<Found>; pub fn filtered(..) -> Vec<FieldFilter>; }  // as `Board::options_for` and `Filters::fields`, with every open sprint
 pub enum ListKind { Sprint(u64), Column /* kanban: the second column */, Board, Backlog }
-pub struct List { pub kind: ListKind, pub name: String, pub rows: Vec<Row>, pub total: usize, pub shown: usize,
+pub struct List { pub kind: ListKind, pub name: String, pub rows: Vec<Row>, pub all: Vec<u64> /* also what a filter hides */, pub total: usize, pub shown: usize,
     pub elsewhere: usize /* in this sprint, but not in the board's filter */, pub sums: Sums, pub people: Vec<Load> }
 pub struct Sums { pub to_do: f64, pub in_progress: f64, pub done: f64, pub without: usize /* work items without an estimate */ }
 pub struct Load { pub person: Option<Named>, pub items: usize, pub estimate: f64 }
@@ -311,18 +313,25 @@ pub struct Row { pub id: u64, pub subtasks: Vec<u64>, pub face: Face }
 pub struct Group { pub id: Option<String> /* None: "No epic", "No version" */, pub name: String, pub colour: Option<String>, pub counts: [usize; 3], pub sums: Sums }
 pub enum Spot { Top, Bottom, Before(u64), After(u64) }
 /// What dropping these work items here means, as steps for `add_chain`. Statuses come back apart, because they can ask for a form.
-pub fn drop(page: &BacklogPage, settings: &BoardSettings, items: &[u64], list: &ListKind, spot: Spot) -> Dropped;
+pub fn drop(page: &BacklogPage, settings: &BoardSettings, index: &Index, names: &Names, items: &[u64], list: &ListKind, spot: Spot) -> Dropped;
 pub struct Dropped { pub steps: Vec<Step>, pub to_status: Vec<(u64, Vec<String>)> }  // the statuses of the column, first choice first
+// rank.rs, moved out of the app: the place next to a row, and the changes that rank work items there
+pub fn place(ids: &[u64], at: usize, items: &HashSet<u64>, counts: impl Fn(u64) -> bool) -> Option<Place>;
+pub fn changes(field: &str, items: &[u64], place: Place, index: &Index) -> Option<Vec<(u64, Change)>>;
 ```
 
-- [ ] **Step 1: Write the failing tests**
+Versions have no list of their own in `Filters`: they are one of the fields in `Filters::more` of plan 8 task 4. A click on a version in task 7 uses `Filters::set` with the field `fixVersions`.
+
+The sums are of the rows that show. The people in a sprint, and the counts of epics and versions, don't follow the filters. An epic is done when "Epic Status" says so, and in a team-managed space when its status is done. Dropped sub-tasks follow their parent, so alone they only get another status, on a kanban board.
+
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
 | `scrum_lists` | active sprints, future sprints in Jira's order, then the backlog; a sprint shows finished work, the backlog doesn't |
 | `rules_of_the_help_page` | not in the backlog: sub-tasks, epics, a status without a column, a status of the last column that has any, work in an open sprint. In it: work of only closed sprints |
 | `kanban_lists` | the second column under its own name, then the backlog; a sub-task in another list than its parent is a row of its own |
-| `kanban_without_backlog` | no page: the tab isn't there |
+| `kanban_without_backlog` | no lists, and `has_backlog` says that the tab isn't there |
 | `team_without_sprints` | `Backlog::Items` gives "Board" and "Backlog"; `Backlog::Unknown` gives no lists and `BacklogUnknown` |
 | `filters_work_the_same` | the filters of the board count here too, with versions; a list says "3 of 8" |
 | `sums` | per status category; `elsewhere` isn't counted; a time estimate counts in seconds; without an estimate field there are none |
@@ -337,11 +346,15 @@ pub struct Dropped { pub steps: Vec<Step>, pub to_status: Vec<(u64, Vec<String>)
 | `old_view_still_loads` | `BoardView` and `Filters` from before this block |
 | `ten_thousand_in_time` | ignored test in release: under 20 ms |
 
-- [ ] **Step 2: Implement.** Take the part of `board::build` that finds, filters and notes work items out into a function that both use. The tests of plan 2 stay as they are and stay green.
+The 20 ms of `ten_thousand_in_time` isn't shown yet. On 2026-12-25 the computer was busy, with a load of 20 to 36: the backlog took 85 to 127 ms and the board, in `big_board_in_time`, 73 to 106 ms. Measure both again on a quiet computer at the end of the part.
 
-- [ ] **Step 3: Compare with Jira.** Add to `compare_jql.rs`: for boards 3, 7, 9, 10 and 11, the backlog and each open sprint before filtering equal the ids of `/rest/software/1.0/board/{id}/backlog` and `/rest/software/1.0/board/{id}/sprint/{sprint}/issue`, after leaving out sub-tasks and epics.
+- [x] **Step 2: Implement.** Take the part of `board::build` that finds, filters and notes work items out into a function that both use. The tests of plan 2 stay as they are and stay green.
 
-- [ ] **Step 4: Run all tests. Commit:** `feat: backlog contents`.
+- [x] **Step 3: Compare with Jira.** Add to `compare_jql.rs`: for boards 3, 7, 9, 10 and 11, the backlog and each open sprint before filtering equal the ids of `/rest/software/1.0/board/{id}/backlog` and `/rest/software/1.0/board/{id}/sprint/{sprint}/issue`, after leaving out sub-tasks and epics.
+
+  Done on 2026-12-25: on these five boards, and on 4, 14 and 19 to 22, every list is the same, in the same order. The test site has no kanban board with a backlog, and Jira gives an error for the one of board 18, so those are tested with made-up work items only.
+
+- [x] **Step 4: Run all tests. Commit:** `feat: backlog contents`.
 
 ---
 

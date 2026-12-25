@@ -14,26 +14,26 @@ use crate::{
     sync::choose_spaces,
 };
 
-const TO_DO: u64 = 1;
-const DOING: u64 = 2;
-const DONE: u64 = 3;
-const NOWHERE: u64 = 4;
-const EPIC: u64 = 10;
-const TASK: u64 = 11;
+pub(crate) const TO_DO: u64 = 1;
+pub(crate) const DOING: u64 = 2;
+pub(crate) const DONE: u64 = 3;
+pub(crate) const NOWHERE: u64 = 4;
+pub(crate) const EPIC: u64 = 10;
+pub(crate) const TASK: u64 = 11;
 const BUG: u64 = 12;
-const SUBTASK: u64 = 13;
+pub(crate) const SUBTASK: u64 = 13;
 const STORY: u64 = 14;
 
-const RANK: &str = "customfield_1";
-const SPRINT: &str = "customfield_2";
+pub(crate) const RANK: &str = "customfield_1";
+pub(crate) const SPRINT: &str = "customfield_2";
 const TEAM: &str = "customfield_3";
 
-fn now() -> DateTime<Utc> {
+pub(crate) fn now() -> DateTime<Utc> {
     "2026-12-24T12:00:00Z".parse().unwrap()
 }
 
 /// A made-up work item, ranked by its id. `fields` adds to it or replaces.
-fn item(id: u64, status: u64, kind: u64, fields: Value) -> WorkItem {
+pub(crate) fn item(id: u64, status: u64, kind: u64, fields: Value) -> WorkItem {
     let mut all = json!({
         "summary": format!("Work item {id}"),
         "status": {"id": status.to_string(), "name": "x"},
@@ -55,11 +55,11 @@ fn item(id: u64, status: u64, kind: u64, fields: Value) -> WorkItem {
     }
 }
 
-fn parent(id: u64) -> Value {
+pub(crate) fn parent(id: u64) -> Value {
     json!({"parent": {"id": id.to_string(), "key": format!("AB-{id}")}})
 }
 
-fn person(id: &str) -> Value {
+pub(crate) fn person(id: &str) -> Value {
     json!({"assignee": {"accountId": id, "displayName": format!("Person {id}")}})
 }
 
@@ -67,7 +67,7 @@ fn in_sprint(id: u64) -> Value {
     json!({SPRINT: [{"id": id, "name": "Sprint", "state": "active", "boardId": 3}]})
 }
 
-fn and(mut a: Value, b: Value) -> Value {
+pub(crate) fn and(mut a: Value, b: Value) -> Value {
     let more = b.as_object().unwrap().clone();
     a.as_object_mut().unwrap().extend(more);
     a
@@ -152,18 +152,18 @@ fn store_at(dir: &Path) -> Store {
     store
 }
 
-struct Setup {
-    settings: BoardSettings,
-    view: BoardView,
-    answers: Answers,
-    store: Store,
-    index: Index,
-    names: Names,
+pub(crate) struct Setup {
+    pub settings: BoardSettings,
+    pub view: BoardView,
+    pub answers: Answers,
+    pub store: Store,
+    pub index: Index,
+    pub names: Names,
     _dir: TempDir,
 }
 
 /// A kanban board without a backlog, with the columns To Do, In Progress and Done.
-fn setup(items: Vec<WorkItem>) -> Setup {
+pub(crate) fn setup(items: Vec<WorkItem>) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let mut store = store_at(dir.path());
     store.save_work_items(&items).unwrap();
@@ -218,7 +218,7 @@ impl Setup {
         show(&self.build())
     }
 
-    fn answer(&mut self, jql: &str, ids: &[u64]) {
+    pub fn answer(&mut self, jql: &str, ids: &[u64]) {
         let (ids, at) = (ids.to_vec(), now());
         self.answers.0.insert(jql.into(), Answer::Ids { ids, at });
     }

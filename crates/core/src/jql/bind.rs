@@ -268,6 +268,12 @@ impl Names {
         Some(self.sprints.by_id(sprint)?.json["state"] == "closed")
     }
 
+    /// One of the list of sprints.
+    pub(crate) fn sprint(&self, id: &str) -> Option<Sprint> {
+        let sprint = self.sprints.by_id(id)?;
+        Sprint::of(&sprint.id, &sprint.shown, &sprint.json)
+    }
+
     /// All that Jirst knows, with whether they are over: first the closed ones, then the active and
     /// the future ones, each by their start. The list itself is in the order in which sync found
     /// them.
@@ -296,6 +302,19 @@ impl Names {
         let all = self.versions.all.iter();
         let here = move |it: &&Thing| id_in(&it.json["projectId"]).as_deref() == Some(space);
         all.filter(here).map(|it| (&*it.id, &it.json))
+    }
+
+    /// The versions that are still to come, with the ids of their spaces, in Jira's order.
+    pub(crate) fn unreleased(&self) -> impl Iterator<Item = (&str, &str, String)> {
+        let all = self.versions.all.iter();
+        all.filter(|it| it.json["released"] != true && it.json["archived"] != true)
+            .filter_map(|it| Some((&*it.id, &*it.shown, id_in(&it.json["projectId"])?)))
+    }
+
+    /// Whether the space with this id has its own work types and fields.
+    pub(crate) fn is_team_managed(&self, space: &str) -> bool {
+        let space = self.spaces.by_id(space);
+        space.is_some_and(|space| space.json["simplified"] == true)
     }
 
     /// The first day of a week on this site. Monday while it isn't known.

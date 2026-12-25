@@ -2,7 +2,7 @@
 //! cards that follow from those and the local copy.
 
 pub(crate) mod face;
-mod filters;
+pub(crate) mod filters;
 pub(crate) mod refresh;
 pub(crate) mod time_in_column;
 
@@ -16,6 +16,8 @@ use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::{
+    ask::SprintChoice,
+    backlog::BacklogView,
     edits::Transition,
     facts::{Basics, Fact, Facts, Index, Named, time},
     jql::{Bound, Names, NotLocal, WorkType, parse, write},
@@ -108,6 +110,18 @@ impl Sprint {
             completed: at("completeDate"),
         })
     }
+
+    /// As a work item has it, for a [`Change::Field`](crate::edits::Change::Field).
+    pub(crate) fn in_work_item(&self) -> Value {
+        let choice = SprintChoice {
+            id: self.id,
+            name: self.name.clone(),
+            active: self.active,
+            board: String::new(),
+            board_id: self.board,
+        };
+        choice.json()
+    }
 }
 
 fn yes() -> bool {
@@ -159,7 +173,7 @@ impl BoardSettings {
 }
 
 /// So a view of another version of Jirst loses only what this one can't read.
-fn or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
+pub(crate) fn or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
     from: D,
 ) -> Result<T, D::Error> {
     let value = serde_json::Value::deserialize(from)?;
@@ -212,6 +226,8 @@ pub struct BoardView {
     pub covers: bool,
     #[serde(deserialize_with = "or_yes")]
     pub development: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub backlog: BacklogView,
 }
 
 /// What a card has shows, until someone turns it off.
@@ -233,6 +249,7 @@ impl Default for BoardView {
             links: true,
             covers: true,
             development: true,
+            backlog: BacklogView::default(),
         }
     }
 }
@@ -600,7 +617,7 @@ pub enum Note {
 }
 
 /// The work items that a query finds.
-enum Found<'a> {
+pub(crate) enum Found<'a> {
     Here(Bound),
     AtJira(&'a [u64], HashSet<u64>),
 }
@@ -615,7 +632,7 @@ impl Found<'_> {
 }
 
 /// Answers the queries of a board, and keeps what there is to say about that.
-struct Queries<'a> {
+pub(crate) struct Queries<'a> {
     index: &'a Index,
     names: &'a Names,
     answers: &'a Answers,
@@ -627,7 +644,7 @@ struct Queries<'a> {
 }
 
 impl<'a> Queries<'a> {
-    fn new(
+    pub fn new(
         index: &'a Index,
         names: &'a Names,
         answers: &'a Answers,
@@ -646,7 +663,7 @@ impl<'a> Queries<'a> {
     }
 
     /// What the filter of the board finds, in its order. `None` while there is no answer.
-    fn filter(&mut self, settings: &BoardSettings, is_ranked: bool) -> Option<Vec<&'a Facts>> {
+    pub fn filter(&mut self, settings: &BoardSettings, is_ranked: bool) -> Option<Vec<&'a Facts>> {
         let index = self.index;
         Some(match self.run("", settings.filter.as_deref())? {
             Found::Here(bound) => {
@@ -663,6 +680,35 @@ impl<'a> Queries<'a> {
                 found
             }
         })
+    }
+
+    /// Everything there is to say, and the queries for Jira.
+    pub fn finish(
+        self,
+        settings: &BoardSettings,
+        epics_left_out: usize,
+    ) -> (Vec<Note>, Vec<String>) {
+        let names = self.names;
+        let mut notes = self.notes;
+        if settings.backlog == Backlog::Unknown {
+            notes.push(Note::BacklogUnknown);
+        }
+        if epics_left_out > 0 {
+            let count = epics_left_out;
+            notes.push(Note::EpicsLeftOut { count });
+        }
+        if names.only_some_spaces() {
+            notes.push(Note::OnlyCopiedSpaces);
+        }
+        if !self.not_copied.is_empty() {
+            let count = self.not_copied.len();
+            notes.push(Note::NotCopied { count });
+        }
+        let fields = self.custom_fields.iter().map(|id| names.field_name(id));
+        let mut fields: Vec<String> = fields.map(String::from).collect();
+        fields.sort();
+        notes.extend(fields.into_iter().map(|field| Note::HiddenValues { field }));
+        (notes, self.asks)
     }
 
     /// `None` while there is no answer. `ask` is what Jira's answer is stored under.
@@ -717,9 +763,9 @@ impl<'a> Queries<'a> {
 
 /// Something with an id, such as a person or a priority.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Ref<'a> {
-    id: &'a str,
-    name: &'a str,
+pub(crate) struct Ref<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
 }
 
 impl<'a> From<&'a Named> for Ref<'a> {
@@ -733,17 +779,18 @@ impl<'a> From<&'a Named> for Ref<'a> {
 
 /// All that a board needs to know about a work item. Reading each one once is several times
 /// faster than looking things up at every step.
-struct Seen<'a> {
-    item: &'a Facts,
-    subtask: bool,
-    column: Option<usize>,
+pub(crate) struct Seen<'a> {
+    pub item: &'a Facts,
+    pub subtask: bool,
+    pub is_epic: bool,
+    pub column: Option<usize>,
     /// Finished so long ago that it doesn't show.
-    old: bool,
+    pub old: bool,
     parent: Option<Ref<'a>>,
     /// The parent that filters and swimlanes go by. For a sub-task that is the epic of its story.
-    epic: Option<Ref<'a>>,
+    pub epic: Option<Ref<'a>>,
     work_type: Option<Ref<'a>>,
-    assignee: Option<Ref<'a>>,
+    pub assignee: Option<Ref<'a>>,
     labels: &'a [Named],
     /// Whether the filters of this person let it through.
     accepted: bool,
@@ -753,15 +800,25 @@ struct Seen<'a> {
 }
 
 impl Seen<'_> {
-    fn parent_id(&self) -> Option<u64> {
+    pub fn parent_id(&self) -> Option<u64> {
         self.parent?.id.parse().ok()
     }
 }
 
-struct Draft<'a> {
-    card: Seen<'a>,
-    column: usize,
-    subtasks: Vec<Seen<'a>>,
+pub(crate) struct Draft<'a> {
+    pub card: Seen<'a>,
+    pub column: usize,
+    pub subtasks: Vec<Seen<'a>>,
+}
+
+impl Draft<'_> {
+    /// Someone who finds a card wants all of it, and otherwise only what matches.
+    pub fn is_let_through(&mut self) -> bool {
+        self.card.accepted || {
+            self.subtasks.retain(|subtask| subtask.accepted);
+            !self.subtasks.is_empty()
+        }
+    }
 }
 
 /// Whether the cards are in the order that people give them, and not in one of the filter.
@@ -903,7 +960,7 @@ pub fn build(
     let mut queries = Queries::new(index, names, answers, now);
     let is_ranked = is_ranked(settings, answers, index, names, now);
     let found = queries.filter(settings, is_ranked).unwrap_or_default();
-    let mut reader = Reader::new(settings, view, index, names, &mut queries);
+    let mut reader = Reader::new(settings, view, index, names, &mut queries, true);
     let seen: Vec<Seen> = found.iter().filter_map(|item| reader.read(item)).collect();
     let mut spaces: Vec<String> = reader.spaces.iter().map(|id| id.to_string()).collect();
     spaces.sort();
@@ -921,9 +978,7 @@ pub fn build(
     let (mut cards, hidden_done) = cards(seen, in_parent);
     let options = options(&cards, &view.filters, index);
     let people = people(&cards, names);
-    let items = cards.iter();
-    let items = items.flat_map(|it| it.subtasks.iter().chain([&it.card]));
-    let items = items.map(|it| it.item.id).collect();
+    let items = items_in(&cards);
     if stories {
         // A story with sub-tasks on the board is the title of their lane.
         let subtasks = cards.iter().filter(|it| it.card.subtask);
@@ -933,17 +988,12 @@ pub fn build(
     for card in &cards {
         columns[card.column].total += 1;
     }
-    cards.retain_mut(|Draft { card, subtasks, .. }| {
-        // Someone who finds a card wants all of it, and otherwise only what matches.
-        if card.accepted {
-            return true;
-        }
-        if stories && card.subtask {
-            let story = card.parent_id().and_then(|id| index.item(id));
+    cards.retain_mut(|it| {
+        if stories && it.card.subtask && !it.card.accepted {
+            let story = it.card.parent_id().and_then(|id| index.item(id));
             return story.is_some_and(|story| reader.accepts(story));
         }
-        subtasks.retain(|subtask| subtask.accepted);
-        !subtasks.is_empty()
+        it.is_let_through()
     });
     for card in &cards {
         columns[card.column].shown += 1;
@@ -961,31 +1011,7 @@ pub fn build(
     let lanes = lanes(cards, settings, view, index, names, &faces);
 
     let epics_left_out = reader.epics_left_out;
-    let Queries {
-        mut notes,
-        asks,
-        not_copied,
-        custom_fields,
-        ..
-    } = queries;
-    if settings.backlog == Backlog::Unknown {
-        notes.push(Note::BacklogUnknown);
-    }
-    if epics_left_out > 0 {
-        let count = epics_left_out;
-        notes.push(Note::EpicsLeftOut { count });
-    }
-    if names.only_some_spaces() {
-        notes.push(Note::OnlyCopiedSpaces);
-    }
-    if !not_copied.is_empty() {
-        let count = not_copied.len();
-        notes.push(Note::NotCopied { count });
-    }
-    let fields = custom_fields.iter().map(|id| names.field_name(id));
-    let mut fields: Vec<String> = fields.map(String::from).collect();
-    fields.sort();
-    notes.extend(fields.into_iter().map(|field| Note::HiddenValues { field }));
+    let (notes, asks) = queries.finish(settings, epics_left_out);
     Board {
         columns,
         lanes,
@@ -1011,7 +1037,7 @@ fn head(column: &Column) -> ColumnHead {
 }
 
 /// Reads work items for one board and one person.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     index: &'a Index,
     work_types: HashMap<&'a str, WorkType<'a>>,
     done: HashSet<&'a str>,
@@ -1021,13 +1047,17 @@ struct Reader<'a> {
     sprints: Option<HashSet<String>>,
     sprint_field: &'a str,
     backlog: HashSet<u64>,
-    epics: bool,
+    /// Leaves out what is on neither the board nor its filter. Without it, epics and all other
+    /// sprints come too.
+    only_board: bool,
+    /// Whether epics are cards.
+    pub epics: bool,
     /// Whether that was a guess.
     guessed: bool,
     hide_before: Option<DateTime<Utc>>,
     filters: &'a Filters,
     text: String,
-    /// The chosen sprints that are active.
+    /// The chosen sprints that are active, or open in a backlog.
     chosen_sprints: Vec<String>,
     custom: Vec<Found<'a>>,
     /// Those that Jirst answers itself, and whether they look at the parent of a sub-task.
@@ -1040,17 +1070,18 @@ struct Reader<'a> {
     known_colours: HashMap<&'a str, CardColour>,
     colour_queries: Vec<(CardColour, Found<'a>)>,
     names: &'a Names,
-    spaces: HashSet<&'a str>,
+    pub spaces: HashSet<&'a str>,
     epics_left_out: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(
+    pub fn new(
         settings: &'a BoardSettings,
         view: &'a BoardView,
         index: &'a Index,
         names: &'a Names,
         queries: &mut Queries<'a>,
+        only_board: bool,
     ) -> Reader<'a> {
         let mut run = |jql: &str| queries.run(jql, Some(jql));
         let sub_filter = settings.sub_filter.as_deref().and_then(&mut run);
@@ -1105,7 +1136,10 @@ impl<'a> Reader<'a> {
         let active = || settings.active_sprints().map(|sprint| sprint.id);
         let sprints = settings.kind.has_sprints();
         let sprints = sprints.then(|| active().map(|id| id.to_string()).collect());
-        let chosen_sprints = active().filter(|id| filters.sprints.contains(id));
+        let chosen_sprints = filters.sprints.iter().filter(|id| match only_board {
+            true => active().any(|sprint| sprint == **id),
+            false => names.is_closed(&id.to_string()) == Some(false),
+        });
         // Jira has a setting for this, and doesn't share it. With a backlog, epics are in a
         // panel next to it.
         let (epics, guessed) = match (settings.kind, view.epics, &settings.backlog) {
@@ -1132,6 +1166,7 @@ impl<'a> Reader<'a> {
                 Backlog::Items(ids) => ids.iter().copied().collect(),
                 _ => HashSet::new(),
             },
+            only_board,
             epics,
             guessed,
             filters,
@@ -1152,7 +1187,7 @@ impl<'a> Reader<'a> {
     }
 
     /// `None` when it isn't on the board.
-    fn read(&mut self, item: &'a Facts) -> Option<Seen<'a>> {
+    pub fn read(&mut self, item: &'a Facts) -> Option<Seen<'a>> {
         let Basics {
             assignee,
             issuetype,
@@ -1176,8 +1211,9 @@ impl<'a> Reader<'a> {
             let mut its = holder.items(self.sprint_field).iter();
             its.any(|sprint| sprints.contains(&*sprint.id))
         };
-        if self.sprints.as_ref().is_some_and(|sprints| !is_in(sprints))
-            || self.backlog.contains(&holder.id)
+        if self.only_board
+            && (self.sprints.as_ref().is_some_and(|sprints| !is_in(sprints))
+                || self.backlog.contains(&holder.id))
             || self.sub_filter.as_ref().is_some_and(|it| !it.has(item))
         {
             return None;
@@ -1187,7 +1223,8 @@ impl<'a> Reader<'a> {
             updated.is_some_and(|updated| updated < before)
                 && status.is_some_and(|status| self.done.contains(&*status.id))
         });
-        if !self.epics && known.is_some_and(|it| it.is_epic) {
+        let is_epic = known.is_some_and(|it| it.is_epic);
+        if self.only_board && !self.epics && is_epic {
             self.epics_left_out += usize::from(self.guessed && column.is_some() && !old);
             return None;
         }
@@ -1195,6 +1232,7 @@ impl<'a> Reader<'a> {
         let mut seen = Seen {
             item,
             subtask,
+            is_epic,
             column,
             old,
             parent,
@@ -1342,8 +1380,15 @@ fn cards(seen: Vec<Seen>, in_parent: bool) -> (Vec<Draft>, usize) {
     (cards, hidden)
 }
 
+/// The ids of cards and their sub-tasks.
+pub(crate) fn items_in(cards: &[Draft]) -> Vec<u64> {
+    let all = cards.iter();
+    let all = all.flat_map(|it| it.subtasks.iter().chain([&it.card]));
+    all.map(|it| it.item.id).collect()
+}
+
 /// What to call a work item: its summary, or its key while it isn't copied.
-fn title<'a>(item: Ref<'a>, index: &'a Index) -> &'a str {
+pub(crate) fn title<'a>(item: Ref<'a>, index: &'a Index) -> &'a str {
     let facts = item.id.parse().ok().and_then(|id| index.item(id));
     match facts.and_then(|facts| facts.get("summary")) {
         Some(Fact::Text(summary)) => summary,
@@ -1351,7 +1396,11 @@ fn title<'a>(item: Ref<'a>, index: &'a Index) -> &'a str {
     }
 }
 
-fn options<'a>(cards: &[Draft<'a>], chosen: &'a Filters, index: &'a Index) -> FilterOptions {
+pub(crate) fn options<'a>(
+    cards: &[Draft<'a>],
+    chosen: &'a Filters,
+    index: &'a Index,
+) -> FilterOptions {
     /// Names by id.
     type Used<'a> = HashMap<Option<&'a str>, &'a str>;
     let (mut assignees, mut parents, mut labels) = (Used::new(), Used::new(), Used::new());
@@ -1541,4 +1590,4 @@ fn lane(about: Option<Ref>, by: Swimlanes, columns: usize, index: &Index) -> Lan
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

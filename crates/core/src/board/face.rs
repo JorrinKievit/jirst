@@ -108,6 +108,16 @@ pub fn fields_to_show(
     all
 }
 
+/// The field with the estimate that this board counts.
+pub(crate) fn estimate_field<'a>(settings: &'a BoardSettings, names: &'a Names) -> Option<&'a str> {
+    // A team-managed board doesn't tell, and its spaces all have the same field.
+    let of_team = || match settings.kind {
+        BoardKind::Team { .. } => names.field_of_type("jsw-story-points"),
+        _ => None,
+    };
+    settings.estimate.as_deref().or_else(of_team)
+}
+
 /// Gives the face of every card of one board.
 pub(crate) struct Faces<'a> {
     index: &'a Index,
@@ -148,13 +158,7 @@ impl<'a> Faces<'a> {
                 }
             })
             .collect();
-        // Such a board doesn't tell, and its spaces all have the same field.
-        let of_team = || match settings.kind {
-            BoardKind::Team { .. } => names.field_of_type("jsw-story-points"),
-            _ => None,
-        };
-        let estimate = settings.estimate.as_deref();
-        let estimate = estimate.or_else(of_team).filter(|_| view.estimate);
+        let estimate = estimate_field(settings, names).filter(|_| view.estimate);
         let development = names.field_of_type(FIELD_TYPE).filter(|_| view.development);
         let first = [Some("created"), estimate, names.flag_field(), development];
         let mut wanted = [None; 4 + MOST_FIELDS];

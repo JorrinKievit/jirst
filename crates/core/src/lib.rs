@@ -3,6 +3,7 @@
 pub mod adf;
 pub mod api;
 pub mod ask;
+pub mod backlog;
 pub mod board;
 pub mod details;
 pub mod development;

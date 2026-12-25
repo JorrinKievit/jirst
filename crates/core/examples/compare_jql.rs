@@ -1,6 +1,7 @@
 //! Copies a site to a temporary folder and compares our answers to JQL with Jira's, for the
 //! queries of the tests and for every saved filter, sub-filter and custom filter on the site.
-//! Also compares what each board starts from: the work items that its own filter finds.
+//! Also compares what each board starts from: the work items that its own filter finds. And what is
+//! in its backlog and open sprints.
 //! Only reads from Jira, and prints no Jira content.
 //!
 //! JIRST_SITE=example JIRST_EMAIL=me@example.com JIRST_TOKEN_FILE=token.txt \
@@ -11,7 +12,10 @@ use std::{collections::HashSet, env, error::Error, fs, thread, time::Duration};
 use chrono::Utc;
 use jirst_core::{
     api::{ApiError, Client},
-    board::{self, Answers, Backlog, BoardKind, BoardView, Column, HideDone, Subtasks},
+    backlog::{self, ListKind},
+    board::{
+        self, Answers, Backlog, BoardKind, BoardSettings, BoardView, Column, HideDone, Subtasks,
+    },
     facts::Index,
     jql::{self, Names},
     model::{Account, Credentials, RefKind, Token},
@@ -132,6 +136,9 @@ fn compare_boards(
         let Some(mut settings) = store.board_settings(&board.id)? else {
             continue;
         };
+        if settings.kind.has_sprints() {
+            wrong += compare_backlog(client, &settings, index, names)?;
+        }
         // One column with everything, and nothing that takes a card off the board.
         let statuses = store.references(RefKind::Status)?.into_iter();
         settings.columns = vec![Column {
@@ -158,15 +165,7 @@ fn compare_boards(
         }
         let ours = ours.lanes.iter().flat_map(|lane| &lane.cells[0]);
         let ours: Vec<u64> = ours.map(|card| card.id).collect();
-        let (mut theirs, mut next) = (Vec::new(), None::<String>);
-        loop {
-            let (page, more) = patiently(|| client.board_items(&board.id, "", next.as_deref()))?;
-            theirs.extend(page);
-            next = more;
-            if next.is_none() {
-                break;
-            }
-        }
+        let theirs = all_in(client, &board.id, "issue")?;
         let same = ours == theirs;
         wrong += usize::from(!same);
         let answer = if same { "the same" } else { "DIFFERENT" };
@@ -177,6 +176,58 @@ fn compare_boards(
         );
     }
     Ok(wrong)
+}
+
+/// How many lists of a backlog have other work items than in Jira.
+fn compare_backlog(
+    client: &Client,
+    settings: &BoardSettings,
+    index: &Index,
+    names: &Names,
+) -> Result<usize, Box<dyn Error>> {
+    let (view, answers) = (BoardView::default(), Answers::default());
+    let page = backlog::build(settings, &view, index, names, &answers, Utc::now());
+    if !page.asks.is_empty() {
+        println!("backlog of board {}: goes to Jira", settings.id);
+        return Ok(0);
+    }
+    let is_row = |id: &u64| {
+        let kind = index.item(*id).and_then(|item| item.first("issuetype"));
+        let kind = kind.and_then(|kind| names.work_type(&kind.id));
+        kind.is_none_or(|kind| !kind.is_subtask && !kind.is_epic)
+    };
+    let mut wrong = 0;
+    for list in &page.lists {
+        let (name, path) = match list.kind {
+            ListKind::Sprint(id) => (format!("sprint {id}"), format!("sprint/{id}/issue")),
+            _ => ("backlog".into(), "backlog".into()),
+        };
+        let mut theirs = all_in(client, &settings.id, &path)?;
+        theirs.retain(is_row);
+        let ours: Vec<u64> = list.rows.iter().map(|row| row.id).collect();
+        let answer = if ours == theirs {
+            "the same"
+        } else {
+            "DIFFERENT"
+        };
+        wrong += usize::from(ours != theirs);
+        let (board, ours, theirs) = (&settings.id, ours.len(), theirs.len());
+        println!("board {board}, {name}: {ours} here, {theirs} at Jira, {answer}");
+    }
+    Ok(wrong)
+}
+
+/// Everything in a list of a board, in Jira's order.
+fn all_in(client: &Client, board: &str, list: &str) -> Result<Vec<u64>, ApiError> {
+    let (mut all, mut next) = (Vec::new(), None::<String>);
+    loop {
+        let (page, more) = patiently(|| client.items_in(board, list, "", next.as_deref()))?;
+        all.extend(page);
+        next = more;
+        if next.is_none() {
+            return Ok(all);
+        }
+    }
 }
 
 fn queries(store: &Store, index: &Index, me: &Account) -> Result<Vec<Query>, Box<dyn Error>> {
