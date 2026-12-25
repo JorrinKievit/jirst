@@ -1,0 +1,847 @@
+{
+ "type": "doc",
+ "version": 1,
+ "content": [
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "The 00:15 boat to the island belongs to the evening before, but the app lists it a day late. See the "
+    },
+    {
+     "type": "text",
+     "text": "timetable of the harbour",
+     "marks": [
+      {
+       "type": "link",
+       "attrs": {
+        "href": "https://example.com/timetable"
+       }
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "text": "."
+    }
+   ]
+  },
+  {
+   "type": "heading",
+   "attrs": {
+    "level": 1
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "What happens"
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "Passengers with a ticket for Friday see "
+    },
+    {
+     "type": "text",
+     "text": "nothing",
+     "marks": [
+      {
+       "type": "strong"
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "text": " on Friday night and "
+    },
+    {
+     "type": "text",
+     "text": "think it was cancelled",
+     "marks": [
+      {
+       "type": "em"
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "text": ". "
+    },
+    {
+     "type": "mention",
+     "attrs": {
+      "id": "1",
+      "text": "@Noor Bakker"
+     }
+    },
+    {
+     "type": "text",
+     "text": " asked for this before "
+    },
+    {
+     "type": "date",
+     "attrs": {
+      "timestamp": "1766534400000"
+     }
+    },
+    {
+     "type": "text",
+     "text": ", and it is "
+    },
+    {
+     "type": "status",
+     "attrs": {
+      "text": "In progress",
+      "color": "blue"
+     }
+    },
+    {
+     "type": "text",
+     "text": "."
+    }
+   ]
+  },
+  {
+   "type": "orderedList",
+   "attrs": {
+    "order": 1
+   },
+   "content": [
+    {
+     "type": "listItem",
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "Open the app after 22:00"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "listItem",
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "Choose the island"
+        }
+       ]
+      },
+      {
+       "type": "orderedList",
+       "attrs": {
+        "order": 1
+       },
+       "content": [
+        {
+         "type": "listItem",
+         "content": [
+          {
+           "type": "paragraph",
+           "content": [
+            {
+             "type": "text",
+             "text": "Without a return ticket"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "type": "listItem",
+         "content": [
+          {
+           "type": "paragraph",
+           "content": [
+            {
+             "type": "text",
+             "text": "Or with one"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "listItem",
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "Look for the boat of 00:15"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "mediaSingle",
+   "content": [
+    {
+     "type": "media",
+     "attrs": {
+      "id": "ready",
+      "type": "file",
+      "alt": "Timetable of the harbour.png",
+      "width": 1200,
+      "height": 600
+     }
+    }
+   ]
+  },
+  {
+   "type": "heading",
+   "attrs": {
+    "level": 2
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "What it should do"
+    }
+   ]
+  },
+  {
+   "type": "bulletList",
+   "content": [
+    {
+     "type": "listItem",
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "Show the boat on the evening before"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "listItem",
+     "content": [
+      {
+       "type": "paragraph",
+       "content": [
+        {
+         "type": "text",
+         "text": "Keep the notation of the harbour: "
+        }
+       ]
+      },
+      {
+       "type": "bulletList",
+       "content": [
+        {
+         "type": "listItem",
+         "content": [
+          {
+           "type": "paragraph",
+           "content": [
+            {
+             "type": "text",
+             "text": "24:15",
+             "marks": [
+              {
+               "type": "code"
+              }
+             ]
+            },
+            {
+             "type": "text",
+             "text": " stays "
+            },
+            {
+             "type": "text",
+             "text": "24:15",
+             "marks": [
+              {
+               "type": "code"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "taskList",
+   "content": [
+    {
+     "type": "taskItem",
+     "attrs": {
+      "state": "DONE"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Read the sailing date from the timetable"
+      }
+     ]
+    },
+    {
+     "type": "taskItem",
+     "attrs": {
+      "state": "TODO"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Repair bookings made last week"
+      }
+     ]
+    },
+    {
+     "type": "taskList",
+     "content": [
+      {
+       "type": "taskItem",
+       "attrs": {
+        "state": "TODO"
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "Tell the people who already cancelled"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "decisionList",
+   "content": [
+    {
+     "type": "decisionItem",
+     "content": [
+      {
+       "type": "text",
+       "text": "A day ends when the last boat is in"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "codeBlock",
+   "attrs": {
+    "language": "rust"
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "fn sailing_day(time: Time) -> Date {\n\tif time.hour() >= 24 {\n\t\treturn time.date().yesterday();\n\t}\n\ttime.date()\n}"
+    }
+   ]
+  },
+  {
+   "type": "panel",
+   "attrs": {
+    "panelType": "info"
+   },
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "The harbour sends a new timetable every Monday."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "panel",
+   "attrs": {
+    "panelType": "note"
+   },
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Winter has other times."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "panel",
+   "attrs": {
+    "panelType": "tip"
+   },
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Test it with the boat of 31 December."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "panel",
+   "attrs": {
+    "panelType": "success"
+   },
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "The island agreed on this."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "panel",
+   "attrs": {
+    "panelType": "warning"
+   },
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Tickets sold before today keep the wrong day. "
+      },
+      {
+       "type": "text",
+       "text": "What to do",
+       "marks": [
+        {
+         "type": "link",
+         "attrs": {
+          "href": "https://example.com/what-to-do"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "panel",
+   "attrs": {
+    "panelType": "error"
+   },
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Never change a booking that was paid in cash."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "panel",
+   "attrs": {
+    "panelType": "custom",
+    "panelIconText": "📻",
+    "panelColor": "#DEEBFF"
+   },
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Ferry FM: ask before you publish."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "heading",
+   "attrs": {
+    "level": 3
+   },
+   "content": [
+    {
+     "type": "text",
+     "text": "Boats after midnight"
+    }
+   ]
+  },
+  {
+   "type": "table",
+   "attrs": {
+    "isNumberColumnEnabled": true
+   },
+   "content": [
+    {
+     "type": "tableRow",
+     "content": [
+      {
+       "type": "tableHeader",
+       "attrs": {},
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "Boat"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "tableHeader",
+       "attrs": {},
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "Leaves"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "tableHeader",
+       "attrs": {},
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "Shown on"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "tableRow",
+     "content": [
+      {
+       "type": "tableCell",
+       "attrs": {},
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "Seagull"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "tableCell",
+       "attrs": {},
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "24:15"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "tableCell",
+       "attrs": {},
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "Saturday"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "type": "tableRow",
+     "content": [
+      {
+       "type": "tableCell",
+       "attrs": {},
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "Heron"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "tableCell",
+       "attrs": {},
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "24:45"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "tableCell",
+       "attrs": {},
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "Saturday"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "blockquote",
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "Nobody on the island thinks that quarter past twelve is tomorrow."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "expand",
+   "attrs": {
+    "title": "What the harbour wrote"
+   },
+   "content": [
+    {
+     "type": "paragraph",
+     "content": [
+      {
+       "type": "text",
+       "text": "We count to 28:00, because the night belongs to the day before."
+      }
+     ]
+    },
+    {
+     "type": "bulletList",
+     "content": [
+      {
+       "type": "listItem",
+       "content": [
+        {
+         "type": "paragraph",
+         "content": [
+          {
+           "type": "text",
+           "text": "Until the first boat"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "rule"
+  },
+  {
+   "type": "extension",
+   "attrs": {
+    "extensionKey": "toc"
+   }
+  },
+  {
+   "type": "mediaGroup",
+   "content": [
+    {
+     "type": "media",
+     "attrs": {
+      "id": "file",
+      "type": "file",
+      "alt": "Timetable 2026.pdf"
+     }
+    },
+    {
+     "type": "media",
+     "attrs": {
+      "id": "ready",
+      "type": "file",
+      "alt": "Harbour.png"
+     }
+    }
+   ]
+  },
+  {
+   "type": "paragraph",
+   "content": [
+    {
+     "type": "text",
+     "text": "H"
+    },
+    {
+     "type": "text",
+     "text": "2",
+     "marks": [
+      {
+       "type": "subsup",
+       "attrs": {
+        "type": "sub"
+       }
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "text": "O, 20 m"
+    },
+    {
+     "type": "text",
+     "text": "2",
+     "marks": [
+      {
+       "type": "subsup",
+       "attrs": {
+        "type": "sup"
+       }
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "text": ", "
+    },
+    {
+     "type": "text",
+     "text": "old",
+     "marks": [
+      {
+       "type": "strike"
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "text": ", "
+    },
+    {
+     "type": "text",
+     "text": "new",
+     "marks": [
+      {
+       "type": "underline"
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "text": ", "
+    },
+    {
+     "type": "text",
+     "text": "red text",
+     "marks": [
+      {
+       "type": "textColor",
+       "attrs": {
+        "color": "#ff5630"
+       }
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "text": ", "
+    },
+    {
+     "type": "text",
+     "text": "marked",
+     "marks": [
+      {
+       "type": "backgroundColor",
+       "attrs": {
+        "color": "#fedec8"
+       }
+      }
+     ]
+    },
+    {
+     "type": "text",
+     "text": " 😄"
+    }
+   ]
+  }
+ ]
+}

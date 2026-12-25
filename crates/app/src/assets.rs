@@ -21,8 +21,14 @@ icon_assets!(
         ChevronsUpDown,
         CornerDownRight,
         Equal,
+        Image,
+        ImageOff,
+        Lightbulb,
+        Milestone,
+        Puzzle,
         SlidersHorizontal,
         SquareCheck,
+        StickyNote,
         X,
         Zap
     ]
@@ -60,7 +66,12 @@ mod tests {
     #[test]
     fn every_icon_is_there() {
         let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
-        let files = [src.to_string(), format!("{src}/board")].map(|dir| {
+        let files = [
+            src.to_string(),
+            format!("{src}/board"),
+            format!("{src}/panel"),
+        ]
+        .map(|dir| {
             let files = std::fs::read_dir(dir).unwrap();
             files.map(|file| file.unwrap().path()).collect::<Vec<_>>()
         });

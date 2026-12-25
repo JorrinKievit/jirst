@@ -103,6 +103,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F058 | Security level | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-change-a-work-items-security-level/) |
 | F059 | Classification | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/classify-an-issue/) |
 | F060 | Rich text editor shortcuts and Markdown | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/markdown-and-keyboard-shortcuts/) |
+| F205 | Tick a task in a description or comment while reading it | 2 | API | todo |  |
 | F061 | Arrange fields on the work item | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/personalize-the-fields-layout-on-your-work-view/) |
 | F062 | Branches, commits and pull requests | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-development-information-for-an-issue/) |
 | F063 | Smart links and Confluence pages | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-a-confluence-page-to-an-epic/) |

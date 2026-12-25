@@ -4,6 +4,7 @@
 mod assets;
 mod board;
 mod gallery;
+mod panel;
 mod sample;
 mod shell;
 mod sign_in;

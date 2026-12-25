@@ -459,6 +459,7 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-fix-layout-sh
 | `description` | a click on it or `E` edits it; Ctrl+Enter and "Save" save, Escape and "Cancel" ask first when something changed; an empty one says "Add a description" |
 | `draft_of_a_description` | going away and a restart keep it, with "You have unsaved changes" on the work item; a comment you were writing is still there too |
 | `changed_meanwhile` | someone else saves the description while you edit: a line says so with "Show theirs"; saving gives the conflict of plan 3 with both texts |
+| `tick_a_task` | a press on the box of a task in a description or your own comment ticks it without opening the editor, as in Jira. `RichText` only draws the box now, in `text_muted` because it does nothing |
 | `summary` | a click edits it in place; Enter saves; at most 255 characters, with a count from 230 on; pasted line breaks become spaces |
 | `comments_use_it` | writing, editing and the form of a transition use this editor; every comment of your own can be edited here now, also with a table; a `Markdown` draft opens as formatted text |
 | `service_space_as_before` | still "Comment in browser" there, without a field and without editing |
@@ -468,7 +469,7 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-fix-layout-sh
 
 - [ ] **Step 3: Try it on Windows** in BFOA: write a description with one of everything and compare it with what Jira gives back. Edit BTHR-4 and compare the parts you didn't touch.
 
-- [ ] **Step 4: Commit:** `feat: write descriptions and comments with formatting`. Set F041 and F060 to `done`.
+- [ ] **Step 4: Commit:** `feat: write descriptions and comments with formatting`. Set F041, F060 and F205 to `done`.
 
 ---
 

@@ -1,6 +1,6 @@
 //! Every colour, text style and component on one page. Start it with `jirst gallery`.
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, IntoElement,
@@ -25,12 +25,14 @@ use gpui_kit::{
     prelude::*,
     px, relative,
 };
+use jirst_core::adf::{self, Block, Media};
 
 use jirst_core::board::CardColour;
 
 use crate::{
     assets::LOGO,
     board::card::{Card, CardContent, CardState, Subtask},
+    panel::rich_text::{Around, Open, Picture, RichText},
     sample::{PEOPLE, SampleBoard},
     sign_in::title,
     theme::{ActiveRoles, contrast, lifted_shadow, raised_shadow},
@@ -46,14 +48,16 @@ enum Page {
     Type,
     Shape,
     Components,
+    RichText,
     Board,
 }
 
-const PAGES: [(Page, &str); 5] = [
+const PAGES: [(Page, &str); 6] = [
     (Page::Colors, "Colours"),
     (Page::Type, "Type"),
     (Page::Shape, "Shape, motion and icons"),
     (Page::Components, "Components"),
+    (Page::RichText, "Rich text"),
     (Page::Board, "Board"),
 ];
 
@@ -63,6 +67,12 @@ const LONG: &str = "Passengers who booked for a group want to send each ticket t
 pub struct Gallery {
     page: Page,
     board: Entity<SampleBoard>,
+    /// Usual rich text, and the worst there can be.
+    documents: [Rc<[Block]>; 2],
+    around: Rc<Around>,
+    worst: bool,
+    /// What was pressed last in the rich text.
+    opened: Entity<SharedString>,
     empty_input: Entity<InputState>,
     filled_input: Entity<InputState>,
     wrong_input: Entity<InputState>,
@@ -77,6 +87,8 @@ impl Gallery {
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
         });
+        let opened = cx.new(|_| SharedString::from("Nothing pressed yet"));
+        cx.observe(&opened, |_, _, cx| cx.notify()).detach();
         let mut input = |value: &'static str| {
             cx.new(|cx| {
                 InputState::new(window, cx)
@@ -85,6 +97,17 @@ impl Gallery {
             })
         };
         Gallery {
+            documents: [
+                include_str!("panel/rich_text/usual.json"),
+                include_str!("panel/rich_text/worst.json"),
+            ]
+            .map(|json| {
+                let document = serde_json::from_str(json).expect("the sample is JSON");
+                adf::read(&document).into()
+            }),
+            around: Rc::new(around(opened.clone())),
+            worst: false,
+            opened,
             _appearance: appearance,
             page: Page::Colors,
             empty_input: input(""),
@@ -274,6 +297,38 @@ impl Gallery {
                     ),
                 ])),
             )
+    }
+
+    fn rich_text(&self, cx: &mut Context<Self>) -> Div {
+        let choices = [("Usual", false), ("Worst case", true)].map(|(name, worst)| {
+            chosen(Button::new(name), self.worst == worst, cx)
+                .ghost()
+                .label(name)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.worst = worst;
+                    cx.notify();
+                }))
+        });
+        let opened = section(self.opened.read(cx).clone(), cx);
+        let document = &self.documents[usize::from(self.worst)];
+        let sizes = [
+            ("In the panel", 368.),
+            ("Narrow", 240.),
+            ("Full width", 680.),
+        ];
+        let sizes = sizes.map(|(name, width)| {
+            let id = SharedString::from(format!("{name}, {}", self.worst));
+            let text = RichText::new(id, document.clone(), self.around.clone());
+            let paper = div().p_4().bg(cx.roles().raised).child(text);
+            cell(name, cx)
+                .w(px(width + 32.))
+                .flex_shrink_0()
+                .child(paper)
+        });
+        v_flex()
+            .gap_4()
+            .child(h_flex().gap_1().children(choices).child(opened.ml_4()))
+            .child(h_flex().items_start().gap_6().children(sizes))
     }
 
     fn components(&self, cx: &mut Context<Self>) -> Div {
@@ -564,6 +619,34 @@ impl Gallery {
     }
 }
 
+/// Pictures in every state, by their id in the samples. What is pressed is only shown.
+fn around(opened: Entity<SharedString>) -> Around {
+    let logo = include_bytes!("../assets/sample.png");
+    let logo = Picture::read(logo.to_vec());
+    let picture = move |media: &Media, _: &App| match media.media_id.as_deref() {
+        Some("ready") => logo.clone(),
+        Some("large") => Picture::TooLarge,
+        Some("file") => Picture::File(None),
+        Some("offline") => Picture::Missing("This picture needs a connection".into()),
+        _ => Picture::Loading,
+    };
+    let open = move |open: &Open, _: &mut Window, cx: &mut App| {
+        let text = match open {
+            Open::Link(url) => format!("Link: {url}"),
+            Open::Media(media) => format!("Media: {}", media.name.as_deref().unwrap_or("no name")),
+            Open::Browser => "The work item in the browser".into(),
+        };
+        opened.update(cx, |opened, cx| {
+            *opened = text.into();
+            cx.notify();
+        });
+    };
+    Around {
+        picture: Box::new(picture),
+        open: Rc::new(open),
+    }
+}
+
 /// A sentence in this colour, and its contrast with what it lies on.
 fn pair(name: &'static str, text: &'static str, color: Hsla, on: Hsla) -> Div {
     let ratio = contrast(color, on);
@@ -659,6 +742,7 @@ impl Render for Gallery {
                     Page::Colors => self.colors(cx),
                     Page::Type => self.text_styles(cx),
                     Page::Shape => self.shape(cx),
+                    Page::RichText => self.rich_text(cx),
                     _ => self.components(cx),
                 };
                 div()

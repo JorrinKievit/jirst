@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, rc::Rc, sync::LazyLock};
 
 use gpui_kit::{
-    App, BoxShadow, Div, Hsla, Pixels, Rgba,
+    App, BoxShadow, Div, Hsla, Pixels, Rgba, SharedString,
     component::{ActiveTheme, Theme, ThemeConfig, ThemeMode, oklch},
     div,
     prelude::*,
@@ -70,6 +70,15 @@ roles! {
     danger_pressed: (0.44, 0.18, 25.), (0.47, 0.17, 25.);
     warning: (0.52, 0.11, 70.), (0.80, 0.13, 78.);
     star: (0.62, 0.13, 75.), (0.80, 0.13, 78.);
+
+    danger_tint: (0.945, 0.025, 20.), (0.295, 0.05, 22.);
+    warning_tint: (0.95, 0.04, 85.), (0.30, 0.04, 78.);
+    info: (0.44, 0.14, 255.), (0.83, 0.08, 250.);
+    info_tint: (0.945, 0.025, 250.), (0.29, 0.05, 255.);
+    note: (0.46, 0.17, 305.), (0.83, 0.10, 305.);
+    note_tint: (0.945, 0.028, 305.), (0.29, 0.055, 305.);
+    success: (0.42, 0.10, 152.), (0.84, 0.12, 155.);
+    success_tint: (0.945, 0.035, 152.), (0.285, 0.045, 155.);
 
     todo: (0.42, 0.02, 215.), (0.86, 0.01, 215.);
     todo_tint: (0.91, 0.008, 215.), (0.35, 0.012, 215.);
@@ -154,6 +163,61 @@ pub fn focus_ring(color: Hsla, cx: &App) -> Div {
         .border(WIDTH)
         .border_color(color.alpha(0.5))
         .rounded(cx.theme().radius + WIDTH)
+}
+
+/// Lies on a picture, so one with a white edge doesn't run into a white panel.
+pub fn picture_edge(cx: &App) -> Hsla {
+    let ink = if cx.theme().is_dark() {
+        gpui_kit::white()
+    } else {
+        gpui_kit::black()
+    };
+    ink.alpha(0.1)
+}
+
+/// Behind selected text.
+pub fn selection(cx: &App) -> Hsla {
+    cx.theme().selection
+}
+
+/// The font of code.
+pub fn mono(cx: &App) -> SharedString {
+    cx.theme().mono_font_family.clone()
+}
+
+/// A colour that someone chose for text in Jira, such as "#ff5630", so that it can be read in both
+/// themes. `on` is a background they chose too.
+pub fn chosen_text(color: &str, on: Option<Hsla>, cx: &App) -> Option<Hsla> {
+    // `hover` is the hardest surface to read on, in both themes.
+    Some(apart(solid(color)?, on.unwrap_or(cx.roles().hover), 4.5))
+}
+
+/// A colour that someone chose for a background in Jira, so that our text can be read on it.
+pub fn chosen_background(color: &str, cx: &App) -> Option<Hsla> {
+    let mut color = solid(color)?;
+    if cx.theme().is_dark() {
+        // Made for a white page, so far too bright here.
+        color.s *= 0.5;
+        color.l = color.l.min(0.22);
+    }
+    // All text can be read on `hover`, so also on what is at least as far from it.
+    let roles = cx.roles();
+    Some(apart(color, roles.text, contrast(roles.hover, roles.text)))
+}
+
+fn solid(color: &str) -> Option<Hsla> {
+    let color = Rgba::try_from(color).ok()?;
+    Some(Hsla::from(Rgba { a: 1., ..color }))
+}
+
+/// Makes a colour lighter or darker until it has at least this contrast with the other one.
+fn apart(mut color: Hsla, from: Hsla, least: f32) -> Hsla {
+    let lighter = contrast(from, gpui_kit::white()) > contrast(from, gpui_kit::black());
+    while contrast(color, from) < least && (0. ..=1.).contains(&color.l) {
+        color.l += if lighter { 0.01 } else { -0.01 };
+    }
+    color.l = color.l.clamp(0., 1.);
+    color
 }
 
 /// Gives the components of GPUI Kit the colours above. Call it once, after `gpui_kit::init`.
@@ -298,6 +362,11 @@ mod tests {
             at_least(4.5, &["todo"], &["todo_tint"]);
             at_least(4.5, &["in_progress"], &["in_progress_tint"]);
             at_least(4.5, &["done"], &["done_tint"]);
+            for tint in ["info", "note", "success", "warning", "danger"] {
+                let tint = format!("{tint}_tint");
+                let name = tint.trim_end_matches("_tint");
+                at_least(4.5, &["text", "text_muted", "accent_text", name], &[&tint]);
+            }
             // Icons and the edges of inputs.
             at_least(3., &["epic", "story", "task", "bug"], &surfaces);
             at_least(3., &["star"], &["chrome"]);
@@ -411,6 +480,49 @@ mod tests {
                 ];
                 for (name, real, wanted) in pairs {
                     assert!(same(real, wanted), "{mode:?}: {name}");
+                }
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn chosen_colors_can_be_read(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let roles = cx.roles();
+                for color in [
+                    "#000000",
+                    "#fff",
+                    "#172b4d",
+                    "#ff5630",
+                    "#ffff00",
+                    "#808080",
+                    "#DEEBFF",
+                    "#00000000",
+                ] {
+                    let back = chosen_background(color, cx).unwrap();
+                    let on_back = chosen_text(color, Some(back), cx).unwrap();
+                    let text = chosen_text(color, None, cx).unwrap();
+                    for (text, back) in [
+                        (roles.text, back),
+                        (roles.text_muted, back),
+                        (roles.accent_text, back),
+                        // Coloured text in a panel with a colour of its own.
+                        (text, back),
+                        (on_back, back),
+                        (text, roles.raised),
+                        (text, roles.hover),
+                    ] {
+                        let ratio = contrast(text, back);
+                        assert!(ratio >= 4.45, "{mode:?}: {color} gives {ratio:.2}");
+                    }
+                }
+                for color in ["", "red", "#12", "#ééé", "var(--x)"] {
+                    assert_eq!(chosen_text(color, None, cx), None);
+                    assert_eq!(chosen_background(color, cx), None);
                 }
             }
         });

@@ -59,6 +59,14 @@ Values are OKLCH: lightness, chroma, hue. To repair contrast, change only the li
 | `danger_pressed` | 0.44 0.18 25 | 0.47 0.17 25 | That button while pressed |
 | `warning` | 0.52 0.11 70 | 0.8 0.13 78 | Needs attention, nothing is lost: offline, a column over its limit |
 | `star` | 0.62 0.13 75 | 0.8 0.13 78 | A filled star |
+| `danger_tint` | 0.945 0.025 20 | 0.295 0.05 22 | Behind text: an error panel or a red label that someone wrote in Jira |
+| `warning_tint` | 0.95 0.04 85 | 0.3 0.04 78 | The same for a warning panel or a yellow label |
+| `info` | 0.44 0.14 255 | 0.83 0.08 250 | The icon of an info panel, the text of a blue label |
+| `info_tint` | 0.945 0.025 250 | 0.29 0.05 255 | Behind it |
+| `note` | 0.46 0.17 305 | 0.83 0.1 305 | The icon of a note panel, the text of a purple label |
+| `note_tint` | 0.945 0.028 305 | 0.29 0.055 305 | Behind it |
+| `success` | 0.42 0.1 152 | 0.84 0.12 155 | The icon of a tip panel, a success panel or a decision, the text of a green label |
+| `success_tint` | 0.945 0.035 152 | 0.285 0.045 155 | Behind it |
 
 ### Statuses. Jira gives every status one of these three
 
@@ -106,6 +114,8 @@ The font of the system: Segoe UI on Windows. It has every script Jira users writ
 | Heading | `text_base`, semibold | The name of the board |
 | Body | `text_sm` | Everything else. `READING` line height for paragraphs, `TIGHT` on cards |
 | Small | `text_xs` | Keys, counts, times, statuses, column names |
+| Headings in rich text | `text_style` in [rich_text.rs](crates/app/src/panel/rich_text.rs) | Level 1 to 6: 18, 16, 14, 14 muted, 12 and 12 muted, all semibold. Never larger than the summary above it |
+| Code | The same function | 14 in the font for code, in a line of text too |
 
 Text that is cut off gets a tooltip with all of it. The exception is a card, because opening it shows the rest.
 
@@ -136,6 +146,7 @@ Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
 - **Nothing to show**: a title that says what is going on, one sentence about what happens next, and a button only if it helps.
 - **name**: a name on one line, with a tooltip when it may be cut off.
 - **Lozenge**: a status. Not for labels or counts, because its colours mean "To do", "In progress" and "Done": use small muted text.
+- **RichText**: a description, comment or field from Jira, in [rich_text.rs](crates/app/src/panel/rich_text.rs). The screen gives it the pictures and opens what is pressed. A picture keeps its room in every state, one without a size gets a tile of 160 by 120. Code and tables that are too wide scroll sideways by themselves, also with the arrow keys. Colours people chose in Jira go through `chosen_text` and `chosen_background`, which keep the hue and make them readable in both themes. The editor uses its functions for sizes and boxes, so nothing moves when you start to edit.
 - **WorkType, Priority**: icons from Lucide, 2 pixel lines. Show the parent with its own work type, because a Sub-task has a Story above it. A work type we don't know gets a grey square, never a wrong icon.
 - **person**: a round avatar with initials, and an empty person for nobody.
 - **problem**: an error that belongs to no field. When one field is wrong, use the wrong state of that input, so people see where to fix it.
@@ -151,6 +162,6 @@ A J made of cards on a board. The light card is the one being moved. The source 
   - Rejected: no cards, only lines between work items, with rust as accent. It read as a list, nothing looked draggable, and rust next to red bugs and high priorities looked like an error.
   - Rejected: the key first, no parent, black as accent. It fits a third more on the screen, but Jira puts the summary first, and the open card was hard to find.
 - **Collapsed column**: 104 pixels wide with its name on up to 4 lines. Jira turns the name on its side, which GPUI can't draw and which is hard to read.
-- **Sideways scrollbar of the board**: always visible. Every other scrollbar only shows while scrolling, but nothing else says that there are more columns.
+- **Sideways scrollbars**: always visible. Nothing else says that there are more columns. The same for code and tables in rich text. Every other scrollbar only shows while scrolling.
 - **Petrol**: the only hue that stays away from all colours with a meaning: red, amber, green, blue and purple. It is also not Jira's blue.
 - **Native title bar**: windows behave as people expect. The app starts below it.

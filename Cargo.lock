@@ -4128,9 +4128,11 @@ dependencies = [
  "chrono",
  "embed-resource",
  "gpui-kit",
+ "imagesize",
  "jirst-core",
  "serde_json",
  "tempfile",
+ "url",
 ]
 
 [[package]]

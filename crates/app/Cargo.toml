@@ -13,8 +13,11 @@ driver = ["gpui-kit/driver"]
 async-channel = "2.5"
 chrono = "0.4"
 gpui-kit = "=1.1.0"
+# The size of a picture without decoding it. GPUI uses it already.
+imagesize = "0.15"
 jirst-core = { path = "../core" }
 serde_json = "1"
+url = "2.5"
 
 # Puts the icon in the Windows program. GPUI uses it already.
 [build-dependencies]

@@ -1,0 +1,1147 @@
+//! Draws rich text from Jira: descriptions, comments and fields.
+//!
+//! It asks nobody anything: pictures come from [`Around::picture`], and whatever is pressed goes to
+//! [`Around::open`]. The functions with sizes and boxes are here for the editor too, so nothing
+//! moves when you start to edit.
+
+mod words;
+
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
+
+use gpui_kit::{
+    AnyElement, App, Div, ElementId, Entity, FontWeight, Image, ImageFormat, IntoElement,
+    ObjectFit, Pixels, Role, ScrollHandle, SharedString, Stateful, Styled, StyledImage, Window,
+    assets::IconName,
+    base::TestSupportExt,
+    canvas,
+    component::{
+        ActiveTheme, Icon, Sizable,
+        button::Button,
+        h_flex,
+        scroll::{Scrollbar, ScrollbarMode},
+        tooltip::Tooltip,
+        v_flex,
+    },
+    div, img, point,
+    prelude::*,
+    px, relative,
+};
+use jirst_core::adf::{Block, Cell, Inline, Marks, Media, PanelKind, Task};
+use url::Url;
+
+#[allow(unused_imports, reason = "for the editor")]
+pub use self::words::{AROUND, Look, marks, raised_or_lowered, special};
+use self::words::{Line, Words};
+use crate::{
+    theme::{ActiveRoles, chosen_background, mono, picture_edge, ring},
+    ui::READING,
+};
+
+/// A picture with more pixels isn't decoded: this many already take 200 MB of memory.
+const MOST_PIXELS: usize = 50_000_000;
+/// The narrowest a column gets. A table that needs more room than there is scrolls sideways.
+const COLUMN: f32 = 100.;
+/// The column with row numbers takes one part of the width, every other column this many.
+const PARTS: usize = 3;
+/// Deeper lists stay below each other, or there would be no room left for their text.
+const DEEPEST: usize = 6;
+/// What is nested deeper isn't drawn. Every level takes room on the stack, and Windows gives a
+/// program 1 MB of it.
+const MOST_LEVELS: usize = 12;
+
+/// Something in the text that was pressed.
+#[derive(Clone, PartialEq)]
+pub enum Open {
+    /// A web page or mail address. Only safe ones, but it can be a work item of this site.
+    Link(SharedString),
+    /// A picture or file.
+    Media(Media),
+    /// Something Jirst can't show, so the work item itself in the browser.
+    Browser,
+}
+
+pub type OpenFn = dyn Fn(&Open, &mut Window, &mut App);
+type PictureFn = dyn Fn(&Media, &App) -> Picture;
+
+/// What rich text needs from the screen it is on.
+pub struct Around {
+    /// Called for every frame, so it only looks up what is already there. Not called for pictures
+    /// on other sites.
+    pub picture: Box<PictureFn>,
+    pub open: Rc<OpenFn>,
+}
+
+/// How far a picture is. It takes the same room in every state, so nothing moves. Only a picture
+/// that is too small for words grows when it can't be shown.
+#[derive(Clone)]
+pub enum Picture {
+    Loading,
+    Ready(Arc<Image>),
+    /// It would take too much memory.
+    TooLarge,
+    /// It is another kind of file, with its name if that isn't in the text.
+    File(Option<SharedString>),
+    /// Why it isn't there.
+    Missing(SharedString),
+}
+
+impl Picture {
+    /// Looks at the first bytes only. A picture is decoded when it is drawn.
+    pub fn read(bytes: Vec<u8>) -> Picture {
+        use imagesize::ImageType;
+        let format = match imagesize::image_type(&bytes) {
+            Ok(ImageType::Png) => ImageFormat::Png,
+            Ok(ImageType::Jpeg) => ImageFormat::Jpeg,
+            Ok(ImageType::Gif) => ImageFormat::Gif,
+            Ok(ImageType::Webp) => ImageFormat::Webp,
+            Ok(ImageType::Bmp) => ImageFormat::Bmp,
+            Ok(ImageType::Tiff) => ImageFormat::Tiff,
+            Ok(ImageType::Ico) => ImageFormat::Ico,
+            _ => return Picture::File(None),
+        };
+        let Ok(size) = imagesize::blob_size(&bytes) else {
+            return Picture::Missing("This picture is damaged".into());
+        };
+        let whole = size.width.saturating_mul(size.height);
+        // All pictures of an animation are decoded at once, each as large as the whole.
+        let pixels = match format {
+            ImageFormat::Gif => {
+                let frames = gif_frames(&bytes).into_iter();
+                let pixels = frames.fold(0, |sum: usize, one| sum.saturating_add(one.max(whole)));
+                pixels.max(whole)
+            }
+            ImageFormat::Webp => {
+                // By chance there can be more of these than frames, but never fewer.
+                let frames = bytes.windows(4).filter(|at| at == b"ANMF").count();
+                whole.saturating_mul(frames.max(1))
+            }
+            _ => whole,
+        };
+        if pixels > MOST_PIXELS {
+            return Picture::TooLarge;
+        }
+        Picture::Ready(Arc::new(Image::from_bytes(format, bytes)))
+    }
+}
+
+/// The pixels of every picture in a gif. It goes from block to block, as a decoder does.
+fn gif_frames(bytes: &[u8]) -> Vec<usize> {
+    let colors = |flags: u8| match flags & 0x80 {
+        0 => 0,
+        _ => 3 << ((flags & 7) + 1),
+    };
+    // Data is in pieces with their length in front, and a piece of nothing at the end.
+    let after_data = |mut at: usize| loop {
+        match bytes.get(at) {
+            None | Some(0) => return at + 1,
+            Some(length) => at += 1 + usize::from(*length),
+        }
+    };
+    let mut frames = Vec::new();
+    let mut at = 13 + bytes.get(10).map_or(0, |flags| colors(*flags));
+    loop {
+        match bytes.get(at) {
+            Some(0x21) => at = after_data(at + 2),
+            Some(0x2c) => {
+                let Some(head) = bytes.get(at..at + 10) else {
+                    return frames;
+                };
+                let side = |at: usize| usize::from(u16::from_le_bytes([head[at], head[at + 1]]));
+                frames.push(side(5) * side(7));
+                // The first piece can be empty without being the end.
+                let first = at + 11 + colors(head[9]);
+                let length = bytes.get(first).copied().unwrap_or(0);
+                at = after_data(first + 1 + usize::from(length));
+            }
+            _ => return frames,
+        }
+    }
+}
+
+/// What stands in the place of something Jirst can't show. `kind` is Jira's name for it.
+fn cannot_show(kind: &str) -> String {
+    format!("Jirst can't show this yet ({kind})")
+}
+
+/// An address as people read it, with the name of the site as the browser reads it. What stands in
+/// front of that name is left out: it can look like another site.
+fn address(url: &str) -> SharedString {
+    /// A site that exists has at most 253 letters.
+    const LONGEST: usize = 300;
+    let web = Url::parse(url).ok();
+    let web = web.filter(|web| matches!(web.scheme(), "http" | "https"));
+    let Some((web, (_, rest))) = web.as_ref().zip(url.split_once(':')) else {
+        return cut(url, LONGEST).into();
+    };
+    let rest = rest.trim_start_matches(['/', '\\']);
+    let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let port = web
+        .port()
+        .map_or_else(String::new, |port| format!(":{port}"));
+    let site = web.host_str().unwrap_or_default();
+    let address = format!("{}://{site}{port}{}", web.scheme(), &rest[end..]);
+    cut(&address, LONGEST).into()
+}
+
+fn cut(text: &str, longest: usize) -> String {
+    match text.char_indices().nth(longest) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.into(),
+    }
+}
+
+/// A long file name without its middle. Names often differ at the end, and the end says what it is.
+fn short_name(name: &str) -> String {
+    let letters: Vec<char> = name.chars().collect();
+    match letters.len() {
+        0..=22 => name.into(),
+        count => {
+            let (start, end) = (&letters[..11], &letters[count - 10..]);
+            start.iter().chain(&['…']).chain(end).collect()
+        }
+    }
+}
+
+/// The kinds of text that have a size of their own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TextKind {
+    Body,
+    /// From 1 to 6, as in Jira.
+    Heading(u8),
+    Code,
+}
+
+/// Gives text its size, weight and line height.
+pub fn text_style<E: Styled>(text: E, kind: TextKind, cx: &App) -> E {
+    let muted = cx.roles().text_muted;
+    let heading = |text: E| {
+        text.font_weight(FontWeight::SEMIBOLD)
+            .line_height(relative(1.4))
+    };
+    match kind {
+        TextKind::Body => text.text_sm().line_height(relative(READING)),
+        TextKind::Heading(0 | 1) => heading(text).text_lg(),
+        TextKind::Heading(2) => heading(text).text_base(),
+        TextKind::Heading(3) => heading(text).text_sm(),
+        TextKind::Heading(4) => heading(text).text_sm().text_color(muted),
+        TextKind::Heading(5) => heading(text).text_xs(),
+        TextKind::Heading(_) => heading(text).text_xs().text_color(muted),
+        TextKind::Code => text
+            .text_sm()
+            .line_height(relative(READING))
+            .font_family(mono(cx))
+            .whitespace_nowrap(),
+    }
+}
+
+/// The room between two blocks. A heading belongs to what is below it.
+pub fn gap(above: Option<&Block>, below: &Block) -> Pixels {
+    match (above, below) {
+        (None, _) => px(0.),
+        (Some(Block::Heading { .. }), Block::Heading { .. }) => px(8.),
+        (_, Block::Heading { level: 0..=2, .. }) => px(20.),
+        (_, Block::Heading { .. }) => px(16.),
+        (Some(Block::Heading { .. }), _) => px(4.),
+        // What a list says is often announced by the line above it.
+        (Some(Block::Paragraph(_)), Block::List { .. }) => ITEM_GAP,
+        _ => px(8.),
+    }
+}
+
+/// The room between two items of a list.
+pub const ITEM_GAP: Pixels = px(4.);
+
+/// How far the text of a list is from its edge. All numbers of a list take the same room.
+pub fn indent(first: Option<u64>, items: usize) -> Pixels {
+    let digits = first.map_or(0, |first| {
+        let last = first.saturating_add(items as u64);
+        last.to_string().len()
+    });
+    px(24_f32.max(digits as f32 * 8. + 12.))
+}
+
+/// What is in front of an item: Jira has another kind for every level.
+pub fn marker(first: Option<u64>, index: usize, depth: usize) -> String {
+    let Some(first) = first else {
+        return ["•", "◦", "▪"][depth % 3].into();
+    };
+    let number = first.saturating_add(index as u64);
+    let number = match depth % 3 {
+        1 => letters(number),
+        2 => roman(number),
+        _ => None,
+    }
+    .unwrap_or_else(|| number.to_string());
+    number + "."
+}
+
+/// How much lower a marker is when its item starts with a box, so it is next to the text in there.
+pub fn marker_top(first: Option<&Block>) -> Pixels {
+    match first {
+        Some(
+            Block::Code { .. } | Block::Panel { .. } | Block::Decisions(_) | Block::Unknown { .. },
+        ) => px(8.),
+        _ => px(0.),
+    }
+}
+
+/// 1 is a, 27 is aa. Only as long as it fits in front of the item.
+fn letters(mut number: u64) -> Option<String> {
+    if !(1..=26 * 27).contains(&number) {
+        return None;
+    }
+    let mut out = String::new();
+    while number > 0 {
+        number -= 1;
+        out.insert(0, char::from(b'a' + (number % 26) as u8));
+        number /= 26;
+    }
+    Some(out)
+}
+
+fn roman(mut number: u64) -> Option<String> {
+    if !(1..=17).contains(&number) {
+        return None;
+    }
+    let mut out = String::new();
+    for (worth, letters) in [(10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+        while number >= worth {
+            out += letters;
+            number -= worth;
+        }
+    }
+    Some(out)
+}
+
+pub fn quote(cx: &App) -> Div {
+    v_flex()
+        .pl_3()
+        .border_l_2()
+        .border_color(cx.roles().line_input)
+}
+
+pub fn code(cx: &App) -> Div {
+    div()
+        .rounded(cx.theme().radius)
+        .bg(cx.roles().sunken)
+        .px_3()
+        .py_2()
+}
+
+/// A coloured box with an icon. The text goes in a child that takes the rest of the width.
+/// Give it an id: the icon has the same one in every panel of this kind.
+pub fn panel(kind: &PanelKind, cx: &App) -> Div {
+    let roles = cx.roles();
+    let icon = |icon, name: &'static str, color| {
+        let icon = Icon::new(icon).size_4().text_color(color);
+        div()
+            .id(name)
+            .role(Role::Image)
+            .aria_label(name)
+            .child(icon)
+    };
+    let (tint, icon) = match kind {
+        PanelKind::Info => (
+            roles.info_tint,
+            Some(icon(IconName::Info, "Info", roles.info)),
+        ),
+        PanelKind::Note => {
+            let icon = icon(IconName::StickyNote, "Note", roles.note);
+            (roles.note_tint, Some(icon))
+        }
+        PanelKind::Tip => {
+            let icon = icon(IconName::Lightbulb, "Tip", roles.success);
+            (roles.success_tint, Some(icon))
+        }
+        PanelKind::Success => {
+            let icon = icon(IconName::CircleCheck, "Success", roles.success);
+            (roles.success_tint, Some(icon))
+        }
+        PanelKind::Warning => {
+            let icon = icon(IconName::TriangleAlert, "Warning", roles.warning);
+            (roles.warning_tint, Some(icon))
+        }
+        PanelKind::Error => {
+            let icon = icon(IconName::CircleX, "Error", roles.danger);
+            (roles.danger_tint, Some(icon))
+        }
+        PanelKind::Custom { icon, colour } => {
+            let tint = colour.as_deref();
+            let tint = tint.and_then(|color| chosen_background(color, cx));
+            let icon = icon.clone().map(|icon| {
+                // An emoji is wider than an icon, and the texts start at one line.
+                let icon = h_flex().w_4().justify_center().child(icon);
+                div().id("icon").child(icon)
+            });
+            (tint.unwrap_or(roles.sunken), icon)
+        }
+    };
+    let icon = icon.map(|icon| {
+        text_style(div(), TextKind::Body, cx)
+            .flex_shrink_0()
+            // The height of a line of text, so the icon is in the middle of the first one.
+            .h(px(14. * READING))
+            .flex()
+            .items_center()
+            .child(icon)
+    });
+    h_flex()
+        .items_start()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded(cx.theme().radius)
+        .bg(tint)
+        .children(icon)
+}
+
+/// A cell of a table. The table itself has the line above and the one on the left.
+pub fn cell(header: bool, cx: &App) -> Div {
+    let roles = cx.roles();
+    div()
+        .min_w_0()
+        .px_2()
+        .py_1p5()
+        .border_r_1()
+        .border_b_1()
+        .border_color(roles.line)
+        .when(header, |cell| {
+            cell.bg(roles.sunken).font_weight(FontWeight::SEMIBOLD)
+        })
+}
+
+/// Where a cell is: the first column and row, and how many it covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Place {
+    column: usize,
+    row: usize,
+    columns: usize,
+    rows: usize,
+}
+
+/// The place of every cell, row by row, and the number of columns.
+fn places(rows: &[Vec<Cell>]) -> (Vec<Place>, usize) {
+    /// As in browsers. More is a mistake.
+    const WIDEST: usize = 1000;
+    let mut places = Vec::new();
+    // The first row that is free again, per column.
+    let mut free: Vec<usize> = Vec::new();
+    for (row, cells) in rows.iter().enumerate() {
+        let mut column = 0;
+        for cell in cells {
+            while free.get(column).is_some_and(|free| *free > row) {
+                column += 1;
+            }
+            let wanted = usize::from(cell.columns).clamp(1, WIDEST);
+            // Not over a cell that comes down from a row above.
+            let taken = |at: &usize| free.get(*at).is_some_and(|free| *free > row);
+            let end = (column..column + wanted).find(taken);
+            let end = end.unwrap_or(column + wanted);
+            let height = usize::from(cell.rows).clamp(1, rows.len() - row);
+            free.resize(free.len().max(end), 0);
+            free[column..end].fill(row + height);
+            places.push(Place {
+                column,
+                row,
+                columns: end - column,
+                rows: height,
+            });
+            column = end;
+        }
+    }
+    // A column in which no cell starts can't be seen, but would take room.
+    let starts: HashSet<usize> = places.iter().map(|place| place.column).collect();
+    let mut before = Vec::with_capacity(free.len() + 1);
+    let mut count = 0;
+    for column in 0..=free.len() {
+        before.push(count);
+        count += usize::from(starts.contains(&column));
+    }
+    for place in &mut places {
+        let end = before[place.column + place.columns];
+        place.column = before[place.column];
+        place.columns = end - place.column;
+    }
+    (places, starts.len())
+}
+
+/// A document. `blocks` come from [`jirst_core::adf::read`], once for every version of the text.
+#[derive(IntoElement)]
+pub struct RichText {
+    id: ElementId,
+    blocks: Rc<[Block]>,
+    around: Rc<Around>,
+}
+
+impl RichText {
+    /// The id is for one document: what is unfolded or scrolled in it belongs to that.
+    pub fn new(id: impl Into<ElementId>, blocks: Rc<[Block]>, around: Rc<Around>) -> RichText {
+        RichText {
+            id: id.into(),
+            blocks,
+            around,
+        }
+    }
+}
+
+impl RenderOnce for RichText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut draw = Draw {
+            id: self.id.clone(),
+            around: self.around,
+            count: 0,
+            counts: HashMap::new(),
+            levels: 0,
+            window,
+            cx,
+        };
+        let blocks = draw.blocks(&self.blocks, 0);
+        text_style(blocks, TextKind::Body, cx)
+            .id(self.id)
+            // A press puts the focus here. Without a focus, Ctrl+C would reach nothing.
+            .focusable()
+            .text_color(cx.roles().text)
+            .test_support()
+    }
+}
+
+/// Goes through a document from top to bottom.
+struct Draw<'a> {
+    id: ElementId,
+    around: Rc<Around>,
+    count: usize,
+    /// Per kind, for what stays between frames: a new paragraph above it doesn't change this one.
+    counts: HashMap<&'static str, usize>,
+    levels: usize,
+    window: &'a mut Window,
+    cx: &'a mut App,
+}
+
+impl Draw<'_> {
+    fn next(&mut self) -> usize {
+        self.count += 1;
+        self.count
+    }
+
+    fn next_of(&mut self, kind: &'static str) -> usize {
+        let count = self.counts.entry(kind).or_default();
+        *count += 1;
+        *count
+    }
+
+    /// Something that stays between frames, for one part of the document.
+    fn state<S: 'static>(
+        &mut self,
+        name: String,
+        first: impl FnOnce(&mut gpui_kit::Context<S>) -> S,
+    ) -> Entity<S> {
+        let id = ElementId::from((self.id.clone(), name));
+        self.window.use_keyed_state(id, self.cx, |_, cx| first(cx))
+    }
+
+    fn blocks(&mut self, blocks: &[Block], depth: usize) -> Div {
+        let mut all = v_flex().w_full().min_w_0();
+        if self.levels == MOST_LEVELS && !blocks.is_empty() {
+            return all.child(self.unknown("deep nesting"));
+        }
+        self.levels += 1;
+        let mut above = None;
+        for block in blocks {
+            let drawn = self.block(block, depth);
+            all = all.child(div().w_full().pt(gap(above, block)).child(drawn));
+            above = Some(block);
+        }
+        self.levels -= 1;
+        all
+    }
+
+    fn line(&mut self, words: Words) -> Line {
+        let id = ("line", self.next());
+        Line::new(id, words, self.around.open.clone(), self.cx)
+    }
+
+    fn text(&mut self, inlines: &[Inline]) -> Line {
+        let words = Words::new(inlines, self.cx);
+        self.line(words)
+    }
+
+    fn block(&mut self, block: &Block, depth: usize) -> AnyElement {
+        match block {
+            Block::Paragraph(text) => self.text(text).into_any_element(),
+            Block::Heading { level, text } => {
+                let id = ("heading", self.next());
+                let text = self.text(text);
+                text_style(div(), TextKind::Heading(*level), self.cx)
+                    .id(id)
+                    .role(Role::Heading)
+                    .aria_level(usize::from(*level))
+                    .child(text)
+                    .into_any_element()
+            }
+            Block::List { first, items } => self.list(*first, items, depth).into_any_element(),
+            Block::Tasks(tasks) => self.tasks(tasks).into_any_element(),
+            Block::Decisions(decisions) => self.decisions(decisions).into_any_element(),
+            Block::Code { text, .. } => {
+                let line = self.line(Words::plain(text));
+                // The room around the text scrolls with it, or it looks cut off in the box.
+                let line = div().flex_none().px_3().py_2().child(line);
+                let line = self.sideways("code", "Code", div().flex().child(line));
+                text_style(code(self.cx).p_0(), TextKind::Code, self.cx)
+                    .child(line)
+                    .into_any_element()
+            }
+            Block::Quote(blocks) => {
+                let blocks = self.blocks(blocks, depth);
+                quote(self.cx).child(blocks).into_any_element()
+            }
+            Block::Panel { kind, blocks } => {
+                let blocks = self.blocks(blocks, depth);
+                panel(kind, self.cx)
+                    .id(("panel", self.next()))
+                    .child(blocks.flex_1())
+                    .into_any_element()
+            }
+            Block::Expand { title, blocks } => self.expand(title, blocks, depth),
+            Block::Table { rows, numbered } => self.table(rows, *numbered, depth),
+            Block::Media(all) => self.media(all).into_any_element(),
+            Block::Rule => {
+                let line = div().h_px().w_full().bg(self.cx.roles().line);
+                div().py_2().child(line).into_any_element()
+            }
+            Block::Unknown { kind } => self.unknown(kind).into_any_element(),
+        }
+    }
+
+    fn list(&mut self, first: Option<u64>, items: &[Vec<Block>], depth: usize) -> Div {
+        let muted = self.cx.roles().text_muted;
+        let width = indent(first, items.len());
+        let items = items.iter().enumerate().map(|(index, item)| {
+            let marker = h_flex()
+                .w(width)
+                .pr_2()
+                .flex_shrink_0()
+                .justify_end()
+                .pt(marker_top(item.first()))
+                .text_color(muted)
+                .child(marker(first, index, depth));
+            let item = self.blocks(item, depth + 1).flex_1();
+            h_flex().items_start().child(marker).child(item)
+        });
+        let items: Vec<_> = items.collect();
+        v_flex()
+            .gap(ITEM_GAP)
+            .when(depth >= DEEPEST, |list| list.ml(-width))
+            .children(items)
+    }
+
+    fn tasks(&mut self, tasks: &[Task]) -> Div {
+        let roles = self.cx.roles();
+        let tasks = tasks.iter().map(|task| {
+            // Muted, because pressing it does nothing.
+            let (icon, name) = match task.done {
+                true => (IconName::SquareCheck, "Done"),
+                false => (IconName::Square, "To do"),
+            };
+            let mark = h_flex()
+                .id(("task", self.next()))
+                .role(Role::Image)
+                .aria_label(name)
+                .h(px(14. * READING))
+                .flex_shrink_0()
+                .child(Icon::new(icon).size_4().text_color(roles.text_muted))
+                .test_support();
+            let depth = usize::from(task.depth).min(DEEPEST);
+            let text = div().flex_1().min_w_0().child(self.text(&task.text));
+            h_flex()
+                .items_start()
+                .gap_2()
+                .pl(px(depth as f32 * 24. + 4.))
+                .child(mark)
+                .child(text)
+        });
+        v_flex().gap(ITEM_GAP).children(tasks.collect::<Vec<_>>())
+    }
+
+    fn decisions(&mut self, decisions: &[Vec<Inline>]) -> Div {
+        let roles = self.cx.roles();
+        let radius = self.cx.theme().radius;
+        let decisions = decisions.iter().map(|decision| {
+            let mark = h_flex()
+                .id(("decision", self.next()))
+                .role(Role::Image)
+                .aria_label("Decision")
+                .h(px(14. * READING))
+                .flex_shrink_0()
+                .child(
+                    Icon::new(IconName::Milestone)
+                        .size_4()
+                        .text_color(roles.success),
+                );
+            let text = div().flex_1().min_w_0().child(self.text(decision));
+            h_flex()
+                .items_start()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded(radius)
+                .bg(roles.sunken)
+                .child(mark)
+                .child(text)
+        });
+        v_flex()
+            .gap(ITEM_GAP)
+            .children(decisions.collect::<Vec<_>>())
+    }
+
+    /// A box that scrolls sideways by itself when its content is wider.
+    fn sideways(&mut self, name: &'static str, label: &'static str, content: Div) -> Div {
+        const STEP: Pixels = px(40.);
+        let index = self.next_of(name);
+        let kept = self.state(format!("{name}-{index}"), |cx| {
+            (ScrollHandle::new(), cx.focus_handle().tab_stop(true))
+        });
+        let (scroll, focus) = kept.read(self.cx).clone();
+        let is_wide = scroll.max_offset().x > px(0.);
+        let is_focused = focus.is_focused(self.window) && self.window.last_input_was_keyboard();
+        let area = content
+            .id((name, index))
+            .w_full()
+            .overflow_x_scroll()
+            // The wheel is for the whole text. Shift turns it sideways.
+            .restrict_scroll_to_axis()
+            .track_scroll(&scroll)
+            .when(is_wide, |area| {
+                let scroll = scroll.clone();
+                area.role(Role::Group)
+                    .aria_label(label)
+                    .track_focus(&focus)
+                    .on_key_down(move |event, window, cx| {
+                        let step = match event.keystroke.key.as_str() {
+                            _ if event.keystroke.modifiers.modified() => return,
+                            "left" => STEP,
+                            "right" => -STEP,
+                            _ => return,
+                        };
+                        let at = scroll.offset();
+                        let x = (at.x + step).clamp(-scroll.max_offset().x, px(0.));
+                        scroll.set_offset(point(x, at.y));
+                        window.refresh();
+                        cx.stop_propagation();
+                    })
+            })
+            .test_support();
+        let scrollbar = Scrollbar::horizontal(&scroll)
+            .id((name, index))
+            .mode(ScrollbarMode::Always);
+        // Only after the layout it is known if it fits.
+        let check = canvas(
+            move |_, window, _| {
+                if (scroll.max_offset().x > px(0.)) != is_wide {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+            |_, _, _, _| (),
+        );
+        let ring = self.cx.roles().accent_text;
+        let radius = self.cx.theme().radius;
+        div()
+            .relative()
+            .w_full()
+            .child(area)
+            .child(check.absolute().size_0())
+            .child(div().absolute().inset_0().child(scrollbar))
+            .when(is_wide && is_focused, |all| {
+                let ring = div().border_2().border_color(ring).rounded(radius);
+                all.child(ring.absolute().inset_0())
+            })
+    }
+
+    fn expand(&mut self, title: &str, blocks: &[Block], depth: usize) -> AnyElement {
+        let index = self.next_of("expand");
+        // With its title, so that no other one is open when one above it is new.
+        let is_open = self.state(format!("expand-{index}-{title}"), |_| false);
+        let roles = self.cx.roles();
+        let open = *is_open.read(self.cx);
+        let title = match title.trim() {
+            "" => "Details",
+            title => title,
+        };
+        let title = SharedString::from(title.to_string());
+        let icon = match open {
+            true => IconName::ChevronDown,
+            false => IconName::ChevronRight,
+        };
+        let icon = h_flex()
+            .h(px(14. * READING))
+            .flex_shrink_0()
+            .child(Icon::new(icon).size_4().text_color(roles.text_muted));
+        let head = h_flex()
+            .id(("expand", index))
+            .role(Role::Button)
+            .aria_label(title.clone())
+            .aria_expanded(open)
+            .tab_index(0)
+            .items_start()
+            .gap_2()
+            .px_1()
+            .py_0p5()
+            .rounded(self.cx.theme().radius)
+            .cursor_pointer()
+            .hover(|head| head.bg(roles.hover))
+            .active(|head| head.bg(roles.pressed))
+            .focus_visible(|head| {
+                head.bg(roles.hover)
+                    .shadow(vec![ring(roles.accent_text, 2.)])
+            })
+            .on_click(move |_, _, cx| {
+                is_open.update(cx, |open, cx| {
+                    *open = !*open;
+                    cx.notify();
+                });
+            })
+            .child(icon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .test_support();
+        let body = open.then(|| {
+            // What is inside is numbered by itself, so what comes after it keeps its state.
+            let inside = ElementId::from((self.id.clone(), format!("inside-{index}")));
+            let outside = (
+                std::mem::replace(&mut self.id, inside),
+                std::mem::take(&mut self.count),
+                std::mem::take(&mut self.counts),
+            );
+            let body = self.blocks(blocks, depth);
+            (self.id, self.count, self.counts) = outside;
+            div().id(("inside", index)).pl_7().pt_1().child(body)
+        });
+        v_flex().child(head).children(body).into_any_element()
+    }
+
+    fn table(&mut self, rows: &[Vec<Cell>], numbered: bool, depth: usize) -> AnyElement {
+        let (places, columns) = places(rows);
+        if places.is_empty() {
+            return div().into_any_element();
+        }
+        let line = self.cx.roles().line;
+        let muted = self.cx.roles().text_muted;
+        let before = usize::from(numbered);
+        let put = |cell: Div, column: usize, columns: usize, row: usize, rows: usize| {
+            // Lines between the columns and rows, counted from 1.
+            let line = |at: usize| i16::try_from(at + 1).unwrap_or(i16::MAX);
+            cell.col_start(line(column))
+                .col_end(line(column + columns))
+                .row_start(line(row))
+                .row_end(line(row + rows))
+        };
+        let mut grid = div()
+            .grid()
+            .grid_cols(u16::try_from(columns * PARTS + before).unwrap_or(u16::MAX))
+            .w_full()
+            .min_w(px(
+                columns as f32 * COLUMN + before as f32 * COLUMN / PARTS as f32
+            ))
+            .border_t_1()
+            .border_l_1()
+            .border_color(line);
+        if numbered {
+            // Jira doesn't count the row with headers.
+            let is_header = |row: &Vec<Cell>| row.iter().all(|cell| cell.header);
+            let headers = usize::from(rows.first().is_some_and(is_header));
+            for row in 0..rows.len() {
+                let number = (row >= headers).then(|| (row + 1 - headers).to_string());
+                let number = cell(true, self.cx)
+                    .px_1()
+                    .text_xs()
+                    .text_center()
+                    .text_color(muted)
+                    .children(number);
+                grid = grid.child(put(number, 0, before, row, 1));
+            }
+        }
+        let cells = rows.iter().flatten();
+        for (content, place) in cells.zip(places) {
+            let blocks = self.blocks(&content.blocks, depth);
+            let index = self.next();
+            let drawn = cell(content.header, self.cx).child(blocks);
+            let first = place.column * PARTS + before;
+            let drawn = put(drawn, first, place.columns * PARTS, place.row, place.rows);
+            grid = grid.child(drawn.id(("cell", index)).test_support());
+        }
+        self.sideways("table", "Table", div().child(grid))
+            .into_any_element()
+    }
+
+    fn unknown(&mut self, kind: &str) -> Div {
+        let roles = self.cx.roles();
+        let words = self.line(Words::plain(&cannot_show(kind)));
+        let open = self.line(Words::link("Open in browser", Open::Browser, self.cx));
+        h_flex()
+            .items_start()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded(self.cx.theme().radius)
+            .bg(roles.sunken)
+            .child(
+                h_flex().h(px(14. * READING)).flex_shrink_0().child(
+                    Icon::new(IconName::Puzzle)
+                        .size_4()
+                        .text_color(roles.text_muted),
+                ),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .child(div().max_w_full().text_color(roles.text_muted).child(words))
+                    .child(open),
+            )
+    }
+
+    fn media(&mut self, all: &[Media]) -> Div {
+        let all = all.iter().map(|media| match (&media.media_id, &media.url) {
+            (None, Some(url)) => self.elsewhere(media, url).into_any_element(),
+            _ => self.picture(media),
+        });
+        h_flex()
+            .flex_wrap()
+            .items_start()
+            .gap_2()
+            .children(all.collect::<Vec<_>>())
+    }
+
+    /// A picture on another site. Fetching it would tell that site who reads this.
+    fn elsewhere(&mut self, media: &Media, url: &str) -> Div {
+        let name = media.name.as_ref().map(|name| Inline::Text {
+            text: format!("{name} "),
+            marks: Marks::default(),
+        });
+        let link = Inline::Link { url: url.into() };
+        let words: Vec<_> = name.into_iter().chain([link]).collect();
+        let link = self.text(&words);
+        let color = self.cx.roles().text_muted;
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap_2()
+            .child(
+                h_flex()
+                    .h(px(14. * READING))
+                    .flex_shrink_0()
+                    .child(Icon::new(IconName::Image).size_4().text_color(color)),
+            )
+            .child(div().flex_1().min_w_0().child(link))
+    }
+
+    fn picture(&mut self, media: &Media) -> AnyElement {
+        /// Smaller can't be seen or pressed.
+        const LOWEST: f32 = 24.;
+        let index = self.next();
+        let roles = self.cx.roles();
+        let radius = self.cx.theme().radius;
+        let picture = (self.around.picture)(media, self.cx);
+        let name = match &picture {
+            Picture::File(Some(name)) => Some(name.clone()),
+            _ => media.name.clone().map(SharedString::from),
+        };
+        let usable = |size: Option<f32>| size.filter(|size| size.is_finite() && *size >= 1.);
+        let size = usable(media.width).zip(usable(media.height));
+        let room = div().id(("media", index)).relative().rounded(radius);
+        // A tile is filled, everything else is shown whole.
+        let fit = match size {
+            Some((width, height)) if width.min(height) < LOWEST => ObjectFit::ScaleDown,
+            Some(_) => ObjectFit::Contain,
+            None => ObjectFit::Cover,
+        };
+        let room = match size {
+            // A very long picture gets empty edges, or you would scroll for minutes.
+            Some((width, height)) => room
+                .w_full()
+                .max_w(px(width))
+                .aspect_ratio((width / height).max(0.2))
+                .min_w(px(LOWEST))
+                .min_h(px(LOWEST)),
+            // Jira doesn't say how large it is, so it gets a tile, as in Jira.
+            None => room.w(px(160.)).h(px(120.)).bg(roles.sunken),
+        };
+        let (icon, words, is_there) = match &picture {
+            Picture::Ready(image) => {
+                let open = media.link.as_deref().and_then(|link| {
+                    let is_safe = jirst_core::adf::is_safe_link(link);
+                    is_safe.then(|| Open::Link(link.to_string().into()))
+                });
+                let open = open.unwrap_or_else(|| Open::Media(media.clone()));
+                return self.shown(room, (image, fit), name, open);
+            }
+            Picture::Loading => {
+                let label = name.unwrap_or_else(|| "Picture".into());
+                return room
+                    .bg(roles.sunken)
+                    .role(Role::Image)
+                    .aria_label(format!("{label}, loading"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::Image)
+                            .size_4()
+                            .text_color(roles.text_muted),
+                    )
+                    .test_support()
+                    .into_any_element();
+            }
+            Picture::TooLarge => (
+                IconName::Image,
+                "This picture is too large to show here".into(),
+                true,
+            ),
+            Picture::File(_) => (
+                IconName::File,
+                name.clone().unwrap_or_else(|| "Attachment".into()),
+                true,
+            ),
+            Picture::Missing(why) => (IconName::ImageOff, why.clone(), false),
+        };
+        let open = match is_there {
+            true => {
+                let (open, to) = (self.around.open.clone(), Open::Media(media.clone()));
+                Button::new(("open", index))
+                    .small()
+                    .label("Open")
+                    .on_click(move |_, window, cx| open(&to, window, cx))
+                    .into_any_element()
+            }
+            false => {
+                let link = Words::link("Open in browser", Open::Browser, self.cx);
+                self.line(link).into_any_element()
+            }
+        };
+        let is_file = matches!(picture, Picture::File(_));
+        room
+            // Room for the words, also when the picture itself is tiny.
+            .when(size.is_some(), |room| room.min_w(px(160.)).min_h(px(120.)))
+            // A file has no size of its own, whatever the text says.
+            .when(is_file && size.is_some(), |room| room.max_w(px(320.)))
+            .bg(roles.sunken)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .p_2()
+            .text_xs()
+            .child(Icon::new(icon).size_4().text_color(roles.text_muted))
+            .child(if is_file {
+                div()
+                    .id("words")
+                    .max_w_full()
+                    .truncate()
+                    .child(short_name(&words))
+                    .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+            } else {
+                div().id("words").max_w_full().text_center().child(words)
+            })
+            .child(open)
+            .test_support()
+            .into_any_element()
+    }
+
+    fn shown(
+        &mut self,
+        room: Stateful<Div>,
+        (image, fit): (&Arc<Image>, ObjectFit),
+        name: Option<SharedString>,
+        to: Open,
+    ) -> AnyElement {
+        let radius = self.cx.theme().radius;
+        let roles = self.cx.roles();
+        let hint = to.hint("");
+        let open = self.around.open.clone();
+        let edge = div()
+            .absolute()
+            .inset_0()
+            .rounded(radius)
+            .border_1()
+            .border_color(picture_edge(self.cx))
+            .group_hover("picture", |edge| edge.border_color(roles.line_input));
+        let damaged = move || {
+            h_flex()
+                .size_full()
+                .justify_center()
+                .child(
+                    Icon::new(IconName::ImageOff)
+                        .size_4()
+                        .text_color(roles.text_muted),
+                )
+                .into_any_element()
+        };
+        let image = image.clone();
+        let picture = canvas(
+            move |bounds, window, cx| {
+                // Decoded pictures are large, so only those on the screen are, and one screen
+                // around it. GPUI keeps them until someone says they can go.
+                let near = window.viewport_size().height;
+                let near = window.content_mask().bounds.dilate(near);
+                if !near.intersects(&bounds) {
+                    return None;
+                }
+                let kept = image.clone();
+                window.use_keyed_state(("decoded", image.id()), cx, move |_, cx| {
+                    kept.claim_asset(cx);
+                    cx.on_release(|kept: &mut Arc<Image>, cx| kept.clone().release_asset(cx))
+                        .detach();
+                    kept
+                });
+                let mut picture = img(image)
+                    // An animation needs it.
+                    .id("picture")
+                    .size_full()
+                    .rounded(radius)
+                    .object_fit(fit)
+                    .with_fallback(damaged)
+                    .into_any_element();
+                picture.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                Some(picture)
+            },
+            |_, picture, window, cx| {
+                if let Some(mut picture) = picture {
+                    picture.paint(window, cx);
+                }
+            },
+        );
+        room.role(Role::Button)
+            .aria_label(name.unwrap_or_else(|| "Picture".into()))
+            .tab_index(0)
+            .cursor_pointer()
+            .group("picture")
+            // A picture can be see-through, and the ring lies behind it.
+            .focus_visible(|room| {
+                room.bg(roles.sunken)
+                    .shadow(vec![ring(roles.accent_text, 2.)])
+            })
+            .when_some(hint, |room, hint| {
+                room.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+            })
+            .on_click(move |_, window, cx| open(&to, window, cx))
+            // Jira can be wrong about the shape of a picture. The room stays as it is.
+            .child(picture.absolute().inset_0().size_full())
+            .child(edge)
+            .test_support()
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests;
