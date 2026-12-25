@@ -29,6 +29,7 @@ icon_assets!(
         Equal,
         FaceSlightlySmiling,
         Funnel,
+        GripVertical,
         Heading1,
         Heading2,
         Heading3,

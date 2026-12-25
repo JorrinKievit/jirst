@@ -376,6 +376,18 @@ impl Shell {
         self.open_item(id, window, cx);
     }
 
+    pub(crate) fn open_menu(
+        &mut self,
+        at: Point<Pixels>,
+        menu: Entity<PopupMenu>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing.at = Some(at);
+        self.float(What::Card(menu), window, cx);
+        self.editing.at = None;
+    }
+
     /// Opens a menu at a place in the panel.
     pub fn choose_at(
         &mut self,

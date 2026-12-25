@@ -46,13 +46,14 @@ use crate::{
     edit::Editing,
     panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST},
     screens::{Screen, Screens},
+    settings,
     shortcuts::{
         self, Assign, AssignToMe, Back, CardMenu, Close, Comment, EditLabels, FirstRow, Forward,
         LastRow, MoveToBottom, MoveToTop, NextCard, NextColumn, OpenCard, OpenRow, PreviousCard,
         PreviousColumn, RowDown, RowUp, SIDEBAR, ShowPalette, ShowShortcuts, StarBoard,
         ToggleSidebar,
     },
-    theme::{ActiveRoles, ring},
+    theme::{ActiveRoles, Appearance, ring},
     ui::{LONG_NAME, chosen, person, section},
 };
 
@@ -313,6 +314,8 @@ impl Shell {
         let (starred, recent) = (ids(&store, STARRED), ids(&store, RECENT));
         let is_on = |setting| store.setting(setting).ok().flatten().as_deref() == Some("true");
         let (is_sidebar_hidden, shortcuts_off) = (is_on(SIDEBAR_HIDDEN), is_on(SHORTCUTS_OFF));
+        let appearance = store.setting(settings::APPEARANCE).ok().flatten();
+        Appearance::read(appearance.as_deref()).choose(window, cx);
         let (focus, list_focus) = (cx.focus_handle(), cx.focus_handle().tab_stop(true));
         focus.focus(window, cx);
         let lost = cx.on_focus_lost(window, |this, window, cx| {
@@ -641,7 +644,7 @@ impl Shell {
         self.set(SIDEBAR_HIDDEN, &self.is_sidebar_hidden.to_string(), cx);
     }
 
-    fn use_shortcuts(&mut self, is_on: bool, cx: &mut Context<Self>) {
+    pub(crate) fn use_shortcuts(&mut self, is_on: bool, cx: &mut Context<Self>) {
         self.has_shortcuts = is_on;
         self.set(SHORTCUTS_OFF, &(!is_on).to_string(), cx);
     }
@@ -1192,7 +1195,7 @@ impl Shell {
 
     fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let roles = cx.roles();
-        let (this, that, shell) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        let shell = cx.weak_entity();
         let name = SharedString::from(self.session.account.display_name.clone());
         let can_sync = self.can_sync();
         let account = Button::new("account")
@@ -1217,11 +1220,17 @@ impl Shell {
             )
             .when(name.len() >= LONG_NAME, |account| account.tooltip(name))
             .dropdown_menu(move |menu, _, _| {
-                let (this, that, shell) = (this.clone(), that.clone(), shell.clone());
+                let (this, that) = (shell.clone(), shell.clone());
+                let (settings, shell) = (shell.clone(), shell.clone());
                 let sync_now = PopupMenuItem::new("Sync now").disabled(!can_sync);
                 menu.item(sync_now.on_click(move |_, _, cx| {
                     let _ = this.update(cx, |this, cx| this.sync_now(cx));
                 }))
+                .item(
+                    PopupMenuItem::new("Personal settings").on_click(move |_, window, cx| {
+                        let _ = settings.update(cx, |this, cx| this.open_settings(window, cx));
+                    }),
+                )
                 .item(
                     PopupMenuItem::new("Keyboard shortcuts").on_click(move |_, window, cx| {
                         let _ = shell.update(cx, |this, cx| this.show_shortcuts(window, cx));

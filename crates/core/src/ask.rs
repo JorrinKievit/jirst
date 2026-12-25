@@ -873,9 +873,9 @@ impl Questions for Ask {
 
     fn set_setting(&self, key: &str, value: &str) -> Result<(), ApiError> {
         let path = format!("{SETTINGS}?key={key}");
-        let answer = self
-            .client()?
-            .change(Method::PUT, &path, Some(&json!(value)));
+        // Jira answers 204 to the text "true" too, but only takes the value.
+        let value = serde_json::from_str(value).unwrap_or_else(|_| json!(value));
+        let answer = self.client()?.change(Method::PUT, &path, Some(&value));
         match answer {
             Ok(_) => Ok(()),
             Err(failed) => self.sure::<()>(Err(failed.error)).map(drop),

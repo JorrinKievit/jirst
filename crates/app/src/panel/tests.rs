@@ -1,4 +1,5 @@
 mod fields;
+mod pins;
 
 use std::{
     path::Path,

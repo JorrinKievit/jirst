@@ -739,7 +739,7 @@ fn answers_are_stored() {
         Ok(Some("false".into()))
     );
     ask.set_setting("user.autowatch.disabled", "true").unwrap();
-    assert_eq!(s.last_body(), "true");
+    assert_eq!(s.last_body(), json!(true));
     let last = s.fake.requests().pop().unwrap();
     assert_eq!(last, format!("PUT {path} key=user.autowatch.disabled"));
 

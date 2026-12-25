@@ -39,7 +39,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F010 | Starred and recent boards | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/navigate-to-your-work/) |
 | F011 | Command palette | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-command-palette/) |
 | F012 | Keyboard shortcuts | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-keyboard-shortcuts/) |
-| F013 | Personal settings | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-your-jira-personal-settings/) |
+| F013 | Personal settings | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-your-jira-personal-settings/) |
 | F014 | For you page | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-for-you-page/) |
 | F015 | Space summary | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-summary-view/) |
 
@@ -104,7 +104,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F059 | Classification | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/classify-an-issue/) |
 | F060 | Rich text editor shortcuts and Markdown | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/markdown-and-keyboard-shortcuts/) |
 | F205 | Tick a task in a description or comment while reading it | 2 | API | todo |  |
-| F061 | Arrange fields on the work item | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/personalize-the-fields-layout-on-your-work-view/) |
+| F061 | Arrange fields on the work item | 2 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/personalize-the-fields-layout-on-your-work-view/) |
 | F062 | Branches, commits and pull requests | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-development-information-for-an-issue/) |
 | F063 | Smart links and Confluence pages | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-a-confluence-page-to-an-epic/) |
 | F064 | Goals | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues-to-goals-in-the-issue-view/) |

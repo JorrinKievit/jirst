@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, rc::Rc, sync::LazyLock};
 
 use gpui_kit::{
-    App, BoxShadow, Div, Hsla, Pixels, Rgba, SharedString,
+    App, BoxShadow, Div, Global, Hsla, Pixels, Rgba, SharedString, Window,
     component::{ActiveTheme, Theme, ThemeConfig, ThemeMode, oklch},
     div,
     prelude::*,
@@ -203,6 +203,17 @@ pub fn veil(cx: &App) -> Hsla {
 /// How strong a card or sub-task shows on the board while it is in the hand.
 pub const LEFT_BEHIND: f32 = 0.4;
 
+/// Until the pointer is there, or the keyboard. Unlike with `invisible`, Tab still stops at it and
+/// a screen reader finds it.
+pub fn unseen<E: Styled>(element: E) -> E {
+    element.opacity(0.)
+}
+
+/// Takes `unseen` back.
+pub fn seen<E: Styled>(element: E) -> E {
+    element.opacity(1.)
+}
+
 pub fn left_behind<E: Styled>(element: E) -> E {
     element.opacity(LEFT_BEHIND)
 }
@@ -272,6 +283,62 @@ pub fn init(cx: &mut App) {
         theme.dark_theme = Rc::new(config(&DARK, ThemeMode::Dark));
     });
     Theme::change(mode, None, cx);
+}
+
+/// Light, dark, or what the system has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
+impl Global for Appearance {}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::Light, Appearance::Dark, Appearance::System];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+            Appearance::System => "Same as the system",
+        }
+    }
+
+    /// How it is stored.
+    pub fn word(self) -> &'static str {
+        match self {
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+            Appearance::System => "system",
+        }
+    }
+
+    pub fn read(word: Option<&str>) -> Appearance {
+        let mut all = Appearance::ALL.into_iter();
+        all.find(|it| Some(it.word()) == word).unwrap_or_default()
+    }
+
+    /// What someone chose.
+    pub fn of(cx: &App) -> Appearance {
+        cx.try_global().copied().unwrap_or_default()
+    }
+
+    pub fn choose(self, window: &mut Window, cx: &mut App) {
+        cx.set_global(self);
+        Appearance::follow(window, cx);
+    }
+
+    /// Draws everything in it. The system can change too.
+    pub fn follow(window: &mut Window, cx: &mut App) {
+        match Appearance::of(cx) {
+            Appearance::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+            Appearance::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
+            Appearance::System => Theme::sync_system_appearance(Some(window), cx),
+        }
+    }
 }
 
 /// What GPUI Kit calls each colour.

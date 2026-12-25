@@ -14,6 +14,7 @@ pub mod menu;
 mod parent;
 mod people;
 mod pictures;
+mod pins;
 mod related;
 pub mod rich_text;
 #[cfg(test)]
@@ -54,6 +55,7 @@ use jirst_core::{
     adf::{self, Block},
     api::ApiError,
     ask::{Questions, Threads},
+    details,
     edits::{Person, open_sprint},
     facts, files,
     forms::May,
@@ -79,6 +81,7 @@ use comments::{Comment, Order};
 use fields::Field;
 use links::Group;
 use pictures::{Pictures, Unnamed};
+use pins::{Dragged, Pins};
 use rich_text::{Around, RichText};
 
 const WIDTH: &str = "app.panel_width";
@@ -128,6 +131,7 @@ impl View {
 struct Content {
     item: WorkItem,
     description: Rc<[Block]>,
+    /// The pinned ones come first.
     fields: Vec<Field>,
     /// The board and the field of its estimate, when it was read.
     estimate: Option<(String, String)>,
@@ -135,6 +139,7 @@ struct Content {
     lacks_estimate: bool,
     /// The sprint it was in then.
     sprint: Option<u64>,
+    pins: Pins,
     attachments: Vec<Attachment>,
     comments: Vec<Comment>,
     links: Vec<Group>,
@@ -200,6 +205,8 @@ pub struct Panel {
     forms: editing::Forms,
     /// The work items that show their empty fields too.
     unfolded: HashSet<u64>,
+    /// The pinned field in the hand.
+    dragged: Option<Dragged>,
     open: Option<Open>,
     /// Where "Back" goes. The last one is the nearest.
     before: Vec<View>,
@@ -263,6 +270,7 @@ impl Panel {
             fields: None,
             forms: HashMap::new(),
             unfolded: HashSet::new(),
+            dragged: None,
             open: None,
             before: Vec::new(),
             threads: HashMap::new(),
@@ -466,6 +474,9 @@ impl Panel {
         if let (Some(field), Some(told)) = (missing, told) {
             item.fields[field] = json!(told);
         }
+        let pins = Pins::of(store, &item, || {
+            details::pinned_at_first(site, estimate.as_ref().map(|(_, field)| field.as_str()))
+        });
         let rules = fields::Rules {
             form: form.as_ref().map_or(&[], |form| &form.fields),
             may: may.unwrap_or_else(May::everything),
@@ -479,7 +490,8 @@ impl Panel {
         Ok(Some(Content {
             form_at: form.as_ref().map(|form| form.at),
             description: adf::read(&item.fields["description"]).into(),
-            fields: fields::read(&item, site, rules),
+            fields: pins.sort(fields::read(&item, site, rules)),
+            pins,
             estimate,
             lacks_estimate,
             sprint: board_area
@@ -711,7 +723,13 @@ impl Panel {
             .content(EmptyContent::new().child(button))
     }
 
-    fn body(&self, open: &Open, content: &Content, cx: &mut Context<Self>) -> AnyElement {
+    fn body(
+        &self,
+        open: &Open,
+        content: &Content,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let fields = &content.item.fields;
         let summary = fields["summary"].as_str().unwrap_or(&content.item.key);
         let status = &fields["status"];
@@ -759,7 +777,7 @@ impl Panel {
             .children(links::render(self, content, cx))
             .children(development::render(self, content, cx));
         let details = part("Details", None, cx)
-            .child(fields::render(self, open, content, cx))
+            .child(fields::render(self, open, content, window, cx))
             .children(people::render(self, content, cx));
         let comments = activity::render(self, open, content, cx);
         let inside = match self.is_wide {
@@ -770,12 +788,13 @@ impl Panel {
                 .child(div().w(px(320.)).flex_shrink_0().child(details)),
             false => main.child(details).children(comments),
         };
-        div()
+        let body = div()
             // What is unfolded in a text belongs to this work item.
             .id(("work-item", content.item.id))
             .size_full()
             .overflow_y_scroll()
-            .track_scroll(&open.scroll)
+            .track_scroll(&open.scroll);
+        self.takes_fields(body, cx)
             .child(
                 div()
                     .px(self.margin())
@@ -846,6 +865,7 @@ fn when(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.edit_wanted(window, cx);
+        self.carry(window, cx);
         self.prepare_writing(window, cx);
         if self.open.as_ref().is_some_and(|open| open.shows.is_some()) {
             let this = cx.weak_entity();
@@ -864,7 +884,7 @@ impl Render for Panel {
             _ => "Work item".into(),
         };
         let body = self.open.as_ref().map(|open| match &open.content {
-            Some(content) => self.body(open, content, cx),
+            Some(content) => self.body(open, content, window, cx),
             None => self.nothing(open.is_unread, cx).into_any_element(),
         });
         let scroll = self.open.as_ref().map(|open| open.scroll.clone());

@@ -106,17 +106,25 @@ enum Act {
     Star,
     Sync,
     Shortcuts,
+    Settings,
     Sidebar,
 }
 
 impl Act {
-    const ALL: [Act; 4] = [Act::Star, Act::Sync, Act::Shortcuts, Act::Sidebar];
+    const ALL: [Act; 5] = [
+        Act::Star,
+        Act::Sync,
+        Act::Shortcuts,
+        Act::Settings,
+        Act::Sidebar,
+    ];
 
     fn icon(self) -> IconName {
         match self {
             Act::Star => IconName::Star,
             Act::Sync => IconName::RefreshCw,
             Act::Shortcuts => IconName::Info,
+            Act::Settings => IconName::Settings,
             Act::Sidebar => IconName::PanelLeft,
         }
     }
@@ -591,13 +599,14 @@ impl Palette {
             let can = match act {
                 Act::Star => self.places.current.is_some(),
                 Act::Sync => self.places.can_sync,
-                Act::Shortcuts | Act::Sidebar => true,
+                Act::Shortcuts | Act::Settings | Act::Sidebar => true,
             };
             let label = match act {
                 Act::Star if self.places.current.as_ref().is_some_and(|it| it.1) => "Unstar board",
                 Act::Star => "Star board",
                 Act::Sync => "Sync now",
                 Act::Shortcuts => "Keyboard shortcuts",
+                Act::Settings => "Personal settings",
                 Act::Sidebar => "Show or hide the sidebar",
             };
             if let Some(fit) = fit_any(text, &[label]).filter(|_| can) {
@@ -1093,6 +1102,7 @@ impl Palette {
             }
             Act::Sync => shell.sync_now(cx),
             Act::Shortcuts => shell.show_shortcuts(window, cx),
+            Act::Settings => shell.open_settings(window, cx),
             Act::Sidebar => shell.toggle_sidebar(window, cx),
         });
     }

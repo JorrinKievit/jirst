@@ -34,7 +34,7 @@ use crate::theme::ActiveRoles;
 /// Close to an edge, a card in the hand scrolls what is under it. Faster when it's closer.
 const EDGE: f32 = 80.;
 /// Pixels per second, at the edge itself.
-const FASTEST: f32 = 1400.;
+pub const FASTEST: f32 = 1400.;
 /// Between two columns. Half of it belongs to each, so a card is never over nothing there.
 const GAP: f32 = 8.;
 /// Below each card.
@@ -139,7 +139,7 @@ struct Aim {
 }
 
 /// The part of a scrolling area where a card in the hand scrolls it: -1 to 1.
-fn pull(at: Pixels, start: Pixels, end: Pixels) -> f32 {
+pub fn pull(at: Pixels, start: Pixels, end: Pixels) -> f32 {
     let edge = px(EDGE).min((end - start) * 0.2);
     if edge <= px(0.) {
         return 0.;

@@ -64,7 +64,7 @@ use crate::{
     ui::{ColumnHeader, Limit, column, count_text, name},
 };
 use card::{Card, CardState, InHand};
-pub use drag::End;
+pub use drag::{End, FASTEST, pull};
 pub use moves::Step;
 
 /// Changes come in bursts, and a large board takes a while to work out.

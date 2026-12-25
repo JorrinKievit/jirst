@@ -103,6 +103,35 @@ const FIRST: [&str; 13] = [
 ];
 const LAST: [&str; 3] = ["created", "updated", "resolutiondate"];
 
+/// What is pinned until someone pins or unpins a field.
+const PINNED: [&str; 8] = [
+    "assignee", "parent", "priority", "labels", "sprint", "duedate", "estimate", "reporter",
+];
+
+/// The ids of the fields that are pinned until someone chooses, in order. `fields` are the site's,
+/// and `estimate` is the field that the board of the work item uses for that.
+pub fn pinned_at_first(fields: &[Reference], estimate: Option<&str>) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for key in PINNED {
+        let is_it = |field: &&Reference| {
+            let custom = type_of(&field.json["schema"]);
+            key_of(&field.id, &field.name, custom) == key
+        };
+        let found = fields.iter().filter(is_it).map(|field| field.id.as_str());
+        match key {
+            "sprint" => all.extend(found.map(String::from)),
+            // A site can have one per kind of space. The form decides which of them shows.
+            "estimate" => {
+                let more =
+                    estimate.filter(|id| !fields.iter().any(|it| it.id == *id && is_it(&it)));
+                all.extend(more.into_iter().chain(found).map(String::from));
+            }
+            _ => all.push(key.into()),
+        }
+    }
+    all
+}
+
 /// Every field that the panel doesn't show elsewhere: those with a value, and those of `form`, what
 /// someone can fill in. `fields` are the site's.
 pub fn details(item: &WorkItem, fields: &[Reference], form: &[FormField]) -> Vec<Detail> {
@@ -162,14 +191,19 @@ pub(crate) fn type_of(schema: &Value) -> &str {
     custom.rsplit(':').next().unwrap_or_default()
 }
 
-fn place(id: &str, name: &str, custom: &str) -> usize {
-    let key = match custom {
+/// The name in the lists above. The sprint and the estimate have another id on every site.
+fn key_of<'a>(id: &'a str, name: &str, custom: &str) -> &'a str {
+    match custom {
         "gh-sprint" => "sprint",
         "jsw-story-points" => "estimate",
         // The estimate of company-managed spaces is a plain number field with this name.
         "float" if name.eq_ignore_ascii_case("story points") => "estimate",
         _ => id,
-    };
+    }
+}
+
+fn place(id: &str, name: &str, custom: &str) -> usize {
+    let key = key_of(id, name, custom);
     let at = |list: &[&str]| list.iter().position(|field| *field == key);
     match (at(&FIRST), at(&LAST)) {
         (Some(at), _) => at,
@@ -317,6 +351,36 @@ mod tests {
         Some(Shown::Tags(
             tags.iter().map(|tag| tag.to_string()).collect(),
         ))
+    }
+
+    #[test]
+    fn pinned_until_someone_chooses() {
+        let site = [
+            field("labels", "Labels", "array", ""),
+            field("customfield_3", "Sprint", "array", "gh-sprint"),
+            field("customfield_5", "Story Points", "number", "float"),
+            field(
+                "customfield_4",
+                "Story point estimate",
+                "number",
+                "jsw-story-points",
+            ),
+            field("customfield_6", "Boats", "number", "float"),
+        ];
+        let first = [
+            "assignee",
+            "parent",
+            "priority",
+            "labels",
+            "customfield_3",
+            "duedate",
+        ];
+        let expected = |estimates: &[&'static str]| [&first[..], estimates, &["reporter"]].concat();
+        let own = ["customfield_5", "customfield_4"];
+        assert_eq!(pinned_at_first(&site, None), expected(&own));
+        assert_eq!(pinned_at_first(&site, Some(own[1])), expected(&own));
+        let boats = pinned_at_first(&site, Some("customfield_6"));
+        assert_eq!(boats, expected(&["customfield_6", own[0], own[1]]));
     }
 
     #[test]

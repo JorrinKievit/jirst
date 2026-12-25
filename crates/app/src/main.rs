@@ -15,6 +15,7 @@ mod sample;
 mod sample_charts;
 mod sample_fields;
 mod screens;
+mod settings;
 mod shell;
 mod shortcuts;
 mod sign_in;
@@ -146,7 +147,7 @@ impl Jirst {
             _screen: None,
             _renewing: None,
             _appearance: cx.observe_window_appearance(window, |_, window, cx| {
-                Theme::sync_system_appearance(Some(window), cx);
+                theme::Appearance::follow(window, cx);
             }),
         };
         match session::resume(&jirst.services.dir, &*jirst.services.secrets) {

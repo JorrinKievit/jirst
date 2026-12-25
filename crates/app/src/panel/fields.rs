@@ -5,7 +5,7 @@ use std::rc::Rc;
 use chrono::NaiveDate;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, IntoElement, Role, SharedString,
-    Stateful,
+    Stateful, Window,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
     component::{
@@ -49,6 +49,7 @@ pub(super) struct Field {
     pub how: How,
     /// The board that this is the estimate of.
     pub estimate_of: Option<String>,
+    pub is_pinned: bool,
 }
 
 /// How someone changes it.
@@ -148,6 +149,7 @@ pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Fie
                 value,
                 how,
                 estimate_of: board.map(|(board, _)| board.clone()),
+                is_pinned: false,
                 id,
             }
         })
@@ -166,6 +168,7 @@ pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Fie
                 false => How::Plain,
             },
             estimate_of: None,
+            is_pinned: false,
         };
         fields.insert(0, assignee);
     }
@@ -239,6 +242,13 @@ impl Field {
         matches!(&self.how, How::Edit(field) if is_lock(&field.kind))
     }
 
+    /// Whether a button at the right end opens the editor, because a press on the value follows a
+    /// link or selects the text.
+    pub(super) fn has_pencil(&self) -> bool {
+        matches!(self.how, How::Edit(_))
+            && matches!(self.value, Some(Value::Text(_) | Value::WorkItem { .. }))
+    }
+
     /// What stands there without a value.
     fn nothing(&self) -> &'static str {
         match &self.how {
@@ -265,17 +275,17 @@ impl Field {
     }
 }
 
-/// The list of details, and below them the empty fields.
+/// The list of details with the pinned ones on top, and below them the empty fields.
 pub(super) fn render(
     panel: &Panel,
     open: &Open,
     content: &Content,
+    window: &Window,
     cx: &mut Context<Panel>,
 ) -> AnyElement {
     let is_unfolded = panel.unfolded.contains(&open.view.id);
     let fields = content.fields.iter().filter(|field| !field.is_lock());
-    let is_below = |field: &&Field| open.fields.below.contains(&field.id);
-    let (below, above): (Vec<_>, Vec<_>) = fields.partition(is_below);
+    let (below, above): (Vec<_>, Vec<_>) = fields.partition(|it| open.fields.is_below(it));
     let more = (!below.is_empty()).then(|| {
         let label = match (is_unfolded, below.len()) {
             (true, _) => "Show fewer fields".to_string(),
@@ -305,10 +315,15 @@ pub(super) fn render(
             .text_color(cx.roles().text_muted)
             .child(text)
     });
-    let above: Vec<_> = above.iter().map(|it| panel.field(open, it, cx)).collect();
+    let (pinned, above): (Vec<_>, Vec<_>) = above.into_iter().partition(|it| it.is_pinned);
+    let pinned = pinned.iter().map(|it| panel.field(open, it, window, cx));
+    let pinned: Vec<_> = pinned.collect();
+    let above = above.iter().map(|it| panel.field(open, it, window, cx));
+    let above: Vec<_> = above.collect();
     let below = below.iter().filter(|_| is_unfolded);
-    let below: Vec<_> = below.map(|it| panel.field(open, it, cx)).collect();
+    let below: Vec<_> = below.map(|it| panel.field(open, it, window, cx)).collect();
     v_flex()
+        .children(pinned)
         .children(above)
         .children(more)
         .children(below)
@@ -318,7 +333,13 @@ pub(super) fn render(
 
 impl Panel {
     /// A field with its name in front. Its value and its editor take the same room.
-    fn field(&self, open: &Open, field: &Field, cx: &mut Context<Self>) -> AnyElement {
+    fn field(
+        &self,
+        open: &Open,
+        field: &Field,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let in_place = open.fields.in_place.as_ref();
         let in_place = in_place.filter(|it| it.field == field.id);
         // Below its name, because its toolbar needs the room.
@@ -361,10 +382,10 @@ impl Panel {
             true => v_flex(),
             false => h_flex().gap_2(),
         };
-        row.id(SharedString::from(format!("field-{}", field.id)))
+        let row = row
+            .id(SharedString::from(format!("field-{}", field.id)))
             .role(Role::Group)
             .aria_label(field.name.clone())
-            .test_support()
             .items_start()
             .min_h_8()
             .text_sm()
@@ -376,8 +397,9 @@ impl Panel {
                     .text_color(cx.roles().text_muted)
                     .child(name("name", field.name.clone())),
             )
-            .child(cell)
-            .into_any_element()
+            .child(cell);
+        let row = self.arranged(row, open, field, window, cx);
+        row.test_support().into_any_element()
     }
 
     fn value(&self, open: &Open, field: &Field, cx: &mut Context<Self>) -> AnyElement {
@@ -431,8 +453,7 @@ impl Panel {
                 this.edit(&field, window, cx);
             })
         };
-        // In these, a press follows a link or selects the text.
-        if let Some(Value::Text(_) | Value::WorkItem { .. }) = field.value {
+        if field.has_pencil() {
             let label = format!("Edit {}", field.name);
             let edit = Button::new(id)
                 .ghost()

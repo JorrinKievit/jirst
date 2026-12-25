@@ -1,15 +1,15 @@
 //! Changing a field in its place in the panel, and what Jira lets someone change.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, Focusable, KeyContext, Pixels, SharedString, Subscription,
-    Task, Window, component::notification::Notification, prelude::*, px,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyContext, Pixels, SharedString,
+    Subscription, Task, Window, component::notification::Notification, prelude::*, px,
 };
 use jirst_core::{
     api::ApiError,
@@ -64,9 +64,11 @@ pub(super) struct Fields {
     /// Why nobody knows what can be changed.
     pub no_form: Option<SharedString>,
     has_asked: bool,
-    /// The buttons that open them, for the keyboard.
+    /// The buttons that open them, for the keyboard. What can't be changed has one for its menu.
     pub buttons: HashMap<String, FocusHandle>,
     pub heights: HashMap<String, Rc<Cell<Pixels>>>,
+    /// Where each row was drawn.
+    pub rows: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Fields that were empty, and stay below "Show more fields" while that is open.
     pub below: HashSet<String>,
     /// The fields that have a place already.
@@ -100,6 +102,13 @@ impl Fields {
     }
 }
 
+impl Fields {
+    /// Whether it is behind "Show more fields". A pinned one never is.
+    pub(super) fn is_below(&self, field: &Field) -> bool {
+        !field.is_pinned && self.below.contains(&field.id)
+    }
+}
+
 impl Content {
     /// The field that says who can see the work item.
     pub(super) fn lock(&self) -> Option<&Field> {
@@ -119,7 +128,7 @@ impl Panel {
                 let is_empty = field.value.is_none() && !field.is_always_there();
                 open.fields.place(&field.id, is_empty, is_unfolded);
             }
-            if matches!(field.how, How::Edit(_) | How::Assignee) {
+            if matches!(field.how, How::Edit(_) | How::Assignee | How::Plain) {
                 open.fields.button(&field.id, cx);
             }
         }
@@ -342,6 +351,10 @@ impl Panel {
         let names = self.board_area.read(cx).names();
         let value = value_of(&content.item, &form, names);
         let estimate_of = known.estimate_of.clone();
+        let is_below = self
+            .open
+            .as_ref()
+            .is_some_and(|it| it.fields.is_below(known));
         let (item, id) = (&content.item, content.item.id);
         let (Some(about), Some(open)) = (FormOf::of(item), &self.open) else {
             return false;
@@ -373,7 +386,7 @@ impl Panel {
         let Some(open) = &mut self.open else {
             return false;
         };
-        if open.fields.below.contains(field) {
+        if is_below {
             self.unfolded.insert(open.view.id);
         }
         let height = open.fields.heights.get(field);

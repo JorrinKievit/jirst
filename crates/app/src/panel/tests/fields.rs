@@ -21,7 +21,7 @@ use crate::{
 
 /// Jira, as far as fields go. Offline without a form.
 #[derive(Default)]
-struct Jira {
+pub(super) struct Jira {
     form: Mutex<Option<Answer<Vec<FormField>>>>,
     asked: Mutex<Vec<u64>>,
 }
@@ -112,14 +112,14 @@ impl Questions for Jira {
     }
 }
 
-fn named(id: &str, name: &str) -> Named {
+pub(super) fn named(id: &str, name: &str) -> Named {
     Named {
         id: id.into(),
         name: name.into(),
     }
 }
 
-fn field(id: &str, name: &str, kind: FieldKind) -> FormField {
+pub(super) fn field(id: &str, name: &str, kind: FieldKind) -> FormField {
     FormField {
         id: id.into(),
         name: name.into(),
@@ -130,7 +130,7 @@ fn field(id: &str, name: &str, kind: FieldKind) -> FormField {
     }
 }
 
-fn asks(app: &mut TestApp, form: Option<Answer<Vec<FormField>>>) -> Arc<Jira> {
+pub(super) fn asks(app: &mut TestApp, form: Option<Answer<Vec<FormField>>>) -> Arc<Jira> {
     let jira = Arc::new(Jira {
         form: Mutex::new(form),
         ..Jira::default()
@@ -141,25 +141,29 @@ fn asks(app: &mut TestApp, form: Option<Answer<Vec<FormField>>>) -> Arc<Jira> {
 }
 
 /// Work item 1 with these fields is open, and Jira gave this form.
-fn open<'a>(cx: &'a mut TestAppContext, fields: Value, form: Vec<FormField>) -> TestApp<'a> {
+pub(super) fn open<'a>(
+    cx: &'a mut TestAppContext,
+    fields: Value,
+    form: Vec<FormField>,
+) -> TestApp<'a> {
     let mut app = start(cx, settings("10"), vec![item(1, TO_DO, fields)]);
     asks(&mut app, Some(Ok(form)));
     show(&mut app);
     app
 }
 
-fn show(app: &mut TestApp) {
+pub(super) fn show(app: &mut TestApp) {
     app.click("card-AB-1");
     app.wait(REST);
 }
 
-fn wait(app: &mut TestApp) {
+pub(super) fn wait(app: &mut TestApp) {
     app.window(|_, _| {});
     app.wait(Duration::from_millis(300));
     app.window(|_, _| {});
 }
 
-fn edit(app: &mut TestApp, field: &str) {
+pub(super) fn edit(app: &mut TestApp, field: &str) {
     app.click(format!("change-{field}"));
     wait(app);
 }
@@ -175,7 +179,7 @@ fn saved(app: &mut TestApp) -> Change {
     change
 }
 
-fn row_top(app: &mut TestApp, field: &str) -> Pixels {
+pub(super) fn row_top(app: &mut TestApp, field: &str) -> Pixels {
     let id = format!("field-{field}");
     app.window(|window, _| window.find(id).bounds().top())
 }

@@ -81,7 +81,7 @@ Measured on the test site on 2026-12-24.
 **History and settings**
 
 - `GET /changelog` gives every change with `fieldId`, `fromString` and `toString`. Field names in it are in English, and its dates in text are written in the language of the account, so read `from` and `to`. Older entries come first. Links, web links, logged time and a parent have no `fieldId`, only `field`: `Link`, `RemoteWorkItemLink`, `WorklogId` and `IssueParentAssociation`.
-- `GET /rest/api/3/mypreferences` works for `user.autowatch.disabled` and `user.notify.own.changes`. The documentation spells the second one `user.notifiy.own.changes`, and that gives 404.
+- `GET /rest/api/3/mypreferences` works for `user.autowatch.disabled` and `user.notify.own.changes`. The documentation spells the second one `user.notifiy.own.changes`, and that gives 404. `PUT` takes `true` or `false` as a value. The text `"true"` gets 204 too, and changes nothing.
 
 ## Different from Jira
 
@@ -446,7 +446,7 @@ Skills: `emil-forms-and-inputs`, `emil-surfaces`, `emil-interrupt-ui`.
 
 ### Task 9: Arrange fields and personal settings (B36)
 
-**Files:** Create `crates/app/src/settings.rs`. Modify `crates/app/src/panel/fields.rs`, `crates/app/src/{shell,theme,shortcuts,palette}.rs`, `crates/core/src/{ask,details}.rs`
+**Files:** Create `crates/app/src/{settings,panel/pins}.rs`. Modify `crates/app/src/panel/fields.rs`, `crates/app/src/{shell,theme,shortcuts,palette}.rs`, `crates/core/src/{ask,details}.rs`
 
 **Interfaces:**
 - Consumes: `Questions::setting`, `Ask::set_setting`, the forms of plan 4.
@@ -454,23 +454,23 @@ Skills: `emil-forms-and-inputs`, `emil-surfaces`, `emil-interrupt-ui`.
 
 Skills: `emil-gestures`, `emil-forms-and-inputs`, `emil-design-foundations`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
 | `pin` | "Pin" in the menu of a field shows it at the top, also when empty, for every work item of that space and type; "Remove pin" puts it back; at most 50 |
-| `reorder` | drag pinned fields, or "Move up" and "Move down"; other fields have no handle |
+| `reorder` | drag pinned fields, or "Move up" and "Move down"; other fields have no handle; Escape and a drop elsewhere change nothing |
 | `starts_like_jira` | without pins: assignee, parent, priority, labels, sprint, due date, estimate and reporter are pinned; the first change stores the whole list; "Reset" brings this back |
 | `hidden_fields_with_a_value` | a pinned field that is gone from the form disappears; a value is never hidden |
 | `settings` | from the account menu and the palette: "Watch what I create or comment on" and "Email me about my own changes" from Jira; appearance and shortcuts from Jirst; a link to Jira for language, time zone and other emails |
 | `setting_that_fails` | the switch goes back with the reason; offline the switches from Jira are off limits, with "Needs a connection" |
 | `appearance` | light, dark or the system's, at once, also after a restart |
 
-- [ ] **Step 2: Build it.** `user.autowatch.disabled` is the opposite of the switch. When it isn't set, the switch shows "Your site decides" until you change it.
+- [x] **Step 2: Build it.** `user.autowatch.disabled` is the opposite of the switch. When it isn't set, the switch shows "Your site decides" until you change it.
 
-- [ ] **Step 3: Try it on Windows** and put both settings of the test account back afterwards.
+- [x] **Step 3: Try it on Windows** and put both settings of the test account back afterwards.
 
-- [ ] **Step 4: Commit:** `feat: arrange fields and personal settings`. Set F013 and F061 to `done`.
+- [x] **Step 4: Commit:** `feat: arrange fields and personal settings`. Set F013 and F061 to `done`.
 
 ---
 
