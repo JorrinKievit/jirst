@@ -88,15 +88,23 @@ fn button(
     id: impl Into<ElementId>,
     label: &str,
     text: SharedString,
+    is_field: bool,
     focus: &FocusHandle,
 ) -> Button {
-    Button::new(id)
+    let button = Button::new(id)
         .track_focus(focus)
-        .max_w(px(260.))
         .accessibility_label(format!("{label}: {text}"))
-        .when(text.len() >= LONG_NAME, |it| it.tooltip(text.clone()))
-        .child(div().min_w_0().truncate().child(text))
-        .child(Icon::new(IconName::ChevronDown).xsmall())
+        .when(text.len() >= LONG_NAME, |it| it.tooltip(text.clone()));
+    let text = div().min_w_0().truncate().child(text);
+    let sign = Icon::new(IconName::ChevronDown);
+    match is_field {
+        true => {
+            let inside = h_flex().w_full().min_w_0().gap_2();
+            let inside = inside.child(text.flex_1().text_left()).child(sign.small());
+            button.w_full().px_2p5().child(inside)
+        }
+        false => button.max_w(px(260.)).child(text).child(sign.xsmall()),
+    }
 }
 
 fn labelled(label: SharedString, control: impl IntoElement) -> AnyElement {
@@ -118,6 +126,8 @@ pub struct SourcePicker {
     open: Option<Open>,
     /// Its focus comes back when the list or the query closes.
     button: FocusHandle,
+    /// In a form it is as wide as the other fields.
+    pub is_field: bool,
     choose: Rc<Choose>,
 }
 
@@ -158,6 +168,7 @@ impl SourcePicker {
             now,
             open: None,
             button: cx.focus_handle(),
+            is_field: false,
             choose: Rc::new(choose),
         }
     }
@@ -317,6 +328,12 @@ impl SourcePicker {
     }
 }
 
+impl Focusable for SourcePicker {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.button.clone()
+    }
+}
+
 impl Render for SourcePicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let area = self.area.upgrade();
@@ -342,6 +359,7 @@ impl Render for SourcePicker {
                 "source",
                 "Work items from",
                 name.into(),
+                self.is_field,
                 &self.button,
             ));
         let Some(focus) = focus else {
@@ -484,7 +502,7 @@ impl<R: ReportView> RenderOnce for Choice<R> {
                     cx.notify();
                 });
             })
-            .trigger(button(id, label, text, &focus));
+            .trigger(button(id, label, text, false, &focus));
         let popover = match list {
             None => popover,
             Some(list) => popover

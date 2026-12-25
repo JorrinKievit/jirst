@@ -1,4 +1,5 @@
-//! Who can see or change a filter: the list in its dialog, and what to call each of them.
+//! Who can see or change a filter or dashboard: the list in its dialog, and what to call each of
+//! them.
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -21,14 +22,18 @@ use jirst_core::{
     ask::{FieldKind, FormField, Questions},
     edits::Person,
     facts::Named,
+    forms::May,
+    model::RefKind,
     site::SiteUrl,
-    site_changes::Share,
+    site_changes::{FilterForm, Share},
 };
 use serde_json::{Value, json};
 
 use crate::{
     edit::{ask, why},
     fields::{FieldEditor, FieldEvent, FieldPlace, Help},
+    releases::dialog::{Kind, Row, Values},
+    shell::Shell,
     theme::ActiveRoles,
     ui::{name, problem},
 };
@@ -82,7 +87,7 @@ pub fn host(site: &SiteUrl) -> String {
     host.trim_end_matches('/').into()
 }
 
-/// One of the shares that Jira gives with a filter.
+/// One of the shares that Jira gives with a filter or dashboard.
 pub fn called(json: &Value, host: &str) -> Called {
     let text = |value: &Value| value.as_str().unwrap_or("Without a name").to_string();
     let share = Share::of(json);
@@ -101,7 +106,7 @@ pub fn called(json: &Value, host: &str) -> Called {
     (share, name.into())
 }
 
-/// Who can see or change a filter, as Jira gives it.
+/// Who can see or change it, as Jira gives it.
 pub fn all_called(list: &Value, host: &str) -> Vec<Called> {
     let all = list.as_array().into_iter().flatten();
     all.map(|it| called(it, host)).collect()
@@ -133,6 +138,135 @@ pub struct Sharing {
     pub no_adding: Option<SharedString>,
     /// It is new, so it starts as this person chose in Jira.
     pub follows_default: bool,
+    /// What someone should know about these shares before they save them.
+    pub warns: Option<Rc<Warns>>,
+}
+
+pub type Warns = dyn Fn(&[Share]) -> Option<String>;
+
+/// What the two lists of shares are about.
+pub struct Shared<'a> {
+    /// Such as "filter".
+    pub what: &'static str,
+    /// As Jira has it. `None` for a new one.
+    pub json: Option<&'a Value>,
+    /// Where sharing works that Jirst can't do.
+    pub url: String,
+    /// See [`Sharing::warns`]. It is about who can see it.
+    pub warns: Option<Rc<Warns>>,
+}
+
+/// What someone chose in one of the lists.
+pub fn shares_in(values: &Values, name: &str) -> Vec<Share> {
+    let value = values.get(name).cloned().unwrap_or_default();
+    serde_json::from_value(value).unwrap_or_default()
+}
+
+impl Shell {
+    /// What this person may do on the whole site. Every space tells the same.
+    pub(crate) fn may_on_site(&self) -> Option<May> {
+        let store = self.copy.store.borrow();
+        let store = store.as_ref()?;
+        let mut spaces = self.copied_spaces();
+        spaces.find_map(|space| store.may(&space.id).ok()?)
+    }
+
+    pub(crate) fn site_host(&self) -> String {
+        host(&self.session().credentials.site)
+    }
+
+    /// The rows for who can see something and who can change it.
+    pub(crate) fn sharing_rows(&self, shared: Shared) -> Vec<Row> {
+        let Shared {
+            what,
+            json,
+            url,
+            warns,
+        } = shared;
+        let host = self.site_host();
+        // Jira only takes roles for a filter, and only filters follow what someone chose for
+        // everything new.
+        let is_filter = what == "filter";
+        let mut known = vec![(Share::Everyone, format!("Everyone on {host}").into())];
+        let store = self.copy.store.borrow();
+        let dashboards = store
+            .as_ref()
+            .and_then(|it| it.references(RefKind::Dashboard).ok())
+            .unwrap_or_default();
+        drop(store);
+        for it in self.filters.iter().chain(&dashboards) {
+            for list in ["sharePermissions", "editPermissions"] {
+                known.extend(all_called(&it.json[list], &host));
+            }
+        }
+        known.extend(self.spaces().iter().map(|space| {
+            let id = space.id.clone();
+            (Share::Space { id }, space.name.clone().into())
+        }));
+        let known = Known::new(known);
+        let raw = |list: &str| json.map_or(Vec::new(), |it| all_called(&it[list], &host));
+        let (viewers, editors) = (raw("sharePermissions"), raw("editPermissions"));
+        let is_role = |(it, _): &Called| matches!(it, Share::Role { .. });
+        let is_hidden = |(it, _): &Called| *it == Share::Hidden;
+        let is_theirs = json.is_some_and(|it| it["owner"]["accountId"] != *self.me().id);
+        let why = match () {
+            () if viewers.iter().chain(&editors).any(is_hidden) => {
+                Some("Shared with a space you can't see".to_string())
+            }
+            () if editors.iter().any(is_role) => Some(format!(
+                "A role can change this {what}, and only Jira itself can edit that"
+            )),
+            () if !is_filter && viewers.iter().any(is_role) => Some(format!(
+                "A role can see this {what}, and only Jira itself can edit that"
+            )),
+            () if is_theirs && viewers.iter().any(is_role) => {
+                Some("Only the owner can change sharing with a role".into())
+            }
+            () => None,
+        };
+        let fixed = why.map(|why| (SharedString::from(why), url));
+        let may_share = self.may_on_site().is_none_or(|may| may.share);
+        let no_adding = (!may_share)
+            .then(|| format!("Jira doesn't let you share {what}s. Ask an admin.").into());
+        // What Jirst can't send stays that way in the form too.
+        let form = FilterForm::of(json.unwrap_or(&Value::Null));
+        let as_sent = |shares: Vec<Share>, called: Vec<Called>| {
+            let names = called.into_iter().map(|(_, name)| name);
+            shares.into_iter().zip(names).collect::<Vec<_>>()
+        };
+        let row = |name: &'static str, label: &'static str, all: Vec<Called>| {
+            let is_for_editors = name == "editors";
+            let spaces = self.spaces().iter().map(|space| Named {
+                id: space.id.as_str().into(),
+                name: space.name.as_str().into(),
+            });
+            let sharing = Sharing {
+                is_for_editors,
+                what,
+                host: host.clone(),
+                spaces: spaces.collect(),
+                known: known.clone(),
+                fixed: fixed.clone(),
+                no_adding: no_adding.clone(),
+                follows_default: is_filter && json.is_none() && !is_for_editors && may_share,
+                warns: warns.clone().filter(|_| !is_for_editors),
+                all,
+            };
+            Row {
+                required: false,
+                kind: Kind::Shares(Rc::new(sharing)),
+                ..Row::line(name, label, "")
+            }
+        };
+        vec![
+            row("viewers", "Who can see it", as_sent(form.viewers, viewers)),
+            row(
+                "editors",
+                "Who can change it",
+                as_sent(form.editors, editors),
+            ),
+        ]
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -451,7 +585,9 @@ impl Shares {
     /// Who gets to see or change it when this is saved.
     fn consequence(&self) -> Option<String> {
         // Nobody could see a new one before, also when Jira shares it by itself.
-        let is_new = |it: &Share| self.sharing.follows_default || !self.start.contains(it);
+        let is_new = |it: &Share| {
+            *it != Share::Public && (self.sharing.follows_default || !self.start.contains(it))
+        };
         let new = self.all.iter().filter(|(it, _)| is_new(it));
         let who = |(share, name): &Called| match share {
             Share::Space { .. } => format!("Everyone in {name}"),
@@ -497,6 +633,7 @@ impl Shares {
 
     fn add_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let is_for_editors = self.sharing.is_for_editors;
+        let is_filter = self.sharing.what == "filter";
         let label = match is_for_editors {
             true => "Add who can change it",
             false => "Add who can see it",
@@ -519,7 +656,8 @@ impl Shares {
             .loading(self.is_asking)
             .when_some(why, |button, why| button.tooltip(why))
             .dropdown_menu(move |menu, _, _| {
-                // Jira can't give a role the right to change it.
+                // Jira can't give a role the right to change it. A dashboard can't have one at all,
+                // and drops everyone as its editors without a word.
                 let choices = [
                     (everyone.clone(), Add::Everyone),
                     ("A space…".into(), Add::Space),
@@ -528,7 +666,11 @@ impl Shares {
                     ("A person…".into(), Add::Person),
                 ];
                 let choices = choices.into_iter();
-                let choices = choices.filter(|(_, it)| !is_for_editors || *it != Add::RoleIn);
+                let choices = choices.filter(|(_, it)| match it {
+                    Add::RoleIn => is_filter && !is_for_editors,
+                    Add::Everyone => is_filter || !is_for_editors,
+                    _ => true,
+                });
                 choices.fold(menu, |menu, (label, kind)| {
                     let this = this.clone();
                     menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
@@ -602,6 +744,23 @@ impl Render for Shares {
                 .child(Icon::new(IconName::Info).size_3().mt_1().flex_shrink_0())
                 .child(note("consequence", text.into()).flex_1().min_w_0())
         });
+        let warning = |id: &'static str, text: SharedString| {
+            let icon = Icon::new(IconName::TriangleAlert).size_3().mt_1();
+            h_flex()
+                .items_start()
+                .gap_1p5()
+                .child(icon.flex_shrink_0().text_color(cx.roles().warning))
+                .child(note(id, text).flex_1().min_w_0())
+        };
+        let shares = self.shares();
+        let public = shares.contains(&Share::Public) && !self.sharing.is_for_editors;
+        let public = public.then(|| {
+            let text = "Anyone on the internet can see this. Once you take that away, only Jira \
+                can turn it on again.";
+            warning("is-public", text.into())
+        });
+        let warns = self.sharing.warns.as_ref().and_then(|it| it(&shares));
+        let warns = warns.map(|text| warning("share-warning", text.into()));
         let bottom = match (&self.sharing.fixed, &self.adding) {
             // The list above it says so already.
             (Some(_), _) if self.sharing.is_for_editors => div(),
@@ -631,6 +790,8 @@ impl Render for Shares {
             .children(about)
             .child(bottom)
             .children(consequence)
+            .children(public)
+            .children(warns)
             .children(trouble.map(|text| problem(text, cx)))
     }
 }

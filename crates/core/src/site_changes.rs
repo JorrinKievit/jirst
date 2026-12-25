@@ -214,7 +214,8 @@ pub enum SiteChange {
         gadget: u64,
         /// Jira keeps the old one when this is empty.
         title: String,
-        colour: GadgetColour,
+        /// And the old colour without one.
+        colour: Option<GadgetColour>,
     },
     RemoveGadget {
         dashboard: String,
@@ -988,7 +989,10 @@ impl Run<'_> {
                 title,
                 colour,
             } => {
-                let mut body = json!({"color": colour});
+                let mut body = json!({});
+                if let Some(colour) = colour {
+                    body["color"] = json!(colour);
+                }
                 if !title.trim().is_empty() {
                     body["title"] = json!(title.trim());
                 }

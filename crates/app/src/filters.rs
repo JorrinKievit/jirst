@@ -1,7 +1,6 @@
 //! Filters: the page with all of them, and what someone can do with one.
 
 mod save;
-pub mod share;
 #[cfg(test)]
 mod tests;
 
@@ -29,13 +28,13 @@ use gpui_kit::{
 use jirst_core::model::Reference;
 
 pub use save::{can_change, filter_menu, star};
-use share::{all_called, host};
 
 use crate::{
     all_work::Search,
     create_board::Start,
     releases::OFFLINE,
     screens::Screen,
+    share::{all_called, host},
     shell::{LocalCopy, Shell, thousands},
     shortcuts::LIST,
     theme::ActiveRoles,

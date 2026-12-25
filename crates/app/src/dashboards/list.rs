@@ -3,16 +3,17 @@
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels, Render,
-    Role, ScrollStrategy, SharedString, Subscription, WeakEntity, Window,
+    Anchor, AnyElement, App, Context, Div, Entity, FocusHandle, IntoElement, KeyDownEvent, Pixels,
+    Render, Role, ScrollStrategy, SharedString, Subscription, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ElementExt, Icon, Sizable, VirtualListScrollHandle,
+        Disableable, ElementExt, Icon, Sizable, VirtualListScrollHandle,
         button::{Button, ButtonVariants},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
         input::{Input, InputEvent, InputState},
+        menu::DropdownMenu,
         scroll::ScrollableElement,
         v_flex, v_virtual_list,
     },
@@ -20,11 +21,13 @@ use gpui_kit::{
     prelude::*,
     px, size,
 };
-use jirst_core::{model::RefKind, store::Store};
+use jirst_core::{dashboards::Dashboard, model::RefKind, store::Store};
 
+use super::share::dashboard_menu;
 use crate::{
-    filters::share::{all_called, host},
+    releases::OFFLINE,
     screens::Screen,
+    share::{all_called, host},
     shell::{LocalCopy, Shell},
     shortcuts::LIST,
     theme::ActiveRoles,
@@ -62,6 +65,7 @@ struct Shown {
     group: &'static str,
     /// Everything that the search looks in, in small letters.
     words: String,
+    about: Dashboard,
 }
 
 const GROUPS: [&str; 3] = ["Starred", "Yours", "Shared with you"];
@@ -169,8 +173,9 @@ impl Dashboards {
                     owner: owner.map(SharedString::from),
                     owner_id: it.owner.as_ref().map(|owner| owner.id.clone()),
                     viewers: viewers.into(),
-                    name: it.name.into(),
-                    id: it.id,
+                    name: it.name.clone().into(),
+                    id: it.id.clone(),
+                    about: it,
                 }
             });
             Some(all.collect::<Vec<_>>())
@@ -290,6 +295,17 @@ impl Dashboards {
                     let _ = shell.update(cx, |shell, cx| shell.go(to, window, cx));
                 });
             }));
+        let (shell, about) = (self.shell.clone(), it.about.clone());
+        let more = Button::new(SharedString::from(format!("more-{}", it.id)))
+            .ghost()
+            .small()
+            .tab_stop(has_cursor)
+            .icon(Icon::new(IconName::Ellipsis).text_color(roles.text_muted))
+            .tooltip("More actions")
+            .accessibility_label(format!("More actions for {}", it.name))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                dashboard_menu(menu, &shell, &about, cx)
+            });
         let width = self.width.get();
         let cell = |width: f32, cell: Div| cell.w(px(width)).flex_shrink_0().min_w_0();
         let (owner, owner_id) = (it.owner.clone(), it.owner_id.clone());
@@ -315,6 +331,7 @@ impl Dashboards {
                 let who = div().text_color(roles.text_muted);
                 row.child(cell(200., who.child(name("viewers", it.viewers.clone()))))
             })
+            .child(more)
             .into_any_element()
     }
 
@@ -365,7 +382,9 @@ impl Render for Dashboards {
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::Presentation).text_color(cx.roles().text_muted))
-                .label("Slide show…")
+                .accessibility_label("Slide show…")
+                .tooltip("Slide show…")
+                .when(self.width.get() >= px(560.), |it| it.label("Slide show…"))
                 .on_click(cx.listener(|this, _, window, cx| {
                     let shell = this.shell.clone();
                     window.defer(cx, move |window, cx| {
@@ -373,6 +392,28 @@ impl Render for Dashboards {
                     });
                 }))
         });
+        let shell = self.shell.upgrade();
+        let is_offline = shell.as_ref().is_some_and(|it| it.read(cx).is_offline());
+        let deleted = shell.and_then(|it| it.read(cx).deleted_dashboards());
+        let deleted = deleted.map(|url| {
+            Button::new("deleted-dashboards")
+                .link()
+                .small()
+                .icon(IconName::ExternalLink)
+                .label("Restore a deleted one")
+                .on_click(move |_, _, cx| cx.open_url(&url))
+        });
+        let create = Button::new("create-dashboard")
+            .primary()
+            .label("Create dashboard")
+            .disabled(is_offline)
+            .when(is_offline, |it| it.tooltip(OFFLINE))
+            .on_click(cx.listener(|this, _, window, cx| {
+                let shell = this.shell.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.create_dashboard(window, cx));
+                });
+            }));
         let content = match self.rows.is_empty() {
             true => self.nothing(cx),
             false => {
@@ -413,9 +454,13 @@ impl Render for Dashboards {
                     .flex_shrink_0()
                     .px_4()
                     .pb_2()
-                    .justify_between()
+                    .gap_2()
                     .child(search)
-                    .children(slides),
+                    .child(div().flex_1())
+                    .children(slides)
+                    // It needs the room of the search field in a narrow window.
+                    .children(deleted.filter(|_| self.width.get() >= px(640.)))
+                    .child(create),
             )
             .child(div().flex_1().min_h_0().child(content))
     }

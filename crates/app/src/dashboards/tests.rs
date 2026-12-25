@@ -1,3 +1,4 @@
+mod edit;
 mod numbers;
 
 use std::{sync::Arc, time::Duration};
@@ -256,8 +257,9 @@ fn list_of_dashboards(cx: &mut TestAppContext) {
 
     // Tab goes through one row, and the arrows to the others, past the headings.
     app.click("search-dashboards");
-    press(&mut app, "tab");
-    press(&mut app, "tab");
+    for _after in ["slide-show", "create-dashboard", "open-1"] {
+        press(&mut app, "tab");
+    }
     for (key, id) in [
         ("down", "open-2"),
         ("down", "open-3"),
@@ -638,7 +640,7 @@ fn asks_what_to_show(cx: &mut TestAppContext) {
         cx,
         vec![gadget(11, "filter-results-gadget", (0, 0), None), unread],
     );
-    let title = "Jirst can't read what this shows in Jira";
+    let title = "Jirst doesn't know what this should show";
     assert_eq!(labels(&mut app, "gadget-says-"), [title, title]);
     app.window(|window, cx| window.click(("gadget-in-browser", 11u64), cx));
     let url = app.cx.opened_url();

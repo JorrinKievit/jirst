@@ -5,14 +5,16 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    Anchor, AnyElement, App, Bounds, Context, FocusHandle, FontWeight, Hsla, IntoElement, Pixels,
-    Render, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window,
+    Anchor, AnyElement, App, Bounds, Context, CursorStyle, Entity, FocusHandle, Focusable,
+    FontWeight, Hsla, IntoElement, Pixels, Render, Role, ScrollHandle, SharedString, Subscription,
+    WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
         ActiveTheme, ElementExt, Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
+        input::{Escape, Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
         scroll::{Scrollbar, ScrollbarMode},
         v_flex,
@@ -22,13 +24,16 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
-    dashboards::{Content, Filled, Gadget, GadgetColour, Kind, Problem, Setup, SetupState},
+    dashboards::{
+        Content, Filled, Gadget, GadgetColour, Kind, Problem, Setup, SetupFrom, SetupState,
+    },
     model::RefKind,
     query::AnsweredBy,
 };
 
 use super::{
     Known,
+    edit::{self, Held, What},
     gadgets::{self, Around, GadgetSize, GadgetView, report, shown_items},
     page::DashboardPage,
 };
@@ -90,6 +95,14 @@ enum Way {
     Browser,
     /// The id and name of each that someone can choose.
     Sprints(Vec<(u64, String)>),
+    /// Set it up here.
+    Choose,
+}
+
+/// Someone gives it another title.
+struct Renaming {
+    input: Entity<InputState>,
+    _listening: Subscription,
 }
 
 /// The height of this many notes, when each has a line of its own.
@@ -136,6 +149,11 @@ pub struct GadgetFrame {
     needs: Rc<Cell<Pixels>>,
     pub focus: FocusHandle,
     scroll: ScrollHandle,
+    is_editing: bool,
+    can_drag: bool,
+    /// It only shows what a setup does, in the form for that.
+    is_example: bool,
+    renaming: Option<Renaming>,
     _focused: Subscription,
     #[cfg(test)]
     pub drawn: usize,
@@ -181,6 +199,10 @@ impl GadgetFrame {
             needs: Rc::default(),
             focus,
             scroll: ScrollHandle::new(),
+            is_editing: false,
+            can_drag: false,
+            is_example: false,
+            renaming: None,
             _focused: focused,
             #[cfg(test)]
             drawn: 0,
@@ -188,6 +210,89 @@ impl GadgetFrame {
         };
         frame.height = height.unwrap_or_else(|| frame.usual_height());
         frame
+    }
+
+    /// Without a title and without a dashboard.
+    pub fn example(
+        shell: WeakEntity<Shell>,
+        gadget: Gadget,
+        url: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> GadgetFrame {
+        let nowhere = WeakEntity::new_invalid();
+        let frame = GadgetFrame::new(nowhere, shell, gadget, url, None, window, cx);
+        GadgetFrame {
+            is_example: true,
+            ..frame
+        }
+    }
+
+    pub fn set_editing(&mut self, is_editing: bool, can_drag: bool, cx: &mut Context<Self>) {
+        if (self.is_editing, self.can_drag) != (is_editing, can_drag) {
+            (self.is_editing, self.can_drag) = (is_editing, can_drag);
+            if !is_editing {
+                self.renaming = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn start_renaming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(renaming) = &self.renaming {
+            return renaming.input.focus_handle(cx).focus(window, cx);
+        }
+        if !self.is_editing || self.is_offline {
+            return;
+        }
+        let title = self.title();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        let listening = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+            // Without a connection it stays there, and the bar says that it needs one.
+            if let InputEvent::PressEnter { .. } | InputEvent::Blur = event
+                && !this.is_offline
+            {
+                this.stop_renaming(true, window, cx);
+            }
+        });
+        input.update(cx, |input, cx| {
+            let end = input.value().len();
+            input.set_selected_range(0..end, cx);
+        });
+        input.focus_handle(cx).focus(window, cx);
+        self.renaming = Some(Renaming {
+            input,
+            _listening: listening,
+        });
+        cx.notify();
+    }
+
+    /// The new title that someone is typing.
+    pub fn typed_title(&self, cx: &App) -> Option<String> {
+        let title = self.renaming.as_ref()?.input.read(cx).value().to_string();
+        let is_new = !title.trim().is_empty() && title.trim() != self.title().trim();
+        is_new.then_some(title)
+    }
+
+    fn stop_renaming(&mut self, saves: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Leaving the input is a second reason to stop.
+        let Some(renaming) = self.renaming.take() else {
+            return;
+        };
+        cx.notify();
+        if renaming.input.focus_handle(cx).is_focused(window) {
+            self.focus.focus(window, cx);
+        }
+        if !saves {
+            return;
+        }
+        let title = renaming.input.read(cx).value().to_string();
+        let (page, id) = (self.page.clone(), self.gadget.id);
+        window.defer(cx, move |window, cx| {
+            let _ = page.update(cx, |page, cx| {
+                page.change_look(id, Some(title), None, window, cx);
+            });
+        });
     }
 
     /// Until someone saw its content once.
@@ -229,7 +334,7 @@ impl GadgetFrame {
         self.version += 1;
         let page = self.page.clone();
         // It looks at this frame, which is busy now.
-        cx.defer(move |cx| drop(page.update(cx, |page, cx| page.fill(cx))));
+        cx.defer(move |cx| drop(page.update(cx, |page, cx| page.fill(None, cx))));
         cx.notify();
     }
 
@@ -238,8 +343,12 @@ impl GadgetFrame {
         if self.gadget == gadget {
             return;
         }
-        if self.gadget.setup != gadget.setup {
-            self.content = None;
+        let is_set_up = self.gadget.setup != gadget.setup;
+        if is_set_up {
+            // An example keeps the last one until the next one is there, so it doesn't flash.
+            if !self.is_example {
+                self.content = None;
+            }
             self.sprint = None;
             // It starts again, with the rows that it shows first.
             if let Kind::Known(kind) = &gadget.kind {
@@ -248,6 +357,10 @@ impl GadgetFrame {
             self.version += 1;
         }
         self.gadget = gadget;
+        if is_set_up {
+            // The old height is for other content.
+            self.height = self.usual_height();
+        }
         cx.notify();
     }
 
@@ -290,10 +403,15 @@ impl GadgetFrame {
         cx.notify();
     }
 
-    pub fn set_offline(&mut self, is_offline: bool, cx: &mut Context<Self>) {
+    pub fn set_offline(&mut self, is_offline: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_offline != is_offline {
             self.is_offline = is_offline;
             cx.notify();
+            // Someone left the title when it couldn't be saved.
+            let is_left = |it: &Renaming| !it.input.focus_handle(cx).is_focused(window);
+            if !is_offline && self.renaming.as_ref().is_some_and(is_left) {
+                self.stop_renaming(true, window, cx);
+            }
         }
     }
 
@@ -394,7 +512,9 @@ impl GadgetFrame {
             .icon(Icon::new(IconName::Ellipsis).text_color(cx.roles().text_muted))
             .tooltip("More actions")
             .accessibility_label(format!("More actions for {title}"))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                let menu = edit::gadget_menu(menu, &page, id, window, cx);
+                let menu = menu.separator();
                 let all = jql.clone().map(|jql| {
                     let shell = shell.clone();
                     PopupMenuItem::new("Show in All work").on_click(move |_, window, cx| {
@@ -433,29 +553,66 @@ impl GadgetFrame {
                 own.fold(menu, |menu, item| menu.item(item)).item(browser)
             });
         let (_, colour) = colour(self.gadget.colour, cx);
+        let held = Held {
+            what: What::Gadget(id),
+            name: title.clone(),
+        };
+        let page = self.page.clone();
+        let shown = match &self.renaming {
+            Some(renaming) => div()
+                .flex_1()
+                .min_w_0()
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    cx.stop_propagation();
+                    this.stop_renaming(false, window, cx);
+                }))
+                .child(
+                    Input::new(&renaming.input)
+                        .id("gadget-name")
+                        .aria_label("Title")
+                        .small(),
+                )
+                .into_any_element(),
+            None => div()
+                .id(("gadget-title", id))
+                .role(Role::Heading)
+                .aria_label(title.clone())
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(self.is_editing, |it| {
+                    it.on_click(cx.listener(|this, _, window, cx| {
+                        this.start_renaming(window, cx);
+                    }))
+                })
+                .child(name("title", title))
+                .into_any_element(),
+        };
+        let can_drag = self.can_drag && self.renaming.is_none();
         v_flex()
             .flex_shrink_0()
             .h(HEAD)
             .child(
                 h_flex()
+                    .id(("gadget-head", id))
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .pl_1p5()
                     .pr_2()
                     .gap_1()
+                    .when(can_drag, |head| {
+                        head.cursor(CursorStyle::OpenHand)
+                            .on_drag(held, move |held, _, _, cx| {
+                                let what = held.what;
+                                let _ = page.update(cx, |page, cx| page.pick_up(what, cx));
+                                cx.new(|_| held.clone())
+                            })
+                    })
                     .child(fold)
-                    .child(
-                        div()
-                            .id(("gadget-title", id))
-                            .role(Role::Heading)
-                            .aria_label(title.clone())
-                            .test_support()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name("title", title)),
-                    )
+                    .child(shown)
                     .child(more),
             )
             .child(
@@ -485,8 +642,11 @@ impl GadgetFrame {
             Kind::Known(kind) => kind,
         };
         if let SetupState::Asks { .. } = self.gadget.setup {
-            let title = "Jirst can't read what this shows in Jira";
-            return said(title, kind.about, Way::Browser);
+            let title = match self.is_example {
+                true => "Choose what this shows",
+                false => "Jirst doesn't know what this should show",
+            };
+            return said(title, kind.about, Way::Choose);
         }
         let Some(content) = &self.content else {
             return match self.is_slow {
@@ -543,9 +703,9 @@ impl GadgetFrame {
                 Way::Browser,
             ),
             Problem::NotSetUp => said(
-                "Jirst can't read what this shows in Jira",
+                "Jirst doesn't know what this should show",
                 kind.about,
-                Way::Browser,
+                Way::Choose,
             ),
         }
     }
@@ -553,7 +713,8 @@ impl GadgetFrame {
     fn say(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (title, text, way) = self.trouble()?;
         let sprints = match &way {
-            Way::Sprints(all) => &all[..],
+            // In the form there is a field for it.
+            Way::Sprints(all) if !self.is_example => &all[..],
             _ => &[],
         };
         let is_wall = self.wall.is_some();
@@ -575,9 +736,20 @@ impl GadgetFrame {
         });
         let sprints: Vec<_> = sprints.collect();
         let url = self.url.clone();
-        // Nobody can press it on a wall.
-        let has_way = matches!(way, Way::Browser) && self.wall.is_none();
-        let browser = has_way.then(|| {
+        // Nobody can press it on a wall, and an example only shows.
+        let can_press = !is_wall && !self.is_example;
+        let (page, id) = (self.page.clone(), self.gadget.id);
+        let choose = (matches!(way, Way::Choose) && can_press).then(|| {
+            Button::new(("choose-setup", id))
+                .small()
+                .label("Choose")
+                .accessibility_label(format!("Choose what {} shows", self.title()))
+                .on_click(move |_, window, cx| {
+                    let _ = page.update(cx, |page, cx| page.set_up(id, window, cx));
+                })
+        });
+        let leads_on = matches!(way, Way::Browser | Way::Choose) && can_press;
+        let browser = leads_on.then(|| {
             Button::new(("gadget-in-browser", self.gadget.id))
                 .link()
                 .small()
@@ -606,11 +778,16 @@ impl GadgetFrame {
                 .children(sprints)
         });
         let all = v_flex().items_start().gap_1().child(said);
-        Some(all.children(browser).children(sprints).into_any_element())
+        let ways = leads_on.then(|| h_flex().gap_2().children(choose).children(browser));
+        Some(all.children(ways).children(sprints).into_any_element())
     }
 
     /// What someone should know about the content.
     fn notes(&self, now: DateTime<Utc>, own: Vec<String>) -> Vec<Note> {
+        let from = match &self.gadget.setup {
+            SetupState::Ready { from, .. } => *from,
+            SetupState::Asks { .. } => SetupFrom::Nothing,
+        };
         let Some(content) = &self.content else {
             return Vec::new();
         };
@@ -626,6 +803,14 @@ impl GadgetFrame {
                 button: None,
             });
         };
+        match from {
+            SetupFrom::Mine => add("Only you see this".into(), "You chose it on this computer"),
+            SetupFrom::JirstBeforeJira => add(
+                "Someone changed this in the browser".into(),
+                "Jirst can't read that, so it shows what was chosen here before",
+            ),
+            _ => {}
+        }
         if let Some(AnsweredBy::Jira { part, at }) = &content.by {
             add(format!("Jira answered this {}", ago(*at, now)), part);
         }
@@ -766,7 +951,8 @@ impl Render for GadgetFrame {
         {
             self.drawn += 1;
         }
-        if self.is_spacer() {
+        // While someone edits it is a card, because it can be moved and removed.
+        if self.is_spacer() && !self.is_editing {
             return div()
                 .id(("spacer", self.gadget.id))
                 .test_support()
@@ -813,7 +999,7 @@ impl Render for GadgetFrame {
             .rounded(cx.theme().radius_lg)
             .bg(cx.roles().raised)
             .shadow(raised_shadow(cx))
-            .child(head)
+            .children((!self.is_example).then_some(head))
             .when(!self.is_folded, |it| {
                 let content = div()
                     .id("content")

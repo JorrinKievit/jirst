@@ -48,7 +48,7 @@ pub fn read_paste(plain: &str, html: Option<&str>) -> Vec<Node> {
 }
 
 /// A document of what is in html. Without scripts, and without pictures from elsewhere.
-pub(crate) fn from_html(html: &str) -> serde_json::Value {
+pub fn from_html(html: &str) -> serde_json::Value {
     let nodes = in_document(html::read(&html[..html.floor_char_boundary(LARGEST)]));
     let content: Vec<_> = nodes.iter().map(Node::json).collect();
     serde_json::json!({"type": "doc", "version": 1, "content": content})

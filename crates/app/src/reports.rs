@@ -19,7 +19,7 @@ mod list;
 pub(crate) mod over_time;
 pub(crate) mod pie;
 mod refine;
-mod source;
+pub(crate) mod source;
 pub(crate) mod sprint;
 #[cfg(test)]
 pub(crate) mod tests;

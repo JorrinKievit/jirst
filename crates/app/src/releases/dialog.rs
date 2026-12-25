@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use crate::{
     fields::{FieldEditor, FieldEvent, FieldPlace, Help},
-    filters::share::{Known, Shares, SharesChanged, Sharing},
+    share::{Known, Shares, SharesChanged, Sharing},
     shell::Shell,
     theme::ActiveRoles,
     ui::{wrong, wrong_control},

@@ -80,6 +80,17 @@ impl Shell {
         change: SiteChange,
         cx: &mut Context<Self>,
     ) -> Task<bool> {
+        let making = self.make_on_site(title, change, cx);
+        cx.background_spawn(async move { making.await.is_some() })
+    }
+
+    /// The same, with the id of what was made when there is one. `None` when it didn't work.
+    pub(crate) fn make_on_site(
+        &self,
+        title: String,
+        change: SiteChange,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<Option<String>>> {
         let questions = self.editing.questions.clone();
         let asking =
             cx.background_spawn(
@@ -87,13 +98,12 @@ impl Shell {
             );
         cx.spawn(async move |this, cx| {
             let answer = asking.await;
-            let is_done = answer.is_ok();
             let _ = this.update(cx, |shell, cx| {
-                if let Err(error) = answer {
-                    shell.notify(failed_note(&error).title(title), cx);
+                if let Err(error) = &answer {
+                    shell.notify(failed_note(error).title(title), cx);
                 }
             });
-            is_done
+            answer.ok()
         })
     }
 

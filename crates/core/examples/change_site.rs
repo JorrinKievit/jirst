@@ -172,7 +172,7 @@ impl Run {
             dashboard: dashboard(),
             gadget,
             title: "By status".into(),
-            colour: GadgetColour::Purple,
+            colour: Some(GadgetColour::Purple),
         };
         self.change("edit gadget", &dress);
         let setup = Setup {

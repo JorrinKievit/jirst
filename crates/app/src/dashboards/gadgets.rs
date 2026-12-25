@@ -10,6 +10,7 @@ mod links;
 mod periods;
 mod pie;
 mod report;
+pub mod setup;
 mod sprint;
 mod stats;
 mod tables;

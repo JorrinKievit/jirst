@@ -141,10 +141,13 @@ impl State {
                     let old = gadget["id"].as_u64().unwrap();
                     let id = 900 + dashboards.last_id;
                     gadget["id"] = json!(id);
-                    for name in ["config", "jirst.setup"] {
-                        if let Some(value) = dashboards.properties.get(&(old, name.into())) {
+                    // Measured: ours only comes along with a module.
+                    let is_module = gadget["moduleKey"].is_string();
+                    let names = ["config", "jirst.setup"];
+                    for name in &names[..if is_module { 2 } else { 1 }] {
+                        if let Some(value) = dashboards.properties.get(&(old, (*name).into())) {
                             let value = value.clone();
-                            dashboards.properties.insert((id, name.into()), value);
+                            dashboards.properties.insert((id, (*name).into()), value);
                         }
                     }
                     new.push(gadget);

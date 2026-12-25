@@ -26,6 +26,10 @@ fn gadget(dashboard: &str, id: u64) -> String {
     format!("{DASHBOARDS}/{dashboard}/gadget/{id}")
 }
 
+fn property(dashboard: &str, gadget: u64) -> String {
+    format!("{DASHBOARDS}/{dashboard}/items/{gadget}/properties/{OURS}")
+}
+
 /// Jira says that this worked, and then leaves them out.
 fn no_new_public_editors(old: &[Share], new: &[Share]) -> Result<(), Stop> {
     let is_new = |share: &Share| new.contains(share) && !old.contains(share);
@@ -62,10 +66,39 @@ impl Run<'_> {
         let kind = RefKind::Dashboard;
         let made = self.create_named(change, kind, form, find, &path, &form.body())?;
         if let Some(id) = &made {
+            if let Some(from) = copy {
+                // ponytail: the copy is there, so this doesn't fail it. A gadget that misses its
+                // setup asks for it. Say which ones when that turns out to happen.
+                let _ = self.copy_setups(from, id);
+            }
             // As Jira does.
-            self.home.store(|store| store.star_dashboard(id, true))?;
+            self.home.store(|store| {
+                store.star_dashboard(id, true)?;
+                match copy {
+                    // Nobody has to wait to see that it is empty.
+                    None => store.save_gadgets(id, &[]).map(drop),
+                    Some(_) => Ok(()),
+                }
+            })?;
         }
         Ok(made)
+    }
+
+    /// Jira copies its own setup of every gadget, and ours only for some kinds.
+    fn copy_setups(&self, from: &str, to: &str) -> Result<(), Stop> {
+        let copies = self.client.gadgets(to)?;
+        for old in self.client.gadgets(from)? {
+            let new = copies.iter().find(|it| it["position"] == old["position"]);
+            let ids = new.and_then(|new| old["id"].as_u64().zip(new["id"].as_u64()));
+            let Some((old, new)) = ids else { continue };
+            let Some(ours) = self.client.gadget_property(from, old, OURS)? else {
+                continue;
+            };
+            if self.client.gadget_property(to, new, OURS)?.is_none() {
+                self.put(&property(to, new), &ours)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn edit_dashboard(
@@ -191,8 +224,7 @@ impl Run<'_> {
         too_long(None)?;
         let jiras = self.client.gadget_property(dashboard, id, JIRAS)?;
         let ours = too_long(jiras.as_ref())?;
-        let path = format!("{DASHBOARDS}/{dashboard}/items/{id}/properties/{OURS}");
-        if let Err(stop) = self.put(&path, &ours) {
+        if let Err(stop) = self.put(&property(dashboard, id), &ours) {
             return Err(self.why(dashboard, stop));
         }
         self.save(RefKind::Dashboard, |store| {

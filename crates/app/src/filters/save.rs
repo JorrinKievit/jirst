@@ -15,15 +15,12 @@ use gpui_kit::{
 use jirst_core::{
     ask::FieldKind,
     edits::Person,
-    facts::Named,
-    forms::May,
     jql::{Clause, Value as Word, parse},
     model::Reference,
-    site_changes::{FilterForm, Share, SiteChange},
+    site_changes::{FilterForm, SiteChange},
 };
 use serde_json::Value;
 
-use super::share::{Called, Known, Sharing, all_called, host};
 use crate::{
     all_work::{Base, Search},
     create_board::Start,
@@ -33,6 +30,7 @@ use crate::{
         done,
     },
     screens::Screen,
+    share::{Shared, shares_in},
     shell::Shell,
     theme::ActiveRoles,
     waiting_dialog::WaitingDialog,
@@ -93,16 +91,12 @@ fn says(value: &Word, filter: &Reference) -> bool {
 }
 
 fn form(values: &Values, jql: String) -> FilterForm {
-    let shares = |name: &str| {
-        let value = values.get(name).cloned().unwrap_or_default();
-        serde_json::from_value::<Vec<Share>>(value).unwrap_or_default()
-    };
     FilterForm {
         name: text(values, "name"),
         description: text(values, "description"),
         jql,
-        viewers: shares("viewers"),
-        editors: shares("editors"),
+        viewers: shares_in(values, "viewers"),
+        editors: shares_in(values, "editors"),
     }
 }
 
@@ -111,20 +105,8 @@ impl Shell {
         self.filters.iter().find(|it| it.id == id).cloned()
     }
 
-    fn site_host(&self) -> String {
-        host(&self.session().credentials.site)
-    }
-
     fn filter_url(&self, id: &str) -> String {
         format!("{}/issues/?filter={id}", self.session().credentials.site)
-    }
-
-    /// What this person may do on the whole site. Every space tells the same.
-    pub(crate) fn may_on_site(&self) -> Option<May> {
-        let store = self.copy.store.borrow();
-        let store = store.as_ref()?;
-        let mut spaces = self.copied_spaces();
-        spaces.find_map(|space| store.may(&space.id).ok()?)
     }
 
     fn can_give_away(&self, filter: &Reference) -> bool {
@@ -208,82 +190,6 @@ impl Shell {
         });
     }
 
-    /// The rows for who can see a filter and who can change it. `None` for a new one.
-    fn sharing_rows(&self, filter: Option<&Reference>) -> Vec<Row> {
-        let host = self.site_host();
-        let mut known = vec![(Share::Everyone, format!("Everyone on {host}").into())];
-        for it in &self.filters {
-            for list in ["sharePermissions", "editPermissions"] {
-                known.extend(all_called(&it.json[list], &host));
-            }
-        }
-        known.extend(self.spaces().iter().map(|space| {
-            let id = space.id.clone();
-            (Share::Space { id }, space.name.clone().into())
-        }));
-        let known = Known::new(known);
-        let json = filter.map_or(&Value::Null, |it| &it.json);
-        let raw = |list: &str| all_called(&json[list], &host);
-        let (viewers, editors) = (raw("sharePermissions"), raw("editPermissions"));
-        let is_role = |(it, _): &Called| matches!(it, Share::Role { .. });
-        let is_hidden = |(it, _): &Called| *it == Share::Hidden;
-        let is_theirs = filter.is_some_and(|it| !is_yours(it, &self.me().id));
-        let why: Option<&str> = match () {
-            () if viewers.iter().chain(&editors).any(is_hidden) => {
-                Some("Shared with a space you can't see")
-            }
-            () if editors.iter().any(is_role) => {
-                Some("A role can change this filter, and only Jira itself can edit that")
-            }
-            () if is_theirs && viewers.iter().any(is_role) => {
-                Some("Only the owner can change sharing with a role")
-            }
-            () => None,
-        };
-        let url = filter.map(|it| self.filter_url(&it.id)).unwrap_or_default();
-        let fixed = why.map(|why| (SharedString::from(why), url));
-        let may_share = self.may_on_site().is_none_or(|may| may.share);
-        let no_adding =
-            (!may_share).then(|| "Jira doesn't let you share filters. Ask an admin.".into());
-        // What Jirst can't send stays that way in the form too.
-        let form = FilterForm::of(json);
-        let as_sent = |shares: Vec<Share>, called: Vec<Called>| {
-            let names = called.into_iter().map(|(_, name)| name);
-            shares.into_iter().zip(names).collect::<Vec<_>>()
-        };
-        let row = |name: &'static str, label: &'static str, all: Vec<Called>| {
-            let is_for_editors = name == "editors";
-            let spaces = self.spaces().iter().map(|space| Named {
-                id: space.id.as_str().into(),
-                name: space.name.as_str().into(),
-            });
-            let sharing = Sharing {
-                is_for_editors,
-                what: "filter",
-                host: host.clone(),
-                spaces: spaces.collect(),
-                known: known.clone(),
-                fixed: fixed.clone(),
-                no_adding: no_adding.clone(),
-                follows_default: filter.is_none() && !is_for_editors && may_share,
-                all,
-            };
-            Row {
-                required: false,
-                kind: Kind::Shares(Rc::new(sharing)),
-                ..Row::line(name, label, "")
-            }
-        };
-        vec![
-            row("viewers", "Who can see it", as_sent(form.viewers, viewers)),
-            row(
-                "editors",
-                "Who can change it",
-                as_sent(form.editors, editors),
-            ),
-        ]
-    }
-
     fn filter_rows(&self, name: &str, description: &str, filter: Option<&Reference>) -> Vec<Row> {
         let mut rows = vec![
             Row::line("name", "Name", name),
@@ -293,7 +199,12 @@ impl Shell {
                 ..Row::line("description", "Description", description)
             },
         ];
-        rows.extend(self.sharing_rows(filter));
+        rows.extend(self.sharing_rows(Shared {
+            what: "filter",
+            json: filter.map(|it| &it.json),
+            url: filter.map(|it| self.filter_url(&it.id)).unwrap_or_default(),
+            warns: None,
+        }));
         rows
     }
 

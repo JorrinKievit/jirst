@@ -181,8 +181,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F099 | Version report and release burndown | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-version-report/) |
 | F100 | Deployment frequency report | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-your-deployment-frequency-report/) |
 | F101 | View dashboards | 4 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-classic-jira-dashboard/) |
-| F102 | Create and edit dashboards | 4 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-edit-dashboards/) |
-| F103 | Built-in gadgets | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/add-edit-and-manage-widgets-and-gadgets/) |
+| F102 | Create and edit dashboards | 4 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-edit-dashboards/) |
+| F103 | Built-in gadgets | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/add-edit-and-manage-widgets-and-gadgets/) |
 | F104 | New dashboards | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-new-dashboard/) |
 | F105 | Wallboard | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/set-up-a-wallboard/) |
 | F172 | Reports about work items: ages, created and resolved, pie chart, group by, time since | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/generate-a-report/) |

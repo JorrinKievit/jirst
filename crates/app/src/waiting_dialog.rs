@@ -21,8 +21,8 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, IntoElement, Render, Role, SharedString, Task,
-    WeakEntity, Window,
+    AnyElement, App, Context, Entity, FocusHandle, IntoElement, Pixels, Render, Role, SharedString,
+    Task, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -58,6 +58,7 @@ type Fill = Rc<dyn Fn(&Value, &mut Window, &mut App)>;
 type Waits = Rc<dyn Fn(&App) -> usize>;
 type ShareName = Rc<dyn Fn(&Share) -> SharedString>;
 type Had = Rc<dyn Fn(&mut App)>;
+type IsOff = Rc<dyn Fn(&App) -> Option<&'static str>>;
 type Check = Rc<dyn Fn(&SiteChange) -> Option<(&'static [&'static str], SharedString)>>;
 type Done = Box<dyn FnOnce(&mut Shell, Option<String>, &mut Window, &mut Context<Shell>)>;
 
@@ -142,6 +143,9 @@ pub struct WaitingDialog {
     stopped: Option<(SharedString, Vec<u64>)>,
     /// Whether the button deletes something.
     is_danger: bool,
+    width: Pixels,
+    /// Why the button is off, which it then says itself.
+    is_off: Option<IsOff>,
     /// To say who someone is, because Jira gives only ids.
     people: Vec<Person>,
     /// The same for who can see something.
@@ -190,6 +194,8 @@ impl WaitingDialog {
             waiting: 0,
             stopped: None,
             is_danger: false,
+            width: px(480.),
+            is_off: None,
             people: Vec::new(),
             share_name: None,
             focus: cx.focus_handle(),
@@ -257,6 +263,21 @@ impl WaitingDialog {
         self
     }
 
+    /// For more than one column of fields.
+    pub fn wide(mut self, width: Pixels) -> WaitingDialog {
+        self.width = width;
+        self
+    }
+
+    /// For what can't be sent now: the button says why. What someone filled in stays.
+    pub fn off_when(
+        mut self,
+        is_off: impl Fn(&App) -> Option<&'static str> + 'static,
+    ) -> WaitingDialog {
+        self.is_off = Some(Rc::new(is_off));
+        self
+    }
+
     /// Who can be in the values of someone else.
     pub fn knows(mut self, people: Vec<Person>) -> WaitingDialog {
         self.people = people;
@@ -279,7 +300,7 @@ impl WaitingDialog {
             dialog
                 .bg(cx.roles().menu)
                 .title(view.read(cx).title.clone())
-                .w(px(480.))
+                .w(view.read(cx).width)
                 // A click next to it would throw away what someone typed.
                 .overlay_closable(false)
                 .entrance(DialogEntrance::None)
@@ -481,7 +502,7 @@ impl WaitingDialog {
         });
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_closed = true;
         if let Some(id) = self.id.take() {
             window.close_dialog_by_id(id, cx);
@@ -558,7 +579,8 @@ impl WaitingDialog {
 
     /// As the button does. For what needs no question, right after it opened.
     pub fn press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.can_send() {
+        let is_off = self.is_off.as_ref().is_some_and(|it| it(cx).is_some());
+        if self.can_send() && !is_off {
             self.press.clone()(self, window, cx);
         }
     }
@@ -938,15 +960,16 @@ impl Render for WaitingDialog {
                 },
             )
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
+        let is_off = self.is_off.as_ref().and_then(|it| it(cx));
         let send = Button::new("send")
             .min_w(px(96.))
             .map(|send| match self.is_danger {
                 true => send.danger(),
                 false => send.primary(),
             })
-            .label(self.button.clone())
+            .label(is_off.map_or(self.button.clone(), SharedString::from))
             .loading(self.is_busy)
-            .disabled(self.again_at().is_some())
+            .disabled(self.again_at().is_some() || is_off.is_some())
             .on_click(cx.listener(|this, _, window, cx| this.press(window, cx)));
         let settle = |id: &'static str, label: &'static str, keep_mine: bool| {
             let act = cx.listener(move |this, _, window, cx| this.settle(keep_mine, window, cx));

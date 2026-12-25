@@ -160,19 +160,32 @@ fn sends_each_change() {
     // As in Jira.
     assert_eq!(s.app.starred_dashboards().unwrap(), ["51", &id]);
     assert_eq!(s.news(), ["list"]);
+    // It opens without another question.
+    let gadgets = s.app.raw_gadgets(&id).unwrap();
+    assert!(gadgets.is_some_and(|it| it.is_empty()));
 
     let copy = SiteChange::CopyDashboard {
         id: "51".into(),
         to: form("Copy"),
     };
+    let ours = json!({"version": 1, "setup": {}, "jira": ""});
+    s.fake.set_gadget_property(61, "jirst.setup", ours.clone());
     let copied = s.change(copy).unwrap().unwrap();
     let mut body = made;
     body["name"] = json!("Copy");
+    let gadgets = s.fake.gadgets(&copied);
+    assert_eq!(gadgets.len(), 4);
+    // Jira leaves ours out.
+    let first = gadgets[0]["id"].as_u64().unwrap();
+    let path = format!("PUT /rest/api/3/dashboard/{copied}/items/{first}/properties/jirst.setup");
     assert_eq!(
         s.sent(),
-        [("POST /rest/api/3/dashboard/51/copy".into(), body)]
+        [
+            ("POST /rest/api/3/dashboard/51/copy".into(), body),
+            (path, ours.clone())
+        ]
     );
-    assert_eq!(s.fake.gadgets(&copied).len(), 4);
+    assert_eq!(s.fake.gadget_property(first, "jirst.setup"), Some(ours));
 
     s.change(edit(&s, |it| it.name = " Crew ".into())).unwrap();
     let all = json!({"name": "Crew", "description": "Words", "sharePermissions": [],
@@ -235,7 +248,7 @@ fn sends_each_change() {
         dashboard: "51".into(),
         gadget: 61,
         title: title.into(),
-        colour: GadgetColour::Purple,
+        colour: Some(GadgetColour::Purple),
     };
     s.change(dress(" Labels ")).unwrap();
     assert_eq!(

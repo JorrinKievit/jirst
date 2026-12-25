@@ -9,17 +9,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+use async_channel::Sender;
 use chrono::{DateTime, TimeDelta, Utc, Weekday};
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, IntoElement, Pixels, Render, Role, ScrollHandle,
-    SharedString, StyleRefinement, Subscription, Task, WeakEntity, Window,
+    Anchor, AnyElement, App, Bounds, Context, DragMoveEvent, Entity, IntoElement, Pixels, Point,
+    Render, Role, ScrollHandle, SharedString, StyleRefinement, Subscription, Task, WeakEntity,
+    Window,
     assets::IconName,
     base::{TestSupportExt, cached_unless_a11y},
     component::{
-        ElementExt, Icon, Sizable,
+        Disableable, ElementExt, Icon, Sizable,
         button::{Button, ButtonVariants},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
+        menu::DropdownMenu,
         scroll::ScrollableElement,
         v_flex,
     },
@@ -41,16 +44,19 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Known,
+    edit::{self, At, Editing, Glides, Hand, Held, Job, PANEL, Pending, What},
     gadget::{GadgetFrame, HEAD, scroll_to},
     list::star,
+    share::{can_edit, dashboard_menu},
 };
 use crate::{
     board::BoardArea,
     edit::why,
+    releases::OFFLINE,
     screens::Screen,
     shell::{LocalCopy, Shell},
-    theme::ActiveRoles,
-    ui::name,
+    theme::{ActiveRoles, left_behind},
+    ui::{chosen, name},
 };
 
 /// The setting with the [`Look`] of a dashboard, by its id.
@@ -59,11 +65,18 @@ const LOOK: &str = "app.dashboard_look.";
 const ONE_COLUMN: Pixels = px(900.);
 /// Between gadgets, and around them.
 const GAP: Pixels = px(16.);
+/// The same while someone edits.
+pub const ONE_COLUMN_EDITING: Pixels = px(480.);
+/// How high a gadget is that isn't there yet.
+const COMING: Pixels = px(144.);
 /// How long an answer of Jira counts as new.
 const FRESH: TimeDelta = TimeDelta::minutes(5);
 const EVERY_MINUTE: Duration = Duration::from_secs(60);
 /// After this, an empty gadget says that it is busy.
 const SLOW: Duration = Duration::from_millis(400);
+
+/// Stands for the gadget in the form that sets one up. Jira never gives this id.
+pub const PREVIEW: u64 = u64::MAX;
 
 /// How this person left the dashboard on this computer, by the ids of the gadgets.
 #[derive(Default, Serialize, Deserialize)]
@@ -96,7 +109,19 @@ enum Got {
     Ask(Vec<ToAsk>),
 }
 
-type Job = (u64, &'static GadgetKind, Setup);
+type Work = (u64, &'static GadgetKind, Setup);
+
+/// The gadget, or nothing where one comes, with its place in Jira and on the screen.
+type Place = (Option<usize>, At, Bounds<Pixels>);
+
+/// Where everything is drawn.
+struct Layout {
+    /// In the order of the gadgets.
+    frames: Vec<Bounds<Pixels>>,
+    /// Where a gadget comes.
+    gaps: Vec<Bounds<Pixels>>,
+    height: Pixels,
+}
 
 /// What another page of the same dashboard goes on with.
 #[derive(Clone, Default)]
@@ -110,13 +135,27 @@ pub struct Answers {
 }
 
 pub struct DashboardPage {
-    shell: WeakEntity<Shell>,
-    area: Entity<BoardArea>,
-    copy: LocalCopy,
+    pub shell: WeakEntity<Shell>,
+    pub area: Entity<BoardArea>,
+    pub copy: LocalCopy,
     session: Session,
-    id: String,
+    pub id: String,
     /// `None` when it is gone.
-    about: Option<Dashboard>,
+    pub about: Option<Dashboard>,
+    /// While someone changes it.
+    pub editing: Option<Editing>,
+    /// What Jira hasn't answered yet, the oldest first, with the number of its job.
+    pub pending: Vec<(u64, Pending)>,
+    pub last_job: u64,
+    pub jobs: Sender<Job>,
+    /// The places that Jira has.
+    places_in_jira: Vec<(u64, At)>,
+    glides: Glides,
+    /// They come and go, and the keyboard goes from one to the other.
+    pub edit_button: gpui_kit::FocusHandle,
+    pub add_button: gpui_kit::FocusHandle,
+    /// In the form that sets up a gadget.
+    pub example: Option<WeakEntity<GadgetFrame>>,
     is_starred: bool,
     /// In reading order. `None` when it wasn't opened before.
     gadgets: Option<Vec<Entity<GadgetFrame>>>,
@@ -143,8 +182,8 @@ pub struct DashboardPage {
     is_slow: bool,
     /// With `JIRST_TIMING=1`, until everything is filled.
     opened: Option<Instant>,
-    width: Rc<Cell<Pixels>>,
-    scroll: ScrollHandle,
+    pub width: Rc<Cell<Pixels>>,
+    pub scroll: ScrollHandle,
     _filling: Task<()>,
     _asking: Task<()>,
     _slow: Task<()>,
@@ -180,7 +219,18 @@ impl DashboardPage {
                 let look = store.setting(&format!("{LOOK}{id}")).ok()??;
                 serde_json::from_str(&look).ok()
             });
+            let (jobs, to_send) = async_channel::unbounded();
+            edit::send_all(to_send, id.clone(), this.clone(), window, cx);
             let mut page = DashboardPage {
+                editing: None,
+                pending: Vec::new(),
+                last_job: 0,
+                jobs,
+                places_in_jira: Vec::new(),
+                glides: Glides::default(),
+                edit_button: cx.focus_handle(),
+                add_button: cx.focus_handle(),
+                example: None,
                 shell: this,
                 area,
                 copy,
@@ -336,13 +386,20 @@ impl DashboardPage {
         self.gadgets.clone().unwrap_or_default()
     }
 
-    fn frame(&self, id: u64, cx: &App) -> Option<Entity<GadgetFrame>> {
+    fn example(&self) -> Option<Entity<GadgetFrame>> {
+        self.example.as_ref()?.upgrade()
+    }
+
+    pub fn frame(&self, id: u64, cx: &App) -> Option<Entity<GadgetFrame>> {
+        if id == PREVIEW {
+            return self.example();
+        }
         let mut all = self.gadgets.iter().flatten();
         all.find(|it| it.read(cx).gadget.id == id).cloned()
     }
 
     /// Reads which gadgets there are. Those that stay keep what they show.
-    fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let read = || -> Result<_, StoreError> {
             let store = self.copy.store.borrow();
             let Some(store) = store.as_ref() else {
@@ -372,11 +429,28 @@ impl DashboardPage {
         };
         self.unreadable = None;
         (self.about, self.is_starred) = (about, is_starred);
+        let places = gadgets.iter().flatten();
+        let places: Vec<_> = places.map(|it| (it.id, (it.row, it.column))).collect();
+        let is_moved = std::mem::replace(&mut self.places_in_jira, places) != self.places_in_jira;
+        if is_moved && self.pending.is_empty() {
+            self.let_go(window, cx);
+        }
+        let gadgets = gadgets.map(|mut all| {
+            edit::apply(&self.pending, &mut all);
+            all
+        });
         self.gadgets = gadgets.map(|all| {
             let frames = all.into_iter().map(|it| self.keep(it, window, cx));
             frames.collect()
         });
-        cx.notify();
+        if self.editing.is_some() && !self.may_edit() {
+            self.stop_editing(window, cx);
+        }
+        let used = self.used_columns(cx);
+        if let Some(editing) = &mut self.editing {
+            editing.columns = editing.columns.max(used);
+        }
+        self.tell_frames(cx);
     }
 
     fn keep(
@@ -421,8 +495,8 @@ impl DashboardPage {
             // What didn't work can work now.
             self.asked.clear();
         }
-        for frame in self.frames() {
-            frame.update(cx, |frame, cx| frame.set_offline(is_offline, cx));
+        for frame in self.frames().into_iter().chain(self.example()) {
+            frame.update(cx, |frame, cx| frame.set_offline(is_offline, window, cx));
         }
         let is_due = std::mem::take(&mut self.is_due);
         if self.version == Some(version) && !is_due {
@@ -435,11 +509,12 @@ impl DashboardPage {
                 frame.update(cx, |frame, cx| frame.draw_again(cx));
             }
         }
-        self.fill(cx);
+        self.fill(None, cx);
     }
 
-    /// Works out what the gadgets show, away from the screen. Each shows as soon as it is there.
-    pub fn fill(&mut self, cx: &mut Context<Self>) {
+    /// Works out what the gadgets show, or only this one, away from the screen. Each shows as soon
+    /// as it is there.
+    pub fn fill(&mut self, only: Option<u64>, cx: &mut Context<Self>) {
         if self.is_filling {
             self.fills_again = true;
             return;
@@ -449,14 +524,18 @@ impl DashboardPage {
             self.version = None;
             return;
         };
-        let jobs = self.frames().into_iter().filter_map(|frame| {
+        let frames = self.frames().into_iter().chain(self.example());
+        let jobs = frames.filter_map(|frame| {
             let frame = frame.read(cx);
+            if only.is_some_and(|only| only != frame.gadget.id) {
+                return None;
+            }
             let jirst_core::dashboards::Kind::Known(kind) = &frame.gadget.kind else {
                 return None;
             };
             Some((frame.gadget.id, *kind, frame.asks()?))
         });
-        let jobs: Vec<Job> = jobs.collect();
+        let jobs: Vec<Work> = jobs.collect();
         if jobs.is_empty() {
             return;
         }
@@ -515,7 +594,7 @@ impl DashboardPage {
                     println!("dashboard: {} ms", opened.elapsed().as_millis());
                 }
                 if std::mem::take(&mut this.fills_again) {
-                    this.fill(cx);
+                    this.fill(None, cx);
                 }
             });
         });
@@ -601,7 +680,7 @@ impl DashboardPage {
             let _ = this.update(cx, |this, cx| {
                 this.is_asking = false;
                 // There can be others by now.
-                this.fill(cx);
+                this.fill(None, cx);
             });
         });
     }
@@ -631,7 +710,7 @@ impl DashboardPage {
                 self.refused.insert(jql, why(&error));
             }
         }
-        self.fill(cx);
+        self.fill(None, cx);
     }
 
     pub fn flip_table(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -662,7 +741,7 @@ impl DashboardPage {
         self.save();
         if !is_folded {
             // It wasn't kept up to date.
-            self.fill(cx);
+            self.fill(None, cx);
         }
         cx.notify();
     }
@@ -689,32 +768,131 @@ impl DashboardPage {
         }
     }
 
-    /// Where each gadget is, in reading order, and how high they are together.
-    fn places(&self, cx: &App) -> (Vec<Bounds<Pixels>>, Pixels) {
-        let width = self.width.get();
-        let all = self.gadgets.iter().flatten().map(|it| it.read(cx));
-        // As many columns as they use, and at least two.
-        let used = all.clone().map(|it| usize::from(it.gadget.column) + 1);
-        let columns = match width < ONE_COLUMN {
-            true => 1,
-            false => used.max().unwrap_or(1).max(2),
+    /// As many columns as the gadgets use, and at least two.
+    pub fn used_columns(&self, cx: &App) -> usize {
+        let used = self.gadgets.iter().flatten();
+        let used = used.map(|it| usize::from(it.read(cx).gadget.column) + 1);
+        let kept = self.editing.as_ref().map_or(2, |it| it.columns);
+        used.max().unwrap_or(1).max(kept)
+    }
+
+    /// Without the list of gadgets to add.
+    fn room(&self) -> Pixels {
+        let has_list = self.editing.as_ref().is_some_and(|it| it.shows_list);
+        let list = if has_list { PANEL } else { px(0.) };
+        (self.width.get() - list).max(px(0.))
+    }
+
+    /// How many are beside each other now.
+    pub fn columns(&self, cx: &App) -> usize {
+        // Someone who edits needs the real places for longer.
+        let enough = match self.editing.is_some() {
+            true => ONE_COLUMN_EDITING,
+            false => ONE_COLUMN,
         };
-        let room = width - GAP * (columns + 1) as f32;
-        let each = (room / columns as f32).floor().max(px(0.));
+        match self.room() < enough {
+            true => 1,
+            false => self.used_columns(cx),
+        }
+    }
+
+    /// The index of every gadget with its place. `None` is where one comes.
+    fn slots(&self, cx: &App) -> Vec<(Option<usize>, At)> {
+        let all = self.gadgets.iter().flatten().enumerate();
+        let all = all.map(|(at, it)| {
+            let gadget = &it.read(cx).gadget;
+            (Some(at), (gadget.row, gadget.column))
+        });
+        all.collect()
+    }
+
+    fn each(&self, columns: usize) -> Pixels {
+        let room = self.room() - GAP * (columns + 1) as f32;
+        (room / columns as f32).floor().max(px(0.))
+    }
+
+    /// Below each other, in reading order.
+    fn lay(&self, mut slots: Vec<(Option<usize>, At)>, cx: &App) -> (Vec<Place>, Pixels) {
+        slots.sort_by_key(|(_, at)| *at);
+        let columns = self.columns(cx);
+        let each = self.each(columns);
         let mut ends = vec![GAP; columns];
-        let places = all.map(|frame| {
-            let column = usize::from(frame.gadget.column).min(columns - 1);
-            let height = match frame.is_folded {
-                true => HEAD,
-                false => frame.height,
+        let frames = self.frames();
+        let places = slots.into_iter().map(|(index, at)| {
+            let column = usize::from(at.1).min(columns - 1);
+            let height = match index.map(|index| frames[index].read(cx)) {
+                Some(frame) if !frame.is_folded => frame.height,
+                Some(_) => HEAD,
+                None => COMING,
             };
             let left = GAP + (each + GAP) * column as f32;
-            let at = point(left, ends[column]);
+            let place = point(left, ends[column]);
             ends[column] += height + GAP;
-            Bounds::new(at, gpui_kit::size(each, height))
+            (index, at, Bounds::new(place, gpui_kit::size(each, height)))
         });
         let places = places.collect();
         (places, ends.into_iter().fold(px(0.), Pixels::max))
+    }
+
+    fn places(&self, cx: &App) -> Layout {
+        let mut slots = self.slots(cx);
+        for (_, pending) in &self.pending {
+            if let Pending::Add(at) = pending {
+                edit::put(&mut slots, None, *at);
+            }
+        }
+        if let Some(Hand {
+            what,
+            over: Some(over),
+            ..
+        }) = self.hand()
+        {
+            // The others make room.
+            match what {
+                What::Kind(_) => edit::put(&mut slots, None, *over),
+                What::Gadget(id) => {
+                    let frames = self.frames();
+                    let index = frames.iter().position(|it| it.read(cx).gadget.id == *id);
+                    if index.is_some() {
+                        edit::put(&mut slots, index, *over);
+                    }
+                }
+            }
+        }
+        let (mut places, height) = self.lay(slots, cx);
+        places.sort_by_key(|(index, ..)| *index);
+        let (gaps, frames): (Vec<_>, Vec<_>) = places.into_iter().partition(|it| it.0.is_none());
+        let bounds = |all: Vec<(_, _, Bounds<Pixels>)>| all.into_iter().map(|it| it.2).collect();
+        Layout {
+            frames: bounds(frames),
+            gaps: bounds(gaps),
+            height,
+        }
+    }
+
+    /// Where something goes when someone lets go of it here. `None` beside the gadgets.
+    pub fn target(&self, what: What, pointer: Point<Pixels>, cx: &App) -> Option<At> {
+        let view = self.scroll.bounds();
+        let columns = self.columns(cx);
+        if !view.contains(&pointer) || columns < 2 {
+            return None;
+        }
+        let at = pointer - view.origin - point(px(0.), self.scroll.offset().y);
+        let column = ((at.x - GAP / 2.) / (self.each(columns) + GAP)).max(0.) as usize;
+        let column = column.min(columns - 1) as u16;
+        // Without the one in the hand, so making room for it doesn't change the answer.
+        let mut slots = self.slots(cx);
+        if let What::Gadget(id) = what {
+            let frames = self.frames();
+            slots.retain(|(index, _)| {
+                index.is_none_or(|index| frames[index].read(cx).gadget.id != id)
+            });
+        }
+        let (places, _) = self.lay(slots, cx);
+        let above = places
+            .iter()
+            .filter(|(_, it, place)| it.1 == column && place.center().y < at.y);
+        Some((above.count() as u16, column))
     }
 
     /// Brings a gadget into view, when the keyboard goes there.
@@ -723,7 +901,7 @@ impl DashboardPage {
         let Some(at) = all.position(|it| it.read(cx).gadget.id == id) else {
             return;
         };
-        let place = self.places(cx).0[at];
+        let place = self.places(cx).frames[at];
         let (view, offset) = (self.scroll.bounds().size.height, self.scroll.offset());
         let top = -offset.y;
         let to = match place {
@@ -807,6 +985,55 @@ impl DashboardPage {
                     let _ = shell.update(cx, |it, cx| it.start_wallboard(vec![id], window, cx));
                 });
             }));
+        let is_offline = self.area.read(cx).is_offline();
+        let edit = (can_edit(about) && self.editing.is_none()).then(|| {
+            Button::new("edit-dashboard")
+                .track_focus(&self.edit_button)
+                .small()
+                .label("Edit")
+                .disabled(is_offline)
+                .when(is_offline, |it| it.tooltip(OFFLINE))
+                .on_click(cx.listener(|this, _, window, cx| this.start_editing(window, cx)))
+        });
+        let editing = self.editing.as_ref().map(|editing| {
+            let add = Button::new("add-gadget")
+                .track_focus(&self.add_button)
+                .small()
+                .icon(IconName::Plus)
+                .label("Add a gadget")
+                .on_click(cx.listener(|this, _, _, cx| this.flip_list(cx)));
+            let done = Button::new("done-editing")
+                .primary()
+                .small()
+                .label("Done")
+                .on_click(cx.listener(|this, _, window, cx| this.done(window, cx)));
+            // Beside the buttons in a narrow window there is no room for it.
+            let offline = (is_offline && self.width.get() >= px(560.)).then(|| {
+                div()
+                    .id("edit-offline")
+                    .role(Role::Status)
+                    .aria_label(OFFLINE)
+                    .test_support()
+                    .text_color(cx.roles().text_muted)
+                    .child(OFFLINE)
+            });
+            h_flex()
+                .flex_shrink_0()
+                .gap_2()
+                .children(offline)
+                .child(chosen(add, editing.shows_list, cx))
+                .child(done)
+        });
+        let (shell, menu_about) = (self.shell.clone(), about.clone());
+        let more = Button::new("more-dashboard")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::Ellipsis).text_color(cx.roles().text_muted))
+            .tooltip("More actions")
+            .accessibility_label(format!("More actions for {}", about.name))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                dashboard_menu(menu, &shell, &menu_about, cx)
+            });
         let text = about.description.replace('\n', " ");
         h_flex()
             .flex_shrink_0()
@@ -822,9 +1049,12 @@ impl DashboardPage {
                     .text_color(cx.roles().text_muted)
                     .child(name("description", text)),
             )
+            .children(edit)
+            .children(editing)
             .child(star)
             .child(wallboard)
             .child(browser)
+            .child(more)
     }
 
     /// Why there are no gadgets.
@@ -845,9 +1075,14 @@ impl DashboardPage {
                     "Getting this dashboard from Jira",
                     "Its gadgets show up here in a moment.".into(),
                 ),
-                Some(all) if all.is_empty() => (
+                // They can be dropped here.
+                Some(_) if self.editing.is_some() => return None,
+                Some(all) if all.is_empty() && self.pending.is_empty() => (
                     "No gadgets on this dashboard yet",
-                    "Add some in the browser, and they show up here.".into(),
+                    match self.may_edit() {
+                        true => "Press Edit to add some.".into(),
+                        false => "They show up here once someone adds them.".into(),
+                    },
                 ),
                 Some(_) => return None,
             },
@@ -881,8 +1116,12 @@ impl DashboardPage {
         Some(nothing.into_any_element())
     }
 
-    fn drawn(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let (places, height) = self.places(cx);
+    fn drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Layout {
+            frames: places,
+            gaps,
+            height,
+        } = self.places(cx);
         // What is on the screen, and a screen above and below it.
         let near = window.viewport_size().height;
         let top = -self.scroll.offset().y;
@@ -892,28 +1131,73 @@ impl DashboardPage {
         // Those before and after them too, because Tab goes there.
         let is_near =
             |at: usize| (at.saturating_sub(1)..=at + 1).any(|at| is_near.get(at) == Some(&true));
-        let frames = self.frames().into_iter().zip(places).enumerate();
-        let frames = frames.filter(|(at, _)| is_near(*at)).map(|(_, it)| it);
-        let frames = frames.map(|(frame, at)| {
-            frame.update(cx, |frame, cx| frame.fits(at.size.width, cx));
+        let held = self.hand().map(|it| it.what);
+        // Only what the hand does. A key puts it there at once.
+        let glides = self.editing.is_some()
+            && !window.last_input_was_keyboard()
+            && (held.is_some() || !self.pending.is_empty());
+        let mut is_moving = false;
+        let mut frames = Vec::new();
+        for (at, (frame, place)) in self.frames().into_iter().zip(places).enumerate() {
+            let id = frame.read(cx).gadget.id;
+            let (now, moves) = self.glides.at(id, place.origin, glides, cx);
+            is_moving |= moves;
+            if !is_near(at) {
+                continue;
+            }
+            frame.update(cx, |frame, cx| frame.fits(place.size.width, cx));
             // A gadget where nothing changed isn't drawn again.
             let frame =
                 cached_unless_a11y(frame.into(), StyleRefinement::default().size_full(), window);
-            div()
+            let frame = div()
                 .absolute()
-                .left(at.left())
-                .top(at.top())
-                .w(at.size.width)
-                .h(at.size.height)
-                .child(frame)
+                .left(now.x)
+                .top(now.y)
+                .w(place.size.width)
+                .h(place.size.height)
+                .when(held == Some(What::Gadget(id)), left_behind)
+                .child(frame);
+            frames.push(frame);
+        }
+        if is_moving {
+            window.request_animation_frame();
+        }
+        let gaps: Vec<_> = gaps.into_iter().map(|at| edit::gap(at, cx)).collect();
+        let is_empty = frames.is_empty() && gaps.is_empty();
+        let has_list = self.editing.as_ref().is_some_and(|it| it.shows_list);
+        let empty = is_empty.then(|| {
+            div()
+                .id("no-gadgets")
+                .role(Role::Status)
+                .aria_label("No gadgets on this dashboard yet")
+                .test_support()
+                .p_4()
+                .text_sm()
+                .text_color(cx.roles().text_muted)
+                .child(match has_list {
+                    true => "Nothing here yet. Add a gadget from the list.",
+                    false => "Nothing here yet. Press Add a gadget to start.",
+                })
         });
-        let frames: Vec<_> = frames.collect();
         let all = div()
             .id("gadgets")
+            .test_support()
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(div().relative().w_full().h(height).children(frames));
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Held>, _, cx| {
+                this.drag_over(event.event.position, cx);
+            }))
+            .on_drop(cx.listener(|this, _: &Held, window, cx| this.drop_here(window, cx)))
+            .children(empty)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(height)
+                    .children(gaps)
+                    .children(frames),
+            );
         let all = div().size_full().child(all);
         all.vertical_scrollbar(&self.scroll).into_any_element()
     }
@@ -957,10 +1241,12 @@ impl Render for DashboardPage {
         if self.is_behind(cx) {
             cx.defer_in(window, |this, window, cx| this.follow(window, cx));
         }
+        self.follow_hand(window, cx);
         let content = match self.nothing(cx) {
             Some(nothing) => nothing,
             None => self.drawn(window, cx),
         };
+        let list = self.list_of_kinds(cx);
         let bar = self.about.clone().map(|about| self.bar(&about, cx));
         let (width, this) = (self.width.clone(), cx.weak_entity());
         v_flex()
@@ -975,6 +1261,13 @@ impl Render for DashboardPage {
                 }
             })
             .children(bar)
-            .child(div().flex_1().min_h_0().child(content))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(div().flex_1().min_w_0().h_full().child(content))
+                    .children(list),
+            )
     }
 }

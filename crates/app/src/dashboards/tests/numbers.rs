@@ -12,7 +12,7 @@ use gpui_kit::{Role, SharedString};
 use super::*;
 use crate::{
     board::tests::click_label,
-    dashboards::gadgets::left_in_words,
+    dashboards::{gadgets::left_in_words, page::PREVIEW},
     reports::{
         Report,
         tests::{active, fill, know, scrum, work_now},
@@ -242,6 +242,23 @@ fn every_kind_draws(cx: &mut TestAppContext) {
                 assert!(height > px(16.), "{kind} {jql} {width}");
             }
         }
+    }
+
+    // Each can be set up, with an example that shows the same.
+    let page = page(&mut app);
+    for (id, kind) in WITH_NUMBERS.iter().enumerate() {
+        app.window(|window, cx| {
+            page.update(cx, |page, cx| page.set_up(id as u64, window, cx));
+        });
+        frames(&mut app);
+        let has_example = app.cx.read(|cx| {
+            let frame = page.read(cx).frame(PREVIEW, cx).unwrap();
+            frame.read(cx).filled().is_some()
+        });
+        let says = labels(&mut app, "gadget-says-");
+        assert!(has_example && says.is_empty(), "{kind}: {says:?}");
+        app.click("cancel");
+        frames(&mut app);
     }
 }
 

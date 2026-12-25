@@ -33,6 +33,7 @@ mod sample_charts;
 mod sample_fields;
 mod screens;
 mod settings;
+mod share;
 mod shell;
 mod shortcuts;
 mod sign_in;

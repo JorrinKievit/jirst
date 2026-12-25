@@ -1,9 +1,11 @@
 //! Dashboards: the list of them, and one with its gadgets.
 
+mod edit;
 pub mod gadget;
 mod gadgets;
 pub mod list;
 pub mod page;
+pub mod share;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -111,6 +113,14 @@ impl Shell {
         let page = page.into_iter().find(|it| it.read(cx).id() == id);
         if let Some(page) = page {
             page.update(cx, |page, cx| page.opened(cx));
+        }
+    }
+
+    /// Has sync look at an open dashboard again.
+    pub(crate) fn fetch_dashboard(&self, id: &str) {
+        let is_open = self.screens.dashboard() == Some(id);
+        if let Some(sync) = self.sync.as_ref().filter(|_| is_open) {
+            sync.open_dashboard(Some(id.into()));
         }
     }
 
