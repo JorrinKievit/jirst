@@ -432,10 +432,12 @@ Skills: `emil-forms-and-inputs`, `emil-unslop-design`.
 
 ```rust
 /// Comments that mention me, or that others wrote on work assigned to me.
-pub struct Talk { pub item: u64, pub comment: String, pub at: DateTime<Utc>, pub by: Person, pub mentions_me: bool }
-pub fn unanswered(store: &Store, me: &str, since: DateTime<Utc>) -> Result<Vec<Talk>, StoreError>;
+pub struct Talk { pub item: u64, pub comment: String, pub at: DateTime<Utc>, pub by: Option<Person>, pub mentions_me: bool, pub words: String }
+pub fn unanswered(store: &Store, since: DateTime<Utc>) -> Result<Vec<Talk>, StoreError>;
 pub fn due_soon(index: &Index, names: &Names, me: &str, today: NaiveDate) -> Vec<u64>;
 ```
+
+`unanswered` doesn't take the account: a local copy belongs to one, and what waits for an answer is worked out when a work item is saved. `by` is empty when Jira doesn't say who it was. The lists are rows of their own and not `WorkTable`, because they have headings, comments and places between the work items. "Overdue" is a part of its own, because five late work items would hide what is due today.
 
 Skills: `emil-design-foundations`, `emil-typography`, `emil-unslop-design`, `emil-ui-polish`.
 
@@ -457,7 +459,7 @@ Skills: `emil-design-foundations`, `emil-typography`, `emil-unslop-design`, `emi
 |---|---|
 | `tabs` | Recommended, Assigned to me with its number, Starred, Worked on and Viewed; the last one stays |
 | `spaces_at_the_top` | the last four spaces, and "All spaces" |
-| `recommended` | "Due soon", "Mentions" and "Comments on your work", at most five each with "Show all"; a card with the text of the comment, who and when; a click opens the panel at that comment, and "Reply" its field |
+| `recommended` | "Overdue", "Due soon", "Mentions" and "Comments on your work", at most five each with "Show all"; a card with the text of the comment, who and when; a click opens the panel at that comment, and "Reply" its field |
 | `nothing_for_you` | "Nothing needs you right now", and sections without anything aren't there |
 | `assigned` | grouped by status category, as in Jira, without finished work |
 | `starred` | boards, spaces and filters |

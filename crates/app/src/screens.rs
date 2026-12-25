@@ -36,6 +36,7 @@ use crate::{
     components::{self, Components},
     dashboards::{list::Dashboards, page::DashboardPage},
     filters::FiltersPage,
+    for_you::ForYou,
     plan::{PlanScreen, PlansPage},
     releases::{self, Releases, page::Page},
     reports::{self, Report, Subject},
@@ -63,6 +64,8 @@ pub type Only = (String, Vec<u64>);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Screen {
     Board(String),
+    /// What needs this person today.
+    ForYou,
     AllWork,
     /// Every filter that this person can see.
     Filters,
@@ -127,6 +130,7 @@ impl Screen {
             | Screen::Components { space, board } => Some((space, board.as_deref())),
             Screen::Board(_)
             | Screen::Backlog(_)
+            | Screen::ForYou
             | Screen::AllWork
             | Screen::Filters
             | Screen::Reports { .. }
@@ -197,6 +201,11 @@ pub struct TopEntry {
 
 /// In the order on screen. A later screen adds its line here.
 const ENTRIES: &[TopEntry] = &[
+    TopEntry {
+        name: "For you",
+        icon: IconName::User,
+        screen: || Screen::ForYou,
+    },
     TopEntry {
         name: "All work",
         icon: IconName::List,
@@ -293,6 +302,13 @@ impl Screens {
     pub fn filters_page(&self) -> Option<Entity<FiltersPage>> {
         let mut views = self.views.iter();
         let (_, view) = views.find(|(it, _)| *it == Screen::Filters)?;
+        view.clone().downcast().ok()
+    }
+
+    /// The page "For you", also when another screen is open.
+    pub fn for_you(&self) -> Option<Entity<ForYou>> {
+        let mut views = self.views.iter();
+        let (_, view) = views.find(|(it, _)| *it == Screen::ForYou)?;
         view.clone().downcast().ok()
     }
 
@@ -400,6 +416,7 @@ fn make(
 ) -> Option<AnyView> {
     match screen {
         Screen::Board(_) | Screen::Backlog(_) => None,
+        Screen::ForYou => Some(ForYou::new(shell, cx).into()),
         Screen::AllWork => {
             let (this, area) = (cx.weak_entity(), shell.board_area.clone());
             let (copy, session) = (shell.copy.clone(), shell.session());
@@ -530,7 +547,8 @@ impl Shell {
             Screen::Board(id) | Screen::Backlog(id) | Screen::Reports { board: id, .. } => {
                 Some(id.clone())
             }
-            Screen::AllWork
+            Screen::ForYou
+            | Screen::AllWork
             | Screen::Filters
             | Screen::Dashboards
             | Screen::Dashboard(_)
@@ -612,6 +630,19 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// Opens the first board of a space, or its own screens when it has none.
+    pub(crate) fn open_any_space(
+        &mut self,
+        space: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.first_board_of(space) {
+            Some(board) => self.open_board(&board, window, cx),
+            None => self.open_space(space, window, cx),
+        }
     }
 
     /// The space of the open screen.
@@ -696,6 +727,10 @@ impl Shell {
                     }
                     if let Ok(page) = view.clone().downcast::<PlansPage>() {
                         page.update(cx, |page, cx| page.read(cx));
+                    }
+                    if let Ok(page) = view.clone().downcast::<ForYou>() {
+                        // Someone was elsewhere in the meantime.
+                        page.update(cx, |page, cx| page.read_again(cx));
                     }
                     Some(view)
                 }

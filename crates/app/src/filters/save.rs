@@ -136,6 +136,7 @@ impl Shell {
     pub(crate) fn filters_changed(&mut self, cx: &mut Context<Self>) {
         self.filters = self.copy.filters();
         self.rows = self.make_rows();
+        self.tell_for_you(cx);
         cx.notify();
         let views = (self.screens.hidden_all_work(), self.screens.filters_page());
         // One of them can be what asked for this, and then it is busy.

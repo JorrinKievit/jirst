@@ -715,6 +715,7 @@ fn sidebar(cx: &mut TestAppContext) {
     }
     press(&mut app, "down");
     press(&mut app, "down");
+    press(&mut app, "down");
     press(&mut app, "enter");
     frames(&mut app);
     assert_eq!(label(&mut app, "filter-name").unwrap(), "Mine");

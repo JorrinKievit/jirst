@@ -712,6 +712,19 @@ impl Panel {
         cx.notify();
     }
 
+    /// The same as "Reply" at the comment with this id.
+    pub(crate) fn reply_to(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let content = self.open.as_ref().and_then(|open| open.content.as_ref());
+        let comment = content.and_then(|it| it.comments.iter().find(|it| it.id == id));
+        let Some(comment) = comment else { return };
+        let to = comment.author_id.clone().map(|id| Person {
+            id,
+            name: comment.author.to_string(),
+            email: None,
+        });
+        self.reply(id.into(), to, window, cx);
+    }
+
     /// Starts a new comment that mentions the person. Jira's API can't put it in the thread.
     fn reply(
         &mut self,

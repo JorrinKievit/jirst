@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 19;
+const LAYOUT: i64 = 20;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -205,6 +205,22 @@ const LAYOUT_18: &str = "
     CREATE TABLE avatar (account TEXT PRIMARY KEY, address TEXT NOT NULL) WITHOUT ROWID;";
 /// Files for texts and new work items that aren't saved yet, as JSON.
 const LAYOUT_19: &str = "CREATE TABLE new_file (mark TEXT PRIMARY KEY, file TEXT NOT NULL);";
+
+/// Comments that this person hasn't answered, and when they last did something with a work item.
+/// `talk_left` are the work items of an older copy whose comments nobody looked at yet. Sync does
+/// that together with the words, because it takes a while.
+const LAYOUT_20: &str = "
+    CREATE TABLE talk (item INTEGER NOT NULL, comment TEXT NOT NULL, at INTEGER NOT NULL,
+        person TEXT, mentions INTEGER NOT NULL, words TEXT NOT NULL,
+        PRIMARY KEY (item, comment)) WITHOUT ROWID;
+    CREATE TABLE worked (item INTEGER PRIMARY KEY, at INTEGER NOT NULL);
+    CREATE TABLE talk_left (item INTEGER PRIMARY KEY);
+    INSERT INTO talk_left SELECT id FROM work_item;
+    CREATE TRIGGER talk_deleted AFTER DELETE ON facts BEGIN
+        DELETE FROM talk WHERE item = old.id;
+        DELETE FROM worked WHERE item = old.id;
+        DELETE FROM talk_left WHERE item = old.id;
+    END;";
 
 /// The parent of a sub-task, and nothing for any other work item. The index has the same words.
 const PARENT_OF_SUBTASK: &str = "iif(json_valid(fields),
@@ -429,6 +445,9 @@ impl Store {
             }
             if found < 19 {
                 change.execute_batch(LAYOUT_19)?;
+            }
+            if found < 20 {
+                change.execute_batch(LAYOUT_20)?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -1746,7 +1765,7 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 30] = [
+        const NEW: [&str; 33] = [
             "new_file",
             "mark",
             "web_link",
@@ -1778,6 +1797,9 @@ mod tests {
             "dashboard",
             "my_setup",
             "avatar",
+            "talk",
+            "worked",
+            "talk_left",
         ];
         // FTS5 has a few tables of its own for `words`.
         after.retain(|(name, _)| !NEW.contains(&&**name) && !name.starts_with("words"));
@@ -1905,6 +1927,8 @@ mod tests {
         drop(old);
 
         let mut store = Store::open(&path, &key).unwrap();
+        // Sync says whose copy it is before it reads the words.
+        store.set_setting(MY_ID, "me").unwrap();
         let index = facts::Index::load(&store).unwrap();
         let count = |store: &Store, words: &str| {
             let hits = crate::search::find(words, &index, store, 9).unwrap();
@@ -2059,7 +2083,10 @@ mod tests {
         store.save_work_items(&[newest, oldest]).unwrap();
         store
             .db
-            .execute_batch("DROP TABLE avatar; DROP TABLE new_file; PRAGMA user_version = 17;")
+            .execute_batch(
+                "DROP TABLE avatar; DROP TABLE new_file; DROP TRIGGER talk_deleted; DROP TABLE talk;
+                 DROP TABLE worked; DROP TABLE talk_left; PRAGMA user_version = 17;",
+            )
             .unwrap();
         drop(store);
         let mut store = Store::open(&path, &key).unwrap();

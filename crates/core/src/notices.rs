@@ -174,17 +174,17 @@ fn is_followed(item: &WorkItem, me: &str) -> bool {
 }
 
 /// Whether a document mentions someone, wherever in it.
-fn mentions(document: &Value, person: &str) -> bool {
+pub(crate) fn mentions(document: &Value, person: &str) -> bool {
     let is_it = document["type"] == "mention" && document["attrs"]["id"] == *person;
     is_it || adf::content(document).iter().any(|it| mentions(it, person))
 }
 
-fn comments(item: &WorkItem) -> impl Iterator<Item = &Value> {
+pub(crate) fn comments(item: &WorkItem) -> impl Iterator<Item = &Value> {
     let all = item.fields["comment"]["comments"].as_array();
     all.into_iter().flatten()
 }
 
-fn start_of(document: &Value) -> String {
+pub(crate) fn start_of(document: &Value) -> String {
     let text = adf::plain(document);
     match text.char_indices().nth(WORDS) {
         Some((end, _)) => format!("{}…", text[..end].trim_end()),

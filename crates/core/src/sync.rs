@@ -426,11 +426,13 @@ impl Syncer {
         failed.or(unfinished).map_or(Ok(()), Err)
     }
 
-    /// Has search find what an older Jirst stored. In parts, so others can write in between.
+    /// Has search and the page For you find what an older Jirst stored. In parts, so others can write in between.
     fn prepare_search(&mut self) -> Result<(), SyncError> {
         if self.search_ready {
             return Ok(());
         }
+        // It looks for comments that mention this person.
+        self.remember_me(&self.account.clone())?;
         let ids = self.store.without_words()?;
         if !ids.is_empty() {
             self.send(SyncEvent::PreparingSearch);

@@ -15,6 +15,7 @@ use crate::{
     adf,
     edits::with_edits,
     facts::{Fact, Facts, Index},
+    for_you::save_talk,
     model::{RefKind, WorkItem},
     site::SiteUrl,
     store::{Store, StoreError, work_item_in_jira},
@@ -409,9 +410,10 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The work items that an older Jirst stored without what search needs.
+    /// The work items that an older Jirst stored without what search or the page For you needs.
     pub(crate) fn without_words(&self) -> Result<Vec<u64>, StoreError> {
-        let sql = "SELECT id FROM facts WHERE id NOT IN (SELECT rowid FROM words) ORDER BY id";
+        let sql = "SELECT id FROM facts WHERE id NOT IN (SELECT rowid FROM words)
+                       OR id IN (SELECT item FROM talk_left) ORDER BY id";
         let mut query = self.db.prepare(sql)?;
         let ids = query.query_map([], |row| Ok(row.get::<_, i64>(0)? as u64))?;
         Ok(ids.collect::<rusqlite::Result<_>>()?)
@@ -433,7 +435,8 @@ impl Store {
     }
 }
 
-/// Stores the words of a work item with its pending edits. They go together with its facts.
+/// Stores the words of a work item with its pending edits, and which of them wait for an answer.
+/// They go together with its facts.
 pub(crate) fn save_words(change: &Transaction, item: &WorkItem) -> Result<(), StoreError> {
     let fields = &item.fields;
     let comments = fields["comment"]["comments"].as_array();
@@ -449,7 +452,7 @@ pub(crate) fn save_words(change: &Transaction, item: &WorkItem) -> Result<(), St
         fold(&adf::plain(&fields["description"])),
         fold(&comments.join(" ")),
     ])?;
-    Ok(())
+    save_talk(change, item)
 }
 
 #[cfg(test)]

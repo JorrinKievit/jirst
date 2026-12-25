@@ -396,10 +396,7 @@ impl Summary {
 
     fn open_other(&self, space: String, window: &mut Window, cx: &mut App) {
         self.tell(window, cx, move |shell, window, cx| {
-            match shell.first_board_of(&space) {
-                Some(board) => shell.open_board(&board, window, cx),
-                None => shell.open_space(&space, window, cx),
-            }
+            shell.open_any_space(&space, window, cx);
         });
     }
 

@@ -18,6 +18,7 @@ use crate::{
     api::Moves,
     board::{Backlog, BoardSettings},
     duration::WorkTime,
+    for_you::save_worked,
     model::WorkItem,
     search::save_words,
     store::{
@@ -1243,7 +1244,15 @@ fn insert(saving: &Transaction, new: &Edit) -> Result<i64, StoreError> {
         millis(new.made),
         marker,
     ])?;
-    Ok(saving.last_insert_rowid())
+    let id = saving.last_insert_rowid();
+    // Someone who only watches isn't working on it.
+    if !matches!(
+        new.change,
+        Change::Watch { .. } | Change::Vote { .. } | Change::Share { .. }
+    ) {
+        save_worked(saving, new.item, new.made)?;
+    }
+    Ok(id)
 }
 
 /// `before` is the list without either of them. `None` when the older one isn't about a list.

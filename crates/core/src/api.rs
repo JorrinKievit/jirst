@@ -357,7 +357,7 @@ impl Client {
     pub fn references(&self, kind: RefKind) -> Result<Vec<Reference>, ApiError> {
         let all = match kind {
             RefKind::Space => {
-                let query = [("expand", "lead")];
+                let query = [("expand", "lead,favourite")];
                 self.pages("/rest/api/3/project/search", "values", 50, &query)?
             }
             RefKind::Board => self.pages("/rest/agile/1.0/board", "values", 50, &[])?,

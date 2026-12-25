@@ -544,11 +544,12 @@ impl Panel {
         let has_draft = unfinished_description(&self.copy, view.id).is_some();
         let viewing = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(VIEWED).await;
-            let _ = this.update(cx, |this, _| {
+            let _ = this.update(cx, |this, cx| {
                 if let Some(store) = this.copy.store.borrow_mut().as_mut() {
-                    // Without it, only the palette misses one.
+                    // Without it, only the palette and the page For you miss one.
                     let _ = store.view(&item, Utc::now());
                 }
+                let _ = this.shell.update(cx, |shell, cx| shell.tell_for_you(cx));
             });
         });
         self.open = Some(Open {

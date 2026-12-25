@@ -15,6 +15,7 @@ mod editor;
 mod fields;
 mod filter_bar;
 mod filters;
+mod for_you;
 mod gallery;
 mod insights;
 mod item_picker;

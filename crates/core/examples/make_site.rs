@@ -5,7 +5,8 @@
 //!
 //! Epics and most of their children have a start and due date. So have the sprints, three
 //! of which are still to come, and four versions. 300 pairs of work items have a "blocks" link.
-//! There are 60 notices of every kind over the last two weeks.
+//! There are 60 notices of every kind over the last two weeks. About 50 work items are for the page
+//! "For you": they are assigned to you, and others wrote on them or mention you.
 //!
 //! The plan "Made-up plan" has the first and fifth space, each with a team. One goes by the sprints
 //! of board 1 and the other by those of board 4.
@@ -28,7 +29,7 @@ use jirst_core::{
     reports,
     session::{self, Keychain},
     site::SiteUrl,
-    store::Store,
+    store::{Store, Viewed},
 };
 use serde_json::{Value, json};
 
@@ -39,6 +40,8 @@ const LINKS: u64 = 300;
 const VERSIONS: u64 = 4;
 
 const START: &str = "customfield_10015";
+/// The account that is signed in.
+const ME: &str = "made-up";
 
 /// Names that real sites have and that break layouts. The first spaces and boards get them.
 const HARD_NAMES: [&str; 6] = [
@@ -373,6 +376,8 @@ fn work_item(id: u64, now: DateTime<Utc>) -> (WorkItem, Vec<Entry>) {
     }
     if id <= 10 {
         add_a_lot(&mut fields, id, now);
+    } else if id.is_multiple_of(37) && id < 2_000 {
+        ask_me(&mut fields, id, now);
     }
     if at == STATUSES.len() - 1 {
         fields["resolution"] = json!({"id": "1", "name": "Done"});
@@ -386,6 +391,35 @@ fn work_item(id: u64, now: DateTime<Utc>) -> (WorkItem, Vec<Entry>) {
         fields,
     };
     (item, entries)
+}
+
+/// Someone wrote on it. Two in three are assigned to the one who is signed in, and one in three
+/// mentions them.
+fn ask_me(fields: &mut Value, id: u64, now: DateTime<Utc>) {
+    let me = json!({"accountId": ME, "displayName": PEOPLE[0]});
+    let at = id / 37;
+    let who = (at % 11 + 1) as usize;
+    let by = json!({"accountId": format!("made-up-{who}"), "displayName": PEOPLE[who]});
+    let words = match at % 4 {
+        0 => "Done.".to_string(),
+        1 => "Can you have a look at this before Friday? The customer asked again. ".repeat(4),
+        2 => "このレイアウトで問題ないか確認をお願いします。".into(),
+        _ => "The numbers in the second tab don't add up. Which one is right?".into(),
+    };
+    let mut content = vec![json!({"type": "text", "text": words + " "})];
+    if at.is_multiple_of(3) {
+        content.push(json!({"type": "mention", "attrs": {"id": ME, "text": "@Aleksandra"}}));
+    } else {
+        fields["assignee"] = me.clone();
+    }
+    let body = json!({"type": "doc", "version": 1,
+        "content": [{"type": "paragraph", "content": content}]});
+    let said = time(now - Duration::minutes((at * at * 11) as i64));
+    fields["comment"] = json!({"comments": [{"id": (id * 1000).to_string(), "author": by,
+        "updateAuthor": by, "created": said, "updated": said, "body": body}]});
+    if at.is_multiple_of(2) {
+        fields["creator"] = me;
+    }
 }
 
 /// For the first work items: a long description, 300 comments, attachments and links. None of the
@@ -677,7 +711,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         token: Token::new("made-up"),
     };
     let account = Account {
-        account_id: "made-up".into(),
+        account_id: ME.into(),
         display_name: "Aleksandra Wiśniewska-Kowalczyk van den Heuvel".into(),
     };
     let session = session::remember(&dir, &Keychain, credentials, account)?;
@@ -761,6 +795,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     // What sync writes down after the first copy. Without it every board says it's incomplete.
     store.set_setting("sync.first_copy_done", "yes")?;
 
+    // The comments that wait for an answer depend on it.
+    store.set_setting("me.id", ME)?;
     let items = (1..=WORK_ITEMS).map(|id| work_item(id, now));
     let (items, entries): (Vec<_>, Vec<_>) = items.unzip();
     store.save_work_items(&items)?;
@@ -770,6 +806,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect();
     let changes: usize = histories.iter().map(|(.., entries)| entries.len()).sum();
     store.save_log(&histories, &LOGGED.map(String::from))?;
+    for (at, id) in [1, 40, 2, 3, 5].into_iter().enumerate() {
+        let ago = Duration::hours(at as i64 * 20);
+        store.view(&Viewed::Board(id.to_string()), now - ago)?;
+        store.view(&Viewed::Item(id * 37), now - ago)?;
+    }
     store.add_plan(&plan())?;
     store.add_notices(&notices(now))?;
     println!(

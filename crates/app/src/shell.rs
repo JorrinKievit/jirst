@@ -40,6 +40,7 @@ use jirst_core::{
     backlog::SidePanel,
     model::{RefKind, Reference},
     plan::Opened,
+    search::Part,
     session::Session,
     site_changes::Unfinished,
     store::{Store, StoreError},
@@ -768,6 +769,21 @@ impl Shell {
             None => self.starred.push(board_id.into()),
         }
         self.save(STARRED, cx);
+        self.tell_for_you(cx);
+    }
+
+    /// In the order of the sidebar.
+    pub(crate) fn starred_boards(&self) -> impl Iterator<Item = &Board> {
+        let boards = self.boards.iter();
+        boards.filter(|it| self.starred.contains(&it.id))
+    }
+
+    /// Has the page "For you" look at stars and comments again.
+    pub(crate) fn tell_for_you(&self, cx: &mut Context<Self>) {
+        if let Some(page) = self.screens.for_you() {
+            // It can be what asked for this, and then it is busy.
+            cx.defer(move |cx| page.update(cx, |page, cx| page.read_again(cx)));
+        }
     }
 
     /// Does something that can add or remove rows, and keeps the clicked row in its place.
@@ -1072,6 +1088,14 @@ impl Shell {
         if panel.focus.contains_focused(window, cx) {
             return panel.item();
         }
+        if self
+            .screens
+            .here
+            .as_ref()
+            .is_some_and(|it| it.screen == Screen::ForYou)
+        {
+            return self.screens.for_you()?.read(cx).current(window);
+        }
         match self.work_table(cx) {
             Some(table) => table.read(cx).current(cx),
             None => match self.calendar() {
@@ -1244,6 +1268,30 @@ impl Shell {
         window.defer(cx, move |window, cx| {
             panel.update(cx, |panel, cx| panel.write_comment(window, cx));
         });
+    }
+
+    /// Opens a work item at one of its comments, and with `reply` also the field to answer it.
+    pub(crate) fn open_comment(
+        &mut self,
+        item: u64,
+        comment: &str,
+        reply: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel.read(cx).item() != Some(item) {
+            self.open_item(item, window, cx);
+        }
+        let part = Part::Comment(comment.into());
+        self.panel
+            .update(cx, |panel, cx| panel.go_to_part(part, cx));
+        if reply {
+            // It asks this one what kind of space it is in.
+            let (panel, comment) = (self.panel.clone(), comment.to_string());
+            window.defer(cx, move |window, cx| {
+                panel.update(cx, |panel, cx| panel.reply_to(&comment, window, cx));
+            });
+        }
     }
 
     pub(crate) fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1710,9 +1758,10 @@ impl Shell {
             SyncEvent::Created { was, id, key } => return self.is_real(was, id, key, cx),
             SyncEvent::Uploading { edit, percent } => return self.is_uploading(edit, percent, cx),
             // Nothing shows notices yet. The board area shows the others.
+            // It says when this person worked on something.
+            SyncEvent::HistoryChanged { .. } => return self.tell_for_you(cx),
             SyncEvent::Notices { .. }
             | SyncEvent::DashboardChanged { .. }
-            | SyncEvent::HistoryChanged { .. }
             | SyncEvent::BoardFailed { .. } => return,
             // A tab can depend on the settings.
             SyncEvent::BoardChanged { .. } => {
@@ -1723,7 +1772,11 @@ impl Shell {
             SyncEvent::Progress { done, total } => Status::Copying { done, total },
             SyncEvent::PreparingSearch => Status::PreparingSearch,
             // Sync does it before it connects.
-            SyncEvent::SearchReady => Status::Starting,
+            SyncEvent::SearchReady => {
+                // Comments of an older copy were looked at too.
+                self.tell_for_you(cx);
+                Status::Starting
+            }
             SyncEvent::Synced { at } => Status::Synced { at },
             SyncEvent::Waiting { until } => Status::Waiting { until },
             SyncEvent::Offline => Status::Offline,
@@ -2830,10 +2883,12 @@ mod tests {
         press(&mut app, "tab");
         assert!(is_focused(&mut app, "boards"));
         let row = |name: &str, is_open| (name.to_string(), is_open);
-        assert_eq!(cursor(&mut app), row("All work", false));
+        assert_eq!(cursor(&mut app), row("For you", false));
 
         // The arrows skip headings, and stop at the ends.
         press(&mut app, "up");
+        assert_eq!(cursor(&mut app), row("For you", false));
+        press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("All work", false));
         press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Filters", false));
@@ -2855,6 +2910,7 @@ mod tests {
         press(&mut app, "down");
         press(&mut app, "down");
         press(&mut app, "down");
+        press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Alpha board", false));
 
         // It opens and stars where it is, and rows that come in above it don't move it.
@@ -2866,6 +2922,7 @@ mod tests {
         assert_eq!(cursor(&mut app), row("Bugs, starred", false));
         assert_eq!(sidebar(&mut app)[..2], ["STARRED", "  Bugs"]);
         press(&mut app, "home");
+        press(&mut app, "down");
         press(&mut app, "down");
         press(&mut app, "down");
         press(&mut app, "down");
