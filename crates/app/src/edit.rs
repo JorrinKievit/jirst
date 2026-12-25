@@ -2,13 +2,13 @@
 //! The board, the panel, the palette and the shortcuts all change things through [`Shell`], so
 //! they all do the same.
 
-mod assignee;
+pub(crate) mod assignee;
 mod drop;
 mod form;
 mod pending;
-mod status;
+pub(crate) mod status;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
 
@@ -39,11 +39,15 @@ use serde_json::Value;
 
 use crate::{
     board::{End, card::browse_url},
+    palette::Palette,
     shell::Shell,
     theme::ActiveRoles,
 };
-use assignee::People;
-use status::Moves;
+pub(crate) use assignee::People;
+pub(crate) use status::Moves;
+
+/// How wide the lists of statuses and people are.
+const LIST: Pixels = px(300.);
 
 /// What Shell keeps for this.
 pub struct Editing {
@@ -76,6 +80,7 @@ enum What {
     Status(Entity<ListState<Moves>>),
     Assignee(Entity<ListState<People>>),
     Pending(FocusHandle),
+    Palette(Entity<Palette>),
 }
 
 impl What {
@@ -85,6 +90,7 @@ impl What {
             What::Status(list) => list.focus_handle(cx),
             What::Assignee(list) => list.focus_handle(cx),
             What::Pending(handle) => handle.clone(),
+            What::Palette(palette) => palette.focus_handle(cx),
         };
         handle.focus(window, cx);
     }
@@ -105,7 +111,7 @@ impl Editing {
 }
 
 /// Asks Jira something, away from the screen.
-fn ask<T: Send + 'static>(
+pub(crate) fn ask<T: Send + 'static>(
     questions: Option<Arc<dyn Questions>>,
     question: impl FnOnce(&dyn Questions) -> Result<T, ApiError> + Send + 'static,
     cx: &App,
@@ -117,7 +123,7 @@ fn ask<T: Send + 'static>(
 }
 
 /// Why Jira didn't answer, in its own words when it has them.
-fn why(error: &ApiError) -> String {
+pub(crate) fn why(error: &ApiError) -> String {
     match error {
         ApiError::Refused { messages, .. } if !messages.is_empty() => messages.join(" "),
         error => error.to_string(),
@@ -125,7 +131,7 @@ fn why(error: &ApiError) -> String {
 }
 
 /// A line below a list, about what isn't in it.
-fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+pub(crate) fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     let text = text.into();
     div()
         .id("note")
@@ -323,7 +329,7 @@ impl Shell {
         }
     }
 
-    fn me(&self) -> Person {
+    pub(crate) fn me(&self) -> Person {
         let account = &self.session().account;
         Person {
             id: account.account_id.clone(),
@@ -333,7 +339,7 @@ impl Shell {
     }
 
     /// As people see it, with its edits.
-    fn item(&self, id: u64) -> Option<WorkItem> {
+    pub(crate) fn item(&self, id: u64) -> Option<WorkItem> {
         let key = self.item_in_jira(id)?.key;
         let store = self.copy.store.borrow();
         store.as_ref()?.work_item(&key).ok()?
@@ -345,7 +351,13 @@ impl Shell {
     }
 
     /// Opens a work item in the panel, and selects it on the board when it is there.
-    fn open_edited(&mut self, id: u64, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_edited(
+        &mut self,
+        id: u64,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.item_in_jira(id).is_none() {
             let site = &self.session().credentials.site;
             return cx.open_url(&browse_url(site, key));
@@ -377,7 +389,7 @@ impl Shell {
         });
     }
 
-    fn notify(&self, notification: Notification, cx: &mut Context<Self>) {
+    pub(crate) fn notify(&self, notification: Notification, cx: &mut Context<Self>) {
         self.in_window(
             move |window, cx| window.push_notification(notification, cx),
             cx,
@@ -439,7 +451,7 @@ impl Shell {
     }
 
     /// Closes what floats, and gives the keyboard back.
-    fn close_floating(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_floating(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.editing.floating.take() else {
             return;
         };
@@ -501,13 +513,23 @@ impl Shell {
 
     pub(crate) fn floating(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.editing.floating.as_ref()?;
+        if let What::Palette(palette) = &open.what {
+            let layer = div().absolute().inset_0().occlude().child(palette.clone());
+            return Some(
+                deferred(layer)
+                    .with_priority(POPUP_PRIORITY)
+                    .into_any_element(),
+            );
+        }
         let mut corner = Anchor::TopLeft;
         let mut at = open.at;
+        let wide = |menu: AnyElement| div().w(LIST).child(menu).into_any_element();
         let (label, content) = match &open.what {
             // It has a surface of its own.
             What::Card(menu) => ("", menu.clone().into_any_element()),
-            What::Status(list) => ("Change status", status::menu(list, cx)),
-            What::Assignee(list) => ("Assign", assignee::menu(list, cx)),
+            What::Palette(palette) => ("", palette.clone().into_any_element()),
+            What::Status(list) => ("Change status", wide(status::menu(list, None, cx))),
+            What::Assignee(list) => ("Assign", wide(assignee::menu(list, None, cx))),
             What::Pending(_) => {
                 corner = Anchor::BottomLeft;
                 at = self.editing.pending_button.get().origin - point(px(0.), px(4.));
@@ -555,6 +577,22 @@ impl Shell {
             .child(content);
         let floating = deferred(place).with_priority(POPUP_PRIORITY);
         Some(floating.into_any_element())
+    }
+
+    /// Opens the command palette, or closes it.
+    pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette().is_some() {
+            return self.close_floating(window, cx);
+        }
+        let palette = Palette::new(self, window, cx);
+        self.float(What::Palette(palette), window, cx);
+    }
+
+    pub(crate) fn palette(&self) -> Option<&Entity<Palette>> {
+        match &self.editing.floating.as_ref()?.what {
+            What::Palette(palette) => Some(palette),
+            _ => None,
+        }
     }
 
     /// Per work item that has an edit someone has to look at, what is wrong.

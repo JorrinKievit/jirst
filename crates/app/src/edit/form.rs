@@ -39,7 +39,7 @@ use jirst_core::{
 };
 use serde_json::{Value, json};
 
-use super::{ask, assignee, assignee::People, pending::clamped, status, status_change, why};
+use super::{LIST, ask, assignee, assignee::People, pending::clamped, status, status_change, why};
 use crate::{
     board::{BoardArea, card::browse_url},
     shell::Shell,
@@ -1016,7 +1016,7 @@ impl MoveForm {
         };
         popover
             .track_focus(&list.focus_handle(cx))
-            .content(move |_, _, cx| assignee::menu(&list, cx))
+            .content(move |_, _, cx| div().w(LIST).child(assignee::menu(&list, None, cx)))
             .into_any_element()
     }
 

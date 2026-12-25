@@ -209,6 +209,48 @@ fn fit_summary(typed: &str, words: &[&str], summary: &str) -> Option<i64> {
     }
 }
 
+/// How well a name fits what someone typed, such as the name of a board. Lower is better: it
+/// starts with it, a word does, every word does, or it is somewhere in the name.
+pub fn fit(typed: &str, name: &str) -> Option<i64> {
+    let typed = fold(typed.trim());
+    let words = typed.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    (!words.is_empty()).then(|| fit_summary(&typed, &words, &fold(name)))?
+}
+
+/// The piece of a text around the first word that someone typed: what is before it, the word
+/// itself and what comes after it. `None` when the text doesn't have it.
+pub fn around(typed: &str, text: &str) -> Option<[String; 3]> {
+    const BEFORE: usize = 5;
+    const AFTER: usize = 20;
+    /// Something long before the word would push it out of view.
+    const MOST_BEFORE: usize = 40;
+    let typed = fold(typed.trim());
+    let typed = typed.split(|c: char| !c.is_alphanumeric());
+    let typed: Vec<&str> = typed.filter(|word| !word.is_empty()).collect();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let has = |word: &&str| {
+        let word = fold(word);
+        let mut parts = word.split(|c: char| !c.is_alphanumeric());
+        parts.any(|part| typed.iter().any(|typed| part.starts_with(typed)))
+    };
+    let at = words.iter().position(has)?;
+    let mut room = MOST_BEFORE;
+    let near = words[..at].iter().rev().take(BEFORE).take_while(|word| {
+        let length = word.chars().count() + 1;
+        let fits = length <= room;
+        room = room.saturating_sub(length);
+        fits
+    });
+    let start = at - near.count();
+    let mut before = words[start..at].join(" ");
+    if start > 0 {
+        before.insert(0, '…');
+    }
+    let end = words.len().min(at + 1 + AFTER);
+    Some([before, words[at].into(), words[at + 1..end].join(" ")])
+}
+
 /// Makes texts equal that differ only in capitals, accents or how a letter is stored. Changing
 /// it needs a new layout of the store, which fills `words` again.
 fn fold(text: &str) -> String {
@@ -310,6 +352,30 @@ mod tests {
 
     use super::*;
     use crate::{edits::Change, store::DbKey};
+
+    #[test]
+    fn names_fit_best_first() {
+        let fits = ["Café board", "The café board", "Board of the café", "Decaf"];
+        let typed = ["cafe b", "cafe b", "cafe b", "caf"];
+        let fits: Vec<_> = typed.iter().zip(fits).map(|it| fit(it.0, it.1)).collect();
+        assert_eq!(fits, [Some(0), Some(1), Some(2), Some(3)]);
+        for typed in ["", " ", "*", "x"] {
+            assert_eq!(fit(typed, "Decaf"), None, "{typed}");
+        }
+    }
+
+    #[test]
+    fn piece_around_a_word() {
+        let text = "one two three four five six The (Invoice) is  late";
+        let piece = around("late invo", text).unwrap();
+        assert_eq!(piece, ["…three four five six The", "(Invoice)", "is late"]);
+        assert_eq!(around("one", text).unwrap()[..2], ["", "one"]);
+        let long = format!("See {} the invoice", "x".repeat(60));
+        assert_eq!(around("inv", &long).unwrap()[0], "…the");
+        for typed in ["", "voice", "\""] {
+            assert!(around(typed, text).is_none(), "{typed}");
+        }
+    }
 
     /// Later ids changed later.
     fn item(id: u64, summary: &str, description: &str, comments: &[&str]) -> WorkItem {

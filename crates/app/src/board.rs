@@ -490,6 +490,16 @@ impl BoardArea {
         self.names.as_ref()
     }
 
+    #[cfg(test)]
+    pub fn search_field(&self) -> &Entity<InputState> {
+        &self.search
+    }
+
+    /// Whether the first copy of the site is still coming in.
+    pub fn is_copying(&self) -> bool {
+        self.is_copying
+    }
+
     pub fn board(&self) -> Option<&Board> {
         self.open.as_ref()?.board.as_ref()
     }

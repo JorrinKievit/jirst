@@ -691,7 +691,7 @@ Skills: `emil-ui-research` for command palettes, `emil-forms-and-inputs`, `emil-
   - A text such as "covid-19" is `Typed::Key`, so the palette also searches for it as words.
   - Japanese in a description or comment is only found at the start of a run without spaces.
 
-- [ ] **Step 3: Write the failing screen tests**
+- [x] **Step 3: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -706,11 +706,19 @@ Skills: `emil-ui-research` for command palettes, `emil-forms-and-inputs`, `emil-
 | `typing_never_waits` | results of an older text never replace those of a newer one, and the selected row stays the same work item when results come in |
 | `during_the_first_copy` | "Still copying. Some work items may be missing." |
 
-- [ ] **Step 4: Build it** with `Command`, `filterable(false)`. A row shows the work type, key, summary, status, and for a description or comment the piece of text around the match, taken from the stored work item. If task 9 isn't there yet, only Ctrl+K opens it.
+- [x] **Step 4: Build it** with `Command`, `filterable(false)`. A row shows the work type, key, summary, status, and for a description or comment the piece of text around the match, taken from the stored work item. If task 9 isn't there yet, only Ctrl+K opens it.
 
-- [ ] **Step 5: Try it on Windows** with the test site and `make_site`. Write the debug numbers of `JIRST_TIMING=1` for a keypress here.
+- [x] **Step 5: Try it on Windows** with the test site and `make_site`. Write the debug numbers of `JIRST_TIMING=1` for a keypress here.
 
-- [ ] **Step 6: Commit:** `feat: command palette and search`. Set F011, F068 and F069 to `done`.
+  Debug build, from the last letter until it is drawn: 43 to 86 ms with the 10,000 work items of `make_site`, and 53 to 143 ms on the test site with a board and the panel behind it.
+
+  How it turned out:
+  - A space opens a page with its boards, because Jirst has no screen for a space yet.
+  - A work item counts as viewed after half a second in the panel, so `J` and `K` don't fill the list.
+  - A filter that only Jira can answer gives its first 1,000 work items, and the list shows 200. A line below it says so, and typing narrows it.
+  - Ctrl+K doesn't open it over a dialog.
+
+- [x] **Step 6: Commit:** `feat: command palette and search`. Set F011, F068 and F069 to `done`.
 
 ---
 
@@ -726,7 +734,7 @@ This block makes the list, the key contexts, the dialog, the sidebar as one tab 
 
 - **With B18:** `O`, Enter and Alt+left, `panel_follows_selection`, and the panel in `tab_order`. The key on a card opens Jira only with the mouse, because `Link` of GPUI Kit takes no focus: give the panel a button or a shortcut for it.
 - **With B19:** `A` and `I`, and `selection_follows_the_card` after a status change.
-- **With B20:** `M`.
+- **With B20:** `M`, and "Comment" as an action in the palette and in `palette_knows_them`.
 - **With B21:** `S` then `T` and `S` then `B`.
 - **With B22:** `/` and Ctrl+K, `palette_knows_them`, and the "Search" button in the header of the board.
 

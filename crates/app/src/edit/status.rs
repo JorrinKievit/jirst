@@ -1,7 +1,7 @@
 //! The menu with the moves that the workflow allows.
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement, SharedString, Task, WeakEntity, Window,
+    AnyElement, App, Context, Entity, IntoElement, Pixels, SharedString, Task, WeakEntity, Window,
     assets::IconName,
     component::{
         ActiveTheme, Icon, IndexPath, Sizable, h_flex,
@@ -17,6 +17,7 @@ use jirst_core::{
     api::ApiError,
     edits::{StatusRef, Transition},
     model::WorkItem,
+    search::fit,
 };
 
 use super::{What, ask, note, why};
@@ -57,6 +58,8 @@ pub struct Moves {
     /// Why there is nothing to choose from.
     note: Option<SharedString>,
     selected: Option<IndexPath>,
+    /// What someone typed to find a move.
+    pub(crate) query: String,
     _asking: Task<()>,
 }
 
@@ -70,6 +73,7 @@ impl Moves {
             known: None,
             note: None,
             selected: None,
+            query: String::new(),
             _asking: Task::ready(()),
         }
     }
@@ -87,18 +91,34 @@ impl Moves {
 
     fn rows(&self, section: usize) -> Vec<Row> {
         if section == 0 {
-            return vec![Row::Now];
+            // Someone who types looks for a move.
+            return if self.query.is_empty() {
+                vec![Row::Now]
+            } else {
+                vec![]
+            };
         }
         let known = self.known.iter().flatten();
         // While a move waits, going back to the status in Jira is what the first row does.
         let is_waiting = self.in_jira.id != self.shown.id;
         let known = known.filter(|it| it.looped || !is_waiting || !self.stays(it));
-        let these = known.filter(|it| self.stays(it) == (section == 2));
+        let fits = |it: &&Transition| {
+            let names = [&it.name, &it.to.name];
+            self.query.is_empty() || names.iter().any(|name| fit(&self.query, name).is_some())
+        };
+        let these = known
+            .filter(|it| self.stays(it) == (section == 2))
+            .filter(fits);
         these.cloned().map(Row::Move).collect()
     }
 
     fn row(&self, at: IndexPath) -> Option<Row> {
         self.rows(at.section).into_iter().nth(at.row)
+    }
+
+    fn first(&self) -> Option<IndexPath> {
+        let section = (0..3).find(|section| !self.rows(*section).is_empty())?;
+        Some(IndexPath::new(0).section(section))
     }
 
     fn checked(&self) -> Option<IndexPath> {
@@ -139,12 +159,48 @@ impl ListDelegate for Moves {
         self.rows(section).len()
     }
 
+    fn perform_search(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Task<()> {
+        self.query = query.trim().into();
+        if self.query.is_empty() {
+            // The list selects its first row now, and with a waiting edit that one undoes it.
+            cx.defer_in(window, |list, window, cx| {
+                if list.delegate().query.is_empty() {
+                    let start = list.delegate().checked();
+                    list.set_selected_index(start, window, cx);
+                    cx.notify();
+                }
+            });
+        }
+        Task::ready(())
+    }
+
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> impl IntoElement {
+        let line = div().py_3().px_2().text_sm();
+        line.text_color(cx.roles().text_muted)
+            // Otherwise the line below the list says why.
+            .when(self.note.is_none(), |line| {
+                line.child("No status with that name")
+            })
+    }
+
     fn render_section_header(
         &mut self,
         at: usize,
         _: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<impl IntoElement> {
+        if self.rows(at).is_empty() {
+            return None;
+        }
         let title = match at {
             0 if self.in_jira.id != self.shown.id => "In Jira now",
             0 => "Current status",
@@ -260,11 +316,17 @@ impl ListDelegate for Moves {
     }
 }
 
-pub(super) fn menu(list: &Entity<ListState<Moves>>, cx: &App) -> AnyElement {
+/// With `room`, it is a page of the palette instead of a menu.
+pub(crate) fn menu(list: &Entity<ListState<Moves>>, room: Option<Pixels>, cx: &App) -> AnyElement {
     let about = list.read(cx).delegate().note.clone();
     v_flex()
-        .w(px(300.))
-        .child(List::new(list).max_h(px(360.)).p_1())
+        .child(
+            List::new(list)
+                .search_placeholder("Search statuses")
+                .max_h(room.unwrap_or(px(360.)))
+                .when(room.is_some(), |list| list.large())
+                .p_1(),
+        )
         .children(about.map(|text| note(text, cx)))
         .into_any_element()
 }
@@ -282,11 +344,22 @@ impl Shell {
 
     /// Opens the menu with the moves of a work item.
     pub fn choose_status(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(list) = self.status_list(item, false, window, cx) {
+            self.float(What::Status(list), window, cx);
+        }
+    }
+
+    /// The moves of a work item. Choosing one closes what floats.
+    pub(crate) fn status_list(
+        &self,
+        item: u64,
+        searchable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ListState<Moves>>> {
         let in_jira = self.status_in_jira(item);
         let shown = self.item(item).as_ref().and_then(status_of);
-        let Some((in_jira, shown)) = in_jira.zip(shown) else {
-            return;
-        };
+        let (in_jira, shown) = in_jira.zip(shown)?;
         let known = self.known_moves(item);
         let mut moves = Moves::new(cx.weak_entity(), item, in_jira, shown);
         let is_known = known.is_some();
@@ -295,7 +368,7 @@ impl Shell {
             None => moves.note = Some("Asking Jira…".into()),
         }
         let list = cx.new(|cx| {
-            let mut list = ListState::new(moves, window, cx);
+            let mut list = ListState::new(moves, window, cx).searchable(searchable);
             // So that "down" goes to the first move, and Enter alone changes nothing.
             let start = list.delegate().checked();
             list.set_selected_index(start, window, cx);
@@ -308,14 +381,25 @@ impl Shell {
                 cx,
             );
             let (shell, asked) = (cx.weak_entity(), list.downgrade());
-            let asking = cx.spawn(async move |_, cx| {
+            let asking = cx.spawn_in(window, async move |_, cx| {
                 let answer = asking.await;
-                let _ = asked.update(cx, |list, cx| {
+                let _ = asked.update_in(cx, |list, window, cx| {
                     let moves = list.delegate_mut();
                     match answer {
                         Ok(all) => moves.know(all),
                         Err(ApiError::Offline) => moves.note = Some(UNKNOWN_OFFLINE.into()),
                         Err(error) => moves.note = Some(why(&error).into()),
+                    }
+                    // Someone can have typed already, when there was nothing to select.
+                    let at = list.selected_index();
+                    if at.and_then(|at| list.delegate().row(at)).is_none() {
+                        let moves = list.delegate();
+                        // Without a text, Enter alone changes nothing.
+                        let first = match moves.query.is_empty() {
+                            true => moves.checked(),
+                            false => moves.first(),
+                        };
+                        list.set_selected_index(first, window, cx);
                     }
                     cx.notify();
                 });
@@ -324,6 +408,6 @@ impl Shell {
             });
             list.update(cx, |list, _| list.delegate_mut()._asking = asking);
         }
-        self.float(What::Status(list), window, cx);
+        Some(list)
     }
 }

@@ -37,7 +37,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 |---|---|---|---|---|---|
 | F009 | Sidebar with spaces and boards | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/switch-between-projects-and-boards/) |
 | F010 | Starred and recent boards | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/navigate-to-your-work/) |
-| F011 | Command palette | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-command-palette/) |
+| F011 | Command palette | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-command-palette/) |
 | F012 | Keyboard shortcuts | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-keyboard-shortcuts/) |
 | F013 | Personal settings | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-your-jira-personal-settings/) |
 | F014 | For you page | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-for-you-page/) |
@@ -125,8 +125,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 
 | ID | Feature | Part | Source | Status | Jira help |
 |---|---|---|---|---|---|
-| F068 | Text search | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/search-for-work-items-using-the-text-field/) |
-| F069 | Saved filters in the command palette | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-filters/) |
+| F068 | Text search | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/search-for-work-items-using-the-text-field/) |
+| F069 | Saved filters in the command palette | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-filters/) |
 | F070 | All-work list | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-new-jira-work-item-search-experience/) |
 | F071 | JQL editor with suggestions | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-advanced-search-with-jira-query-language-jql/) |
 | F072 | Basic filter builder | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/search-for-work-items-in-jira/) |

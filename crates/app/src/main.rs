@@ -8,6 +8,7 @@ mod edit;
 mod editor;
 mod gallery;
 mod jql_editor;
+mod palette;
 mod panel;
 mod sample;
 mod sample_charts;

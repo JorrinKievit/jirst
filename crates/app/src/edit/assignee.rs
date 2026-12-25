@@ -3,10 +3,10 @@
 use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement, SharedString, Task, Window,
+    AnyElement, App, Context, Entity, IntoElement, Pixels, SharedString, Task, Window,
     assets::IconName,
     component::{
-        ActiveTheme, IndexPath, h_flex,
+        ActiveTheme, IndexPath, Sizable, h_flex,
         list::{List, ListDelegate, ListItem, ListState},
         v_flex,
     },
@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// How long after the last key Jira is asked.
-pub(super) const REST: Duration = Duration::from_millis(250);
+pub(crate) const REST: Duration = Duration::from_millis(250);
 
 type Choose = Rc<dyn Fn(Option<Person>, &mut Window, &mut App)>;
 
@@ -41,7 +41,7 @@ pub struct People {
     known: Vec<Person>,
     /// The id of who it is now.
     current: Option<String>,
-    query: String,
+    pub(crate) query: String,
     /// `None` is for nobody.
     found: Vec<Option<Person>>,
     note: Option<SharedString>,
@@ -182,6 +182,15 @@ impl ListDelegate for People {
         cx: &mut Context<ListState<Self>>,
     ) -> Task<()> {
         self.query = query.to_string();
+        if self.query.is_empty() {
+            // The list selects its first row now, and that one is for nobody.
+            cx.defer_in(window, |list, window, cx| {
+                if list.delegate().query.is_empty() {
+                    list.set_selected_index(None, window, cx);
+                    cx.notify();
+                }
+            });
+        }
         self.look();
         self.ask(window, cx);
         Task::ready(())
@@ -262,14 +271,15 @@ impl ListDelegate for People {
     }
 }
 
-pub(super) fn menu(list: &Entity<ListState<People>>, cx: &App) -> AnyElement {
+/// With `room`, it is a page of the palette instead of a menu.
+pub(crate) fn menu(list: &Entity<ListState<People>>, room: Option<Pixels>, cx: &App) -> AnyElement {
     let about = list.read(cx).delegate().note.clone();
     v_flex()
-        .w(px(300.))
         .child(
             List::new(list)
                 .search_placeholder("Search people")
-                .max_h(px(320.))
+                .max_h(room.unwrap_or(px(320.)))
+                .when(room.is_some(), |list| list.large())
                 .p_1(),
         )
         .children(about.map(|text| note(text, cx)))
@@ -279,7 +289,22 @@ pub(super) fn menu(list: &Entity<ListState<People>>, cx: &App) -> AnyElement {
 impl Shell {
     /// Opens the list of people who can be the assignee.
     pub fn choose_assignee(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(now) = self.item(item) else { return };
+        let Some(list) = self.assignee_list(item, window, cx) else {
+            return;
+        };
+        // The line below the list is drawn here.
+        cx.observe(&list, |_, _, cx| cx.notify()).detach();
+        self.float(What::Assignee(list), window, cx);
+    }
+
+    /// The people who can be the assignee. Choosing one closes what floats.
+    pub(crate) fn assignee_list(
+        &self,
+        item: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<ListState<People>>> {
+        let now = self.item(item)?;
         let current = Person::of(&now.fields["assignee"]).map(|it| it.id);
         let shell = cx.weak_entity();
         let choose: Choose = Rc::new(move |who, window, cx| {
@@ -288,9 +313,6 @@ impl Shell {
                 shell.assign(item, who, cx);
             });
         });
-        let list = People::list(self, now.key, current, choose, window, cx);
-        // The line below the list is drawn here.
-        cx.observe(&list, |_, _, cx| cx.notify()).detach();
-        self.float(What::Assignee(list), window, cx);
+        Some(People::list(self, now.key, current, choose, window, cx))
     }
 }

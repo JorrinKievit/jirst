@@ -37,6 +37,7 @@ actions!(
         MoveToBottom,
         OpenCard,
         Back,
+        ShowPalette,
     ]
 );
 
@@ -58,6 +59,9 @@ pub enum Place {
     Main,
     /// There, and in a text field.
     AlsoWhileTyping,
+    /// Also in a menu. Only not in rich text, where Ctrl+K makes a link. A key that types a
+    /// character works as in `Main`.
+    Everywhere,
     /// In the list of boards.
     Sidebar,
 }
@@ -96,6 +100,13 @@ pub struct Shortcut {
 pub fn shortcuts() -> &'static [Shortcut] {
     use Group::{Board, Everywhere, Sidebar};
     const ALL: &[Shortcut] = &[
+        Shortcut {
+            name: "Search and commands",
+            group: Everywhere,
+            place: Place::Everywhere,
+            keys: &["/", "ctrl-k"],
+            action: || Box::new(ShowPalette),
+        },
         Shortcut {
             name: "Show or hide the sidebar",
             group: Everywhere,
@@ -265,7 +276,10 @@ fn context(place: Place, keys: &str) -> String {
         }
         // Everywhere else, it presses the button that the keyboard is on.
         Place::Main if keys == "enter" => format!("{window} > {CARDS}"),
-        Place::Main => format!("{window} && !({typing} || {in_menu})"),
+        Place::Everywhere if !is_typed(keys) => {
+            format!("{window} && !{}", crate::editor::CONTEXT)
+        }
+        Place::Main | Place::Everywhere => format!("{window} && !({typing} || {in_menu})"),
         Place::AlsoWhileTyping => format!("{window} && !({in_menu})"),
         Place::Sidebar => format!("{window} > {SIDEBAR}"),
     }
@@ -291,8 +305,16 @@ pub fn init(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
+/// The keys that someone can press for an action now, the first ones when there are several.
+pub fn keys_of(action: &dyn Action, is_on: bool) -> Option<&'static str> {
+    let mut all = shortcuts().iter();
+    let shortcut = all.find(|it| (it.action)().partial_eq(action))?;
+    let mut keys = shortcut.keys.iter().copied();
+    keys.find(|keys| is_on || !is_typed(keys))
+}
+
 /// How to say these keys, such as "S then T".
-fn spoken(keys: &str) -> String {
+pub fn spoken(keys: &str) -> String {
     let keys = keys.split(' ').map(|key| {
         match Keystroke::parse_with_os(key, gpui_kit::OperatingSystem::Windows) {
             Ok(key) => Kbd::format(&key),

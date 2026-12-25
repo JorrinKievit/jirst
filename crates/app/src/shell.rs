@@ -48,7 +48,7 @@ use crate::{
     shortcuts::{
         self, Assign, AssignToMe, Back, CardMenu, Close, FirstRow, LastRow, MoveToBottom,
         MoveToTop, NextCard, NextColumn, OpenCard, OpenRow, PreviousCard, PreviousColumn, RowDown,
-        RowUp, SIDEBAR, ShowShortcuts, StarBoard, ToggleSidebar,
+        RowUp, SIDEBAR, ShowPalette, ShowShortcuts, StarBoard, ToggleSidebar,
     },
     theme::{ActiveRoles, ring},
     ui::{LONG_NAME, chosen, person, section},
@@ -110,12 +110,27 @@ impl Reader {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Board {
-    id: String,
+    pub(crate) id: String,
     pub(crate) name: SharedString,
-    space_id: Option<String>,
+    pub(crate) space_id: Option<String>,
     /// Boards of other spaces open in the browser.
-    is_software: bool,
+    pub(crate) is_software: bool,
+}
+
+/// What the palette can go to and do.
+pub(crate) struct Places {
+    /// The ones that were open last come first.
+    pub boards: Vec<Board>,
+    pub spaces: Vec<Reference>,
+    /// Of every space, also those that aren't copied.
+    pub space_keys: Vec<String>,
+    pub filters: Vec<Reference>,
+    /// The open board, and whether it has a star.
+    pub current: Option<(String, bool)>,
+    pub can_sync: bool,
+    pub has_shortcuts: bool,
 }
 
 /// One line of the sidebar.
@@ -480,7 +495,7 @@ impl Shell {
         self.save(RECENT, cx);
     }
 
-    fn star(&mut self, board_id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn star(&mut self, board_id: &str, cx: &mut Context<Self>) {
         match self.starred.iter().position(|id| id == board_id) {
             Some(index) => drop(self.starred.remove(index)),
             None => self.starred.push(board_id.into()),
@@ -509,12 +524,43 @@ impl Shell {
         }
     }
 
+    /// The other spaces hold no work items here, so their boards would be empty.
+    fn is_copied(&self, space_id: &str) -> bool {
+        let chosen = self.chosen_spaces.as_ref();
+        chosen.is_none_or(|chosen| chosen.iter().any(|id| id == space_id))
+    }
+
+    pub(crate) fn places(&self) -> Places {
+        let mut boards = self.boards.clone();
+        let is_copied = |id: &str| {
+            let is_known = self.spaces.iter().any(|space| space.id == id);
+            !is_known || self.is_copied(id)
+        };
+        boards.retain(|board| board.space_id.as_deref().is_none_or(is_copied));
+        let spaces = self.spaces.iter().filter(|space| self.is_copied(&space.id));
+        let keys = self.spaces.iter().filter_map(|it| it.json["key"].as_str());
+        let last = |board: &Board| self.recent.iter().position(|id| *id == board.id);
+        boards.sort_by_key(|board| last(board).unwrap_or(usize::MAX));
+        let filters = |store: &Store| store.references(RefKind::Filter).ok();
+        let filters = self.copy.store.borrow().as_ref().and_then(filters);
+        let current = self.current.clone();
+        Places {
+            boards,
+            spaces: spaces.cloned().collect(),
+            space_keys: keys.map(String::from).collect(),
+            filters: filters.unwrap_or_default(),
+            current: current.map(|id| (id.clone(), self.starred.contains(&id))),
+            can_sync: self.can_sync(),
+            has_shortcuts: self.has_shortcuts,
+        }
+    }
+
     /// In these states sync ignores the question.
-    fn can_sync(&self) -> bool {
+    pub(crate) fn can_sync(&self) -> bool {
         !matches!(self.status, Status::Waiting { .. } | Status::SignInNeeded)
     }
 
-    fn sync_now(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_now(&mut self, cx: &mut Context<Self>) {
         if !self.can_sync() {
             return;
         }
@@ -549,7 +595,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_sidebar_hidden = !self.is_sidebar_hidden;
         let gone = [&self.list_focus, &self.account_focus];
         if self.is_sidebar_hidden && gone.iter().any(|it| it.is_focused(window)) {
@@ -563,7 +609,7 @@ impl Shell {
         self.set(SHORTCUTS_OFF, &(!is_on).to_string(), cx);
     }
 
-    fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let is_on = this.upgrade().is_some_and(|it| it.read(cx).has_shortcuts);
@@ -598,7 +644,7 @@ impl Shell {
     }
 
     /// The work item that a key is about: the one in the panel when the keyboard is there.
-    fn selected_item(&self, window: &Window, cx: &App) -> Option<u64> {
+    pub(crate) fn selected_item(&self, window: &Window, cx: &App) -> Option<u64> {
         let panel = self.panel.read(cx);
         if panel.focus.contains_focused(window, cx) {
             return panel.item();
@@ -836,12 +882,7 @@ impl Shell {
             per_space.entry(space).or_default().push(row);
         }
         rows.push(Row::Section("Spaces"));
-        // The others hold no work items here, so their boards would be empty.
-        let copied = |space: &&Reference| match &self.chosen_spaces {
-            Some(chosen) => chosen.contains(&space.id),
-            None => true,
-        };
-        for space in self.spaces.iter().filter(copied) {
+        for space in self.spaces.iter().filter(|it| self.is_copied(&it.id)) {
             rows.push(Row::Space(space.name.clone().into()));
             rows.extend(per_space.remove(&Some(&*space.id)).unwrap_or_default());
         }
@@ -853,6 +894,15 @@ impl Shell {
     }
 
     fn on_sync(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
+        let is_news = !matches!(event, SyncEvent::Progress { .. });
+        self.take_in(event, cx);
+        if let Some(palette) = self.palette().filter(|_| is_news).cloned() {
+            let places = self.places();
+            palette.update(cx, |palette, cx| palette.news(places, cx));
+        }
+    }
+
+    fn take_in(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
         self.board_area
             .update(cx, |area, cx| area.on_sync(&event, cx));
         self.panel.update(cx, |panel, cx| panel.on_sync(&event, cx));
@@ -1148,6 +1198,13 @@ impl Shell {
                 .child(name.clone())
                 .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
         });
+        let search = Button::new("search")
+            .small()
+            .font_weight(FontWeight::NORMAL)
+            .icon(IconName::Search)
+            .label("Search")
+            .tooltip_with_action("Search and commands", &ShowPalette, None)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)));
         h_flex()
             .flex_shrink_0()
             .h(px(48.))
@@ -1156,7 +1213,8 @@ impl Shell {
             .gap_1p5()
             .font_weight(FontWeight::SEMIBOLD)
             .child(toggle)
-            .children(title)
+            .child(div().flex_1().min_w_0().children(title))
+            .child(search)
     }
 
     fn main_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1325,6 +1383,9 @@ impl Render for Shell {
             )
             .on_action(
                 cx.listener(|this, _: &ShowShortcuts, window, cx| this.show_shortcuts(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowPalette, window, cx| this.toggle_palette(window, cx)),
             )
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close_top(window, cx)))
             .on_action(cx.listener(|this, _: &Assign, window, cx| {

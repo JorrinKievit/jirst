@@ -50,7 +50,7 @@ use jirst_core::{
     model::{RefKind, Reference, WorkItem},
     search::{self, Typed},
     session::Session,
-    store::StoreError,
+    store::{StoreError, Viewed},
     sync::SyncEvent,
 };
 use serde_json::Value;
@@ -83,6 +83,8 @@ pub const SMALL_WINDOW: Pixels = px(900.);
 const TWO_COLUMNS: Pixels = px(760.);
 /// Someone who holds `J` goes past work items faster than Jira answers.
 const REST: Duration = Duration::from_millis(100);
+/// From then on, someone looked at it.
+const VIEWED: Duration = Duration::from_millis(500);
 /// How many rows of a list show at first, and how many more with every click.
 const ROWS: usize = 20;
 
@@ -147,6 +149,7 @@ struct Open {
     no_replies: Option<&'static str>,
     /// The local copy couldn't be read, so it isn't known whether the work item is there.
     is_unread: bool,
+    _viewing: Task<()>,
 }
 
 pub struct Panel {
@@ -324,6 +327,16 @@ impl Panel {
                 let _ = panel.update(cx, |panel, cx| panel.follow(to, window, cx));
             }),
         };
+        let item = Viewed::Item(view.id);
+        let viewing = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(VIEWED).await;
+            let _ = this.update(cx, |this, _| {
+                if let Some(store) = this.copy.store.borrow_mut().as_mut() {
+                    // Without it, only the palette misses one.
+                    let _ = store.view(&item, Utc::now());
+                }
+            });
+        });
         self.open = Some(Open {
             view,
             key: String::new(),
@@ -338,6 +351,7 @@ impl Panel {
             has_asked_threads: false,
             no_replies: None,
             is_unread: false,
+            _viewing: viewing,
         });
         self.read_threads();
         self.read(cx);

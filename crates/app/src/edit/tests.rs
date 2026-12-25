@@ -27,16 +27,20 @@ use crate::{
     testing::TestApp,
 };
 
-type Answer<T> = Result<T, ApiError>;
+pub(crate) type Answer<T> = Result<T, ApiError>;
 
 /// Jira, as far as questions go.
 #[derive(Default)]
-struct Fake {
-    moves: Mutex<Option<Vec<Transition>>>,
-    form: Mutex<Option<Vec<FormField>>>,
-    people: Mutex<Vec<Person>>,
+pub(crate) struct Fake {
+    pub moves: Mutex<Option<Vec<Transition>>>,
+    pub form: Mutex<Option<Vec<FormField>>>,
+    pub people: Mutex<Vec<Person>>,
     /// The texts that people were looked for with.
-    asked: Mutex<Vec<String>>,
+    pub asked: Mutex<Vec<String>>,
+    /// The work items that Jira has under a key.
+    pub keys: Mutex<HashMap<String, u64>>,
+    /// The next answer to a query. Without one, Jira is offline.
+    pub answer: Mutex<Option<Answer<Vec<u64>>>>,
 }
 
 impl Questions for Fake {
@@ -55,8 +59,10 @@ impl Questions for Fake {
     fn mentionable(&self, _: Among, _: &str) -> Answer<Vec<Person>> {
         unreachable!()
     }
-    fn query(&self, _: &str, _: u32) -> Answer<Vec<u64>> {
-        unreachable!()
+    fn query(&self, jql: &str, _: u32) -> Answer<Vec<u64>> {
+        self.asked.lock().unwrap().push(jql.into());
+        let answer = self.answer.lock().unwrap().take();
+        answer.unwrap_or(Err(ApiError::Offline))
     }
     fn query_page(&self, _: &str, _: Option<&str>) -> Answer<(Vec<u64>, Option<String>)> {
         unreachable!()
@@ -70,8 +76,9 @@ impl Questions for Fake {
     fn columns(&self, _: Option<&str>) -> Answer<Columns> {
         unreachable!()
     }
-    fn find_key(&self, _: &str) -> Answer<Option<u64>> {
-        unreachable!()
+    fn find_key(&self, key: &str) -> Answer<Option<u64>> {
+        self.asked.lock().unwrap().push(key.into());
+        Ok(self.keys.lock().unwrap().get(key).copied())
     }
     fn pictures(&self, _: u64, _: Option<&str>) -> Answer<Vec<String>> {
         unreachable!()
@@ -121,7 +128,7 @@ fn moves() -> Vec<Transition> {
 }
 
 /// Work items 1 and 2, to do. Kim and Lee work in the space, on 2 and 3.
-fn open(cx: &mut TestAppContext) -> TestApp<'_> {
+pub(crate) fn open(cx: &mut TestAppContext) -> TestApp<'_> {
     let with = |status: usize, who: Value| json!({"status": super::tests::status(status).json, "assignee": who});
     let items = vec![
         item(1, TO_DO, with(TO_DO, Value::Null)),
@@ -137,7 +144,7 @@ fn open(cx: &mut TestAppContext) -> TestApp<'_> {
     app
 }
 
-fn jira(app: &mut TestApp, fake: Fake) -> Arc<Fake> {
+pub(crate) fn jira(app: &mut TestApp, fake: Fake) -> Arc<Fake> {
     let fake = Arc::new(fake);
     let to_ask = fake.clone();
     app.shell()
@@ -166,7 +173,7 @@ fn choose_assignee(app: &mut TestApp, id: u64) {
     });
 }
 
-fn edits(app: &mut TestApp) -> Vec<Edit> {
+pub(crate) fn edits(app: &mut TestApp) -> Vec<Edit> {
     store(app, |store| store.edits().unwrap())
 }
 

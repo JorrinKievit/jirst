@@ -1,0 +1,1487 @@
+//! The command palette: finds work items, boards, spaces and filters, and does things with the
+//! work item someone is at. What asks for more happens on a page of its own in here.
+
+#[cfg(test)]
+mod tests;
+
+use std::{
+    cell::{Cell, OnceCell},
+    env,
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
+
+use chrono::Utc;
+use gpui_kit::{
+    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
+    IntoElement, Pixels, Render, RenderOnce, Role, SharedString, Subscription, Task, WeakEntity,
+    Window,
+    assets::IconName,
+    base::{TestSupportExt, actions::Cancel},
+    component::{
+        Icon, IndexPath, Sizable, ThemeStyled,
+        button::{Button, ButtonVariants},
+        command::{Command, CommandGroup, CommandItem, CommandState},
+        h_flex,
+        kbd::Kbd,
+        list::{ListDelegate, ListState},
+        live_region::LiveRegion,
+        notification::Notification,
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use jirst_core::{
+    adf,
+    api::ApiError,
+    ask::Questions,
+    facts::Index,
+    jql::parse,
+    query::{for_jira, run},
+    search::{self, FoundIn, Typed, around, fit},
+    site::SiteUrl,
+    store::Viewed,
+};
+
+use crate::{
+    board::{
+        BoardArea, board_url,
+        card::{browse_url, summary, work_type},
+    },
+    edit::{Moves, People, ask, assignee, note, status, why},
+    shell::{Board, LocalCopy, Places, Shell},
+    shortcuts::{self, Assign, AssignToMe, ShowShortcuts, ToggleSidebar},
+    theme::ActiveRoles,
+    ui::{Lozenge, StatusCategory, WorkType, name},
+};
+
+const WIDTH: Pixels = px(640.);
+/// How many rows a group has, next to the others.
+const FEW: usize = 5;
+/// How many rows a page has. Someone who doesn't find it in these types some more.
+const MANY: usize = 200;
+/// How many work items Jira is asked for when only it can answer a filter.
+const FROM_JIRA: u32 = 1000;
+const OFFLINE: &str = "Jira has to answer this filter, and there's no connection";
+
+/// The fit of something that isn't found by its name. Lower is better.
+const IN_TEXT: i64 = 5;
+/// Worse than every name, and better than a text.
+const MAYBE_A_KEY: i64 = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Items,
+    Actions,
+    Boards,
+    Spaces,
+    Filters,
+}
+
+impl Kind {
+    const ALL: [Kind; 5] = [
+        Kind::Items,
+        Kind::Actions,
+        Kind::Boards,
+        Kind::Spaces,
+        Kind::Filters,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Items => "Work items",
+            Kind::Actions => "Actions",
+            Kind::Boards => "Boards",
+            Kind::Spaces => "Spaces",
+            Kind::Filters => "Filters",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Status,
+    Assign,
+    ToMe,
+    CopyLink,
+    CopyKey,
+    Browser,
+    Star,
+    Sync,
+    Shortcuts,
+    Sidebar,
+}
+
+impl Act {
+    /// The ones about a work item come first.
+    const ALL: [Act; 10] = [
+        Act::Status,
+        Act::Assign,
+        Act::ToMe,
+        Act::CopyLink,
+        Act::CopyKey,
+        Act::Browser,
+        Act::Star,
+        Act::Sync,
+        Act::Shortcuts,
+        Act::Sidebar,
+    ];
+
+    fn is_about_item(self) -> bool {
+        !matches!(self, Act::Star | Act::Sync | Act::Shortcuts | Act::Sidebar)
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Act::Status => IconName::ArrowRight,
+            Act::Assign | Act::ToMe => IconName::User,
+            Act::CopyLink | Act::CopyKey => IconName::Copy,
+            Act::Browser => IconName::ExternalLink,
+            Act::Star => IconName::Star,
+            Act::Sync => IconName::RefreshCw,
+            Act::Shortcuts => IconName::Info,
+            Act::Sidebar => IconName::PanelLeft,
+        }
+    }
+
+    fn keys(self, is_on: bool) -> Option<&'static str> {
+        match self {
+            Act::Assign => shortcuts::keys_of(&Assign, is_on),
+            Act::ToMe => shortcuts::keys_of(&AssignToMe, is_on),
+            Act::Shortcuts => shortcuts::keys_of(&ShowShortcuts, is_on),
+            Act::Sidebar => shortcuts::keys_of(&ToggleSidebar, is_on),
+            _ => None,
+        }
+    }
+}
+
+/// What a row does, which is also how it is recognised after the list changed.
+#[derive(Clone, PartialEq)]
+enum Row {
+    Item(u64),
+    /// A work item that isn't in the local copy, as far as we know.
+    Key(String),
+    Act(Act),
+    Board(String),
+    Space(String),
+    Filter(String),
+    /// Shows everything of this kind.
+    All(Kind),
+    Browser(String),
+}
+
+/// A row on the screen.
+#[derive(Clone)]
+struct Line {
+    row: Row,
+    title: SharedString,
+    /// For a screen reader.
+    label: SharedString,
+    fit: i64,
+    look: Look,
+}
+
+#[derive(Clone)]
+enum Look {
+    Plain {
+        icon: Option<IconName>,
+        /// Next to the name, such as the space of a board.
+        about: Option<SharedString>,
+        keys: Option<&'static str>,
+        /// Whether it asks something more, and the palette stays open.
+        has_more: bool,
+    },
+    Item {
+        kind: WorkType,
+        key: SharedString,
+        status: Option<(SharedString, StatusCategory)>,
+        /// The text around what someone typed, read when it is drawn.
+        piece: Option<Rc<Piece>>,
+    },
+}
+
+struct Piece {
+    copy: LocalCopy,
+    key: String,
+    typed: String,
+    found_in: FoundIn,
+    text: OnceCell<Option<[String; 3]>>,
+}
+
+impl Piece {
+    fn text(&self) -> Option<&[String; 3]> {
+        let read = || {
+            let copy = self.copy.store.borrow();
+            let item = copy.as_ref()?.work_item(&self.key).ok()??;
+            if self.found_in == FoundIn::Description {
+                return around(&self.typed, &adf::plain(&item.fields["description"]));
+            }
+            let comments = item.fields["comment"]["comments"].as_array()?;
+            let mut texts = comments.iter().map(|it| adf::plain(&it["body"]));
+            texts.find_map(|text| around(&self.typed, &text))
+        };
+        self.text.get_or_init(read).as_ref()
+    }
+}
+
+struct Group {
+    /// Empty on a page, which has a title of its own.
+    title: SharedString,
+    lines: Vec<Line>,
+}
+
+enum Page {
+    Everything,
+    /// All of one kind.
+    Only(Kind),
+    /// The boards of a space.
+    Space(String),
+    Filter(Filter),
+    Status(Entity<ListState<Moves>>),
+    Assignee(Entity<ListState<People>>),
+}
+
+struct Filter {
+    id: String,
+    name: SharedString,
+    jql: String,
+    answer: Answer,
+}
+
+enum Answer {
+    /// The work items aren't read yet.
+    NotYet,
+    Jirst {
+        ids: Vec<u64>,
+        /// Work items of other spaces can be missing.
+        only_copied_spaces: bool,
+    },
+    Asking(#[allow(dead_code, reason = "stops when it is dropped")] Task<()>),
+    Jira {
+        ids: Vec<u64>,
+        has_more: bool,
+    },
+    Problem(SharedString),
+}
+
+/// A key that isn't in the local copy.
+struct Asked {
+    key: String,
+    /// `None` until Jira answers.
+    answer: Option<Option<u64>>,
+    /// Someone already pressed Enter.
+    is_wanted: bool,
+    _asking: Task<()>,
+}
+
+/// Where Escape goes back to.
+struct Before {
+    page: Page,
+    query: String,
+    selected: Option<Row>,
+}
+
+pub struct Palette {
+    shell: WeakEntity<Shell>,
+    copy: LocalCopy,
+    board_area: Entity<BoardArea>,
+    questions: Option<Arc<dyn Questions>>,
+    site: SiteUrl,
+    me: String,
+    places: Places,
+    /// The work item that actions are about, with its key.
+    item: Option<(u64, String)>,
+    command: Entity<CommandState>,
+    page: Page,
+    before: Vec<Before>,
+    query: String,
+    groups: Vec<Group>,
+    /// Whether the page has more than it shows.
+    is_cut: bool,
+    /// The selected row, for the rows to look at while they are drawn.
+    on: Rc<Cell<Option<IndexPath>>>,
+    /// Has to be selected in the next frame.
+    select: Option<Row>,
+    /// Nothing has to be selected in the next frame.
+    select_nothing: bool,
+    asked: Option<Asked>,
+    /// With `JIRST_TIMING=1`, when the last key came in.
+    typed: Option<Instant>,
+    _following: Subscription,
+}
+
+impl Focusable for Palette {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match &self.page {
+            Page::Status(list) => list.focus_handle(cx),
+            Page::Assignee(list) => list.focus_handle(cx),
+            _ => self.command.focus_handle(cx),
+        }
+    }
+}
+
+impl Palette {
+    pub fn new(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> Entity<Palette> {
+        let item = shell.selected_item(window, cx);
+        let item = item.or_else(|| shell.panel.read(cx).item());
+        let item = item.and_then(|id| Some((id, shell.item(id)?.key)));
+        let (copy, board_area) = (shell.copy.clone(), shell.board_area.clone());
+        let (site, places) = (shell.session().credentials.site.clone(), shell.places());
+        let (questions, me) = (shell.editing.questions.clone(), shell.me().id);
+        let shell = cx.weak_entity();
+        cx.new(|cx| {
+            let following = cx.observe(&board_area, |this: &mut Palette, _, cx| {
+                this.refresh(cx);
+            });
+            let mut palette = Palette {
+                shell,
+                copy,
+                board_area,
+                questions,
+                site,
+                me,
+                places,
+                item,
+                command: cx.new(|cx| CommandState::new(window, cx)),
+                page: Page::Everything,
+                before: Vec::new(),
+                query: String::new(),
+                groups: Vec::new(),
+                is_cut: false,
+                on: Rc::default(),
+                select: None,
+                select_nothing: false,
+                asked: None,
+                typed: None,
+                _following: following,
+            };
+            palette.build(None, cx);
+            palette
+        })
+    }
+
+    /// Something came in from sync.
+    pub fn news(&mut self, places: Places, cx: &mut Context<Self>) {
+        self.places = places;
+        if let Page::Filter(open) = &mut self.page
+            && let Some(now) = self.places.filters.iter().find(|it| it.id == open.id)
+        {
+            let jql = now.json["jql"].as_str().unwrap_or_default();
+            if jql != open.jql {
+                (open.jql, open.answer) = (jql.into(), Answer::NotYet);
+            }
+            open.name = now.name.clone().into();
+        }
+        self.refresh(cx);
+    }
+
+    /// Makes the list again. The same row stays selected.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let is_ours = matches!(&self.page, Page::Filter(it) if matches!(it.answer, Answer::NotYet | Answer::Jirst { .. }));
+        if is_ours {
+            self.answer(cx);
+        }
+        let selected = self.selected(cx);
+        self.build(selected, cx);
+    }
+
+    fn typed(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if query == self.query {
+            return;
+        }
+        self.typed = env::var_os("JIRST_TIMING").map(|_| Instant::now());
+        self.query = query.into();
+        self.look_up(window, cx);
+        self.build(None, cx);
+    }
+
+    /// The row that the keyboard is on.
+    fn selected(&self, cx: &App) -> Option<Row> {
+        self.select.clone().or_else(|| {
+            let at = self.command.read(cx).selected_index()?;
+            Some(self.groups.get(at.section)?.lines.get(at.row)?.row.clone())
+        })
+    }
+
+    /// What someone looks for, and whether actions are left out.
+    fn text(&self) -> (&str, bool) {
+        let text = self.query.trim();
+        match text.strip_prefix('/') {
+            Some(text) => (text.trim(), true),
+            None => (text, false),
+        }
+    }
+
+    // What is in the list.
+
+    fn build(&mut self, selected: Option<Row>, cx: &mut Context<Self>) {
+        let (text, without_actions) = self.text();
+        let has_text = !text.is_empty();
+        let mut is_cut = false;
+        let mut cut = |mut lines: Vec<Line>| {
+            is_cut = lines.len() > MANY;
+            lines.truncate(MANY);
+            lines
+        };
+        self.groups = match &self.page {
+            Page::Everything => {
+                let mut groups = Vec::new();
+                for kind in Kind::ALL {
+                    let is_left_out = match kind {
+                        Kind::Actions => without_actions,
+                        Kind::Spaces | Kind::Filters => text.is_empty(),
+                        _ => false,
+                    };
+                    if is_left_out {
+                        continue;
+                    }
+                    let mut lines = self.lines(kind, text, FEW + 1, cx);
+                    if lines.len() > FEW {
+                        lines.truncate(FEW);
+                        let label = format!("Show all {}", kind.name().to_lowercase());
+                        let icon = Some(IconName::Ellipsis);
+                        let mut line = plain(Row::All(kind), label, icon, i64::MAX);
+                        line.asks_more();
+                        lines.push(line);
+                    }
+                    let title = match kind {
+                        Kind::Items if text.is_empty() => "Recently viewed",
+                        kind => kind.name(),
+                    };
+                    groups.push(Group {
+                        title: title.into(),
+                        lines,
+                    });
+                }
+                groups
+            }
+            Page::Only(kind) => vec![Group {
+                title: SharedString::default(),
+                lines: cut(self.lines(*kind, text, MANY + 1, cx)),
+            }],
+            Page::Space(id) => {
+                let mut lines = self.boards(text, MANY, Some(id));
+                let space = self.places.spaces.iter().find(|it| it.id == *id);
+                let key = space.and_then(|it| it.json["key"].as_str());
+                let label = "Open space in browser";
+                if let Some(key) = key.filter(|_| fit_any(text, &[label]).is_some()) {
+                    let url = browse_url(&self.site, key).to_string();
+                    lines.push(in_browser(label.into(), url));
+                }
+                vec![Group {
+                    title: SharedString::default(),
+                    lines,
+                }]
+            }
+            Page::Filter(filter) => {
+                let ids: &[u64] = match &filter.answer {
+                    Answer::Jirst { ids, .. } | Answer::Jira { ids, .. } => ids,
+                    _ => &[],
+                };
+                let index = self.board_area.read(cx).index();
+                let is_wanted = |id: &&u64| {
+                    let item = index.and_then(|index| index.item(**id));
+                    let fits = |name: &str| text.is_empty() || fit(text, name).is_some();
+                    item.is_some_and(|it| fits(&summary(it)) || fits(&it.key))
+                };
+                let ids = ids.iter().filter(is_wanted).take(MANY + 1);
+                let lines = ids.filter_map(|id| self.item_line(*id, None, 0, cx));
+                let mut lines = cut(lines.collect());
+                let url = format!("{}/issues/?filter={}", self.site, filter.id);
+                let label = "Open filter in browser";
+                let has_browser = match &filter.answer {
+                    // Alone in the list, it would be what Enter does.
+                    Answer::NotYet | Answer::Asking(_) => false,
+                    Answer::Problem(_) => true,
+                    _ => fit_any(text, &[label]).is_some(),
+                };
+                if has_browser {
+                    lines.push(in_browser(label.into(), url));
+                }
+                vec![Group {
+                    title: SharedString::default(),
+                    lines,
+                }]
+            }
+            Page::Status(..) | Page::Assignee(..) => Vec::new(),
+        };
+        self.is_cut = is_cut;
+        self.groups.retain(|group| !group.lines.is_empty());
+        let is_first = matches!(self.page, Page::Everything)
+            || has_text
+            || matches!(&selected, Some(Row::Browser(_)));
+        let has = |row: &Row| {
+            let mut lines = self.groups.iter().flat_map(|group| &group.lines);
+            lines.any(|line| line.row == *row)
+        };
+        // On a page, what is first is what someone wants.
+        let firsts = self.groups.iter().filter_map(|group| group.lines.first());
+        let best = || firsts.min_by_key(|line| line.fit).map(|it| it.row.clone());
+        self.select = selected.filter(has).or_else(best);
+        // Enter twice on an empty filter would open the browser.
+        self.select_nothing = !is_first && matches!(self.select, Some(Row::Browser(_)));
+        if self.select_nothing {
+            self.select = None;
+        }
+        cx.notify();
+    }
+
+    /// The best of one kind. Without a text, the ones that were used last.
+    fn lines(&self, kind: Kind, text: &str, max: usize, cx: &App) -> Vec<Line> {
+        match kind {
+            Kind::Items => self.items(text, max, cx),
+            Kind::Actions => self.actions(text, max, cx),
+            Kind::Boards => self.boards(text, max, None),
+            Kind::Spaces => {
+                let all = self.places.spaces.iter().filter_map(|space| {
+                    let key = space.json["key"].as_str().unwrap_or_default();
+                    let fit = fit_any(text, &[&space.name, key])?;
+                    let row = Row::Space(space.id.clone());
+                    let mut line = plain(row, &space.name, Some(IconName::Folder), fit);
+                    line.about(key.to_string()).asks_more();
+                    Some(line)
+                });
+                sorted(all.collect(), max)
+            }
+            Kind::Filters => {
+                let all = self.places.filters.iter().filter_map(|filter| {
+                    let fit = fit_any(text, &[&filter.name])?;
+                    let row = Row::Filter(filter.id.clone());
+                    let mut line = plain(row, &filter.name, Some(IconName::Funnel), fit);
+                    line.asks_more();
+                    Some(line)
+                });
+                sorted(all.collect(), max)
+            }
+        }
+    }
+
+    fn boards(&self, text: &str, max: usize, space: Option<&str>) -> Vec<Line> {
+        let boards = self.places.boards.iter();
+        let boards = boards.filter(|it| space.is_none() || it.space_id.as_deref() == space);
+        let current = self.places.current.as_ref().map(|(id, _)| id);
+        // Before typing, going to where someone is already is no use.
+        let is_shown = |it: &&Board| space.is_some() || !text.is_empty() || Some(&it.id) != current;
+        let boards = boards.filter(is_shown);
+        let lines = boards.filter_map(|board| {
+            let fit = fit_any(text, &[&board.name])?;
+            let icon = match board.is_software {
+                true => IconName::Columns2,
+                false => IconName::ExternalLink,
+            };
+            let row = Row::Board(board.id.clone());
+            let mut line = plain(row, board.name.clone(), Some(icon), fit);
+            let of = self
+                .places
+                .spaces
+                .iter()
+                .find(|space| Some(&space.id) == board.space_id.as_ref());
+            if let Some(of) = of.filter(|_| space.is_none()) {
+                line.about(of.name.clone());
+            }
+            if !board.is_software {
+                line.label = format!("{}, opens in the browser", board.name).into();
+            }
+            Some(line)
+        });
+        sorted(lines.collect(), max)
+    }
+
+    fn actions(&self, text: &str, max: usize, cx: &App) -> Vec<Line> {
+        let index = self.board_area.read(cx).index();
+        let item = self.item.as_ref();
+        let facts = item.and_then(|(id, _)| index?.item(*id));
+        let is_mine = facts
+            .and_then(|it| it.first("assignee"))
+            .is_some_and(|it| *it.id == *self.me);
+        let lines = Act::ALL.into_iter().filter_map(|act| {
+            let can = match act {
+                Act::ToMe => item.is_some() && !is_mine,
+                Act::Star => self.places.current.is_some(),
+                Act::Sync => self.places.can_sync,
+                act => item.is_some() || !act.is_about_item(),
+            };
+            let label = match act {
+                Act::Status => "Change status",
+                Act::Assign => "Assign to",
+                Act::ToMe => "Assign to me",
+                Act::CopyLink => "Copy link",
+                Act::CopyKey => "Copy key",
+                Act::Browser => "Open in browser",
+                Act::Star if self.places.current.as_ref().is_some_and(|it| it.1) => "Unstar board",
+                Act::Star => "Star board",
+                Act::Sync => "Sync now",
+                Act::Shortcuts => "Keyboard shortcuts",
+                Act::Sidebar => "Show or hide the sidebar",
+            };
+            let fit = can.then(|| fit_any(text, &[label]))??;
+            let mut line = plain(Row::Act(act), label, Some(act.icon()), fit);
+            if let Some((_, key)) = item.filter(|_| act.is_about_item()) {
+                line.about(key.clone());
+            }
+            if matches!(act, Act::Status | Act::Assign) {
+                line.asks_more();
+            }
+            if let Look::Plain { keys, .. } = &mut line.look {
+                *keys = act.keys(self.places.has_shortcuts);
+            }
+            Some(line)
+        });
+        sorted(lines.collect(), max)
+    }
+
+    fn items(&self, text: &str, max: usize, cx: &App) -> Vec<Line> {
+        let copy = self.copy.store.borrow();
+        let (Some(index), Some(store)) = (self.board_area.read(cx).index(), copy.as_ref()) else {
+            return Vec::new();
+        };
+        if text.is_empty() {
+            // The one that is open is no use here.
+            let open = self.item.as_ref().map(|(id, _)| *id);
+            let viewed = store.viewed().unwrap_or_default().into_iter();
+            let ids = viewed.filter_map(|(what, _)| match what {
+                Viewed::Item(id) if Some(id) != open => Some(id),
+                _ => None,
+            });
+            let lines = ids.filter_map(|id| self.item_line(id, None, 0, cx));
+            return lines.take(max).collect();
+        }
+        let mut lines = Vec::new();
+        let mut words = text;
+        match search::read(text, &self.site) {
+            Typed::Key(key) => {
+                let is_typed = text.eq_ignore_ascii_case(&key);
+                match index
+                    .by_key(&key)
+                    .map(|it| it.id)
+                    .or(self.moved_to(&key, index))
+                {
+                    Some(id) => lines.extend(self.item_line(id, None, 0, cx)),
+                    None => lines.push(self.key_line(key, is_typed)),
+                }
+                if !is_typed {
+                    return lines;
+                }
+            }
+            Typed::Board(id) => {
+                let board = self.places.boards.iter().find(|board| board.id == id);
+                let line = match board {
+                    Some(board) => {
+                        let icon = Some(IconName::Columns2);
+                        plain(Row::Board(id), board.name.clone(), icon, 0)
+                    }
+                    None => in_browser("Open board in browser".into(), board_url(&self.site, &id)),
+                };
+                return vec![line];
+            }
+            Typed::OtherSite(url) => return vec![in_browser("Open in browser".into(), url)],
+            Typed::Words(_) => words = text,
+        }
+        // An unreadable copy says so elsewhere.
+        let hits = search::find(words, index, store, max).unwrap_or_default();
+        for hit in hits {
+            if lines.iter().any(|line| line.row == Row::Item(hit.id)) {
+                continue;
+            }
+            let name = index.item(hit.id).map(summary).unwrap_or_default();
+            let (piece, fit) = match hit.found_in {
+                FoundIn::Key => (None, 0),
+                FoundIn::Summary => (None, fit(words, &name).unwrap_or(IN_TEXT)),
+                found_in => (Some((words, found_in)), IN_TEXT),
+            };
+            lines.extend(self.item_line(hit.id, piece, fit, cx));
+        }
+        sorted(lines, max)
+    }
+
+    fn item_line(
+        &self,
+        id: u64,
+        piece: Option<(&str, FoundIn)>,
+        fit: i64,
+        cx: &App,
+    ) -> Option<Line> {
+        let area = self.board_area.read(cx);
+        let (index, names) = (area.index()?, area.names()?);
+        let item = index.item(id)?;
+        let status = item.first("status").map(|status| {
+            let category = StatusCategory::of(names.status_category(&status.id));
+            (SharedString::from(status.name.clone()), category)
+        });
+        let (key, summary) = (SharedString::from(item.key.clone()), summary(item));
+        let kind = work_type(item, names);
+        let mut label = format!("{} {key} {summary}", kind.name());
+        if let Some((name, _)) = &status {
+            label += &format!(", {name}");
+        }
+        let piece = piece.map(|(typed, found_in)| {
+            Rc::new(Piece {
+                copy: self.copy.clone(),
+                key: key.to_string(),
+                typed: typed.into(),
+                found_in,
+                text: OnceCell::new(),
+            })
+        });
+        Some(Line {
+            row: Row::Item(id),
+            title: summary,
+            label: label.into(),
+            fit,
+            look: Look::Item {
+                kind,
+                key,
+                status,
+                piece,
+            },
+        })
+    }
+
+    // A key that isn't here.
+
+    fn key_line(&self, key: String, is_typed: bool) -> Line {
+        // Otherwise it can be a word, such as "covid-19".
+        let space = key.rsplit_once('-').map_or("", |(space, _)| space);
+        let is_key = !is_typed || self.places.space_keys.iter().any(|it| it == space);
+        let is_asking = self.asked.as_ref().is_some_and(|it| it.answer.is_none());
+        let (label, icon) = match is_asking {
+            true => (format!("Looking for {key} in Jira…"), IconName::Search),
+            false => (format!("Open {key} in browser"), IconName::ExternalLink),
+        };
+        let fit = if is_key { 0 } else { MAYBE_A_KEY };
+        plain(Row::Key(key), label, Some(icon), fit)
+    }
+
+    /// The work item that had this key before it moved to another space.
+    fn moved_to(&self, key: &str, index: &Index) -> Option<u64> {
+        let asked = self.asked.as_ref().filter(|asked| asked.key == key)?;
+        asked
+            .answer
+            .flatten()
+            .filter(|id| index.item(*id).is_some())
+    }
+
+    /// Asks Jira about a key that isn't here. Another text stops the question.
+    fn look_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = match (&self.page, search::read(self.text().0, &self.site)) {
+            (Page::Everything | Page::Only(Kind::Items), Typed::Key(key)) => Some(key),
+            _ => None,
+        };
+        let index = self.board_area.read(cx).index();
+        let key = key.filter(|key| index.is_none_or(|index| index.by_key(key).is_none()));
+        if key.as_ref() == self.asked.as_ref().map(|asked| &asked.key) {
+            return;
+        }
+        self.asked = key.map(|key| {
+            let (questions, wanted) = (self.questions.clone(), key.clone());
+            let asking = cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(assignee::REST).await;
+                let asking = cx.update(|_, cx| ask(questions, move |it| it.find_key(&wanted), cx));
+                let Ok(asking) = asking else { return };
+                let found = asking.await.ok().flatten();
+                let _ = this.update_in(cx, |this, window, cx| this.found(found, window, cx));
+            });
+            Asked {
+                key,
+                answer: None,
+                is_wanted: false,
+                _asking: asking,
+            }
+        });
+    }
+
+    fn found(&mut self, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(asked) = &mut self.asked else { return };
+        asked.answer = Some(id);
+        let is_here = |id: &u64| {
+            let index = self.board_area.read(cx).index();
+            index.is_some_and(|index| index.item(*id).is_some())
+        };
+        match id.filter(is_here) {
+            Some(id) if asked.is_wanted => self.open(id, window, cx),
+            _ => self.refresh(cx),
+        }
+    }
+
+    // Filters.
+
+    fn open_filter(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let filters = &self.places.filters;
+        let Some(filter) = filters.iter().find(|filter| filter.id == id) else {
+            return;
+        };
+        let filter = Filter {
+            id: id.into(),
+            name: filter.name.clone().into(),
+            jql: filter.json["jql"].as_str().unwrap_or_default().into(),
+            answer: Answer::NotYet,
+        };
+        self.go(Page::Filter(filter), window, cx);
+        self.answer(cx);
+        self.build(None, cx);
+    }
+
+    /// Runs the filter that is open: here when Jirst can, and otherwise at Jira.
+    fn answer(&mut self, cx: &mut Context<Self>) {
+        let Page::Filter(filter) = &self.page else {
+            return;
+        };
+        let area = self.board_area.read(cx);
+        let (Some(index), Some(names)) = (area.index(), area.names()) else {
+            return;
+        };
+        let query = parse(&filter.jql);
+        let here = query.as_ref().ok();
+        let here = here.and_then(|query| run(query, names, index, Utc::now()).ok());
+        let answer = match here {
+            Some(results) => Answer::Jirst {
+                ids: results.ids,
+                only_copied_spaces: results.only_copied_spaces,
+            },
+            None => {
+                // Jira also reads what Jirst can't.
+                let jql = query.map_or(filter.jql.clone(), |query| for_jira(&query));
+                let (questions, id) = (self.questions.clone(), filter.id.clone());
+                let asking = ask(questions, move |it| it.query(&jql, FROM_JIRA + 1), cx);
+                Answer::Asking(cx.spawn(async move |this, cx| {
+                    let answer = match asking.await {
+                        Ok(mut ids) => {
+                            let has_more = ids.len() > FROM_JIRA as usize;
+                            ids.truncate(FROM_JIRA as usize);
+                            Answer::Jira { ids, has_more }
+                        }
+                        Err(ApiError::Offline) => Answer::Problem(OFFLINE.into()),
+                        Err(error) => Answer::Problem(why(&error).into()),
+                    };
+                    let _ = this.update(cx, |this, cx| {
+                        // It is another one when someone went back in the meantime.
+                        if let Page::Filter(filter) = &mut this.page
+                            && filter.id == id
+                        {
+                            filter.answer = answer;
+                            // Until now, there was nothing to choose from.
+                            this.build(None, cx);
+                        }
+                    });
+                }))
+            }
+        };
+        if let Page::Filter(filter) = &mut self.page {
+            filter.answer = answer;
+        }
+    }
+
+    /// Whether work items can't be found yet.
+    fn is_reading(&self, cx: &App) -> bool {
+        let looks_in_them = matches!(self.page, Page::Everything | Page::Only(Kind::Items));
+        looks_in_them && self.board_area.read(cx).index().is_none()
+    }
+
+    /// What someone has to know about this list.
+    fn about(&self, cx: &App) -> Option<SharedString> {
+        let area = self.board_area.read(cx);
+        let mut parts: Vec<String> = Vec::new();
+        if let Page::Filter(filter) = &self.page {
+            match &filter.answer {
+                Answer::NotYet => return Some("Reading your work items".into()),
+                Answer::Asking(_) => return Some("Jira is answering this".into()),
+                Answer::Problem(reason) => return Some(reason.clone()),
+                Answer::Jirst {
+                    only_copied_spaces, ..
+                } => {
+                    if *only_copied_spaces {
+                        parts.push("Only the spaces you copied are here".into());
+                    }
+                }
+                Answer::Jira { ids, has_more } => {
+                    let is_missing =
+                        |id: &&u64| area.index().is_none_or(|it| it.item(**id).is_none());
+                    if *has_more {
+                        parts.push(format!("Only the first {FROM_JIRA} from Jira"));
+                    }
+                    match ids.iter().filter(is_missing).count() {
+                        0 => {}
+                        1 => {
+                            parts.push("1 work item isn't copied, so it isn't in this list".into())
+                        }
+                        count => parts.push(format!(
+                            "{count} work items aren't copied, so they aren't in this list"
+                        )),
+                    }
+                }
+            }
+        }
+        let typed = search::read(self.text().0, &self.site);
+        if matches!(self.page, Page::Everything) && matches!(typed, Typed::OtherSite(_)) {
+            return Some("This link goes to another site".into());
+        }
+        if area.is_copying() {
+            return Some("Still copying. Some work items may be missing.".into());
+        }
+        if self.is_reading(cx) {
+            return Some("Reading your work items".into());
+        }
+        let has_nothing = match &self.page {
+            Page::Filter(it) => match &it.answer {
+                Answer::Jirst { ids, .. } | Answer::Jira { ids, .. } => ids.is_empty(),
+                _ => false,
+            },
+            Page::Space(id) => self.boards("", 1, Some(id)).is_empty(),
+            _ => false,
+        };
+        if has_nothing && self.query.trim().is_empty() {
+            parts.insert(0, "Nothing found".into());
+        }
+        if self.is_cut {
+            parts.push(format!("The first {MANY}, type to find others"));
+        }
+        (!parts.is_empty()).then(|| parts.join(". ").into())
+    }
+
+    // What someone does.
+
+    /// Goes to a page, with nothing typed there yet.
+    fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selected(cx);
+        let page = std::mem::replace(&mut self.page, page);
+        let query = std::mem::take(&mut self.query);
+        self.before.push(Before {
+            page,
+            query,
+            selected,
+        });
+        self.show("", None, window, cx);
+    }
+
+    fn show(
+        &mut self,
+        query: &str,
+        selected: Option<Row>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.query = query.into();
+        let query = self.query.clone();
+        self.command
+            .update(cx, |command, cx| command.set_query(query, window, cx));
+        self.look_up(window, cx);
+        self.build(selected, cx);
+        self.focus_handle(cx).focus(window, cx);
+    }
+
+    /// Takes back one thing: what was typed, or the page. `false` when there is nothing left.
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let was_typed = match &self.page {
+            Page::Status(list) => {
+                let is_typed = !list.read(cx).delegate().query.is_empty();
+                clear(list, is_typed, window, cx)
+            }
+            Page::Assignee(list) => {
+                let is_typed = !list.read(cx).delegate().query.is_empty();
+                clear(list, is_typed, window, cx)
+            }
+            _ => false,
+        };
+        if was_typed {
+            return true;
+        }
+        let is_kept = matches!(self.page, Page::Only(_));
+        if !self.query.is_empty() && !is_kept {
+            self.show("", None, window, cx);
+            return true;
+        }
+        self.leave_page(window, cx)
+    }
+
+    /// `false` when this is the first page.
+    fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(before) = self.before.pop() else {
+            return false;
+        };
+        self.page = before.page;
+        self.show(&before.query, before.selected, window, cx);
+        true
+    }
+
+    fn escape(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if !self.back(window, cx) {
+            self.close_and(window, cx, |_, _, _| {});
+        }
+    }
+
+    /// Closes the palette and does something in the main window.
+    fn close_and(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>),
+    ) {
+        let _ = self.shell.update(cx, |shell, cx| {
+            shell.close_floating(window, cx);
+            act(shell, window, cx);
+        });
+    }
+
+    fn open(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_and(window, cx, |shell, window, cx| {
+            let Some(key) = shell.item(id).map(|item| item.key) else {
+                return;
+            };
+            shell.open_edited(id, &key, window, cx);
+            // Someone who looked for it wants to read it.
+            shell.panel.read(cx).focus.clone().focus(window, cx);
+        });
+    }
+
+    fn browse(&self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        cx.open_url(url);
+        self.close_and(window, cx, |_, _, _| {});
+    }
+
+    fn choose(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
+        // Escape comes back to it, also after a click.
+        self.select = Some(row.clone());
+        match row {
+            Row::Item(id) => self.open(id, window, cx),
+            Row::Key(key) => match &mut self.asked {
+                Some(asked) if asked.answer.is_none() => {
+                    asked.is_wanted = true;
+                    // It stays here, so the arrow keys go on from where they are.
+                    self.select = None;
+                }
+                _ => self.browse(&browse_url(&self.site, &key), window, cx),
+            },
+            Row::Board(id) => {
+                self.close_and(window, cx, |shell, _, cx| shell.open_board(&id, cx));
+            }
+            Row::Browser(url) => self.browse(&url, window, cx),
+            Row::Space(id) => self.go(Page::Space(id), window, cx),
+            Row::Filter(id) => self.open_filter(&id, window, cx),
+            Row::All(kind) => {
+                let query = self.query.clone();
+                self.go(Page::Only(kind), window, cx);
+                self.show(&query, None, window, cx);
+            }
+            Row::Act(act) => self.act(act, window, cx),
+        }
+    }
+
+    fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        let copy = |text: String, said: String, shell: &Shell, cx: &mut Context<Shell>| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            shell.notify(Notification::success(said), cx);
+        };
+        if let Some((id, key)) = self.item.clone().filter(|_| act.is_about_item()) {
+            let url = browse_url(&self.site, &key);
+            match act {
+                Act::Status => {
+                    let list = self
+                        .shell
+                        .update(cx, |shell, cx| shell.status_list(id, true, window, cx));
+                    if let Ok(Some(list)) = list {
+                        cx.observe(&list, |_, _, cx| cx.notify()).detach();
+                        self.go(Page::Status(list), window, cx);
+                    }
+                }
+                Act::Assign => {
+                    let list = self
+                        .shell
+                        .update(cx, |shell, cx| shell.assignee_list(id, window, cx));
+                    if let Ok(Some(list)) = list {
+                        cx.observe(&list, |_, _, cx| cx.notify()).detach();
+                        self.go(Page::Assignee(list), window, cx);
+                    }
+                }
+                Act::ToMe => {
+                    self.close_and(window, cx, |shell, _, cx| shell.assign_to_me(id, cx));
+                }
+                Act::CopyLink => self.close_and(window, cx, |shell, _, cx| {
+                    copy(url.into(), format!("Copied the link to {key}"), shell, cx)
+                }),
+                Act::CopyKey => self.close_and(window, cx, |shell, _, cx| {
+                    copy(key.clone(), format!("Copied {key}"), shell, cx)
+                }),
+                _ => self.browse(&url, window, cx),
+            }
+            return;
+        }
+        self.close_and(window, cx, |shell, window, cx| match act {
+            Act::Star => {
+                if let Some(id) = shell.current_board().map(String::from) {
+                    shell.star(&id, cx);
+                }
+            }
+            Act::Sync => shell.sync_now(cx),
+            Act::Shortcuts => shell.show_shortcuts(window, cx),
+            Act::Sidebar => shell.toggle_sidebar(window, cx),
+            _ => {}
+        });
+    }
+
+    // How it looks.
+
+    fn command(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let placeholder = match &self.page {
+            Page::Only(kind) => format!("Search {}", kind.name().to_lowercase()),
+            Page::Space(_) => "Search boards".into(),
+            Page::Filter(_) => "Search in this filter".into(),
+            _ => "Search work items, boards and actions".into(),
+        };
+        let groups = self.groups.iter().enumerate().map(|(section, group)| {
+            let lines = group.lines.iter().cloned().enumerate();
+            let items = lines.map(|(at, line)| {
+                let (at, on) = (IndexPath::new(at).section(section), self.on.clone());
+                let label = line.label.clone();
+                CommandItem::new()
+                    .label(label)
+                    .child(move |_, cx| line.draw(on.get() == Some(at), cx))
+            });
+            let title = group.title.clone();
+            let group = CommandGroup::new().items(items);
+            match title.is_empty() {
+                true => group,
+                false => group.label(title),
+            }
+        });
+        // The list can change before the next frame, and this is what someone sees.
+        let rows = self.groups.iter();
+        let rows = rows.map(|group| group.lines.iter().map(|line| line.row.clone()).collect());
+        let rows: Vec<Vec<Row>> = rows.collect();
+        let (this, that, palette) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+        // The line below says that it isn't here yet.
+        let is_waiting = matches!(&self.page, Page::Filter(it) if matches!(it.answer, Answer::NotYet | Answer::Asking(_)))
+            || self.is_reading(cx);
+        let mut command = Command::new(&self.command)
+            .filterable(false)
+            .bordered(false)
+            .large()
+            .max_h((window.viewport_size().height * 0.6).min(px(474.)))
+            .aria_label(placeholder.clone())
+            .placeholder(placeholder)
+            .empty(move |_, _, cx| {
+                let text = div().py_6().text_center().text_sm();
+                text.text_color(cx.roles().text_muted)
+                    .when(!is_waiting, |text| text.child("Nothing found"))
+            })
+            .on_select(move |_, _, cx| {
+                let _ = palette.update(cx, |this, cx| {
+                    let is_waiting = matches!(this.selected(cx), Some(Row::Key(_)));
+                    if let Some(asked) = this.asked.as_mut().filter(|_| !is_waiting) {
+                        // Someone moved on.
+                        asked.is_wanted = false;
+                    }
+                    cx.notify();
+                });
+            })
+            .on_query(move |query, window, cx| {
+                let _ = this.update(cx, |this, cx| this.typed(query, window, cx));
+            })
+            .on_confirm(move |at, window, cx| {
+                let row = rows.get(at.section).and_then(|rows| rows.get(at.row));
+                if let Some(row) = row.cloned() {
+                    let _ = that.update(cx, |this, cx| this.choose(row, window, cx));
+                }
+            });
+        for group in groups {
+            command = command.group(group);
+        }
+        // This hands over the new rows, so the right one is selected in the same frame.
+        let view = command.render(window, cx).into_any_element();
+        if let Some(row) = self.select.take() {
+            let mut groups = self.groups.iter().enumerate();
+            let at = groups.find_map(|(section, group)| {
+                let at = group.lines.iter().position(|line| line.row == row)?;
+                Some(IndexPath::new(at).section(section))
+            });
+            self.command
+                .update(cx, |command, cx| command.set_selected_index(at, window, cx));
+        }
+        if std::mem::take(&mut self.select_nothing) {
+            self.command.update(cx, |command, cx| {
+                command.set_selected_index(None, window, cx)
+            });
+        }
+        self.on.set(self.command.read(cx).selected_index());
+        view
+    }
+
+    /// What a screen reader hears of the selected row.
+    fn said(&self, cx: &App) -> Option<SharedString> {
+        match &self.page {
+            Page::Status(list) => {
+                let list = list.read(cx);
+                let at = list.selected_index()?;
+                list.delegate().item_accessibility_label(at, cx)
+            }
+            Page::Assignee(list) => {
+                let list = list.read(cx);
+                let at = list.selected_index()?;
+                list.delegate().item_accessibility_label(at, cx)
+            }
+            _ => {
+                let at = self.on.get()?;
+                let line = self.groups.get(at.section)?.lines.get(at.row)?;
+                Some(line.label.clone())
+            }
+        }
+    }
+
+    /// What a page is.
+    fn title(&self) -> Option<SharedString> {
+        let about_item = |what: &str| match &self.item {
+            Some((_, key)) => format!("{what} {key}").into(),
+            None => SharedString::from(what.to_string()),
+        };
+        Some(match &self.page {
+            Page::Everything => return None,
+            Page::Only(kind) => kind.name().into(),
+            Page::Space(id) => {
+                let space = self.places.spaces.iter().find(|space| space.id == *id);
+                space.map_or("Space".into(), |space| space.name.clone().into())
+            }
+            Page::Filter(filter) => filter.name.clone(),
+            Page::Status(..) => about_item("Change status of"),
+            Page::Assignee(..) => about_item("Assign"),
+        })
+    }
+
+    /// Above a page: its title, and the way back for someone with a mouse.
+    fn head(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let title = self.title()?;
+        let back = Button::new("palette-back")
+            .ghost()
+            .small()
+            .icon(IconName::ArrowLeft)
+            .tooltip("Back")
+            .accessibility_label("Back")
+            .on_click(cx.listener(|this, _, window, cx| {
+                // Not only what was typed.
+                this.leave_page(window, cx);
+            }));
+        let head = h_flex()
+            .px_2()
+            .pt_2()
+            .gap_1()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(back)
+            .child(div().min_w_0().child(name("palette-title", title)));
+        Some(head.into_any_element())
+    }
+}
+
+impl Line {
+    fn about(&mut self, text: impl Into<SharedString>) -> &mut Self {
+        if let Look::Plain { about, .. } = &mut self.look {
+            let text = text.into();
+            self.label = format!("{}, {text}", self.label).into();
+            *about = Some(text);
+        }
+        self
+    }
+
+    fn asks_more(&mut self) {
+        if let Look::Plain { has_more, .. } = &mut self.look {
+            *has_more = true;
+        }
+    }
+
+    fn draw(&self, is_selected: bool, cx: &App) -> AnyElement {
+        let muted = cx.roles().text_muted;
+        // The fill alone is too faint to say what Enter does.
+        let bar = div().absolute().left(px(-6.)).top_1().bottom_1().w(px(2.));
+        let bar = bar.rounded_full().bg(cx.roles().accent_text);
+        let line = h_flex().relative().w_full().min_w_0().min_h_6().gap_2();
+        let line = line.when(is_selected, |line| line.child(bar));
+        match &self.look {
+            Look::Plain {
+                icon,
+                about,
+                keys,
+                has_more,
+            } => {
+                let keys = keys.map(|keys| Kbd::label(shortcuts::spoken(keys)));
+                let more = Icon::new(IconName::ChevronRight).xsmall().text_color(muted);
+                line.children(icon.map(|icon| Icon::new(icon).size_3p5().text_color(muted)))
+                    .child(div().min_w_0().child(name("title", self.title.clone())))
+                    .children(about.clone().map(|about| {
+                        let about = div().min_w_0().child(name("about", about));
+                        // "Assign to" and then a key would read as one sentence.
+                        let is_act = matches!(self.row, Row::Act(_));
+                        let about = about.when(is_act, |about| about.ml_auto());
+                        about.text_xs().text_color(muted)
+                    }))
+                    .child(
+                        h_flex()
+                            .when(about.is_none() || !matches!(self.row, Row::Act(_)), |end| {
+                                end.ml_auto()
+                            })
+                            .flex_shrink_0()
+                            .gap_2()
+                            .children(keys)
+                            .when(*has_more, |end| end.child(more)),
+                    )
+                    .into_any_element()
+            }
+            Look::Item {
+                kind,
+                key,
+                status,
+                piece,
+            } => {
+                let piece = piece.as_ref().and_then(|piece| piece.text());
+                let piece = piece.map(|[before, word, after]| {
+                    let emphasis = div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD);
+                    let emphasis = emphasis.text_color(cx.roles().text);
+                    h_flex()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .overflow_hidden()
+                        .text_xs()
+                        .text_color(muted)
+                        .when(!before.is_empty(), |piece| {
+                            piece.child(div().flex_shrink_0().child(before.clone()))
+                        })
+                        .child(emphasis.child(word.clone()))
+                        .child(div().min_w_0().truncate().child(after.clone()))
+                });
+                line.child(kind.icon(cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(name("title", self.title.clone()))
+                            .children(piece),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(key.clone()),
+                    )
+                    .children(status.clone().map(|(name, category)| {
+                        let status = div().flex_shrink_0().max_w(px(140.));
+                        status.child(Lozenge::new(name, category))
+                    }))
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+/// Takes back what was typed in the field of a list. `false` when that is nothing.
+fn clear<D: ListDelegate>(
+    list: &Entity<ListState<D>>,
+    is_typed: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    if is_typed {
+        list.update(cx, |list, cx| list.set_query("", window, cx));
+    }
+    is_typed
+}
+
+fn plain(row: Row, label: impl Into<SharedString>, icon: Option<IconName>, fit: i64) -> Line {
+    let label = label.into();
+    Line {
+        row,
+        title: label.clone(),
+        label,
+        fit,
+        look: Look::Plain {
+            icon,
+            about: None,
+            keys: None,
+            has_more: false,
+        },
+    }
+}
+
+fn in_browser(label: SharedString, url: String) -> Line {
+    plain(Row::Browser(url), label, Some(IconName::ExternalLink), 0)
+}
+
+/// How well the best of these names fits. Without a text, all do.
+fn fit_any(text: &str, names: &[&str]) -> Option<i64> {
+    if text.is_empty() {
+        return Some(0);
+    }
+    names.iter().filter_map(|name| fit(text, name)).min()
+}
+
+fn sorted(mut lines: Vec<Line>, max: usize) -> Vec<Line> {
+    lines.sort_by_key(|line| line.fit);
+    lines.truncate(max);
+    lines
+}
+
+impl Render for Palette {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(typed) = self.typed.take() {
+            window.on_next_frame(move |_, _| {
+                println!(
+                    "searched and drawn after {} ms",
+                    typed.elapsed().as_millis()
+                );
+            });
+        }
+        let size = window.viewport_size();
+        let room = Some((size.height * 0.6).min(px(360.)));
+        let content = match &self.page {
+            Page::Status(list) => status::menu(&list.clone(), room, cx),
+            Page::Assignee(list) => assignee::menu(&list.clone(), room, cx),
+            _ => self.command(window, cx),
+        };
+        let line = cx.roles().line;
+        let about = match &self.page {
+            Page::Status(..) | Page::Assignee(..) => None,
+            _ => self.about(cx),
+        };
+        // The keyboard stays in the field, so nothing else says which row is selected.
+        let (row, is_list) = (self.said(cx), !self.groups.is_empty());
+        let has_nothing = about.is_none() && row.is_none() && !is_list;
+        let is_ours = !matches!(self.page, Page::Status(_) | Page::Assignee(_));
+        let heard = match &about {
+            None if has_nothing && is_ours => "Nothing found".into(),
+            about => about.clone().unwrap_or_default(),
+        };
+        let heard = div()
+            .absolute()
+            .size_0()
+            .overflow_hidden()
+            .child(LiveRegion::new("palette-row", row.unwrap_or_default()))
+            .child(LiveRegion::new("palette-note", heard));
+        let about = about.map(|text| div().border_t_1().border_color(line).child(note(text, cx)));
+        let surface = v_flex()
+            .id("palette")
+            .role(Role::Dialog)
+            .aria_label(self.title().unwrap_or("Search and commands".into()))
+            .test_support()
+            .key_context("PopoverContent")
+            .occlude()
+            .tab_group()
+            .popover_style(cx)
+            .overflow_hidden()
+            .w(WIDTH.min(size.width - px(32.)))
+            .capture_action(cx.listener(Self::escape))
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.close_and(window, cx, |_, _, _| {});
+            }))
+            .children(self.head(cx))
+            .child(content)
+            .children(about)
+            .child(heard);
+        // From a fixed height, so the field stays in place when the list gets shorter.
+        h_flex()
+            .items_start()
+            .justify_center()
+            .pt(size.height * 0.12)
+            .child(surface)
+    }
+}

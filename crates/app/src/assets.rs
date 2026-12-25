@@ -28,6 +28,7 @@ icon_assets!(
         Download,
         Equal,
         FaceSlightlySmiling,
+        Funnel,
         Heading1,
         Heading2,
         Heading3,
