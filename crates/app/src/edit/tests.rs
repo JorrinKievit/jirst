@@ -883,6 +883,8 @@ fn comment_as_theirs() {
     let both = |theirs: &Value| pending::both(&change, theirs).unwrap();
     assert_eq!(both(&text("Three")), ("Two".into(), "Three".into()));
     assert_eq!(both(&Value::Null).1, "Deleted");
+    let other = both(&text("**Two**")).1;
+    assert_eq!(other, "The same words with other formatting");
 }
 
 #[test]
@@ -908,6 +910,17 @@ fn field_and_theirs() {
         words("One", "Two")
     );
     let long = "a".repeat(100);
+    assert_eq!(
+        both(
+            "description",
+            text(&format!("{} north", "Boats leave é. ".repeat(20))),
+            text(&format!("{} south", "Boats leave é. ".repeat(20))),
+        ),
+        (
+            "…é. Boats leave é. north".into(),
+            "…é. Boats leave é. south".into()
+        )
+    );
     assert_eq!(
         both("summary", json!(long), json!("Short")),
         words(&long, "Short")

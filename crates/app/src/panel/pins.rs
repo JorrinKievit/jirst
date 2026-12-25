@@ -67,8 +67,8 @@ impl Pins {
     pub fn sort(&self, mut fields: Vec<Field>) -> Vec<Field> {
         let place = |field: &Field| self.ids.iter().position(|id| *id == field.id);
         for field in &mut fields {
-            // That one is at the top of the panel.
-            field.is_pinned = !field.is_lock() && place(field).is_some();
+            // The others are above the list.
+            field.is_pinned = field.is_in_list() && place(field).is_some();
         }
         fields.sort_by_key(|field| match field.is_pinned {
             true => place(field).unwrap_or(usize::MAX),

@@ -12,8 +12,11 @@ use jirst_core::{
 
 use crate::{
     board::{End, card::browse_url},
+    edit::comment::DESCRIPTION,
     shell::Shell,
-    shortcuts::{Assign, AssignToMe, Comment, EditLabels, MoveToBottom, MoveToTop},
+    shortcuts::{
+        Assign, AssignToMe, Comment, EditDescription, EditLabels, MoveToBottom, MoveToTop,
+    },
 };
 
 /// Actions of one group are together, with a line between the groups.
@@ -85,6 +88,14 @@ pub fn entries() -> Vec<Entry> {
             key: Some(|| Box::new(Comment)),
             shown: |_, may| may.comment,
             run: Shell::comment,
+        },
+        Entry {
+            name: "Edit description",
+            group: Group::Change,
+            icon: IconName::Pencil,
+            key: Some(|| Box::new(EditDescription)),
+            shown: |_, may| may.edit,
+            run: Shell::edit_description,
         },
         Entry {
             name: TO_TOP,
@@ -185,10 +196,29 @@ impl Shell {
 
     /// Opens the labels in the panel, as `L` does in Jira.
     pub(crate) fn edit_labels(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_field("labels", item, window, cx);
+    }
+
+    pub(crate) fn edit_description(
+        &mut self,
+        item: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_field(DESCRIPTION, item, window, cx);
+    }
+
+    fn edit_field(
+        &mut self,
+        field: &'static str,
+        item: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.panel.read(cx).item() != Some(item) {
             self.open_item(item, window, cx);
         }
         self.panel
-            .update(cx, |panel, cx| panel.edit_soon("labels", window, cx));
+            .update(cx, |panel, cx| panel.edit_soon(field, window, cx));
     }
 }

@@ -231,6 +231,11 @@ pub fn without_waiting(document: &Value) -> Option<Value> {
     change_pictures(&mut document, &mut { name }).then_some(document)
 }
 
+/// Puts the name of its file in the place of every picture. Tells whether there was one.
+pub(crate) fn pictures_as_names(content: &mut Value) -> bool {
+    change_pictures(content, &mut |attrs| Some(Real::Name(name_of(attrs))))
+}
+
 /// For a text that goes to another work item: each picture becomes a waiting one, and the changes
 /// bring their files along. `attachments` has the id and name for each picture in order. One
 /// without gets its name as text.

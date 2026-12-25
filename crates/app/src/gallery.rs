@@ -173,6 +173,8 @@ impl Gallery {
                     plain: false,
                     people: Some(people()),
                     pictures: around,
+                    item: None,
+                    grows: false,
                 };
                 editor::RichText::new(document.as_ref(), about, window, cx)
             }),

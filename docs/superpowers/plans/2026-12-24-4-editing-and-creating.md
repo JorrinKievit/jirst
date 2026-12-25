@@ -486,7 +486,7 @@ pub enum RichTextEvent { /* and */ Files(Vec<PathBuf>), Picture(Image) }   // pa
 
 Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-fix-layout-shift`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -499,11 +499,11 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-fix-layout-sh
 | `service_space_as_before` | still "Comment in browser" there, without a field and without editing |
 | `picture_from_elsewhere` | a picture pasted from the text of another work item becomes the name of the file, because Jira refuses its id here (B31 brings the picture along) |
 
-- [ ] **Step 2: Build it.** Drafts are stored as `Document` from now on. Remove the Markdown field, its preview and "Edit in browser" for comments. `to_markdown` goes too if nothing uses it any more.
+- [x] **Step 2: Build it.** Drafts are stored as `Document` from now on. Remove the Markdown field, its preview and "Edit in browser" for comments. `to_markdown` goes too if nothing uses it any more.
 
-- [ ] **Step 3: Try it on Windows** in BFOA: write a description with one of everything and compare it with what Jira gives back. Edit BTHR-4 and compare the parts you didn't touch.
+- [x] **Step 3: Try it on Windows** in BFOA: write a description with one of everything and compare it with what Jira gives back. Edit BTHR-4 and compare the parts you didn't touch. BTHR-4 carries the label of another block, so a copy of it was edited: BTHR-22.
 
-- [ ] **Step 4: Commit:** `feat: write descriptions and comments with formatting`. Set F041, F060 and F205 to `done`.
+- [x] **Step 4: Commit:** `feat: write descriptions and comments with formatting`. Set F041, F060 and F205 to `done`.
 
 ---
 

@@ -23,7 +23,7 @@ pub(crate) use self::html::attachments;
 pub use self::{
     act::web_address,
     line::{ATOM, Atom, Line, Span},
-    paste::{Copied, read_paste},
+    paste::{Copied, read_paste, without_pictures},
     table::{Area, Grid},
     tree::{Holder, HolderNode, Node, TextKind, TextNode, WholeNode},
 };
@@ -211,6 +211,12 @@ impl Editor {
     /// `None` when there is nothing in it.
     pub fn document(&self) -> Option<Value> {
         (!is_nothing(&self.nodes)).then(|| self.as_document(&self.nodes))
+    }
+
+    /// Whether nobody wrote anything. Spaces, and lists, quotes and headings without words, count
+    /// as nothing too.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.iter().all(has_no_words)
     }
 
     fn as_document(&self, nodes: &[Node]) -> Value {
@@ -560,5 +566,23 @@ fn in_both(a: Marks, b: Marks) -> Marks {
         colour: both(a.colour, b.colour),
         background: both(a.background, b.background),
         link: both(a.link, b.link),
+    }
+}
+
+fn has_no_words(node: &Node) -> bool {
+    match node {
+        Node::Text(it) => it.line.atoms.is_empty() && it.line.text.trim().is_empty(),
+        Node::Holder(it) => {
+            let is_plain = matches!(
+                it.kind,
+                Holder::Bullets
+                    | Holder::Numbers { .. }
+                    | Holder::Item
+                    | Holder::Tasks
+                    | Holder::Quote
+            );
+            is_plain && node.children().iter().all(has_no_words)
+        }
+        _ => false,
     }
 }

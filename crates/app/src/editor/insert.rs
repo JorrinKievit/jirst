@@ -283,7 +283,7 @@ static IN_A_TABLE: [Insert; 9] = {
 };
 
 /// The emoji that were used last, the newest first.
-// ponytail: only until Jirst closes. B42 has a store to keep them in.
+// ponytail: only until Jirst closes. A setting can keep them when someone misses that.
 #[derive(Default)]
 struct Used(VecDeque<&'static Emoji>);
 

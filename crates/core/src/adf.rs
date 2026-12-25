@@ -71,6 +71,8 @@ pub struct Task {
     pub done: bool,
     pub text: Vec<Inline>,
     pub depth: u8,
+    /// Which task of the document it is, for [`tick`].
+    pub at: usize,
 }
 
 #[derive(Clone, PartialEq)]
@@ -141,7 +143,54 @@ pub struct Marks {
 
 /// A document as blocks to draw. Whatever Jirst doesn't know becomes `Unknown`.
 pub fn read(document: &Value) -> Vec<Block> {
-    blocks(document)
+    if !has_task(document) {
+        return blocks(document);
+    }
+    // Counted before reading, because reading skips tasks inside what Jirst can't show.
+    let mut numbered = document.clone();
+    let mut next = 0;
+    each_task(&mut numbered, &mut |task| {
+        task["attrs"][NUMBER] = json!(next);
+        next += 1;
+    });
+    blocks(&numbered)
+}
+
+/// Only while a document is being read, so Jira never gets it.
+const NUMBER: &str = "jirst.number";
+
+/// Whether this is one that can be ticked. Something else than attributes there is a mistake.
+fn is_task(node: &Value) -> bool {
+    let has_place = matches!(node["attrs"], Value::Object(_) | Value::Null);
+    matches!(kind(node), "taskItem" | "blockTaskItem") && has_place
+}
+
+fn has_task(node: &Value) -> bool {
+    is_task(node) || content(node).iter().any(has_task)
+}
+
+fn each_task(node: &mut Value, act: &mut impl FnMut(&mut Value)) {
+    if is_task(node) {
+        act(node);
+    }
+    if let Some(content) = node.get_mut("content").and_then(Value::as_array_mut) {
+        content.iter_mut().for_each(|node| each_task(node, act));
+    }
+}
+
+/// The document with task [`Task::at`] ticked, or not ticked any more. `None` when it isn't there.
+pub fn tick(document: &Value, at: usize) -> Option<Value> {
+    let mut document = document.clone();
+    let (mut next, mut found) = (0, false);
+    each_task(&mut document, &mut |task| {
+        if next == at {
+            let done = task["attrs"]["state"] == "DONE";
+            task["attrs"]["state"] = json!(if done { "TODO" } else { "DONE" });
+            found = true;
+        }
+        next += 1;
+    });
+    found.then_some(document)
 }
 
 fn blocks(node: &Value) -> Vec<Block> {
@@ -281,6 +330,7 @@ fn tasks(list: &Value, depth: u8, out: &mut Vec<Task>) {
             done: child["attrs"]["state"] == "DONE",
             text,
             depth,
+            at: child["attrs"][NUMBER].as_u64().unwrap_or(0) as usize,
         });
     }
 }
@@ -425,6 +475,21 @@ fn add_media<'a>(text: &'a [Inline], out: &mut Vec<&'a Media>) {
         Inline::Media(media) if media.media_id.is_some() => Some(media),
         _ => None,
     }));
+}
+
+/// The words of one line, for a screen reader.
+pub fn words(line: &[Inline]) -> String {
+    let words = line.iter().map(|inline| match inline {
+        Inline::Text { text, .. } | Inline::Emoji(text) | Inline::Status { text, .. } => {
+            text.clone()
+        }
+        Inline::Mention { name, .. } => name.clone(),
+        Inline::Link { url } => url.clone(),
+        Inline::Date(date) => date.format("%-d %b %Y").to_string(),
+        Inline::Break => " ".into(),
+        _ => String::new(),
+    });
+    words.collect()
 }
 
 /// All words on one line, for search and previews. Also those inside what Jirst can't show.
@@ -586,10 +651,11 @@ mod tests {
             rows: 1,
             blocks: vec![line(words)],
         };
-        let task = |done, words, depth| Task {
+        let task = |done, words, depth, at| Task {
             done,
             text: vec![text(words)],
             depth,
+            at,
         };
         let expected = [
             Block::Heading {
@@ -644,9 +710,9 @@ mod tests {
                 numbered: false,
             },
             Block::Tasks(vec![
-                task(true, "done", 0),
-                task(false, "to do", 0),
-                task(false, "below", 1),
+                task(true, "done", 0, 0),
+                task(false, "to do", 0, 1),
+                task(false, "below", 1, 2),
             ]),
             Block::Decisions(vec![vec![text("decided")]]),
             Block::Code {
@@ -821,6 +887,34 @@ mod tests {
         let status =
             |text: &str| doc(json!([{"type": "status", "attrs": {"text": text, "color": "red"}}]));
         assert!(!same(&status("Yes"), &status("No")));
+    }
+
+    #[test]
+    fn ticking() {
+        let task = |id: &str, state: &str| {
+            json!({"type": "taskItem", "attrs": {"localId": id, "state": state},
+                "content": [{"type": "text", "text": id}]})
+        };
+        let list = |content: Value| json!({"type": "taskList", "attrs": {}, "content": content});
+        // The first one is in something Jirst can't show, and two have the same id.
+        let document = |second: &str, last: &str| {
+            json!({"type": "doc", "version": 1, "content": [
+                {"type": "strange", "content": [list(json!([task("a", "TODO")]))]},
+                list(json!([task("b", second), list(json!([task("b", last)]))])),
+                {"type": "taskItem", "attrs": "damaged"},
+            ]})
+        };
+        let before = document("TODO", "DONE");
+        let blocks = read(&before);
+        let tasks = blocks.iter().find_map(|block| match block {
+            Block::Tasks(tasks) => Some(tasks),
+            _ => None,
+        });
+        let places: Vec<_> = tasks.unwrap().iter().map(|it| (it.at, it.done)).collect();
+        assert_eq!(places, [(1, false), (2, true)]);
+        assert_eq!(tick(&before, 1), Some(document("DONE", "DONE")));
+        assert_eq!(tick(&before, 2), Some(document("TODO", "TODO")));
+        assert_eq!(tick(&before, 3), None);
     }
 
     #[test]

@@ -29,7 +29,7 @@ use super::{
 use crate::{
     panel::rich_text::{self, DEEPEST, ITEM_GAP, code, indent, marker, panel, quote},
     theme::{ActiveRoles, selection},
-    ui::READING,
+    ui::{READING, title},
 };
 
 /// The height of a line of text.
@@ -109,6 +109,8 @@ impl RichText {
         let roles = cx.roles();
         let line = LeafText::new(node, inside.cell, marked, self.places.clone(), cx);
         let text = text_style(&node.kind, div(), cx);
+        // As the summary in the panel.
+        let text = text.when(self.about.plain, title);
         match &node.kind {
             TextKind::Paragraph | TextKind::Heading(_) => text.child(line).into_any_element(),
             TextKind::Code { .. } => {

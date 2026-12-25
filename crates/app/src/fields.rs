@@ -48,7 +48,7 @@ use serde_json::{Value, json};
 
 use crate::{
     board::card::shown_key,
-    edit::note,
+    edit::{comment::DISCARD, note},
     editor::{
         About, RichText, RichTextEvent,
         popup::{from_jiff, to_jiff},
@@ -60,7 +60,10 @@ use crate::{
 use choice::{Look, Offer, Pick, Picks, Search, Source};
 pub use date::DateStyle;
 pub use help::{FormOf, Known, value_of};
-use text::number;
+use text::{LONGEST, number};
+
+/// From this many characters on, the summary says how many there are.
+const COUNTED: usize = 230;
 
 actions!(
     field_editor,
@@ -209,6 +212,8 @@ enum Control {
         is_open: bool,
     },
     Long(Entity<RichText>),
+    /// The summary at the top of the panel, on as many lines as it takes.
+    Title(Entity<RichText>),
     /// Jirst can't edit it.
     Nothing,
 }
@@ -544,6 +549,22 @@ impl FieldEditor {
         let control =
             if !can_edit(kind, place.is_subtask) {
                 Control::Nothing
+            } else if field.id == "summary" && place.in_panel {
+                let about = About {
+                    name: field.name.clone().into(),
+                    plain: true,
+                    ..About::default()
+                };
+                let text = cx.new(|cx| RichText::new(Some(value), about, window, cx));
+                listening.push(
+                    cx.subscribe_in(&text, window, |this, _, event, window, cx| match event {
+                        RichTextEvent::Changed => this.changed(cx),
+                        RichTextEvent::Save => this.save(Left::Here, window, cx),
+                        RichTextEvent::Leave => this.cancel(cx),
+                        _ => {}
+                    }),
+                );
+                Control::Title(text)
             } else if let Some(offer) = place.offer(field) {
                 let chosen = place.picks(kind, value);
                 start = chosen.iter().map(|it| it.id.clone()).collect();
@@ -571,6 +592,8 @@ impl FieldEditor {
                     plain: false,
                     people: people::mentionable(&place),
                     pictures: place.help.pictures.clone(),
+                    item: place.item.clone(),
+                    grows: false,
                 };
                 let document = Some(value).filter(|it| !it.is_null());
                 let text = cx.new(|cx| RichText::new(document, about, window, cx));
@@ -646,6 +669,7 @@ impl FieldEditor {
                 });
             }
             Control::Long(text) => text.focus_handle(cx).focus(window, cx),
+            Control::Title(text) => text.update(cx, |text, cx| text.go_on_writing(window, cx)),
             Control::Nothing => {}
         }
     }
@@ -869,12 +893,13 @@ impl FieldEditor {
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let this = this.clone();
             let buttons = DialogButtonProps::default()
-                .ok_text("Discard")
+                .ok_text(DISCARD.0)
+                .cancel_text(DISCARD.1)
                 .ok_variant(ButtonVariant::Danger);
             dialog
                 .bg(cx.roles().menu)
                 .entrance(DialogEntrance::None)
-                .title("Discard what you wrote?")
+                .title("Discard your changes?")
                 .button_props(buttons)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
@@ -1018,6 +1043,10 @@ impl FieldEditor {
                         .is_ok_and(|it| self.is_equal(&it, start))
             }
             Control::Long(text) => !text.read(cx).changed(),
+            Control::Title(text) => {
+                let was = self.was.as_str().unwrap_or_default();
+                text.read(cx).line().trim() == was.trim()
+            }
             Control::Nothing => true,
         }
     }
@@ -1072,6 +1101,7 @@ impl FieldEditor {
                 self.read_text(&input.read(cx).value())?
             }
             Control::Long(text) => text.read(cx).document().unwrap_or_default(),
+            Control::Title(text) => self.read_text(text.read(cx).line())?,
             Control::Nothing => self.was.clone(),
         };
         if self.field.required && is_empty(&value) {
@@ -1160,7 +1190,7 @@ impl Focusable for FieldEditor {
                 ..
             } => list.focus_handle(cx),
             Control::Line { input, .. } | Control::Day { input, .. } => input.focus_handle(cx),
-            Control::Long(text) => text.focus_handle(cx),
+            Control::Long(text) | Control::Title(text) => text.focus_handle(cx),
             _ => self.button.clone(),
         }
     }
@@ -1299,6 +1329,43 @@ impl FieldEditor {
         }
     }
 
+    /// With how long it is, when it gets too long. That is over what is below it, so nothing moves.
+    fn draw_title(
+        &self,
+        text: &Entity<RichText>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let length = text.read(cx).line().trim().chars().count();
+        let count = (length >= COUNTED).then(|| {
+            let color = match length > LONGEST {
+                true => cx.roles().danger,
+                false => cx.roles().text_muted,
+            };
+            div()
+                .id("summary-count")
+                .role(Role::Note)
+                .aria_label(format!("{length} of {LONGEST} characters"))
+                .test_support()
+                .absolute()
+                .top_full()
+                .right_2()
+                .mt_1()
+                .text_xs()
+                .text_color(color)
+                .child(format!("{length}/{LONGEST}"))
+        });
+        let line = match self.wrong {
+            Some(_) => {
+                let focused = text.focus_handle(cx).is_focused(window);
+                wrong_control(text.clone().into_any_element(), focused, cx).into_any_element()
+            }
+            None => text.clone().into_any_element(),
+        };
+        let line = div().relative().child(line).children(count);
+        line.into_any_element()
+    }
+
     /// The sentence below the field: what is wrong, or what was understood.
     fn below(&self, cx: &App) -> Option<AnyElement> {
         let (text, colour, role): (SharedString, _, _) = match (&self.wrong, &self.control) {
@@ -1380,6 +1447,7 @@ impl Render for FieldEditor {
                 self.draw_line(&input.clone(), window, cx)
             }
             Control::Long(text) => div().h(px(240.)).child(text.clone()).into_any_element(),
+            Control::Title(text) => self.draw_title(&text.clone(), window, cx),
             Control::Nothing => {
                 let text = self.place.text(&self.field.kind, &self.was);
                 let text = if text.is_empty() { "None".into() } else { text };
@@ -1408,7 +1476,7 @@ impl Render for FieldEditor {
         let floating: Vec<_> = self.draw_calendar().into_iter().chain(floating).collect();
         let context = match (&self.control, &self.field.kind) {
             // Its popups have inputs of their own.
-            (Control::Long(_), _) => "LongField",
+            (Control::Long(_) | Control::Title(_), _) => "LongField",
             (Control::Day { .. }, _) => "FieldEditor dates",
             (_, FieldKind::Labels) => "FieldEditor labels",
             _ => "FieldEditor",

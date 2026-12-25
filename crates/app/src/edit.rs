@@ -6,7 +6,6 @@ pub(crate) mod assignee;
 pub(crate) mod comment;
 mod drop;
 mod form;
-mod markdown;
 mod pending;
 pub(crate) mod status;
 #[cfg(test)]

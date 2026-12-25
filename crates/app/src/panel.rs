@@ -6,6 +6,7 @@ mod activity;
 mod attachments;
 mod children;
 mod comments;
+mod description;
 mod development;
 mod editing;
 mod fields;
@@ -49,7 +50,7 @@ use gpui_kit::{
     },
     div, point,
     prelude::*,
-    px, relative,
+    px,
 };
 use jirst_core::{
     adf::{self, Block},
@@ -72,12 +73,15 @@ use crate::{
         BoardArea,
         card::{browse_url, shown_key},
     },
-    edit::{comment::CommentEditor, me},
+    edit::{
+        comment::{CommentEditor, unfinished_description},
+        me,
+    },
     fields::Help,
     shell::{LocalCopy, Shell, ago},
     shortcuts::PANEL,
     theme::ActiveRoles,
-    ui::{Lozenge, StatusCategory, TIGHT, name},
+    ui::{Lozenge, StatusCategory, name},
 };
 use attachments::{Attachment, Transfer};
 use comments::{Comment, Order};
@@ -182,7 +186,11 @@ struct Open {
     /// Someone went to a field for a comment, so it has to come into view. `None` is the one for a
     /// new comment, or the link that is in its place.
     shows: Option<Option<EntityId>>,
-    /// Where that field is.
+    /// While someone writes the description.
+    description: Option<description::Writing>,
+    /// Someone wrote a description and didn't save it.
+    has_draft: bool,
+    /// Where the field that comes into view is.
     field_at: Rc<Cell<Bounds<Pixels>>>,
     _viewing: Task<()>,
 }
@@ -392,6 +400,7 @@ impl Panel {
             }),
         };
         let item = Viewed::Item(view.id);
+        let has_draft = unfinished_description(&self.copy, view.id).is_some();
         let viewing = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(VIEWED).await;
             let _ = this.update(cx, |this, _| {
@@ -418,6 +427,8 @@ impl Panel {
             is_unread: false,
             new_comment: None,
             changing: Vec::new(),
+            description: None,
+            has_draft,
             field_at: Rc::default(),
             shows: None,
             _viewing: viewing,
@@ -440,6 +451,7 @@ impl Panel {
             open.key.clone_from(&content.item.key);
         }
         open.content = content;
+        self.follow_description(cx);
         self.place_fields(cx);
         self.finish_hidden(cx);
         self.follow_comments(cx);
@@ -550,7 +562,7 @@ impl Panel {
         if let Some(open) = self.open.as_mut().filter(|open| open.view.id == was) {
             open.view.id = id;
             for field in open.new_comment.iter().chain(&open.changing) {
-                field.update(cx, |field, _| field.is_real(id));
+                field.update(cx, |field, cx| field.is_real(id, cx));
             }
             self.read(cx);
         }
@@ -752,7 +764,6 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let fields = &content.item.fields;
-        let summary = fields["summary"].as_str().unwrap_or(&content.item.key);
         let status = &fields["status"];
         let lozenge = status["name"].as_str().map(|name| {
             let category = StatusCategory::of(status["statusCategory"]["key"].as_str());
@@ -766,34 +777,14 @@ impl Panel {
         let not_there = shell.update(cx, |shell, cx| shell.not_in_jira_line(id, cx));
         let head = v_flex()
             .gap_2()
-            .child(
-                div()
-                    .id("summary")
-                    .role(Role::Heading)
-                    .aria_label(summary.to_string())
-                    .text_xl()
-                    .line_height(relative(TIGHT))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(summary.to_string())
-                    .test_support(),
-            )
+            .child(self.summary(open, content, cx))
             .children(lozenge)
             .children(troubles.ok().flatten())
             .children(not_there.ok().flatten());
-        let description = match content.description.is_empty() {
-            true => div()
-                .text_sm()
-                .text_color(cx.roles().text_muted)
-                .child("No description")
-                .into_any_element(),
-            false => div()
-                .children(self.text("description", &content.description))
-                .into_any_element(),
-        };
         let main = v_flex()
             .gap_6()
             .child(head)
-            .child(part("Description", None, cx).child(description))
+            .child(self.description(open, content, cx))
             .children(self.attachments(open, content, cx))
             .children(children::render(self, open, cx))
             .children(links::render(self, content, cx))
@@ -820,7 +811,7 @@ impl Panel {
             .child(
                 div()
                     .px(self.margin())
-                    .pt_1()
+                    .pt_2()
                     .pb(px(24.) + self.covered)
                     .child(self.centred(inside)),
             )

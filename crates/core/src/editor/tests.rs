@@ -2023,3 +2023,34 @@ fn thirty_thousand_letters() {
         println!("{:?} to compare", start.elapsed());
     }
 }
+
+#[test]
+fn pictures_stay_behind() {
+    let picture = json!({"type": "mediaSingle", "content": [
+        {"type": "media", "attrs": {"type": "file", "id": "m", "collection": "", "alt": "boat.png"}}]});
+    let words = json!({"type": "paragraph", "content": [{"type": "text", "text": "Look"}]});
+    let mut editor = Editor::new(Some(&doc(json!([words, picture]))));
+    let nodes = without_pictures(editor.nodes().to_vec());
+    editor = Editor::new(None);
+    editor.act(Act::Paste(nodes), Instant::now());
+    let name = json!({"type": "paragraph", "content": [{"type": "text", "text": "boat.png"}]});
+    let expected = doc(json!([words, name]));
+    assert!(
+        same(&editor.document().unwrap(), &expected),
+        "{:?}",
+        editor.document()
+    );
+}
+
+#[test]
+fn nothing_written() {
+    let text = |text: &str| {
+        let mut editor = Editor::new(None);
+        editor.act(typed(text), Instant::now());
+        editor.is_empty()
+    };
+    assert!(text("") && text("  ") && !text(" x"));
+    assert!(text("- ") && text("# ") && !text("- x"));
+    let rule = Editor::new(Some(&doc(json!([{"type": "rule"}]))));
+    assert!(!rule.is_empty());
+}

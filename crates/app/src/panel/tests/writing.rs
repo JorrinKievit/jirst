@@ -1,0 +1,483 @@
+//! Writing the summary and the description, and ticking tasks.
+
+use gpui_kit::test::TestEventExt;
+use jirst_core::{ask::FieldKind, edits::Change};
+
+use super::{
+    fields::{asks, field, open, saved, show, wait},
+    *,
+};
+use crate::{board::tests::type_text, edit::tests::edits};
+
+fn form() -> Vec<FormField> {
+    vec![
+        FormField {
+            required: true,
+            ..field("summary", "Summary", FieldKind::Text)
+        },
+        field("description", "Description", FieldKind::LongText),
+    ]
+}
+
+fn text(markdown: &str) -> Value {
+    adf::from_markdown(markdown)
+}
+
+fn with_text<'a>(cx: &'a mut TestAppContext, markdown: &str) -> TestApp<'a> {
+    open(cx, json!({"description": text(markdown)}), form())
+}
+
+/// What is in the editor of the description. `None` when it isn't open.
+fn written(app: &mut TestApp) -> Option<String> {
+    let panel = panel(app);
+    app.window(|_, _| {});
+    app.cx.read(|cx| panel.read(cx).description_text(cx))
+}
+
+/// The description that the panel shows.
+fn shown(app: &mut TestApp) -> String {
+    let panel = panel(app);
+    app.cx.read(|cx| {
+        let fields = &panel.read(cx).content().unwrap().item.fields;
+        adf::plain(&fields["description"])
+    })
+}
+
+/// What the description became, and what it was.
+#[track_caller]
+fn described(app: &mut TestApp) -> (Value, Value) {
+    match saved(app) {
+        Change::Field {
+            field, from, to, ..
+        } if field == "description" => (from, to),
+        change => panic!("{change:?}"),
+    }
+}
+
+/// Someone else saved this in Jira.
+fn arrives(app: &mut TestApp, fields: Value) {
+    let mut item = item(1, TO_DO, fields);
+    item.updated = Utc::now() + TimeDelta::seconds(5);
+    store(app, |store| store.save_work_items(&[item]).unwrap());
+    news(app, changed(&[1]));
+}
+
+fn is_editing(app: &mut TestApp) -> bool {
+    is_on_screen(app, "write-description")
+}
+
+#[gpui_kit::test]
+fn description(cx: &mut TestAppContext) {
+    let mut app = with_text(cx, "One **two**");
+    app.click("description-text");
+    assert_eq!(written(&mut app).as_deref(), Some("One **two**"));
+    type_text(&mut app, "!");
+    press(&mut app, "ctrl-enter");
+    assert!(!is_editing(&mut app));
+    // At once.
+    assert_eq!(shown(&mut app), "One two!");
+    let (from, to) = described(&mut app);
+    assert_eq!(from, text("One **two**"));
+    assert!(adf::same(&to, &text("One **two!**")), "{to}");
+
+    press(&mut app, "e");
+    assert!(is_editing(&mut app));
+    // Nothing changed, so nothing is asked and nothing is saved.
+    press(&mut app, "escape");
+    assert!(!is_editing(&mut app));
+    press(&mut app, "e");
+    app.click("save-description");
+    assert!(!is_editing(&mut app) && edits(&mut app).is_empty());
+
+    for leave in ["escape", "cancel"] {
+        app.click("change-description");
+        type_text(&mut app, "x");
+        match leave {
+            "escape" => press(&mut app, "escape"),
+            _ => app.click("cancel-description"),
+        }
+        assert!(has(&mut app, "Discard your changes?"), "{leave}");
+        app.click("ok");
+        assert!(!is_editing(&mut app) && edits(&mut app).is_empty());
+        assert!(!is_on_screen(&mut app, "unsaved-description"));
+    }
+
+    // Without anything in it.
+    press(&mut app, "e");
+    press(&mut app, "ctrl-a");
+    press(&mut app, "backspace");
+    app.click("save-description");
+    assert!(has(&mut app, "Add a description"));
+    assert_eq!(described(&mut app).1, Value::Null);
+    arrives(&mut app, json!({"description": null}));
+    app.click("add-description");
+    type_text(&mut app, "New");
+    app.click("save-description");
+    let (from, to) = described(&mut app);
+    assert!(from.is_null() && adf::plain(&to) == "New");
+}
+
+#[gpui_kit::test]
+fn description_that_nobody_can_change(cx: &mut TestAppContext) {
+    let mut app = open(cx, json!({"description": text("- [ ] One")}), vec![]);
+    for id in ["change-description", "change-summary"] {
+        assert!(!is_on_screen(&mut app, id), "{id}");
+    }
+    assert!(labels(&mut app, Role::CheckBox).is_empty());
+    press(&mut app, "e");
+    app.settle();
+    assert!(!is_editing(&mut app));
+}
+
+#[gpui_kit::test]
+fn draft_of_a_description(cx: &mut TestAppContext) {
+    let mut app = with_text(cx, "One");
+    press(&mut app, "m");
+    type_text(&mut app, "A comment");
+    app.click("change-description");
+    type_text(&mut app, " two");
+    app.click("close-panel");
+    let unsaved = "You have unsaved changes";
+    show(&mut app);
+    assert!(has(&mut app, unsaved) && !is_editing(&mut app));
+    app.click("keep-editing");
+    assert_eq!(written(&mut app).as_deref(), Some("One two"));
+    // Right after a key.
+    type_text(&mut app, " three");
+    app.restart();
+    // Someone changed it in the meantime.
+    arrives(&mut app, json!({"description": text("Other")}));
+    asks(&mut app, Some(Ok(form())));
+    show(&mut app);
+    assert!(has(&mut app, unsaved));
+    let comment = panel(&mut app);
+    let comment = app.cx.read(|cx| comment.read(cx).written(None, cx));
+    assert_eq!(comment.as_deref(), Some("A comment"));
+    press(&mut app, "e");
+    assert_eq!(written(&mut app).as_deref(), Some("One two three"));
+    assert!(is_on_screen(&mut app, "description-changed"));
+    app.click("save-description");
+    assert!(!has(&mut app, unsaved));
+    // So Jira's text comes out as a conflict.
+    assert_eq!(described(&mut app).0, text("One"));
+    let places = store(&mut app, |store| store.draft_places(1).unwrap());
+    assert_eq!(places, ["comment"]);
+
+    press(&mut app, "e");
+    press(&mut app, "ctrl-a");
+    press(&mut app, "backspace");
+    app.click("close-panel");
+    show(&mut app);
+    // An empty one counts too.
+    assert!(has(&mut app, unsaved));
+    app.click("discard-draft");
+    app.click("ok");
+    assert!(!has(&mut app, unsaved) && shown(&mut app) == "Other");
+}
+
+#[gpui_kit::test]
+fn changed_meanwhile(cx: &mut TestAppContext) {
+    let mut app = with_text(cx, "One");
+    press(&mut app, "e");
+    type_text(&mut app, " mine");
+    arrives(
+        &mut app,
+        json!({"description": text("One"), "labels": ["x"]}),
+    );
+    assert!(!is_on_screen(&mut app, "description-changed"));
+    arrives(&mut app, json!({"description": text("Theirs")}));
+    assert!(is_on_screen(&mut app, "description-changed"));
+    assert!(!is_on_screen(&mut app, "their-description"));
+    app.click("show-theirs");
+    assert!(is_on_screen(&mut app, "their-description"));
+    assert_eq!(written(&mut app).as_deref(), Some("One mine"));
+    app.click("save-description");
+
+    // What sync does when Jira has another text than the one that someone started with.
+    let id = edits(&mut app)[0].id;
+    let theirs = text("Theirs");
+    store(&mut app, |store| {
+        let state = jirst_core::edits::EditState::Conflict { theirs };
+        store.set_edit_state(id, state, false, None).unwrap();
+    });
+    news(&mut app, changed(&[1]));
+    assert!(has(&mut app, "Yours: One mine") && has(&mut app, "Theirs: Theirs"));
+}
+
+#[gpui_kit::test]
+fn tick_a_task(cx: &mut TestAppContext) {
+    let tasks = json!({"type": "doc", "version": 1, "content": [{"type": "taskList",
+        "attrs": {"localId": "a"}, "content": [
+            {"type": "taskItem", "attrs": {"localId": "b", "state": "TODO"},
+                "content": [{"type": "text", "text": "Boat"}]},
+            {"type": "taskItem", "attrs": {"localId": "c", "state": "DONE"},
+                "content": [{"type": "text", "text": "Crew"}]}]}]});
+    let comment = |id: &str, author: &str| {
+        json!({"id": id, "author": {"accountId": author, "displayName": "Someone"}, "body": tasks,
+            "created": "2026-01-05T10:00:00.000+0000", "updated": "2026-01-05T10:00:00.000+0000"})
+    };
+    let all = [comment("5", "70121:sam"), comment("6", "kim")];
+    let fields = json!({"description": tasks, "comment": {"comments": all}});
+    let mut app = open(cx, fields, form());
+    // Those of someone else's comment are only a picture.
+    assert_eq!(labels(&mut app, Role::CheckBox).len(), 4);
+    let press_box = |app: &mut TestApp, name: &str, at: usize| {
+        app.window(|window, cx| {
+            let all = window.find_all_by_label(name).into_iter();
+            let mut all = all.filter(|it| it.role() == Some(Role::CheckBox));
+            let at = all.nth(at).unwrap().bounds().center();
+            window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+            window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+        });
+        app.settle();
+    };
+    press_box(&mut app, "Boat", 0);
+    assert!(!is_editing(&mut app));
+    let (from, to) = described(&mut app);
+    assert_eq!(from, tasks);
+    let mut expected = tasks.clone();
+    expected["content"][0]["content"][0]["attrs"]["state"] = json!("DONE");
+    assert_eq!(to, expected);
+
+    press_box(&mut app, "Crew", 1);
+    assert!(!is_on_screen(&mut app, "save-comment"));
+    let Change::EditComment { id, to, .. } = saved(&mut app) else {
+        panic!()
+    };
+    assert_eq!(id, "5");
+    let state = &to["content"][0]["content"][1]["attrs"]["state"];
+    assert_eq!(state, "TODO");
+    // Twice is back where it was, so there is nothing to send.
+    press_box(&mut app, "Boat", 0);
+    press_box(&mut app, "Boat", 0);
+    assert!(edits(&mut app).is_empty());
+}
+
+#[gpui_kit::test]
+fn summary(cx: &mut TestAppContext) {
+    let mut app = open(cx, json!({"summary": "Boat"}), form());
+    let to = |app: &mut TestApp| match saved(app) {
+        Change::Field { field, to, .. } if field == "summary" => to,
+        change => panic!("{change:?}"),
+    };
+    let edit = |app: &mut TestApp| {
+        app.click("change-summary");
+        wait(app);
+        assert!(is_on_screen(app, "edit-summary"));
+    };
+    let top = |app: &mut TestApp| {
+        app.window(|_, _| {});
+        app.window(|window, _| window.find("status").bounds().top())
+    };
+    let before = top(&mut app);
+    edit(&mut app);
+    // Nothing below it moves.
+    assert_eq!(top(&mut app), before);
+    type_text(&mut app, " trip");
+    press(&mut app, "enter");
+    assert!(!is_on_screen(&mut app, "edit-summary") && has(&mut app, "Boat trip"));
+    assert_eq!(to(&mut app), "Boat trip");
+    edit(&mut app);
+    type_text(&mut app, "x");
+    press(&mut app, "escape");
+    assert!(edits(&mut app).is_empty() && is_on_screen(&mut app, "panel"));
+
+    edit(&mut app);
+    app.window(|_, cx| {
+        let lines = gpui_kit::ClipboardItem::new_string("one\ntwo".into());
+        cx.write_to_clipboard(lines);
+    });
+    type_text(&mut app, " ");
+    press(&mut app, "ctrl-v");
+    press(&mut app, "tab");
+    assert_eq!(to(&mut app), "Boat one two");
+
+    edit(&mut app);
+    press(&mut app, "ctrl-a");
+    type_text(&mut app, &"x".repeat(229));
+    assert!(!is_on_screen(&mut app, "summary-count"));
+    type_text(&mut app, "x");
+    assert!(has(&mut app, "230 of 255 characters"));
+    type_text(&mut app, &"x".repeat(26));
+    press(&mut app, "enter");
+    assert!(has(&mut app, "Use at most 255 characters"));
+    assert!(edits(&mut app).is_empty());
+    press(&mut app, "backspace");
+    press(&mut app, "enter");
+    assert_eq!(to(&mut app).as_str().unwrap().len(), 255);
+
+    edit(&mut app);
+    press(&mut app, "ctrl-a");
+    press(&mut app, "backspace");
+    press(&mut app, "enter");
+    assert!(has(&mut app, "Fill this in") && edits(&mut app).is_empty());
+}
+
+#[gpui_kit::test]
+fn picture_from_elsewhere(cx: &mut TestAppContext) {
+    let picture = json!({"type": "doc", "version": 1, "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "See"}]}, {"type": "mediaSingle",
+        "attrs": {"layout": "center"}, "content": [{"type": "media", "attrs":
+            {"type": "file", "id": "m1", "collection": "", "alt": "boat.png"}}]}]});
+    let mut app = open(cx, json!({"description": picture}), form());
+    store(&mut app, |store| {
+        store.save_work_items(&[item(2, TO_DO, json!({}))]).unwrap()
+    });
+    news(&mut app, changed(&[2]));
+    press(&mut app, "e");
+    press(&mut app, "ctrl-a");
+    press(&mut app, "ctrl-c");
+    press(&mut app, "escape");
+    app.click("card-AB-2");
+    app.wait(REST);
+    press(&mut app, "e");
+    press(&mut app, "ctrl-v");
+    app.click("save-description");
+    let (_, to) = described(&mut app);
+    assert!(!to.to_string().contains("media"), "{to}");
+    assert_eq!(adf::plain(&to), "See boat.png");
+}
+
+/// The app's own shortcuts don't reach what the editor opens.
+#[gpui_kit::test]
+fn popup_keeps_its_keys(cx: &mut TestAppContext) {
+    let mut app = with_text(cx, "One");
+    for insert in ["/date", "/status"] {
+        press(&mut app, "e");
+        type_text(&mut app, " ");
+        type_text(&mut app, insert);
+        press(&mut app, "enter");
+        assert!(is_on_screen(&mut app, "popup"), "{insert}");
+        press(&mut app, "i");
+        assert!(edits(&mut app).is_empty(), "{insert}");
+        press(&mut app, "escape");
+        assert!(!is_on_screen(&mut app, "popup"), "{insert}");
+        assert!(is_editing(&mut app) && !has(&mut app, "Discard your changes?"));
+        press(&mut app, "escape");
+        app.click("ok");
+    }
+}
+
+/// A summary that can't be saved stays, whatever someone opens next.
+#[gpui_kit::test]
+fn wrong_summary_stays(cx: &mut TestAppContext) {
+    let mut app = with_text(cx, "One");
+    app.click("change-summary");
+    wait(&mut app);
+    type_text(&mut app, &"x".repeat(256));
+    app.click("description-text");
+    wait(&mut app);
+    assert!(is_on_screen(&mut app, "edit-summary") && !is_editing(&mut app));
+    assert!(has(&mut app, "Use at most 255 characters"));
+}
+
+/// Jira refuses an own change while someone goes on from it. Nobody else changed anything.
+#[gpui_kit::test]
+fn refused_while_writing(cx: &mut TestAppContext) {
+    let mut app = with_text(cx, "One");
+    press(&mut app, "e");
+    type_text(&mut app, " two");
+    press(&mut app, "ctrl-enter");
+    press(&mut app, "e");
+    type_text(&mut app, " three");
+    let id = edits(&mut app)[0].id;
+    store(&mut app, |store| {
+        let reason = "No".into();
+        let state = jirst_core::edits::EditState::Refused { reason };
+        store.set_edit_state(id, state, false, None).unwrap();
+    });
+    news(&mut app, changed(&[1]));
+    assert_eq!(shown(&mut app), "One");
+    assert!(!is_on_screen(&mut app, "description-changed"));
+    press(&mut app, "ctrl-enter");
+    let last = edits(&mut app).pop().unwrap().change;
+    let Change::Field { from, to, .. } = last else {
+        panic!("{last:?}")
+    };
+    assert_eq!(
+        (from, adf::plain(&to)),
+        (text("One"), "One two three".into())
+    );
+}
+
+/// Once Jira has your change, putting the old text back is a change by someone else.
+#[gpui_kit::test]
+fn put_back_while_writing(cx: &mut TestAppContext) {
+    let mut app = with_text(cx, "One");
+    press(&mut app, "e");
+    type_text(&mut app, " two");
+    press(&mut app, "ctrl-enter");
+    press(&mut app, "e");
+    type_text(&mut app, " three");
+    let id = edits(&mut app)[0].id;
+    store(&mut app, |store| assert!(store.discard_edit(id).unwrap()));
+    arrives(&mut app, json!({"description": text("One two")}));
+    assert!(!is_on_screen(&mut app, "description-changed"));
+    arrives(&mut app, json!({"description": text("One")}));
+    assert!(is_on_screen(&mut app, "description-changed"));
+    press(&mut app, "ctrl-enter");
+    // So it becomes a conflict.
+    assert_eq!(described(&mut app).0, text("One two"));
+}
+
+/// Without the right to change the description, a draft can still be copied and removed.
+#[gpui_kit::test]
+fn draft_without_permission(cx: &mut TestAppContext) {
+    let mut app = with_text(cx, "One");
+    press(&mut app, "e");
+    type_text(&mut app, " two");
+    app.click("close-panel");
+    app.restart();
+    asks(&mut app, Some(Ok(form()[..1].to_vec())));
+    show(&mut app);
+    assert!(!is_on_screen(&mut app, "keep-editing"));
+    app.click("copy-draft");
+    let copied = app.cx.read_from_clipboard().and_then(|it| it.text());
+    assert_eq!(copied.as_deref(), Some("One two"));
+    app.click("discard-draft");
+    app.click("ok");
+    assert!(!is_on_screen(&mut app, "unsaved-description"));
+}
+
+/// A line of a text that is longer than its box, where the caret goes.
+#[gpui_kit::test]
+fn opens_where_the_text_ends(cx: &mut TestAppContext) {
+    let long: Vec<_> = (0..80).map(|at| format!("Line {at}")).collect();
+    let mut app = with_text(cx, &long.join("\n\n"));
+    press(&mut app, "e");
+    for _ in 0..4 {
+        app.window(|_, _| {});
+    }
+    let editor = panel(&mut app);
+    let is_seen = app.cx.read(|cx| editor.read(cx).sees_caret(cx));
+    assert_eq!(is_seen, Some(true));
+}
+
+/// A long line that wraps takes the room that it needs.
+#[gpui_kit::test]
+fn grows_with_its_text(cx: &mut TestAppContext) {
+    let long = "All boats leave the harbour at noon. ".repeat(6);
+    let mut app = open(
+        cx,
+        json!({"summary": long, "description": text("One")}),
+        form(),
+    );
+    let height = |app: &mut TestApp, id: &'static str| {
+        for _ in 0..4 {
+            app.window(|_, _| {});
+        }
+        app.window(|window, _| window.find(id).bounds().size.height)
+    };
+    let before = height(&mut app, "summary");
+    app.click("change-summary");
+    assert_eq!(height(&mut app, "summary"), before);
+    press(&mut app, "escape");
+    press(&mut app, "e");
+    let before = height(&mut app, "write-description");
+    type_text(&mut app, &long.repeat(2));
+    let after = height(&mut app, "write-description");
+    assert!(after > before + px(100.), "{before} {after}");
+    press(&mut app, "ctrl-a");
+    press(&mut app, "backspace");
+    assert_eq!(height(&mut app, "write-description"), before);
+}

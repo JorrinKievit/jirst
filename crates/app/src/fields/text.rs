@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::editor::popup::address;
 
 /// Jira takes no longer text in a field of one line.
-const LONGEST: usize = 255;
+pub const LONGEST: usize = 255;
 
 /// The value in a text that isn't empty, or what is wrong with it.
 pub fn read(kind: &FieldKind, text: &str) -> Result<Value, String> {

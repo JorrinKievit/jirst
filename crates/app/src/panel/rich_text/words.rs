@@ -337,6 +337,7 @@ impl Line {
                     .cursor_pointer()
                     .on_click(move |event, window, cx| {
                         // The end of selecting text isn't a press.
+                        cx.stop_propagation();
                         if event.is_keyboard() || !TextSelection::has_selection(window, cx) {
                             open(&to, window, cx);
                         }

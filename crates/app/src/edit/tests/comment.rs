@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui_kit::Entity;
-use jirst_core::adf;
+use jirst_core::{adf, store::Draft};
 
 use super::{super::assignee::REST, *};
 use crate::panel::Panel;
@@ -143,7 +143,7 @@ fn changed_while_sending(cx: &mut TestAppContext) {
     app.click(format!("change-comment-{own}"));
     type_text(&mut app, " and two");
     set(&mut app, edit.id, EditState::Sending, true, None);
-    app.click("save-comment");
+    press(&mut app, "ctrl-enter");
     let wait = "This comment is on its way. Save again once Jira has it.";
     assert!(has_label(&mut app, wait));
     assert_eq!(field(&mut app, Some(&own)), "One and two");
@@ -165,7 +165,7 @@ fn changed_while_sending(cx: &mut TestAppContext) {
     save(&mut app, all);
     assert_eq!(field(&mut app, Some("77")), "One and two");
     assert!(!has_label(&mut app, wait));
-    app.click("save-comment");
+    press(&mut app, "ctrl-enter");
     let edits = edits(&mut app);
     let Change::EditComment { id, to, .. } = &edits[0].change else {
         panic!("{:?}", edits[0])
@@ -217,7 +217,6 @@ fn restricted_comment_that_is_gone(cx: &mut TestAppContext) {
 fn cancel_new_comment(cx: &mut TestAppContext) {
     let mut app = with_comments(cx, vec![]);
     write(&mut app);
-    app.click("preview");
     app.click("cancel-new-comment");
     assert!(!is_on_screen(&mut app, "save-comment"));
     write(&mut app);
@@ -252,8 +251,6 @@ fn draft_stays(cx: &mut TestAppContext) {
     save(&mut app, vec![comment("5", ME, text("Other"))]);
     app.click("card-AB-1");
     assert_eq!(field(&mut app, None), "Still writing");
-    app.click("cancel-comment");
-    press(&mut app, "escape");
     app.wait(Duration::from_secs(1));
     assert_eq!(field(&mut app, Some("5")), "One and");
     let places = |app: &mut TestApp| store(app, |store| store.draft_places(1).unwrap());
@@ -270,6 +267,8 @@ fn draft_stays(cx: &mut TestAppContext) {
     assert_eq!(places(&mut app).len(), 3);
     press(&mut app, "ctrl-enter");
     assert_eq!(places(&mut app), ["comment:5", "comment:5:was"]);
+    press(&mut app, "end");
+    app.window(|_, _| {});
     app.click("save-comment");
     assert!(places(&mut app).is_empty());
     let edits = edits(&mut app);
@@ -320,80 +319,40 @@ fn nothing_to_say(cx: &mut TestAppContext) {
     }
 }
 
+/// The keyboard goes back to the panel, which stays open, and keys are shortcuts again.
 #[gpui_kit::test]
-fn buttons_and_keys(cx: &mut TestAppContext) {
+fn escape_keeps_it(cx: &mut TestAppContext) {
     let mut app = with_comments(cx, vec![]);
+    assert!(!is_on_screen(&mut app, "toolbar"));
     write(&mut app);
     type_text(&mut app, "word");
-    for (button, expected) in [
-        ("bold", "**word**"),
-        ("italic", "*word*"),
-        ("strike", "~~word~~"),
-        ("code", "`word`"),
-        ("heading", "### word"),
-        ("bullets", "- word"),
-        ("numbers", "1. word"),
-        ("quote", "> word"),
-        ("link", "[word]()"),
-    ] {
-        press(&mut app, "ctrl-a");
-        app.click(button);
-        assert_eq!(field(&mut app, None), expected, "{button}");
-        press(&mut app, "ctrl-z");
-        assert_eq!(field(&mut app, None), "word", "{button}");
-    }
-    for (key, expected) in [
-        ("ctrl-b", "**word**"),
-        ("ctrl-i", "*word*"),
-        ("ctrl-k", "[word]()"),
-    ] {
-        press(&mut app, "ctrl-a");
-        press(&mut app, key);
-        assert_eq!(field(&mut app, None), expected, "{key}");
-        press(&mut app, "ctrl-z");
-        assert_eq!(field(&mut app, None), "word", "{key}");
-    }
-    assert!(!is_on_screen(&mut app, "palette"));
     press(&mut app, "ctrl-a");
-    app.click("mention-someone");
-    assert_eq!(field(&mut app, None), "word @");
-    press(&mut app, "ctrl-z");
-    press(&mut app, "escape");
-    press(&mut app, "end");
-    app.click("mention-someone");
-    assert_eq!(field(&mut app, None), "word @");
-    press(&mut app, "escape");
-    press(&mut app, "backspace");
-    // The keyboard goes back to the panel, which stays open, and keys are shortcuts again.
+    app.click("bold");
+    assert_eq!(field(&mut app, None), "**word**");
+    press(&mut app, "ctrl-k");
+    assert!(!is_on_screen(&mut app, "palette"));
     press(&mut app, "escape");
     press(&mut app, "i");
     assert!(is_on_screen(&mut app, "panel"));
-    assert_eq!(field(&mut app, None), "word ");
+    assert_eq!(field(&mut app, None), "**word**");
     assert!(matches!(edits(&mut app)[0].change, Change::Assignee { .. }));
 }
 
+/// From before there was an editor.
 #[gpui_kit::test]
-fn preview(cx: &mut TestAppContext) {
-    let mut app = with_comments(cx, vec![]);
+fn draft_in_markdown(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    store(&mut app, |store| {
+        let draft = Draft::Markdown("Still **bold**".into());
+        store.set_draft(1, "comment", Some(&draft)).unwrap();
+    });
+    app.click("card-AB-1");
     write(&mut app);
-    type_text(&mut app, "# Plan\n\n- one");
-    app.click("preview");
-    assert!(is_on_screen(&mut app, "comment-preview"));
-    assert!(!has_label(&mut app, "Add a comment"));
-    // Letters aren't shortcuts for the work item.
-    press(&mut app, "i");
-    assert!(edits(&mut app).is_empty());
-    press(&mut app, "escape");
-    assert!(!is_on_screen(&mut app, "comment-preview"));
-    type_text(&mut app, "!");
-    assert_eq!(field(&mut app, None), "# Plan\n\n- one!");
-    app.click("preview");
-    app.click("preview");
-    type_text(&mut app, "?");
-    assert_eq!(field(&mut app, None), "# Plan\n\n- one!?");
-    app.click("preview");
     press(&mut app, "ctrl-enter");
-    assert_eq!(said(&mut app).len(), 1);
+    let Change::AddComment { body } = &edits(&mut app)[0].change else {
+        panic!()
+    };
+    assert!(adf::same(body, &text("Still **bold**")), "{body}");
 }
 
 #[gpui_kit::test]
@@ -420,7 +379,7 @@ fn mention(cx: &mut TestAppContext) {
             // The list of boards has some too.
             let rows = rows.filter(|it| {
                 let id = it.path().last().map(ToString::to_string);
-                id.is_some_and(|id| id.starts_with("mention"))
+                id.is_some_and(|id| id.starts_with("suggestion-"))
             });
             rows.filter_map(|it| it.label().map(ToString::to_string))
                 .collect()
@@ -450,12 +409,12 @@ fn mention(cx: &mut TestAppContext) {
     app.wait(REST);
     press(&mut app, "down");
     press(&mut app, "enter");
-    let expected = "sam@example.com [@Kit Far](mention:kit) ";
+    let expected = "sam\\@example.com [@Kit Far](mention:kit)";
     assert_eq!(field(&mut app, None), expected);
     // It is one thing to the keyboard.
     press(&mut app, "backspace");
     press(&mut app, "backspace");
-    assert_eq!(field(&mut app, None), "sam@example.com ");
+    assert_eq!(field(&mut app, None), "sam\\@example.com");
     press(&mut app, "ctrl-z");
     press(&mut app, "ctrl-z");
     assert_eq!(field(&mut app, None), expected);
@@ -491,7 +450,7 @@ fn edit_own_comment(cx: &mut TestAppContext) {
     assert!(has_label(&mut app, "Discard your changes?"));
     press(&mut app, "escape");
     app.wait(Duration::from_secs(1));
-    assert_eq!(field(&mut app, Some("5")), "One **two**!");
+    assert_eq!(field(&mut app, Some("5")), "One **two!**");
     app.click("save-comment");
     assert!(!is_on_screen(&mut app, "save-comment"));
     let edits = edits(&mut app);
@@ -499,19 +458,27 @@ fn edit_own_comment(cx: &mut TestAppContext) {
         panic!("{:?}", edits[0])
     };
     assert_eq!(id, "5");
-    assert_eq!((from, to), (&text("One **two**"), &text("One **two**!")));
+    assert_eq!((from, to), (&text("One **two**"), &text("One **two!**")));
 }
 
 #[gpui_kit::test]
-fn edit_that_would_lose_something(cx: &mut TestAppContext) {
-    let cell = json!({"type": "tableCell", "content": text("x")["content"]});
+fn comment_with_a_table(cx: &mut TestAppContext) {
+    let cell = json!({"type": "tableCell", "attrs": {}, "content": text("x")["content"]});
     let row = json!({"type": "tableRow", "content": [cell]});
     let table = json!({"type": "doc", "version": 1,
-        "content": [{"type": "table", "content": [row]}]});
-    let mut app = with_comments(cx, vec![comment("5", ME, table)]);
-    assert!(!is_on_screen(&mut app, "change-comment-5"));
-    assert!(is_on_screen(&mut app, "edit-in-browser"));
-    assert!(is_on_screen(&mut app, "delete-comment-5"));
+        "content": [{"type": "table", "attrs": {"layout": "wide"}, "content": [row]},
+            text("After")["content"][0]]});
+    let mut app = with_comments(cx, vec![comment("5", ME, table.clone())]);
+    app.click("change-comment-5");
+    type_text(&mut app, "wards");
+    press(&mut app, "ctrl-enter");
+    let Change::EditComment { from, to, .. } = &edits(&mut app)[0].change else {
+        panic!()
+    };
+    assert_eq!(*from, table);
+    // What nobody touched is as it was.
+    assert!(to["content"][0]["attrs"]["layout"] == "wide");
+    assert!(adf::plain(to).ends_with("Afterwards"), "{to}");
 }
 
 #[gpui_kit::test]

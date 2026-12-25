@@ -596,7 +596,6 @@ fn main() {
             shortcuts::init(cx);
             editor::init(cx);
             jql_editor::init(cx);
-            edit::comment::init(cx);
             fields::init(cx);
             create::init(cx);
             cx.on_window_closed(|cx, _| {
@@ -652,7 +651,6 @@ fn show_gallery() {
             theme::init(cx);
             editor::init(cx);
             jql_editor::init(cx);
-            edit::comment::init(cx);
             fields::init(cx);
             create::init(cx);
             let options = WindowOptions {

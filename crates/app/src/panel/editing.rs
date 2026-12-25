@@ -27,7 +27,7 @@ use super::{
     pictures::can_pass,
 };
 use crate::{
-    edit::why,
+    edit::{comment::DESCRIPTION, why},
     fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, Left, value_of},
 };
 
@@ -123,8 +123,7 @@ impl Panel {
         let Some(content) = &open.content else { return };
         let is_unfolded = self.unfolded.contains(&open.view.id);
         for field in &content.fields {
-            // The lock isn't in the list.
-            if !field.is_lock() {
+            if field.is_in_list() {
                 let is_empty = field.value.is_none() && !field.is_always_there();
                 open.fields.place(&field.id, is_empty, is_unfolded);
             }
@@ -350,6 +349,9 @@ impl Panel {
                 editor.focus_handle(cx).focus(window, cx);
                 return true;
             }
+        }
+        if field == DESCRIPTION {
+            return self.edit_description(window, cx);
         }
         self.finish(cx);
         let Some(content) = self.content() else {

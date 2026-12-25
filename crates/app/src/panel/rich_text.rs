@@ -14,7 +14,8 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, Div, ElementId, Entity, FontWeight, Image, ImageFormat, IntoElement,
-    ObjectFit, Pixels, Role, ScrollHandle, SharedString, Stateful, Styled, StyledImage, Window,
+    MouseButton, ObjectFit, Pixels, Role, ScrollHandle, SharedString, Stateful, Styled,
+    StyledImage, Window,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
     canvas,
@@ -30,7 +31,7 @@ use gpui_kit::{
     prelude::*,
     px, relative,
 };
-use jirst_core::adf::{Block, Cell, Inline, Marks, Media, PanelKind, Task};
+use jirst_core::adf::{self, Block, Cell, Inline, Marks, Media, PanelKind, Task};
 use url::Url;
 
 #[allow(unused_imports, reason = "for the editor")]
@@ -65,6 +66,8 @@ pub enum Open {
 }
 
 pub type OpenFn = dyn Fn(&Open, &mut Window, &mut App);
+/// Gets which task of the document was pressed, for [`jirst_core::adf::tick`].
+pub type TickFn = dyn Fn(usize, &mut Window, &mut App);
 type PictureFn = dyn Fn(&Media, &App) -> Picture;
 
 /// What rich text needs from the screen it is on.
@@ -539,6 +542,7 @@ pub struct RichText {
     blocks: Rc<[Block]>,
     around: Rc<Around>,
     still: bool,
+    tick: Option<Rc<TickFn>>,
 }
 
 impl RichText {
@@ -549,7 +553,14 @@ impl RichText {
             blocks,
             around,
             still: false,
+            tick: None,
         }
+    }
+
+    /// Makes the boxes of its tasks something to press.
+    pub fn on_tick(mut self, tick: Option<Rc<TickFn>>) -> RichText {
+        self.tick = tick;
+        self
     }
 
     /// Only shows, so the keyboard passes by. The editor has blocks that are selected as one.
@@ -565,6 +576,7 @@ impl RenderOnce for RichText {
             id: self.id.clone(),
             around: self.around,
             still: self.still,
+            tick: self.tick,
             count: 0,
             counts: HashMap::new(),
             levels: 0,
@@ -586,6 +598,7 @@ struct Draw<'a> {
     id: ElementId,
     around: Rc<Around>,
     still: bool,
+    tick: Option<Rc<TickFn>>,
     count: usize,
     /// Per kind, for what stays between frames: a new paragraph above it doesn't change this one.
     counts: HashMap<&'static str, usize>,
@@ -717,19 +730,55 @@ impl Draw<'_> {
     fn tasks(&mut self, tasks: &[Task]) -> Div {
         let roles = self.cx.roles();
         let tasks = tasks.iter().map(|task| {
-            // Muted, because pressing it does nothing.
             let (icon, name) = match task.done {
                 true => (IconName::SquareCheck, "Done"),
                 false => (IconName::Square, "To do"),
             };
-            let mark = h_flex()
-                .id(("task", self.next()))
-                .role(Role::Image)
-                .aria_label(name)
-                .h(px(14. * READING))
-                .flex_shrink_0()
-                .child(Icon::new(icon).size_4().text_color(roles.text_muted))
-                .test_support();
+            let id = ("task", self.next());
+            let mark = h_flex().id(id).h(px(14. * READING)).flex_shrink_0();
+            let mark = match self.tick.clone() {
+                Some(tick) => {
+                    let at = task.at;
+                    let (color, words) = match task.done {
+                        true => (roles.accent_text, adf::words(&task.text)),
+                        false => (roles.line_input, adf::words(&task.text)),
+                    };
+                    mark.role(Role::CheckBox)
+                        .aria_label(words)
+                        .aria_toggled(match task.done {
+                            true => gpui_kit::accesskit::Toggled::True,
+                            false => gpui_kit::accesskit::Toggled::False,
+                        })
+                        .tab_index(0)
+                        // Easier to hit, and in the same place.
+                        .px_1()
+                        .mx(px(-4.))
+                        .rounded(self.cx.theme().radius)
+                        .cursor_pointer()
+                        .hover(|mark| mark.bg(roles.hover))
+                        .focus_visible(|mark| {
+                            mark.bg(roles.hover)
+                                .shadow(vec![ring(roles.accent_text, 2.)])
+                        })
+                        .child(Icon::new(icon).size_4().text_color(color))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            tick(at, window, cx);
+                        })
+                        .test_support()
+                        .a11y_disabled(false)
+                        .into_any_element()
+                }
+                // Muted, because pressing it does nothing.
+                None => mark
+                    .role(Role::Image)
+                    .aria_label(name)
+                    .child(Icon::new(icon).size_4().text_color(roles.text_muted))
+                    // Nor does it do what a press on the text does.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .test_support()
+                    .into_any_element(),
+            };
             let depth = usize::from(task.depth).min(DEEPEST);
             let text = div().flex_1().min_w_0().child(self.text(&task.text));
             h_flex()
@@ -877,6 +926,7 @@ impl Draw<'_> {
                             .shadow(vec![ring(roles.accent_text, 2.)])
                     })
                     .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
                         is_open.update(cx, |open, cx| {
                             *open = !*open;
                             cx.notify();
@@ -1107,7 +1157,10 @@ impl Draw<'_> {
                 Button::new(("open", index))
                     .small()
                     .label("Open")
-                    .on_click(move |_, window, cx| open(&to, window, cx))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        open(&to, window, cx)
+                    })
                     .into_any_element()
             }
             false => {
@@ -1179,7 +1232,10 @@ impl Draw<'_> {
                     .when_some(hint, |room, hint| {
                         room.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
                     })
-                    .on_click(move |_, window, cx| open(&to, window, cx))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        open(&to, window, cx)
+                    })
             })
             // Jira can be wrong about the shape of a picture. The room stays as it is.
             .child(div().absolute().inset_0().child(picture))

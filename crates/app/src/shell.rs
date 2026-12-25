@@ -49,10 +49,10 @@ use crate::{
     screens::{Screen, Screens},
     settings,
     shortcuts::{
-        self, Assign, AssignToMe, Back, CardMenu, Close, Comment, Create, EditLabels, FirstRow,
-        Forward, LastRow, MoveToBottom, MoveToTop, NextCard, NextColumn, OpenCard, OpenRow,
-        PreviousCard, PreviousColumn, RowDown, RowUp, SIDEBAR, ShowPalette, ShowShortcuts,
-        StarBoard, ToggleSidebar,
+        self, Assign, AssignToMe, Back, CardMenu, Close, Comment, Create, EditDescription,
+        EditLabels, FirstRow, Forward, LastRow, MoveToBottom, MoveToTop, NextCard, NextColumn,
+        OpenCard, OpenRow, PreviousCard, PreviousColumn, RowDown, RowUp, SIDEBAR, ShowPalette,
+        ShowShortcuts, StarBoard, ToggleSidebar,
     },
     theme::{ActiveRoles, Appearance, ring},
     ui::{LONG_NAME, chosen, person, section},
@@ -1642,6 +1642,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Comment, window, cx| {
                 if let Some(item) = this.selected_item(window, cx) {
                     this.comment(item, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditDescription, window, cx| {
+                if let Some(item) = this.selected_item(window, cx) {
+                    this.edit_description(item, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CardMenu, window, cx| {

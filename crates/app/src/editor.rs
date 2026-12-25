@@ -25,9 +25,9 @@ use std::{
 use gpui_kit::{
     App, Bounds, Context, CursorStyle, DispatchPhase, DragMoveEvent, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, Image, IntoElement,
-    KeyBinding, KeyBindingContextPredicate, ListAlignment, ListOffset, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Render, Role,
-    ScrollHandle, SharedString, Subscription, Task, UTF16Selection, Window,
+    KeyBinding, KeyBindingContextPredicate, ListAlignment, ListOffset, ListSizingBehavior,
+    ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput,
+    Point, Render, Role, ScrollHandle, SharedString, Subscription, Task, UTF16Selection, Window,
     base::TestSupportExt,
     canvas,
     component::{ActiveTheme, input::InputState, scroll::ScrollableElement, v_flex},
@@ -39,12 +39,12 @@ use jirst_core::{
     adf,
     editor::{
         Act, By, Editor, Holder, Mark, NewBlock, Node, Selection, Spot, TableAct, TextKind,
-        TextNode,
+        TextNode, without_pictures,
     },
 };
 use serde_json::Value;
 
-pub use self::insert::{Mentionable, is_called, only_known};
+pub use self::insert::Mentionable;
 use self::{
     element::{Geometry, Marked, Places},
     insert::{Asked, Suggest},
@@ -241,6 +241,10 @@ pub struct About {
     pub people: Option<Mentionable>,
     /// The pictures of the work item, looked up as in the panel.
     pub pictures: Rc<Around>,
+    /// The key of the work item that the text is on. Its pictures can't go to another one.
+    pub item: Option<String>,
+    /// As high as its text, up to half of the window. Otherwise it fills the place it gets.
+    pub grows: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -313,6 +317,10 @@ pub struct RichText {
     /// What Jira was asked for the mention that is being typed.
     asked: Option<Asked>,
     popup: Option<Popup>,
+    /// How high all blocks are together, once they were drawn. Only when it grows with them.
+    height: Option<Pixels>,
+    /// One line without buttons, until someone goes there.
+    is_small: bool,
     popup_focus: FocusHandle,
     /// Of the first button in the popup of a link.
     open_focus: FocusHandle,
@@ -354,7 +362,11 @@ impl RichText {
         cx: &mut Context<Self>,
     ) -> RichText {
         let editor = if about.plain {
-            Editor::plain(&document.map(adf::plain).unwrap_or_default())
+            let text = document.map(|it| match it {
+                Value::String(text) => text.clone(),
+                document => adf::plain(document),
+            });
+            Editor::plain(&text.unwrap_or_default())
         } else {
             Editor::new(document)
         };
@@ -393,6 +405,8 @@ impl RichText {
             dismissed: None,
             asked: None,
             popup: None,
+            height: None,
+            is_small: false,
             popup_focus: cx.focus_handle(),
             open_focus: cx.focus_handle().tab_stop(true),
             asked_emoji: None,
@@ -410,14 +424,42 @@ impl RichText {
     }
 
     /// `None` when there is nothing in it.
-    #[allow(dead_code, reason = "B42 saves it")]
     pub fn document(&self) -> Option<Value> {
         self.editor.document()
     }
 
-    #[allow(dead_code, reason = "B42 asks before it throws something away")]
+    /// The text of an editor for one line, as someone typed it.
+    pub fn line(&self) -> &str {
+        match self.editor.nodes() {
+            [Node::Text(it), ..] => &it.line.text,
+            _ => "",
+        }
+    }
+
     pub fn changed(&self) -> bool {
         self.editor.changed()
+    }
+
+    /// Whether nobody wrote anything. Quick enough for every frame.
+    pub fn is_empty(&self) -> bool {
+        self.editor.is_empty()
+    }
+
+    pub fn set_people(&mut self, people: Mentionable) {
+        self.about.people = Some(people);
+    }
+
+    pub fn set_small(&mut self, is_small: bool, cx: &mut Context<Self>) {
+        self.is_small = is_small;
+        cx.notify();
+    }
+
+    /// Goes on where the text ends, with the keyboard.
+    pub fn go_on_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        if let Some(end) = self.end(true) {
+            self.select(end, end, false, window, cx);
+        }
     }
 
     /// Whether the keyboard is in a menu or popup of the editor, or somewhere else.
@@ -426,7 +468,6 @@ impl RichText {
     }
 
     /// Starts again with nothing in it.
-    #[allow(dead_code, reason = "B42 empties the box for a comment")]
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.editor = if self.about.plain {
             Editor::plain("")
@@ -434,6 +475,7 @@ impl RichText {
             Editor::new(None)
         };
         self.close_suggestions();
+        self.dismissed = None;
         self.popup = None;
         self.follow(cx);
     }
@@ -667,7 +709,11 @@ impl RichText {
         }
         let copied = self.editor.copy();
         clipboard::write(&copied.plain, &copied.html, cx);
-        cx.set_global(clipboard::LastCopied(copied));
+        cx.set_global(clipboard::LastCopied {
+            copied,
+            editor: cx.entity_id(),
+            item: self.about.item.clone(),
+        });
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -681,9 +727,18 @@ impl RichText {
             return;
         }
         let own = cx.try_global::<clipboard::LastCopied>();
-        let own = own.filter(|own| clipboard::same_text(&own.0.plain, &plain));
+        let own = own.filter(|own| clipboard::same_text(&own.copied.plain, &plain));
         let nodes = match own {
-            Some(own) => own.0.nodes.clone(),
+            Some(own) => {
+                let nodes = own.copied.nodes.clone();
+                let is_here = own.editor == cx.entity_id()
+                    || own.item.is_some() && own.item == self.about.item;
+                match is_here {
+                    true => nodes,
+                    // ponytail: only the name of the file, until B31 brings the file along.
+                    false => without_pictures(nodes),
+                }
+            }
             None => jirst_core::editor::read_paste(&plain, html.as_deref()),
         };
         self.act(Act::Paste(nodes), window, cx);
@@ -756,6 +811,11 @@ impl RichText {
                     None => self.editor.step(head, By::Line, forward),
                 }
             }
+            // All of it shows.
+            Step::Page { down } if self.about.plain => match self.end(down) {
+                Some(end) => end,
+                None => return,
+            },
             Step::Page { down } => {
                 let view = self.list.viewport_bounds();
                 // Out of sight after scrolling: go on from what is in sight.
@@ -941,6 +1001,13 @@ impl RichText {
     fn caret_bounds(&self, spot: Spot, upstream: bool) -> Option<Bounds<Pixels>> {
         let places = self.places.borrow();
         Some(places.leaves.get(&spot.text)?.caret(spot.at, upstream))
+    }
+
+    #[cfg(test)]
+    pub fn sees_caret(&self) -> bool {
+        let caret = self.caret_bounds(self.editor.selection().head, self.upstream);
+        let view = self.list.viewport_bounds();
+        caret.is_some_and(|it| it.top() >= view.top() && it.bottom() <= view.bottom())
     }
 
     fn start_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1217,12 +1284,36 @@ impl RichText {
 
     /// Whether the list draws this block now. Then it scrolls into view by itself.
     fn is_near(&self, index: usize) -> bool {
+        // Nothing is drawn yet.
+        if self.list.viewport_bounds().size.height <= px(0.) {
+            return false;
+        }
         let top = self.list.logical_scroll_top().item_ix;
         let mut above = (top..index).rev();
         // A block that was just made has no bounds yet.
         let above = above.find_map(|above| self.list.bounds_for_item(above));
         let bottom = self.list.viewport_bounds().bottom();
         index >= top && above.is_none_or(|above| above.top() <= bottom)
+    }
+
+    /// Follows the height of what was drawn, one frame later. The list itself doesn't know it: it
+    /// counts a paragraph as one line, also when that wraps.
+    fn grow(&mut self, most: Pixels, cx: &mut Context<Self>) {
+        if !self.about.grows {
+            return;
+        }
+        let last = self
+            .list
+            .bounds_for_item(self.listed.len().saturating_sub(1));
+        let above = self.list.scroll_px_offset_for_scrollbar().y;
+        let height = last.map(|it| it.bottom() - self.list.viewport_bounds().top() - above);
+        // The last one isn't drawn yet, so there is more than fits.
+        let height = Some(height.unwrap_or(most));
+        if self.height != height {
+            self.height = height;
+            let this = cx.weak_entity();
+            cx.defer(move |cx| drop(this.update(cx, |_, cx| cx.notify())));
+        }
     }
 
     fn is_blank(&self) -> bool {
@@ -1251,12 +1342,14 @@ impl Render for RichText {
                 offset_in_item,
             });
         }
+        let half = window.viewport_size().height / 2.;
         let this = cx.entity();
         let after = canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 this.update(cx, |this, cx| {
                     this.land(window, cx);
+                    this.grow(half, cx);
                     if let Some(since) = this.since.take() {
                         println!("typing: {:?}", since.elapsed());
                     }
@@ -1269,14 +1362,16 @@ impl Render for RichText {
         );
         let places = self.places.clone();
         let selection = self.editor.selection();
-        let blocks = list(
-            self.list.clone(),
-            cx.processor(|this, index, window, cx| this.item(index, window, cx)),
-        );
         let hint = self.is_blank().then(|| {
             div()
                 .absolute()
-                .top_3()
+                .map(|hint| {
+                    if self.is_small {
+                        hint.top_1()
+                    } else {
+                        hint.top_3()
+                    }
+                })
                 .left_4()
                 .text_sm()
                 .line_height(gpui_kit::relative(READING))
@@ -1284,7 +1379,18 @@ impl Render for RichText {
                 .child(self.about.hint.clone())
         });
         let focused = self.focus.is_focused(window);
-        let toolbar = (!self.about.plain).then(|| self.toolbar(window, cx));
+        let (plain, grows) = (self.about.plain, self.about.grows);
+        let least = match () {
+            () if plain => px(0.),
+            () if self.is_small => LINE + px(8.),
+            () => LINE * 3. + px(24.),
+        };
+        let toolbar = (!plain && !self.is_small).then(|| self.toolbar(window, cx));
+        let blocks = |this: &Self, cx: &mut Context<Self>| {
+            let item =
+                cx.processor(|this: &mut Self, index, window, cx| this.item(index, window, cx));
+            list(this.list.clone(), item)
+        };
         let text = div()
             .id("editor")
             .key_context(CONTEXT)
@@ -1322,19 +1428,36 @@ impl Render for RichText {
             })
             .on_drop(cx.listener(Self::drop))
             .relative()
-            .flex_1()
-            .min_h_0()
             .w_full()
             .cursor(CursorStyle::IBeam)
-            .child(blocks.size_full().px_4().py_3())
+            .map(|text| match () {
+                // The letters stay where the heading had them.
+                () if plain => {
+                    let line = self.item(0, window, cx);
+                    text.child(div().w_full().px(px(7.)).py(px(3.)).child(line))
+                }
+                () if grows => {
+                    let room = px(if self.is_small { 8. } else { 24. });
+                    let blocks = blocks(self, cx).w_full().min_h(least).max_h(half).px_4();
+                    let blocks = match self.height {
+                        Some(height) => blocks.h((height + room).max(least).min(half)),
+                        None => blocks.with_sizing_behavior(ListSizingBehavior::Infer),
+                    };
+                    text.child(blocks.py(room / 2.))
+                }
+                () => text
+                    .flex_1()
+                    .min_h_0()
+                    .child(blocks(self, cx).size_full().px_4().py_3()),
+            })
             .children(hint)
             .child(after.absolute().inset_0())
             .children(suggest)
-            .vertical_scrollbar(&self.list);
+            .when(!plain, |text| text.vertical_scrollbar(&self.list));
         v_flex()
             .relative()
-            .size_full()
-            .min_h_0()
+            .w_full()
+            .when(!plain && !grows, |editor| editor.h_full().min_h_0())
             .rounded(cx.theme().radius)
             .border_1()
             .border_color(roles.line_input)

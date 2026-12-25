@@ -1,12 +1,17 @@
 //! Copying and pasting with formatting, also to and from other programs.
 
-use gpui_kit::{App, ClipboardEntry, ClipboardItem, Global};
+use gpui_kit::{App, ClipboardEntry, ClipboardItem, EntityId, Global};
 use jirst_core::editor::Copied;
 
 use super::RichTextEvent;
 
 /// What was copied last in Jirst itself. Pasting it gives exactly the same back.
-pub struct LastCopied(pub Copied);
+pub struct LastCopied {
+    pub copied: Copied,
+    /// Where it was copied, because pictures can't go to another work item.
+    pub editor: EntityId,
+    pub item: Option<String>,
+}
 
 impl Global for LastCopied {}
 

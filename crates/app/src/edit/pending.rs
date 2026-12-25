@@ -62,6 +62,27 @@ fn short(document: &Value) -> String {
 }
 
 /// Our value and theirs, by name.
+/// Two texts from just before the first difference, because only the start of a long one shows.
+fn from_difference(ours: String, theirs: String) -> (String, String) {
+    if ours == theirs {
+        return (ours, "The same words with other formatting".into());
+    }
+    let mut pairs = ours.char_indices().zip(theirs.chars());
+    let at = pairs.find(|((_, our), their)| our != their);
+    let at = at.map_or(ours.len().min(theirs.len()), |((at, _), _)| at);
+    if at < 100 {
+        return (ours, theirs);
+    }
+    // With a few words that are the same.
+    let spaces = ours[..at].char_indices().rev();
+    let mut spaces = spaces.filter(|(_, letter)| letter.is_whitespace());
+    let from = spaces.nth(4).map_or(0, |(at, space)| at + space.len_utf8());
+    (
+        format!("…{}", &ours[from..]),
+        format!("…{}", &theirs[from..]),
+    )
+}
+
 pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> {
     let comment = |body: &Value| match body.is_null() {
         true => "Deleted".into(),
@@ -77,10 +98,11 @@ pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> 
             (to.name.clone(), theirs.unwrap_or_default())
         }
         Change::Assignee { to, .. } => (who(to).into(), who(&Person::of(theirs)).into()),
-        Change::EditComment { to, .. } => (comment(to), comment(theirs)),
+        Change::EditComment { to, .. } => from_difference(comment(to), comment(theirs)),
         Change::DeleteComment { .. } => (comment(&Value::Null), comment(theirs)),
         Change::Field { .. } | Change::Estimate { .. } | Change::Epic { .. } => {
-            return change.both(theirs);
+            let (ours, theirs) = change.both(theirs)?;
+            from_difference(ours, theirs)
         }
         Change::EditTime { to, .. } => (entry(&to.json()), entry(theirs)),
         Change::RemoveTime { .. } => (entry(&Value::Null), entry(theirs)),

@@ -27,7 +27,7 @@ use jirst_core::{
 };
 
 use super::{RichText, links, toolbar::swatch, whole};
-use crate::{panel::rich_text::special, theme::ActiveRoles, ui::wrong};
+use crate::{panel::rich_text::special, shortcuts::Close, theme::ActiveRoles, ui::wrong};
 
 /// Jira's names for the colours of a status in a text, in its order.
 const STATUS_COLORS: [(&str, &str); 6] = [
@@ -447,6 +447,11 @@ impl RichText {
             .id("popup")
             .role(Role::Dialog)
             .aria_label(name)
+            // Letters aren't shortcuts here, and Escape is for the popup only.
+            .key_context("PopoverContent")
+            .on_action(cx.listener(|this, _: &Close, window, cx| {
+                this.close_popup(window, cx);
+            }))
             .occlude()
             .popover_style(cx)
             .child(content)

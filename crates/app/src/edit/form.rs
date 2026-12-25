@@ -21,7 +21,6 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
-    adf,
     api::ApiError,
     ask::{FieldKind, FormField},
     edits::{Change, Edit, EditState, Place, Transition},
@@ -63,7 +62,7 @@ enum State {
 #[derive(Clone, Default)]
 struct Typed {
     form: Option<Value>,
-    comment: String,
+    comment: Option<Value>,
 }
 
 pub struct MoveForm {
@@ -189,15 +188,13 @@ impl Shell {
         );
     }
 
-    /// The text of the comment that goes with a move.
-    fn comment_with(&self, id: i64) -> String {
+    /// The comment that goes with a move.
+    fn comment_with(&self, id: i64) -> Option<Value> {
         let mut edits = self.editing.edits.iter();
-        let body = edits.find_map(|edit| match &edit.change {
-            Change::AddComment { body } if edit.after.contains(&id) => Some(body),
+        edits.find_map(|edit| match &edit.change {
+            Change::AddComment { body } if edit.after.contains(&id) => Some(body.clone()),
             _ => None,
-        });
-        body.map(|body| adf::to_markdown(body).unwrap_or_else(|| adf::plain(body)))
-            .unwrap_or_default()
+        })
     }
 
     pub(crate) fn is_service_space(&self, key: &str) -> bool {
@@ -222,7 +219,7 @@ impl Shell {
     ) {
         let Some(now) = self.item(item) else { return };
         // The comment of an edit that waits is an edit of its own already.
-        let has_comment = edit.is_some() && !typed.comment.is_empty();
+        let has_comment = edit.is_some() && typed.comment.is_some();
         let takes_comment = !has_comment && !self.is_service_space(&now.space_key);
         let change = self.move_change(item, &transition, None);
         let is_move = matches!(change, Some(Change::Status { .. }));
@@ -233,12 +230,13 @@ impl Shell {
             board_area: self.board_area.clone(),
             questions: self.editing.questions.clone(),
             item,
+            pictures: Rc::default(),
         };
         let title: SharedString = transition.name.clone().into();
         let view = cx.new(|cx| {
             let comment = takes_comment.then(|| {
-                let text = typed.comment.clone();
-                cx.new(|cx| CommentEditor::new(about, Purpose::Move { text }, window, cx))
+                let body = typed.comment.clone();
+                cx.new(|cx| CommentEditor::new(about, Purpose::Move { body }, window, cx))
             });
             let mut form = MoveForm {
                 shell,
@@ -267,7 +265,9 @@ impl Shell {
                     |form: &mut MoveForm, _, event, window, cx| match event {
                         CommentEvent::Send => form.send(window, cx),
                         CommentEvent::Changed => form.changed(cx),
-                        CommentEvent::Opened | CommentEvent::Saved | CommentEvent::Left => {}
+                        // The dialog asks first when something is filled in.
+                        CommentEvent::Left => window.dispatch_action(Box::new(Cancel), cx),
+                        CommentEvent::Opened | CommentEvent::Saved => {}
                     },
                 );
                 form._typing.push(typing);
@@ -460,7 +460,7 @@ impl MoveForm {
     /// Whether someone filled in something that isn't anywhere else.
     fn is_changed(&self, cx: &App) -> bool {
         let comment = self.comment.as_ref();
-        comment.is_some_and(|it| it.read(cx).is_changed())
+        comment.is_some_and(|it| it.read(cx).is_changed(cx))
             || self
                 .rows
                 .iter()
@@ -493,7 +493,7 @@ impl MoveForm {
         if let Some(wrong) = first_wrong {
             return wrong.focus_handle(cx).focus(window, cx);
         }
-        let comment = self.comment.as_ref().and_then(|it| it.read(cx).body());
+        let comment = self.comment.as_ref().and_then(|it| it.read(cx).body(cx));
         let shell = self.shell.clone();
         let (item, then) = (self.item, self.then);
         let saved = shell.update(cx, |shell, cx| match &self.edit {
@@ -594,7 +594,7 @@ impl Render for MoveForm {
                         .text_color(muted)
                         .child(text)
                 });
-                let has_comment = self.comment.is_none() && !self.typed.comment.is_empty();
+                let has_comment = self.comment.is_none() && self.typed.comment.is_some();
                 let with = has_comment.then(|| {
                     let text = "The comment you wrote with this move goes along";
                     div().text_xs().text_color(muted).child(text)

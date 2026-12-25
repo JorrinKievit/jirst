@@ -11,7 +11,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
+    px, relative,
 };
 
 use jirst_core::board::CardColour;
@@ -40,6 +40,13 @@ pub fn name(id: &'static str, name: impl Into<SharedString>) -> AnyElement {
     line.id(id)
         .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
         .into_any_element()
+}
+
+/// The summary of the work item that is open, also while someone changes it.
+pub fn title<E: Styled>(text: E) -> E {
+    text.text_xl()
+        .line_height(relative(TIGHT))
+        .font_weight(FontWeight::SEMIBOLD)
 }
 
 /// A text of at most this many lines, with all of it in a tooltip when it can be cut off.

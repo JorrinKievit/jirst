@@ -10,7 +10,7 @@ use super::{
     lists::same_list,
     tree::{self, Holder, Node, Path, Place, TextKind, fit},
 };
-use crate::adf;
+use crate::{adf, edits::pictures_as_names};
 
 /// Html that is larger than this isn't read. Its text still is.
 const LARGEST: usize = 8 << 20;
@@ -33,6 +33,16 @@ pub fn read_paste(plain: &str, html: Option<&str>) -> Vec<Node> {
         }
     }
     in_document(adf::from_pasted(plain))
+}
+
+/// For a text that goes to another work item: Jira refuses its pictures there, so the names of their
+/// files take their place.
+pub fn without_pictures(nodes: Vec<Node>) -> Vec<Node> {
+    let mut content = nodes.iter().map(Node::json).collect();
+    match pictures_as_names(&mut content) {
+        true => Node::read_all(content.as_array().map_or(&[], |it| it)),
+        false => nodes,
+    }
 }
 
 fn in_document(content: Vec<serde_json::Value>) -> Vec<Node> {

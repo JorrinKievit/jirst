@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use chrono::NaiveDate;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, IntoElement, Role, SharedString,
-    Stateful, Window,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, IntoElement, Pixels, Role,
+    SharedString, Stateful, Window,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
     component::{
@@ -34,11 +34,15 @@ use super::{
     time_text, with_icon,
 };
 use crate::{
+    edit::comment::DESCRIPTION,
     fields::{FieldPlace, can_edit, value_of},
     shell::Shell,
     theme::ActiveRoles,
     ui::{Priority, name, person},
 };
+
+/// The fields that aren't in the list of details.
+const ELSEWHERE: [&str; 2] = ["summary", DESCRIPTION];
 
 /// A field with its value, ready to draw.
 pub(super) struct Field {
@@ -154,6 +158,16 @@ pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Fie
             }
         })
         .collect();
+    // These have a place of their own, so only the way to change them is needed here.
+    let elsewhere = form.iter().filter(|field| ELSEWHERE.contains(&&*field.id));
+    fields.extend(elsewhere.map(|field| Field {
+        id: field.id.clone(),
+        name: field.name.clone().into(),
+        value: None,
+        how: How::Edit(field.clone()),
+        estimate_of: None,
+        is_pinned: false,
+    }));
     // An empty one that nobody can fill in says nothing.
     fields.retain(|field| field.value.is_some() || !matches!(field.how, How::Plain));
     // Except this one.
@@ -249,6 +263,11 @@ impl Field {
             && matches!(self.value, Some(Value::Text(_) | Value::WorkItem { .. }))
     }
 
+    /// Whether the list of details has it.
+    pub(super) fn is_in_list(&self) -> bool {
+        !self.is_lock() && !ELSEWHERE.contains(&&*self.id)
+    }
+
     /// What stands there without a value.
     fn nothing(&self) -> &'static str {
         match &self.how {
@@ -284,7 +303,7 @@ pub(super) fn render(
     cx: &mut Context<Panel>,
 ) -> AnyElement {
     let is_unfolded = panel.unfolded.contains(&open.view.id);
-    let fields = content.fields.iter().filter(|field| !field.is_lock());
+    let fields = content.fields.iter().filter(|field| field.is_in_list());
     let (below, above): (Vec<_>, Vec<_>) = fields.partition(|it| open.fields.is_below(it));
     let more = (!below.is_empty()).then(|| {
         let label = match (is_unfolded, below.len()) {
@@ -332,6 +351,28 @@ pub(super) fn render(
 }
 
 impl Panel {
+    /// Scrolls to an editor that was opened with a key, the first time that it is drawn.
+    pub(super) fn reveal(
+        &self,
+        open: &Open,
+    ) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let (reveal, scroll) = (open.fields.reveal.clone(), open.scroll.clone());
+        move |bounds, window, _| {
+            if !reveal.take() {
+                return;
+            }
+            let view = scroll.bounds();
+            let over = (bounds.bottom() - view.bottom()).max(px(0.));
+            let under = (view.top() - bounds.top()).max(px(0.));
+            if over + under > px(0.) {
+                let mut offset = scroll.offset();
+                offset.y += under - over;
+                scroll.set_offset(offset);
+                window.refresh();
+            }
+        }
+    }
+
     /// A field with its name in front. Its value and its editor take the same room.
     fn field(
         &self,
@@ -351,23 +392,8 @@ impl Panel {
         });
         let cell = match in_place {
             Some(it) => {
-                let (reveal, scroll) = (open.fields.reveal.clone(), open.scroll.clone());
-                cell.min_h(it.height).child(it.editor.clone()).on_prepaint(
-                    move |bounds, window, _| {
-                        if !reveal.take() {
-                            return;
-                        }
-                        let view = scroll.bounds();
-                        let over = (bounds.bottom() - view.bottom()).max(px(0.));
-                        let under = (view.top() - bounds.top()).max(px(0.));
-                        if over + under > px(0.) {
-                            let mut offset = scroll.offset();
-                            offset.y += under - over;
-                            scroll.set_offset(offset);
-                            window.refresh();
-                        }
-                    },
-                )
+                let cell = cell.min_h(it.height).child(it.editor.clone());
+                cell.on_prepaint(self.reveal(open))
             }
             None => {
                 let height = open.fields.heights.get(&field.id).cloned();

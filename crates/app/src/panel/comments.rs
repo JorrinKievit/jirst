@@ -52,8 +52,6 @@ pub(super) struct Comment {
     /// As Jira has it. Reading hundreds of them at once would take too long.
     raw: Value,
     body: OnceCell<Rc<[Block]>>,
-    /// Whether all of it can be in the field.
-    fits: OnceCell<bool>,
 }
 
 impl Open {
@@ -67,13 +65,6 @@ impl Open {
 impl Comment {
     pub(super) fn body(&self) -> &Rc<[Block]> {
         self.body.get_or_init(|| adf::read(&self.raw).into())
-    }
-
-    /// Whether nothing in it gets lost when someone changes it here.
-    fn fits(&self) -> bool {
-        *self
-            .fits
-            .get_or_init(|| adf::to_markdown(&self.raw).is_some())
     }
 
     fn before(&self) -> Before {
@@ -106,7 +97,6 @@ pub(super) fn read(all: Value) -> Vec<Comment> {
             is_public: comment["jsdPublic"].as_bool().unwrap_or(true),
             raw: comment.get_mut("body").map(Value::take).unwrap_or_default(),
             body: OnceCell::new(),
-            fits: OnceCell::new(),
         })
     });
     all.collect()
@@ -128,7 +118,6 @@ pub(super) fn refused(edits: Vec<Edit>, item: u64, me: &Account) -> Vec<Comment>
             is_public: true,
             raw: body,
             body: OnceCell::new(),
-            fits: OnceCell::new(),
         }),
         _ => None,
     });
@@ -433,6 +422,15 @@ impl Panel {
             // As high as the buttons, which come back when Jira has it.
             false => (has_acts && is_quiet).then(|| div().h_5().into_any_element()),
         };
+        // A refused one is only sent again by "Try again".
+        let tick = (has_acts && can_change && (is_quiet || !is_pending(&comment.id))).then(|| {
+            let (id, from) = (comment.id.clone(), comment.raw.clone());
+            self.tick(&comment.raw, move |to| Change::EditComment {
+                id: id.clone(),
+                from: from.clone(),
+                to,
+            })
+        });
         let id = SharedString::from(format!("comment-{}", comment.id));
         h_flex()
             .id(id.clone())
@@ -485,7 +483,10 @@ impl Panel {
                                     .child(field),
                             )
                         }
-                        None => it.children(self.text(format!("{id}-text"), comment.body())),
+                        None => {
+                            let text = self.text(format!("{id}-text"), comment.body());
+                            it.children(text.map(|it| it.on_tick(tick.flatten())))
+                        }
                     })
                     .children(state)
                     .children(acts),
@@ -503,23 +504,12 @@ impl Panel {
                 .label(text)
                 .text_color(cx.roles().text_muted)
         };
-        let change = match comment.fits() {
-            true => {
-                let before = comment.before();
-                let change = button("change", "Edit")
-                    .accessibility_label("Edit your comment")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.change_comment(before.clone(), window, cx);
-                    }));
-                change.into_any_element()
-            }
-            false => {
-                let url = format!("{}?focusedCommentId={id}", self.url());
-                let link = Link::new("link").href(url).child("Edit in browser");
-                let link = div().id("edit-in-browser").px_1().text_xs().child(link);
-                link.test_support().into_any_element()
-            }
-        };
+        let before = comment.before();
+        let change = button("change", "Edit")
+            .accessibility_label("Edit your comment")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.change_comment(before.clone(), window, cx);
+            }));
         let gone = (comment.id.clone(), comment.raw.clone());
         let delete = button("delete", "Delete")
             .accessibility_label("Delete your comment")
@@ -537,7 +527,13 @@ impl Panel {
                         let _ = shell.update(cx, |shell, cx| shell.edit(item, change, cx));
                     }
                 };
-                confirm("Delete this comment?", "Delete", act, window, cx);
+                confirm(
+                    "Delete this comment?",
+                    ("Delete", "Cancel"),
+                    act,
+                    window,
+                    cx,
+                );
             }));
         h_flex()
             // The text of the first button lines up with the comment.
@@ -557,7 +553,7 @@ impl Panel {
         shell.is_none_or(|it| it.read(cx).is_service_space(&content.item.space_key))
     }
 
-    fn write(
+    pub(super) fn write(
         &self,
         purpose: Purpose,
         window: &mut Window,
@@ -569,6 +565,7 @@ impl Panel {
             board_area: self.board_area.clone(),
             questions: self.questions.clone(),
             item: self.item()?,
+            pictures: self.open.as_ref()?.around.clone(),
         };
         let field = cx.new(|cx| CommentEditor::new(about, purpose, window, cx));
         cx.subscribe_in(&field, window, Self::on_comment).detach();
@@ -693,9 +690,25 @@ impl Panel {
     /// Before the local copy closes.
     pub fn save_drafts(&self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        for field in open.new_comment.iter().chain(&open.changing) {
-            field.update(cx, |field, _| field.save_draft());
+        let description = open.description.iter().map(|it| &it.editor);
+        let all = open.new_comment.iter().chain(&open.changing);
+        for field in all.chain(description) {
+            field.update(cx, |field, cx| field.save_draft(cx));
         }
+    }
+
+    /// The text in the editor of the description.
+    #[cfg(test)]
+    pub(crate) fn description_text(&self, cx: &App) -> Option<String> {
+        let writing = self.open.as_ref()?.description.as_ref()?;
+        Some(writing.editor.read(cx).text(cx))
+    }
+
+    /// Whether the caret in the description is in sight.
+    #[cfg(test)]
+    pub(crate) fn sees_caret(&self, cx: &App) -> Option<bool> {
+        let writing = self.open.as_ref()?.description.as_ref()?;
+        Some(writing.editor.read(cx).sees_caret(cx))
     }
 
     /// The text in the field for a new comment, or in the one of this comment.
@@ -709,7 +722,7 @@ impl Panel {
                 before.is_some_and(|it| it.id == id)
             }),
         };
-        Some(field?.read(cx).text().to_string())
+        Some(field?.read(cx).text(cx))
     }
 
     fn on_comment(
@@ -727,6 +740,13 @@ impl Panel {
         }
         if !matches!(event, CommentEvent::Saved | CommentEvent::Left) {
             return;
+        }
+        if open
+            .description
+            .as_ref()
+            .is_some_and(|it| it.editor == *field)
+        {
+            return self.left_description(window, cx);
         }
         if !is_new && !open.changing.contains(field) {
             return;

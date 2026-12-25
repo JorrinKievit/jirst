@@ -1,32 +1,26 @@
-//! Writing a comment: a field for Markdown with buttons above it, and a list of people after `@`.
+//! Writing a comment or a description: the editor, what becomes of it, and the draft of it.
 
-use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Arc, time::Duration};
+use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
 
 use chrono::Utc;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyBinding, MouseButton, Pixels, Render, Role, ScrollHandle, SharedString,
-    Subscription, Task, WeakEntity, Window, actions, anchored,
+    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, Render, Role, SharedString, Subscription, Task, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
-    canvas,
     component::{
-        ActiveTheme, Disableable, ElementExt, Icon, Sizable, ThemeStyled, WindowExt,
+        Disableable, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
         dialog::{DialogButtonProps, DialogEntrance},
         h_flex,
-        input::{
-            Enter, Escape, IndentInline, InlineToken, InputContent, InputEvent, InputToken,
-            MoveDown, MoveUp, OutdentInline, Textarea, TextareaState,
-        },
+        notification::Notification,
         v_flex,
     },
-    deferred, div, point,
+    div,
     prelude::*,
-    px,
 };
 use jirst_core::{
-    adf::{self, Block},
+    adf,
     api::ApiError,
     ask::{Among, Questions},
     edits::{Change, Edit, EditError, EditState, Person},
@@ -35,69 +29,25 @@ use jirst_core::{
 };
 use serde_json::{Value, json};
 
-use super::{
-    LIST, ask,
-    assignee::REST,
-    markdown::{self, Tool},
-    pending::{Act, acts, is_failing, state_text, trouble},
-};
+use super::pending::{Act, acts, is_failing, state_text, trouble};
 use crate::{
     board::BoardArea,
-    editor::{is_called, only_known},
-    panel::rich_text::{Around, RichText},
+    editor::{self, Mentionable, RichText, RichTextEvent},
+    panel::rich_text::Around,
     shell::{LocalCopy, Shell},
     shortcuts,
-    theme::{ActiveRoles, focus_ring, input_background},
-    ui::{chosen, name, person, problem},
+    theme::ActiveRoles,
+    ui::{problem, wrong_control},
 };
 
-actions!(jirst, [CommentBold, CommentItalic, CommentLink]);
-
-const CONTEXT: &str = "Comment";
 /// How long after the last key a draft is saved.
 const SAVE_AFTER: Duration = Duration::from_millis(300);
-/// How many lines the field grows to by itself.
-const GROWS_TO: usize = 14;
 const BEING_SENT: &str = "This comment is on its way. Save again once Jira has it.";
 const GONE: &str = "This comment is gone. Save adds your text as a new one.";
+/// Where the draft of the description is.
+pub const DESCRIPTION: &str = "description";
 
-/// The buttons above the text: the id, the name and the icon.
-const TOOLS: [(&str, &str, IconName, Tool); 9] = [
-    ("bold", "Bold", IconName::Bold, Tool::Bold),
-    ("italic", "Italic", IconName::Italic, Tool::Italic),
-    (
-        "strike",
-        "Strikethrough",
-        IconName::Strikethrough,
-        Tool::Strike,
-    ),
-    ("code", "Code", IconName::Code, Tool::Code),
-    ("heading", "Heading", IconName::Heading3, Tool::Heading),
-    ("bullets", "Bullet list", IconName::List, Tool::Bullets),
-    (
-        "numbers",
-        "Numbered list",
-        IconName::ListOrdered,
-        Tool::Numbers,
-    ),
-    ("quote", "Quote", IconName::TextQuote, Tool::Quote),
-    ("link", "Link", IconName::Link, Tool::Link),
-];
-
-/// Call it once, when the app starts.
-pub fn init(cx: &mut App) {
-    let [bold, italic, link] = match cfg!(target_os = "macos") {
-        true => ["cmd-b", "cmd-i", "cmd-k"],
-        false => ["ctrl-b", "ctrl-i", "ctrl-k"],
-    };
-    cx.bind_keys([
-        KeyBinding::new(bold, CommentBold, Some(CONTEXT)),
-        KeyBinding::new(italic, CommentItalic, Some(CONTEXT)),
-        KeyBinding::new(link, CommentLink, Some(CONTEXT)),
-    ]);
-}
-
-/// What a comment is about, and what the field needs from the window.
+/// What a text is about, and what the editor needs from the window.
 #[derive(Clone)]
 pub struct About {
     pub shell: WeakEntity<Shell>,
@@ -105,6 +55,7 @@ pub struct About {
     pub board_area: Entity<BoardArea>,
     pub questions: Option<Arc<dyn Questions>>,
     pub item: u64,
+    pub pictures: Rc<Around>,
 }
 
 #[derive(Clone)]
@@ -114,7 +65,17 @@ pub enum Purpose {
     Change(Before),
     /// Goes with a move. The form sends it, and keeps no draft.
     Move {
-        text: String,
+        body: Option<Value>,
+    },
+    Description {
+        /// The name of the field on this site.
+        name: String,
+        required: bool,
+        /// As it was when someone started, and null when it was empty.
+        was: Value,
+        /// When that was an own change that Jira didn't have yet: what Jira had. If Jira refuses
+        /// that change, this is what there is.
+        before: Option<Value>,
     },
 }
 
@@ -141,7 +102,7 @@ pub enum CommentEvent {
     Opened,
     /// It is in the local copy.
     Saved,
-    /// Someone is done with the field, without saving.
+    /// Someone is done with it, without saving. In the form of a move: with the form.
     Left,
 }
 
@@ -153,58 +114,28 @@ pub(crate) struct CommentState {
     pub can_change: bool,
 }
 
-/// The list below an `@`.
-struct People {
-    /// Where the `@` is.
-    from: usize,
-    typed: String,
-    found: Vec<Person>,
-    note: Option<&'static str>,
-    chosen: usize,
-    scroll: ScrollHandle,
-}
-
 pub struct CommentEditor {
     about: About,
     purpose: Purpose,
-    input: Entity<TextareaState>,
-    /// The text and caret that everything below is about.
-    text: SharedString,
-    caret: usize,
-    /// The text before someone changed it.
-    start: SharedString,
-    /// What the local copy has as the draft.
-    drafted: SharedString,
+    text: Entity<RichText>,
+    /// The document before someone changed it. `None` when it was empty.
+    start: Option<Value>,
+    /// Something was typed since the draft was saved.
+    has_news: bool,
     /// An empty field for a new comment is one line until someone goes there.
     is_open: bool,
-    /// How the text will look, while someone wants to see that.
-    preview: Option<Rc<[Block]>>,
-    /// The keyboard is there while the text isn't.
-    preview_focus: FocusHandle,
-    /// How high the text was, so the preview isn't lower.
-    text_height: Rc<Cell<Pixels>>,
     problem: Option<SharedString>,
-    /// The key of the work item and who Jirst knows, once someone types an `@`.
-    known: Option<(String, Vec<Person>)>,
-    people: Option<People>,
-    /// The `@` whose list was closed.
-    dismissed: Option<usize>,
-    /// Where an `@` is and what came after it, when Jira found nobody. More letters don't help.
-    nobody: Option<(usize, String)>,
-    /// Where the list goes, in the last frame.
-    anchor: Option<Bounds<Pixels>>,
     /// Saved, so a second press does nothing.
     is_done: bool,
-    asking: Task<()>,
     saving: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<CommentEvent> for CommentEditor {}
 
 impl Focusable for CommentEditor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.input.focus_handle(cx)
+        self.text.focus_handle(cx)
     }
 }
 
@@ -216,23 +147,33 @@ pub fn place_of(id: Option<&str>) -> String {
     }
 }
 
-/// Next to the draft of a change: what the comment was. So a change that someone made elsewhere in
+/// Next to the draft of a change: what the text was. So a change that someone made elsewhere in
 /// the meantime isn't lost, also after a restart.
 const WAS: &str = ":was";
 
+/// What the text was when someone started the draft at this place. `None` without a draft.
+fn was_at(copy: &LocalCopy, item: u64, place: &str) -> Option<Value> {
+    let store = copy.store.borrow();
+    match store
+        .as_ref()?
+        .draft(item, &format!("{place}{WAS}"))
+        .ok()??
+    {
+        Draft::Document(was) => Some(was),
+        Draft::Markdown(_) => None,
+    }
+}
+
 /// The comments that someone was changing, from the drafts.
 pub fn unfinished(copy: &LocalCopy, item: u64) -> Vec<Before> {
-    let store = copy.store.borrow();
-    let Some(store) = store.as_ref() else {
-        return Vec::new();
+    let places = {
+        let store = copy.store.borrow();
+        let places = store.as_ref().map(|store| store.draft_places(item));
+        places.and_then(Result::ok).unwrap_or_default()
     };
-    let places = store.draft_places(item).unwrap_or_default();
     let all = places.iter().filter_map(|place| {
         let id = place.strip_prefix("comment:")?;
-        let was = store.draft(item, &format!("{place}{WAS}")).ok()??;
-        let Draft::Document(was) = was else {
-            return None;
-        };
+        let was = was_at(copy, item, place)?;
         Some(Before {
             id: id.into(),
             body: was["body"].clone(),
@@ -244,19 +185,51 @@ pub fn unfinished(copy: &LocalCopy, item: u64) -> Vec<Before> {
     all.collect()
 }
 
-/// Asks before something goes that can't come back.
+/// What the description was when someone started to change it. `None` when nobody did.
+pub fn unfinished_description(copy: &LocalCopy, item: u64) -> Option<Value> {
+    Some(was_at(copy, item, DESCRIPTION)?["body"].take())
+}
+
+/// The words of a description that isn't saved.
+pub fn unsaved_words(copy: &LocalCopy, item: u64) -> String {
+    let store = copy.store.borrow();
+    let draft = store
+        .as_ref()
+        .and_then(|it| it.draft(item, DESCRIPTION).ok()?);
+    match draft {
+        Some(Draft::Document(document)) => adf::plain(&document),
+        Some(Draft::Markdown(text)) => text,
+        None => String::new(),
+    }
+}
+
+pub fn forget_description(copy: &LocalCopy, item: u64) {
+    if let Some(store) = copy.store.borrow_mut().as_mut() {
+        for place in [DESCRIPTION.into(), format!("{DESCRIPTION}{WAS}")] {
+            // Without it, the draft is only offered again.
+            let _ = store.set_draft(item, &place, None);
+        }
+    }
+}
+
+/// The buttons under a question about losing text. "Cancel" could mean either.
+pub const DISCARD: (&str, &str) = ("Discard", "Keep editing");
+const MISSING: &str = "Fill this in";
+
+/// Asks before something goes that can't come back. With the words for yes and no.
 pub fn confirm(
     title: &'static str,
-    yes: &'static str,
+    (yes, no): (&'static str, &'static str),
     act: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let act = Rc::new(act);
+    let act = std::rc::Rc::new(act);
     window.open_alert_dialog(cx, move |dialog, _, cx| {
         let act = act.clone();
         let buttons = DialogButtonProps::default()
             .ok_text(yes)
+            .cancel_text(no)
             .ok_variant(ButtonVariant::Danger);
         dialog
             .bg(cx.roles().menu)
@@ -292,89 +265,130 @@ impl CommentEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> CommentEditor {
-        let start: SharedString = match &purpose {
-            Purpose::New => "".into(),
-            Purpose::Change(before) => {
-                let text = adf::to_markdown(&before.body);
-                text.unwrap_or_else(|| adf::plain(&before.body)).into()
-            }
-            Purpose::Move { text } => text.clone().into(),
+        let start = match &purpose {
+            Purpose::New => None,
+            Purpose::Change(before) => Some(before.body.clone()),
+            Purpose::Move { body } => body.clone(),
+            Purpose::Description { was, .. } => Some(was.clone()),
         };
-        let draft = match &purpose {
-            Purpose::New => Some(place_of(None)),
-            Purpose::Change(before) => Some(place_of(Some(&before.id))),
-            Purpose::Move { .. } => None,
-        };
-        let draft = draft.and_then(|place| {
+        let draft = place(&purpose).and_then(|place| {
             let store = about.copy.store.borrow();
-            match store.as_ref()?.draft(about.item, &place).ok()?? {
-                Draft::Markdown(text) => Some(SharedString::from(text)),
-                Draft::Document(document) => adf::to_markdown(&document).map(Into::into),
-            }
+            Some(match store.as_ref()?.draft(about.item, &place).ok()?? {
+                // From before there was an editor.
+                Draft::Markdown(text) => adf::from_markdown(&text),
+                Draft::Document(document) => document,
+            })
         });
-        let text = draft.unwrap_or_else(|| start.clone());
-        let is_open = !matches!(purpose, Purpose::New) || !text.is_empty();
+        let is_open = !matches!(purpose, Purpose::New) || draft.is_some();
+        let name = match &purpose {
+            Purpose::New => "Add a comment",
+            Purpose::Change(_) => "Change your comment",
+            Purpose::Move { .. } => "Comment",
+            Purpose::Description { .. } => "Description",
+        };
         let hint = match &purpose {
             Purpose::New => "Add a comment…",
-            _ => "",
+            _ => "Type / to insert something",
         };
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(if is_open { 3 } else { 1 }, GROWS_TO)
-                .placeholder(hint)
-                .default_value(text.clone())
+        let item = {
+            let store = about.copy.store.borrow();
+            store.as_ref().and_then(|it| it.key_of(about.item).ok()?)
+        };
+        let looks = editor::About {
+            name: name.into(),
+            hint: hint.into(),
+            pictures: about.pictures.clone(),
+            item,
+            grows: true,
+            ..editor::About::default()
+        };
+        // As the editor writes it, so what someone didn't touch is the same for sure.
+        let start = jirst_core::editor::Editor::new(start.as_ref()).document();
+        let first = draft.or_else(|| start.clone());
+        let text = cx.new(|cx| {
+            let mut text = RichText::new(first.as_ref(), looks, window, cx);
+            text.set_small(!is_open, cx);
+            text
         });
-        let following = cx.observe_in(&input, window, |this, _, _, cx| this.follow(cx));
-        let events = cx.subscribe(&input, |this: &mut Self, _, event, cx| match event {
-            InputEvent::Focus => this.open(cx),
-            InputEvent::Blur => {
-                this.close_people(cx);
-                this.save_draft();
+        let events = cx.subscribe_in(&text, window, |this, _, event, window, cx| match event {
+            RichTextEvent::Changed => this.changed(cx),
+            RichTextEvent::Save => this.save(window, cx),
+            RichTextEvent::Leave => this.leave(window, cx),
+            // ponytail: B31 uploads these.
+            RichTextEvent::Files(_) | RichTextEvent::Picture(_) => {
+                let _ = this.about.shell.update(cx, |shell, cx| {
+                    let text = "Jirst can't add files or pictures here yet";
+                    shell.notify(Notification::info(text), cx);
+                });
             }
-            _ => {}
         });
-        let closing = cx.on_release(|this, _| this.save_draft());
+        let focus = text.focus_handle(cx);
+        let coming = cx.on_focus(&focus, window, |this, _, cx| this.set_open(true, cx));
+        let going = cx.on_blur(&focus, window, |this, _, cx| this.save_draft(cx));
+        let closing = cx.on_release(|this, cx| this.save_draft(cx));
         let mut editor = CommentEditor {
             about,
             purpose,
-            input,
-            drafted: text.clone(),
             text,
-            caret: 0,
             start,
+            has_news: false,
             is_open,
-            preview: None,
-            preview_focus: cx.focus_handle().tab_stop(true),
-            text_height: Rc::default(),
             problem: None,
-            known: None,
-            people: None,
-            dismissed: None,
-            nobody: None,
-            anchor: None,
             is_done: false,
-            asking: Task::ready(()),
             saving: Task::ready(()),
-            _subscriptions: [following, events, closing],
+            _subscriptions: [events, coming, going, closing],
         };
-        editor.show_mentions(cx);
+        if is_open {
+            editor.find_people(cx);
+        }
         editor
     }
 
-    /// `None` when there is nothing to say.
-    pub fn body(&self) -> Option<Value> {
-        let text = self.text.trim();
-        (!text.is_empty()).then(|| adf::from_markdown(text))
+    /// Who can be mentioned. Looking them up takes a moment, so not before someone writes.
+    fn find_people(&mut self, cx: &mut Context<Self>) {
+        let item = {
+            let store = self.about.copy.store.borrow();
+            store.as_ref().and_then(|store| {
+                let key = store.key_of(self.about.item).ok()??;
+                store.work_item(&key).ok()?
+            })
+        };
+        let Some(item) = item else { return };
+        let (questions, key) = (self.about.questions.clone(), item.key.clone());
+        let people = Mentionable {
+            known: known_people(&item, self.about.board_area.read(cx)).into(),
+            find: Arc::new(move |typed| {
+                let questions = questions.as_ref().ok_or(ApiError::Offline)?;
+                questions.mentionable(Among::Item(&key), typed)
+            }),
+        };
+        self.text.update(cx, |text, _| text.set_people(people));
     }
 
-    /// Whether someone typed something that isn't anywhere else.
-    pub fn is_changed(&self) -> bool {
-        self.text != self.start
+    /// `None` when there is nothing to say.
+    pub fn body(&self, cx: &App) -> Option<Value> {
+        let text = self.text.read(cx);
+        (!text.is_empty()).then(|| text.document())?
+    }
+
+    /// Whether someone wrote something that isn't anywhere else.
+    pub fn is_changed(&self, cx: &App) -> bool {
+        match (self.text.read(cx).document(), &self.start) {
+            (Some(now), Some(start)) => !adf::same(&now, start),
+            (now, start) => now.is_some() != start.is_some(),
+        }
+    }
+
+    /// As Markdown, which is short.
+    #[cfg(test)]
+    pub fn text(&self, cx: &App) -> String {
+        let document = self.text.read(cx).document().unwrap_or_default();
+        adf::to_markdown(&document).unwrap_or_else(|| adf::plain(&document))
     }
 
     #[cfg(test)]
-    pub fn text(&self) -> &str {
-        &self.text
+    pub fn sees_caret(&self, cx: &App) -> bool {
+        self.text.read(cx).sees_caret()
     }
 
     /// The comment that this changes.
@@ -383,6 +397,28 @@ impl CommentEditor {
             Purpose::Change(before) => Some(before),
             _ => None,
         }
+    }
+
+    /// The description is this now, and `unsent` was there before an own change that is still on
+    /// its way. `false` when someone else made it so.
+    pub fn follow(&mut self, now: &Value, unsent: Option<Value>, cx: &mut Context<Self>) -> bool {
+        let Purpose::Description { was, before, .. } = &mut self.purpose else {
+            return true;
+        };
+        if adf::same(was, now) {
+            // Nothing once Jira has it: whoever puts the old text back then is someone else.
+            *before = unsent;
+            return true;
+        }
+        if !before.as_ref().is_some_and(|it| adf::same(it, now)) {
+            return false;
+        }
+        // Jira refused the change that someone went on from, or they took it back.
+        (*was, *before) = (now.clone(), None);
+        self.start = jirst_core::editor::Editor::new(Some(now)).document();
+        self.has_news = true;
+        self.save_draft(cx);
+        true
     }
 
     /// The comment got its id in Jira, or it is gone.
@@ -399,342 +435,103 @@ impl CommentEditor {
             self.write_draft(&place_of(Some(&old.id)), None);
         }
         // What is next to the draft changes too.
-        if self.is_changed() {
-            self.drafted = self.start.clone();
-            self.save_draft();
+        if self.is_changed(cx) {
+            self.has_news = true;
+            self.save_draft(cx);
         }
         cx.notify();
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.preview = None;
-        self.open(cx);
-        // A click on a button that goes away would take the keyboard along.
-        let input = self.input.focus_handle(cx);
-        input.focus(window, cx);
-        let end = self.text.len();
-        if self.caret == 0 {
-            self.input
-                .update(cx, |input, cx| input.set_selected_range(end..end, cx));
-        }
+        self.set_open(true, cx);
+        self.text
+            .update(cx, |text, cx| text.go_on_writing(window, cx));
     }
 
     /// Makes room for more than one line, and shows the buttons.
-    fn open(&mut self, cx: &mut Context<Self>) {
-        self.set_open(true, cx);
-    }
-
     fn set_open(&mut self, is_open: bool, cx: &mut Context<Self>) {
-        if self.is_open != is_open {
-            self.is_open = is_open;
-            let least = if is_open { 3 } else { 1 };
-            self.input
-                .update(cx, |input, cx| input.set_auto_grow(least, GROWS_TO, cx));
-            if is_open {
-                cx.emit(CommentEvent::Opened);
-            }
-            cx.notify();
+        if self.is_open == is_open {
+            return;
         }
+        self.is_open = is_open;
+        if is_open {
+            self.find_people(cx);
+        }
+        self.text
+            .update(cx, |text, cx| text.set_small(!is_open, cx));
+        if is_open {
+            cx.emit(CommentEvent::Opened);
+        }
+        cx.notify();
     }
 
     // The draft.
 
-    fn write_draft(&self, place: &str, text: Option<&str>) {
+    fn write_draft(&self, place: &str, document: Option<Value>) {
         let mut store = self.about.copy.store.borrow_mut();
         let Some(store) = store.as_mut() else { return };
         let item = self.about.item;
-        let was = self.before().map(|before| {
-            Draft::Document(json!({
+        let was = match &self.purpose {
+            Purpose::Change(before) => Some(json!({
                 "body": before.body,
                 "only_for": before.only_for.as_deref(),
                 "others": before.others,
-            }))
-        });
-        let was = was.filter(|_| text.is_some());
-        let text = text.map(|text| Draft::Markdown(text.into()));
+            })),
+            Purpose::Description { was, .. } => Some(json!({"body": was})),
+            Purpose::New | Purpose::Move { .. } => None,
+        };
         // Without it, the text is still in the field.
-        if self.before().is_some() {
+        if let Some(was) = was {
+            let was = document.is_some().then_some(Draft::Document(was));
             let _ = store.set_draft(item, &format!("{place}{WAS}"), was.as_ref());
         }
-        let _ = store.set_draft(item, place, text.as_ref());
+        let draft = document.map(Draft::Document);
+        let _ = store.set_draft(item, place, draft.as_ref());
     }
 
     /// Without waiting until someone stops typing.
-    pub fn save_draft(&mut self) {
+    pub fn save_draft(&mut self, cx: &App) {
         self.saving = Task::ready(());
-        if self.text == self.drafted || matches!(self.purpose, Purpose::Move { .. }) {
+        let Some(place) = place(&self.purpose) else {
+            return;
+        };
+        if self.is_done || !std::mem::take(&mut self.has_news) {
             return;
         }
-        let place = place_of(self.before().map(|it| &*it.id));
-        let has_draft = self.is_changed() && !self.text.trim().is_empty();
-        self.write_draft(&place, has_draft.then_some(&*self.text));
-        self.drafted = self.text.clone();
+        let document = match (&self.purpose, self.body(cx)) {
+            _ if !self.is_changed(cx) => None,
+            // An empty description is something to save too.
+            (Purpose::Description { .. }, None) => Some(Value::Null),
+            (_, body) => body,
+        };
+        self.write_draft(&place, document);
     }
 
     /// Jira gave a new work item its real id. Its drafts in the local copy moved along, except one
     /// that was saved in the meantime.
-    pub fn is_real(&mut self, id: u64) {
+    pub fn is_real(&mut self, id: u64, cx: &App) {
         self.about.item = id;
-        self.drafted = self.start.clone();
-        self.save_draft();
+        self.has_news |= self.is_changed(cx);
+        self.save_draft(cx);
     }
 
     fn forget_draft(&mut self) {
-        self.saving = Task::ready(());
-        if !matches!(self.purpose, Purpose::Move { .. }) {
-            self.write_draft(&place_of(self.before().map(|it| &*it.id)), None);
-            self.drafted = self.text.clone();
+        (self.saving, self.has_news) = (Task::ready(()), false);
+        if let Some(place) = place(&self.purpose) {
+            self.write_draft(&place, None);
         }
     }
 
-    // The text.
-
-    /// The input says only that something about it changed.
-    fn follow(&mut self, cx: &mut Context<Self>) {
-        let input = self.input.read(cx);
-        let (text, caret) = (input.value(), input.cursor());
-        let is_composing = input.is_composing();
-        if text == self.text {
-            if caret != self.caret {
-                self.caret = caret;
-                let from = markdown::mention_before(&self.text, caret);
-                if self.people.as_ref().map(|it| it.from) != from {
-                    self.close_people(cx);
-                }
-                cx.notify();
-            }
-            return;
-        }
-        (self.text, self.caret) = (text, caret);
+    fn changed(&mut self, cx: &mut Context<Self>) {
         self.problem = None;
-        self.show_mentions(cx);
-        // An input method shows a list of its own.
-        if is_composing {
-            self.close_people(cx);
-        } else {
-            self.find_people(cx);
-        }
+        self.has_news = true;
         if !matches!(self.purpose, Purpose::Move { .. }) {
             self.saving = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SAVE_AFTER).await;
-                let _ = this.update(cx, |this, _| this.save_draft());
+                let _ = this.update(cx, |this, cx| this.save_draft(cx));
             });
         }
         cx.emit(CommentEvent::Changed);
-        cx.notify();
-    }
-
-    /// Makes one piece with a name of every mention.
-    fn show_mentions(&mut self, cx: &mut Context<Self>) {
-        let mut content = InputContent::new(self.text.clone());
-        for mention in markdown::mentions(&self.text) {
-            let part = self.text[mention.range.clone()].to_string();
-            let token = InlineToken::new(mention.id, part).with_label(mention.name);
-            // What can't be shown as one piece stays Markdown.
-            if let Ok(more) = content.clone().with_token(mention.range, token) {
-                content = more;
-            }
-        }
-        self.input.update(cx, |input, cx| {
-            // Not while the caret is in one, such as halfway typing it.
-            let _ = input.set_tokens(content, cx);
-        });
-    }
-
-    fn use_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
-        self.preview = None;
-        self.input.focus_handle(cx).focus(window, cx);
-        self.input.update(cx, |input, cx| {
-            let edited = markdown::apply(tool, &input.value(), input.selected_range());
-            input.set_selected_range(edited.range, cx);
-            input.replace(edited.text, window, cx);
-            input.set_selected_range(edited.select, cx);
-        });
-        cx.notify();
-    }
-
-    fn start_mention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.preview = None;
-        self.dismissed = None;
-        self.input.focus_handle(cx).focus(window, cx);
-        self.input.update(cx, |input, cx| {
-            // After what is selected, not in its place.
-            let end = input.selected_range().end;
-            input.set_selected_range(end..end, cx);
-            let text = input.value();
-            let before = text[..end].chars().next_back();
-            let is_free = before.is_none_or(char::is_whitespace);
-            input.replace(if is_free { "@" } else { " @" }, window, cx);
-        });
-    }
-
-    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_people(cx);
-        match self.preview.take() {
-            Some(_) => self.input.focus_handle(cx).focus(window, cx),
-            None => {
-                let body = self.body().unwrap_or_default();
-                self.preview = Some(adf::read(&body).into());
-                // Letters are shortcuts for what is around the field.
-                self.preview_focus.focus(window, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    // Mentions.
-
-    fn close_people(&mut self, cx: &mut Context<Self>) {
-        self.asking = Task::ready(());
-        if self.people.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    fn load_known(&mut self, cx: &App) -> Option<&(String, Vec<Person>)> {
-        if self.known.is_none() {
-            let store = self.about.copy.store.borrow();
-            let store = store.as_ref()?;
-            let key = store.key_of(self.about.item).ok()??;
-            let item = store.work_item(&key).ok()??;
-            let people = known_people(&item, self.about.board_area.read(cx));
-            self.known = Some((key, people));
-        }
-        self.known.as_ref()
-    }
-
-    fn find_people(&mut self, cx: &mut Context<Self>) {
-        let was = self.people.take();
-        self.asking = Task::ready(());
-        let Some(from) = markdown::mention_before(&self.text, self.caret) else {
-            (self.dismissed, self.nobody) = (None, None);
-            return;
-        };
-        if self.dismissed == Some(from) {
-            return;
-        }
-        let typed = self.text[from + 1..self.caret].trim().to_lowercase();
-        let Some((key, known)) = self.load_known(cx) else {
-            return;
-        };
-        let key = key.clone();
-        let fits = |it: &&Person| is_called(it, &typed);
-        let mut found: Vec<Person> = known.iter().filter(fits).cloned().collect();
-        // Those of the last answer stay, until there is a new one.
-        for person in was.iter().filter(|it| it.from == from).flat_map(|it| {
-            let people = it.found.iter();
-            people.filter(fits)
-        }) {
-            if !found.iter().any(|it| it.id == person.id) {
-                found.push(person.clone());
-            }
-        }
-        let is_nobody = self
-            .nobody
-            .as_ref()
-            .is_some_and(|(at, text)| *at == from && typed.starts_with(text));
-        // Jira gives nobody for nothing.
-        let asks = !typed.is_empty() && !is_nobody;
-        // Someone who writes "@home is where" isn't looking for anybody.
-        let is_name = !found.is_empty() || !typed.contains(char::is_whitespace);
-        self.people = Some(People {
-            from,
-            note: match asks {
-                true => is_name.then_some("Looking in Jira…"),
-                false => (found.is_empty() && is_name).then_some("Nobody found"),
-            },
-            typed: typed.clone(),
-            found,
-            chosen: 0,
-            scroll: ScrollHandle::new(),
-        });
-        if !asks {
-            return;
-        }
-        let questions = self.about.questions.clone();
-        self.asking = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(REST).await;
-            let question = move |jira: &dyn Questions| jira.mentionable(Among::Item(&key), &typed);
-            let Ok(asking) = this.update(cx, |_, cx| ask(questions, question, cx)) else {
-                return;
-            };
-            let answer = asking.await;
-            let _ = this.update(cx, |this, cx| this.answered(answer, cx));
-        });
-    }
-
-    /// A new question takes the place of the task of the last one, so this is about what is typed.
-    fn answered(&mut self, answer: Result<Vec<Person>, ApiError>, cx: &mut Context<Self>) {
-        let Some(people) = &mut self.people else {
-            return;
-        };
-        let is_name = !people.typed.contains(char::is_whitespace);
-        match answer {
-            Ok(more) => {
-                // Below those that are there, so nothing moves under the pointer.
-                for person in more {
-                    match people.found.iter_mut().find(|it| it.id == person.id) {
-                        // The local copy doesn't have these.
-                        Some(known) => known.email = person.email.or(known.email.take()),
-                        None => people.found.push(person),
-                    }
-                }
-                let is_nobody = people.found.is_empty();
-                people.note = (is_nobody && is_name).then_some("Nobody found");
-                self.nobody = is_nobody.then(|| (people.from, people.typed.clone()));
-            }
-            Err(error) => {
-                let shows = is_name || !people.found.is_empty();
-                people.note = shows.then(|| only_known(&error));
-            }
-        }
-        cx.notify();
-    }
-
-    /// The list, when there is something to see in it.
-    fn list(&self) -> Option<&People> {
-        let people = self.people.as_ref();
-        people.filter(|it| !it.found.is_empty() || it.note.is_some())
-    }
-
-    fn pick(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(people) = self.people.take() else {
-            return;
-        };
-        self.asking = Task::ready(());
-        let Some(person) = people.found.get(at) else {
-            return;
-        };
-        let text = markdown::mention(person);
-        let range = people.from..self.caret;
-        let has_space = self.text[self.caret..].starts_with(char::is_whitespace);
-        let token = InlineToken::new(person.id.clone(), text.clone())
-            .with_label(format!("@{}", person.name));
-        self.input.update(cx, |input, cx| {
-            input.begin_undo_group();
-            let is_one = input.replace_range_with_token(range.clone(), token, window, cx);
-            if is_one.is_err() {
-                input.set_selected_range(range, cx);
-                input.replace(text, window, cx);
-            }
-            if !has_space {
-                input.insert(" ", window, cx);
-            }
-            input.end_undo_group();
-        });
-        cx.notify();
-    }
-
-    /// Up or down in the list. Without one the caret moves.
-    fn step(&mut self, down: bool, cx: &mut Context<Self>) {
-        let Some(people) = self.people.as_mut().filter(|it| !it.found.is_empty()) else {
-            return;
-        };
-        cx.stop_propagation();
-        let count = people.found.len();
-        let step = if down { 1 } else { count - 1 };
-        people.chosen = (people.chosen + step) % count;
-        people.scroll.scroll_to_item(people.chosen);
         cx.notify();
     }
 
@@ -746,18 +543,28 @@ impl CommentEditor {
         before.only_for.as_ref()
     }
 
-    fn can_save(&self) -> bool {
-        !self.is_done && !self.text.trim().is_empty() && self.was_only_for().is_none()
+    /// Someone can empty a description, but a comment has to say something.
+    fn can_save(&self, cx: &App) -> bool {
+        let is_description = matches!(self.purpose, Purpose::Description { .. });
+        let has_text = is_description || !self.text.read(cx).is_empty();
+        !self.is_done && has_text && self.was_only_for().is_none()
     }
 
-    pub fn save(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.purpose, Purpose::Move { .. }) {
             return cx.emit(CommentEvent::Send);
         }
-        if !self.can_save() {
+        if !self.can_save(cx) {
             return;
         }
-        // The panel shows the comment right away, and looks at this one while it does.
+        if matches!(self.purpose, Purpose::Description { required: true, .. })
+            && self.text.read(cx).is_empty()
+        {
+            self.problem = Some(MISSING.into());
+            self.text.focus_handle(cx).focus(window, cx);
+            return cx.notify();
+        }
+        // The panel shows the text right away, and looks at this one while it does.
         let this = cx.entity();
         let window = self
             .about
@@ -765,33 +572,35 @@ impl CommentEditor {
             .read_with(cx, |shell, _| shell.window_handle());
         let Ok(window) = window else { return };
         cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, cx| {
-                CommentEditor::save_now(&this, window, cx);
-            });
+            let _ = window.update(cx, |_, _, cx| CommentEditor::save_now(&this, cx));
         });
     }
 
-    fn save_now(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
+    fn save_now(this: &Entity<Self>, cx: &mut App) {
         let editor = this.read(cx);
-        let Some(body) = editor.body().filter(|_| editor.can_save()) else {
+        if !editor.can_save(cx) {
             return;
-        };
+        }
+        let body = editor.body(cx).unwrap_or_default();
+        let is_changed = editor.is_changed(cx);
         let change = match &editor.purpose {
-            Purpose::Change(before) if !before.is_gone => {
-                editor.is_changed().then(|| Change::EditComment {
-                    id: before.id.clone(),
-                    from: before.body.clone(),
-                    to: body,
-                })
-            }
+            Purpose::Change(before) if !before.is_gone => is_changed.then(|| Change::EditComment {
+                id: before.id.clone(),
+                from: before.body.clone(),
+                to: body,
+            }),
+            Purpose::Description { name, was, .. } => is_changed.then(|| Change::Field {
+                field: DESCRIPTION.into(),
+                name: name.clone(),
+                from: was.clone(),
+                to: body,
+            }),
             _ => Some(Change::AddComment { body }),
         };
         let (shell, item) = (editor.about.shell.clone(), editor.about.item);
-        let place = place_of(editor.before().map(|it| &*it.id));
+        let place = place(&editor.purpose).unwrap_or_default();
         let saved = match change {
-            Some(change) => {
-                shell.update(cx, |shell, cx| shell.save_comment(item, change, &place, cx))
-            }
+            Some(change) => shell.update(cx, |shell, cx| shell.save_text(item, change, &place, cx)),
             None => Ok(Ok(())),
         };
         // The main window is closed.
@@ -800,9 +609,7 @@ impl CommentEditor {
             Ok(()) => {
                 this.forget_draft();
                 match this.purpose {
-                    Purpose::New => {
-                        this.empty(window, cx);
-                    }
+                    Purpose::New => this.empty(cx),
                     _ => this.is_done = true,
                 }
                 cx.emit(CommentEvent::Saved);
@@ -816,67 +623,46 @@ impl CommentEditor {
 
     /// "Cancel". Escape keeps the text of a new comment.
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.preview = None;
-        self.close_people(cx);
-        if self.before().is_some() || self.text.trim().is_empty() {
-            self.leave(window, cx);
-            return;
+        if !matches!(self.purpose, Purpose::New) || self.text.read(cx).is_empty() {
+            return self.leave(window, cx);
         }
         let this = cx.weak_entity();
-        let discard = move |window: &mut Window, cx: &mut App| {
+        let discard = move |_: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
-                this.empty(window, cx);
+                this.empty(cx);
                 this.forget_draft();
                 cx.emit(CommentEvent::Left);
             });
         };
-        confirm("Discard your comment?", "Discard", discard, window, cx);
+        confirm("Discard your comment?", DISCARD, discard, window, cx);
     }
 
-    /// Escape. `false` when it's for what is around the field.
-    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.list().is_some() {
-            self.dismissed = self.people.as_ref().map(|it| it.from);
-            self.close_people(cx);
-            return true;
-        }
-        if self.preview.is_some() {
-            self.toggle_preview(window, cx);
-            return true;
-        }
+    /// Ready for the next new comment.
+    fn empty(&mut self, cx: &mut Context<Self>) {
+        self.text.update(cx, |text, cx| text.clear(cx));
+        self.set_open(false, cx);
+    }
+
+    /// Escape.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.purpose {
-            Purpose::Move { .. } => return false,
+            Purpose::Move { .. } => cx.emit(CommentEvent::Left),
             Purpose::New => {
-                self.save_draft();
-                if self.text.trim().is_empty() {
+                self.save_draft(cx);
+                if self.text.read(cx).is_empty() {
                     self.set_open(false, cx);
                 }
                 cx.emit(CommentEvent::Left);
             }
-            Purpose::Change(_) if self.is_changed() => {
+            Purpose::Change(_) | Purpose::Description { .. } if self.is_changed(cx) => {
                 let this = cx.weak_entity();
                 let discard = move |_: &mut Window, cx: &mut App| {
                     let _ = this.update(cx, |this, cx| this.discard(cx));
                 };
-                confirm("Discard your changes?", "Discard", discard, window, cx);
+                confirm("Discard your changes?", DISCARD, discard, window, cx);
             }
-            Purpose::Change(_) => self.discard(cx),
+            Purpose::Change(_) | Purpose::Description { .. } => self.discard(cx),
         }
-        true
-    }
-
-    /// Ready for the next new comment.
-    fn empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.preview = None;
-        // The input tells it later, and a second press can come before that.
-        self.text = "".into();
-        self.drafted = "".into();
-        self.caret = 0;
-        (self.dismissed, self.nobody) = (None, None);
-        self.close_people(cx);
-        self.input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.set_open(false, cx);
     }
 
     fn discard(&mut self, cx: &mut Context<Self>) {
@@ -884,226 +670,26 @@ impl CommentEditor {
         self.is_done = true;
         cx.emit(CommentEvent::Left);
     }
+}
 
-    // How it looks.
-
-    /// Where the list goes follows the text of this frame.
-    fn after_text(this: &WeakEntity<Self>, window: &mut Window, cx: &mut App) {
-        let Some(this) = this.upgrade() else { return };
-        let editor = this.read(cx);
-        let anchor = editor.list().and_then(|people| {
-            let from = people.from;
-            editor.input.read(cx).range_to_bounds(&(from..from))
-        });
-        if anchor.is_some() && anchor != editor.anchor {
-            window.on_next_frame(move |_, cx| {
-                this.update(cx, |this, cx| {
-                    this.anchor = anchor;
-                    cx.notify();
-                });
-            });
-        }
-    }
-
-    fn draw_people(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let people = self.list()?;
-        let anchor = self.anchor?;
-        let roles = cx.roles();
-        let rows = people.found.iter().enumerate().map(|(at, it)| {
-            let is_chosen = at == people.chosen;
-            let mut others = people.found.iter();
-            let is_double = others.any(|other| other.name == it.name && other.id != it.id);
-            let email = it.email.clone().filter(|_| is_double);
-            let label = match &email {
-                Some(email) => format!("{}, {email}", it.name),
-                None => it.name.clone(),
-            };
-            h_flex()
-                .id(("mention", at))
-                .role(Role::ListBoxOption)
-                .aria_label(label)
-                .aria_selected(is_chosen)
-                .when(is_chosen, |row| {
-                    row.bg(roles.selected).aria_active_descendant()
-                })
-                .min_h_8()
-                .px_2()
-                .gap_2()
-                .flex_shrink_0()
-                .rounded(cx.theme().radius)
-                .cursor_pointer()
-                // A list that opens under a mouse that lies still doesn't change.
-                .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                    if let Some(people) = &mut this.people
-                        && people.chosen != at
-                    {
-                        people.chosen = at;
-                        cx.notify();
-                    }
-                }))
-                .child(person(Some(it.name.clone().into()), cx))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(name("mentioned", it.name.clone()))
-                        .children(email.map(|email| {
-                            let small = div().text_xs().text_color(roles.text_muted);
-                            small.child(name("email", email))
-                        })),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.pick(at, window, cx)))
-                .test_support()
-        });
-        let rows: Vec<_> = rows.collect();
-        let has_rows = !rows.is_empty();
-        let list = v_flex()
-            .id("mentions")
-            .role(Role::ListBox)
-            .aria_label("People to mention")
-            .max_h(px(280.))
-            .p_1()
-            .overflow_y_scroll()
-            .track_scroll(&people.scroll)
-            .children(rows)
-            .test_support();
-        let list = v_flex()
-            .occlude()
-            .popover_style(cx)
-            .w(LIST)
-            .text_sm()
-            // The focus stays in the text.
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .when(has_rows, |all| all.child(list))
-            .children(people.note.map(|text| super::note(text, cx)));
-        let list = anchored()
-            .attach(anchor, gpui_kit::Anchor::BottomLeft)
-            .offset(point(px(0.), px(4.)))
-            .snap_to_window_with_margin(px(8.))
-            .child(list);
-        Some(deferred(list).with_priority(1).into_any_element())
-    }
-
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let tools = TOOLS.map(|(id, name, icon, tool)| {
-            let button = Button::new(id).ghost().small().icon(icon);
-            let button = match tool {
-                Tool::Bold => button.tooltip_with_action(name, &CommentBold, Some(CONTEXT)),
-                Tool::Italic => button.tooltip_with_action(name, &CommentItalic, Some(CONTEXT)),
-                Tool::Link => button.tooltip_with_action(name, &CommentLink, Some(CONTEXT)),
-                _ => button.tooltip(name),
-            };
-            button
-                .accessibility_label(name)
-                .on_click(cx.listener(move |this, _, window, cx| this.use_tool(tool, window, cx)))
-        });
-        let mention = Button::new("mention-someone")
-            .ghost()
-            .small()
-            .icon(IconName::AtSign)
-            .tooltip("Mention someone (@)")
-            .accessibility_label("Mention someone")
-            .on_click(cx.listener(|this, _, window, cx| this.start_mention(window, cx)));
-        let is_on = self.preview.is_some();
-        let preview = chosen(Button::new("preview"), is_on, cx)
-            .toggled(is_on)
-            .ghost()
-            .small()
-            .icon(IconName::Eye)
-            .tooltip("Preview")
-            .accessibility_label("Preview")
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)));
-        h_flex()
-            .id("comment-toolbar")
-            .role(Role::Toolbar)
-            .aria_label("Formatting")
-            .flex_wrap()
-            .gap_0p5()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.roles().line)
-            .children(tools)
-            .child(mention)
-            .child(div().flex_1())
-            .child(preview)
+/// Where its draft is. `None` when it has none.
+fn place(purpose: &Purpose) -> Option<String> {
+    match purpose {
+        Purpose::New => Some(place_of(None)),
+        Purpose::Change(before) => Some(place_of(Some(&before.id))),
+        Purpose::Move { .. } => None,
+        Purpose::Description { .. } => Some(DESCRIPTION.into()),
     }
 }
 
 impl Render for CommentEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let roles = cx.roles();
-        let is_focused = self.input.focus_handle(cx).is_focused(window)
-            || (self.preview.is_some() && self.preview_focus.is_focused(window));
-        let (id, label): (SharedString, &str) = match &self.purpose {
-            Purpose::New => ("write-comment".into(), "Add a comment"),
-            Purpose::Change(it) => (
-                format!("change-comment-{}", it.id).into(),
-                "Change your comment",
-            ),
-            Purpose::Move { .. } => ("comment-with-move".into(), "Comment"),
+        let id: SharedString = match &self.purpose {
+            Purpose::New => "write-comment".into(),
+            Purpose::Change(it) => format!("change-comment-{}", it.id).into(),
+            Purpose::Move { .. } => "comment-with-move".into(),
+            Purpose::Description { .. } => "write-description".into(),
         };
-        // The focus is in the text, so only its name can tell who is chosen.
-        let label = match self
-            .list()
-            .and_then(|it| Some((it, it.found.get(it.chosen)?)))
-        {
-            Some((people, who)) => {
-                let (at, count) = (people.chosen + 1, people.found.len());
-                format!("{label}. {}, {at} of {count}", who.name)
-            }
-            None => label.into(),
-        };
-        let this = cx.weak_entity();
-        let after = canvas(
-            |_, _, _| (),
-            move |_, (), window, cx| CommentEditor::after_text(&this, window, cx),
-        );
-        let text = match &self.preview {
-            Some(blocks) => div()
-                .id("preview-of-comment")
-                // The keys of the text, such as Escape and Ctrl+Enter, and no shortcuts.
-                .key_context("Input")
-                .track_focus(&self.preview_focus)
-                .role(Role::Group)
-                .aria_label("Preview")
-                .min_h(self.text_height.get())
-                // As in the input.
-                .px(px(10.))
-                .py_2()
-                .map(|it| match blocks.is_empty() {
-                    true => it
-                        .text_sm()
-                        .text_color(roles.text_muted)
-                        .child("Nothing to show yet"),
-                    false => {
-                        let around = Rc::new(Around::default());
-                        it.child(RichText::new("comment-preview", blocks.clone(), around))
-                    }
-                })
-                .into_any_element(),
-            None => {
-                let height = self.text_height.clone();
-                let text = Textarea::new(&self.input)
-                    .appearance(false)
-                    .aria_label(label)
-                    // As a mention looks once it is saved.
-                    .token(|token, _, cx| {
-                        let back = cx.roles().hover;
-                        InputToken::new(token)
-                            .when(!token.is_selected(), |it| it.bg(back).border_color(back))
-                    })
-                    .text_sm();
-                div()
-                    .on_prepaint(move |bounds, _, _| height.set(bounds.size.height))
-                    .child(text)
-                    .into_any_element()
-            }
-        };
-        let is_move = matches!(self.purpose, Purpose::Move { .. });
         let is_gone = self.before().is_some_and(|it| it.is_gone);
         let gone = is_gone.then(|| {
             let text: SharedString = match self.was_only_for() {
@@ -1117,104 +703,60 @@ impl Render for CommentEditor {
             let line = div().id("comment-is-gone").role(Role::Note);
             line.aria_label(text.clone())
                 .text_xs()
-                .text_color(roles.text_muted)
+                .text_color(cx.roles().text_muted)
                 .child(text)
                 .test_support()
         });
+        let is_missing = self.problem.as_deref() == Some(MISSING);
         let problem = self.problem.clone().map(|text| {
             let line = div().id("comment-problem").role(Role::Alert);
             line.aria_label(text.clone())
-                .child(problem(text, cx))
+                .map(|line| match is_missing {
+                    true => line.text_xs().text_color(cx.roles().danger).child(text),
+                    false => line.child(problem(text, cx)),
+                })
                 .test_support()
         });
+        let text = self.text.clone().into_any_element();
+        let text = match is_missing {
+            true => {
+                let focused = self.text.focus_handle(cx).is_focused(window);
+                wrong_control(text, focused, cx).into_any_element()
+            }
+            false => text,
+        };
+        let is_move = matches!(self.purpose, Purpose::Move { .. });
         let buttons = (self.is_open && !is_move).then(|| {
-            let save = Button::new("save-comment")
+            let (save, cancel) = match self.purpose {
+                Purpose::Description { .. } => ("save-description", "cancel-description"),
+                Purpose::New => ("save-comment", "cancel-new-comment"),
+                _ => ("save-comment", "cancel-comment"),
+            };
+            let save = Button::new(save)
                 .primary()
                 .label("Save")
                 .tooltip("Save (Ctrl+Enter)")
-                .disabled(!self.can_save())
+                .disabled(!self.can_save(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
-            let id = match self.before() {
-                Some(_) => "cancel-comment",
-                None => "cancel-new-comment",
-            };
-            let cancel = Button::new(id)
+            let cancel = Button::new(cancel)
                 .label("Cancel")
                 .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)));
             h_flex().gap_2().child(save).child(cancel)
         });
-        let toolbar = self.is_open.then(|| self.toolbar(cx));
-        let field = v_flex()
-            .relative()
-            .w_full()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(roles.line_input)
-            .bg(input_background(cx))
-            .text_color(roles.text)
-            .children(toolbar)
-            .child(text)
-            // Drawn after the text, whose place it asks.
-            .child(after.absolute().inset_0())
-            .children(self.draw_people(cx))
-            .when(is_focused, |field| {
-                field.child(focus_ring(roles.accent_text, cx))
-            });
         v_flex()
             .id(id)
-            .key_context(CONTEXT)
             .w_full()
+            .min_w_0()
             .gap_2()
-            .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
-                // Then it belongs to the input method.
-                if this.input.read(cx).is_composing() {
-                    return;
-                }
-                let chosen = this.list().filter(|it| !it.found.is_empty());
-                match chosen.map(|it| it.chosen) {
-                    _ if enter.secondary => this.save(window, cx),
-                    Some(at) if !enter.shift => this.pick(at, window, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                cx.stop_propagation();
-                let chosen = this.list().filter(|it| !it.found.is_empty());
-                match chosen.map(|it| it.chosen) {
-                    Some(at) => this.pick(at, window, cx),
-                    None => window.focus_next(cx),
-                }
-            }))
-            .capture_action(cx.listener(|_, _: &OutdentInline, window, cx| {
-                cx.stop_propagation();
-                window.focus_prev(cx);
-            }))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(false, cx)))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(true, cx)))
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                let is_composing = this.input.read(cx).is_composing();
-                if !is_composing && this.leave(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
             // The same key while the keyboard is on a button.
-            .on_action(cx.listener(|this, _: &shortcuts::Close, window, cx| {
-                if !this.leave(window, cx) {
-                    cx.propagate();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CommentBold, window, cx| {
-                this.use_tool(Tool::Bold, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &CommentItalic, window, cx| {
-                this.use_tool(Tool::Italic, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &CommentLink, window, cx| {
-                this.use_tool(Tool::Link, window, cx);
-            }))
+            .on_action(cx.listener(
+                move |this, _: &shortcuts::Close, window, cx| match is_move {
+                    true => cx.propagate(),
+                    false => this.leave(window, cx),
+                },
+            ))
             .children(gone)
-            .child(field)
+            .child(text)
             .children(problem)
             .children(buttons)
             .test_support()
@@ -1222,8 +764,8 @@ impl Render for CommentEditor {
 }
 
 impl Shell {
-    /// Saves a comment, shows it and sends it, or says why it can't be saved.
-    fn save_comment(
+    /// Saves a text, shows it and sends it, or says why it can't be saved.
+    fn save_text(
         &mut self,
         item: u64,
         change: Change,
@@ -1231,6 +773,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let item = self.id_now(item);
+        let is_comment = !matches!(change, Change::Field { .. });
         // Together, so what was sent can't come back as a draft.
         let drafts = [place, &format!("{place}{WAS}")];
         let saved = match self.copy.store.borrow_mut().as_mut() {
@@ -1238,7 +781,7 @@ impl Shell {
             None => return Err("Jirst is closing".into()),
         };
         saved.map_err(|error| match error {
-            EditError::BeingSent => BEING_SENT.to_string(),
+            EditError::BeingSent if is_comment => BEING_SENT.to_string(),
             error => format!("This isn't saved. {error}"),
         })?;
         self.edited(item, None, cx);

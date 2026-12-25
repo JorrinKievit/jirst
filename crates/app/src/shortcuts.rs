@@ -32,6 +32,7 @@ actions!(
         StarBoard,
         Assign,
         AssignToMe,
+        EditDescription,
         EditLabels,
         Comment,
         CardMenu,
@@ -259,6 +260,13 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Main,
             keys: &["m"],
             action: || Box::new(Comment),
+        },
+        Shortcut {
+            name: "Edit description",
+            group: Board,
+            place: Place::Main,
+            keys: &["e"],
+            action: || Box::new(EditDescription),
         },
         Shortcut {
             name: "Move to top",

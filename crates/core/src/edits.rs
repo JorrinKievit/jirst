@@ -26,7 +26,7 @@ pub use create::{NOT_IN_JIRA, NewItem, is_new, new_id, new_key};
 pub use fields::open_sprint;
 pub(crate) use fields::{moved_sprint, subtasks};
 pub use files::{FileFrom, bring_along, new_mark, without_waiting};
-pub(crate) use files::{UPLOAD_LIMIT, Upload};
+pub(crate) use files::{UPLOAD_LIMIT, Upload, pictures_as_names};
 pub(crate) use stored::{add_steps, all_edits, board_with_edits, edits_of, with_edits};
 pub use time::entry_words;
 

@@ -395,6 +395,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Assign to me: I",
         "Edit labels: L",
         "Comment: M",
+        "Edit description: E",
         "Move to top: S then T",
         "Move to bottom: S then B",
         "More actions for a card: Shift+F10",

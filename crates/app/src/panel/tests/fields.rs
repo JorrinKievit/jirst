@@ -170,7 +170,7 @@ pub(super) fn edit(app: &mut TestApp, field: &str) {
 
 /// The only change that waits, taken away again.
 #[track_caller]
-fn saved(app: &mut TestApp) -> Change {
+pub(super) fn saved(app: &mut TestApp) -> Change {
     let all = edits(app);
     let [edit] = &all[..] else { panic!("{all:?}") };
     let (id, change) = (edit.id, edit.change.clone());
