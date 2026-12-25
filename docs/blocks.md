@@ -50,9 +50,9 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B71 | 2 | What a card shows, without a screen: steps 1 and 2 of task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md) | part of F025-F027, F028, F062, F077, F132 | B14, B26, B66 | done | base B26 (merged). Resumed once on 2026-12-25: its test command hung |
 | B38 | 2 | What a card shows: the rest of task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md). Skills are listed there | F025-F027, F132 | B19, B71 | todo | |
 | B39 | 2 | Profile pictures: task 2 of the same plan. Skills are listed there | F127 | B66 | todo | |
-| B40 | 2 | Flags and several cards at once: task 3 of the same plan. Skills are listed there | F028, F029, F056 | B20, B21, B23, B45, B71, B72 | busy | base B20 |
+| B40 | 2 | Flags and several cards at once: task 3 of the same plan. Skills are listed there | F028, F029, F056 | B20, B21, B23, B45, B71, B72 | busy | base B20 (merged) |
 | B41 | 2 | Polish all part 2 screens, and the end of part 2: task 4 of the same plan. Skills are listed there | none | B25-B36, B38-B40, B42-B45, B69, B71, B72 | todo | |
-| B42 | 2 | Write descriptions, comments and summaries with the editor: task 5 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Skills are listed there | F041, F060, F205 | B20, B23, B26, B27 | busy | base B20 |
+| B42 | 2 | Write descriptions, comments and summaries with the editor: task 5 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Skills are listed there | F041, F060, F205 | B20, B23, B26, B27 | busy | base B20 (merged) |
 | B43 | 2 | Pending edits for files: task 2 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F043 | B45, B66 | done | base B45 (merged) |
 | B44 | 2 | Pending edits for moving, archiving and deleting: task 3 of the same plan | part of F052-F055 | B45 | todo | |
 | B45 | 2 | New work items and edits that wait: task 3 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F030, F040 | B26, B68 | done |  |
@@ -79,7 +79,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B65 | 3 | Polish all part 3 screens, and the end of part 3: task 9 of the same plan. Skills are listed there | none | B46-B64, B73 | todo | From B49: in a dialog that waits for Jira, opening a work item from the list "These changes aren't in Jira yet" closes the dialog and loses what was filled in. Keep it |
 | B100 | 4 | History in the local copy: task 1 of [reports](superpowers/plans/2026-12-24-20-reports.md). It has no screen, so it is only tested in WSL and against the test site. `Past` for 10,000 work items took 120 to 180 ms with other builds running, over its 100 ms. Measure it again at the end of the part | part of F087, F091-F099, F106 | B45, B71 | done | base B71 (merged). Other blocks change the same files of the core: keep both sides when you merge |
 | B101 | 4 | Sprints, epics and versions in numbers: task 2 of the same plan | part of F087, F091-F094, F098, F099, F170 | B100 | todo | |
-| B102 | 4 | Flow and counts in numbers: task 3 of the same plan | part of F095-F097, F172, F173 | B57, B100 | todo | |
+| B102 | 4 | Flow and counts in numbers: task 3 of the same plan | part of F095-F097, F172, F173 | B57, B100 | busy |  |
 | B74 | 4 | Charts, in the gallery: steps 1 to 3 of task 4 of the same plan. Skills are listed there | part of F091-F099 | B09 | done |  |
 | B103 | 4 | The Reports tab, with the sprint reports: the rest of task 4 of the same plan. Skills are listed there | F091-F094 | B50, B58, B74, B101 | todo | |
 | B104 | 4 | Cumulative flow, control chart and cycle time: task 5 of the same plan. Skills are listed there | F095-F097 | B102, B103 | todo | |
