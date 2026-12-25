@@ -793,6 +793,50 @@ fn sync_hears_what_a_board_asks(cx: &mut TestAppContext) {
     assert!(told.borrow().last() == Some(&None));
 }
 
+/// The same when Jirst starts on a report of that board, which has no board on the screen.
+#[gpui_kit::test]
+fn sync_hears_what_a_report_asks(cx: &mut TestAppContext) {
+    let query = "assignee in membersOf(\"x\")";
+    let mut on_board = settings("10");
+    on_board.sub_filter = Some(query.into());
+    let mut app = start(cx, on_board, vec![item(1, TO_DO, json!({}))]);
+    crate::edit::tests::with(&mut app, |shell, window, cx| {
+        let to = crate::screens::Screen::Reports {
+            board: "10".into(),
+            report: None,
+            about: None,
+        };
+        shell.go(to, window, cx);
+    });
+    app.quit();
+    app.start_without_settling();
+    let told = watch(&mut app);
+    assert!(told.borrow().is_empty());
+    app.settle();
+    let expected = OpenBoard {
+        id: "10".into(),
+        asks: vec![query.into()],
+        spaces: vec!["1".into()],
+    };
+    assert!(*told.borrow() == [Some(expected)]);
+    // Work in another space came in.
+    let mut other = item(
+        2,
+        TO_DO,
+        json!({"project": {"id": "2", "key": "CD", "name": "Beta"}}),
+    );
+    (other.key, other.space_key) = ("CD-2".into(), "CD".into());
+    store(&mut app, |store| store.save_work_items(&[other]).unwrap());
+    news(
+        &mut app,
+        SyncEvent::WorkItemsChanged {
+            keys: vec!["CD-2".into()],
+        },
+    );
+    let spaces = told.borrow().last().unwrap().clone().unwrap().spaces;
+    assert_eq!(spaces, ["1", "2"]);
+}
+
 #[gpui_kit::test]
 fn changes_come_at_most_every_100_ms(cx: &mut TestAppContext) {
     let mut app = start(cx, settings("10"), vec![item(1, TO_DO, json!({}))]);

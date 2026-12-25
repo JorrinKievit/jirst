@@ -298,6 +298,11 @@ impl AllWork {
         (editor, listening)
     }
 
+    #[cfg(test)]
+    pub fn jql(&self) -> &str {
+        &self.search.jql
+    }
+
     pub fn table(&self) -> &Entity<WorkTable> {
         &self.table
     }

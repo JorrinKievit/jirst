@@ -50,6 +50,7 @@ use crate::{
     edit::Editing,
     filters,
     panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST},
+    reports::Source,
     screens::{Screen, Screens},
     settings,
     shortcuts::{
@@ -294,6 +295,8 @@ pub struct Shell {
     session: Session,
     pub(crate) copy: LocalCopy,
     pub(crate) board_area: Entity<BoardArea>,
+    /// What the reports of a board need from the local copy.
+    pub(crate) reports: Entity<Source>,
     pub(crate) panel: Entity<Panel>,
     /// The widths of the sidebar and what is next to it.
     widths: Entity<ResizableState>,
@@ -457,6 +460,7 @@ impl Shell {
                 }
             },
         );
+        let reports = cx.new(|_| Source::new(&session, &copy, board_area.clone()));
         let shell = cx.weak_entity();
         let panel = cx.new(|cx| {
             let (session, copy) = (session.clone(), copy.clone());
@@ -486,6 +490,7 @@ impl Shell {
             recent,
             copy,
             board_area,
+            reports,
             panel,
             widths: cx.new(|_| ResizableState::default()),
             sync,
@@ -595,12 +600,13 @@ impl Shell {
         let releases = self.space_to_release();
         let is_backlog = self.screens.is_backlog();
         let is_here = is_backlog || self.screens.is_board();
+        let beside = self.current_board().filter(|_| self.screens.is_report());
         let board = self.current_board().filter(|_| is_here);
         self.board_area.update(cx, |area, cx| {
             area.releases = releases;
             match board {
                 Some(id) => area.open(id, is_backlog, cx),
-                None => area.close(cx),
+                None => area.close(beside, cx),
             }
         });
     }
@@ -711,7 +717,12 @@ impl Shell {
             space_keys: keys.map(String::from).collect(),
             filters: self.filters.clone(),
             current: current.map(|id| (id.clone(), self.starred.contains(&id))),
-            screens: self.screens.others(),
+            screens: self
+                .screens
+                .others()
+                .into_iter()
+                .chain(self.reports_here())
+                .collect(),
             is_full: self.can_be_full().then_some(self.is_full),
             has_standup: match self.screens.is_board() {
                 true => cx.read_entity(&self.board_area, |area, _| area.has_standup()),

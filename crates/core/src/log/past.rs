@@ -41,6 +41,8 @@ struct One {
     /// Has entries of these fields, although an update made them old.
     old: Vec<Logged>,
     is_fresh: bool,
+    /// Jira gave its history once, which can be old by now.
+    has_log: bool,
     /// The parent of a sub-task, which is in the sprints of that parent.
     // ponytail: a sub-task that went to another parent gets all sprints of the new one. The
     // log of both parents says when, if a report ever needs it.
@@ -131,6 +133,7 @@ impl Past {
                 known,
                 old,
                 is_fresh,
+                has_log: state.log.is_some(),
                 above: above(facts),
             };
             for edit in edits.get(&id).into_iter().flatten() {
@@ -224,6 +227,11 @@ impl Past {
 
     pub fn created(&self, item: u64) -> Option<DateTime<Utc>> {
         Some(self.items.get(&item)?.created)
+    }
+
+    /// Whether the history of any of them is here, also when that is old.
+    pub fn has_history(&self) -> bool {
+        self.items.values().any(|one| one.has_log)
     }
 
     /// How many work items have a history that isn't here, is old, or lacks one of these fields.

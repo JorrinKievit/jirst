@@ -612,7 +612,7 @@ impl Names {
     }
 
     /// The time zone in which Jira reads dates. UTC while it isn't known.
-    pub(crate) fn zone(&self) -> Tz {
+    pub fn zone(&self) -> Tz {
         self.zone.unwrap_or(Tz::UTC)
     }
 

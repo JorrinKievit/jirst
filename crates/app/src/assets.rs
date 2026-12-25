@@ -19,6 +19,8 @@ icon_assets!(
         Bold,
         Bookmark,
         Bug,
+        ChartColumn,
+        ChartPie,
         ChevronsDown,
         ChevronsDownUp,
         ChevronsLeftRight,
@@ -84,6 +86,8 @@ icon_assets!(
         Tag,
         TextQuote,
         Trash,
+        TrendingDown,
+        TrendingUp,
         UserPlus,
         Users,
         Volume2,
@@ -137,6 +141,7 @@ mod tests {
             format!("{src}/filters"),
             format!("{src}/space"),
             format!("{src}/space/list"),
+            format!("{src}/reports"),
         ]
         .map(|dir| {
             let files = std::fs::read_dir(dir).unwrap();

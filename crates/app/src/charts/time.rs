@@ -39,6 +39,7 @@ pub struct TimeChart {
     bands: Vec<Band>,
     off: Vec<(f64, f64)>,
     marks: Vec<(f64, SharedString)>,
+    events: Vec<(f64, SharedString)>,
     across: Vec<(f64, SharedString)>,
     span: Option<(f64, f64)>,
     names_at_end: bool,
@@ -67,6 +68,7 @@ impl TimeChart {
             bands: Vec::new(),
             off: Vec::new(),
             marks: Vec::new(),
+            events: Vec::new(),
             across: Vec::new(),
             span: None,
             names_at_end: false,
@@ -86,9 +88,12 @@ impl TimeChart {
         self.with_line(series, Course::Steps)
     }
 
-    /// A dashed line for what was planned.
+    /// A dashed line for what was planned. Without points it isn't in the legend either.
     pub fn guide(self, series: Series) -> TimeChart {
-        self.with_line(series, Course::Guide)
+        match series.points.is_empty() {
+            true => self,
+            false => self.with_line(series, Course::Guide),
+        }
     }
 
     fn with_line(mut self, series: Series, course: Course) -> TimeChart {
@@ -118,6 +123,12 @@ impl TimeChart {
     /// A moment with a name, such as "Today".
     pub fn mark(mut self, x: f64, name: impl Into<SharedString>) -> TimeChart {
         self.marks.push((x, name.into()));
+        self
+    }
+
+    /// What happened at the points, for the tooltip.
+    pub fn events(mut self, events: impl IntoIterator<Item = (f64, SharedString)>) -> TimeChart {
+        self.events.extend(events);
         self
     }
 
@@ -163,6 +174,32 @@ impl TimeChart {
         self.frame.on_open = Some(Rc::new(on_open));
         self
     }
+
+    /// The chart with this title, as an SVG.
+    pub fn picture(
+        &self,
+        title: &str,
+        notes: &[String],
+        window: &mut Window,
+        cx: &mut App,
+    ) -> String {
+        let (keys, axis) = (self.keys(cx.roles()), self.axis.clone());
+        let height = self.frame.height;
+        picture::draw(
+            (title, notes),
+            keys,
+            axis,
+            height,
+            window,
+            cx,
+            |size, ink| {
+                let moments = self.moments();
+                let placed = self.plan(size, &moments, &mut |text| ink.measure(text));
+                self.paint(&placed, &moments, None, ink);
+            },
+        )
+    }
+
     /// From when until when, or nothing if there are no numbers.
     fn ends(&self) -> Option<(f64, f64)> {
         let lines = self.lines.iter().map(|line| &line.series);
@@ -305,10 +342,17 @@ impl TimeChart {
                 });
             }
         }
+        const MOST: usize = 3;
+        let events = self.events.iter().filter(|(at, _)| *at == x);
+        let mut texts: Vec<_> = events.map(|(_, text)| text.clone()).collect();
+        if texts.len() > MOST {
+            texts = vec![format!("{} changes", texts.len()).into()];
+        }
         let marks = self.marks.iter().filter(|(at, _)| *at == x);
-        rows.extend(marks.map(|(_, name)| Row {
+        texts.extend(marks.map(|(_, name)| name.clone()));
+        rows.extend(texts.into_iter().map(|name| Row {
             colour: None,
-            name: name.clone(),
+            name,
             value: SharedString::default(),
         }));
 
@@ -427,6 +471,14 @@ impl TimeChart {
             ink.rect((from, plan.top), (to - from, height), roles.day_off);
         }
         plan.paint(&placed.dates, ink);
+        // Below the lines, because the only line can be at the same moment.
+        for (moment, _) in &self.marks {
+            let at = x.at(*moment);
+            if (plan.left..=plan.right).contains(&at) {
+                let line = [(at, plan.top), (at, plan.bottom)];
+                ink.line(&line, 1.5, true, roles.text_muted);
+            }
+        }
 
         for (area, edges) in self.areas.iter().zip(&placed.stack) {
             let colour = area.colour.of(roles);
@@ -474,8 +526,6 @@ impl TimeChart {
             if at < plan.left || at > plan.right {
                 continue;
             }
-            let line = [(at, plan.top), (at, plan.bottom)];
-            ink.line(&line, 1.5, true, roles.text_muted);
             let width = ink.measure(name);
             let from = if at + 4. + width > ink.width {
                 at - 4. - width

@@ -138,7 +138,9 @@ pub(crate) mod tests {
     fn tabs_of_a_board(cx: &mut TestAppContext) {
         let mut app = start_ready(cx);
         // The others come with the blocks that build them.
-        let all = ["Summary", "Board", "Timeline", "Calendar", "List"];
+        let all = [
+            "Summary", "Board", "Timeline", "Calendar", "List", "Reports",
+        ];
         assert_eq!(tabs(&mut app), all);
 
         app.click("tab-list");
@@ -158,12 +160,12 @@ pub(crate) mod tests {
             store.set_features("1", &names).unwrap();
         });
         app.sync_says(SyncEvent::ReferencesChanged);
-        assert_eq!(tabs(&mut app), ["Summary", "Board", "Calendar"]);
+        assert_eq!(tabs(&mut app), ["Summary", "Board", "Calendar", "Reports"]);
 
         // A tab that isn't built yet.
         ALL_READY.set(false);
         app.sync_says(SyncEvent::ReferencesChanged);
-        assert_eq!(tabs(&mut app), [""; 0]);
+        assert_eq!(tabs(&mut app), ["Board", "Reports"]);
     }
 
     #[gpui_kit::test]
@@ -209,7 +211,7 @@ pub(crate) mod tests {
             store.replace_references(RefKind::Board, &boards).unwrap();
         });
         app.sync_says(SyncEvent::ReferencesChanged);
-        assert_eq!(tabs(&mut app), ["Board", "Timeline"]);
+        assert_eq!(tabs(&mut app), ["Board", "Timeline", "Reports"]);
     }
 
     #[gpui_kit::test]

@@ -17,6 +17,7 @@ mod jql_editor;
 mod palette;
 mod panel;
 mod releases;
+mod reports;
 mod sample;
 mod sample_charts;
 mod sample_fields;

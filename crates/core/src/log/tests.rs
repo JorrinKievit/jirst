@@ -375,6 +375,9 @@ fn sets_side_by_side() {
     newer.updated += Duration::minutes(1);
     s.store.save_work_items(&[newer]).unwrap();
     assert_eq!(s.missing(), [1]);
+    // An old one is still a history.
+    let past = s.past(&[1]);
+    assert!(past.incomplete(&[Logged::Status]) == 1 && past.has_history());
     s.log(1, vec![status()]);
     assert_eq!(s.missing(), Vec::<u64>::new());
     assert_eq!(s.store.history_missing(&second, 9).unwrap(), [1]);
@@ -403,6 +406,7 @@ fn another_estimate_field() {
     let s = Site::new(&[item(1, json!({POINTS: 3}))]);
     let past = s.past(&[1]);
     assert_eq!((past.status(1, day(5)), past.incomplete(&[])), (None, 1));
+    assert!(!past.has_history());
     assert_eq!(past.status(1, day(21)), Some("1"));
 }
 

@@ -74,6 +74,9 @@ pub const TABS: &str = "Tabs";
 pub const LIST: &str = "RowList";
 /// The key context of the line between two lists of the backlog.
 pub const LINE: &str = "Line";
+/// A chart, and one where the keyboard is at a point.
+pub const CHART: &str = "Chart";
+pub const CHART_POINT: &str = "Chart ChartPoint";
 /// The key context of the list of boards.
 pub const SIDEBAR: &str = "Sidebar";
 
@@ -487,6 +490,11 @@ pub fn init(cx: &mut App) {
     for key in ["up", "down", "enter", "escape"] {
         bindings.push(KeyBinding::new(key, NoAction, Some(LINE)));
     }
+    // A chart goes to another point with these, and Escape leaves the point.
+    for key in ["up", "down", "left", "right"] {
+        bindings.push(KeyBinding::new(key, NoAction, Some(CHART)));
+    }
+    bindings.push(KeyBinding::new("escape", NoAction, Some("ChartPoint")));
     cx.bind_keys(bindings);
 }
 

@@ -10,7 +10,7 @@ pub mod suggest;
 
 pub use basic::{Basic, Choice, FieldFilter, Test, filterable};
 pub use columns::{Columns, ColumnsFrom, cell};
-pub use csv::write_csv;
+pub use csv::{Plain, for_clipboard, write_csv, write_table};
 pub use options::{Control, FilterOn, Found, options};
 pub use results::{AnsweredBy, Results, SYSTEM_FILTERS, ask_jira, for_jira, run};
 pub use suggest::{Asked, JqlWords, PersonIn, Suggestion, SuggestionKind, people, suggest};

@@ -170,10 +170,10 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 
 | ID | Feature | Part | Source | Status | Jira help |
 |---|---|---|---|---|---|
-| F091 | Burndown chart | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-burndown-chart/) |
-| F092 | Burnup chart | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-burnup-chart/) |
-| F093 | Sprint report | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-sprint-report/) |
-| F094 | Velocity chart | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-velocity-chart/) |
+| F091 | Burndown chart | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-burndown-chart/) |
+| F092 | Burnup chart | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-burnup-chart/) |
+| F093 | Sprint report | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-sprint-report/) |
+| F094 | Velocity chart | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-velocity-chart/) |
 | F095 | Cumulative flow diagram | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-cumulative-flow-diagram/) |
 | F096 | Control chart | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-control-chart/) |
 | F097 | Cycle time report | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-your-cycle-time-report/) |

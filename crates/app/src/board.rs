@@ -166,6 +166,15 @@ enum Connection {
     SignInNeeded,
 }
 
+/// The board that another screen is about.
+struct Beside {
+    id: String,
+    /// `None` until it is known what to ask. Sync deletes the answers that nobody asks for.
+    watched: Option<OpenBoard>,
+    is_stale: bool,
+    failed: Option<String>,
+}
+
 /// What a button next to a message does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -404,6 +413,8 @@ pub struct BoardArea {
     is_backlog: bool,
     /// Boards that were open, the last one at the end. They are worked out again when they open.
     kept: Vec<Open>,
+    /// What sync keeps fresh for another screen about a board, such as a report.
+    beside: Option<Beside>,
     /// Set for a short while after each refresh.
     resting: Option<Task<()>>,
     changed_meanwhile: bool,
@@ -531,6 +542,7 @@ impl BoardArea {
             open: None,
             is_backlog: false,
             kept: Vec::new(),
+            beside: None,
             resting: None,
             changed_meanwhile: false,
             search,
@@ -622,6 +634,7 @@ impl BoardArea {
             return;
         }
         self.put_away(cx);
+        self.beside = None;
         let kept = self.kept.iter().position(|open| open.id == board_id);
         self.open = Some(match kept.map(|at| self.kept.remove(at)) {
             Some(open) => Open {
@@ -661,12 +674,74 @@ impl BoardArea {
         self.refresh(cx);
     }
 
-    /// For when another screen is open, or there is no board to show any more.
-    pub fn close(&mut self, cx: &mut Context<Self>) {
-        if self.put_away(cx) {
-            cx.emit(BoardEvent::Watch(None));
-            cx.notify();
+    /// For when another screen is open, or there is no board to show any more. `beside` is the
+    /// board that this screen is about, when it needs that fresh.
+    pub fn close(&mut self, beside: Option<&str>, cx: &mut Context<Self>) {
+        let was_open = self.put_away(cx);
+        let is_other = self.beside.as_ref().map(|it| &*it.id) != beside;
+        if !was_open && !is_other {
+            return;
         }
+        self.beside = beside.map(|id| Beside {
+            id: id.into(),
+            watched: None,
+            is_stale: true,
+            // Sync doesn't say it again for a while.
+            failed: self
+                .kept
+                .iter()
+                .find(|open| open.id == id)
+                .and_then(|open| open.failed.clone()),
+        });
+        match beside {
+            None => cx.emit(BoardEvent::Watch(None)),
+            Some(_) => self.refresh(cx),
+        }
+        cx.notify();
+    }
+
+    /// Why Jira didn't give the board that the open screen is about.
+    pub fn failure(&self) -> Option<&str> {
+        self.beside.as_ref()?.failed.as_deref()
+    }
+
+    /// Asks Jira again for the board that the open screen is about.
+    pub fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.connection = Connection::Fine;
+        if let Some(beside) = &mut self.beside {
+            beside.failed = None;
+            cx.emit(BoardEvent::Watch(beside.watched.clone()));
+        }
+        cx.notify();
+    }
+
+    /// Has sync keep the board fresh that the open screen is about, with the same questions as
+    /// when that board itself is open.
+    fn watch_beside(
+        &self,
+        beside: &mut Beside,
+        store: &Store,
+        cx: &mut Context<Self>,
+    ) -> Result<(), StoreError> {
+        let id = &beside.id;
+        let (asks, spaces) = match (store.board_settings(id)?, &self.index, &self.names) {
+            (None, ..) => (Vec::new(), Vec::new()),
+            (Some(settings), Some(index), Some(names)) => {
+                let (view, answers) = (store.board_view(id)?, store.board_answers(id)?);
+                let now = (self.clock)();
+                let board = board::build(&settings, &view, index, names, &answers, now);
+                (board.asks, board.spaces)
+            }
+            _ => return Ok(()),
+        };
+        beside.is_stale = false;
+        let id = id.clone();
+        let watch = OpenBoard { id, asks, spaces };
+        if beside.watched.as_ref() != Some(&watch) {
+            beside.watched = Some(watch.clone());
+            cx.emit(BoardEvent::Watch(Some(watch)));
+        }
+        Ok(())
     }
 
     /// What someone was typing in a filter is for this screen, and not for the next one.
@@ -1056,6 +1131,16 @@ impl BoardArea {
                 self.changed.extend(items.map(|item| item.key.to_string()));
                 self.refresh_soon(cx);
             }
+            SyncEvent::BoardChanged { id }
+                if self.beside.as_ref().is_some_and(|beside| beside.id == *id) =>
+            {
+                if let Some(beside) = &mut self.beside {
+                    beside.failed = None;
+                    beside.is_stale = true;
+                }
+                self.names_are_stale = true;
+                self.refresh_soon(cx);
+            }
             SyncEvent::BoardChanged { id } => {
                 if let Some(open) = open.filter(|open| open.id == *id) {
                     open.failed = None;
@@ -1067,6 +1152,10 @@ impl BoardArea {
             SyncEvent::BoardFailed { id, reason } => {
                 if let Some(open) = open.filter(|open| open.id == *id) {
                     open.failed = Some(reason.clone());
+                    cx.notify();
+                }
+                if let Some(beside) = self.beside.as_mut().filter(|it| it.id == *id) {
+                    beside.failed = Some(reason.clone());
                     cx.notify();
                 }
             }
@@ -1128,6 +1217,10 @@ impl BoardArea {
         if let Some(index) = &mut self.index {
             if !self.changed.is_empty() || self.names_are_stale {
                 self.version += 1;
+                // What Jira has to be asked depends on what is here.
+                if let Some(beside) = &mut self.beside {
+                    beside.is_stale = true;
+                }
             }
             index.reload(store, &self.changed)?;
             self.changed.clear();
@@ -1137,6 +1230,14 @@ impl BoardArea {
                 self.followed = None;
                 self.names_are_stale = false;
             }
+        }
+        if let Some(mut beside) = self.beside.take() {
+            let watched = match beside.is_stale {
+                true => self.watch_beside(&mut beside, store, cx),
+                false => Ok(()),
+            };
+            self.beside = Some(beside);
+            watched?;
         }
         let Some(mut open) = self.open.take() else {
             return Ok(());

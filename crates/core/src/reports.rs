@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// What a report counts.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Measure {
     Items,
     /// The id of a field with a number.

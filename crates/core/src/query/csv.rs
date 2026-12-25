@@ -27,6 +27,46 @@ pub fn write_csv(
     out.flush()
 }
 
+/// A cell of a table that isn't about the fields of work items.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Plain {
+    /// Words from Jira or Jirst.
+    Text(String),
+    /// A number or date that Jirst wrote, which a spreadsheet may read as one.
+    Value(String),
+}
+
+impl Plain {
+    fn safe(&self) -> String {
+        match self {
+            Plain::Text(it) => text(it),
+            Plain::Value(it) => it.clone(),
+        }
+    }
+}
+
+/// Writes any table in the same way. The first row has the names of the columns.
+pub fn write_table(out: &mut impl Write, rows: &[Vec<Plain>]) -> io::Result<()> {
+    out.write_all("\u{feff}".as_bytes())?;
+    for row in rows {
+        write_line(out, row.iter().map(Plain::safe))?;
+    }
+    out.flush()
+}
+
+/// The same table to paste in a spreadsheet.
+pub fn for_clipboard(rows: &[Vec<Plain>]) -> String {
+    let rows = rows.iter().map(|row| {
+        // These would start another cell. Before the rule, which looks at how a cell starts.
+        let cells = row.iter().map(|cell| match cell {
+            Plain::Text(it) => text(&it.replace(['\t', '\r', '\n'], " ")),
+            Plain::Value(it) => it.clone(),
+        });
+        cells.collect::<Vec<_>>().join("\t")
+    });
+    rows.collect::<Vec<_>>().join("\n")
+}
+
 fn write_line(out: &mut impl Write, cells: impl Iterator<Item = String>) -> io::Result<()> {
     for (at, cell) in cells.enumerate() {
         if at > 0 {
@@ -114,6 +154,23 @@ mod tests {
         write_csv(&mut out, items, &[column], &site.names).unwrap();
         let text = String::from_utf8(out).unwrap();
         text.strip_prefix("\u{feff}Één\r\n").unwrap().into()
+    }
+
+    #[test]
+    fn any_table() {
+        let text = |it: &str| Plain::Text(it.into());
+        let value = |it: &str| Plain::Value(it.into());
+        let rows = [
+            vec![text("What"), text("Left")],
+            vec![text("=1+1, \"x\""), value("-3")],
+            vec![text("a\t=b\n-1"), text("-3")],
+        ];
+        let mut out = Vec::new();
+        write_table(&mut out, &rows[..2]).unwrap();
+        let file = "\u{feff}What,Left\r\n\"'=1+1, \"\"x\"\"\",-3\r\n";
+        assert_eq!(String::from_utf8(out).unwrap(), file);
+        let copied = "What\tLeft\n'=1+1, \"x\"\t-3\na =b -1\t'-3";
+        assert_eq!(for_clipboard(&rows), copied);
     }
 
     #[test]

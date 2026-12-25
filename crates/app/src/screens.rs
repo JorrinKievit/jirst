@@ -35,6 +35,7 @@ use crate::{
     all_work::AllWork,
     filters::FiltersPage,
     releases::{self, Releases, page::Page},
+    reports::{self, Report, Subject},
     shell::Shell,
     shortcuts,
     space::{self, list::List},
@@ -88,6 +89,12 @@ pub enum Screen {
         board: Option<String>,
         version: Option<String>,
     },
+    /// The reports of a board, or one of them.
+    Reports {
+        board: String,
+        report: Option<Report>,
+        about: Option<Subject>,
+    },
     #[cfg(test)]
     MadeUp(String),
 }
@@ -101,7 +108,11 @@ impl Screen {
             | Screen::Calendar { space, board }
             | Screen::SpaceList { space, board, .. }
             | Screen::Releases { space, board, .. } => Some((space, board.as_deref())),
-            Screen::Board(_) | Screen::Backlog(_) | Screen::AllWork | Screen::Filters => None,
+            Screen::Board(_)
+            | Screen::Backlog(_)
+            | Screen::AllWork
+            | Screen::Filters
+            | Screen::Reports { .. } => None,
             #[cfg(test)]
             Screen::MadeUp(_) => None,
         }
@@ -131,8 +142,7 @@ pub struct Tab {
     pub screen: fn(Option<&BoardSettings>, &str) -> Screen,
 }
 
-/// In the order on screen. A later screen adds its line here: Reports after List, and Components
-/// after Releases.
+/// In the order on screen. A later screen adds its line here: Components after Releases.
 const TABS: &[Tab] = &[
     space::SUMMARY,
     BOARD,
@@ -140,6 +150,7 @@ const TABS: &[Tab] = &[
     space::TIMELINE,
     space::CALENDAR,
     space::LIST,
+    reports::REPORTS,
     releases::RELEASES,
 ];
 
@@ -213,6 +224,11 @@ impl Screens {
     pub fn is_board(&self) -> bool {
         let here = self.here.as_ref();
         here.is_some_and(|it| matches!(it.screen, Screen::Board(_)))
+    }
+
+    pub fn is_report(&self) -> bool {
+        let here = self.here.as_ref();
+        here.is_some_and(|it| matches!(it.screen, Screen::Reports { .. }))
     }
 
     pub fn is_backlog(&self) -> bool {
@@ -334,6 +350,14 @@ fn make(
                 Some(version) => Page::new(shell, place, version.clone(), window, cx).into(),
             })
         }
+        Screen::Reports {
+            board,
+            report,
+            about,
+        } => {
+            let about = about.as_ref();
+            Some(reports::view(shell, board, *report, about, window, cx))
+        }
         #[cfg(test)]
         Screen::MadeUp(name) => Some(cx.new(|_| tests::MadeUp::new(name)).into()),
     }
@@ -379,13 +403,24 @@ impl Shell {
             self.screens.before.drain(..extra);
         }
         self.screens.after.clear();
+        // The one that is kept can still show the sprint that it was opened with.
+        if let Screen::Reports {
+            report: Some(_), ..
+        } = &to.screen
+        {
+            self.screens
+                .views
+                .retain(|(screen, _)| *screen != to.screen);
+        }
         self.show(to, window, cx);
     }
 
     /// The board whose tabs are above a screen that someone opens now.
     fn board_of(&self, screen: &Screen) -> Option<String> {
         match screen {
-            Screen::Board(id) | Screen::Backlog(id) => Some(id.clone()),
+            Screen::Board(id) | Screen::Backlog(id) | Screen::Reports { board: id, .. } => {
+                Some(id.clone())
+            }
             Screen::AllWork | Screen::Filters => None,
             Screen::Summary { board, .. }
             | Screen::Timeline { board, .. }
@@ -484,7 +519,7 @@ impl Shell {
         }
     }
 
-    fn show(&mut self, to: Spot, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(&mut self, mut to: Spot, window: &mut Window, cx: &mut Context<Self>) {
         let is_other = self.current_board() != to.board.as_deref();
         // It is about a card of that board, or it would hide the new screen.
         if self.panel.read(cx).item().is_some() && (is_other || self.panel_covers(window, cx)) {
@@ -505,9 +540,20 @@ impl Shell {
         if let (None, Some((space, _))) = (&to.board, to.screen.of_space()) {
             self.viewed(&Viewed::Space(space.into()));
         }
+        // Only for now: later the report shows what someone chose in it.
+        let about = match &mut to.screen {
+            Screen::Reports { about, .. } => about.take(),
+            _ => None,
+        };
         // Without it, only the next start is different.
         if let Ok(spot) = serde_json::to_string(&to) {
             self.set(LAST, &spot, cx);
+        }
+        if let (Some(about), Screen::Reports { board, report, .. }) = (about, &to.screen) {
+            let view = reports::view(self, board, *report, Some(&about), window, cx);
+            let views = &mut self.screens.views;
+            views.retain(|(screen, _)| *screen != to.screen);
+            views.push((to.screen.clone(), view));
         }
         self.screens.here = Some(to);
         self.show_screen(window, cx);

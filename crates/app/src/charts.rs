@@ -6,6 +6,7 @@
 mod bars;
 mod dots;
 mod legend;
+mod picture;
 mod pie;
 #[cfg(test)]
 mod tests;
@@ -34,10 +35,14 @@ use gpui_kit::{
 
 pub use bars::BarChart;
 pub use dots::{Dot, DotChart};
+pub use picture::png;
 pub use pie::{PieChart, Slice};
 pub use time::{Band, TimeChart};
 
-use crate::theme::{ActiveRoles, Roles, ring};
+use crate::{
+    shortcuts,
+    theme::{ActiveRoles, Roles, ring},
+};
 use legend::{Key, Shape, legend};
 
 /// What a colour means. The first eight are for series without a meaning of their own, in this
@@ -398,6 +403,11 @@ impl ChartState {
         }
     }
 
+    #[cfg(test)]
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     /// Nothing once the keyboard is somewhere else. In the frame in which the numbers of a chart
     /// change this is still the old point, so look its row up with `get`.
     pub fn marked(&self, window: &Window) -> Option<Marked> {
@@ -574,6 +584,10 @@ impl Frame {
             .role(Role::ListBox)
             .aria_label(self.label)
             .track_focus(&self.state.read(cx).focus)
+            .key_context(match index {
+                Some(_) => shortcuts::CHART_POINT,
+                None => shortcuts::CHART,
+            })
             .relative()
             .w_full()
             .rounded(cx.theme().radius)
@@ -843,6 +857,8 @@ struct Ink<'a> {
     roles: &'static Roles,
     window: &'a mut Window,
     cx: &'a mut App,
+    /// Where it writes a picture, instead of drawing in the window.
+    svg: Option<picture::Svg>,
 }
 
 /// GPUI stops the app when a text that it paints has a new line in it.
@@ -868,12 +884,18 @@ impl Ink<'_> {
     }
 
     fn rect(&mut self, from: (f32, f32), (width, height): (f32, f32), colour: Hsla) {
+        if let Some(svg) = &mut self.svg {
+            return svg.rect(from, (width, height), 0., colour);
+        }
         let bounds = Bounds::new(self.at(from.0, from.1), size(px(width), px(height)));
         self.window.paint_quad(fill(bounds, colour));
     }
 
     /// `y` is the middle of the text.
     fn text(&mut self, text: &str, (x, y): (f32, f32), align: TextAlign, colour: Hsla) {
+        if let Some(svg) = &mut self.svg {
+            return svg.text(text, (x, y), SMALL.as_f32(), align, colour);
+        }
         let from = point(px(x), px(y) - SMALL / 2.);
         let text = Text::new(one_line(text), from, colour)
             .font_size(SMALL)
@@ -886,6 +908,9 @@ impl Ink<'_> {
         let [first, rest @ ..] = points else { return };
         if rest.is_empty() {
             return self.dot(*first, 4., colour);
+        }
+        if let Some(svg) = &mut self.svg {
+            return svg.line(points, width, is_dashed, colour);
         }
         let mut path = PathBuilder::stroke(px(width));
         if is_dashed {
@@ -931,6 +956,9 @@ impl Ink<'_> {
 
     /// What is between two lines that go from left to right.
     fn between(&mut self, upper: &[(f32, f32)], lower: &[(f32, f32)], colour: Hsla) {
+        if let Some(svg) = &mut self.svg {
+            return svg.area(upper.iter().chain(lower.iter().rev()), colour);
+        }
         let mut outline = upper.iter().chain(lower.iter().rev());
         let Some((x, y)) = outline.next() else { return };
         let mut path = PathBuilder::fill();
@@ -946,6 +974,9 @@ impl Ink<'_> {
 
     /// With an edge in the colour of what is behind it, so dots that overlap stay apart.
     fn dot(&mut self, (x, y): (f32, f32), radius: f32, colour: Hsla) {
+        if let Some(svg) = &mut self.svg {
+            return svg.dot((x, y), radius, colour);
+        }
         let side = px((radius + 1.) * 2.);
         let from = self.at(x - radius - 1., y - radius - 1.);
         self.window.paint_quad(quad(
@@ -1011,6 +1042,7 @@ fn plot(
                 roles,
                 window,
                 cx,
+                svg: None,
             };
             let points = paint(size, &mut ink);
             let changed = state.update(cx, |state, _| {

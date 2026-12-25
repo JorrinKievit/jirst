@@ -19,6 +19,8 @@ pub struct BarChart {
 const GAP: f32 = 2.;
 /// The widest a bar gets.
 const WIDEST: f32 = 24.;
+/// The same for a bar with a number above it that needs more room.
+const WIDEST_NUMBER: f32 = 48.;
 
 /// A bar in pixels.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -93,6 +95,30 @@ impl BarChart {
         self
     }
 
+    /// The chart with this title, as an SVG.
+    pub fn picture(
+        &self,
+        title: &str,
+        notes: &[String],
+        window: &mut Window,
+        cx: &mut App,
+    ) -> String {
+        let (keys, axis) = (self.keys(cx.roles()), self.axis.clone());
+        let height = self.frame.height;
+        picture::draw(
+            (title, notes),
+            keys,
+            axis,
+            height,
+            window,
+            cx,
+            |size, ink| {
+                let (plan, bars) = self.plan(size, &mut |text| ink.measure(text));
+                self.paint(&plan, &bars, None, ink);
+            },
+        )
+    }
+
     fn values(&self, place: usize) -> impl Iterator<Item = (usize, f64)> {
         let series = self.series.iter().enumerate();
         series.filter_map(move |(index, series)| {
@@ -139,7 +165,7 @@ impl BarChart {
             self.series.len()
         };
         let beside = beside.max(1) as f32;
-        let width = ((room * 0.8 - GAP * (beside - 1.)) / beside).clamp(1., WIDEST);
+        let width = ((room * 0.8 - GAP * (beside - 1.)) / beside).clamp(1., self.widest(measure));
         let group = width * beside + GAP * (beside - 1.);
         let bars = parts.into_iter().map(|(place, series, value, low, high)| {
             let index = if self.is_stacked { 0. } else { series as f32 };
@@ -162,6 +188,17 @@ impl BarChart {
         });
         let bars = bars.collect();
         (plan, bars)
+    }
+
+    /// How wide a bar gets when there is room for it.
+    fn widest(&self, measure: &mut dyn FnMut(&str) -> f32) -> f32 {
+        // One bar has the whole place for its number, and a stack has no numbers.
+        if self.is_stacked || self.series.len() < 2 {
+            return WIDEST;
+        }
+        let values = self.series.iter().flat_map(|series| &series.points);
+        let widths = values.map(|(_, value)| measure(&self.unit.write(*value)) + 2. - GAP);
+        widths.fold(WIDEST, f32::max).min(WIDEST_NUMBER)
     }
 
     /// The names below the bars: cut off when they are a bit too long, and only some of them when
@@ -219,11 +256,16 @@ impl BarChart {
                     ..Corners::default()
                 },
             };
+            let colour = self.series[bar.series].colour.of(roles);
+            if let Some(svg) = &mut ink.svg {
+                let from = (bar.left, bar.bottom - height);
+                svg.rect(from, (bar.width, height), 0., colour);
+                continue;
+            }
             let bounds = Bounds::new(
                 ink.at(bar.left, bar.bottom - height),
                 size(px(bar.width), px(height)),
             );
-            let colour = self.series[bar.series].colour.of(roles);
             ink.window
                 .paint_quad(fill(bounds, colour).corner_radii(corners));
         }
@@ -303,7 +345,8 @@ impl RenderOnce for BarChart {
         } else {
             self.series.len()
         };
-        let half = (beside as f32 * (WIDEST + GAP) - GAP) / 2.;
+        let half =
+            (beside as f32 * (self.widest(&mut |text| text.len() as f32 * 7.) + GAP) - GAP) / 2.;
 
         let chart = Rc::new(self);
         let reader = chart.clone();

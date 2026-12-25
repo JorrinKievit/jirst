@@ -287,6 +287,8 @@ Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
 - **Charts**: in [charts.rs](crates/app/src/charts.rs), always on `raised`. `TimeChart` for lines, steps and areas over time, `BarChart` per sprint or week, `DotChart` for one dot per thing, `PieChart` for shares, at most eight. A line is 2 pixels, one that wasn't measured (a guideline, an average, today) is 1.5 and dashed. The legend is above the chart,
 and one thing has none, because the title says what it is. The names of a pie are next to it, or below it in a narrow place. Pointing anywhere in a chart marks the nearest moment, with every number of it in a tooltip that stays inside. The arrow keys do the same, and Enter is a click. The `ChartState` says which point it is, so the table below marks the same row. Nothing grows or fades in.
 Without numbers it says why, in the same room. Page Up and Page Down go a tenth further.
+- **A report**: in [frame.rs](crates/app/src/reports/frame.rs), the same page for every report. From top to bottom: back to the list, the name with its choices and "...", notes about what is missing, the chart in one `raised` tile, and the table under it. Chart and table scroll together, and the head stays. A row goes where a click on its point in the chart goes, and pointing at the chart gives that row `selected`. The tooltip of a point also says what happened there, because its row can be off the screen. The note about history that is still coming is next to "Reports", so the chart doesn't move when it goes. Below 720 pixels a table leaves out its extra columns. A new report implements `ReportView` and adds nothing to this page.
+- **The list of reports**: names with one sentence each, in groups, at most 640 pixels wide. What was opened last is on top of its group. A report that can't work on this board stays, disabled, and its sentence says what it needs.
 
 ## The icon
 
@@ -302,5 +304,6 @@ A J made of cards on a board. The light card is the one being moved. The source 
 - **Sideways scrollbars**: always visible. Nothing else says that there are more columns. The same for code and tables in rich text, and for the tabs of a board. Every other scrollbar only shows while scrolling.
 - **Areas in a chart**: a light wash with an edge in the full colour, so the grid shows through. Filled areas were too loud next to each other, and thin ones disappeared.
 - **Dates below a chart** are at the start of their day, week or month, because work happens after midnight.
+- **Reports, 2026-12-25**: one column with the chart above its table. Jira hides the table behind a link or leaves it out. Here it is always in view, so anyone can check a number and see which work item is behind it. Jira's list of reports has small pictures of charts. Ours has a sentence instead, because those pictures look alike.
 - **Petrol**: the only hue that stays away from all colours with a meaning: red, amber, green, blue and purple. It is also not Jira's blue.
 - **Native title bar**: windows behave as people expect. The app starts below it.
