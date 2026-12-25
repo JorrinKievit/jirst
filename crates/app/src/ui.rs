@@ -57,6 +57,17 @@ pub fn wrong(input: Input, focused: bool, cx: &App) -> gpui_kit::Div {
         .when(focused, |input| input.child(focus_ring(danger, cx)))
 }
 
+/// The same for a control that has no edge of its own to colour. It lies over the control.
+pub fn wrong_control(control: AnyElement, focused: bool, cx: &App) -> gpui_kit::Div {
+    let danger = cx.roles().danger;
+    let edge = div().absolute().inset_0().border_1().border_color(danger);
+    div()
+        .relative()
+        .child(control)
+        .child(edge.rounded(cx.theme().radius))
+        .when(focused, |control| control.child(focus_ring(danger, cx)))
+}
+
 /// Jira gives every status one of these.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum StatusCategory {

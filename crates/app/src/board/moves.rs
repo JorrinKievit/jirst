@@ -365,6 +365,20 @@ impl BoardArea {
         }
     }
 
+    /// Selects a work item and scrolls to it. `false` when it isn't on this board.
+    pub fn show_item(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        let Some(open) = &mut self.open else {
+            return false;
+        };
+        let place = open.board.as_ref().and_then(|board| place_of(board, id));
+        if place.is_none() {
+            return false;
+        }
+        self.select(Some(id), cx);
+        self.reveal_selected(cx);
+        true
+    }
+
     /// Closes the panel, or takes the selection away.
     pub fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_some() {

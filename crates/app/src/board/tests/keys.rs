@@ -383,12 +383,15 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Previous card: K or Up",
         "Next column: N or Right",
         "Previous column: P or Left",
+        "Assign: A",
+        "Assign to me: I",
+        "More actions for a card: Shift+F10",
     ];
     assert_eq!(labels(&mut app), all);
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 11);
+    assert_eq!(labels(&mut app).len(), 12);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {

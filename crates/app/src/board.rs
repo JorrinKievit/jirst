@@ -5,28 +5,30 @@ mod filters;
 mod lanes;
 mod moves;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod view_settings;
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     env,
     hash::Hash,
     iter, mem,
     path::PathBuf,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    IntoElement, ListAlignment, ListOffset, ListState, MouseButton, Render, Role, ScrollHandle,
-    SharedString, Stateful, Subscription, Task, Window,
+    AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, IntoElement, ListAlignment, ListOffset, ListState, MouseButton, Pixels, Render,
+    Role, ScrollHandle, SharedString, Stateful, Subscription, Task, Window,
     assets::IconName,
     base::TestSupportExt,
     canvas,
     component::{
-        ActiveTheme, Icon, Sizable,
+        ActiveTheme, ElementExt, Icon, Sizable,
         button::{Button, ButtonVariants},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
@@ -41,8 +43,10 @@ use gpui_kit::{
 };
 use jirst_core::{
     board::{self, Answers, Board, BoardSettings, BoardView, Filters, HideDone, Note, Swimlanes},
-    facts::Index,
+    edits::{Change, Person, Place},
+    facts::{Fact, Facts, Index, Named},
     jql::Names,
+    rank,
     session::Session,
     site::SiteUrl,
     store::{DbKey, Store, StoreError},
@@ -73,6 +77,10 @@ pub enum BoardEvent {
     Selected(#[allow(dead_code, reason = "for the work item panel")] u64),
     /// What sync has to keep fresh from now on.
     Watch(Option<OpenBoard>),
+    /// The work items on the board, in its order. Sync keeps their moves.
+    Cards(Vec<u64>),
+    /// Someone wants to do something with this work item.
+    Menu(u64),
 }
 
 /// Where a board is on the site.
@@ -242,6 +250,8 @@ struct Open {
     scroll: ScrollHandle,
     /// What sync was told.
     watched: Option<OpenBoard>,
+    /// What sync was told about the cards.
+    cards: Option<Vec<u64>>,
     /// Why the last refresh failed.
     failed: Option<String>,
     selected: Option<u64>,
@@ -297,6 +307,10 @@ pub struct BoardArea {
     has_ring: bool,
     /// How many more frames the selected card is brought into view.
     revealing: usize,
+    /// Per work item, what someone has to look at.
+    marks: HashMap<u64, SharedString>,
+    /// Where the selected card was drawn last.
+    selected_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     _reading: Task<()>,
     _ticking: Task<()>,
     _typing: Subscription,
@@ -355,6 +369,8 @@ impl BoardArea {
             had_focus: false,
             has_ring: false,
             revealing: 0,
+            marks: HashMap::new(),
+            selected_bounds: Rc::default(),
             _reading: Task::ready(()),
             _ticking: ticking,
             _typing: typing,
@@ -409,6 +425,7 @@ impl BoardArea {
             lanes: lanes::Lanes::new(),
             scroll: ScrollHandle::new(),
             watched: None,
+            cards: None,
             failed: None,
             selected: None,
             expanded: HashSet::new(),
@@ -456,6 +473,74 @@ impl BoardArea {
             cx.emit(BoardEvent::Selected(id));
         }
         cx.notify();
+    }
+
+    pub fn selected(&self) -> Option<u64> {
+        self.open.as_ref()?.selected
+    }
+
+    /// Where the selected card is. `None` when it isn't on the screen.
+    pub fn selected_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.shows_selected().then(|| self.selected_bounds.get())?
+    }
+
+    pub fn set_marks(&mut self, marks: HashMap<u64, SharedString>, cx: &mut Context<Self>) {
+        if self.marks != marks {
+            self.marks = marks;
+            cx.notify();
+        }
+    }
+
+    /// Shows what this person changed, without the rest that news from sync gets.
+    pub fn show_changes(&mut self, keys: impl Iterator<Item = String>, cx: &mut Context<Self>) {
+        self.changed.extend(keys);
+        self.refresh(cx);
+    }
+
+    /// The people that work in a space is assigned to, by name.
+    pub fn people_in(&self, space: &str) -> Vec<Person> {
+        let items = self.index.iter().flat_map(Index::iter);
+        let items = items.filter(|it| it.key.rsplit_once('-').is_some_and(|(at, _)| at == space));
+        let people: HashMap<&str, &Named> = items
+            .filter_map(|it| it.first("assignee"))
+            .map(|it| (&*it.id, it))
+            .collect();
+        let mut people: Vec<Person> = people
+            .into_values()
+            .map(|it| Person {
+                id: it.id.to_string(),
+                name: it.name.to_string(),
+                email: None,
+            })
+            .collect();
+        people.sort_by_cached_key(|it| (it.name.to_lowercase(), it.id.clone()));
+        people
+    }
+
+    /// The change that gives a work item a place in the order of the board.
+    pub fn rank_change(&self, item: u64, place: Place) -> Option<Change> {
+        let field = self.open.as_ref()?.settings.as_ref()?.rank_field.clone();
+        let index = self.index.as_ref()?;
+        let rank = |it: &Facts| match it.get(&field) {
+            Some(Fact::Text(rank)) => Some(rank.to_string()),
+            _ => None,
+        };
+        let (Place::Before(next) | Place::After(next)) = place;
+        let next = rank(index.item(next)?)?;
+        let others = index.iter().filter(|it| it.id != item).filter_map(rank);
+        let shown = match place {
+            Place::Before(_) => {
+                rank::between(others.filter(|it| *it < next).max().as_deref(), Some(&next))
+            }
+            Place::After(_) => {
+                rank::between(Some(&next), others.filter(|it| *it > next).min().as_deref())
+            }
+        };
+        Some(Change::Rank {
+            field,
+            place,
+            shown,
+        })
     }
 
     pub fn on_sync(&mut self, event: &SyncEvent, cx: &mut Context<Self>) {
@@ -582,6 +667,16 @@ impl BoardArea {
             }
             open.lanes.show(open.board.as_ref(), &board, &open.view);
             open.selected = open.selected_on(&board);
+            let cells = board
+                .lanes
+                .iter()
+                .flat_map(|lane| lane.cells.iter().flatten());
+            let subtasks = cells.clone().flat_map(|card| card.subtasks.iter().copied());
+            let cards: Vec<u64> = cells.clone().map(|card| card.id).chain(subtasks).collect();
+            if open.cards.as_ref() != Some(&cards) {
+                cx.emit(BoardEvent::Cards(cards.clone()));
+                open.cards = Some(cards);
+            }
             open.board = Some(board);
         }
         let watch = OpenBoard {
@@ -1185,8 +1280,19 @@ impl BoardArea {
             true => CardState::Open,
             false => CardState::Rest,
         };
+        let mut in_card = iter::once(&id).chain(&card.subtasks);
+        let mark = in_card.find_map(|it| Some((*it, self.marks.get(it)?.clone())));
+        // One of a sub-task shows here too, and says whose it is.
+        let mark = mark.map(|(of, text)| {
+            let subtask = content.subtasks.iter().find(|it| it.id == of);
+            subtask.map_or(text.clone(), |it| format!("{}: {text}", it.key).into())
+        });
         let card = Card::new(content)
             .state(state)
+            .mark(mark)
+            .on_menu(cx.listener(move |_, subtask: &Option<u64>, _, cx| {
+                cx.emit(BoardEvent::Menu(subtask.unwrap_or(id)));
+            }))
             .focused(is_selected && self.has_ring)
             .colour(card.colour)
             .expanded(open.expanded.contains(&id))
@@ -1204,7 +1310,14 @@ impl BoardArea {
                 this.select(Some(*id), cx);
                 this.focus.focus(window, cx);
             }));
-        div().pb_1p5().child(card).into_any_element()
+        let bounds = self.selected_bounds.clone();
+        div()
+            .pb_1p5()
+            .when(is_selected, |row| {
+                row.on_prepaint(move |at, _, _| bounds.set(Some(at)))
+            })
+            .child(card)
+            .into_any_element()
     }
 }
 

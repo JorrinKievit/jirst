@@ -545,6 +545,12 @@ impl Gallery {
                 "With a colour",
                 Card::new(short("FERRY-10")).colour(Some(CardColour::Purple)),
             ),
+            (
+                "Needs someone, and has a menu",
+                Card::new(short("FERRY-11"))
+                    .mark(Some("Someone else changed this".into()))
+                    .on_menu(|_, _, _| {}),
+            ),
             ("Done", Card::new(done)),
             ("Nothing filled in", Card::new(bare)),
             ("Sub-tasks", Card::new(with_subtasks("FERRY-8"))),

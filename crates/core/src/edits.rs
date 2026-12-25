@@ -271,8 +271,23 @@ impl Change {
         }
     }
 
+    /// Whether this takes the place of a refused change of the same thing. An action has nothing to
+    /// do with a move to another status, nor with another action.
+    pub fn replaces(&self, refused: &Change) -> bool {
+        match (self, refused) {
+            (
+                Change::Action { transition, .. },
+                Change::Action {
+                    transition: old, ..
+                },
+            ) => transition == old,
+            (Change::Action { .. }, _) | (_, Change::Action { .. }) => false,
+            _ => true,
+        }
+    }
+
     /// Whether someone filled in a form for it.
-    fn is_filled_in(&self) -> bool {
+    pub fn is_filled_in(&self) -> bool {
         match self {
             Change::Status { form, .. } | Change::Action { form, .. } => {
                 let fields = form.as_ref().and_then(Value::as_object);

@@ -29,7 +29,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F005 | Fetch changes and remove what is gone | 1 | API | done |  |
 | F006 | JQL engine | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/jql-operators/) |
 | F007 | Compare JQL answers with Jira | 1 | API | done |  |
-| F008 | Pending edits, conflicts and undo | 1 | Local | todo |  |
+| F008 | Pending edits, conflicts and undo | 1 | Local | done |  |
 
 ## Navigation
 
@@ -77,8 +77,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | ID | Feature | Part | Source | Status | Jira help |
 |---|---|---|---|---|---|
 | F034 | View a work item | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-a-work-item/) |
-| F035 | Change status, with required fields | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/transition-an-issue/) |
-| F036 | Change assignee | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/edit-the-assignee-of-an-issue-with-your-keyboard/) |
+| F035 | Change status, with required fields | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/transition-an-issue/) |
+| F036 | Change assignee | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/edit-the-assignee-of-an-issue-with-your-keyboard/) |
 | F037 | Comments in service spaces | 2 | API | todo |  |
 | F038 | Comments and mentions | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F039 | View images and attachments | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |

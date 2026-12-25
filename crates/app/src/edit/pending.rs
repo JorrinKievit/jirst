@@ -1,0 +1,604 @@
+//! The list of edits that Jira doesn't have yet, in the status bar.
+
+use std::{mem, rc::Rc};
+
+use chrono::{DateTime, Local, TimeDelta, Utc};
+use gpui_kit::{
+    AnyElement, Context, Div, FontWeight, IntoElement, Role, SharedString, Stateful, Window,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{
+        ElementExt, Icon, Sizable, WindowExt,
+        button::{Button, ButtonVariant, ButtonVariants},
+        dialog::{DialogButtonProps, DialogEntrance},
+        h_flex,
+        link::Link,
+        notification::Notification,
+        scroll::ScrollableElement,
+        tooltip::Tooltip,
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use jirst_core::{
+    adf,
+    edits::{Change, Edit, EditState, Person, StatusRef},
+    sync::Command,
+};
+use serde_json::Value;
+
+use super::What;
+use crate::{
+    board::card::browse_url,
+    shell::{Shell, Status, ago},
+    theme::ActiveRoles,
+    ui::{LONG_NAME, name},
+};
+
+/// Most edits are in Jira before this. The status bar says nothing about those.
+const SOON: TimeDelta = TimeDelta::seconds(2);
+const MAY_BE_THERE: &str = "This may already be in Jira";
+
+/// Marks the message about a refused edit, by the id of the edit.
+struct RefusedNote;
+
+/// What the person can do about an edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Act {
+    Retry(&'static str),
+    Discard(&'static str),
+    FillIn,
+}
+
+fn who(person: &Option<Person>) -> &str {
+    person.as_ref().map_or("Unassigned", |it| &it.name)
+}
+
+fn short(document: &Value) -> String {
+    adf::plain(document)
+}
+
+/// One line about what changes.
+pub(super) fn words(change: &Change) -> String {
+    match change {
+        Change::Status { from, to, .. } => format!("Status: {} to {}", from.name, to.name),
+        Change::Action { name, .. } => name.clone(),
+        Change::Assignee { from, to } => format!("Assignee: {} to {}", who(from), who(to)),
+        Change::Rank { .. } => "Place on the board".into(),
+        Change::AddComment { body, .. } => format!("New comment: {}", short(body)),
+        Change::EditComment { to, .. } => format!("Changed comment: {}", short(to)),
+        Change::DeleteComment { from, .. } => format!("Deleted comment: {}", short(from)),
+    }
+}
+
+/// Our value and theirs, by name.
+pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> {
+    let comment = |body: &Value| match body.is_null() {
+        true => "Deleted".into(),
+        false => short(body),
+    };
+    Some(match change {
+        Change::Status { to, .. } => {
+            let theirs = StatusRef::of(theirs).map(|it| it.name);
+            (to.name.clone(), theirs.unwrap_or_default())
+        }
+        Change::Assignee { to, .. } => (who(to).into(), who(&Person::of(theirs)).into()),
+        Change::EditComment { to, .. } => (comment(to), comment(theirs)),
+        Change::DeleteComment { .. } => (comment(&Value::Null), comment(theirs)),
+        Change::Action { .. } | Change::Rank { .. } | Change::AddComment { .. } => return None,
+    })
+}
+
+/// What someone has to look at. `None` when it goes by itself.
+pub(super) fn trouble(edit: &Edit) -> Option<String> {
+    Some(match &edit.state {
+        EditState::Conflict { .. } => "Someone else changed this".into(),
+        EditState::Unsure => "Jirst doesn't know if this arrived".into(),
+        EditState::NeedsForm => "Jira asks for more information".into(),
+        EditState::Refused { reason } => format!("Jira refused this: {reason}"),
+        EditState::Waiting | EditState::Sending | EditState::Sent => return None,
+    })
+}
+
+/// What Jira didn't do.
+fn refused_title(edit: &Edit) -> String {
+    let key = &edit.key;
+    match &edit.change {
+        Change::Status { to, .. } => format!("{key} didn't move to {}", to.name),
+        Change::Action { name, .. } => format!("{key}: {name} didn't go through"),
+        Change::Assignee { to: Some(to), .. } => format!("{key} isn't assigned to {}", to.name),
+        Change::Assignee { to: None, .. } => format!("{key} is still assigned"),
+        Change::Rank { .. } => format!("{key} didn't get its new place"),
+        Change::AddComment { .. } => format!("The comment on {key} isn't added"),
+        Change::EditComment { .. } => format!("The comment on {key} isn't changed"),
+        Change::DeleteComment { .. } => format!("The comment on {key} isn't deleted"),
+    }
+}
+
+/// A text of at most this many lines, with all of it in a tooltip when it can be cut off.
+pub(super) fn clamped(id: &'static str, text: String, lines: usize) -> Stateful<Div> {
+    let is_long = text.len() > lines * LONG_NAME;
+    let all = SharedString::from(text);
+    div()
+        .id(id)
+        .min_w_0()
+        .line_clamp(lines)
+        .text_ellipsis()
+        .child(all.clone())
+        .when(is_long, |line| {
+            line.tooltip(move |window, cx| Tooltip::new(all.clone()).build(window, cx))
+        })
+}
+
+/// How it is going with an edit.
+pub(super) fn state_text(edit: &Edit, sync: &Status, now: DateTime<Utc>) -> String {
+    if let Some(trouble) = trouble(edit) {
+        return trouble;
+    }
+    match (&edit.state, &edit.change) {
+        (EditState::Sending, _) => "Sending…".into(),
+        (EditState::Sent, _) => "Saved in Jira".into(),
+        _ if is_failing(edit, now) => {
+            let at = edit.next_try.unwrap_or(now).with_timezone(&Local);
+            // A comment that can be there already isn't sent again before that is clear.
+            let is_lost = edit.may_have_arrived && matches!(edit.change, Change::AddComment { .. });
+            let what = match is_lost {
+                true => "Jirst doesn't know yet if this arrived. Looking again at",
+                false => "Jira gives an error on this. Trying again at",
+            };
+            let mut text = format!("{what} {}", at.format("%H:%M"));
+            if matches!(edit.change, Change::Rank { .. }) {
+                text += ". Later moves wait for this one";
+            }
+            text
+        }
+        (_, Change::AddComment { after: Some(_), .. }) => "Goes after the move".into(),
+        _ => match sync {
+            Status::Offline => "Waiting for a connection".into(),
+            Status::SignInNeeded => "Waiting until you sign in again".into(),
+            _ => "Waiting".into(),
+        },
+    }
+}
+
+fn is_failing(edit: &Edit, now: DateTime<Utc>) -> bool {
+    edit.state == EditState::Waiting && edit.next_try.is_some_and(|at| at > now)
+}
+
+pub(super) fn acts(edit: &Edit, now: DateTime<Utc>) -> Vec<Act> {
+    let has_form = matches!(
+        edit.change,
+        Change::Status { form: Some(_), .. } | Change::Action { form: Some(_), .. }
+    );
+    match &edit.state {
+        EditState::Sending | EditState::Sent => Vec::new(),
+        EditState::Waiting if is_failing(edit, now) => {
+            vec![Act::Retry("Try now"), Act::Discard("Discard")]
+        }
+        EditState::Waiting => vec![Act::Discard("Discard")],
+        EditState::Conflict { .. } => vec![Act::Retry("Keep mine"), Act::Discard("Use theirs")],
+        EditState::Unsure => vec![Act::Retry("Send again"), Act::Discard("It's done")],
+        EditState::NeedsForm => vec![Act::FillIn, Act::Discard("Discard")],
+        // The same answers would give the same reason, so they can be changed.
+        EditState::Refused { .. } if has_form => vec![Act::FillIn, Act::Discard("Discard")],
+        EditState::Refused { .. } => vec![Act::Retry("Try again"), Act::Discard("Discard")],
+    }
+}
+
+/// Such as "3 edits pending, 1 needs you". `None` when there is nothing to say.
+fn summary(edits: &[Edit], now: DateTime<Utc>) -> Option<String> {
+    let need = edits.iter().filter(|it| trouble(it).is_some()).count();
+    // Also when the clock went back.
+    let is_late = |edit: &&Edit| trouble(edit).is_some() || (now - edit.made).abs() >= SOON;
+    let mut text = match edits.iter().filter(is_late).count() {
+        0 => return None,
+        1 => "1 edit pending".to_string(),
+        count => format!("{count} edits pending"),
+    };
+    match need {
+        0 => {}
+        1 => text += ", 1 needs you",
+        need => text += &format!(", {need} need you"),
+    }
+    Some(text)
+}
+
+impl Shell {
+    /// Reads them from the local copy, and says which ones Jira refused since the last time.
+    pub(crate) fn read_edits(&mut self, cx: &mut Context<Self>) {
+        let edits = {
+            let store = self.copy.store.borrow();
+            let Some(store) = store.as_ref() else { return };
+            store.edits()
+        };
+        let edits = match edits {
+            Ok(edits) => edits,
+            Err(error) => {
+                self.status = Status::Failed {
+                    reason: error.to_string(),
+                };
+                return self.refresh_status(cx);
+            }
+        };
+        let old = mem::replace(&mut self.editing.edits, edits);
+        let is_refused = |edit: &&Edit| matches!(edit.state, EditState::Refused { .. });
+        let ids = |edits: &[Edit]| -> Vec<i64> {
+            edits.iter().filter(is_refused).map(|it| it.id).collect()
+        };
+        let (were, are) = (ids(&old), ids(&self.editing.edits));
+        for id in were.iter().filter(|id| !are.contains(id)) {
+            let key = *id as u64;
+            self.in_window(
+                move |window, cx| {
+                    window.remove_notification1::<RefusedNote>(("refused", key), cx);
+                },
+                cx,
+            );
+        }
+        // At the start, the status bar is enough for what someone saw before.
+        let is_first = !mem::replace(&mut self.editing.is_read, true);
+        let refused = self.editing.edits.iter().filter(is_refused);
+        for edit in refused
+            .filter(|_| !is_first)
+            .filter(|it| !were.contains(&it.id))
+        {
+            // The move it was written with has a message of its own.
+            let with_move = matches!(edit.change, Change::AddComment { after: Some(id), .. } if are.contains(&id));
+            if !with_move {
+                self.say_refused(edit, cx);
+            }
+        }
+        let marks = self.marks();
+        self.board_area
+            .update(cx, |area, cx| area.set_marks(marks, cx));
+        self.refresh_status(cx);
+        cx.notify();
+    }
+
+    fn say_refused(&self, edit: &Edit, cx: &Context<Self>) {
+        let EditState::Refused { reason } = &edit.state else {
+            return;
+        };
+        let (shell, item, key) = (cx.weak_entity(), edit.item, edit.key.clone());
+        let note = Notification::error(reason.clone())
+            .id1::<RefusedNote>(("refused", edit.id as u64))
+            .title(refused_title(edit))
+            .autohide(false)
+            .content(move |_, _, cx| {
+                let (shell, key) = (shell.clone(), key.clone());
+                let open = Button::new("open-item")
+                    .small()
+                    .label("Open work item")
+                    .on_click(cx.listener(move |note, _, window, cx| {
+                        note.dismiss(window, cx);
+                        let _ = shell.update(cx, |shell, cx| shell.open_item(item, &key, cx));
+                    }));
+                // The kit's own button only shows under the pointer, so no key can get there.
+                let close = Button::new("close-note")
+                    .small()
+                    .label("Close")
+                    .on_click(cx.listener(|note, _, window, cx| note.dismiss(window, cx)));
+                let line = h_flex().pt_2().gap_2().child(open).child(close);
+                line.into_any_element()
+            });
+        let window = self.window;
+        // Not from here, because the window can be busy with what led to this.
+        cx.spawn(async move |_, cx| {
+            let _ = window.update(cx, |_, window, cx| window.push_notification(note, cx));
+        })
+        .detach();
+    }
+
+    /// Whether the status bar has to be drawn again.
+    pub(crate) fn refresh_pending(&mut self) -> bool {
+        let text = summary(&self.editing.edits, Utc::now());
+        let changed = text != self.editing.pending_text;
+        self.editing.pending_text = text;
+        // The times in the list move on.
+        changed
+            || matches!(
+                self.editing.floating,
+                Some(super::Floating {
+                    what: What::Pending(_),
+                    ..
+                })
+            )
+    }
+
+    /// The button in the status bar.
+    pub(crate) fn pending_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = self.editing.pending_text.clone()?;
+        let needs_you = self.editing.edits.iter().any(|it| trouble(it).is_some());
+        let place = self.editing.pending_button.clone();
+        let button = Button::new("pending")
+            .ghost()
+            .xsmall()
+            .label(text)
+            .when(needs_you, |button| {
+                button.icon(Icon::new(IconName::TriangleAlert).text_color(cx.roles().warning))
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_pending(window, cx)));
+        let button = div()
+            .on_prepaint(move |bounds, _, _| place.set(bounds))
+            .child(button);
+        Some(button.into_any_element())
+    }
+
+    fn toggle_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.editing.floating.as_ref();
+        if open.is_some_and(|open| matches!(open.what, What::Pending(_))) {
+            return self.close_floating(window, cx);
+        }
+        self.show_pending(window, cx);
+    }
+
+    pub(super) fn pending_list(&self, _: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let edits = &self.editing.edits;
+        if edits.is_empty() {
+            return super::note("Everything is saved in Jira", cx);
+        }
+        let rows: Vec<_> = edits
+            .iter()
+            .enumerate()
+            .map(|(at, edit)| self.pending_row(at, edit, cx))
+            .collect();
+        let list = v_flex()
+            .id("pending-list")
+            .role(Role::List)
+            .aria_label("Pending edits")
+            .w(px(440.))
+            .max_h(px(400.))
+            .p_1()
+            .children(rows)
+            .overflow_y_scrollbar();
+        list.into_any_element()
+    }
+
+    fn pending_row(&self, at: usize, edit: &Edit, cx: &mut Context<Self>) -> AnyElement {
+        let (roles, now) = (cx.roles(), Utc::now());
+        let (line, muted) = (roles.line, roles.text_muted);
+        let site = &self.session().credentials.site;
+        let state = state_text(edit, &self.status, now);
+        let icon = match (&edit.state, trouble(edit)) {
+            (EditState::Refused { .. }, _) => {
+                Some(Icon::new(IconName::CircleX).text_color(roles.danger))
+            }
+            (_, Some(_)) => Some(Icon::new(IconName::TriangleAlert).text_color(roles.warning)),
+            _ => None,
+        };
+        let theirs = match &edit.state {
+            EditState::Conflict { theirs } => both(&edit.change, theirs),
+            _ => None,
+        };
+        let mut label = format!(
+            "{} {}, {}. {state}",
+            edit.key,
+            edit.summary,
+            words(&edit.change)
+        );
+        let all = acts(edit, now);
+        // Beside a button that would take it back.
+        let may_be_there = edit.may_have_arrived && all.contains(&Act::Discard("Discard"));
+        if may_be_there {
+            label += &format!(". {MAY_BE_THERE}");
+        }
+        let id = edit.id;
+        let buttons = all.into_iter().map(|act| {
+            let (key, text) = match act {
+                Act::Retry(text) => ("retry", text),
+                Act::Discard(text) => ("discard", text),
+                Act::FillIn => ("fill-in", "Fill in"),
+            };
+            Button::new(SharedString::from(format!("{key}-{id}")))
+                .small()
+                .label(text)
+                .accessibility_label(format!("{text}: {}", edit.key))
+                .on_click(cx.listener(move |this, _, window, cx| this.act_on(id, act, window, cx)))
+        });
+        let buttons: Vec<_> = buttons.collect();
+        let value = |id: &'static str, title: &'static str, text: String| {
+            h_flex()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(44.))
+                        .flex_shrink_0()
+                        .text_color(muted)
+                        .child(title),
+                )
+                .child(
+                    clamped(id, text.clone(), 4)
+                        .aria_label(format!("{title}: {text}"))
+                        .test_support()
+                        .flex_1(),
+                )
+        };
+        v_flex()
+            .id(("edit", id as u64))
+            .role(Role::ListItem)
+            .aria_label(label)
+            .test_support()
+            .p_2()
+            .gap_1()
+            .text_sm()
+            .when(at > 0, |row| row.border_t_1().border_color(line))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(
+                        Link::new("key")
+                            .href(browse_url(site, &edit.key))
+                            .flex_shrink_0()
+                            .text_color(muted)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(edit.key.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(name("summary", edit.summary.clone())),
+                    )
+                    .child(div().flex_shrink_0().child(ago(edit.made, now))),
+            )
+            .child(clamped("change", words(&edit.change), 3))
+            .children(theirs.map(|(ours, theirs)| {
+                v_flex()
+                    .gap_0p5()
+                    .child(value("ours", "Yours", ours))
+                    .child(value("theirs", "Theirs", theirs))
+            }))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w(px(160.))
+                            .items_start()
+                            .gap_1p5()
+                            .children(icon.map(|icon| icon.size_3p5().mt_1().flex_shrink_0()))
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .child(state)
+                                    .when(may_be_there, |text| text.child(MAY_BE_THERE)),
+                            ),
+                    )
+                    .child(h_flex().flex_shrink_0().gap_1().children(buttons)),
+            )
+            .into_any_element()
+    }
+
+    fn act_on(&mut self, id: i64, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.editing.edits.iter().find(|it| it.id == id).cloned() else {
+            return;
+        };
+        match act {
+            Act::Retry(_) => {
+                self.keep_in_list(window, cx);
+                self.retry(&edit, None, cx)
+            }
+            Act::FillIn => {
+                self.close_floating(window, cx);
+                self.fill_in(&edit, window, cx);
+            }
+            Act::Discard(text) => {
+                let is_comment = matches!(
+                    edit.change,
+                    Change::AddComment { .. } | Change::EditComment { .. }
+                );
+                let is_written = is_comment || edit.change.is_filled_in();
+                match is_written && text == "Discard" {
+                    true => {
+                        self.close_floating(window, cx);
+                        let gone = edit.clone();
+                        let act = move |shell: &mut Shell, cx: &mut Context<Shell>| {
+                            shell.discard(&gone, cx)
+                        };
+                        self.ask_discard(&edit, act, window, cx);
+                    }
+                    false => {
+                        self.keep_in_list(window, cx);
+                        self.discard(&edit, cx)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The button that was pressed goes away, and the keyboard would go with it.
+    fn keep_in_list(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = &self.editing.floating {
+            open.what.focus(window, cx);
+        }
+    }
+
+    /// Opens the list of pending edits.
+    pub(super) fn show_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.float(What::Pending(cx.focus_handle()), window, cx);
+    }
+
+    /// What someone wrote is nowhere else.
+    pub(super) fn ask_discard(
+        &mut self,
+        edit: &Edit,
+        act: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (shell, edit, act) = (cx.weak_entity(), edit.clone(), Rc::new(act));
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let (shell, act) = (shell.clone(), act.clone());
+            dialog
+                .bg(cx.roles().menu)
+                .title(match &edit.change {
+                    Change::Status { .. } | Change::Action { .. } => {
+                        "Discard this move and what you filled in?"
+                    }
+                    _ => "Discard this comment?",
+                })
+                .entrance(DialogEntrance::None)
+                .description(words(&edit.change))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text("Discard")
+                        .ok_variant(ButtonVariant::Danger),
+                )
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    let _ = shell.update(cx, |shell, cx| act(shell, cx));
+                    true
+                })
+        });
+    }
+
+    /// Sends it again, with other answers when there are.
+    pub(super) fn retry(&mut self, edit: &Edit, form: Option<Value>, cx: &mut Context<Self>) {
+        let done = match self.copy.store.borrow_mut().as_mut() {
+            Some(store) => store.retry_edit(edit.id, form),
+            None => return,
+        };
+        match done {
+            Ok(()) => self.edited(edit.item, cx),
+            Err(error) => self.say_not_saved(error.to_string(), cx),
+        }
+    }
+
+    fn discard(&mut self, edit: &Edit, cx: &mut Context<Self>) {
+        if !self.take_back(edit, cx) {
+            self.notify(Notification::info("This was just sent"), cx);
+        }
+    }
+
+    /// `false` when it is too late.
+    pub(super) fn take_back(&mut self, edit: &Edit, cx: &mut Context<Self>) -> bool {
+        let done = match self.copy.store.borrow_mut().as_mut() {
+            Some(store) => store.discard_edit(edit.id),
+            None => return true,
+        };
+        match done {
+            Ok(true) => {
+                self.edited(edit.item, cx);
+                // Their value may not be here yet.
+                if matches!(edit.state, EditState::Conflict { .. })
+                    && let Some(sync) = &self.sync
+                {
+                    sync.send(Command::Now);
+                }
+            }
+            Ok(false) => {
+                self.read_edits(cx);
+                return false;
+            }
+            Err(error) => self.say_not_saved(error.to_string(), cx),
+        }
+        true
+    }
+}

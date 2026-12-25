@@ -24,14 +24,14 @@ use crate::{
     ui::card_colour,
 };
 
-const TO_DO: usize = 0;
-const DOING: usize = 1;
-const DONE: usize = 2;
+pub(crate) const TO_DO: usize = 0;
+pub(crate) const DOING: usize = 1;
+pub(crate) const DONE: usize = 2;
 
 const RANK: &str = "customfield_1";
 
 /// A made-up work item, ranked by its id. `fields` adds to it or replaces.
-fn item(id: u64, status: usize, fields: Value) -> WorkItem {
+pub(crate) fn item(id: u64, status: usize, fields: Value) -> WorkItem {
     let mut all = json!({
         "summary": format!("Work item {id}"),
         "status": {"id": status.to_string(), "name": "x"},
@@ -60,7 +60,7 @@ fn subtask(id: u64, parent: u64, status: usize) -> WorkItem {
 }
 
 /// A kanban board without a backlog, with the columns To do, In progress and Done.
-fn settings(id: &str) -> BoardSettings {
+pub(crate) fn settings(id: &str) -> BoardSettings {
     let column = |name: &str, status: usize| Column {
         name: name.into(),
         statuses: vec![status.to_string()],
@@ -85,7 +85,7 @@ fn settings(id: &str) -> BoardSettings {
     }
 }
 
-fn lists(store: &mut Store) {
+pub(crate) fn lists(store: &mut Store) {
     let rank = "com.pyxis.greenhopper.jira:gh-lexo-rank";
     let field = |id: &str, name: &str, custom: &str| json!({"id": id, "name": name, "clauseNames": [name], "schema": {"custom": custom}});
     let status = |id: usize, category: &str| json!({"id": id.to_string(), "name": "x", "statusCategory": {"key": category}});
@@ -143,7 +143,7 @@ fn version(released: bool) -> Reference {
     }
 }
 
-fn boards() -> Vec<Reference> {
+pub(crate) fn boards() -> Vec<Reference> {
     vec![
         space("1", "AB", "Alpha"),
         board("10", "Alpha board", Some(1), "software"),
@@ -152,7 +152,7 @@ fn boards() -> Vec<Reference> {
 }
 
 /// Board 10 with these settings and work items is open, and the first copy is complete.
-fn start<'a>(
+pub(crate) fn start<'a>(
     cx: &'a mut TestAppContext,
     settings: BoardSettings,
     items: Vec<WorkItem>,
@@ -168,32 +168,32 @@ fn start<'a>(
     app
 }
 
-fn area(app: &mut TestApp) -> Entity<BoardArea> {
+pub(crate) fn area(app: &mut TestApp) -> Entity<BoardArea> {
     let shell = app.shell();
     app.cx.read(|cx| shell.read(cx).board_area().clone())
 }
 
 /// Changes the local copy, as sync would.
-fn store<R>(app: &mut TestApp, act: impl FnOnce(&mut Store) -> R) -> R {
+pub(crate) fn store<R>(app: &mut TestApp, act: impl FnOnce(&mut Store) -> R) -> R {
     let area = area(app);
     let copy = app.cx.read(|cx| area.read(cx).copy.store.clone());
     act(copy.borrow_mut().as_mut().unwrap())
 }
 
 /// Sends news from sync, and waits until the board has rested.
-fn news(app: &mut TestApp, event: SyncEvent) {
+pub(crate) fn news(app: &mut TestApp, event: SyncEvent) {
     app.sync_says(event);
     app.wait(REST);
 }
 
-fn changed(ids: &[u64]) -> SyncEvent {
+pub(crate) fn changed(ids: &[u64]) -> SyncEvent {
     SyncEvent::WorkItemsChanged {
         keys: ids.iter().map(|id| format!("AB-{id}")).collect(),
     }
 }
 
 /// The keys of the cards per column.
-fn cards(app: &mut TestApp) -> Vec<Vec<u64>> {
+pub(crate) fn cards(app: &mut TestApp) -> Vec<Vec<u64>> {
     let area = area(app);
     app.cx.read(|cx| {
         let columns = &area.read(cx).open.as_ref().unwrap().columns;
@@ -950,7 +950,7 @@ fn sprint_above_the_board(cx: &mut TestAppContext) {
     }
 }
 
-fn person(id: &str, name: &str) -> Value {
+pub(crate) fn person(id: &str, name: &str) -> Value {
     json!({"assignee": {"accountId": id, "displayName": name}})
 }
 
@@ -963,12 +963,12 @@ fn custom_filter(id: u64, name: &str, jql: &str) -> CustomFilter {
 }
 
 /// Types in the field that has the focus.
-fn type_text(app: &mut TestApp, text: &str) {
+pub(crate) fn type_text(app: &mut TestApp, text: &str) {
     app.window(|window, cx| window.input(text, cx));
     app.settle();
 }
 
-fn press(app: &mut TestApp, key: &str) {
+pub(crate) fn press(app: &mut TestApp, key: &str) {
     app.window(|window, cx| window.press(key, cx));
     app.settle();
 }
@@ -980,16 +980,16 @@ fn fill(app: &mut TestApp, label: &str, text: &str) {
     type_text(app, text);
 }
 
-fn is_on_screen(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>) -> bool {
+pub(crate) fn is_on_screen(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>) -> bool {
     let id = id.into();
     app.window(|window, _| window.try_find(id).is_some())
 }
 
-fn has_label(app: &mut TestApp, label: &str) -> bool {
+pub(crate) fn has_label(app: &mut TestApp, label: &str) -> bool {
     app.window(|window, _| !window.find_all_by_label(label).is_empty())
 }
 
-fn click_label(app: &mut TestApp, label: &str) {
+pub(crate) fn click_label(app: &mut TestApp, label: &str) {
     app.window(|window, cx| {
         let at = window.find_by_label(label).bounds().center();
         window.pointer_down(at, gpui_kit::MouseButton::Left, cx);

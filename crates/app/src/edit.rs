@@ -1,0 +1,511 @@
+//! Changing a work item: the menus and forms for it, and the edits that Jira doesn't have yet.
+//! The board, the panel, the palette and the shortcuts all change things through [`Shell`], so
+//! they all do the same.
+
+mod assignee;
+mod form;
+mod pending;
+mod status;
+#[cfg(test)]
+mod tests;
+
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
+
+use chrono::Utc;
+use gpui_kit::{
+    Anchor, AnyElement, App, Bounds, Context, DismissEvent, Entity, FocusHandle, Focusable,
+    IntoElement, Pixels, Point, Role, SharedString, Subscription, Window, anchored,
+    base::{POPUP_PRIORITY, TestSupportExt, actions::Cancel},
+    component::{
+        ThemeStyled, WindowExt,
+        list::ListState,
+        menu::{PopupMenu, PopupMenuItem},
+        notification::Notification,
+        v_flex,
+    },
+    deferred, div, point,
+    prelude::*,
+    px,
+};
+use jirst_core::{
+    api::ApiError,
+    ask::Questions,
+    edits::{Change, Edit, EditState, Person, Place, StatusRef, Transition},
+    model::WorkItem,
+    sync::Command,
+};
+use serde_json::Value;
+
+use crate::{board::card::browse_url, shell::Shell, theme::ActiveRoles};
+use assignee::People;
+use status::Moves;
+
+/// What Shell keeps for this.
+pub struct Editing {
+    /// `None` without sync. Then nothing can be asked.
+    pub questions: Option<Arc<dyn Questions>>,
+    /// As in the local copy.
+    edits: Vec<Edit>,
+    /// Whether `edits` was read since the start.
+    is_read: bool,
+    floating: Option<Floating>,
+    /// What the status bar says about them now.
+    pending_text: Option<String>,
+    /// The button in the status bar. The list opens above it.
+    pending_button: Rc<Cell<Bounds<Pixels>>>,
+}
+
+/// What floats above the window. There is one at a time.
+struct Floating {
+    what: What,
+    at: Point<Pixels>,
+    /// Had the keyboard before, and gets it back.
+    back: Option<FocusHandle>,
+    _closing: Option<Subscription>,
+}
+
+enum What {
+    Card(Entity<PopupMenu>),
+    Status(Entity<ListState<Moves>>),
+    Assignee(Entity<ListState<People>>),
+    Pending(FocusHandle),
+}
+
+impl What {
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        let handle = match self {
+            What::Card(menu) => menu.focus_handle(cx),
+            What::Status(list) => list.focus_handle(cx),
+            What::Assignee(list) => list.focus_handle(cx),
+            What::Pending(handle) => handle.clone(),
+        };
+        handle.focus(window, cx);
+    }
+}
+
+impl Editing {
+    pub fn new(questions: Option<Arc<dyn Questions>>) -> Editing {
+        Editing {
+            questions,
+            edits: Vec::new(),
+            is_read: false,
+            floating: None,
+            pending_text: None,
+            pending_button: Rc::default(),
+        }
+    }
+}
+
+/// Asks Jira something, away from the screen.
+fn ask<T: Send + 'static>(
+    questions: Option<Arc<dyn Questions>>,
+    question: impl FnOnce(&dyn Questions) -> Result<T, ApiError> + Send + 'static,
+    cx: &App,
+) -> gpui_kit::Task<Result<T, ApiError>> {
+    cx.background_spawn(async move {
+        let questions = questions.ok_or(ApiError::Offline)?;
+        question(&*questions)
+    })
+}
+
+/// Why Jira didn't answer, in its own words when it has them.
+fn why(error: &ApiError) -> String {
+    match error {
+        ApiError::Refused { messages, .. } if !messages.is_empty() => messages.join(" "),
+        error => error.to_string(),
+    }
+}
+
+/// A line below a list, about what isn't in it.
+fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let text = text.into();
+    div()
+        .id("note")
+        .role(Role::Note)
+        .aria_label(text.clone())
+        .test_support()
+        .px_3()
+        .py_2()
+        .text_sm()
+        .text_color(cx.roles().text_muted)
+        .child(text)
+        .into_any_element()
+}
+
+impl Shell {
+    /// Saves a change, shows it and sends it. `false` when it couldn't be saved. Then a message
+    /// says why.
+    pub fn edit(&mut self, item: u64, change: Change, cx: &mut Context<Self>) -> bool {
+        match self.save_edit(item, change, None, cx) {
+            Ok(()) => true,
+            Err(reason) => {
+                self.say_not_saved(reason, cx);
+                false
+            }
+        }
+    }
+
+    fn say_not_saved(&self, reason: String, cx: &mut Context<Self>) {
+        let title = "This change isn't saved";
+        self.notify(Notification::error(reason).title(title), cx);
+    }
+
+    /// The same for a change with the comment that was written with it.
+    fn save_edit(
+        &mut self,
+        item: u64,
+        change: Change,
+        comment: Option<Value>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let saved = match self.copy.store.borrow_mut().as_mut() {
+            Some(store) => store
+                .add_move(item, change, comment, Utc::now())
+                .map_err(|error| error.to_string()),
+            None => Err("Jirst is closing".into()),
+        };
+        saved?;
+        self.edited(item, cx);
+        Ok(())
+    }
+
+    /// Shows what changed, and has sync look at the edits.
+    fn edited(&mut self, item: u64, cx: &mut Context<Self>) {
+        self.read_edits(cx);
+        let key = self.item(item).map(|item| item.key);
+        self.board_area
+            .update(cx, |area, cx| area.show_changes(key.into_iter(), cx));
+        if let Some(sync) = &self.sync {
+            sync.send(Command::Send);
+        }
+    }
+
+    /// Does what a transition does. One with a form asks for that first, and changes nothing
+    /// until it is sent. `then` is the place the work item gets after it.
+    pub fn move_to(
+        &mut self,
+        item: u64,
+        transition: Transition,
+        then: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if transition.has_form {
+            return self.ask_form(item, transition, then, window, cx);
+        }
+        if let Some(change) = self.move_change(item, &transition, None)
+            && self.edit(item, change, cx)
+        {
+            self.place(item, then, cx);
+        }
+    }
+
+    fn place(&mut self, item: u64, place: Option<Place>, cx: &mut Context<Self>) {
+        let area = self.board_area.read(cx);
+        if let Some(change) = place.and_then(|place| area.rank_change(item, place)) {
+            self.edit(item, change, cx);
+        }
+    }
+
+    /// `None` when the work item isn't here any more.
+    fn move_change(
+        &self,
+        item: u64,
+        transition: &Transition,
+        form: Option<Value>,
+    ) -> Option<Change> {
+        let from = status::status_of(&self.item(item)?)?;
+        let in_jira = self.status_in_jira(item)?;
+        let (id, to) = (transition.id.clone(), transition.to.clone());
+        // Going to the status it has already can still do something in the workflow.
+        let stays = transition.looped || (to.id == from.id && to.id == in_jira.id);
+        Some(match stays {
+            true => Change::Action {
+                transition: id,
+                name: transition.name.clone(),
+                form,
+            },
+            false => Change::Status {
+                from,
+                to,
+                transition: id,
+                form,
+            },
+        })
+    }
+
+    /// The status that Jira has, as far as we know. Someone else's change can be known before the
+    /// work item itself is fetched again.
+    fn status_in_jira(&self, item: u64) -> Option<StatusRef> {
+        let theirs = self.editing.edits.iter().find_map(|edit| {
+            let is_it = edit.item == item && matches!(edit.change, Change::Status { .. });
+            match &edit.state {
+                EditState::Conflict { theirs } if is_it => StatusRef::of(theirs),
+                _ => None,
+            }
+        });
+        theirs.or_else(|| status::status_of(&self.item_in_jira(item)?))
+    }
+
+    /// The moves of a work item that aren't done, the last one first.
+    fn waiting_moves(&self, item: u64) -> Vec<Edit> {
+        let moves = self.editing.edits.iter().rev().filter(|edit| {
+            let is_refused = matches!(edit.state, EditState::Refused { .. });
+            edit.item == item && !is_refused && matches!(edit.change, Change::Status { .. })
+        });
+        moves.cloned().collect()
+    }
+
+    /// Goes back to the status that Jira had: takes back the moves that Jira certainly doesn't
+    /// have, and makes a move of its own when it can have one. `was` is what the person saw.
+    fn take_back_move(
+        &mut self,
+        item: u64,
+        was: &StatusRef,
+        to: StatusRef,
+        cx: &mut Context<Self>,
+    ) {
+        let moves = self.waiting_moves(item);
+        let mut all_back = !moves.is_empty();
+        for edit in &moves {
+            all_back &= !edit.may_have_arrived && self.take_back(edit, cx);
+        }
+        let shown = self.item(item).as_ref().and_then(status::status_of);
+        if moves.is_empty() && shown.as_ref().is_some_and(|it| it.id != was.id) {
+            // Ours is done, and someone else went on from there.
+            let text = "It has another status in Jira by now";
+            return self.notify(Notification::info(text), cx);
+        }
+        if let Some(from) = shown.filter(|it| !all_back && it.id != to.id) {
+            let transition = String::new();
+            let form = None;
+            let back = Change::Status {
+                from,
+                to,
+                transition,
+                form,
+            };
+            self.edit(item, back, cx);
+        }
+    }
+
+    pub fn assign_to_me(&mut self, item: u64, cx: &mut Context<Self>) {
+        self.assign(item, Some(self.me()), cx);
+    }
+
+    fn assign(&mut self, item: u64, to: Option<Person>, cx: &mut Context<Self>) {
+        let Some(now) = self.item(item) else { return };
+        let from = Person::of(&now.fields["assignee"]);
+        let id = |person: &Option<Person>| person.as_ref().map(|it| it.id.clone());
+        if id(&from) != id(&to) {
+            self.edit(item, Change::Assignee { from, to }, cx);
+        }
+    }
+
+    fn me(&self) -> Person {
+        let account = &self.session().account;
+        Person {
+            id: account.account_id.clone(),
+            name: account.display_name.clone(),
+            email: Some(self.session().credentials.email.clone()),
+        }
+    }
+
+    /// As people see it, with its edits.
+    fn item(&self, id: u64) -> Option<WorkItem> {
+        let key = self.item_in_jira(id)?.key;
+        let store = self.copy.store.borrow();
+        store.as_ref()?.work_item(&key).ok()?
+    }
+
+    fn item_in_jira(&self, id: u64) -> Option<WorkItem> {
+        let store = self.copy.store.borrow();
+        store.as_ref()?.work_item_in_jira(id).ok()?
+    }
+
+    /// Selects a work item on the board, or opens it in the browser when it isn't there.
+    fn open_item(&mut self, item: u64, key: &str, cx: &mut Context<Self>) {
+        // ponytail: the panel of B18 can show any work item. Open it there then.
+        if !self
+            .board_area
+            .update(cx, |area, cx| area.show_item(item, cx))
+        {
+            let site = &self.session().credentials.site;
+            cx.open_url(&browse_url(site, key));
+        }
+    }
+
+    /// For what has no window at hand, such as news from sync.
+    fn in_window(&self, act: impl FnOnce(&mut Window, &mut App) + 'static, cx: &mut Context<Self>) {
+        let window = self.window;
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| act(window, cx));
+        });
+    }
+
+    fn notify(&self, notification: Notification, cx: &mut Context<Self>) {
+        self.in_window(
+            move |window, cx| window.push_notification(notification, cx),
+            cx,
+        );
+    }
+
+    /// Where to open something about a work item: at the pointer, or at the card that has the
+    /// keyboard.
+    fn spot(&self, window: &Window, cx: &App) -> Point<Pixels> {
+        if let Some(open) = &self.editing.floating {
+            return open.at;
+        }
+        let card = self.board_area.read(cx).selected_bounds();
+        match card.filter(|_| window.last_input_was_keyboard()) {
+            Some(card) => card.origin + point(px(8.), px(24.)),
+            None => window.mouse_position(),
+        }
+    }
+
+    fn float(&mut self, what: What, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.spot(window, cx);
+        // What was open is replaced, so the keyboard goes back to where it was before that.
+        let back = match self.editing.floating.take() {
+            Some(open) => open.back,
+            None => window.focused(cx),
+        };
+        what.focus(window, cx);
+        let closing = match &what {
+            What::Card(menu) => {
+                let close = |this: &mut Shell,
+                             menu: &Entity<PopupMenu>,
+                             _: &DismissEvent,
+                             window: &mut Window,
+                             cx: &mut Context<Shell>| {
+                    let open = this.editing.floating.as_ref();
+                    // It can have opened something else already.
+                    if open.is_some_and(|open| matches!(&open.what, What::Card(it) if it == menu)) {
+                        this.close_floating(window, cx);
+                    }
+                };
+                Some(cx.subscribe_in(menu, window, close))
+            }
+            _ => None,
+        };
+        self.editing.floating = Some(Floating {
+            what,
+            at,
+            back,
+            _closing: closing,
+        });
+        cx.notify();
+    }
+
+    /// Closes what floats, and gives the keyboard back.
+    fn close_floating(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.editing.floating.take() else {
+            return;
+        };
+        if let Some(back) = open.back {
+            back.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// What someone can do with a card.
+    pub fn open_card_menu(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.item(item).map(|item| item.key) else {
+            return;
+        };
+        let shell = cx.weak_entity();
+        let needs_you = self.marks().contains_key(&item);
+        let now = self
+            .item(item)
+            .and_then(|it| Person::of(&it.fields["assignee"]));
+        let is_mine = now.is_some_and(|it| it.id == self.me().id);
+        let url = browse_url(&self.session().credentials.site, &key);
+        let menu = PopupMenu::build(window, cx, |menu, _, _| {
+            type Act = fn(&mut Shell, u64, &mut Window, &mut Context<Shell>);
+            let entry = |name: &'static str, act: Act| {
+                let shell = shell.clone();
+                PopupMenuItem::new(name).on_click(move |_, window, cx| {
+                    let _ = shell.update(cx, |shell, cx| act(shell, item, window, cx));
+                })
+            };
+            let to_me: Act = |shell, item, _, cx| shell.assign_to_me(item, cx);
+            let pending: Act = |shell, _, window, cx| shell.show_pending(window, cx);
+            menu.accessibility_label(format!("Actions for {key}"))
+                .min_w(px(200.))
+                .when(needs_you, |menu| {
+                    menu.item(entry("Show pending edit", pending)).separator()
+                })
+                .item(entry("Change status", Shell::choose_status))
+                .item(entry("Assign", Shell::choose_assignee))
+                .item(entry("Assign to me", to_me).disabled(is_mine))
+                .separator()
+                .item(PopupMenuItem::link("Open in browser", url.to_string()))
+        });
+        self.float(What::Card(menu), window, cx);
+    }
+
+    pub(crate) fn floating(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.editing.floating.as_ref()?;
+        let mut corner = Anchor::TopLeft;
+        let mut at = open.at;
+        let (label, content) = match &open.what {
+            // It has a surface of its own.
+            What::Card(menu) => ("", menu.clone().into_any_element()),
+            What::Status(list) => ("Change status", status::menu(list, cx)),
+            What::Assignee(list) => ("Assign", assignee::menu(list, cx)),
+            What::Pending(_) => {
+                corner = Anchor::BottomLeft;
+                at = self.editing.pending_button.get().origin - point(px(0.), px(4.));
+                ("Pending edits", self.pending_list(window, cx))
+            }
+        };
+        let content = match &open.what {
+            What::Card(_) => content,
+            what => {
+                let is_pending = matches!(what, What::Pending(_));
+                let button = self.editing.pending_button.clone();
+                v_flex()
+                    .id("floating")
+                    .role(Role::Dialog)
+                    .aria_label(label)
+                    .test_support()
+                    .key_context("PopoverContent")
+                    .occlude()
+                    .tab_group()
+                    .popover_style(cx)
+                    .map(|it| match what {
+                        What::Pending(handle) => it.track_focus(handle),
+                        _ => it,
+                    })
+                    .on_action(cx.listener(|this, _: &Cancel, window, cx| {
+                        cx.stop_propagation();
+                        this.close_floating(window, cx)
+                    }))
+                    .on_mouse_down_out(cx.listener(
+                        move |this, press: &gpui_kit::MouseDownEvent, window, cx| {
+                            // That button closes the list itself.
+                            if !(is_pending && button.get().contains(&press.position)) {
+                                this.close_floating(window, cx);
+                            }
+                        },
+                    ))
+                    .child(content)
+                    .into_any_element()
+            }
+        };
+        let place = anchored()
+            .anchor(corner)
+            .position(at)
+            .snap_to_window_with_margin(px(8.))
+            .child(content);
+        let floating = deferred(place).with_priority(POPUP_PRIORITY);
+        Some(floating.into_any_element())
+    }
+
+    /// Per work item that has an edit someone has to look at, what is wrong.
+    fn marks(&self) -> HashMap<u64, SharedString> {
+        let edits = self.editing.edits.iter();
+        let marks = edits.filter_map(|edit| Some((edit.item, pending::trouble(edit)?.into())));
+        marks.collect()
+    }
+}

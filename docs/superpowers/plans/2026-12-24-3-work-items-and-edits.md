@@ -481,9 +481,20 @@ pub fn choose_assignee(&mut self, item: u64, window: &mut Window, cx: &mut Conte
 pub fn assign_to_me(&mut self, item: u64, cx: &mut Context<Self>);
 ```
 
+**As built:**
+- `crates/app/src/edit.rs` holds what the four files share. `Shell::open_item` selects the card, or opens the work item in the browser when it isn't on this board. B18 changes only that function to open the panel.
+- Status, assignee, pending edits and the menu of a card share one floating place in the shell, so only one is open.
+- `BoardArea` tells sync which cards are on the board (`BoardEvent::Cards`), so moves are known before someone asks. B21 doesn't have to add that.
+- `BoardArea::rank_change` turns a `Place` into a change, for `move_to`. B21 uses it too.
+- Shortcuts: `A` for assign, `I` for assign to me, Shift+F10 for the menu of the selected card.
+- A refused move that had a form offers "Fill in" instead of "Try again", because the same answers would be refused again.
+- The form keeps values that can't be chosen any more, such as an archived version, and sends only what someone changed.
+- "In Jira now" in the status menu discards the moves that wait. It makes a move of its own only when Jira can have one already.
+- `Store::set_edit_state` is only for tests: it puts an edit in a state, as sync would.
+
 Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-details`, `emil-ui-research` for the list of pending edits.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -504,11 +515,11 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 | `needs_form` | "Jira asks for more information" with "Fill in" |
 | `comment_as_theirs` | a conflict on a comment shows both texts |
 
-- [ ] **Step 2: Build it.** The person's own edits show no message when they go well, because the change is already on screen. The status bar shows nothing for edits that are done within two seconds.
+- [x] **Step 2: Build it.** The person's own edits show no message when they go well, because the change is already on screen. The status bar shows nothing for edits that are done within two seconds.
 
-- [ ] **Step 3: Try it on Windows** in BTHR: every status, the form on Done, "Send back" without a due date, a change by `scripts/test-jira.sh` between two edits, and the network of the test window cut off by pointing it at a proxy that doesn't answer (`JIRST_DIR` keeps the owner's data out of this).
+- [x] **Step 3: Try it on Windows** in BTHR: every status, the form on Done, "Send back" without a due date, a change by `scripts/test-jira.sh` between two edits, and the network of the test window cut off by pointing it at a proxy that doesn't answer (`JIRST_DIR` keeps the owner's data out of this).
 
-- [ ] **Step 4: Commit:** `feat: change status and assignee`. Set F008, F035 and F036 to `done`.
+- [x] **Step 4: Commit:** `feat: change status and assignee`. Set F008, F035 and F036 to `done`.
 
 ---
 

@@ -342,6 +342,25 @@ impl Store {
         Ok(())
     }
 
+    /// What sync does to an edit, for tests of the app.
+    #[doc(hidden)]
+    pub fn set_edit_state(
+        &mut self,
+        id: i64,
+        state: EditState,
+        may_have_arrived: bool,
+        next_try: Option<DateTime<Utc>>,
+    ) -> Result<(), StoreError> {
+        if let Some(edit) = read_edit(&self.db, id)? {
+            self.stop_edit(&edit, state)?;
+        }
+        self.on_edit(id, |_, edit| {
+            (edit.may_have_arrived, edit.next_try) = (may_have_arrived, next_try);
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     /// Replaces an edit that arrived with what Jira has now, or removes the work item when it
     /// can't be seen any more. Tells whether that changed the lists of sprints, versions or
     /// components.
@@ -449,12 +468,15 @@ fn add(
         last_try: None,
         marker: String::new(),
     };
-    if let Some((_, to)) = change.values() {
-        let mut earlier = edits_of(saving, item)?;
-        earlier.retain(|edit| edit.subject() == new.subject());
-        for refused in earlier.iter().filter(|edit| edit.is_refused()) {
+    let mut earlier = edits_of(saving, item)?;
+    earlier.retain(|edit| edit.subject() == new.subject());
+    if change.values().is_some() || matches!(change, Change::Action { .. }) {
+        let refused = earlier.iter().filter(|edit| edit.is_refused());
+        for refused in refused.filter(|edit| change.replaces(&edit.change)) {
             make_way(saving, refused, &change)?;
         }
+    }
+    if let Some((_, to)) = change.values() {
         let last = earlier.iter().rfind(|edit| !edit.is_refused());
         if let Some((last, (from, last_to))) = last.and_then(|it| Some((it, it.change.values()?))) {
             if last.is_untouched() {

@@ -12,8 +12,9 @@ use std::{
 use async_channel::Receiver;
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    IntoElement, Pixels, Render, Role, ScrollStrategy, SharedString, Subscription, Task, Window,
+    AnyElement, AnyWindowHandle, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    FontWeight, IntoElement, Pixels, Render, Role, ScrollStrategy, SharedString, Subscription,
+    Task, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Icon, IconName, Sizable, VirtualListScrollHandle, WindowExt,
@@ -33,6 +34,7 @@ use gpui_kit::{
     px, size,
 };
 use jirst_core::{
+    ask::Questions,
     model::{RefKind, Reference},
     session::Session,
     store::{Store, StoreError},
@@ -41,9 +43,11 @@ use jirst_core::{
 
 use crate::{
     board::{BoardArea, BoardEvent, Step, board_url},
+    edit::Editing,
     shortcuts::{
-        self, Close, FirstRow, LastRow, NextCard, NextColumn, OpenRow, PreviousCard,
-        PreviousColumn, RowDown, RowUp, SIDEBAR, ShowShortcuts, StarBoard, ToggleSidebar,
+        self, Assign, AssignToMe, CardMenu, Close, FirstRow, LastRow, NextCard, NextColumn,
+        OpenRow, PreviousCard, PreviousColumn, RowDown, RowUp, SIDEBAR, ShowShortcuts, StarBoard,
+        ToggleSidebar,
     },
     theme::{ActiveRoles, ring},
     ui::{LONG_NAME, chosen, person, section},
@@ -211,9 +215,11 @@ pub fn thousands(number: u64) -> String {
 
 pub struct Shell {
     session: Session,
-    copy: LocalCopy,
-    board_area: Entity<BoardArea>,
-    sync: Option<SyncHandle>,
+    pub(crate) copy: LocalCopy,
+    pub(crate) board_area: Entity<BoardArea>,
+    pub(crate) sync: Option<SyncHandle>,
+    pub(crate) window: AnyWindowHandle,
+    pub(crate) editing: Editing,
     spaces: Vec<Reference>,
     pub(crate) boards: Vec<Board>,
     starred: Vec<String>,
@@ -225,7 +231,7 @@ pub struct Shell {
     rows: Vec<Row>,
     /// Ids of the spaces the local copy is limited to, if it is.
     chosen_spaces: Option<Vec<String>>,
-    status: Status,
+    pub(crate) status: Status,
     /// What the status bar shows now, to redraw only when it changes.
     status_text: String,
     scroll: VirtualListScrollHandle,
@@ -292,19 +298,35 @@ impl Shell {
         });
         let copy = LocalCopy::new(store);
         let board_area = cx.new(|cx| BoardArea::new(&session, copy.clone(), window, cx));
-        let watching = cx.subscribe(&board_area, |this, _, event, _| match event {
-            BoardEvent::Watch(board) => {
-                if let Some(sync) = &this.sync {
-                    sync.open_board(board.clone());
+        let watching = cx.subscribe_in(
+            &board_area,
+            window,
+            |this, _, event, window, cx| match event {
+                BoardEvent::Watch(board) => {
+                    if let Some(sync) = &this.sync {
+                        sync.open_board(board.clone());
+                    }
                 }
-            }
-            // For the work item panel.
-            BoardEvent::Selected(_) => {}
-        });
+                BoardEvent::Cards(cards) => {
+                    if let Some(sync) = &this.sync {
+                        sync.open_cards(cards.clone());
+                    }
+                }
+                BoardEvent::Menu(item) => this.open_card_menu(*item, window, cx),
+                // For the work item panel.
+                BoardEvent::Selected(_) => {}
+            },
+        );
         // Closing the window drops everything in it, with what someone was still typing.
         let quitting = cx.on_release(|shell, cx| shell.save_queries(cx));
+        let questions = sync.as_ref().map(|sync| {
+            let questions: Arc<dyn Questions> = Arc::new(sync.ask());
+            questions
+        });
         let mut shell = Shell {
             session,
+            window: window.window_handle(),
+            editing: Editing::new(questions),
             starred,
             shown_recent: recent.clone(),
             recent,
@@ -333,6 +355,7 @@ impl Shell {
         let last = shell.recent.first();
         shell.current = last.filter(|id| shell.board(id).is_some()).cloned();
         shell.show_board(cx);
+        shell.read_edits(cx);
         shell
     }
 
@@ -525,6 +548,10 @@ impl Shell {
             true => area.leave_field(window, cx),
             false => area.close_top(window, cx),
         });
+    }
+
+    fn selected_item(&self, cx: &App) -> Option<u64> {
+        self.board_area.read(cx).selected()
     }
 
     fn step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
@@ -729,10 +756,10 @@ impl Shell {
                 cx.notify();
                 return self.refresh_status(cx);
             }
+            // It has no event of its own when an edit goes on.
+            SyncEvent::WorkItemsChanged { .. } => return self.read_edits(cx),
             // Only the board area shows these.
-            SyncEvent::WorkItemsChanged { .. }
-            | SyncEvent::BoardChanged { .. }
-            | SyncEvent::BoardFailed { .. } => return,
+            SyncEvent::BoardChanged { .. } | SyncEvent::BoardFailed { .. } => return,
             SyncEvent::ChooseSpaces => return cx.emit(ShellEvent::ChooseSpaces),
             SyncEvent::Progress { done, total } => Status::Copying { done, total },
             SyncEvent::PreparingSearch => Status::PreparingSearch,
@@ -747,9 +774,9 @@ impl Shell {
         self.refresh_status(cx);
     }
 
-    fn refresh_status(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_status(&mut self, cx: &mut Context<Self>) {
         let text = self.status.text(Utc::now());
-        if text != self.status_text {
+        if self.refresh_pending() || text != self.status_text {
             self.status_text = text;
             cx.notify();
         }
@@ -1103,6 +1130,7 @@ impl Shell {
                 }
                 _ => bar.left(div().child(self.status_text.clone())),
             })
+            .when_some(self.pending_button(cx), |bar, pending| bar.right(pending))
             .when_some(limited, |bar, limited| bar.right(div().child(limited)))
     }
 }
@@ -1149,8 +1177,24 @@ impl Render for Shell {
                 cx.listener(|this, _: &ShowShortcuts, window, cx| this.show_shortcuts(window, cx)),
             )
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close_top(window, cx)))
+            .on_action(cx.listener(|this, _: &Assign, window, cx| {
+                if let Some(item) = this.selected_item(cx) {
+                    this.choose_assignee(item, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &AssignToMe, _, cx| {
+                if let Some(item) = this.selected_item(cx) {
+                    this.assign_to_me(item, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CardMenu, window, cx| {
+                if let Some(item) = this.selected_item(cx) {
+                    this.open_card_menu(item, window, cx);
+                }
+            }))
             .child(div().flex_1().min_h_0().child(panels))
             .child(self.status_bar(cx))
+            .children(self.floating(window, cx))
     }
 }
 

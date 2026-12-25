@@ -1,0 +1,328 @@
+//! The menu with the moves that the workflow allows.
+
+use gpui_kit::{
+    AnyElement, App, Context, Entity, IntoElement, SharedString, Task, WeakEntity, Window,
+    assets::IconName,
+    component::{
+        ActiveTheme, Icon, IndexPath, Sizable, h_flex,
+        list::{List, ListDelegate, ListItem, ListState},
+        tooltip::Tooltip,
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use jirst_core::{
+    api::ApiError,
+    edits::{StatusRef, Transition},
+    model::WorkItem,
+};
+
+use super::{What, ask, note, why};
+use crate::{
+    shell::Shell,
+    theme::ActiveRoles,
+    ui::{Lozenge, StatusCategory, name, section},
+};
+
+const UNDO: &str = "Undo your change";
+const UNKNOWN_OFFLINE: &str = "Jirst doesn't know where this can go yet, and there's no connection";
+
+pub(super) fn status_of(item: &WorkItem) -> Option<StatusRef> {
+    StatusRef::of(&item.fields["status"])
+}
+
+pub(super) fn lozenge(status: &StatusRef) -> Lozenge {
+    let category = match status.json["statusCategory"]["key"].as_str() {
+        Some("done") => StatusCategory::Done,
+        Some("indeterminate") => StatusCategory::InProgress,
+        _ => StatusCategory::ToDo,
+    };
+    Lozenge::new(status.name.clone(), category)
+}
+
+#[derive(Clone)]
+enum Row {
+    /// The status that Jira has. With a waiting edit, it takes that back.
+    Now,
+    Move(Transition),
+}
+
+pub struct Moves {
+    shell: WeakEntity<Shell>,
+    item: u64,
+    in_jira: StatusRef,
+    /// With the edits. This one has the check mark.
+    shown: StatusRef,
+    /// `None` while Jirst doesn't know them.
+    known: Option<Vec<Transition>>,
+    /// Why there is nothing to choose from.
+    note: Option<SharedString>,
+    selected: Option<IndexPath>,
+    _asking: Task<()>,
+}
+
+impl Moves {
+    fn new(shell: WeakEntity<Shell>, item: u64, in_jira: StatusRef, shown: StatusRef) -> Moves {
+        Moves {
+            shell,
+            item,
+            in_jira,
+            shown,
+            known: None,
+            note: None,
+            selected: None,
+            _asking: Task::ready(()),
+        }
+    }
+
+    fn know(&mut self, all: Vec<Transition>) {
+        self.note = all
+            .is_empty()
+            .then(|| "You can't move this work item".into());
+        self.known = Some(all);
+    }
+
+    fn stays(&self, transition: &Transition) -> bool {
+        transition.looped || transition.to.id == self.in_jira.id
+    }
+
+    fn rows(&self, section: usize) -> Vec<Row> {
+        if section == 0 {
+            return vec![Row::Now];
+        }
+        let known = self.known.iter().flatten();
+        // While a move waits, going back to the status in Jira is what the first row does.
+        let is_waiting = self.in_jira.id != self.shown.id;
+        let known = known.filter(|it| it.looped || !is_waiting || !self.stays(it));
+        let these = known.filter(|it| self.stays(it) == (section == 2));
+        these.cloned().map(Row::Move).collect()
+    }
+
+    fn row(&self, at: IndexPath) -> Option<Row> {
+        self.rows(at.section).into_iter().nth(at.row)
+    }
+
+    fn checked(&self) -> Option<IndexPath> {
+        let rows = (0..3).flat_map(|section| {
+            let rows = self.rows(section).into_iter().enumerate();
+            rows.map(move |(at, row)| (IndexPath::new(at).section(section), row))
+        });
+        let mut rows = rows.filter(|(at, row)| self.is_checked(*at, row));
+        rows.next().map(|(at, _)| at)
+    }
+
+    fn is_checked(&self, at: IndexPath, row: &Row) -> bool {
+        match row {
+            Row::Now => self.in_jira.id == self.shown.id,
+            Row::Move(it) => {
+                let is_it = |row: &Row| matches!(row, Row::Move(it) if it.to.id == self.shown.id);
+                // Two moves can lead there, and one check mark is enough.
+                let first = || self.rows(at.section).iter().position(is_it);
+                !self.stays(it) && it.to.id == self.shown.id && first() == Some(at.row)
+            }
+        }
+    }
+}
+
+/// A move whose name says something else than where it goes, such as "Pick up".
+fn has_own_name(transition: &Transition) -> bool {
+    transition.name.trim().to_lowercase() != transition.to.name.trim().to_lowercase()
+}
+
+impl ListDelegate for Moves {
+    type Item = ListItem;
+
+    fn sections_count(&self, _: &App) -> usize {
+        3
+    }
+
+    fn items_count(&self, section: usize, _: &App) -> usize {
+        self.rows(section).len()
+    }
+
+    fn render_section_header(
+        &mut self,
+        at: usize,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Option<impl IntoElement> {
+        let title = match at {
+            0 if self.in_jira.id != self.shown.id => "In Jira now",
+            0 => "Current status",
+            1 => "Move to",
+            _ => "Keeps the status",
+        };
+        Some(section(title, cx).h_7().px_2().pt_2())
+    }
+
+    fn render_item(
+        &mut self,
+        at: IndexPath,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Option<ListItem> {
+        let row = self.row(at)?;
+        let line = h_flex().w_full().min_w_0().gap_2().text_sm();
+        let line = match &row {
+            Row::Now => {
+                line.child(lozenge(&self.in_jira))
+                    .when(self.in_jira.id != self.shown.id, |line| {
+                        let undo = div().ml_auto().flex_shrink_0().text_xs();
+                        line.child(undo.text_color(cx.roles().text_muted).child(UNDO))
+                    })
+            }
+            Row::Move(it) => {
+                let own = self.stays(it) || has_own_name(it);
+                let text = div().min_w_0().child(name("name", it.name.clone()));
+                line.when(own, |line| line.child(text))
+                    .when(!self.stays(it), |line| {
+                        let arrow = Icon::new(IconName::ArrowRight).xsmall().flex_shrink_0();
+                        let arrow = arrow.text_color(cx.roles().text_muted);
+                        let to = div().min_w_0().max_w(px(180.)).child(lozenge(&it.to));
+                        line.when(own, |line| line.child(arrow)).child(to)
+                    })
+                    .when(it.has_form, |line| {
+                        let text = "Asks for more information";
+                        let more = Icon::new(IconName::Ellipsis).xsmall();
+                        let more = div().id("form").ml_auto().flex_shrink_0().child(more);
+                        line.child(
+                            more.tooltip(move |window, cx| Tooltip::new(text).build(window, cx)),
+                        )
+                    })
+            }
+        };
+        let item = ListItem::new(at).h_8().px_2().rounded(cx.theme().radius);
+        let is_checked = self.is_checked(at, &row);
+        Some(
+            item.confirmed(is_checked)
+                .check_icon(IconName::Check)
+                .child(line),
+        )
+    }
+
+    fn item_accessibility_label(&self, at: IndexPath, _: &App) -> Option<SharedString> {
+        let row = self.row(at)?;
+        let mut label = match &row {
+            Row::Now if self.in_jira.id != self.shown.id => {
+                format!("{}, undo your change", self.in_jira.name)
+            }
+            Row::Now => self.in_jira.name.clone(),
+            Row::Move(it) if !self.stays(it) && has_own_name(it) => {
+                format!("{}, to {}", it.name, it.to.name)
+            }
+            Row::Move(it) => it.name.clone(),
+        };
+        if matches!(&row, Row::Move(it) if it.has_form) {
+            label += ", asks for more information";
+        }
+        if self.is_checked(at, &row) {
+            label += ", chosen";
+        }
+        Some(label.into())
+    }
+
+    fn set_selected_index(
+        &mut self,
+        at: Option<IndexPath>,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) {
+        self.selected = at;
+    }
+
+    fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
+        let Some((at, row)) = self.selected.and_then(|at| Some((at, self.row(at)?))) else {
+            return;
+        };
+        let is_checked = self.is_checked(at, &row);
+        let (item, was, to) = (self.item, self.shown.clone(), self.in_jira.clone());
+        let shell = self.shell.clone();
+        // The menu closes, and this list with it.
+        window.defer(cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.close_floating(window, cx);
+                match row {
+                    _ if is_checked => {}
+                    Row::Now => {
+                        let moves = shell.waiting_moves(item);
+                        let filled_in = moves.into_iter().find(|it| it.change.is_filled_in());
+                        let act = move |shell: &mut Shell, cx: &mut Context<Shell>| {
+                            shell.take_back_move(item, &was, to.clone(), cx)
+                        };
+                        match filled_in {
+                            Some(edit) => shell.ask_discard(&edit, act, window, cx),
+                            None => act(shell, cx),
+                        }
+                    }
+                    Row::Move(it) => shell.move_to(item, it, None, window, cx),
+                }
+            });
+        });
+    }
+}
+
+pub(super) fn menu(list: &Entity<ListState<Moves>>, cx: &App) -> AnyElement {
+    let about = list.read(cx).delegate().note.clone();
+    v_flex()
+        .w(px(300.))
+        .child(List::new(list).max_h(px(360.)).p_1())
+        .children(about.map(|text| note(text, cx)))
+        .into_any_element()
+}
+
+impl Shell {
+    /// Opens the menu with the moves of a work item.
+    pub fn choose_status(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let in_jira = self.status_in_jira(item);
+        let shown = self.item(item).as_ref().and_then(status_of);
+        let Some((in_jira, shown)) = in_jira.zip(shown) else {
+            return;
+        };
+        let known = {
+            let store = self.copy.store.borrow();
+            store.as_ref().and_then(|it| it.transitions(item).ok()?)
+        };
+        // The ones that are here belong to the status it had before someone else moved it.
+        let copied = self.item_in_jira(item).as_ref().and_then(status_of);
+        let known = known.filter(|_| copied.is_some_and(|it| it.id == in_jira.id));
+        let mut moves = Moves::new(cx.weak_entity(), item, in_jira, shown);
+        let is_known = known.is_some();
+        match known {
+            Some(all) => moves.know(all),
+            None => moves.note = Some("Asking Jira…".into()),
+        }
+        let list = cx.new(|cx| {
+            let mut list = ListState::new(moves, window, cx);
+            // So that "down" goes to the first move, and Enter alone changes nothing.
+            let start = list.delegate().checked();
+            list.set_selected_index(start, window, cx);
+            list
+        });
+        if !is_known {
+            let asking = ask(
+                self.editing.questions.clone(),
+                move |jira| jira.transitions(item),
+                cx,
+            );
+            let (shell, asked) = (cx.weak_entity(), list.downgrade());
+            let asking = cx.spawn(async move |_, cx| {
+                let answer = asking.await;
+                let _ = asked.update(cx, |list, cx| {
+                    let moves = list.delegate_mut();
+                    match answer {
+                        Ok(all) => moves.know(all),
+                        Err(ApiError::Offline) => moves.note = Some(UNKNOWN_OFFLINE.into()),
+                        Err(error) => moves.note = Some(why(&error).into()),
+                    }
+                    cx.notify();
+                });
+                // The line below the list is drawn there.
+                let _ = shell.update(cx, |_, cx| cx.notify());
+            });
+            list.update(cx, |list, _| list.delegate_mut()._asking = asking);
+        }
+        self.float(What::Status(list), window, cx);
+    }
+}

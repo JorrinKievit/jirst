@@ -1,5 +1,7 @@
 //! A work item on a board: what a card shows, and how it looks.
 
+use std::rc::Rc;
+
 use gpui_kit::{
     App, Bounds, ClickEvent, ElementId, FontWeight, IntoElement, MouseButton, Pixels, RenderOnce,
     Role, SharedString, Window,
@@ -141,7 +143,7 @@ pub enum CardState {
     Lifted,
 }
 
-type Act<T> = Box<dyn Fn(&T, &mut Window, &mut App)>;
+type Act<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
 /// A work item on a board.
 #[derive(IntoElement)]
@@ -152,6 +154,9 @@ pub struct Card {
     is_focused: bool,
     is_expanded: bool,
     selected_subtask: Option<u64>,
+    /// What someone has to look at.
+    mark: Option<SharedString>,
+    on_menu: Option<Act<Option<u64>>>,
     colour: Option<CardColour>,
     on_click: Option<Act<ClickEvent>>,
     on_expand: Option<Act<ClickEvent>>,
@@ -167,6 +172,8 @@ impl Card {
             is_focused: false,
             is_expanded: false,
             selected_subtask: None,
+            mark: None,
+            on_menu: None,
             colour: None,
             on_click: None,
             on_expand: None,
@@ -203,25 +210,38 @@ impl Card {
         self
     }
 
+    /// What someone has to look at, such as a change that Jira didn't take.
+    pub fn mark(mut self, mark: Option<SharedString>) -> Card {
+        self.mark = mark;
+        self
+    }
+
+    /// Asks for the menu of the card, or of the sub-task with this id.
+    pub fn on_menu(mut self, act: impl Fn(&Option<u64>, &mut Window, &mut App) + 'static) -> Card {
+        self.on_menu = Some(Rc::new(act));
+        self
+    }
+
     pub fn on_click(mut self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Card {
-        self.on_click = Some(Box::new(act));
+        self.on_click = Some(Rc::new(act));
         self
     }
 
     /// Opens or closes the list of sub-tasks.
     pub fn on_expand(mut self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Card {
-        self.on_expand = Some(Box::new(act));
+        self.on_expand = Some(Rc::new(act));
         self
     }
 
     /// Gets the id of a sub-task that was clicked.
     pub fn on_subtask(mut self, act: impl Fn(&u64, &mut Window, &mut App) + 'static) -> Card {
-        self.on_subtask = Some(Box::new(act));
+        self.on_subtask = Some(Rc::new(act));
         self
     }
 }
 
 /// The button with "1 of 3 done", and the sub-tasks when it is open.
+#[expect(clippy::too_many_arguments, reason = "only the card calls this")]
 fn subtasks(
     all: Vec<Subtask>,
     is_expanded: bool,
@@ -229,6 +249,7 @@ fn subtasks(
     (is_current, has_ring): (bool, bool),
     on_expand: Option<Act<ClickEvent>>,
     on_subtask: Option<Act<u64>>,
+    on_menu: Option<Act<Option<u64>>>,
     cx: &App,
 ) -> impl IntoElement {
     let roles = cx.roles();
@@ -251,8 +272,9 @@ fn subtasks(
                 .child(small_icon(Icon::new(chevron)))
                 .child(count),
         )
-        .when_some(on_expand, |toggle, act| toggle.on_click(act));
-    let on_subtask = on_subtask.map(std::rc::Rc::new);
+        .when_some(on_expand, |toggle, act| {
+            toggle.on_click(move |click, window, cx| act(click, window, cx))
+        });
     let rows = all.into_iter().filter(|_| is_expanded);
     let rows = rows.map(|subtask| SubtaskRow {
         is_selected: selected == Some(subtask.id),
@@ -260,6 +282,7 @@ fn subtasks(
         subtask,
         is_current,
         on_click: on_subtask.clone(),
+        on_menu: on_menu.clone(),
     });
     v_flex()
         // The text of the button lines up with the rest of the card.
@@ -282,7 +305,8 @@ struct SubtaskRow {
     has_ring: bool,
     /// Whether it is in the card that the keyboard is on.
     is_current: bool,
-    on_click: Option<std::rc::Rc<Act<u64>>>,
+    on_click: Option<Act<u64>>,
+    on_menu: Option<Act<Option<u64>>>,
 }
 
 impl RenderOnce for SubtaskRow {
@@ -341,6 +365,12 @@ impl RenderOnce for SubtaskRow {
             })
             // The card would take this click too.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when_some(self.on_menu, |row, act| {
+                row.on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                    cx.stop_propagation();
+                    act(&Some(subtask.id), window, cx)
+                })
+            })
             .child(small_icon(WorkType::Subtask.icon(cx)))
             .child(
                 div()
@@ -373,7 +403,7 @@ fn small_icon(icon: Icon) -> impl IntoElement {
 }
 
 impl RenderOnce for Card {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let roles = cx.roles();
         let CardContent {
             key,
@@ -413,6 +443,7 @@ impl RenderOnce for Card {
         description.push(who.to_string());
         description.extend(parent.iter().map(|(_, parent)| format!("Parent {parent}")));
         description.extend(is_done.then(|| "Done".into()));
+        description.extend(self.mark.iter().map(ToString::to_string));
         let strip = self.colour.map(|colour| card_colour(colour, cx));
         description.extend(strip.map(|(name, _)| format!("Card colour: {name}")));
         let key_text = Link::new("link")
@@ -479,6 +510,7 @@ impl RenderOnce for Card {
                     ),
                     expand,
                     open,
+                    self.on_menu.clone(),
                     cx,
                 ))
             })
@@ -487,6 +519,16 @@ impl RenderOnce for Card {
                     .gap_1p5()
                     .child(work_type.icon(cx))
                     .child(h_flex().flex_1().min_w_0().child(key_text))
+                    .children(self.mark.map(|mark| {
+                        let icon = Icon::new(IconName::TriangleAlert);
+                        div()
+                            .id("mark")
+                            .role(Role::Image)
+                            .aria_label(mark.clone())
+                            .child(icon.size_4().text_color(roles.warning))
+                            .tooltip(move |window, cx| Tooltip::new(mark.clone()).build(window, cx))
+                            .test_support()
+                    }))
                     .children(priority.map(|(priority, name)| {
                         div()
                             .id("priority")
@@ -502,7 +544,46 @@ impl RenderOnce for Card {
                             .tooltip(move |window, cx| Tooltip::new(who.clone()).build(window, cx)),
                     ),
             )
-            .when_some(self.on_click, |card, act| card.on_click(act))
+            .when_some(self.on_click, |card, act| {
+                card.on_click(move |click, window, cx| act(click, window, cx))
+            })
+            .when_some(self.on_menu, |card, act| {
+                let is_current = has_selected || state == CardState::Open;
+                let more = Button::new("more")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Ellipsis).text_color(roles.text_muted))
+                    // Tab would otherwise stop at every card of the board.
+                    .tab_stop(is_current)
+                    .accessibility_label("More actions")
+                    .tooltip("More actions")
+                    .on_click({
+                        let act = act.clone();
+                        move |_, window, cx| act(&None, window, cx)
+                    });
+                let more = div()
+                    .absolute()
+                    .top_1()
+                    .right_1()
+                    .rounded(cx.theme().radius_tokens().sm)
+                    .bg(match state {
+                        CardState::Open => roles.selected,
+                        _ => roles.raised_hover,
+                    })
+                    // The card would take this click too.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // Over the summary, so on the selected card only for who can't hover.
+                    .when(!(is_current && window.last_input_was_keyboard()), |more| {
+                        more.invisible().group_hover("card", |more| more.visible())
+                    })
+                    .child(more);
+                card.group("card")
+                    .relative()
+                    .child(more)
+                    .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                        act(&None, window, cx)
+                    })
+            })
             .test_support()
     }
 }

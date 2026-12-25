@@ -1,0 +1,287 @@
+//! The list of people to choose from, for the assignee and for a person in a form.
+
+use std::{collections::HashSet, rc::Rc, sync::Arc, time::Duration};
+
+use gpui_kit::{
+    AnyElement, App, Context, Entity, IntoElement, SharedString, Task, Window,
+    assets::IconName,
+    component::{
+        ActiveTheme, IndexPath, h_flex,
+        list::{List, ListDelegate, ListItem, ListState},
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use jirst_core::{api::ApiError, ask::Questions, edits::Person};
+
+use super::{What, ask, note, why};
+use crate::{
+    shell::Shell,
+    theme::ActiveRoles,
+    ui::{name, person},
+};
+
+/// How long after the last key Jira is asked.
+pub(super) const REST: Duration = Duration::from_millis(250);
+
+type Choose = Rc<dyn Fn(Option<Person>, &mut Window, &mut App)>;
+
+/// Who to choose from. Those we know come at once, and those of Jira below them, so nothing moves
+/// under the pointer.
+pub struct People {
+    questions: Option<Arc<dyn Questions>>,
+    key: String,
+    /// The first one is the person who is signed in.
+    known: Vec<Person>,
+    /// The id of who it is now.
+    current: Option<String>,
+    query: String,
+    /// `None` is for nobody.
+    found: Vec<Option<Person>>,
+    note: Option<SharedString>,
+    selected: Option<IndexPath>,
+    choose: Choose,
+    /// A new question takes the place of the last one, so an old answer never comes in.
+    asking: Task<()>,
+    /// Whether Jira still has to answer.
+    is_asking: bool,
+}
+
+impl People {
+    pub(super) fn list(
+        shell: &Shell,
+        key: String,
+        current: Option<String>,
+        choose: Choose,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<ListState<People>> {
+        let mut known = vec![shell.me()];
+        let space = key.rsplit_once('-').map_or("", |(space, _)| space);
+        known.extend(shell.board_area.read(cx).people_in(space));
+        let mut seen = HashSet::new();
+        known.retain(|it| seen.insert(it.id.clone()));
+        let mut people = People {
+            questions: shell.editing.questions.clone(),
+            key,
+            known,
+            current,
+            query: String::new(),
+            found: Vec::new(),
+            note: None,
+            selected: None,
+            choose,
+            asking: Task::ready(()),
+            is_asking: false,
+        };
+        people.look();
+        cx.new(|cx| {
+            let mut list = ListState::new(people, window, cx).searchable(true);
+            list.delegate_mut().ask(window, cx);
+            list
+        })
+    }
+
+    /// Finds the people we know.
+    fn look(&mut self) {
+        let query = self.query.to_lowercase();
+        let fits = |person: &&Person| {
+            let email = person.email.as_deref().unwrap_or_default();
+            person.name.to_lowercase().contains(&query) || email.to_lowercase().contains(&query)
+        };
+        let known = self.known.iter().filter(fits).cloned().map(Some);
+        self.found = known.collect();
+        // Enter takes the first one, and someone called Ed means more than "unassigned".
+        match query.is_empty() {
+            true => self.found.insert(0, None),
+            false if "unassigned".starts_with(&query) => self.found.push(None),
+            false => {}
+        }
+    }
+
+    fn ask(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>) {
+        self.is_asking = true;
+        let (questions, key, query) =
+            (self.questions.clone(), self.key.clone(), self.query.clone());
+        self.asking = cx.spawn_in(window, async move |list, cx| {
+            cx.background_executor().timer(REST).await;
+            let text = query.clone();
+            let asking =
+                cx.update(|_, cx| ask(questions, move |it| it.assignable(&key, &text), cx));
+            let Ok(asking) = asking else { return };
+            let answer = asking.await;
+            let _ = list.update_in(cx, |list, window, cx| {
+                let people = list.delegate_mut();
+                let was_empty = people.found.is_empty();
+                people.answered(&query, answer);
+                if was_empty && !people.found.is_empty() {
+                    list.set_selected_index(Some(IndexPath::default()), window, cx);
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    pub(super) fn answered(&mut self, query: &str, answer: Result<Vec<Person>, ApiError>) {
+        if query != self.query {
+            return;
+        }
+        self.is_asking = false;
+        self.note = match &answer {
+            Ok(_) => None,
+            Err(ApiError::Offline) => {
+                Some("No connection, so these are only the people Jirst knows".into())
+            }
+            Err(error) => Some(why(error).into()),
+        };
+        for person in answer.unwrap_or_default() {
+            let mut found = self.found.iter_mut().flatten();
+            match found.find(|it| it.id == person.id) {
+                // The local copy doesn't have these.
+                Some(known) => known.email = person.email.or(known.email.take()),
+                None => self.found.push(Some(person)),
+            }
+        }
+    }
+
+    /// The email address, when there is someone else in the list with the same name.
+    fn email(&self, person: &Person) -> Option<SharedString> {
+        let mut others = self.found.iter().flatten();
+        let is_double = others.any(|it| it.name == person.name && it.id != person.id);
+        let email = person.email.clone().filter(|_| is_double);
+        email.map(SharedString::from)
+    }
+
+    fn is_current(&self, person: &Option<Person>) -> bool {
+        self.current.as_deref() == person.as_ref().map(|it| it.id.as_str())
+    }
+}
+
+impl ListDelegate for People {
+    type Item = ListItem;
+
+    fn items_count(&self, _: usize, _: &App) -> usize {
+        self.found.len()
+    }
+
+    fn perform_search(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Task<()> {
+        self.query = query.to_string();
+        self.look();
+        self.ask(window, cx);
+        Task::ready(())
+    }
+
+    fn render_item(
+        &mut self,
+        at: IndexPath,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Option<ListItem> {
+        let who = self.found.get(at.row)?;
+        let text = who.as_ref().map(|it| SharedString::from(it.name.clone()));
+        let email = who.as_ref().and_then(|it| self.email(it));
+        let line = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .text_sm()
+            .child(person(text.clone(), cx))
+            .child(
+                div()
+                    .min_w_0()
+                    .child(name("name", text.unwrap_or("Unassigned".into()))),
+            )
+            .children(email.map(|email| {
+                let email = div().flex_1().min_w_0().child(name("email", email));
+                email.text_xs().text_color(cx.roles().text_muted)
+            }));
+        let item = ListItem::new(at).h_8().px_2().rounded(cx.theme().radius);
+        let item = item.confirmed(self.is_current(who));
+        Some(item.check_icon(IconName::Check).child(line))
+    }
+
+    fn item_accessibility_label(&self, at: IndexPath, _: &App) -> Option<SharedString> {
+        let who = self.found.get(at.row)?;
+        let mut label = match who {
+            Some(it) => match self.email(it) {
+                Some(email) => format!("{}, {email}", it.name),
+                None => it.name.clone(),
+            },
+            None => "Unassigned".into(),
+        };
+        if self.is_current(who) {
+            label += ", chosen";
+        }
+        Some(label.into())
+    }
+
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> impl IntoElement {
+        let line = div().py_3().px_2().text_sm();
+        let text = match self.is_asking {
+            true => "Asking Jira…",
+            false => "Nobody found",
+        };
+        line.text_color(cx.roles().text_muted).child(text)
+    }
+
+    fn set_selected_index(
+        &mut self,
+        at: Option<IndexPath>,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) {
+        self.selected = at;
+    }
+
+    fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
+        let who = self.selected.and_then(|at| self.found.get(at.row));
+        let Some(who) = who.cloned() else { return };
+        let choose = self.choose.clone();
+        // The menu closes, and this list with it.
+        window.defer(cx, move |window, cx| choose(who, window, cx));
+    }
+}
+
+pub(super) fn menu(list: &Entity<ListState<People>>, cx: &App) -> AnyElement {
+    let about = list.read(cx).delegate().note.clone();
+    v_flex()
+        .w(px(300.))
+        .child(
+            List::new(list)
+                .search_placeholder("Search people")
+                .max_h(px(320.))
+                .p_1(),
+        )
+        .children(about.map(|text| note(text, cx)))
+        .into_any_element()
+}
+
+impl Shell {
+    /// Opens the list of people who can be the assignee.
+    pub fn choose_assignee(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(now) = self.item(item) else { return };
+        let current = Person::of(&now.fields["assignee"]).map(|it| it.id);
+        let shell = cx.weak_entity();
+        let choose: Choose = Rc::new(move |who, window, cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.close_floating(window, cx);
+                shell.assign(item, who, cx);
+            });
+        });
+        let list = People::list(self, now.key, current, choose, window, cx);
+        // The line below the list is drawn here.
+        cx.observe(&list, |_, _, cx| cx.notify()).detach();
+        self.float(What::Assignee(list), window, cx);
+    }
+}

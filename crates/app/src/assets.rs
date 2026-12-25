@@ -90,6 +90,7 @@ mod tests {
             format!("{src}/board"),
             format!("{src}/editor"),
             format!("{src}/panel"),
+            format!("{src}/edit"),
         ]
         .map(|dir| {
             let files = std::fs::read_dir(dir).unwrap();

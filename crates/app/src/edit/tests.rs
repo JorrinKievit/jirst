@@ -1,0 +1,1064 @@
+use std::sync::Mutex;
+
+use chrono::{DateTime, Local, TimeDelta};
+use gpui_kit::{TestAppContext, test::TestQueryExt};
+use jirst_core::{
+    ask::{FieldKind, FormField},
+    edits::EditState,
+    facts::Named,
+    model::{RefKind, Reference},
+    query::{Columns, Suggestion},
+    store::Store,
+    sync::SyncEvent,
+};
+use serde_json::json;
+
+use super::*;
+use crate::{
+    board::tests::{
+        DOING, DONE, TO_DO, area, cards, changed, click_label, has_label, is_on_screen, item, news,
+        person, press, settings, start, store, type_text,
+    },
+    testing::TestApp,
+};
+
+type Answer<T> = Result<T, ApiError>;
+
+/// Jira, as far as questions go.
+#[derive(Default)]
+struct Fake {
+    moves: Mutex<Option<Vec<Transition>>>,
+    form: Mutex<Option<Vec<FormField>>>,
+    people: Mutex<Vec<Person>>,
+    /// The texts that people were looked for with.
+    asked: Mutex<Vec<String>>,
+}
+
+impl Questions for Fake {
+    fn transitions(&self, _: u64) -> Answer<Vec<Transition>> {
+        self.moves.lock().unwrap().clone().ok_or(ApiError::Offline)
+    }
+    fn form(&self, _: u64, _: &str) -> Answer<Vec<FormField>> {
+        self.form.lock().unwrap().clone().ok_or(ApiError::Offline)
+    }
+    fn assignable(&self, _: &str, text: &str) -> Answer<Vec<Person>> {
+        self.asked.lock().unwrap().push(text.into());
+        let people = self.people.lock().unwrap().clone();
+        let fits = |it: &Person| it.name.to_lowercase().contains(text);
+        Ok(people.into_iter().filter(fits).collect())
+    }
+    fn mentionable(&self, _: &str, _: &str) -> Answer<Vec<Person>> {
+        unreachable!()
+    }
+    fn query(&self, _: &str, _: u32) -> Answer<Vec<u64>> {
+        unreachable!()
+    }
+    fn query_page(&self, _: &str, _: Option<&str>) -> Answer<(Vec<u64>, Option<String>)> {
+        unreachable!()
+    }
+    fn check(&self, _: &str) -> Answer<Vec<String>> {
+        unreachable!()
+    }
+    fn suggestions(&self, _: &str, _: &str, _: Option<&str>) -> Answer<Vec<Suggestion>> {
+        unreachable!()
+    }
+    fn columns(&self, _: Option<&str>) -> Answer<Columns> {
+        unreachable!()
+    }
+    fn find_key(&self, _: &str) -> Answer<Option<u64>> {
+        unreachable!()
+    }
+    fn pictures(&self, _: u64, _: Option<&str>) -> Answer<Vec<String>> {
+        unreachable!()
+    }
+    fn file(&self, _: &str, _: bool) -> Answer<Vec<u8>> {
+        unreachable!()
+    }
+}
+
+fn status(id: usize) -> StatusRef {
+    let (name, category) = match id {
+        TO_DO => ("To do", "new"),
+        DOING => ("Doing", "indeterminate"),
+        _ => ("Done", "done"),
+    };
+    let id = id.to_string();
+    StatusRef::of(&json!({"id": id, "name": name, "statusCategory": {"key": category}})).unwrap()
+}
+
+use jirst_core::edits::StatusRef;
+
+fn transition(id: &str, name: &str, to: usize, has_form: bool) -> Transition {
+    Transition {
+        id: id.into(),
+        name: name.into(),
+        to: status(to),
+        has_form,
+        looped: false,
+    }
+}
+
+fn who(id: &str, name: &str) -> Value {
+    person(id, name)["assignee"].clone()
+}
+
+fn moves() -> Vec<Transition> {
+    let mut remind = transition("4", "Remind", TO_DO, false);
+    remind.looped = true;
+    vec![
+        transition("1", "Pick up", DOING, false),
+        transition("2", "Done", DONE, true),
+        remind,
+    ]
+}
+
+/// Work items 1 and 2, to do. Kim and Lee work in the space, on 2 and 3.
+fn open(cx: &mut TestAppContext) -> TestApp<'_> {
+    let with = |status: usize, who: Value| json!({"status": super::tests::status(status).json, "assignee": who});
+    let items = vec![
+        item(1, TO_DO, with(TO_DO, Value::Null)),
+        item(2, TO_DO, with(TO_DO, who("kim", "Kim"))),
+        item(3, DOING, with(DOING, who("lee", "Lee"))),
+    ];
+    let mut app = start(cx, settings("10"), items);
+    store(&mut app, |store| {
+        let all = moves();
+        store.save_transitions(1, "0", &all).unwrap();
+        store.save_transitions(2, "0", &all).unwrap();
+    });
+    app
+}
+
+fn jira(app: &mut TestApp, fake: Fake) -> Arc<Fake> {
+    let fake = Arc::new(fake);
+    let to_ask = fake.clone();
+    app.shell()
+        .update(app.cx, |shell, _| shell.editing.questions = Some(to_ask));
+    fake
+}
+
+/// Does something with the shell as a click would.
+fn with<R>(
+    app: &mut TestApp,
+    act: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) -> R,
+) -> R {
+    let shell = app.shell();
+    let done = app.window(|window, cx| shell.update(cx, |shell, cx| act(shell, window, cx)));
+    app.settle();
+    done
+}
+
+fn choose_status(app: &mut TestApp, id: u64) {
+    with(app, |shell, window, cx| shell.choose_status(id, window, cx));
+}
+
+fn choose_assignee(app: &mut TestApp, id: u64) {
+    with(app, |shell, window, cx| {
+        shell.choose_assignee(id, window, cx)
+    });
+}
+
+fn edits(app: &mut TestApp) -> Vec<Edit> {
+    store(app, |store| store.edits().unwrap())
+}
+
+/// What a screen reader hears of the rows of the open menu.
+fn rows(app: &mut TestApp) -> Vec<String> {
+    app.window(|window, _| {
+        let rows = window.elements().into_iter().filter(|it| {
+            let last = it.path().last().map(ToString::to_string);
+            last.is_some_and(|id| id.starts_with("list-item-"))
+        });
+        rows.filter_map(|it| it.label().map(ToString::to_string))
+            .collect()
+    })
+}
+
+/// Puts an edit in a state, as sync would.
+fn set(app: &mut TestApp, id: i64, state: EditState, arrived: bool, next: Option<DateTime<Utc>>) {
+    let act = |store: &mut Store| store.set_edit_state(id, state, arrived, next).unwrap();
+    store(app, act);
+    news(app, changed(&[1]));
+}
+
+fn move_1(app: &mut TestApp) -> i64 {
+    let change = Change::Status {
+        from: status(TO_DO),
+        to: status(DOING),
+        transition: "1".into(),
+        form: None,
+    };
+    with(app, |shell, _, cx| assert!(shell.edit(1, change, cx)));
+    edits(app)[0].id
+}
+
+fn pending(app: &mut TestApp) {
+    app.wait(std::time::Duration::from_secs(1));
+    app.click("pending");
+}
+
+/// The row in the list of pending edits.
+fn row(app: &mut TestApp) -> String {
+    app.window(|window, _| {
+        let all = window.elements().into_iter().filter(|it| {
+            let last = it.path().last().map(ToString::to_string);
+            it.label().is_some() && last.is_some_and(|id| id.starts_with("edit-"))
+        });
+        all.map(|it| it.label().unwrap().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+fn choice(names: &[&str]) -> FieldKind {
+    let all = names.iter().enumerate().map(|(at, name)| Named {
+        id: at.to_string().into(),
+        name: (*name).into(),
+    });
+    FieldKind::Choice(all.collect())
+}
+
+fn field(id: &str, name: &str, required: bool, kind: FieldKind) -> FormField {
+    FormField {
+        id: id.into(),
+        name: name.into(),
+        required,
+        kind,
+    }
+}
+
+#[gpui_kit::test]
+fn status_changes_at_once(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    assert_eq!(cards(&mut app), [vec![1, 2], vec![3], vec![]]);
+    choose_status(&mut app, 1);
+    click_label(&mut app, "Pick up, to Doing");
+    // No news from Jira yet.
+    assert_eq!(cards(&mut app), [vec![2], vec![1, 3], vec![]]);
+    assert!(!is_on_screen(&mut app, "floating"));
+    assert_eq!(edits(&mut app).len(), 1);
+}
+
+#[gpui_kit::test]
+fn status_menu(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    choose_status(&mut app, 1);
+    let expected = [
+        "To do, chosen",
+        "Pick up, to Doing",
+        "Done, asks for more information",
+        "Remind",
+    ];
+    assert_eq!(rows(&mut app), expected);
+    press(&mut app, "down");
+    press(&mut app, "enter");
+    assert_eq!(cards(&mut app)[DOING], [1, 3]);
+
+    // The check mark is at what shows, and the first one takes the edit back.
+    choose_status(&mut app, 1);
+    let expected = ["To do, undo your change", "Pick up, to Doing, chosen"];
+    assert_eq!(rows(&mut app)[..2], expected);
+    press(&mut app, "up");
+    press(&mut app, "enter");
+    assert_eq!(cards(&mut app)[TO_DO], [1, 2]);
+    assert!(edits(&mut app).is_empty());
+
+    // An action changes nothing on the screen.
+    choose_status(&mut app, 1);
+    click_label(&mut app, "Remind");
+    assert!(matches!(&edits(&mut app)[0].change, Change::Action { name, .. } if name == "Remind"));
+
+    store(&mut app, |store| {
+        store.save_transitions(2, "0", &[]).unwrap()
+    });
+    choose_status(&mut app, 2);
+    assert!(has_label(&mut app, "You can't move this work item"));
+    press(&mut app, "escape");
+    assert!(!is_on_screen(&mut app, "floating"));
+}
+
+#[gpui_kit::test]
+fn unknown_transitions(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    choose_status(&mut app, 3);
+    let offline = "Jirst doesn't know where this can go yet, and there's no connection";
+    assert!(has_label(&mut app, offline));
+    press(&mut app, "escape");
+
+    let fake = Fake {
+        moves: Mutex::new(Some(vec![transition("9", "Send back", TO_DO, false)])),
+        ..Fake::default()
+    };
+    jira(&mut app, fake);
+    let shell = app.shell();
+    app.window(|window, cx| shell.update(cx, |shell, cx| shell.choose_status(3, window, cx)));
+    assert!(has_label(&mut app, "Asking Jira…"));
+    app.settle();
+    assert!(!has_label(&mut app, "Asking Jira…"));
+    assert_eq!(rows(&mut app), ["Doing, chosen", "Send back, to To do"]);
+}
+
+fn done(app: &mut TestApp, fields: Vec<FormField>) {
+    jira(
+        app,
+        Fake {
+            form: Mutex::new(Some(fields)),
+            ..Fake::default()
+        },
+    );
+    with(app, |shell, window, cx| {
+        shell.move_to(1, moves().remove(1), None, window, cx)
+    });
+}
+
+#[gpui_kit::test]
+fn form(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let fields = || {
+        vec![
+            field(
+                "resolution",
+                "Resolution",
+                true,
+                choice(&["Fixed", "Won't do"]),
+            ),
+            field("customfield_9", "Hours", false, FieldKind::Number),
+        ]
+    };
+    done(&mut app, fields());
+    assert!(edits(&mut app).is_empty());
+    assert_eq!(cards(&mut app)[TO_DO], [1, 2]);
+    // Required fields are checked before anything is sent.
+    app.click("send-form");
+    assert!(edits(&mut app).is_empty());
+    assert!(is_on_screen(&mut app, "send-form"));
+    app.click("cancel");
+    app.wait(std::time::Duration::from_secs(1));
+    assert!(!is_on_screen(&mut app, "send-form"));
+    assert!(edits(&mut app).is_empty());
+
+    done(&mut app, fields());
+    app.click("field-resolution");
+    press(&mut app, "down");
+    press(&mut app, "enter");
+    app.click("field-customfield_9");
+    type_text(&mut app, "x");
+    app.click("send-form");
+    assert!(edits(&mut app).is_empty());
+    press(&mut app, "backspace");
+    type_text(&mut app, "2,5");
+    click_label(&mut app, "Comment");
+    type_text(&mut app, "It works");
+    press(&mut app, "ctrl-enter");
+    let edits = edits(&mut app);
+    let Change::Status {
+        form: Some(form), ..
+    } = &edits[0].change
+    else {
+        panic!("{:?}", edits[0])
+    };
+    assert!(form["resolution"]["id"].is_string());
+    assert_eq!(form["customfield_9"], 2.5);
+    let Change::AddComment { body, after } = &edits[1].change else {
+        panic!("{:?}", edits[1])
+    };
+    assert_eq!(jirst_core::adf::plain(body), "It works");
+    assert_eq!(*after, Some(edits[0].id));
+    assert_eq!(cards(&mut app)[DONE], [1]);
+}
+
+#[gpui_kit::test]
+fn no_comment_in_a_service_space(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    store(&mut app, |store| {
+        let json = json!({"id": "1", "key": "AB", "projectTypeKey": "service_desk"});
+        let (id, name) = ("1".into(), "Alpha".into());
+        let space = Reference {
+            kind: RefKind::Space,
+            id,
+            name,
+            json,
+        };
+        store.replace_references(RefKind::Space, &[space]).unwrap();
+    });
+    app.sync_says(SyncEvent::ReferencesChanged);
+    done(&mut app, vec![]);
+    assert!(is_on_screen(&mut app, "send-form"));
+    assert!(!has_label(&mut app, "Comment"));
+}
+
+#[gpui_kit::test]
+fn form_with_an_unknown_field(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    done(
+        &mut app,
+        vec![field("worklog", "Log work", false, FieldKind::Unknown)],
+    );
+    assert!(has_label(&mut app, "Not shown here: Log work"));
+    assert!(is_on_screen(&mut app, "send-form"));
+    app.click("cancel");
+    app.wait(std::time::Duration::from_secs(1));
+    done(
+        &mut app,
+        vec![field("x", "Severity matrix", true, FieldKind::Unknown)],
+    );
+    assert!(has_label(
+        &mut app,
+        "Jirst can't fill in 'Severity matrix' yet"
+    ));
+    app.click("open-in-browser");
+    assert!(app.cx.opened_url().unwrap().ends_with("/browse/AB-1"));
+    assert!(!is_on_screen(&mut app, "send-form"));
+}
+
+#[gpui_kit::test]
+fn form_offline(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    jira(&mut app, Fake::default());
+    with(&mut app, |shell, window, cx| {
+        shell.move_to(1, moves().remove(1), None, window, cx)
+    });
+    assert!(is_on_screen(&mut app, "ask-again"));
+    assert!(!is_on_screen(&mut app, "send-form"));
+    assert!(edits(&mut app).is_empty());
+}
+
+/// What someone filled in for a refused move comes back in the next form.
+#[gpui_kit::test]
+fn refused_answers_come_back(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let fields = vec![field("customfield_9", "Reason", true, FieldKind::Text)];
+    done(&mut app, fields.clone());
+    type_text(&mut app, "Too late");
+    click_label(&mut app, "Comment");
+    type_text(&mut app, "Sorry");
+    app.click("send-form");
+    app.wait(std::time::Duration::from_secs(1));
+    let id = edits(&mut app)[0].id;
+    let reason = "Not today".into();
+    set(&mut app, id, EditState::Refused { reason }, false, None);
+    done(&mut app, fields);
+    app.click("send-form");
+    let edits = edits(&mut app);
+    assert_eq!(edits.len(), 2, "{edits:?}");
+    let Change::Status {
+        form: Some(form), ..
+    } = &edits[0].change
+    else {
+        panic!("{:?}", edits[0])
+    };
+    assert_eq!(form["customfield_9"], "Too late");
+    assert!(edits.iter().all(|it| it.state == EditState::Waiting));
+}
+
+#[gpui_kit::test]
+fn assignee_menu(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let someone = |id: &str, name: &str, email: Option<&str>| Person {
+        id: id.into(),
+        name: name.into(),
+        email: email.map(String::from),
+    };
+    let people = vec![
+        someone("kim", "Kim", Some("kim@one.example")),
+        someone("kim2", "Kim", Some("kim@two.example")),
+        someone("zed", "Zed", Some("zed@one.example")),
+    ];
+    let fake = jira(
+        &mut app,
+        Fake {
+            people: Mutex::new(people),
+            ..Fake::default()
+        },
+    );
+    choose_assignee(&mut app, 1);
+    let me = "Aleksandra Wiśniewska-Kowalczyk van den Heuvel";
+    assert_eq!(rows(&mut app), ["Unassigned, chosen", me, "Kim", "Lee"]);
+    app.wait(assignee::REST);
+    let all = [
+        "Unassigned, chosen",
+        me,
+        "Kim, kim@one.example",
+        "Lee",
+        "Kim, kim@two.example",
+        "Zed",
+    ];
+    assert_eq!(rows(&mut app), all);
+
+    // Only the keyboard, and Jira is asked once, after the last key.
+    type_text(&mut app, "z");
+    type_text(&mut app, "ed");
+    assert!(rows(&mut app).is_empty());
+    app.wait(assignee::REST);
+    assert_eq!(*fake.asked.lock().unwrap(), ["", "zed"]);
+    // Jira's answer is ready for Enter.
+    press(&mut app, "enter");
+    let edits = edits(&mut app);
+    assert!(matches!(&edits[0].change, Change::Assignee { to: Some(to), .. } if to.id == "zed"));
+    assert!(!is_on_screen(&mut app, "floating"));
+}
+
+#[gpui_kit::test]
+fn late_answer(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    choose_assignee(&mut app, 1);
+    type_text(&mut app, "kim");
+    let shell = app.shell();
+    app.cx.update(|cx| {
+        let Some(Floating {
+            what: What::Assignee(list),
+            ..
+        }) = &shell.read(cx).editing.floating
+        else {
+            panic!("not open")
+        };
+        let kid = Person {
+            id: "kid".into(),
+            name: "Kid".into(),
+            email: None,
+        };
+        list.clone().update(cx, |list, cx| {
+            list.delegate_mut().answered("ki", Ok(vec![kid]));
+            cx.notify();
+        });
+    });
+    assert_eq!(rows(&mut app), ["Kim"]);
+}
+
+#[gpui_kit::test]
+fn keys_for_the_selected_card(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    // Without a card they do nothing.
+    press(&mut app, "i");
+    press(&mut app, "a");
+    assert!(edits(&mut app).is_empty() && !is_on_screen(&mut app, "floating"));
+    press(&mut app, "j");
+    press(&mut app, "a");
+    assert_eq!(rows(&mut app)[0], "Unassigned, chosen");
+    // It types a letter there.
+    press(&mut app, "escape");
+    assert!(!is_on_screen(&mut app, "floating"));
+    press(&mut app, "i");
+    let is_me = |edit: &Edit| matches!(&edit.change, Change::Assignee { to: Some(to), .. } if to.id == "70121:sam");
+    assert!(is_me(&edits(&mut app)[0]));
+    press(&mut app, "shift-f10");
+    assert!(is_on_screen(&mut app, "popup-menu"));
+    press(&mut app, "down");
+    press(&mut app, "enter");
+    assert_eq!(rows(&mut app)[0], "To do, chosen");
+    press(&mut app, "down");
+    press(&mut app, "enter");
+    // The selection follows the card, and the keyboard is on the board again.
+    assert_eq!(cards(&mut app)[DOING], [1, 3]);
+    let area = area(&mut app);
+    assert_eq!(app.cx.read(|cx| area.read(cx).selected()), Some(1));
+    press(&mut app, "j");
+    assert_eq!(app.cx.read(|cx| area.read(cx).selected()), Some(3));
+}
+
+#[gpui_kit::test]
+fn pending_in_the_status_bar(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let id = move_1(&mut app);
+    // Most are done before anyone could read it.
+    assert!(!is_on_screen(&mut app, "pending"));
+    let shell = app.shell();
+    shell.update(app.cx, |shell, cx| {
+        shell.editing.edits[0].made -= TimeDelta::seconds(5);
+        shell.refresh_status(cx);
+        assert_eq!(
+            shell.editing.pending_text.as_deref(),
+            Some("1 edit pending")
+        );
+    });
+    app.click("pending");
+    let expected = "AB-1 Work item 1, Status: To do to Doing. Waiting";
+    assert_eq!(row(&mut app), expected);
+    set(&mut app, id, EditState::Sending, true, None);
+    assert!(row(&mut app).ends_with("Sending…"));
+    set(&mut app, id, EditState::Sent, true, None);
+    assert!(row(&mut app).ends_with("Saved in Jira"));
+    assert!(!is_on_screen(&mut app, format!("discard-{id}")));
+}
+
+#[gpui_kit::test]
+fn conflict(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let id = move_1(&mut app);
+    let theirs = status(DONE).json;
+    set(
+        &mut app,
+        id,
+        EditState::Conflict {
+            theirs: theirs.clone(),
+        },
+        false,
+        None,
+    );
+    // On the card, also for a screen reader.
+    assert!(has_label(&mut app, "Someone else changed this"));
+    let label = "Show pending edit";
+    with(&mut app, |shell, window, cx| {
+        shell.open_card_menu(1, window, cx)
+    });
+    assert!(has_label(&mut app, label));
+    press(&mut app, "down");
+    press(&mut app, "enter");
+    assert!(row(&mut app).ends_with("Someone else changed this"));
+    assert!(has_label(&mut app, "Yours: Doing") && has_label(&mut app, "Theirs: Done"));
+    app.click(format!("retry-{id}"));
+    assert_eq!(edits(&mut app)[0].state, EditState::Waiting);
+    assert!(!has_label(&mut app, "Someone else changed this"));
+
+    set(&mut app, id, EditState::Conflict { theirs }, false, None);
+    app.click(format!("discard-{id}"));
+    assert!(edits(&mut app).is_empty());
+    assert!(has_label(&mut app, "Everything is saved in Jira"));
+    // The button is gone, but the keyboard is still in the list.
+    press(&mut app, "escape");
+    assert!(!is_on_screen(&mut app, "floating"));
+}
+
+#[gpui_kit::test]
+fn refused(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let id = move_1(&mut app);
+    let refused = || EditState::Refused {
+        reason: "Fill in a due date".into(),
+    };
+    set(&mut app, id, refused(), false, None);
+    assert_eq!(cards(&mut app)[TO_DO], [1, 2]);
+    // It stays until someone closes it.
+    app.wait(std::time::Duration::from_secs(60));
+    app.click("open-item");
+    let area = area(&mut app);
+    assert_eq!(app.cx.read(|cx| area.read(cx).selected()), Some(1));
+    app.wait(std::time::Duration::from_secs(1));
+    assert!(!is_on_screen(&mut app, "open-item"));
+    // The same refusal isn't said twice, also not after a restart.
+    news(&mut app, changed(&[1]));
+    assert!(!is_on_screen(&mut app, "open-item"));
+    app.restart();
+    assert!(!is_on_screen(&mut app, "open-item"));
+    assert!(is_on_screen(&mut app, "pending"));
+
+    pending(&mut app);
+    assert!(row(&mut app).ends_with("Fill in a due date"));
+    app.click(format!("retry-{id}"));
+    assert_eq!(cards(&mut app)[DOING], [1, 3]);
+    let soon = Some(Utc::now() + TimeDelta::minutes(5));
+    set(&mut app, id, EditState::Waiting, true, soon);
+    assert!(row(&mut app).ends_with("This may already be in Jira"));
+    set(&mut app, id, refused(), false, None);
+    assert!(is_on_screen(&mut app, "open-item"));
+    app.click(format!("discard-{id}"));
+    app.wait(std::time::Duration::from_secs(1));
+    assert!(!is_on_screen(&mut app, "open-item"));
+    assert!(edits(&mut app).is_empty());
+}
+
+fn made(change: Change, state: EditState) -> Edit {
+    let dir = tempfile::tempdir().unwrap();
+    let key = jirst_core::store::DbKey::random().unwrap();
+    let mut store = Store::open(&dir.path().join("x.db"), &key).unwrap();
+    store.save_work_items(&[item(1, TO_DO, json!({}))]).unwrap();
+    store.add_edit(1, change, Utc::now()).unwrap();
+    let mut edit = store.edits().unwrap().remove(0);
+    edit.state = state;
+    edit
+}
+
+#[test]
+fn keeps_failing() {
+    let now = Utc::now();
+    let rank = || Change::Rank {
+        field: "customfield_1".into(),
+        place: Place::Before(2),
+        shown: "0|a".into(),
+    };
+    let mut edit = made(rank(), EditState::Waiting);
+    let at = now + TimeDelta::minutes(5);
+    edit.next_try = Some(at);
+    let time = at.with_timezone(&Local).format("%H:%M");
+    let text = pending::state_text(&edit, &crate::shell::Status::Starting, now);
+    let expected = format!(
+        "Jira gives an error on this. Trying again at {time}. Later moves wait for this one"
+    );
+    assert_eq!(text, expected);
+    use pending::Act::{Discard, FillIn, Retry};
+    assert_eq!(
+        pending::acts(&edit, now),
+        [Retry("Try now"), Discard("Discard")]
+    );
+    // Its time has come.
+    assert_eq!(pending::acts(&edit, at), [Discard("Discard")]);
+    let (body, after) = (Value::Null, None);
+    let mut comment = made(Change::AddComment { body, after }, EditState::Waiting);
+    (comment.next_try, comment.may_have_arrived) = (Some(at), true);
+    let text = pending::state_text(&comment, &crate::shell::Status::Starting, now);
+    assert!(text.starts_with("Jirst doesn't know yet if this arrived"));
+    edit.state = EditState::NeedsForm;
+    assert_eq!(pending::acts(&edit, now), [FillIn, Discard("Discard")]);
+}
+
+#[gpui_kit::test]
+fn unsure(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let id = move_1(&mut app);
+    set(&mut app, id, EditState::Unsure, true, None);
+    pending(&mut app);
+    assert!(row(&mut app).ends_with("Jirst doesn't know if this arrived"));
+    assert!(has_label(&mut app, "Send again: AB-1") && has_label(&mut app, "It's done: AB-1"));
+    app.click(format!("discard-{id}"));
+    assert!(edits(&mut app).is_empty());
+}
+
+#[gpui_kit::test]
+fn discard_too_late(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let id = move_1(&mut app);
+    set(&mut app, id, EditState::Unsure, true, None);
+    pending(&mut app);
+    // Sync was faster than the news about it.
+    store(&mut app, |store| {
+        store
+            .set_edit_state(id, EditState::Sending, true, None)
+            .unwrap()
+    });
+    app.click(format!("discard-{id}"));
+    assert_eq!(edits(&mut app).len(), 1);
+    let count = app.window(|window, cx| window.notifications(cx).len());
+    assert_eq!(count, 1);
+}
+
+#[gpui_kit::test]
+fn needs_form(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let id = move_1(&mut app);
+    set(&mut app, id, EditState::NeedsForm, false, None);
+    let fields = vec![field("customfield_9", "Reason", true, FieldKind::Text)];
+    jira(
+        &mut app,
+        Fake {
+            form: Mutex::new(Some(fields)),
+            ..Fake::default()
+        },
+    );
+    pending(&mut app);
+    app.click(format!("fill-in-{id}"));
+    assert!(!is_on_screen(&mut app, "floating"));
+    type_text(&mut app, "Because");
+    // Enter sends a form.
+    press(&mut app, "enter");
+    let edits = edits(&mut app);
+    assert_eq!((edits.len(), edits[0].id), (1, id));
+    assert_eq!(edits[0].state, EditState::Waiting);
+    let Change::Status {
+        form: Some(form), ..
+    } = &edits[0].change
+    else {
+        panic!("{:?}", edits[0])
+    };
+    assert_eq!(form["customfield_9"], "Because");
+}
+
+#[test]
+fn comment_as_theirs() {
+    let text = jirst_core::adf::from_markdown;
+    let change = Change::EditComment {
+        id: "5".into(),
+        from: text("One"),
+        to: text("Two"),
+    };
+    let both = |theirs: &Value| pending::both(&change, theirs).unwrap();
+    assert_eq!(both(&text("Three")), ("Two".into(), "Three".into()));
+    assert_eq!(both(&Value::Null).1, "Deleted");
+}
+
+/// Every kind of field gives what Jira takes, and what nobody touched stays as it was.
+#[gpui_kit::test]
+fn every_kind_of_field(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let long = jirst_core::adf::from_markdown("**Bold** text");
+    let now = json!({
+        "status": status(TO_DO).json,
+        "due": "2026-03-04",
+        "at": "2026-03-04T05:06:07.000+0000",
+        "tags": ["a", "b"],
+        "text": "Hello",
+        "long": long,
+        "many": [{"id": "1", "value": "Two"}],
+        "who": who("kim", "Kim"),
+    });
+    store(&mut app, |store| {
+        store.save_work_items(&[item(1, TO_DO, now)]).unwrap()
+    });
+    let FieldKind::Choice(two) = choice(&["One", "Two"]) else {
+        unreachable!()
+    };
+    // Required, because the others stay out when nobody changes them.
+    let kinds = || {
+        vec![
+            field("due", "Due", true, FieldKind::Date),
+            field("at", "At", true, FieldKind::DateTime),
+            field("tags", "Tags", true, FieldKind::Labels),
+            field("text", "Text", true, FieldKind::Text),
+            field("long", "Long", true, FieldKind::LongText),
+            field("many", "Many", true, FieldKind::Choices(two.clone())),
+            field("who", "Who", true, FieldKind::Person),
+        ]
+    };
+    done(&mut app, kinds());
+    app.click("send-form");
+    let edits = edits(&mut app);
+    let Change::Status {
+        form: Some(form), ..
+    } = &edits[0].change
+    else {
+        panic!("{:?}", edits[0])
+    };
+    let expected = json!({
+        "due": "2026-03-04",
+        "at": "2026-03-04T05:06:07.000+0000",
+        "tags": ["a", "b"],
+        "text": "Hello",
+        "long": long,
+        "many": [{"id": "1"}],
+        "who": {"accountId": "kim"},
+    });
+    assert_eq!(*form, expected);
+}
+
+/// An archived version, or an option that is turned off, isn't in the choices any more.
+#[gpui_kit::test]
+fn form_keeps_what_cant_be_chosen(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let now = json!({
+        "status": status(TO_DO).json,
+        "versions": [{"id": "1", "name": "Two"}, {"id": "77", "name": "Old"}],
+        "one": {"id": "77", "value": "Old"},
+        "text": " Spaces ",
+    });
+    store(&mut app, |store| {
+        store.save_work_items(&[item(1, TO_DO, now)]).unwrap()
+    });
+    let FieldKind::Choice(two) = choice(&["One", "Two"]) else {
+        unreachable!()
+    };
+    let fields = |required| {
+        vec![
+            field(
+                "versions",
+                "Versions",
+                required,
+                FieldKind::Choices(two.clone()),
+            ),
+            field("one", "One", false, FieldKind::Choice(two.clone())),
+            field("text", "Text", false, FieldKind::Text),
+        ]
+    };
+    let mut sent = |required| {
+        done(&mut app, fields(required));
+        app.click("send-form");
+        app.wait(std::time::Duration::from_secs(1));
+        let edits = edits(&mut app);
+        let Change::Status { form, .. } = &edits[0].change else {
+            panic!("{edits:?}")
+        };
+        let form = form.clone().unwrap();
+        store(&mut app, |store| store.discard_edit(edits[0].id).unwrap());
+        news(&mut app, changed(&[1]));
+        form
+    };
+    assert_eq!(sent(false), json!({}));
+    assert_eq!(sent(true), json!({"versions": [{"id": "1"}, {"id": "77"}]}));
+}
+
+#[test]
+fn numbers() {
+    assert_eq!(form::number("2,5"), Some(2.5));
+    assert_eq!(form::number(" 1200 "), Some(1200.));
+    // One, or one thousand.
+    assert_eq!(form::number("1,000"), None);
+    assert_eq!(form::number("1,000.5"), None);
+}
+
+/// Someone else moved it, and the copy still has the old status.
+#[gpui_kit::test]
+fn taking_back_a_move_leaves_theirs(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let id = move_1(&mut app);
+    let theirs = status(DONE).json;
+    set(&mut app, id, EditState::Conflict { theirs }, false, None);
+    let fake = Fake {
+        moves: Mutex::new(Some(moves())),
+        ..Fake::default()
+    };
+    jira(&mut app, fake);
+    choose_status(&mut app, 1);
+    assert_eq!(rows(&mut app)[0], "Done, undo your change");
+    // It starts at what shows now.
+    press(&mut app, "enter");
+    assert_eq!(edits(&mut app).len(), 1);
+    choose_status(&mut app, 1);
+    click_label(&mut app, "Done, undo your change");
+    assert!(edits(&mut app).is_empty());
+
+    // Too late to take back, so it needs a move of its own.
+    let id = move_1(&mut app);
+    set(&mut app, id, EditState::Sent, true, None);
+    choose_status(&mut app, 1);
+    click_label(&mut app, "To do, undo your change");
+    let edits = edits(&mut app);
+    assert_eq!(edits.len(), 2);
+    assert!(matches!(&edits[1].change, Change::Status { to, .. } if to.id == status(TO_DO).id));
+}
+
+/// Jira doesn't mark every transition that leads to the same status. While a move waits, it
+/// would undo that move, so only "Undo your change" does that.
+#[gpui_kit::test]
+fn no_way_back_beside_a_waiting_move(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    store(&mut app, |store| {
+        let mut all = moves();
+        all.push(transition("5", "Reopen", TO_DO, false));
+        store.save_transitions(1, "0", &all).unwrap();
+    });
+    choose_status(&mut app, 1);
+    assert!(rows(&mut app).contains(&"Reopen".into()));
+    press(&mut app, "escape");
+    move_1(&mut app);
+    choose_status(&mut app, 1);
+    let rows = rows(&mut app);
+    assert!(rows.contains(&"Remind".into()) && !rows.contains(&"Reopen".into()));
+}
+
+/// The connection was lost, so Jira can have the move.
+#[gpui_kit::test]
+fn taking_back_what_may_have_arrived(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let id = move_1(&mut app);
+    set(&mut app, id, EditState::Waiting, true, None);
+    choose_status(&mut app, 1);
+    click_label(&mut app, "To do, undo your change");
+    let all = edits(&mut app);
+    assert_eq!(all.len(), 2);
+    assert!(matches!(&all[1].change, Change::Status { to, .. } if to.id == status(TO_DO).id));
+}
+
+/// The move was done while the menu was open.
+#[gpui_kit::test]
+fn taking_back_what_just_arrived(cx: &mut TestAppContext) {
+    for now in [DOING, DONE] {
+        let mut app = open(cx);
+        let id = move_1(&mut app);
+        choose_status(&mut app, 1);
+        store(&mut app, |store| {
+            store.discard_edit(id).unwrap();
+            let there = item(1, now, json!({"status": status(now).json}));
+            store.save_work_items(&[there]).unwrap();
+        });
+        news(&mut app, changed(&[1]));
+        click_label(&mut app, "To do, undo your change");
+        // Not when someone else went on from there.
+        assert_eq!(edits(&mut app).len(), usize::from(now == DOING));
+    }
+}
+
+#[gpui_kit::test]
+fn refused_action_makes_way(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let fields = vec![field("customfield_9", "Reason", true, FieldKind::Text)];
+    let ask = |app: &mut TestApp| {
+        let mut remind = moves().remove(2);
+        remind.has_form = true;
+        let form = Mutex::new(Some(fields.clone()));
+        jira(
+            app,
+            Fake {
+                form,
+                ..Fake::default()
+            },
+        );
+        with(app, |shell, window, cx| {
+            shell.move_to(1, remind, None, window, cx)
+        });
+    };
+    ask(&mut app);
+    type_text(&mut app, "Again");
+    click_label(&mut app, "Comment");
+    type_text(&mut app, "Hello");
+    app.click("send-form");
+    app.wait(std::time::Duration::from_secs(1));
+    let id = edits(&mut app)[0].id;
+    let reason = "Not today".into();
+    set(&mut app, id, EditState::Refused { reason }, false, None);
+    // A move to another status has nothing to do with it.
+    done(&mut app, vec![]);
+    app.click("send-form");
+    app.wait(std::time::Duration::from_secs(1));
+    assert_eq!(edits(&mut app).len(), 3);
+    ask(&mut app);
+    app.click("send-form");
+    let edits = edits(&mut app);
+    assert_eq!(edits.len(), 3, "{edits:?}");
+    assert!(edits.iter().all(|it| it.state == EditState::Waiting));
+}
+
+#[gpui_kit::test]
+fn menu_gives_the_keyboard_back(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    press(&mut app, "j");
+    for keys in [&["escape"][..], &["down", "down", "down", "enter"]] {
+        press(&mut app, "shift-f10");
+        for key in keys {
+            press(&mut app, key);
+        }
+        assert!(!is_on_screen(&mut app, "popup-menu"));
+        let area = area(&mut app);
+        assert!(app.window(|window, cx| area.read(cx).focus.is_focused(window)));
+    }
+    assert_eq!(edits(&mut app).len(), 1);
+}
+
+/// Someone called Ed means more than the first letters of "unassigned" or a part of it.
+#[gpui_kit::test]
+fn enter_never_unassigns_by_accident(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    choose_assignee(&mut app, 2);
+    type_text(&mut app, "ed");
+    press(&mut app, "enter");
+    assert!(edits(&mut app).is_empty());
+    press(&mut app, "ctrl-a");
+    type_text(&mut app, "un");
+    press(&mut app, "enter");
+    assert!(matches!(
+        &edits(&mut app)[0].change,
+        Change::Assignee { to: None, .. }
+    ));
+}
+
+#[gpui_kit::test]
+fn escape_keeps_a_filled_in_form(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let wait = std::time::Duration::from_secs(1);
+    let fields = || vec![field("customfield_9", "Reason", true, FieldKind::Text)];
+    done(&mut app, fields());
+    press(&mut app, "escape");
+    app.wait(wait);
+    assert!(!is_on_screen(&mut app, "send-form"));
+
+    done(&mut app, fields());
+    app.click("send-form");
+    // Also what is wrong, for a screen reader.
+    assert!(has_label(&mut app, "Reason, required. Fill this in"));
+    type_text(&mut app, "Because");
+    press(&mut app, "escape");
+    app.wait(wait);
+    assert!(is_on_screen(&mut app, "send-form"));
+    // Not discarding goes back to it.
+    press(&mut app, "escape");
+    app.wait(wait);
+    app.click("send-form");
+    assert_eq!(edits(&mut app).len(), 1);
+}

@@ -3,6 +3,7 @@
 
 mod assets;
 mod board;
+mod edit;
 mod editor;
 mod gallery;
 mod panel;

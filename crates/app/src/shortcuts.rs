@@ -30,6 +30,9 @@ actions!(
         LastRow,
         OpenRow,
         StarBoard,
+        Assign,
+        AssignToMe,
+        CardMenu,
     ]
 );
 
@@ -175,6 +178,27 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Main,
             keys: &["p", "left"],
             action: || Box::new(PreviousColumn),
+        },
+        Shortcut {
+            name: "Assign",
+            group: Board,
+            place: Place::Main,
+            keys: &["a"],
+            action: || Box::new(Assign),
+        },
+        Shortcut {
+            name: "Assign to me",
+            group: Board,
+            place: Place::Main,
+            keys: &["i"],
+            action: || Box::new(AssignToMe),
+        },
+        Shortcut {
+            name: "More actions for a card",
+            group: Board,
+            place: Place::Main,
+            keys: &["shift-f10"],
+            action: || Box::new(CardMenu),
         },
     ];
     ALL

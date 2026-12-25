@@ -224,6 +224,8 @@ fn apart(mut color: Hsla, from: Hsla, least: f32) -> Hsla {
 pub fn init(cx: &mut App) {
     let mode = cx.theme().mode;
     Theme::update(cx, |theme| {
+        // The list limits that colour to a fifth of its strength, which nobody can see on a menu.
+        theme.list.active_highlight = false;
         theme.light_theme = Rc::new(config(&LIGHT, ThemeMode::Light));
         theme.dark_theme = Rc::new(config(&DARK, ThemeMode::Dark));
     });
@@ -284,6 +286,7 @@ fn colors(roles: &Roles, mode: ThemeMode) -> BTreeMap<&'static str, String> {
         ("selection.background", roles.accent_text.alpha(0.3)),
         ("drag.border", roles.accent_text),
         ("drop_target.background", roles.accent_text.alpha(0.15)),
+        ("list.hover.background", roles.hover),
         ("list.highlight.foreground", roles.accent_text),
         ("progress.bar.background", roles.accent_text),
         ("skeleton.background", roles.hover),

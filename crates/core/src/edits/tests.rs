@@ -393,6 +393,27 @@ fn one_edit_per_field() {
 }
 
 #[test]
+fn action_replaces_a_refused_one() {
+    let mut s = setup();
+    let action = || Change::Action {
+        transition: "9".into(),
+        name: "Remind".into(),
+        form: Some(json!({"resolution": {"id": "1"}})),
+    };
+    let store = &mut s.syncer.store;
+    store
+        .add_move(1, action(), Some(text("Because")), Utc::now())
+        .unwrap();
+    let id = store.edits().unwrap()[0].id;
+    let reason = "No".into();
+    let state = EditState::Refused { reason };
+    store.set_edit_state(id, state, false, None).unwrap();
+    // The next form has the answers and the comment.
+    store.add_edit(1, action(), Utc::now()).unwrap();
+    assert_eq!(s.states(), ["Waiting"]);
+}
+
+#[test]
 fn new_choice_replaces_a_refused_one() {
     let refused = |form: Option<Value>, comment: Option<&str>| {
         let mut s = setup();
