@@ -740,6 +740,11 @@ Skills: `emil-touch-and-accessibility`, `emil-interaction-details`.
 
   From the design review of B23: GPUI Kit draws the ring of a focused button at half opacity. That is about 2.2:1 on a selected card in light and 2.7:1 in dark, and it has to be 3:1.
 
+  From the design review of B19:
+  - A sub-task with a pending edit has no mark on its own row. The mark is on the parent, with the key of the sub-task.
+  - A card loses its hover look while its menu is open. It has to keep it.
+  - In the status menu, a grey status is hard to tell from a highlighted row.
+
 - [ ] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "What would make it a failure" of the [spec](../specs/2026-12-23-part-1-boards-design.md) in the running Windows app. Anything missing that isn't under "Different from the design" of one of the plans gets fixed, or a row in the feature map and a block. Do the whole of part 1 once without a mouse.
 
 - [ ] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here:
