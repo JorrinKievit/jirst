@@ -37,6 +37,17 @@ pub(super) fn render(panel: &Panel, content: &Content, cx: &mut Context<Panel>) 
             },
         ))
     });
+    let page = (may.link && content.has_pages).then(|| {
+        Button::new("add-page")
+            .small()
+            .outline()
+            .icon(IconName::BookOpen)
+            .tooltip("Link Confluence page")
+            .accessibility_label("Link Confluence page")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.menu_here(&this.add_at.clone(), Shell::choose_page, window, cx);
+            }))
+    });
     // Without a word, because all of them fit on one line then.
     let file = may.attach.then(|| {
         Button::new("add-attachment")
@@ -55,6 +66,7 @@ pub(super) fn render(panel: &Panel, content: &Content, cx: &mut Context<Panel>) 
         .children(child)
         .children(link)
         .children(web)
+        .children(page)
         .children(file)
         .into_any_element()
 }

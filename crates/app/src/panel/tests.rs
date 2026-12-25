@@ -45,6 +45,9 @@ struct Fake {
     history: Mutex<Option<Vec<Event>>>,
     /// What was asked.
     asked: Mutex<Vec<String>>,
+    /// The titles of pages in Confluence, by id. The panel asks for each of them.
+    titles: Mutex<HashMap<String, String>>,
+    asked_pages: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -61,6 +64,10 @@ impl Fake {
 }
 
 impl Questions for Fake {
+    fn page_title(&self, page: &str) -> Result<Option<String>, ApiError> {
+        self.asked_pages.lock().unwrap().push(page.into());
+        Ok(self.titles.lock().unwrap().get(page).cloned())
+    }
     fn transitions(&self, _: u64) -> Answer<Vec<Transition>> {
         unreachable!()
     }

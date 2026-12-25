@@ -71,6 +71,7 @@ use jirst_core::{
     facts, files,
     forms::May,
     model::{RefKind, Reference, WorkItem},
+    permalink::{self, SiteLink},
     search::{self, Part, Typed},
     session::Session,
     site::SiteUrl,
@@ -105,7 +106,7 @@ use history::{Asked, History};
 use links::Linked;
 use pictures::{Pictures, Unnamed};
 use pins::{Dragged, Pins};
-use rich_text::{Around, RichText, Source};
+use rich_text::{Around, RichText, Source, Title};
 use tables::{Over, Tables};
 use worklog::Entry;
 
@@ -168,6 +169,8 @@ struct Content {
     pins: Pins,
     attachments: Vec<Attachment>,
     comments: Vec<Comment>,
+    /// Whether a customer reads the comments. `None` when Jirst doesn't know.
+    is_request: Option<bool>,
     entries: Vec<Entry>,
     created: Option<DateTime<Utc>>,
     /// Whether people can log time on it.
@@ -183,6 +186,8 @@ struct Content {
     can_move: bool,
     /// People on this site can watch work items.
     has_watchers: bool,
+    /// This person can use the Confluence of the site.
+    has_pages: bool,
     /// Nothing in it can change now.
     closed: Option<Closed>,
     /// When Jira said what someone can change, if it did.
@@ -195,9 +200,50 @@ struct Sources {
     copy: LocalCopy,
     site: SiteUrl,
     known: Rc<RefCell<HashMap<String, Option<Rc<Source>>>>>,
+    /// What links into the site go to, by address.
+    titles: Rc<RefCell<HashMap<String, Option<Title>>>>,
+    /// What Confluence said about pages, by id. The local copy hears it a moment later.
+    pages: Rc<RefCell<HashMap<String, Option<String>>>>,
 }
 
 impl Sources {
+    /// What to show instead of an address: a work item in the local copy, or a page of this site.
+    fn title(&self, url: &str) -> Option<Title> {
+        if let Some(known) = self.titles.borrow().get(url) {
+            return known.clone();
+        }
+        let find = || {
+            let store = self.copy.store.borrow();
+            let store = store.as_ref()?;
+            match permalink::read(url, &self.site) {
+                SiteLink::Item(key) => {
+                    let item = store.work_item(&key).ok()??;
+                    let status = &item.fields["status"];
+                    let colour = match status["statusCategory"]["key"].as_str() {
+                        Some("done") => "green",
+                        Some("indeterminate") => "blue",
+                        _ => "neutral",
+                    };
+                    let name = status["name"].as_str();
+                    let summary = item.fields["summary"].as_str().unwrap_or_default();
+                    Some(Title {
+                        text: format!("{} {summary}", item.key).trim_end().into(),
+                        status: name.map(|name| (name.into(), colour)),
+                    })
+                }
+                SiteLink::Page { id } => {
+                    let heard = self.pages.borrow().get(&id).cloned();
+                    let text = heard.unwrap_or_else(|| store.page_title(&id).ok()?)?;
+                    Some(Title { text, status: None })
+                }
+                SiteLink::Other => None,
+            }
+        };
+        let found = find();
+        self.titles.borrow_mut().insert(url.into(), found.clone());
+        found
+    }
+
     fn of(&self, id: &str) -> Option<Rc<Source>> {
         if let Some(known) = self.known.borrow().get(id) {
             return known.clone();
@@ -253,6 +299,8 @@ struct Open {
     /// The same for a file that someone just added.
     reveal_file: Rc<Cell<bool>>,
     has_asked_web: bool,
+    /// The Confluence pages whose title was asked, by id.
+    asked_pages: HashSet<String>,
     /// What Jira just answered, until sync stored it.
     heard_web: Option<Vec<WebLink>>,
     /// Also when Jira can't tell.
@@ -433,6 +481,8 @@ impl Panel {
             copy: copy.clone(),
             site: session.credentials.site.clone(),
             known: Rc::default(),
+            titles: Rc::default(),
+            pages: Rc::default(),
         };
         Panel {
             session,
@@ -482,7 +532,8 @@ impl Panel {
     /// Any work item can have the source of a synced block that shows here.
     fn look_up_again(&self, cx: &mut Context<Self>) {
         let was = std::mem::take(&mut *self.sources.known.borrow_mut());
-        if !was.is_empty() {
+        let titles = std::mem::take(&mut *self.sources.titles.borrow_mut());
+        if !was.is_empty() || !titles.is_empty() {
             cx.notify();
         }
     }
@@ -581,7 +632,9 @@ impl Panel {
         let (looking, behind) = (pictures.clone(), pictures.clone());
         let panel = cx.weak_entity();
         self.sources.known.borrow_mut().clear();
+        self.sources.titles.borrow_mut().clear();
         let sources = self.sources.clone();
+        let titles = self.sources.clone();
         let around = Around {
             picture: Box::new(move |media, _| looking.borrow().of(media)),
             open: Rc::new(move |to, window, cx| {
@@ -589,6 +642,7 @@ impl Panel {
             }),
             attachment: Box::new(move |id| behind.borrow().attachment_of(id)),
             synced: Box::new(move |id| sources.of(id)),
+            title: Box::new(move |url| titles.title(url)),
             has_page: Cell::new(false),
         };
         let item = Viewed::Item(view.id);
@@ -626,6 +680,7 @@ impl Panel {
             reveal_child: Rc::default(),
             reveal_file: Rc::default(),
             has_asked_web: false,
+            asked_pages: HashSet::new(),
             heard_web: None,
             has_asked_threads: false,
             no_replies: None,
@@ -675,6 +730,7 @@ impl Panel {
         self.ask_form(cx);
         self.ask_estimate(cx);
         self.ask_web_links(cx);
+        self.ask_pages(cx);
         cx.notify();
     }
 
@@ -785,6 +841,8 @@ impl Panel {
             level,
             can_move,
             has_watchers: store.has_watchers()?,
+            has_pages: store.has_confluence()?,
+            is_request: store.is_request(&item)?,
             closed,
             item,
         }))

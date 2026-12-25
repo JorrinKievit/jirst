@@ -27,8 +27,8 @@ use crate::{
     notices::start_notices,
     site_changes::{FeaturesLater, Home},
     store::{
-        JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, TRACKS_TIME, VOTES, WATCHES,
-        WEEK_START, WORK_TIME,
+        CONFLUENCE, JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, TRACKS_TIME, VOTES,
+        WATCHES, WEEK_START, WORK_TIME,
     },
 };
 
@@ -64,6 +64,8 @@ const FIRST_COPY_OLDEST: &str = "sync.first_copy_oldest";
 pub(crate) const FIRST_COPY_DONE: &str = "sync.first_copy_done";
 /// Work items that an older Jirst didn't copy completely, as a JSON list of ids.
 const INCOMPLETE: &str = "sync.incomplete";
+/// Answers when this person can use the Confluence of the site.
+const SPACES_OF_PAGES: &str = "/wiki/api/v2/spaces";
 /// When the words of JQL came in.
 const JQL_WORDS_AT: &str = "sync.jql_words_at";
 /// Changes before this time are in. Moves only after Jira proved that it knows us.
@@ -104,6 +106,10 @@ pub enum SyncEvent {
     Progress {
         done: u64,
         total: u64,
+    },
+    /// Jira shows an internal note on this work item to the customer.
+    NoteShows {
+        key: String,
     },
     /// How far a file is, by the id of its edit. Only while its bytes go out.
     Uploading {
@@ -537,8 +543,23 @@ impl Syncer {
             }
             answer => answer.ok().and_then(|it| it["uploadLimit"].as_u64()),
         };
+        // Any refusal means that this person can't use it, or that the site doesn't have it.
+        let has_pages = match self.client.get(SPACES_OF_PAGES, &[("limit", "1")]) {
+            Ok(_) => Some(true),
+            Err(error @ ApiError::SlowDown { .. }) => return Err(error.into()),
+            Err(
+                ApiError::SignIn
+                | ApiError::NotFound
+                | ApiError::NotAllowed
+                | ApiError::Refused { .. },
+            ) => Some(false),
+            Err(_) => None,
+        };
         // An empty list can also mean that the token stopped working.
         self.check_sign_in()?;
+        if let Some(has_pages) = has_pages {
+            self.remember(CONFLUENCE, &has_pages.to_string())?;
+        }
         if let Some(limit) = limit {
             self.remember(UPLOAD_LIMIT, &limit.to_string())?;
         }
@@ -1423,6 +1444,7 @@ mod tests {
         s.syncer.round().unwrap();
         let comment = |text: &str| crate::edits::Change::AddComment {
             body: crate::adf::from_markdown(text),
+            to_customer: false,
         };
         let store = &mut s.syncer.store;
         store.add_edit(1, comment("One"), Utc::now()).unwrap();

@@ -23,7 +23,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{adf, duration::WorkTime, model::WorkItem, store::StoreError};
+use crate::{adf, duration::WorkTime, model::WorkItem, service, store::StoreError};
 
 pub(crate) use create::differences;
 pub use create::{NOT_IN_JIRA, NewItem, is_new, new_id, new_key};
@@ -142,12 +142,22 @@ pub enum Change {
     },
     AddComment {
         body: Value,
+        /// The person chose that the customer reads it. Without that, it never goes to a request.
+        #[serde(default)]
+        to_customer: bool,
+    },
+    /// An internal note on a request, which customers can't read. Jira takes only plain text.
+    AddNote {
+        text: String,
     },
     /// The id can be one of a comment that isn't sent yet.
     EditComment {
         id: String,
         from: Value,
         to: Value,
+        /// The person knows that the customer reads it. A note stays internal without that.
+        #[serde(default)]
+        to_customer: bool,
     },
     DeleteComment {
         id: String,
@@ -315,7 +325,7 @@ pub struct Edit {
     pub next_try: Option<DateTime<Utc>>,
     /// The edits that Jira has to have first.
     pub after: Vec<i64>,
-    /// The files that the work item had before the first try to add this one.
+    /// The files or own notes that the work item had before the first try to add this one.
     pub(crate) there: Option<Vec<String>>,
     pub(crate) tries: u32,
     pub(crate) first_try: Option<DateTime<Utc>>,
@@ -330,10 +340,10 @@ pub enum EditError {
     BeingSent,
     #[error("This work item is gone, or you can't see it any more")]
     Gone,
-    #[error(
-        "Jirst can't write comments in a service space yet, because the customer would see them"
-    )]
+    #[error("The customer would read this. Choose a reply to the customer or an internal note.")]
     ServiceSpace,
+    #[error("Only a request from a customer can have internal notes")]
+    NoRequest,
     #[error("A sub-task is always in the sprint of its parent")]
     SprintOfSubtask,
     #[error("These changes would wait for each other forever")]
@@ -438,6 +448,8 @@ enum Subject {
     Ranks,
     Comment(String),
     NewComment(i64),
+    /// The new notes of a work item. They look alike, so one at a time.
+    Notes(u64),
     Field(u64, String),
     OnBoard(u64, String),
     EpicColour(u64),
@@ -494,6 +506,7 @@ impl Change {
             Change::Assignee { .. } => "Assignee",
             Change::Rank { .. } => "Rank",
             Change::AddComment { .. } => "AddComment",
+            Change::AddNote { .. } => "AddNote",
             Change::EditComment { .. } => "EditComment",
             Change::DeleteComment { .. } => "DeleteComment",
             Change::Field { .. } => "Field",
@@ -534,7 +547,18 @@ impl Change {
                 format!("Assignee: {} to {}", person(from), person(to))
             }
             Change::Rank { .. } => "New place in the order".into(),
-            Change::AddComment { body, .. } => format!("New comment: {}", adf::plain(body)),
+            Change::AddComment { body, to_customer } => {
+                let kind = if *to_customer {
+                    "New reply to customer"
+                } else {
+                    "New comment"
+                };
+                format!("{kind}: {}", adf::plain(body))
+            }
+            Change::AddNote { text } => {
+                let words: Vec<&str> = text.split_whitespace().collect();
+                format!("New internal note: {}", words.join(" "))
+            }
             Change::EditComment { to, .. } => format!("Changed comment: {}", adf::plain(to)),
             Change::DeleteComment { from, .. } => {
                 format!("Deleted comment: {}", adf::plain(from))
@@ -668,6 +692,7 @@ impl Change {
             Change::Action { .. }
             | Change::Rank { .. }
             | Change::AddComment { .. }
+            | Change::AddNote { .. }
             | Change::Items { .. }
             | Change::OnBoard { .. }
             | Change::Create(_)
@@ -716,6 +741,7 @@ impl Change {
             Change::Action { .. }
             | Change::Rank { .. }
             | Change::AddComment { .. }
+            | Change::AddNote { .. }
             | Change::Items { .. }
             | Change::OnBoard { .. }
             | Change::Create(_)
@@ -785,6 +811,11 @@ impl Change {
             Change::Field { from, to, .. } => fields::is_written(from) || fields::is_written(to),
             _ => false,
         }
+    }
+
+    /// Whether it adds a comment, for whoever can read it.
+    pub fn is_new_comment(&self) -> bool {
+        matches!(self, Change::AddComment { .. } | Change::AddNote { .. })
     }
 
     /// Whether someone filled in a form for it.
@@ -878,7 +909,7 @@ impl Change {
             Change::Status { .. } | Change::Action { .. } => Subject::Workflow(item),
             Change::Assignee { .. } => Subject::Assignee(item),
             Change::Rank { .. } => Subject::Ranks,
-            Change::AddComment { .. } => Subject::NewComment(edit),
+            Change::AddComment { .. } | Change::AddNote { .. } => Subject::NewComment(edit),
             Change::EditComment { id, .. } | Change::DeleteComment { id, .. } => {
                 Subject::Comment(id.clone())
             }
@@ -936,6 +967,9 @@ impl Edit {
     /// link can be removed by its id and added again by its address, so there the order matters.
     fn queue(&self) -> Subject {
         match self.subject() {
+            Subject::NewComment(_) if matches!(self.change, Change::AddNote { .. }) => {
+                Subject::Notes(self.item)
+            }
             Subject::NewEntry(_) | Subject::Entry(_) => Subject::Time(self.item),
             Subject::WebLink(item, _) => Subject::WebLinks(item),
             Subject::Field(item, field) if field == fields::REMAINING => Subject::Time(item),
@@ -1006,7 +1040,7 @@ fn apply(
                 }
             }
             Change::Rank { field, shown, .. } => item.fields[field.as_str()] = json!(shown),
-            Change::AddComment { body } => change_comments(item, |comments| {
+            Change::AddComment { body, .. } => change_comments(item, |comments| {
                 // It arrived, and we don't know that yet.
                 let is_here = comments.iter().any(|comment| {
                     edit.first_try.is_some()
@@ -1019,7 +1053,27 @@ fn apply(
                     comments.push(json!({
                         "id": format!("{OWN}{}", edit.id), "body": body,
                         "author": me.json(), "updateAuthor": me.json(),
-                        "created": made, "updated": made,
+                        "created": made, "updated": made, "jsdPublic": true,
+                    }));
+                }
+            }),
+            Change::AddNote { text } => change_comments(item, |comments| {
+                let was_there = |id: &Value| {
+                    let mut there = edit.there.iter().flatten();
+                    there.any(|it| id == it.as_str())
+                };
+                // It arrived, and we don't know that yet.
+                let is_here = comments.iter().any(|comment| {
+                    edit.there.is_some()
+                        && comment["author"]["accountId"] == *me.id
+                        && !was_there(&comment["id"])
+                        && service::is_the_note(&comment["body"], text)
+                });
+                if !is_here {
+                    comments.push(json!({
+                        "id": format!("{OWN}{}", edit.id), "body": service::as_document(text),
+                        "author": me.json(), "updateAuthor": me.json(),
+                        "created": made, "updated": made, "jsdPublic": false,
                     }));
                 }
             }),

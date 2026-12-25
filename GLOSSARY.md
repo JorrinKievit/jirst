@@ -47,6 +47,14 @@ _Avoid_: Epic link, main task
 **Linked work item**:
 A work item with a named relation to another one, such as "blocks". A **web link** goes to an address outside the site.
 
+**Request**:
+A work item in a service space that a customer asked for. The customer can read its normal comments. Other work items in such a space aren't requests, and no customer sees them.
+_Avoid_: Customer request
+
+**Internal note**:
+A comment on a request that the customer can't read. The other kind is a **reply to customer**.
+_Avoid_: Private comment
+
 **Flag**:
 A mark that something is important or blocked. Everyone sees it.
 

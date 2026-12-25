@@ -604,11 +604,15 @@ fn only_these_kinds() {
             name: "x".into(),
             form: None,
         },
-        Change::AddComment { body: text.clone() },
+        Change::AddComment {
+            body: text.clone(),
+            to_customer: false,
+        },
         Change::EditComment {
             id: "1".into(),
             from: text.clone(),
             to: text.clone(),
+            to_customer: false,
         },
         Change::DeleteComment {
             id: "1".into(),

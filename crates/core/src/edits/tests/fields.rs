@@ -360,7 +360,7 @@ fn refuses_comments(s: &mut Setup) {
         let result = store.add_edit(1, change, now);
         assert!(matches!(result, Err(EditError::ServiceSpace)));
     }
-    let result = store.add_move(1, go("1", "2"), Some(text("Hello")), now);
+    let result = store.add_move(1, go("1", "2"), Some(say("Hello")), now);
     assert!(matches!(result, Err(EditError::ServiceSpace)));
     assert_eq!(s.edits(), []);
     // Taking one away shows nothing to anyone.
@@ -392,7 +392,10 @@ fn drafts_side_by_side() {
     assert_eq!(store.draft(1, "description").unwrap(), Some(description));
 
     // What was written is an edit or a draft, never both.
-    let comment = || Change::AddComment { body: text("Done") };
+    let comment = || Change::AddComment {
+        body: text("Done"),
+        to_customer: false,
+    };
     let gone = store.add_edit_of_draft(99, comment(), &["description"], Utc::now());
     assert!(gone.is_err());
     assert_eq!(store.draft_places(1).unwrap(), ["description"]);

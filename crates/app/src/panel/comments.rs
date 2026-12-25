@@ -9,7 +9,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ElementExt, Icon, Sizable,
+        ActiveTheme, ElementExt, Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         link::Link,
@@ -27,6 +27,7 @@ use jirst_core::{
     edits::{Change, Edit, EditState, Person},
     model::Account,
     search::Part,
+    service,
 };
 use serde_json::Value;
 
@@ -36,7 +37,9 @@ use super::{
     time_of, time_text,
 };
 use crate::{
-    edit::comment::{About, Before, CommentEditor, CommentEvent, Purpose, confirm, unfinished},
+    edit::comment::{
+        About, Before, CommentEditor, CommentEvent, Purpose, Readers, confirm, unfinished,
+    },
     theme::ActiveRoles,
     ui::{name, person},
 };
@@ -64,7 +67,7 @@ pub(super) struct Comment {
     edited: Option<DateTime<Utc>>,
     /// The role or group that can see it, if not everyone can.
     only_for: Option<SharedString>,
-    /// Whether a customer can see it. Only counts in a service space.
+    /// Whether a customer can see it. Only counts on a request.
     is_public: bool,
     /// As Jira has it. Reading hundreds of them at once would take too long.
     raw: Value,
@@ -84,11 +87,21 @@ impl Comment {
         self.body.get_or_init(|| adf::read(&self.raw).into())
     }
 
-    fn before(&self) -> Before {
+    pub(super) fn links(&self, out: &mut Vec<String>) {
+        super::web_links::links_in(&self.raw, out);
+    }
+
+    /// `is_request` says whether a customer reads the public ones.
+    fn before(&self, is_request: bool) -> Before {
         Before {
             id: self.id.clone(),
             body: self.raw.clone(),
             only_for: self.only_for.clone(),
+            readers: match (is_request, self.is_public) {
+                (false, _) => Readers::Site,
+                (true, true) => Readers::Customer,
+                (true, false) => Readers::Us,
+            },
             others: Vec::new(),
             is_gone: false,
         }
@@ -125,15 +138,19 @@ pub(super) fn refused(edits: Vec<Edit>, item: u64, me: &Account) -> Vec<Comment>
     let all = edits.into_iter().filter(|edit| edit.item == item);
     let all = all.filter(|edit| matches!(edit.state, EditState::Refused { .. }));
     let all = all.filter_map(|edit| match edit.change {
-        Change::AddComment { body } => Some(Comment {
+        change if change.is_new_comment() => Some(Comment {
             id: format!("edit-{}", edit.id),
             author_id: Some(me.account_id.clone()),
             author: me.display_name.clone().into(),
             created: Some(edit.made),
             edited: None,
             only_for: None,
-            is_public: true,
-            raw: body,
+            is_public: !matches!(change, Change::AddNote { .. }),
+            raw: match change {
+                Change::AddNote { text } => service::as_document(&text),
+                Change::AddComment { body, .. } => body,
+                _ => return None,
+            },
             body: OnceCell::new(),
         }),
         _ => None,
@@ -263,7 +280,7 @@ pub(super) fn shown(
 #[derive(Clone, Copy)]
 enum Reply {
     Here,
-    /// Jirst can't choose yet whether a customer sees it.
+    /// Jirst doesn't know who would read it.
     InBrowser,
     No,
 }
@@ -277,7 +294,7 @@ struct Can {
 }
 
 impl Can {
-    /// `can_write` is false where a comment goes to a customer.
+    /// `can_write` is false when Jirst doesn't know who reads it.
     fn of(comment: &Comment, is_mine: bool, can_write: bool, content: &Content) -> Can {
         let may = &content.may;
         // Jira doesn't have this one yet, so nobody has to allow it.
@@ -312,11 +329,11 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let is_open = content.closed.is_none();
-        let can_write = is_open && !self.goes_to_a_customer(content, cx);
+        let can_write = is_open && content.is_request.is_some();
         let place = (open.shows == Some(Goal::New)).then(|| open.field_at.clone());
         let field = match (&open.new_comment, can_write) {
             (Some(field), true) => field.clone().into_any_element(),
-            // Jirst can't choose yet whether a customer sees it.
+            // Jirst doesn't know who would read it.
             _ => {
                 let link = Link::new("link")
                     .href(self.url())
@@ -367,9 +384,8 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.roles().text_muted;
-        let names = self.board_area.read(cx).names();
-        let is_service = names.is_some_and(|it| it.is_service_space(&content.item.space_key));
-        let can_write = content.closed.is_none() && !self.goes_to_a_customer(content, cx);
+        let is_request = content.is_request == Some(true);
+        let can_write = content.closed.is_none() && content.is_request.is_some();
         let time = comment.created.map(|at| time(at, now));
         let edited = comment.edited.map(|at| {
             let whole = format!("Edited {}", time_text(at));
@@ -385,12 +401,8 @@ impl Panel {
             let text = format!("Only {who} can see this");
             about("only-for", IconName::Lock, text.into())
         });
-        let customer = is_service.then(|| match comment.is_public {
-            true => about(
-                "customer",
-                IconName::ExternalLink,
-                "Reply to customer".into(),
-            ),
+        let customer = is_request.then(|| match comment.is_public {
+            true => about("customer", IconName::Users, "Reply to customer".into()),
             false => about("customer", IconName::Lock, "Internal note".into()),
         });
         let field = open.changing.iter().find(|it| {
@@ -421,7 +433,7 @@ impl Panel {
         let can = Can::of(comment, is_mine, can_write, content);
         let has_acts = field.is_none();
         let acts = match can_change {
-            true => has_acts.then(|| self.comment_acts(comment, is_mine, can, cx)),
+            true => has_acts.then(|| self.comment_acts(comment, (is_mine, is_request), can, cx)),
             // As high as the buttons, which come back when Jira has it.
             false => (has_acts && is_quiet).then(|| div().h_5().into_any_element()),
         };
@@ -429,17 +441,24 @@ impl Panel {
         let tick = (has_acts && can.edit && can_change && (is_quiet || !is_pending(&comment.id)))
             .then(|| {
                 let (id, from) = (comment.id.clone(), comment.raw.clone());
+                // A tick is no choice about who reads one that waits.
+                let to_customer = is_request && comment.is_public && !is_pending(&comment.id);
                 self.tick(&comment.raw, move |to| Change::EditComment {
                     id: id.clone(),
                     from: from.clone(),
                     to,
+                    to_customer,
                 })
             });
         let id = SharedString::from(format!("comment-{}", comment.id));
         let row = h_flex()
             .id(id.clone())
             .role(Role::Article)
-            .aria_label(format!("Comment by {}", comment.author))
+            .aria_label(match (is_request, comment.is_public) {
+                (false, _) => format!("Comment by {}", comment.author),
+                (true, true) => format!("Reply to customer by {}", comment.author),
+                (true, false) => format!("Internal note by {}", comment.author),
+            })
             .test_support()
             .items_start()
             .gap_2()
@@ -489,7 +508,19 @@ impl Panel {
                         }
                         None => {
                             let text = self.text(format!("{id}-text"), comment.body());
-                            it.children(text.map(|it| it.on_tick(tick.flatten())))
+                            let text = text.map(|it| it.on_tick(tick.flatten()));
+                            // As in the field where it was written.
+                            it.children(text.map(|text| {
+                                match is_request && !comment.is_public {
+                                    true => div()
+                                        .p_2()
+                                        .rounded(cx.theme().radius)
+                                        .bg(cx.roles().warning_tint)
+                                        .child(text)
+                                        .into_any_element(),
+                                    false => text.into_any_element(),
+                                }
+                            }))
                         }
                     })
                     .children(state)
@@ -501,7 +532,7 @@ impl Panel {
     fn comment_acts(
         &self,
         comment: &Comment,
-        is_mine: bool,
+        (is_mine, is_request): (bool, bool),
         can: Can,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -563,7 +594,7 @@ impl Panel {
                     .item(react.on_click(move |_, _, cx| cx.open_url(&url)))
                 })
         });
-        let before = comment.before();
+        let before = comment.before(is_request);
         let change = button("change", "Edit")
             .accessibility_label(format!("Edit {whose}"))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -607,13 +638,6 @@ impl Panel {
 
     // Writing.
 
-    /// Whether what someone writes here could go to a customer. A space we don't know can be a
-    /// service space.
-    fn goes_to_a_customer(&self, content: &Content, cx: &App) -> bool {
-        let shell = self.shell.upgrade();
-        shell.is_none_or(|it| it.read(cx).is_service_space(&content.item.space_key))
-    }
-
     pub(super) fn write(
         &self,
         purpose: Purpose,
@@ -628,7 +652,8 @@ impl Panel {
             item: self.item()?,
             pictures: self.open.as_ref()?.around.clone(),
         };
-        let field = cx.new(|cx| CommentEditor::new(about, purpose, window, cx));
+        let is_request = self.content()?.is_request;
+        let field = cx.new(|cx| CommentEditor::new(about, is_request, purpose, window, cx));
         cx.subscribe_in(&field, window, Self::on_comment).detach();
         Some(field)
     }
@@ -639,7 +664,7 @@ impl Panel {
             return;
         };
         let Some(content) = &open.content else { return };
-        if self.goes_to_a_customer(content, cx) {
+        if content.is_request.is_none() {
             return;
         }
         let drafts = unfinished(&self.copy, open.view.id);
@@ -660,6 +685,10 @@ impl Panel {
     pub(super) fn follow_comments(&self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let Some(content) = &open.content else { return };
+        let is_request = content.is_request.unwrap_or(true);
+        if let Some(field) = &open.new_comment {
+            field.update(cx, |field, cx| field.set_request(is_request, cx));
+        }
         let me = &self.session.account.account_id;
         for field in &open.changing {
             let Some(before) = field.read(cx).before().cloned() else {
@@ -674,6 +703,7 @@ impl Panel {
             let after = match there {
                 Some(there) => Before {
                     only_for: there.only_for.clone(),
+                    readers: there.before(is_request).readers,
                     is_gone: false,
                     ..before
                 },
@@ -681,10 +711,17 @@ impl Panel {
                     let mut arrived = mine().filter(|it| {
                         is_waiting
                             && !before.others.contains(&it.id)
-                            && adf::same(&it.raw, &before.body)
+                            && match before.readers {
+                                // Jira changes the empty lines of a note.
+                                Readers::Us => {
+                                    let text = service::as_text(&before.body);
+                                    service::is_the_note(&it.raw, &text)
+                                }
+                                _ => adf::same(&it.raw, &before.body),
+                            }
                     });
                     // An earlier one with the same words can have arrived in the meantime.
-                    let arrived = arrived.next_back().map(Comment::before);
+                    let arrived = arrived.next_back().map(|it| it.before(is_request));
                     arrived.unwrap_or(Before {
                         is_gone: true,
                         ..before
@@ -736,6 +773,9 @@ impl Panel {
         self.write_comment(window, cx);
         let Some(open) = &mut self.open else { return };
         open.replies_to = Some(id);
+        if let Some(field) = open.new_comment.clone() {
+            field.update(cx, |field, cx| field.reply_inside(window, cx));
+        }
         if let Some((field, to)) = open.new_comment.clone().zip(to) {
             field.update(cx, |field, cx| field.mention(&to, window, cx));
         }

@@ -711,6 +711,7 @@ fn wakes_sync_when_it_is_there() {
             with_mark,
             Change::AddComment {
                 body: doc(&[waits(&mark, "b.png")]),
+                to_customer: false,
             },
         ],
     );
@@ -742,7 +743,10 @@ fn text_waits_for_its_pictures() {
         describe(Value::Null, text(0, 1)),
         file(&mut s, 0),
         file(&mut s, 1),
-        Change::AddComment { body: text(2, 3) },
+        Change::AddComment {
+            body: text(2, 3),
+            to_customer: false,
+        },
         file(&mut s, 2),
         file(&mut s, 3),
     ];
@@ -771,7 +775,16 @@ fn text_waits_for_its_pictures() {
     let file = s.file("no.png", "no", Some(&mark));
     s.fake.trouble(Trouble::Refuse(413, "Too large"));
     let body = doc(&[waits(&mark, "no.png")]);
-    s.chain(1, vec![file, Change::AddComment { body }]);
+    s.chain(
+        1,
+        vec![
+            file,
+            Change::AddComment {
+                body,
+                to_customer: false,
+            },
+        ],
+    );
     s.send_all();
     assert_eq!(s.states(), ["Refused", "Refused"]);
     let reasons: Vec<_> = s.edits().into_iter().map(|it| it.state).collect();
@@ -844,7 +857,17 @@ fn refused_with_a_picture() {
     let normal = s.file("normal.txt", "normal", None);
     let own = s.file("own.png", "own", Some(&other));
     let body = doc(&[waits(&other, "own.png")]);
-    s.chain(id, vec![normal, own, Change::AddComment { body }]);
+    s.chain(
+        id,
+        vec![
+            normal,
+            own,
+            Change::AddComment {
+                body,
+                to_customer: false,
+            },
+        ],
+    );
     s.fake.trouble(Trouble::Refuse(400, "No"));
     s.send_all();
     assert_eq!(s.reason(), "No");
@@ -999,13 +1022,22 @@ fn saved_after_the_file_arrived() {
         1,
         Change::AddComment {
             body: text("Comment"),
+            to_customer: false,
         },
     );
     s.send_all();
     let comments = s.fake.get_item(1)["fields"]["comment"]["comments"].clone();
     let id = comments[1]["id"].as_str().unwrap().to_string();
     let (from, to) = (text("Comment"), text("Changed"));
-    s.add(1, Change::EditComment { id, from, to });
+    s.add(
+        1,
+        Change::EditComment {
+            id,
+            from,
+            to,
+            to_customer: false,
+        },
+    );
     s.send_all();
     assert!(s.edits().is_empty(), "{:?}", s.edits());
     let comments = s.fake.get_item(1)["fields"]["comment"]["comments"].clone();
@@ -1035,6 +1067,7 @@ fn two_pictures_one_refused() {
             b,
             Change::AddComment {
                 body: text("First"),
+                to_customer: false,
             },
         ],
     );
@@ -1045,7 +1078,15 @@ fn two_pictures_one_refused() {
     let id = format!("edit-{comment}");
     let from = text("First");
     let to = text("Second");
-    s.add(1, Change::EditComment { id, from, to });
+    s.add(
+        1,
+        Change::EditComment {
+            id,
+            from,
+            to,
+            to_customer: false,
+        },
+    );
     assert_eq!(s.states(), ["Refused", "Waiting", "Refused"]);
     assert_eq!(s.reason(), "No");
     // On the text or on the file: both go.
@@ -1097,7 +1138,10 @@ fn a_file_no_text_needs() {
     s.chain(
         1,
         vec![
-            Change::AddComment { body },
+            Change::AddComment {
+                body,
+                to_customer: false,
+            },
             describe(Value::Null, doc(&[waits(&marks[0], "a.png")])),
         ],
     );
@@ -1216,12 +1260,14 @@ fn a_mark_is_never_sent() {
         1,
         Change::AddComment {
             body: text("Comment"),
+            to_customer: false,
         },
     );
     let change = Change::EditComment {
         id: "7".into(),
         from: super::text("Old"),
         to: text("Changed"),
+        to_customer: false,
     };
     s.add(1, change);
     s.add(new_id(), Change::Create(new_one(text("New"))));
@@ -1245,7 +1291,16 @@ fn address_we_do_not_know() {
         let mark = new_mark();
         let file = s.file("a.png", "a", Some(&mark));
         let body = doc(&[waits(&mark, "a.png")]);
-        s.chain(1, vec![file, Change::AddComment { body }]);
+        s.chain(
+            1,
+            vec![
+                file,
+                Change::AddComment {
+                    body,
+                    to_customer: false,
+                },
+            ],
+        );
         s.send_all();
         assert!(s.edits().is_empty(), "{:?}", s.edits());
         assert_eq!(s.names(1), ["a.png"]);
@@ -1259,7 +1314,16 @@ fn address_when_jira_is_busy() {
     let mark = new_mark();
     let file = s.file("a.png", "a", Some(&mark));
     let body = doc(&[waits(&mark, "a.png")]);
-    s.chain(1, vec![file, Change::AddComment { body }]);
+    s.chain(
+        1,
+        vec![
+            file,
+            Change::AddComment {
+                body,
+                to_customer: false,
+            },
+        ],
+    );
     // The file is there, and its address can't be asked.
     s.fake.break_path(Some(("/attachment/content/", 503)));
     s.send_all();
@@ -1333,10 +1397,22 @@ fn new_file_goes_with_its_text() {
     let mark = s.new_file("a.png", "one");
     assert!(s.edits().is_empty());
     let body = doc(&[words("Look"), waits(&mark, "a.png")]);
-    s.add(1, Change::AddComment { body: body.clone() });
+    s.add(
+        1,
+        Change::AddComment {
+            body: body.clone(),
+            to_customer: false,
+        },
+    );
     assert_eq!(s.shown_files(), ["a.png"]);
     // The same comment on another work item, which needs a file of its own.
-    s.add(2, Change::AddComment { body });
+    s.add(
+        2,
+        Change::AddComment {
+            body,
+            to_customer: false,
+        },
+    );
     assert_eq!(s.edits().len(), 4);
     s.send_all();
     assert!(s.edits().is_empty(), "{:?}", s.states());
@@ -1485,7 +1561,13 @@ fn cut_and_paste(has_row: bool) {
     }
     s.add(1, describe(Value::Null, without));
     assert!(s.shown_files().is_empty());
-    s.add(1, Change::AddComment { body: with });
+    s.add(
+        1,
+        Change::AddComment {
+            body: with,
+            to_customer: false,
+        },
+    );
     assert_eq!(s.shown_files(), ["a.png"]);
     s.send_all();
     assert!(s.edits().is_empty(), "{:?}", s.states());

@@ -15,6 +15,8 @@ pub const ESTIMATE: &str = "customfield_10041";
 /// The colour and "Epic Status" of an epic.
 pub const COLOUR: &str = "customfield_10017";
 pub const EPIC_STATUS: &str = "customfield_10012";
+/// The request type, which only a request from a customer has.
+pub const REQUEST: &str = "customfield_10010";
 /// The board that estimates in time.
 pub const TIME_BOARD: &str = "70";
 
@@ -40,6 +42,11 @@ impl FakeJira {
         let mut items = self.state.lock().unwrap().items.clone();
         items.retain(|item| !item["made_here"].is_null());
         items
+    }
+
+    /// Jira gives internal notes back as if the customer can see them.
+    pub fn show_notes(&self) {
+        self.state.lock().unwrap().shows_notes = true;
     }
 
     /// For the next request that changes something.
@@ -226,6 +233,20 @@ impl State {
         if known && let Some(answer) = self.lifecycle(method, path, body) {
             return Some(answer);
         }
+        if let Some(rest) = path.strip_prefix("/rest/servicedeskapi/request/") {
+            let at = rest.strip_suffix("/comment").and_then(|id| self.place(id));
+            let is_request = |at: &usize| !self.items[*at]["fields"][REQUEST].is_null();
+            let Some(at) = at.filter(is_request).filter(|_| known) else {
+                return Some((404, json!({"errorMessage": "No such request"})));
+            };
+            assert_eq!(*method, Method::Post);
+            let text = body["body"].as_str().unwrap().replace('\\', "");
+            let mut comment = self.new_comment(at, crate::service::as_document(&text));
+            let is_public = body["public"].as_bool().unwrap() || self.shows_notes;
+            comment["jsdPublic"] = json!(is_public);
+            *self.comments(at).last_mut().unwrap() = comment.clone();
+            return Some((201, json!({"id": comment["id"], "public": is_public})));
+        }
         let rest = path.strip_prefix("/rest/api/3/issue/")?;
         // About forms, not about a work item.
         if rest.starts_with("createmeta/") {
@@ -317,12 +338,9 @@ impl State {
                 (200, answer)
             }
             (Method::Post, ["comment"]) => {
-                self.last_id += 1;
-                let id = (100_000 + self.last_id).to_string();
-                let comment = comment(&id, ACCOUNT_ID, body["body"].clone());
+                let comment = self.new_comment(at, body["body"].clone());
+                let id = comment["id"].as_str().unwrap().to_string();
                 self.properties.insert(id, body["properties"].clone());
-                self.comments(at).push(comment.clone());
-                self.touch(at);
                 (201, comment)
             }
             (_, ["comment", id]) => {
@@ -635,6 +653,16 @@ impl State {
     pub(super) fn moves(&self, at: usize) -> Value {
         let status = &self.items[at]["fields"]["status"]["id"];
         json!(self.transitions.get(status.as_str().unwrap_or_default()))
+    }
+
+    fn new_comment(&mut self, at: usize, body: Value) -> Value {
+        self.last_id += 1;
+        let id = (100_000 + self.last_id).to_string();
+        let mut comment = comment(&id, ACCOUNT_ID, body);
+        comment["jsdPublic"] = json!(true);
+        self.comments(at).push(comment.clone());
+        self.touch(at);
+        comment
     }
 
     fn comments(&mut self, at: usize) -> &mut Vec<Value> {

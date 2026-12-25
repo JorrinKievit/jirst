@@ -9,10 +9,12 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        Disableable, Icon, Sizable, WindowExt,
+        ActiveTheme, Disableable, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
         dialog::{DialogButtonProps, DialogEntrance},
-        h_flex, v_flex,
+        h_flex,
+        input::{InputEvent, Position, Textarea, TextareaState},
+        v_flex,
     },
     div,
     prelude::*,
@@ -24,6 +26,7 @@ use jirst_core::{
     editor::Act,
     edits::{Change, Edit, EditError, EditState, Person, entry_words},
     model::WorkItem,
+    service,
     store::Draft,
 };
 use serde_json::{Value, json};
@@ -31,6 +34,7 @@ use serde_json::{Value, json};
 use super::pending::{self, acts, is_failing, state_text, trouble};
 use crate::{
     board::BoardArea,
+    create::{LeaveNote, LeaveNoteBack, Send},
     editor::{self, Mentionable, RichText, RichTextEvent},
     fields::FormOf,
     new_files,
@@ -45,6 +49,9 @@ use crate::{
 const SAVE_AFTER: Duration = Duration::from_millis(300);
 const BEING_SENT: &str = "This comment is on its way. Save again once Jira has it.";
 const GONE: &str = "This comment is gone. Save adds your text as a new one.";
+/// While someone was changing it.
+const EXPOSED: &str =
+    "The customer can read this comment now. Save again if they may see your change.";
 /// Where the draft of the description is.
 pub const DESCRIPTION: &str = "description";
 
@@ -65,7 +72,7 @@ pub enum Purpose {
     Change(Before),
     /// Goes with a move. The form sends it, and keeps no draft.
     Move {
-        body: Option<Value>,
+        body: Option<Change>,
     },
     Description {
         /// The name of the field on this site.
@@ -79,6 +86,47 @@ pub enum Purpose {
     },
 }
 
+/// Who can read a comment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Readers {
+    /// Everyone who can see the work item. No customer is involved.
+    #[default]
+    Site,
+    /// The customer too.
+    Customer,
+    /// Not the customer: an internal note.
+    Us,
+}
+
+impl Readers {
+    /// Next to the draft of a change.
+    fn name(self) -> &'static str {
+        match self {
+            Readers::Site => "site",
+            Readers::Customer => "customer",
+            Readers::Us => "us",
+        }
+    }
+
+    fn read(name: &Value) -> Readers {
+        let all = [Readers::Customer, Readers::Us];
+        let found = all.into_iter().find(|it| name == it.name());
+        found.unwrap_or_default()
+    }
+
+    fn comment(self, body: Value) -> Change {
+        match self {
+            Readers::Us => Change::AddNote {
+                text: service::as_text(&body),
+            },
+            _ => Change::AddComment {
+                body,
+                to_customer: self == Readers::Customer,
+            },
+        }
+    }
+}
+
 /// The comment that someone changes, as it was when they started.
 #[derive(Clone, PartialEq)]
 pub struct Before {
@@ -86,6 +134,7 @@ pub struct Before {
     pub body: Value,
     /// The role or group that can see it, if not everyone can.
     pub only_for: Option<SharedString>,
+    pub readers: Readers,
     /// The comments that were in Jira when someone started to change one that wasn't. So it is
     /// clear which one is this one when it arrives, also when the clock of this computer is wrong.
     pub others: Vec<String>,
@@ -118,6 +167,25 @@ pub struct CommentEditor {
     about: About,
     purpose: Purpose,
     text: Entity<RichText>,
+    /// The field of a new note. Jira takes only plain text for one.
+    note: Option<(Entity<TextareaState>, Subscription)>,
+    /// Of a note that goes with a move, while it is a reply to the customer.
+    shelved: String,
+    /// Who could read the comment when someone started to change it, if the customer can since
+    /// then. Gone once they know.
+    exposed: Option<Readers>,
+    /// The text of the reply that the internal note began with. It goes when the note is saved.
+    carried: Option<Value>,
+    /// Someone knows that the form leaves a text out.
+    is_told: bool,
+    /// The text is from before a customer could read it, so nobody chose who it is for.
+    is_surprise: bool,
+    /// A customer reads the comments here, so someone chooses who reads a new one.
+    is_request: bool,
+    /// Of a new comment. `None` until someone chose.
+    readers: Option<Readers>,
+    /// The first of the two buttons to choose with.
+    choice: FocusHandle,
     /// The document before someone changed it. `None` when it was empty.
     start: Option<Value>,
     /// Something was typed since the draft was saved.
@@ -135,9 +203,18 @@ impl EventEmitter<CommentEvent> for CommentEditor {}
 
 impl Focusable for CommentEditor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.text.focus_handle(cx)
+        match &self.note {
+            Some((note, _)) => note.focus_handle(cx),
+            None if self.readers().is_none() => self.choice.clone(),
+            None => self.text.focus_handle(cx),
+        }
     }
 }
+
+/// Where the draft of a new internal note is. Apart, so it never ends up in a reply to a customer.
+const NOTE: &str = "note";
+/// Of a new reply to a customer. Apart from other comments, because someone chose who reads it.
+const REPLY: &str = "reply";
 
 /// Where the draft of a new comment is, or of a change to this one.
 pub fn place_of(id: Option<&str>) -> String {
@@ -178,6 +255,7 @@ pub fn unfinished(copy: &LocalCopy, item: u64) -> Vec<Before> {
             id: id.into(),
             body: was["body"].clone(),
             only_for: was["only_for"].as_str().map(|who| who.to_string().into()),
+            readers: Readers::read(&was["readers"]),
             others: serde_json::from_value(was["others"].clone()).unwrap_or_default(),
             is_gone: false,
         })
@@ -259,8 +337,10 @@ fn known_people(item: &WorkItem, area: &BoardArea) -> Vec<Person> {
 }
 
 impl CommentEditor {
+    /// `is_request` says whether a customer reads the comments here.
     pub fn new(
         about: About,
+        is_request: Option<bool>,
         purpose: Purpose,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -268,18 +348,50 @@ impl CommentEditor {
         let start = match &purpose {
             Purpose::New => None,
             Purpose::Change(before) => Some(before.body.clone()),
-            Purpose::Move { body } => body.clone(),
+            Purpose::Move {
+                body: Some(comment),
+            } => match comment {
+                Change::AddNote { text } => Some(service::as_document(text)),
+                Change::AddComment { body, .. } => Some(body.clone()),
+                _ => None,
+            },
+            Purpose::Move { body: None } => None,
             Purpose::Description { was, .. } => Some(was.clone()),
         };
-        let draft = place(&purpose).and_then(|place| {
+        // In doubt someone chooses.
+        let is_request = is_request != Some(false);
+        let readers = match &purpose {
+            Purpose::New | Purpose::Move { body: None } if is_request => None,
+            Purpose::Move {
+                body: Some(comment),
+            } if is_request => match comment {
+                Change::AddNote { .. } => Some(Readers::Us),
+                Change::AddComment {
+                    to_customer: true, ..
+                } => Some(Readers::Customer),
+                _ => None,
+            },
+            _ => Some(Readers::Site),
+        };
+        let draft_at = |place: &str| {
             let store = about.copy.store.borrow();
-            Some(match store.as_ref()?.draft(about.item, &place).ok()?? {
+            Some(match store.as_ref()?.draft(about.item, place).ok()?? {
                 // From before there was an editor.
                 Draft::Markdown(text) => adf::from_markdown(&text),
                 Draft::Document(document) => document,
             })
-        });
-        let is_open = !matches!(purpose, Purpose::New) || draft.is_some();
+        };
+        let draft = match &purpose {
+            Purpose::New => draft_at(&place_of(None)),
+            Purpose::Change(before) => draft_at(&place_of(Some(&before.id))),
+            Purpose::Move { .. } => None,
+            Purpose::Description { .. } => draft_at(DESCRIPTION),
+        };
+        let has_text = draft.is_some() || matches!(purpose, Purpose::Move { body: Some(_) });
+        let is_surprise = readers.is_none() && has_text;
+        let is_new = matches!(purpose, Purpose::New);
+        let draft = draft.or_else(|| is_new.then(|| draft_at(REPLY))?);
+        let is_open = !matches!(purpose, Purpose::New) || (draft.is_some() && !is_request);
         let name = match &purpose {
             Purpose::New => "Add a comment",
             Purpose::Change(_) => "Change the comment",
@@ -330,6 +442,15 @@ impl CommentEditor {
             about,
             purpose,
             text,
+            note: None,
+            shelved: String::new(),
+            exposed: None,
+            carried: None,
+            is_told: false,
+            is_surprise,
+            is_request,
+            readers,
+            choice: cx.focus_handle().tab_stop(true),
             start,
             has_news: false,
             is_open,
@@ -341,7 +462,187 @@ impl CommentEditor {
         if is_open {
             editor.find_people(cx);
         }
+        let is_waiting = |before: &Before| before.id.starts_with("edit-");
+        let is_note = match &editor.purpose {
+            // One that Jira has keeps its formatting, and stays internal when it is changed.
+            Purpose::Change(before) => before.readers == Readers::Us && is_waiting(before),
+            _ => editor.readers == Some(Readers::Us),
+        };
+        if is_note {
+            let start = editor.start.as_ref().map(service::as_text);
+            editor.start = start.as_deref().map(service::as_document);
+            let now = editor
+                .text
+                .read(cx)
+                .document()
+                .map(|it| service::as_text(&it));
+            editor.open_note(&now.unwrap_or_default(), window, cx);
+            // That one is for a reply to the customer.
+            editor.text.update(cx, |text, cx| text.clear(cx));
+        }
         editor
+    }
+
+    /// Who reads what someone writes here. `None` until they chose.
+    fn readers(&self) -> Option<Readers> {
+        match &self.purpose {
+            Purpose::Change(before) => Some(before.readers),
+            _ => self.readers,
+        }
+    }
+
+    /// The field without formatting, with this text in it.
+    fn open_note(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let note = cx.new(|cx| {
+            let field = TextareaState::new(window, cx).auto_grow(3, 12);
+            field.default_value(text.to_string())
+        });
+        let events = cx.subscribe_in(&note, window, |this, _, event, _, cx| match event {
+            InputEvent::Change => this.changed(cx),
+            InputEvent::Blur => this.save_draft(cx),
+            _ => {}
+        });
+        self.note = Some((note, events));
+    }
+
+    /// Someone chose who reads a new comment. A text that they wrote for the customer goes along to
+    /// an internal note, and never the other way around.
+    fn choose(&mut self, readers: Readers, window: &mut Window, cx: &mut Context<Self>) {
+        let goes_along = self.is_surprise || self.readers == Some(Readers::Customer);
+        self.open_for(readers, goes_along, window, cx);
+    }
+
+    /// What they wrote for the other one stays.
+    fn open_for(
+        &mut self,
+        readers: Readers,
+        goes_along: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_draft(cx);
+        (self.carried, self.problem, self.is_told) = (None, None, false);
+        if let Some((note, _)) = self.note.take() {
+            self.shelved = note.read(cx).value().to_string();
+        }
+        self.readers = Some(readers);
+        if readers == Readers::Us {
+            let text = match &self.purpose {
+                // A form keeps no drafts.
+                Purpose::Move { .. } => {
+                    let has_text = !self.shelved.trim().is_empty();
+                    has_text.then(|| service::as_document(&self.shelved))
+                }
+                _ => {
+                    let store = self.about.copy.store.borrow();
+                    let store = store.as_ref();
+                    match store.and_then(|it| it.draft(self.about.item, NOTE).ok()?) {
+                        Some(Draft::Document(text)) => Some(text),
+                        _ => None,
+                    }
+                }
+            };
+            if text.is_none() && goes_along && !self.text.read(cx).is_empty() {
+                self.carried = self.text.read(cx).document();
+                self.is_surprise = false;
+            }
+            let text = text.as_ref().or(self.carried.as_ref());
+            let text = text.map(service::as_text).unwrap_or_default();
+            self.open_note(&text, window, cx);
+        } else {
+            // Its draft has another place now.
+            self.has_news |= std::mem::take(&mut self.is_surprise);
+            self.text
+                .update(cx, |text, _| text.set_name("Reply to customer"));
+        }
+        self.set_open(true, cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Whether a form would leave out what someone wrote for the other readers.
+    fn leaves_out(&self, cx: &App) -> bool {
+        if !matches!(self.purpose, Purpose::Move { .. }) || self.readers().is_none() {
+            return false;
+        }
+        let reply = self.text.read(cx).document();
+        let reply = reply.as_ref().map(service::as_text).unwrap_or_default();
+        let (reply, note) = (reply.trim(), self.shelved.trim());
+        match &self.note {
+            Some((now, _)) => {
+                let is_carried =
+                    self.carried.is_some() && self.carried == self.text.read(cx).document();
+                !reply.is_empty() && !is_carried && reply != now.read(cx).value().trim()
+            }
+            None => !note.is_empty() && note != reply,
+        }
+    }
+
+    /// Whether a customer reads the comments here can change, and nobody may find out by mistake.
+    pub fn set_request(&mut self, is_request: bool, cx: &mut Context<Self>) {
+        let is_new = matches!(self.purpose, Purpose::New);
+        // A note stays one. If there is no place for it any more, saving says so.
+        if !is_new || self.is_request == is_request || self.note.is_some() {
+            return;
+        }
+        self.save_draft(cx);
+        self.is_request = is_request;
+        self.readers = (!is_request).then_some(Readers::Site);
+        let has_text = !self.text.read(cx).is_empty();
+        self.is_surprise = is_request && (self.is_open || has_text);
+        // From now on its draft is with the others.
+        self.has_news |= !is_request && has_text;
+        let name = "Add a comment";
+        self.text.update(cx, |text, _| text.set_name(name));
+        self.set_open(!is_request && has_text, cx);
+        cx.notify();
+    }
+
+    /// Whether there is a text and nobody chose who reads it. Says so then.
+    pub fn needs_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let needs_it = self.readers().is_none() && !self.is_empty(cx);
+        if needs_it {
+            self.is_surprise = true;
+            self.choice.focus(window, cx);
+            cx.notify();
+        } else if self.leaves_out(cx) && !std::mem::replace(&mut self.is_told, true) {
+            self.problem = Some(
+                match self.note {
+                    Some(_) => {
+                        "Your reply to the customer isn't sent. Send again to go on without it."
+                    }
+                    None => "Your internal note isn't sent. Send again to go on without it.",
+                }
+                .into(),
+            );
+            cx.notify();
+            return true;
+        }
+        needs_it
+    }
+
+    fn is_empty(&self, cx: &App) -> bool {
+        match &self.note {
+            Some((note, _)) => note.read(cx).value().trim().is_empty(),
+            None => self.text.read(cx).is_empty(),
+        }
+    }
+
+    /// The new comment, for who should read it. `None` when there is nothing to say.
+    pub fn comment(&self, cx: &App) -> Option<Change> {
+        let body = self.body(cx)?;
+        Some(self.readers()?.comment(body))
+    }
+
+    fn place(&self) -> Option<String> {
+        match &self.purpose {
+            Purpose::New if self.note.is_some() => Some(NOTE.into()),
+            Purpose::New if self.readers == Some(Readers::Customer) => Some(REPLY.into()),
+            Purpose::New => Some(place_of(None)),
+            Purpose::Change(before) => Some(place_of(Some(&before.id))),
+            Purpose::Move { .. } => None,
+            Purpose::Description { .. } => Some(DESCRIPTION.into()),
+        }
     }
 
     /// Who can be mentioned. Looking them up takes a moment, so not before someone writes.
@@ -367,21 +668,34 @@ impl CommentEditor {
 
     /// `None` when there is nothing to say.
     pub fn body(&self, cx: &App) -> Option<Value> {
-        let text = self.text.read(cx);
-        (!text.is_empty()).then(|| text.document())?
+        if self.is_empty(cx) {
+            return None;
+        }
+        match &self.note {
+            Some((note, _)) => Some(service::as_document(note.read(cx).value().trim_end())),
+            None => self.text.read(cx).document(),
+        }
     }
 
     /// Whether someone wrote something that isn't anywhere else.
     pub fn is_changed(&self, cx: &App) -> bool {
-        match (self.text.read(cx).document(), &self.start) {
+        let now = match self.note {
+            Some(_) => self.body(cx),
+            None => self.text.read(cx).document(),
+        };
+        let is_changed = match (now, &self.start) {
             (Some(now), Some(start)) => !adf::same(&now, start),
             (now, start) => now.is_some() != start.is_some(),
-        }
+        };
+        is_changed || self.leaves_out(cx)
     }
 
     /// As Markdown, which is short.
     #[cfg(test)]
     pub fn text(&self, cx: &App) -> String {
+        if let Some((note, _)) = &self.note {
+            return note.read(cx).value().to_string();
+        }
         let document = self.text.read(cx).document().unwrap_or_default();
         adf::to_markdown(&document).unwrap_or_else(|| adf::plain(&document))
     }
@@ -436,6 +750,12 @@ impl CommentEditor {
             return;
         }
         let old = std::mem::replace(old, before);
+        let now = self.readers();
+        self.exposed = match (now, old.readers) {
+            (Some(Readers::Customer), Readers::Customer) => self.exposed,
+            (Some(Readers::Customer), was) => Some(was),
+            _ => None,
+        };
         if self.before().is_some_and(|it| it.id != old.id) {
             self.problem = None;
             self.write_draft(&place_of(Some(&old.id)), None);
@@ -449,14 +769,49 @@ impl CommentEditor {
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((note, _)) = &self.note {
+            // Where the text ends.
+            return note.update(cx, |note, cx| {
+                let text = note.value().to_string();
+                let last = text.rsplit('\n').next().unwrap_or_default();
+                let end = Position::new(
+                    text.matches('\n').count() as u32,
+                    last.encode_utf16().count() as u32,
+                );
+                note.set_cursor_position(end, window, cx);
+            });
+        }
+        if self.readers().is_none() {
+            return self.choice.focus(window, cx);
+        }
         self.set_open(true, cx);
         self.text
             .update(cx, |text, cx| text.go_on_writing(window, cx));
     }
 
+    /// "Reply" on a request makes an internal note. A button in it makes it one to the customer.
+    pub fn reply_inside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_request && self.note.is_none() {
+            self.open_for(Readers::Us, false, window, cx);
+        }
+    }
+
     /// Goes on writing, with a mention of this person.
     pub fn mention(&mut self, person: &Person, window: &mut Window, cx: &mut Context<Self>) {
         self.focus(window, cx);
+        if let Some((note, _)) = &self.note {
+            let name = format!("@{} ", person.name);
+            note.update(cx, |note, cx| {
+                let text = note.value();
+                let gap = if text.is_empty() || text.ends_with(char::is_whitespace) {
+                    ""
+                } else {
+                    " "
+                };
+                note.insert(format!("{gap}{name}"), window, cx);
+            });
+            return self.changed(cx);
+        }
         let mention = Inline::Mention {
             id: person.id.clone(),
             name: format!("@{}", person.name),
@@ -496,6 +851,8 @@ impl CommentEditor {
             Purpose::Change(before) => Some(json!({
                 "body": before.body,
                 "only_for": before.only_for.as_deref(),
+                // So someone hears it after a restart too.
+                "readers": self.exposed.unwrap_or(before.readers).name(),
                 "others": before.others,
             })),
             Purpose::Description { was, .. } => Some(json!({"body": was})),
@@ -508,12 +865,19 @@ impl CommentEditor {
         }
         let draft = document.map(Draft::Document);
         let _ = store.set_draft(item, place, draft.as_ref());
+        // One text, whose place changes with who reads it.
+        let other = match place {
+            REPLY => place_of(None),
+            _ if place == place_of(None) => REPLY.into(),
+            _ => return,
+        };
+        let _ = store.set_draft(item, &other, None);
     }
 
     /// Without waiting until someone stops typing.
     pub fn save_draft(&mut self, cx: &App) {
         self.saving = Task::ready(());
-        let Some(place) = place(&self.purpose) else {
+        let Some(place) = self.place() else {
             return;
         };
         if self.is_done || !std::mem::take(&mut self.has_news) {
@@ -538,7 +902,7 @@ impl CommentEditor {
 
     fn forget_draft(&mut self) {
         (self.saving, self.has_news) = (Task::ready(()), false);
-        if let Some(place) = place(&self.purpose) {
+        if let Some(place) = self.place() {
             self.write_draft(&place, None);
         }
     }
@@ -567,8 +931,8 @@ impl CommentEditor {
     /// Someone can empty a description, but a comment has to say something.
     fn can_save(&self, cx: &App) -> bool {
         let is_description = matches!(self.purpose, Purpose::Description { .. });
-        let has_text = is_description || !self.text.read(cx).is_empty();
-        !self.is_done && has_text && self.was_only_for().is_none()
+        let has_text = is_description || !self.is_empty(cx);
+        !self.is_done && has_text && self.readers().is_some() && self.was_only_for().is_none()
     }
 
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -583,6 +947,11 @@ impl CommentEditor {
         {
             self.problem = Some(MISSING.into());
             self.text.focus_handle(cx).focus(window, cx);
+            return cx.notify();
+        }
+        // Nobody chose that the customer reads it. Saving once more does.
+        if self.exposed.take().is_some() {
+            self.problem = Some(EXPOSED.into());
             return cx.notify();
         }
         // The panel shows the text right away, and looks at this one while it does.
@@ -609,6 +978,7 @@ impl CommentEditor {
                 id: before.id.clone(),
                 from: before.body.clone(),
                 to: body,
+                to_customer: before.readers == Readers::Customer,
             }),
             Purpose::Description { name, was, .. } => is_changed.then(|| Change::Field {
                 field: DESCRIPTION.into(),
@@ -616,10 +986,11 @@ impl CommentEditor {
                 from: was.clone(),
                 to: body,
             }),
-            _ => Some(Change::AddComment { body }),
+            // Also instead of one that is gone, for whoever could read that.
+            _ => editor.comment(cx),
         };
         let (shell, item) = (editor.about.shell.clone(), editor.about.item);
-        let place = place(&editor.purpose).unwrap_or_default();
+        let place = editor.place().unwrap_or_default();
         let saved = match change {
             Some(change) => shell.update(cx, |shell, cx| shell.save_text(item, change, &place, cx)),
             None => Ok(Ok(())),
@@ -629,6 +1000,13 @@ impl CommentEditor {
         this.update(cx, |this, cx| match saved {
             Ok(()) => {
                 this.forget_draft();
+                // Unless someone went on with the reply.
+                if let Some(carried) = this.carried.take()
+                    && this.text.read(cx).document() == Some(carried)
+                {
+                    this.write_draft(REPLY, None);
+                    this.text.update(cx, |text, cx| text.clear(cx));
+                }
                 match this.purpose {
                     Purpose::New => this.empty(cx),
                     _ => this.is_done = true,
@@ -644,14 +1022,14 @@ impl CommentEditor {
 
     /// "Cancel". Escape keeps the text of a new comment.
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.purpose, Purpose::New) || self.text.read(cx).is_empty() {
+        if !matches!(self.purpose, Purpose::New) || self.is_empty(cx) {
             return self.leave(window, cx);
         }
         let this = cx.weak_entity();
         let discard = move |_: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
-                this.empty(cx);
                 this.forget_draft();
+                this.empty(cx);
                 cx.emit(CommentEvent::Left);
             });
         };
@@ -660,8 +1038,19 @@ impl CommentEditor {
 
     /// Ready for the next new comment.
     fn empty(&mut self, cx: &mut Context<Self>) {
-        self.text.update(cx, |text, cx| text.clear(cx));
+        if self.note.take().is_none() {
+            self.text.update(cx, |text, cx| text.clear(cx));
+        }
+        self.close(cx);
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
         self.set_open(false, cx);
+        if self.is_request {
+            // The next one can be for someone else.
+            (self.readers, self.note) = (None, None);
+            cx.notify();
+        }
     }
 
     /// Escape.
@@ -670,8 +1059,8 @@ impl CommentEditor {
             Purpose::Move { .. } => cx.emit(CommentEvent::Left),
             Purpose::New => {
                 self.save_draft(cx);
-                if self.text.read(cx).is_empty() {
-                    self.set_open(false, cx);
+                if self.is_empty(cx) {
+                    self.close(cx);
                 }
                 cx.emit(CommentEvent::Left);
             }
@@ -693,13 +1082,92 @@ impl CommentEditor {
     }
 }
 
-/// Where its draft is. `None` when it has none.
-fn place(purpose: &Purpose) -> Option<String> {
-    match purpose {
-        Purpose::New => Some(place_of(None)),
-        Purpose::Change(before) => Some(place_of(Some(&before.id))),
-        Purpose::Move { .. } => None,
-        Purpose::Description { .. } => Some(DESCRIPTION.into()),
+/// What someone has to know about who reads this.
+fn readers_line(readers: Readers, cx: &App) -> Option<AnyElement> {
+    let (icon, text) = match readers {
+        Readers::Site => return None,
+        Readers::Customer => (IconName::Users, "The customer can read this."),
+        Readers::Us => (IconName::Lock, "Only your team can read this."),
+    };
+    let line = h_flex()
+        .id("who-reads")
+        .role(Role::Note)
+        .aria_label(text)
+        .test_support()
+        .items_start()
+        .gap_1p5()
+        .text_xs()
+        .text_color(cx.roles().text)
+        .child(Icon::new(icon).size_3p5().mt_0p5().flex_shrink_0())
+        .child(div().min_w_0().child(text));
+    Some(line.into_any_element())
+}
+
+impl CommentEditor {
+    /// For a new comment that turns out to be for someone else.
+    fn other_readers(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let is_new = matches!(self.purpose, Purpose::New | Purpose::Move { .. });
+        let (label, readers) = match self.readers? {
+            Readers::Us => ("Reply to customer instead", Readers::Customer),
+            Readers::Customer => ("Write internal note instead", Readers::Us),
+            Readers::Site => return None,
+        };
+        let button = Button::new("other-readers").xsmall().ghost().label(label);
+        let button = button
+            .on_click(cx.listener(move |this, _, window, cx| this.choose(readers, window, cx)));
+        (is_new && self.is_request).then(|| button.into_any_element())
+    }
+
+    /// Two buttons, as in Jira, with nothing chosen.
+    fn choices(&self, cx: &mut Context<Self>) -> AnyElement {
+        let has_draft = |place: &str| {
+            let store = self.about.copy.store.borrow();
+            let draft = store
+                .as_ref()
+                .and_then(|it| it.draft(self.about.item, place).ok()?);
+            matches!(self.purpose, Purpose::New) && draft.is_some()
+        };
+        let note = match has_draft(NOTE) {
+            _ if self.is_surprise => "Continue as internal note",
+            true => "Continue internal note",
+            false => "Add internal note",
+        };
+        let is_new = matches!(self.purpose, Purpose::New);
+        let reply = match is_new && !self.text.read(cx).is_empty() {
+            _ if self.is_surprise => "Continue as reply to customer",
+            true => "Continue reply to customer",
+            false => "Reply to customer",
+        };
+        let button = |id, icon, label, readers| {
+            Button::new(id)
+                .small()
+                .outline()
+                .icon(icon)
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| this.choose(readers, window, cx)))
+        };
+        let note = button("add-note", IconName::Lock, note, Readers::Us);
+        let reply = button(
+            "reply-to-customer",
+            IconName::Users,
+            reply,
+            Readers::Customer,
+        );
+        let buttons = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .child(note.track_focus(&self.choice))
+            .child(reply);
+        let why = "A customer reads the comments here. Choose who this is for.";
+        let why = self.is_surprise.then(|| {
+            let line = div().id("became-request").role(Role::Alert);
+            line.aria_label(why).text_xs().child(why).test_support()
+        });
+        v_flex()
+            .gap_2()
+            .children(why)
+            .child(buttons)
+            .into_any_element()
     }
 }
 
@@ -712,6 +1180,7 @@ impl Render for CommentEditor {
             Purpose::Description { .. } => "write-description".into(),
         };
         let is_gone = self.before().is_some_and(|it| it.is_gone);
+        let readers = self.readers();
         let gone = is_gone.then(|| {
             let text: SharedString = match self.was_only_for() {
                 Some(who) => format!(
@@ -719,6 +1188,9 @@ impl Render for CommentEditor {
                      everyone. Copy your text to keep it."
                 )
                 .into(),
+                None if readers == Some(Readers::Us) => {
+                    format!("{GONE} It would be a note without formatting.").into()
+                }
                 None => GONE.into(),
             };
             let line = div().id("comment-is-gone").role(Role::Note);
@@ -738,7 +1210,25 @@ impl Render for CommentEditor {
                 })
                 .test_support()
         });
-        let text = self.text.clone().into_any_element();
+        // The editor went away while someone wrote in it.
+        if readers.is_none() && self.text.focus_handle(cx).is_focused(window) {
+            self.choice.focus(window, cx);
+        }
+        let text = match &self.note {
+            Some((note, _)) => div()
+                .id("note-field")
+                .test_support()
+                .key_context("NoteField")
+                .on_action(cx.listener(|this, _: &Send, window, cx| this.save(window, cx)))
+                .on_action(cx.listener(|_, _: &LeaveNote, window, cx| window.focus_next(cx)))
+                .on_action(cx.listener(|_, _: &LeaveNoteBack, window, cx| window.focus_prev(cx)))
+                .rounded(cx.theme().radius)
+                .bg(cx.roles().raised)
+                .child(Textarea::new(note).aria_label("Internal note"))
+                .into_any_element(),
+            None if readers.is_none() => self.choices(cx),
+            None => self.text.clone().into_any_element(),
+        };
         let text = match is_missing {
             true => {
                 let focused = self.text.focus_handle(cx).is_focused(window);
@@ -776,8 +1266,31 @@ impl Render for CommentEditor {
                     false => this.leave(window, cx),
                 },
             ))
+            // So nobody takes one for the other.
+            .when(readers == Some(Readers::Us), |it| {
+                let it = it.p_2().rounded(cx.theme().radius_lg);
+                it.bg(cx.roles().warning_tint)
+            })
             .children(gone)
+            .children(
+                readers
+                    .filter(|_| self.is_open)
+                    .and_then(|it| readers_line(it, cx))
+                    .map(|line| {
+                        let line = h_flex().flex_wrap().justify_between().gap_1().child(line);
+                        line.children(self.other_readers(cx))
+                    }),
+            )
             .child(text)
+            .children(self.note.is_some().then(|| {
+                let why = "Plain text, because Jira takes no formatting from other apps.";
+                let line = div()
+                    .id("why-plain")
+                    .role(Role::Note)
+                    .aria_label(why)
+                    .test_support();
+                line.text_xs().text_color(cx.roles().text_muted).child(why)
+            }))
             .children(problem)
             .children(buttons)
             .test_support()
@@ -842,7 +1355,8 @@ impl Shell {
         let edit_id = edit.id;
         // There can be more of these on the screen.
         let start: String = match &edit.change {
-            Change::AddComment { body } => adf::plain(body).chars().take(40).collect(),
+            Change::AddComment { body, .. } => adf::plain(body).chars().take(40).collect(),
+            Change::AddNote { text } => text.chars().take(40).collect(),
             Change::LogTime(entry) => entry_words(&entry.json()),
             _ => String::new(),
         };
@@ -853,7 +1367,8 @@ impl Shell {
                 .accessibility_label(format!("{text}: {start}"))
         };
         let body = match &edit.change {
-            Change::AddComment { body } if needs_you => Some(body.clone()),
+            Change::AddComment { body, .. } if needs_you => Some(body.clone()),
+            Change::AddNote { text } if needs_you => Some(service::as_document(text)),
             _ => None,
         };
         let copy = body.map(|body| {

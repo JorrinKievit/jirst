@@ -21,9 +21,11 @@ use crate::{
     for_you::save_worked,
     model::WorkItem,
     search::save_words,
+    service,
     store::{
         Draft, MY_ID, MY_NAME, OTHER_END, Store, StoreError, read_board, read_setting,
-        read_work_time, save_facts, save_version, save_work_item, subtasks_of, write_facts,
+        read_work_time, save_facts, save_version, save_work_item, subtasks_of, work_item_in_jira,
+        write_facts,
     },
 };
 
@@ -35,8 +37,6 @@ pub(super) const STILL_WORKING: TimeDelta = TimeDelta::minutes(2);
 /// How long the transitions of a work item stay. Someone can change the workflow.
 const TRANSITIONS_KEEP: TimeDelta = TimeDelta::hours(1);
 
-/// What Jira calls the kind of space in which comments go to customers.
-pub(super) const SERVICE_SPACE: &str = "service_desk";
 const MOVE_FAILED: &str = "The move didn't go through";
 pub(super) const CHANGE_FAILED: &str = "The change before this one didn't go through";
 
@@ -65,7 +65,7 @@ impl Store {
         &mut self,
         item: u64,
         change: Change,
-        comment: Option<Value>,
+        comment: Option<Change>,
         now: DateTime<Utc>,
     ) -> Result<(), EditError> {
         let step = |change, after| Step {
@@ -74,7 +74,7 @@ impl Store {
             after,
         };
         let mut steps = vec![step(change, Vec::new())];
-        steps.extend(comment.map(|body| step(Change::AddComment { body }, vec![0])));
+        steps.extend(comment.map(|comment| step(comment, vec![0])));
         self.add_chain(steps, now)
     }
 
@@ -1012,13 +1012,7 @@ fn add_or_merge(
         create::save_row(saving, &create)?;
         return Ok(Some(create.id));
     }
-    let is_text = matches!(
-        change,
-        Change::AddComment { .. } | Change::EditComment { .. }
-    );
-    if is_text && is_in_service_space(saving, item)? {
-        return Err(EditError::ServiceSpace);
-    }
+    check_readers(saving, item, &change)?;
     if let Change::LogTime(entry) | Change::EditTime { to: entry, .. } = &mut change {
         entry.round();
         if entry.seconds <= 0 {
@@ -1273,13 +1267,37 @@ fn merge_items(old: &Edit, new: &Change, before: &Value) -> Option<Change> {
     Some(merged)
 }
 
-fn is_in_service_space(saving: &Transaction, item: u64) -> Result<bool, StoreError> {
-    let sql = "SELECT 1 FROM work_item LEFT JOIN reference ON kind = 'space'
-                   AND reference.id = json_extract(fields, '$.project.id')
-               WHERE work_item.id = ?1 AND ?2 IN (json_extract(json, '$.projectTypeKey'),
-                   json_extract(fields, '$.project.projectTypeKey'))";
-    let mut query = saving.prepare_cached(sql)?;
-    Ok(query.exists(params![item as i64, SERVICE_SPACE])?)
+/// Refuses a comment that a customer would read without anyone choosing that, and a note where Jira
+/// has none. What Jirst doesn't know is found out when it goes to Jira.
+fn check_readers(saving: &Transaction, item: u64, change: &Change) -> Result<(), EditError> {
+    let is_text = change.is_new_comment() || matches!(change, Change::EditComment { .. });
+    let now = match is_text {
+        true => work_item_in_jira(saving, item)?,
+        false => None,
+    };
+    let Some(now) = now else { return Ok(()) };
+    let is_request = service::is_request(saving, &now)?;
+    match change {
+        Change::AddComment {
+            to_customer: false, ..
+        } if is_request == Some(true) => Err(EditError::ServiceSpace),
+        Change::EditComment {
+            id,
+            to_customer: false,
+            ..
+        } if is_request == Some(true) => {
+            // One that isn't sent keeps the readers it has. One we don't know could be a reply.
+            let mut comments = now.fields["comment"]["comments"]
+                .as_array()
+                .into_iter()
+                .flatten();
+            let is_internal = comments.any(|it| it["id"] == **id && it["jsdPublic"] == false);
+            let is_fine = is_internal || id.starts_with("edit-");
+            is_fine.then_some(()).ok_or(EditError::ServiceSpace)
+        }
+        Change::AddNote { .. } if is_request == Some(false) => Err(EditError::NoRequest),
+        _ => Ok(()),
+    }
 }
 
 /// Puts a new choice in the place of one that Jira doesn't have.
@@ -1298,9 +1316,7 @@ fn replace(
     let is_move = matches!(old.change, Change::Status { .. });
     for mut next in waiting_for(saving, old.id)? {
         // It was written for another move.
-        let is_for_other = is_move
-            && matches!(next.change, Change::AddComment { .. })
-            && !change.is_same(&old_to, &to);
+        let is_for_other = is_move && next.change.is_new_comment() && !change.is_same(&old_to, &to);
         if is_undone || is_for_other {
             next.after.retain(|id| *id != old.id);
             set_after(saving, next.id, &next.after)?;
@@ -1325,7 +1341,7 @@ fn make_way(saving: &Transaction, refused: &Edit, new: &Change) -> Result<(), St
         return Ok(());
     }
     for next in waiting_for(saving, refused.id)? {
-        if new.has_form() && matches!(next.change, Change::AddComment { .. }) {
+        if new.has_form() && next.change.is_new_comment() {
             delete(saving, next.id)?;
         }
     }
@@ -1337,7 +1353,21 @@ fn change_unsent(saving: &Transaction, id: i64, change: Change) -> Result<Option
     let edit = read_edit(saving, id)?.filter(Edit::is_untouched);
     let mut edit = edit.ok_or(EditError::BeingSent)?;
     let new = match change {
-        Change::EditComment { to, .. } => Change::AddComment { body: to },
+        // A note stays one. A comment can become a reply to the customer, when someone saw that.
+        Change::EditComment {
+            to,
+            to_customer: is_reply,
+            ..
+        } => match edit.change {
+            Change::AddNote { .. } => Change::AddNote {
+                text: service::as_text(&to),
+            },
+            Change::AddComment { to_customer, .. } => Change::AddComment {
+                body: to,
+                to_customer: to_customer || is_reply,
+            },
+            _ => return Err(StoreError::Damaged.into()),
+        },
         Change::EditTime { mut to, .. } => {
             if let (Change::LogTime(old), super::Left::Auto) = (&edit.change, to.left) {
                 // What someone chose for the time that is left stays, and moves along with the rest.
@@ -1552,6 +1582,7 @@ pub(super) fn value_in(
         | Change::OnBoard { .. }
         | Change::Epic { .. }
         | Change::AddComment { .. }
+        | Change::AddNote { .. }
         | Change::Create(_)
         | Change::Link { .. }
         | Change::Unlink { .. }

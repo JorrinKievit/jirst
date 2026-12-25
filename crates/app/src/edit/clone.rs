@@ -102,8 +102,6 @@ type Text = (u64, Option<String>);
 struct Source {
     item: WorkItem,
     web_links: Vec<WebLink>,
-    /// A customer would see the comments.
-    is_service: bool,
     /// Of a sub-task and a child item: which of the two it is.
     part: Option<Part>,
     /// What a new work item can't have, by name.
@@ -130,8 +128,7 @@ impl Source {
     }
 
     fn all_comments(&self) -> impl Iterator<Item = &Value> {
-        let all = list(&self.item.fields["comment"]["comments"]);
-        all.filter(|_| !self.is_service)
+        list(&self.item.fields["comment"]["comments"])
     }
 
     /// Those that everyone who sees the copy may read.
@@ -210,7 +207,6 @@ impl Shell {
         let web = store.as_ref().and_then(|it| it.web_links(item.id).ok());
         Source {
             web_links: web.unwrap_or_default(),
-            is_service: self.is_service_space(&item.space_key),
             item,
             part,
             lost: Vec::new(),
@@ -910,10 +906,12 @@ impl CloneDialog {
                 });
             }
         }
-        // They are there only when someone chose them.
+        // They are there only when someone chose them. No customer reads them, because Jira gives a
+        // copy no request type.
         for (comment, body) in source.comments().zip(bodies) {
             add(Change::AddComment {
                 body: with_author(comment, &body),
+                to_customer: false,
             });
         }
         Ok(())

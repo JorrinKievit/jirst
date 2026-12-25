@@ -418,7 +418,7 @@ impl Shell {
         items: &[u64],
         transition: &Transition,
         answers: Value,
-        comment: Option<Value>,
+        comment: Option<Change>,
         then: Option<Place>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
@@ -437,9 +437,11 @@ impl Shell {
                 change,
                 after: Vec::new(),
             });
-            steps.extend(comment.clone().map(|body| Step {
+            let comment = comment.as_ref().zip(self.item(*item));
+            let comment = comment.and_then(|(comment, item)| self.comment_for(&item, comment));
+            steps.extend(comment.map(|change| Step {
                 item: *item,
-                change: Change::AddComment { body },
+                change,
                 after: vec![at],
             }));
         }
@@ -770,8 +772,8 @@ impl Shell {
         self.watch_all(all.iter().map(|it| it.id).collect(), !is_on, cx);
     }
 
-    /// Adds or removes the flag that everyone sees. `note` becomes a comment after that, except in
-    /// a service space, where the customer would see it.
+    /// Adds or removes the flag that everyone sees. `note` becomes a comment after that, and
+    /// an internal note on a request from a customer.
     pub fn flag(
         &mut self,
         items: Vec<u64>,
@@ -812,12 +814,14 @@ impl Shell {
                 },
                 after: Vec::new(),
             });
-            let takes_note = !self.is_service_space(&item.space_key);
-            steps.extend(note.as_ref().filter(|_| takes_note).map(|note| Step {
+            let note = note.as_ref().map(|note| Change::AddComment {
+                body: note::with_flag(on, note),
+                to_customer: false,
+            });
+            let note = note.and_then(|note| self.comment_for(&item, &note));
+            steps.extend(note.map(|change| Step {
                 item: item.id,
-                change: Change::AddComment {
-                    body: note::with_flag(on, note),
-                },
+                change,
                 after: vec![at],
             }));
         }

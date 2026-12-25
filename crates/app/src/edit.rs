@@ -15,6 +15,7 @@ pub(crate) mod link;
 pub(crate) mod log_time;
 pub(crate) mod many;
 pub(crate) mod move_item;
+mod page;
 mod pending;
 pub(crate) mod remove;
 mod share;
@@ -76,6 +77,7 @@ use crate::{
 };
 pub(crate) use assignee::{People, REST};
 pub(crate) use link::levels;
+use page::Pages;
 pub(crate) use status::Moves;
 use watchers::Involved;
 
@@ -163,6 +165,8 @@ enum What {
     /// Also for someone else to watch it.
     Assignee(Entity<ListState<People>>),
     Involved(Entity<Involved>),
+    /// Confluence pages to link one of.
+    Pages(Entity<ListState<Pages>>),
     Pending(FocusHandle),
     Palette(Entity<Palette>),
     Cover(Entity<CoverPicker>),
@@ -182,6 +186,7 @@ impl What {
             What::Status(list) => list.focus_handle(cx),
             What::Assignee(list) => list.focus_handle(cx),
             What::Involved(involved) => involved.read(cx).first.clone(),
+            What::Pages(list) => list.focus_handle(cx),
             What::Pending(handle) => handle.clone(),
             What::Palette(palette) => palette.focus_handle(cx),
             What::Cover(picker) => picker.read(cx).first.clone(),
@@ -350,7 +355,7 @@ impl Shell {
         &mut self,
         item: u64,
         change: Change,
-        comment: Option<Value>,
+        comment: Option<Change>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let item = self.id_now(item);
@@ -977,6 +982,10 @@ impl Shell {
                 involved.read(cx).label(),
                 wide(involved.clone().into_any_element()),
             ),
+            What::Pages(list) => {
+                let list = div().w(px(360.)).child(page::menu(list, cx));
+                ("Link Confluence page", list.into_any_element())
+            }
             What::Assignee(list) => (
                 list.read(cx).delegate().label(),
                 wide(assignee::menu(list, None, open.is_above, cx)),

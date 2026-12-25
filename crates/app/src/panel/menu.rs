@@ -66,6 +66,7 @@ const REMOVE_FLAG: &str = "Remove flag";
 pub(crate) const TO_TOP: &str = "Move to top";
 pub(crate) const TO_BOTTOM: &str = "Move to bottom";
 pub(crate) const LINK: &str = "Link work item";
+const LINK_PAGE: &str = "Link Confluence page";
 pub(crate) const PARENT: &str = "Change parent";
 const REMOVE_COVER: &str = "Remove cover";
 pub(crate) const CREATE_CHILD: &str = "Create child item";
@@ -247,6 +248,15 @@ pub fn entries() -> Vec<Entry> {
             key: None,
             shown: |_, may| may.link,
             run: Shell::choose_link,
+            several: None,
+        },
+        Entry {
+            name: LINK_PAGE,
+            group: Group::Change,
+            icon: IconName::BookOpen,
+            key: None,
+            shown: |_, may| may.link,
+            run: Shell::choose_page,
             several: None,
         },
         Entry {
@@ -545,6 +555,7 @@ impl Shell {
         let is_archived = closed == Some(Closed::Archived);
         let is_plain = self.level_of(&item) == 0;
         let has_votes = self.site_has(Store::has_votes);
+        let has_pages = self.site_has(Store::has_confluence);
         let is_muted = self.is_muted(id);
         let has_watchers = self.site_has(Store::has_watchers);
         all.retain(|entry| {
@@ -556,6 +567,7 @@ impl Shell {
                     && entry.name != crate::plan::REMOVE)
                 && match entry.name {
                     PARENT => in_plan,
+                    LINK_PAGE => has_pages,
                     TO_ME => !is_mine,
                     WATCH | STOP_WATCHING => has_watchers,
                     ADD_VOTE | REMOVE_VOTE | SHOW_VOTERS => has_votes,

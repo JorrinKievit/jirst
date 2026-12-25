@@ -164,7 +164,19 @@ pub trait Questions: Send + Sync {
         Err(ApiError::Offline)
     }
 
+    /// The title of a page in the Confluence of this site. `None` when there is no such page, or
+    /// this person can't read it.
+    fn page_title(&self, _page: &str) -> Result<Option<String>, ApiError> {
+        Err(ApiError::Offline)
+    }
+
     // The answers from here on aren't stored.
+
+    /// Pages in the Confluence of this site with these words in their title. Without words, the
+    /// ones that changed last.
+    fn find_pages(&self, _text: &str) -> Result<Vec<Page>, ApiError> {
+        Err(ApiError::Offline)
+    }
 
     /// The estimate that this board counts. Jira leaves it out of some work items when it isn't
     /// on their screen, and then the store has none.
@@ -194,6 +206,16 @@ pub trait Questions: Send + Sync {
     fn set_setting(&self, _key: &str, _value: &str) -> Result<(), ApiError> {
         Err(ApiError::Offline)
     }
+}
+
+/// A page in Confluence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub id: String,
+    pub title: String,
+    /// The name of the space it is in.
+    pub space: String,
+    pub url: String,
 }
 
 /// Ids of comments, each with the id of the comment it replies to.
@@ -927,6 +949,69 @@ impl Questions for Ask {
         let events = history::read(&self.sure(changes)?);
         self.learn(Learned::History(item, events.clone()));
         Ok(events)
+    }
+
+    fn page_title(&self, page: &str) -> Result<Option<String>, ApiError> {
+        if page.is_empty() || !page.bytes().all(|it| it.is_ascii_digit()) {
+            return Ok(None);
+        }
+        let path = format!("/wiki/api/v2/pages/{page}");
+        let title = match self.client()?.get(&path, &[]) {
+            Ok(page) => Some(text(&page, "title")?),
+            // Confluence also says this to someone who may use Jira and not Confluence.
+            Err(
+                ApiError::SignIn
+                | ApiError::NotFound
+                | ApiError::NotAllowed
+                | ApiError::Refused { .. },
+            ) => {
+                self.check_sign_in()?;
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        self.learn(Learned::Page(page.into(), title.clone()));
+        Ok(title)
+    }
+
+    fn find_pages(&self, text: &str) -> Result<Vec<Page>, ApiError> {
+        let words = text.split(|it: char| !it.is_alphanumeric());
+        let words = words.filter(|it| !it.is_empty());
+        // Letters and digits only, so nothing in it can end the text.
+        let words: Vec<String> = words.map(|it| format!(" and title ~ \"{it}*\"")).collect();
+        let order = if words.is_empty() {
+            " order by lastmodified desc"
+        } else {
+            ""
+        };
+        let cql = format!("type = page{}{order}", words.concat());
+        let client = self.client()?;
+        let query = [("cql", &*cql), ("limit", "20")];
+        let mut answer = match client.get("/wiki/rest/api/search", &query) {
+            Err(ApiError::SignIn) => {
+                self.check_sign_in()?;
+                return Err(ApiError::NotAllowed);
+            }
+            answer => answer?,
+        };
+        let page = |it: Value| {
+            let content = &it["content"];
+            let link = content["_links"]["webui"].as_str()?;
+            Some(Page {
+                id: content["id"].as_str()?.into(),
+                title: content["title"].as_str()?.into(),
+                space: it["resultGlobalContainer"]["title"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into(),
+                // On our own site, whatever the answer says.
+                url: link
+                    .starts_with('/')
+                    .then(|| client.address(&format!("/wiki{link}")))?,
+            })
+        };
+        let all = list(&mut answer, "results")?;
+        Ok(all.into_iter().filter_map(page).collect())
     }
 
     fn jira_plans(&self) -> Result<Vec<Named>, ApiError> {

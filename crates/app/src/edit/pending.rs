@@ -111,6 +111,7 @@ pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> 
         Change::Action { .. }
         | Change::Rank { .. }
         | Change::AddComment { .. }
+        | Change::AddNote { .. }
         | Change::Items { .. }
         | Change::OnBoard { .. }
         | Change::Create(_)
@@ -161,6 +162,7 @@ fn refused_title(edit: &Edit) -> String {
         Change::Assignee { to: None, .. } => format!("{key} is still assigned"),
         Change::Rank { .. } => format!("{key} didn't get its new place"),
         Change::AddComment { .. } => format!("The comment on {key} isn't added"),
+        Change::AddNote { .. } => format!("The internal note on {key} isn't added"),
         Change::EditComment { .. } => format!("The comment on {key} isn't changed"),
         Change::DeleteComment { .. } => format!("The comment on {key} isn't deleted"),
         Change::Field { name, .. } | Change::Items { name, .. } => {
@@ -209,7 +211,7 @@ pub(super) fn state_text(edit: &Edit, sync: &Status, now: DateTime<Utc>) -> Stri
         _ if is_failing(edit, now) => {
             let at = edit.next_try.unwrap_or(now).with_timezone(&Local);
             // A comment that can be there already isn't sent again before that is clear.
-            let is_lost = edit.may_have_arrived && matches!(edit.change, Change::AddComment { .. });
+            let is_lost = edit.may_have_arrived && edit.change.is_new_comment();
             let what = match is_lost {
                 true => "Jirst doesn't know yet if this arrived. Looking again at",
                 false => "Jira gives an error on this. Trying again at",
@@ -220,7 +222,7 @@ pub(super) fn state_text(edit: &Edit, sync: &Status, now: DateTime<Utc>) -> Stri
             }
             text
         }
-        (_, Change::AddComment { .. }) if !edit.after.is_empty() && !is_new(edit.item) => {
+        (_, change) if change.is_new_comment() && !edit.after.is_empty() && !is_new(edit.item) => {
             "Goes after the move".into()
         }
         _ if !edit.after.is_empty() => "Goes after another change".into(),
@@ -391,6 +393,17 @@ impl Shell {
         cx.notify();
     }
 
+    /// Jira made a comment for the customer of an internal note. It stays until someone read it.
+    pub(crate) fn say_note_shows(&self, key: &str, cx: &mut Context<Self>) {
+        let title = format!("The customer can see your note on {}", shown_key(key));
+        #[cfg(test)]
+        self.editing.said.borrow_mut().push(title.clone());
+        let why = "Jira didn't keep it internal. Delete it in Jirst or in Jira if they shouldn't \
+                   read it.";
+        let note = Notification::error(why).title(title).autohide(false);
+        self.notify(note, cx);
+    }
+
     pub(super) fn say_refused(&self, edit: &Edit, cx: &Context<Self>) {
         let EditState::Refused { reason } = &edit.state else {
             return;
@@ -509,8 +522,8 @@ impl Shell {
     ) -> Option<AnyElement> {
         let edits = self.editing.edits.iter();
         // New comments and logged time say it themselves, where they show.
-        let is_here = |edit: &&Edit| match edit.change {
-            Change::AddComment { .. } => !has_comments,
+        let is_here = |edit: &&Edit| match &edit.change {
+            change if change.is_new_comment() => !has_comments,
             Change::LogTime(_) => !has_entries,
             _ => true,
         };
@@ -688,10 +701,8 @@ impl Shell {
                 self.ask_discard_new(edit.item, window, cx);
             }
             Act::Discard(text) => {
-                let is_comment = matches!(
-                    edit.change,
-                    Change::AddComment { .. } | Change::EditComment { .. }
-                );
+                let is_comment = edit.change.is_new_comment()
+                    || matches!(edit.change, Change::EditComment { .. });
                 let has_note =
                     matches!(&edit.change, Change::Share { note, .. } if !note.is_empty());
                 let is_written = is_comment || has_note || edit.change.is_filled_in();

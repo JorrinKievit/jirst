@@ -507,15 +507,16 @@ fn comment_on_several(cx: &mut TestAppContext) {
     app.click("several-comment");
     assert!(has_label(
         &mut app,
-        "1 work item in a service space is left out, because the customer would see this"
+        "1 request gets this as an internal note, without formatting"
     ));
     type_text(&mut app, "Hello all");
     app.click("send-note");
     let all = edits(&mut app);
     let ids: Vec<u64> = all.iter().map(|edit| edit.item).collect();
-    assert_eq!(ids, [1, 2]);
-    assert!(all.iter().all(
-        |it| matches!(&it.change, Change::AddComment { body } if jirst_core::adf::plain(body) == "Hello all")
+    assert_eq!(ids, [1, 2, 6]);
+    assert!(matches!(&all[2].change, Change::AddNote { text } if text == "Hello all"));
+    assert!(all[..2].iter().all(
+        |it| matches!(&it.change, Change::AddComment { body, .. } if jirst_core::adf::plain(body) == "Hello all")
     ));
 }
 
@@ -544,7 +545,7 @@ fn flag(cx: &mut TestAppContext) {
         let own: Vec<&Edit> = all.iter().filter(|edit| edit.item == id).collect();
         assert!(matches!(&own[0].change,
             Change::Items { add, .. } if add == &[json!({"id": "10019", "value": "Impediment"})]));
-        let Change::AddComment { body } = &own[1].change else {
+        let Change::AddComment { body, .. } = &own[1].change else {
             panic!("{own:?}")
         };
         assert_eq!(

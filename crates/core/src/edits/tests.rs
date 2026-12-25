@@ -4,6 +4,7 @@ mod files;
 mod lifecycle;
 mod moves;
 mod rest;
+mod service;
 
 use std::{
     collections::HashSet,
@@ -98,7 +99,10 @@ fn rank(place: Place, shown: &str) -> Change {
 }
 
 fn say(body: &str) -> Change {
-    Change::AddComment { body: text(body) }
+    Change::AddComment {
+        body: text(body),
+        to_customer: false,
+    }
 }
 
 fn action() -> Change {
@@ -114,6 +118,7 @@ fn edit_comment(id: &str, from: &str, to: &str) -> Change {
         id: id.into(),
         from: text(from),
         to: text(to),
+        to_customer: false,
     }
 }
 
@@ -432,7 +437,7 @@ fn action_replaces_a_refused_one() {
     };
     let store = &mut s.syncer.store;
     store
-        .add_move(1, action(), Some(text("Because")), Utc::now())
+        .add_move(1, action(), Some(say("Because")), Utc::now())
         .unwrap();
     let id = store.edits().unwrap()[0].id;
     let reason = "No".into();
@@ -450,7 +455,7 @@ fn new_choice_replaces_a_refused_one() {
         let store = &mut s.syncer.store;
         let change = fill_in("1", "2", form);
         store
-            .add_move(1, change, comment.map(text), Utc::now())
+            .add_move(1, change, comment.map(say), Utc::now())
             .unwrap();
         s.fake.trouble(Trouble::Refuse(400, "No"));
         s.send().unwrap();
@@ -879,12 +884,7 @@ fn move_with_comment(s: &mut Setup) -> i64 {
     let store = &mut s.syncer.store;
     let form = Some(json!({"resolution": {"id": "5"}}));
     store
-        .add_move(
-            1,
-            fill_in("1", "2", form),
-            Some(text("Because")),
-            Utc::now(),
-        )
+        .add_move(1, fill_in("1", "2", form), Some(say("Because")), Utc::now())
         .unwrap();
     s.edits()[0].id
 }
@@ -943,7 +943,7 @@ fn comment_after_the_move() {
     let mut s = setup();
     let store = &mut s.syncer.store;
     store
-        .add_move(1, action(), Some(text("Because")), Utc::now())
+        .add_move(1, action(), Some(say("Because")), Utc::now())
         .unwrap();
     s.fake.trouble(Trouble::LoseAfter);
     s.send().unwrap();
@@ -961,7 +961,7 @@ fn move_and_comment_together() {
                 BEGIN SELECT raise(ABORT, 'disk is full'); END";
     s.syncer.store.db.execute_batch(fail).unwrap();
     let store = &mut s.syncer.store;
-    let result = store.add_move(1, go("1", "2"), Some(text("Because")), Utc::now());
+    let result = store.add_move(1, go("1", "2"), Some(say("Because")), Utc::now());
     assert!(matches!(result, Err(EditError::Store(_))));
     assert_eq!((s.edits().len(), s.status()), (0, "1".into()));
     s.syncer

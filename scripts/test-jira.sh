@@ -7,7 +7,7 @@
 # With JIRST_TEST_HEADERS=1 the answer starts with its status and headers.
 set -euo pipefail
 method=$1 path=$2 body=${3-}
-[[ $path == /rest/* || $path == /gateway/api/graphql ]] || { echo "The path has to start with /rest/ or be /gateway/api/graphql" >&2; exit 2; }
+[[ $path == /rest/* || $path == /wiki/* || $path == /gateway/api/graphql ]] || { echo "The path has to start with /rest/ or /wiki/, or be /gateway/api/graphql" >&2; exit 2; }
 dir=${JIRST_TEST_DIR:-$HOME/.config/jirst}
 args=(--silent --show-error --fail-with-body --globoff --max-time 60 --request "$method" --header 'Accept: application/json')
 if [[ $body == @* ]]; then

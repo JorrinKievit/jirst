@@ -893,7 +893,10 @@ mod tests {
             };
             store.save_work_items(&[item]).unwrap();
             let body = jirst_core::adf::from_markdown("Hello");
-            let change = Change::AddComment { body };
+            let change = Change::AddComment {
+                body,
+                to_customer: false,
+            };
             store.add_edit(id, change, Utc::now()).unwrap();
         }
     }

@@ -83,6 +83,8 @@ pub(crate) struct Fake {
     pub voters: Mutex<Option<Vec<Person>>>,
     /// The plans that Jira has. Without them, Jira is offline.
     pub plans: Mutex<Option<Vec<Named>>>,
+    /// The pages in Confluence. Without them, it is offline.
+    pub confluence: Mutex<Option<Vec<jirst_core::ask::Page>>>,
 }
 
 impl Questions for Fake {
@@ -103,6 +105,18 @@ impl Questions for Fake {
             .unwrap()
             .clone()
             .ok_or(ApiError::Offline)
+    }
+    fn page_title(&self, page: &str) -> Answer<Option<String>> {
+        self.asked.lock().unwrap().push(format!("page {page}"));
+        let pages = self.confluence.lock().unwrap().clone();
+        let mut pages = pages.ok_or(ApiError::Offline)?.into_iter();
+        Ok(pages.find(|it| it.id == page).map(|it| it.title))
+    }
+    fn find_pages(&self, text: &str) -> Answer<Vec<jirst_core::ask::Page>> {
+        let pages = self.confluence.lock().unwrap().clone();
+        let mut pages = pages.ok_or(ApiError::Offline)?;
+        pages.retain(|it| it.title.to_lowercase().contains(&text.to_lowercase()));
+        Ok(pages)
     }
     fn assignable(&self, _: Among, text: &str) -> Answer<Vec<Person>> {
         self.asked.lock().unwrap().push(text.into());
@@ -510,7 +524,7 @@ fn form(cx: &mut TestAppContext) {
     };
     assert!(form["resolution"]["id"].is_string());
     assert_eq!(form["customfield_9"], 2.5);
-    let Change::AddComment { body } = &edits[1].change else {
+    let Change::AddComment { body, .. } = &edits[1].change else {
         panic!("{:?}", edits[1])
     };
     assert_eq!(jirst_core::adf::plain(body), "It works");
@@ -574,24 +588,89 @@ fn forms_use_them(cx: &mut TestAppContext) {
     assert_eq!(form["url"], "https://example.com");
 }
 
-#[gpui_kit::test]
-fn no_comment_in_a_service_space(cx: &mut TestAppContext) {
-    let mut app = open(cx);
-    store(&mut app, |store| {
-        let json = json!({"id": "1", "key": "AB", "projectTypeKey": "service_desk"});
-        let (id, name) = ("1".into(), "Alpha".into());
+/// Alpha is a service space now, and a request has this field.
+pub(crate) const REQUEST: &str = "customfield_10010";
+
+pub(crate) fn service_space(app: &mut TestApp) {
+    store(app, |store| {
         let space = Reference {
             kind: RefKind::Space,
-            id,
-            name,
-            json,
+            id: "1".into(),
+            name: "Alpha".into(),
+            json: json!({"id": "1", "key": "AB", "projectTypeKey": "service_desk"}),
         };
         store.replace_references(RefKind::Space, &[space]).unwrap();
+        let field = Reference {
+            kind: RefKind::Field,
+            id: REQUEST.into(),
+            name: "Request Type".into(),
+            json: json!({"id": REQUEST,
+                "schema": {"custom": "com.atlassian.servicedesk:vp-origin"}}),
+        };
+        store.save_references(&[field]).unwrap();
     });
     app.sync_says(SyncEvent::ReferencesChanged);
+}
+
+#[gpui_kit::test]
+fn form_in_a_service_space(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let request = json!({"status": status(TO_DO).json, REQUEST: {"requestType": {"id": "1"}}});
+    let mut request = item(1, TO_DO, request);
+    request.updated = Utc::now() + TimeDelta::seconds(5);
+    store(&mut app, |store| store.save_work_items(&[request]).unwrap());
+    service_space(&mut app);
     done(&mut app, vec![]);
-    assert!(is_on_screen(&mut app, "send-form"));
-    assert!(!has_label(&mut app, "Comment"));
+    // Nothing is chosen, so the form can go without a comment.
+    assert!(is_on_screen(&mut app, "add-note"));
+    app.click("reply-to-customer");
+    type_text(&mut app, "Solved");
+    // The text goes along to a note, and what someone adds there isn't left out unasked.
+    app.click("other-readers");
+    type_text(&mut app, ", secretly");
+    app.click("other-readers");
+    app.click("send-form");
+    assert!(edits(&mut app).is_empty());
+    assert!(is_on_screen(&mut app, "comment-problem"));
+    app.click("send-form");
+    let all = edits(&mut app);
+    assert!(matches!(
+        &all[1].change,
+        Change::AddComment { to_customer: true, body } if jirst_core::adf::plain(body) == "Solved"
+    ));
+}
+
+/// The internal note of a refused move never becomes the start of a reply to the customer.
+#[gpui_kit::test]
+fn note_of_a_refused_move(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let request = json!({"status": status(TO_DO).json, REQUEST: {"requestType": {"id": "1"}}});
+    let mut request = item(1, TO_DO, request);
+    request.updated = Utc::now() + TimeDelta::seconds(5);
+    store(&mut app, |store| store.save_work_items(&[request]).unwrap());
+    service_space(&mut app);
+    done(&mut app, vec![]);
+    app.click("add-note");
+    type_text(&mut app, "Secret");
+    app.click("send-form");
+    app.wait(std::time::Duration::from_secs(1));
+    let id = edits(&mut app)[0].id;
+    let reason = "Not now".into();
+    set(&mut app, id, EditState::Refused { reason }, false, None);
+    done(&mut app, vec![]);
+    app.click("other-readers");
+    type_text(&mut app, "Hello");
+    app.click("send-form");
+    app.click("send-form");
+    let all = edits(&mut app);
+    assert!(!all.iter().any(|it| {
+        matches!(&it.change, Change::AddComment { body, .. } if jirst_core::adf::plain(body).contains("Secret"))
+    }));
+    assert!(
+        all.iter()
+            .any(|it| matches!(&it.change, Change::AddComment { .. })),
+        "{all:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -901,7 +980,13 @@ fn keeps_failing() {
     // Its time has come.
     assert_eq!(pending::acts(&edit, at), [Discard("Discard")]);
     let body = Value::Null;
-    let mut comment = made(Change::AddComment { body }, EditState::Waiting);
+    let mut comment = made(
+        Change::AddComment {
+            body,
+            to_customer: false,
+        },
+        EditState::Waiting,
+    );
     (comment.next_try, comment.may_have_arrived) = (Some(at), true);
     let text = pending::state_text(&comment, &crate::shell::Status::Starting, now);
     assert!(text.starts_with("Jirst doesn't know yet if this arrived"));
@@ -977,6 +1062,7 @@ fn comment_as_theirs() {
         id: "5".into(),
         from: text("One"),
         to: text("Two"),
+        to_customer: false,
     };
     let both = |theirs: &Value| pending::both(&change, theirs).unwrap();
     assert_eq!(both(&text("Three")), ("Two".into(), "Three".into()));
@@ -1387,6 +1473,7 @@ fn comment_as_theirs_in_the_panel(cx: &mut TestAppContext) {
         id: "5".into(),
         from: text("One"),
         to: text("Two"),
+        to_customer: false,
     };
     with(&mut app, |shell, _, cx| assert!(shell.edit(1, change, cx)));
     let id = edits(&mut app)[0].id;

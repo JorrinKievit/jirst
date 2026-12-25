@@ -384,8 +384,8 @@ Skills: `emil-design-foundations`, `emil-typography`, `emil-forms-and-inputs`.
 | `log_time` | time spent, time left (worked out until you change it), date and time (now), description; "1,5h" shows "1h 30m" under it; the bar shows logged against estimate; `Q` opens it, as in Jira, and so does "Log time" in the palette |
 | `change_an_entry` | your own, or all with permission; deleting asks what happens to the time left: give it back, keep it, or a number |
 | `time_is_off` | without time tracking on the site, or without the field, there is no tab, no bar and no "Log time" |
-| `reply` | "Reply" puts a comment under the newest one with a mention of the person, and says "Jira doesn't let other apps reply in a thread, so this will be a comment of its own", with "Reply in browser". In a service space there is only "Reply in browser" until B37 |
-| `comments_of_others` | edit and delete show with permission for all comments, and keep the author and the restriction; no editing in a service space until B37 |
+| `reply` | "Reply" puts a comment under the newest one with a mention of the person, and says "Jira doesn't let other apps reply in a thread, so this will be a comment of its own", with "Reply in browser". |
+| `comments_of_others` | edit and delete show with permission for all comments, and keep the author and the restriction |
 | `copy_link` | to a comment (`?focusedCommentId=`) and to an entry (`?focusedWorklogId=`); such a link pasted in the palette opens the work item at that comment |
 | `reactions` | the comment menu has "React in browser", which opens Jira at that comment |
 
@@ -517,17 +517,27 @@ pub trait Questions { /* as before */ fn page_title(&self, page: &str) -> Result
     fn find_pages(&self, text: &str) -> Result<Vec<Page>, ApiError>; }
 ```
 
-- [ ] **Step 1: Find out how it really works**, and write it down here: which comments a customer sees after `POST /rest/api/3/issue/{id}/comment` and after `POST /rest/servicedeskapi/request/{key}/comment` with `public: false`; what `jsdPublic` says for both; what happens to `*`, `{` and `[` in the text of a note; what both do on a work item in a service space that isn't a request; whether changing a note with `PUT /comment/{id}` keeps it internal, and whether Atlassian documents a property that marks a comment as internal; and `GET /wiki/api/v2/pages/{id}` and `GET /wiki/rest/api/search?cql=` with our token. Let `test-jira.sh` take paths under `/wiki/` too.
+- [x] **Step 1: Find out how it really works**, and write it down here: which comments a customer sees after `POST /rest/api/3/issue/{id}/comment` and after `POST /rest/servicedeskapi/request/{key}/comment` with `public: false`; what `jsdPublic` says for both; what happens to `*`, `{` and `[` in the text of a note; what both do on a work item in a service space that isn't a request; whether changing a note with `PUT /comment/{id}` keeps it internal, and whether Atlassian documents a property that marks a comment as internal; and `GET /wiki/api/v2/pages/{id}` and `GET /wiki/rest/api/search?cql=` with our token. Let `test-jira.sh` take paths under `/wiki/` too.
 
-- [ ] **Step 2: Write the failing tests.** `ServiceSpace` of plan 4 stays for every `AddComment` without `to_customer`, and for `EditComment` of a note unless step 1 shows it is safe.
+Found on the test site on 2026-12-25:
+
+- On a request, `POST /rest/api/3/issue/{id}/comment` makes a comment with `jsdPublic: true`, which the customer reads. The service API with `public: false` makes one with `jsdPublic: false`.
+- Jira stores a property `sd.public.comment` on an internal note. Sending that property to Jira's own API also made an internal note, but neither API description has it, so ADR 0002 rules it out.
+- `PUT /comment/{id}` on a note keeps it internal, with formatting. Changing a note is safe.
+- A work item in a service space isn't always a request. Those without a request type give a 404 from the service API. Jira's own API works there and says `jsdPublic: true`, but no customer sees the work item. Work items made through Jira's API never get a request type, so a clone isn't a request either.
+- A request has a value in the field with the schema `com.atlassian.servicedesk:vp-origin`. For the others the field is there and `null`.
+- Jira reads the text of a note as its old markup. A `\` before `* _ - + ^ ~ ? { } [ ] ! | # ( )` keeps those as they are. `h1.`, `bq.`, `:D` and a `\` itself need a character without width. Addresses stay as they are. Several empty lines become one.
+- `GET /wiki/api/v2/pages/{id}` gives the title, and a 404 for a page that isn't there. In the answers of the search, `content.title` is the plain title and the outer `title` is escaped for HTML. Short links (`/wiki/x/…`) hold no page id, so they stay an address.
+
+- [x] **Step 2: Write the failing tests.** `ServiceSpace` of plan 4 stays on a request for every `AddComment` without `to_customer`. A request type that Jirst can't read counts as a request.
 
 | Test | Asserts |
 |---|---|
-| `only_on_purpose` | `AddComment` to a request goes out only from "Reply to customer"; a flag, a clone and "Reply" there make an internal note |
-| `edit_a_note` | possible only if step 1 showed that it stays internal; otherwise "Edit in browser" |
+| `only_on_purpose` | `AddComment` to a request goes out only from "Reply to customer"; a flag, a comment on several and "Reply" there make an internal note. A clone isn't a request, so it gets normal comments, and internal notes stay behind |
+| `edit_a_note` | goes through `PUT /comment/{id}`, and stays internal |
 | `note_stays_inside` | `AddNote` only ever goes to `servicedeskapi` with `public: false`, also after "Try again", a restart and a lost connection |
-| `note_that_shows` | when the fake gives a note back with `jsdPublic: true`, Jirst says "The customer can see this note" at once |
-| `note_once` | notes take no properties: after a lost connection the same text, by you, internal, with an id that wasn't there before the first try, counts as arrived; "not there" counts only 2 minutes after the last try, also when Jira saves it a minute after a 504 |
+| `note_that_shows` | when the fake gives a note back with `jsdPublic: true`, Jirst says "The customer can see your note on AB-1" at once, until someone closes it |
+| `note_once` | notes take no properties: after a lost connection the same text, by you, with an id that wasn't there before the first try, counts as arrived, and Jirst warns when the customer can see it; "not there" counts only 2 minutes after the last try, also when Jira saves it a minute after a 504 |
 | `choose_first` | "Add internal note" and "Reply to customer" are two buttons, as in Jira, with nothing chosen beforehand; the field has another colour and a line that says who can read it |
 | `not_a_request` | on a work item that isn't a request there is one normal comment field |
 | `note_is_plain` | the editor has no formatting for a note, and says why |
@@ -536,6 +546,6 @@ pub trait Questions { /* as before */ fn page_title(&self, page: &str) -> Result
 | `link_a_page` | "Link Confluence page" searches by title and adds a web link; it is there only when the site has Confluence |
 | `other_sites_are_left_alone` | no request goes to any other host |
 
-- [ ] **Step 3: Build it, try it on Windows** as an agent, and look at the request as a customer in the browser after each kind of comment.
+- [x] **Step 3: Build it, try it on Windows** as an agent, and look at the request as a customer in the browser after each kind of comment. The test site has no customer account, so the service API's `public` was checked instead: false for notes, also after changing one, and true for replies.
 
-- [ ] **Step 4: Commit:** `feat: service comments and Confluence pages`. Set F037 and F063 to `done`.
+- [x] **Step 4: Commit:** `feat: service comments and Confluence pages`. Set F037 and F063 to `done`.

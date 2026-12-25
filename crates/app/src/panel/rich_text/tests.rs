@@ -74,6 +74,12 @@ impl<'a> Page<'a> {
                     })
                 })
             }),
+            title: Box::new(|url| {
+                (url == "https://example.com/7").then(|| Title {
+                    text: "AB-7 Rules".into(),
+                    status: Some(("Done".into(), "green")),
+                })
+            }),
             ..Around::default()
         };
         let window = cx.open_window(size(px(800.), px(2000.)), |window, cx| {
@@ -707,4 +713,23 @@ fn copy_without_a_source(cx: &mut TestAppContext) {
     assert!(!words.contains("Edit in browser"));
     let open = press_words(&mut page, "Open in browser");
     assert!(open == Some(Open::Browser(None)));
+}
+
+#[gpui_kit::test]
+fn title_for_an_address(cx: &mut TestAppContext) {
+    let url = "https://example.com/7";
+    let link = |text: &str| {
+        json!({"type": "paragraph", "content": [{"type": "text", "text": text,
+            "marks": [{"type": "link", "attrs": {"href": url}}]}]})
+    };
+    let card = json!({"type": "paragraph",
+        "content": [{"type": "inlineCard", "attrs": {"url": url}}]});
+    let mut page = Page::new(cx, json!([card, link(url), link("our rules")]));
+    let labels = page.window(|window, _| {
+        let all = window.find_all_by_role(Role::Link).into_iter();
+        let all = all.map(|it| it.label().unwrap_or_default().to_string());
+        all.collect::<Vec<_>>()
+    });
+    // Words that someone chose stay.
+    assert_eq!(labels, ["AB-7 Rules", "AB-7 Rules", "our rules"]);
 }

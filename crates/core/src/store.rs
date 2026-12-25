@@ -251,9 +251,12 @@ pub(crate) const MY_ID: &str = "me.id";
 pub(crate) const MY_NAME: &str = "me.name";
 /// How long a day and a week of work are on this site.
 pub(crate) const WORK_TIME: &str = "site.work_time";
+/// The start of the setting with the title of a page.
+const PAGE: &str = "page.";
 pub(crate) const TRACKS_TIME: &str = "site.tracks_time";
 pub(crate) const VOTES: &str = "site.votes";
 pub(crate) const WATCHES: &str = "site.watches";
+pub(crate) const CONFLUENCE: &str = "site.confluence";
 
 /// The key of the local copy. It lives in the keychain and never in debug output.
 #[derive(Clone, PartialEq, Eq)]
@@ -1157,6 +1160,26 @@ impl Store {
         Ok(self.setting(WATCHES)?.as_deref() != Some("false"))
     }
 
+    /// Whether this person can read pages in the Confluence of the site.
+    pub fn has_confluence(&self) -> Result<bool, StoreError> {
+        Ok(self.setting(CONFLUENCE)?.as_deref() == Some("true"))
+    }
+
+    /// The title of a page in Confluence, once someone asked for it.
+    pub fn page_title(&self, page: &str) -> Result<Option<String>, StoreError> {
+        let title = self.setting(&format!("{PAGE}{page}"))?;
+        Ok(title.filter(|title| !title.is_empty()))
+    }
+
+    /// `None` when this person can't read it.
+    pub(crate) fn save_page_title(
+        &mut self,
+        page: &str,
+        title: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.set_setting(&format!("{PAGE}{page}"), title.unwrap_or_default())
+    }
+
     /// The first day of the week on this site, once sync knows it.
     pub fn week_start(&self) -> Result<Option<Weekday>, StoreError> {
         Ok(self.setting(WEEK_START)?.and_then(|day| day.parse().ok()))
@@ -1963,7 +1986,10 @@ mod tests {
         assert_eq!(count(&store, "printer"), 1);
         // As in an old copy with a comment that still waits.
         let body = crate::adf::from_markdown("Extinguisher");
-        let comment = crate::edits::Change::AddComment { body };
+        let comment = crate::edits::Change::AddComment {
+            body,
+            to_customer: false,
+        };
         store.add_edit(1, comment, Utc::now()).unwrap();
         store.db.execute("DELETE FROM words", []).unwrap();
         store.add_words(&[1, 2]).unwrap();

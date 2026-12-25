@@ -77,6 +77,7 @@ pub type TickFn = dyn Fn(usize, &mut Window, &mut App);
 type PictureFn = dyn Fn(&Media, &App) -> Picture;
 type AttachmentFn = dyn Fn(&str) -> Option<String>;
 type SyncedFn = dyn Fn(&str) -> Option<Rc<Source>>;
+type TitleFn = dyn Fn(&str) -> Option<Title>;
 
 /// The work item that has the content of a synced block.
 pub struct Source {
@@ -85,6 +86,14 @@ pub struct Source {
     pub url: Option<SharedString>,
     pub document: Value,
     pub blocks: Rc<[Block]>,
+}
+
+/// What to show instead of the address of something on this site.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Title {
+    pub text: String,
+    /// Of a work item: its name, and its colour as Jira calls it.
+    pub status: Option<(String, &'static str)>,
 }
 
 /// What rich text needs from the screen it is on.
@@ -97,6 +106,8 @@ pub struct Around {
     pub attachment: Box<AttachmentFn>,
     /// The source of a copy of a synced block, by the id in the copy. Called for every frame.
     pub synced: Box<SyncedFn>,
+    /// The title behind an address, as far as Jirst has it. Called for every frame.
+    pub title: Box<TitleFn>,
     /// Whether [`Open::Browser`] can open the work item itself: not in a form without one, and not
     /// when Jira doesn't have it yet.
     pub has_page: cell::Cell<bool>,
@@ -110,6 +121,7 @@ impl Default for Around {
             open: Rc::new(|_, _, _| ()),
             attachment: Box::new(|_| None),
             synced: Box::new(|_| None),
+            title: Box::new(|_| None),
             has_page: cell::Cell::new(false),
         }
     }
@@ -695,8 +707,50 @@ impl Draw<'_> {
     }
 
     fn text(&mut self, inlines: &[Inline]) -> Line {
-        let words = Words::new(inlines, self.cx);
+        let named = self.with_titles(inlines);
+        let words = Words::new(named.as_deref().unwrap_or(inlines), self.cx);
         self.line(words)
+    }
+
+    /// The same with a title in the place of an address. `None` when there is none. Words that
+    /// someone gave a link stay.
+    fn with_titles(&self, inlines: &[Inline]) -> Option<Vec<Inline>> {
+        let title = |inline: &Inline| {
+            let url = match inline {
+                Inline::Link { url } => url,
+                Inline::Text { text, marks } => marks.link.as_ref().filter(|url| *url == text)?,
+                _ => return None,
+            };
+            Some(((self.around.title)(url)?, url.clone()))
+        };
+        let titles: Vec<_> = inlines.iter().map(title).collect();
+        if titles.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut all = Vec::new();
+        for (inline, title) in inlines.iter().zip(titles) {
+            let Some((title, url)) = title else {
+                all.push(inline.clone());
+                continue;
+            };
+            let marks = Marks {
+                link: Some(url),
+                ..Marks::default()
+            };
+            let text = title.text;
+            all.push(Inline::Text { text, marks });
+            if let Some((text, colour)) = title.status {
+                all.push(Inline::Text {
+                    text: "  ".into(),
+                    marks: Marks::default(),
+                });
+                all.push(Inline::Status {
+                    text,
+                    colour: colour.into(),
+                });
+            }
+        }
+        Some(all)
     }
 
     fn block(&mut self, block: &Block, depth: usize) -> AnyElement {

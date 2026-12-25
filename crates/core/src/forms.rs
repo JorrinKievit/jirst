@@ -163,6 +163,8 @@ pub(crate) enum Learned {
     /// Of one work item, as Jira gives them, and when we asked.
     WebLinks(u64, Vec<Value>, Instant),
     History(u64, Vec<Event>),
+    /// The title of a page in Confluence. `None` when this person can't read it.
+    Page(String, Option<String>),
 }
 
 /// When Jira gave the classification levels, and those.
@@ -547,6 +549,9 @@ impl Syncer {
                 }
                 Learned::History(item, all) => {
                     self.store.save_history(item, &all, Utc::now())?;
+                }
+                Learned::Page(page, title) => {
+                    self.store.save_page_title(&page, title.as_deref())?;
                 }
             }
         }

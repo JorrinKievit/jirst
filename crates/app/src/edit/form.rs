@@ -27,6 +27,7 @@ use jirst_core::{
     facts::Named,
     jql::Names,
     model::WorkItem,
+    service,
 };
 use serde_json::{Value, json};
 
@@ -70,7 +71,7 @@ const MIXED: &str = "These work items have different values now. What you fill i
 #[derive(Clone, Default)]
 struct Typed {
     form: Option<Value>,
-    comment: Option<Value>,
+    comment: Option<Change>,
 }
 
 /// A form that several work items need for the same move.
@@ -98,7 +99,7 @@ pub struct MoveForm {
     blocked: Vec<String>,
     /// The others that it can't fill in.
     left_out: Vec<String>,
-    /// Not for a service space, because the customer would see it.
+    /// Not when Jirst doesn't know who would read it.
     comment: Option<Entity<CommentEditor>>,
     /// It moves the work item to another status.
     is_move: bool,
@@ -255,12 +256,10 @@ impl Shell {
     }
 
     /// The comment that goes with a move.
-    fn comment_with(&self, id: i64) -> Option<Value> {
+    fn comment_with(&self, id: i64) -> Option<Change> {
         let mut edits = self.editing.edits.iter();
-        edits.find_map(|edit| match &edit.change {
-            Change::AddComment { body } if edit.after.contains(&id) => Some(body.clone()),
-            _ => None,
-        })
+        let found = edits.find(|it| it.change.is_new_comment() && it.after.contains(&id));
+        found.map(|edit| edit.change.clone())
     }
 
     /// For the fields of a form about this work item, with what the local copy knows about them.
@@ -283,10 +282,28 @@ impl Shell {
         })
     }
 
-    pub(crate) fn is_service_space(&self, key: &str) -> bool {
-        let space = self.spaces().iter().find(|it| it.json["key"] == *key);
-        // One we don't know can be a service space.
-        space.is_none_or(|it| it.json["projectTypeKey"] == "service_desk")
+    /// Whether a customer reads the comments on this. `None` when Jirst doesn't know.
+    pub(crate) fn is_request(&self, item: &WorkItem) -> Option<bool> {
+        self.copy.store.borrow().as_ref()?.is_request(item).ok()?
+    }
+
+    /// The same comment, for whoever reads it on this work item. It never goes to a customer
+    /// unless someone chose that. `None` when Jirst doesn't know who would read it.
+    pub(crate) fn comment_for(&self, item: &WorkItem, comment: &Change) -> Option<Change> {
+        let is_request = self.is_request(item)?;
+        Some(match comment {
+            Change::AddComment {
+                body,
+                to_customer: false,
+            } if is_request => Change::AddNote {
+                text: service::as_text(body),
+            },
+            Change::AddNote { text } if !is_request => Change::AddComment {
+                body: service::as_document(text),
+                to_customer: false,
+            },
+            comment => comment.clone(),
+        })
     }
 
     #[allow(
@@ -309,7 +326,11 @@ impl Shell {
         let Some((item, now)) = found else { return };
         // The comment of an edit that waits is an edit of its own already.
         let has_comment = edit.is_some() && typed.comment.is_some();
-        let takes_comment = !has_comment && !self.is_service_space(&now.space_key);
+        // Any of them can be a request, and then someone has to choose who reads the comment.
+        let is_request = items.iter().try_fold(false, |any, item| {
+            Some(any | self.is_request(&self.item(*item)?)?)
+        });
+        let takes_comment = !has_comment && is_request.is_some();
         let change = self.move_change(item, &transition, None);
         let is_move = matches!(change, Some(Change::Status { .. }));
         let shell = cx.weak_entity();
@@ -327,7 +348,8 @@ impl Shell {
         let view = cx.new(|cx| {
             let comment = takes_comment.then(|| {
                 let body = typed.comment.clone();
-                cx.new(|cx| CommentEditor::new(about, Purpose::Move { body }, window, cx))
+                let purpose = Purpose::Move { body };
+                cx.new(|cx| CommentEditor::new(about, is_request, purpose, window, cx))
             });
             let mut form = MoveForm {
                 shell,
@@ -589,7 +611,12 @@ impl MoveForm {
         if let Some(wrong) = first_wrong {
             return wrong.focus_handle(cx).focus(window, cx);
         }
-        let comment = self.comment.as_ref().and_then(|it| it.read(cx).body(cx));
+        if let Some(comment) = &self.comment
+            && comment.update(cx, |it, cx| it.needs_choice(window, cx))
+        {
+            return;
+        }
+        let comment = self.comment.as_ref().and_then(|it| it.read(cx).comment(cx));
         let shell = self.shell.clone();
         let (item, then) = (self.first(), self.then);
         let save = |shell: &mut Shell, cx: &mut Context<Shell>| match &self.edit {
@@ -639,12 +666,12 @@ impl Shell {
         &mut self,
         edit: &Edit,
         answers: Value,
-        comment: Option<Value>,
+        comment: Option<Change>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if let Some(body) = comment {
+        if let Some(comment) = comment {
             let saved = match self.copy.store.borrow_mut().as_mut() {
-                Some(store) => store.add_after(edit.id, Change::AddComment { body }, Utc::now()),
+                Some(store) => store.add_after(edit.id, comment, Utc::now()),
                 None => return Err("Jirst is closing".into()),
             };
             saved.map_err(|error| error.to_string())?;

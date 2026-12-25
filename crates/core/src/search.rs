@@ -753,6 +753,7 @@ mod tests {
 
         let comment = Change::AddComment {
             body: adf::from_markdown("Waiting for the supplier"),
+            to_customer: false,
         };
         store.add_edit(1, comment, Utc::now()).unwrap();
         assert_eq!(hits(&store, "supplier"), [(1, FoundIn::Comments)]);

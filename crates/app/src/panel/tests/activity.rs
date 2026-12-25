@@ -457,7 +457,7 @@ fn reply(cx: &mut TestAppContext) {
     assert!(is_on_screen(&mut app, "reply-in-browser"));
     type_text(&mut app, "Yes");
     press(&mut app, "ctrl-enter");
-    let Change::AddComment { body } = change(&mut app) else {
+    let Change::AddComment { body, .. } = change(&mut app) else {
         panic!()
     };
     assert_eq!(adf::plain(&body), "@Kim Yes");
@@ -483,10 +483,22 @@ fn reply_to_a_customer(cx: &mut TestAppContext) {
     });
     app.sync_says(SyncEvent::ReferencesChanged);
     allow(&mut app, May::everything());
-    assert!(is_on_screen(&mut app, "reply-1-in-browser"));
-    for id in ["reply-comment-1", "change-comment-1", "delete-comment-1"] {
-        assert!(!is_on_screen(&mut app, id), "{id}");
-    }
+    app.click("reply-comment-1");
+    // The customer only reads it when someone chooses that.
+    assert!(is_on_screen(&mut app, "note-field"));
+    type_text(&mut app, "Yes");
+    let panel = panel(&mut app);
+    let text = |app: &mut TestApp| {
+        app.window(|_, _| {});
+        app.cx.read(|cx| panel.read(cx).written(None, cx)).unwrap()
+    };
+    let written = text(&mut app);
+    assert!(written.ends_with("Yes"), "{written}");
+    app.click("other-readers");
+    // Each has its own text.
+    assert_eq!(text(&mut app), "");
+    app.click("other-readers");
+    assert_eq!(text(&mut app), written);
 }
 
 #[gpui_kit::test]
@@ -782,4 +794,38 @@ fn change_more_than_was_left(cx: &mut TestAppContext) {
         press(&mut app, "escape");
         app.click("ok");
     }
+}
+
+/// Links into the site show what they go to, and Jirst asks nothing about other sites.
+#[gpui_kit::test]
+fn titles(cx: &mut TestAppContext) {
+    let site = crate::testing::session().credentials.site.to_string();
+    let page = format!("{site}/wiki/spaces/HR/pages/7");
+    let other = "https://other.atlassian.net/wiki/spaces/HR/pages/8";
+    let item_url = format!("{site}/browse/AB-1");
+    let about = |url: &str| comment(1, json!({"body": adf::from_markdown(url)}));
+    let fields = comments(vec![about(&page), about(other), about(&item_url)]);
+    let mut app = start(cx, settings("10"), vec![item(1, TO_DO, fields)]);
+    let fake = jira(&mut app);
+    let known = ("7".to_string(), "Rules & prices".to_string());
+    fake.titles.lock().unwrap().extend([known]);
+    app.click("card-AB-1");
+    let title = |app: &mut TestApp, url: &str| {
+        let panel = panel(app);
+        app.window(|_, _| {});
+        app.cx.read(|cx| {
+            let around = panel.read(cx).open.as_ref()?.around.clone();
+            (around.title)(url)
+        })
+    };
+    assert_eq!(title(&mut app, &page), None);
+    app.wait(REST);
+    assert_eq!(title(&mut app, &page).unwrap().text, "Rules & prices");
+    assert_eq!(title(&mut app, other), None);
+    let own = title(&mut app, &item_url).unwrap();
+    assert!(
+        own.text.starts_with("AB-1") && own.status.is_some(),
+        "{own:?}"
+    );
+    assert_eq!(*fake.asked_pages.lock().unwrap(), ["7"]);
 }

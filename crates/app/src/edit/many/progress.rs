@@ -60,7 +60,7 @@ fn about(change: &Change) -> String {
         Change::Status { .. } | Change::Action { .. } => "Status".into(),
         Change::Assignee { .. } => "Assignee".into(),
         Change::Rank { .. } => "Order".into(),
-        Change::AddComment { .. } => "Comment".into(),
+        Change::AddComment { .. } | Change::AddNote { .. } => "Comment".into(),
         Change::Watch { .. } => "Watchers".into(),
         Change::Field { name, .. } | Change::Items { name, .. } => name.clone(),
         change => change.words(),
@@ -340,9 +340,8 @@ impl Shell {
     fn ask_discard_rest(&mut self, at: i64, window: &mut Window, cx: &mut Context<Self>) {
         let edits = self.batch(at);
         let mut rest = edits.iter().filter(|edit| can_discard(edit));
-        let is_written = rest.any(|edit| {
-            matches!(edit.change, Change::AddComment { .. }) || edit.change.is_filled_in()
-        });
+        let is_written =
+            rest.any(|edit| edit.change.is_new_comment() || edit.change.is_filled_in());
         if !is_written {
             return self.discard_rest(at, window, cx);
         }

@@ -76,7 +76,7 @@ fn field(app: &mut TestApp, id: Option<&str>) -> String {
 
 fn said(app: &mut TestApp) -> Vec<String> {
     let all = edits(app).into_iter().filter_map(|edit| match edit.change {
-        Change::AddComment { body } => Some(adf::plain(&body)),
+        Change::AddComment { body, .. } => Some(adf::plain(&body)),
         _ => None,
     });
     all.collect()
@@ -360,7 +360,7 @@ fn draft_in_markdown(cx: &mut TestAppContext) {
     app.click("card-AB-1");
     write(&mut app);
     press(&mut app, "ctrl-enter");
-    let Change::AddComment { body } = &edits(&mut app)[0].change else {
+    let Change::AddComment { body, .. } = &edits(&mut app)[0].change else {
         panic!()
     };
     assert!(adf::same(body, &text("Still **bold**")), "{body}");
@@ -430,7 +430,7 @@ fn mention(cx: &mut TestAppContext) {
     press(&mut app, "ctrl-z");
     assert_eq!(field(&mut app, None), expected);
     press(&mut app, "ctrl-enter");
-    let Change::AddComment { body } = &edits(&mut app)[0].change else {
+    let Change::AddComment { body, .. } = &edits(&mut app)[0].change else {
         panic!()
     };
     assert!(body.to_string().contains(r#""id":"kit""#), "{body}");
@@ -465,7 +465,7 @@ fn edit_own_comment(cx: &mut TestAppContext) {
     app.click("save-comment");
     assert!(!is_on_screen(&mut app, "save-comment"));
     let edits = edits(&mut app);
-    let Change::EditComment { id, from, to } = &edits[0].change else {
+    let Change::EditComment { id, from, to, .. } = &edits[0].change else {
         panic!("{:?}", edits[0])
     };
     assert_eq!(id, "5");
@@ -521,23 +521,294 @@ fn delete_asks_first(cx: &mut TestAppContext) {
     assert!(is_on_screen(&mut app, "comment-5"));
 }
 
+/// Work item 1 is a request, with these comments.
+fn request(cx: &mut TestAppContext, comments: Vec<Value>) -> TestApp<'_> {
+    let mut app = with_comments(cx, vec![]);
+    let fields = json!({"status": status(TO_DO).json, "comment": {"comments": comments},
+        REQUEST: {"requestType": {"id": "1"}}});
+    let mut item = item(1, TO_DO, fields);
+    item.updated = Utc::now() + TimeDelta::seconds(9);
+    store(&mut app, |store| store.save_work_items(&[item]).unwrap());
+    super::service_space(&mut app);
+    news(&mut app, changed(&[1]));
+    app
+}
+
+fn notes(app: &mut TestApp) -> Vec<String> {
+    let all = edits(app).into_iter().filter_map(|edit| match edit.change {
+        Change::AddNote { text } => Some(text),
+        _ => None,
+    });
+    all.collect()
+}
+
+/// In a note the mention is text, and what someone types comes after it.
 #[gpui_kit::test]
-fn service_space(cx: &mut TestAppContext) {
+fn mention_in_a_note(cx: &mut TestAppContext) {
+    let mut app = request(cx, vec![comment("5", "kim", text("Broken"))]);
+    app.click("reply-comment-5");
+    type_text(&mut app, "Yes");
+    press(&mut app, "ctrl-enter");
+    assert_eq!(notes(&mut app), ["@Someone Yes"]);
+}
+
+/// Nobody writes to a customer by mistake: there is no field before someone chose.
+#[gpui_kit::test]
+fn choose_first(cx: &mut TestAppContext) {
+    let mut app = request(cx, vec![]);
+    write(&mut app);
+    type_text(&mut app, "Lost");
+    press(&mut app, "ctrl-enter");
+    assert!(edits(&mut app).is_empty());
+    assert!(!is_on_screen(&mut app, "save-comment"));
+    app.click("reply-to-customer");
+    assert!(has_label(&mut app, "The customer can read this."));
+    type_text(&mut app, "Hello");
+    app.click("save-comment");
+    let all = edits(&mut app);
+    assert!(matches!(
+        &all[0].change,
+        Change::AddComment {
+            to_customer: true,
+            ..
+        }
+    ));
+    // The next one can be for someone else.
+    assert!(is_on_screen(&mut app, "add-note"));
+}
+
+/// Jira takes only text for a note, so what someone types stays as it is.
+#[gpui_kit::test]
+fn note_is_plain(cx: &mut TestAppContext) {
+    let mut app = request(cx, vec![]);
+    // The keyboard is on the first button.
+    write(&mut app);
+    press(&mut app, "enter");
+    assert!(is_on_screen(&mut app, "note-field") && is_on_screen(&mut app, "why-plain"));
+    type_text(&mut app, "Not **our** fault");
+    press(&mut app, "ctrl-enter");
+    assert_eq!(notes(&mut app), ["Not **our** fault"]);
+    // Tab goes on instead of indenting.
+    app.click("add-note");
+    type_text(&mut app, "One");
+    press(&mut app, "tab");
+    press(&mut app, "enter");
+    assert_eq!(notes(&mut app), ["Not **our** fault", "One"]);
+    assert!(said(&mut app).is_empty());
+    assert!(is_on_screen(&mut app, "add-note"));
+}
+
+/// What someone wrote for the team never ends up in a reply to the customer.
+#[gpui_kit::test]
+fn drafts_stay_apart(cx: &mut TestAppContext) {
+    let mut app = request(cx, vec![]);
+    write(&mut app);
+    app.click("add-note");
+    type_text(&mut app, "Secret");
+    app.click("card-AB-2");
+    app.click("card-AB-1");
+    assert!(has_label(&mut app, "Continue internal note"));
+    app.click("reply-to-customer");
+    assert_eq!(field(&mut app, None), "");
+    app.click("cancel-new-comment");
+    app.click("add-note");
+    assert_eq!(field(&mut app, None), "Secret");
+}
+
+/// Sync can tell that it is a request while someone writes.
+#[gpui_kit::test]
+fn becomes_a_request(cx: &mut TestAppContext) {
+    let mut app = with_comments(cx, vec![]);
+    write(&mut app);
+    type_text(&mut app, "For us");
+    let fields = json!({"status": status(TO_DO).json, REQUEST: {"requestType": {"id": "1"}}});
+    let mut now = item(1, TO_DO, fields);
+    now.updated = Utc::now() + TimeDelta::seconds(9);
+    store(&mut app, |store| store.save_work_items(&[now]).unwrap());
+    super::service_space(&mut app);
+    news(&mut app, changed(&[1]));
+    press(&mut app, "ctrl-enter");
+    assert!(edits(&mut app).is_empty());
+    assert!(!is_on_screen(&mut app, "save-comment"));
+    assert!(is_on_screen(&mut app, "became-request"));
+    app.click("reply-to-customer");
+    assert_eq!(field(&mut app, None), "For us");
+}
+
+#[gpui_kit::test]
+fn change_on_a_request(cx: &mut TestAppContext) {
+    let mut note = comment("6", ME, text("Two"));
+    note["jsdPublic"] = json!(false);
+    let mut app = request(cx, vec![comment("5", ME, text("One")), note]);
+    for (id, public) in [("5", true), ("6", false)] {
+        app.click(format!("change-comment-{id}"));
+        type_text(&mut app, "!");
+        press(&mut app, "ctrl-enter");
+        let last = edits(&mut app).pop().unwrap();
+        let Change::EditComment { to_customer, .. } = last.change else {
+            panic!("{last:?}")
+        };
+        assert_eq!(to_customer, public);
+    }
+}
+
+/// It was for the team when someone started to change it.
+#[gpui_kit::test]
+fn change_becomes_public(cx: &mut TestAppContext) {
+    let mut app = with_comments(cx, vec![comment("5", ME, text("One"))]);
+    app.click("change-comment-5");
+    type_text(&mut app, "!");
+    let fields = json!({"status": status(TO_DO).json, REQUEST: {"requestType": {"id": "1"}},
+        "comment": {"comments": [comment("5", ME, text("One"))]}});
+    let mut now = item(1, TO_DO, fields);
+    now.updated = Utc::now() + TimeDelta::seconds(9);
+    store(&mut app, |store| store.save_work_items(&[now]).unwrap());
+    super::service_space(&mut app);
+    news(&mut app, changed(&[1]));
+    // Going away doesn't count as knowing it.
+    app.click("card-AB-2");
+    app.click("card-AB-1");
+    app.click("save-comment");
+    assert!(edits(&mut app).is_empty());
+    assert!(is_on_screen(&mut app, "comment-problem"));
+    app.click("save-comment");
+    assert_eq!(edits(&mut app).len(), 1);
+}
+
+/// A reply that should have been a note goes along, and doesn't stay behind as a reply.
+#[gpui_kit::test]
+fn reply_becomes_a_note(cx: &mut TestAppContext) {
+    let mut app = request(cx, vec![]);
+    write(&mut app);
+    app.click("reply-to-customer");
+    type_text(&mut app, "For us");
+    app.click("other-readers");
+    press(&mut app, "ctrl-enter");
+    assert_eq!(notes(&mut app), ["For us"]);
+    app.click("reply-to-customer");
+    assert_eq!(field(&mut app, None), "");
+
+    // Unless someone went on with the reply.
+    type_text(&mut app, "A");
+    app.click("other-readers");
+    type_text(&mut app, "x");
+    app.click("other-readers");
+    type_text(&mut app, "B");
+    app.click("other-readers");
+    press(&mut app, "ctrl-enter");
+    assert_eq!(notes(&mut app), ["For us", "Ax"]);
+    app.click("reply-to-customer");
+    assert_eq!(field(&mut app, None), "AB");
+}
+
+/// A note next to it leaves a reply alone, also after a restart.
+#[gpui_kit::test]
+fn note_next_to_a_reply(cx: &mut TestAppContext) {
+    let mut app = request(cx, vec![comment("5", "kim", text("Broken"))]);
+    app.click("reply-to-customer");
+    type_text(&mut app, "Dear customer");
+    app.click("reply-comment-5");
+    type_text(&mut app, "Hm");
+    press(&mut app, "ctrl-enter");
+    assert_eq!(notes(&mut app), ["@Someone Hm"]);
+    app.click("card-AB-2");
+    app.click("card-AB-1");
+    app.click("add-note");
+    assert_eq!(field(&mut app, None), "");
+    type_text(&mut app, "Two");
+    press(&mut app, "ctrl-enter");
+    assert!(has_label(&mut app, "Continue reply to customer"));
+    app.click("reply-to-customer");
+    assert_eq!(field(&mut app, None), "Dear customer");
+}
+
+/// A draft for the team is no reply, also when it became a request in the meantime.
+#[gpui_kit::test]
+fn old_draft(cx: &mut TestAppContext) {
+    let mut app = request(cx, vec![]);
+    app.click("card-AB-2");
+    store(&mut app, |store| {
+        let draft = Draft::Document(text("For us"));
+        store.set_draft(1, "comment", Some(&draft)).unwrap();
+    });
+    app.click("card-AB-1");
+    assert!(is_on_screen(&mut app, "became-request"));
+    app.click("add-note");
+    assert_eq!(field(&mut app, None), "For us");
+}
+
+/// In a service space, but no customer asked for it.
+#[gpui_kit::test]
+fn not_a_request(cx: &mut TestAppContext) {
+    let mut app = with_comments(cx, vec![]);
+    super::service_space(&mut app);
+    write(&mut app);
+    assert!(!is_on_screen(&mut app, "add-note"));
+    type_text(&mut app, "Hello");
+    press(&mut app, "ctrl-enter");
+    assert_eq!(said(&mut app), ["Hello"]);
+}
+
+#[gpui_kit::test]
+fn note_that_shows(cx: &mut TestAppContext) {
+    let mut app = request(cx, vec![]);
+    app.sync_says(SyncEvent::NoteShows { key: "AB-1".into() });
+    let said = app
+        .shell()
+        .read_with(app.cx, |it, _| it.editing.said.borrow().clone());
+    assert_eq!(said, ["The customer can see your note on AB-1"]);
+}
+
+/// Without the kind of space, nobody knows who would read it.
+#[gpui_kit::test]
+fn unknown_space(cx: &mut TestAppContext) {
     let mut app = with_comments(cx, vec![comment("5", ME, text("One"))]);
     store(&mut app, |store| {
-        let space = Reference {
-            kind: RefKind::Space,
-            id: "1".into(),
-            name: "Alpha".into(),
-            json: json!({"id": "1", "key": "AB", "projectTypeKey": "service_desk"}),
-        };
-        store.replace_references(RefKind::Space, &[space]).unwrap();
+        store.replace_references(RefKind::Space, &[]).unwrap()
     });
     app.sync_says(SyncEvent::ReferencesChanged);
     assert!(is_on_screen(&mut app, "comment-in-browser"));
     for id in ["write-comment", "change-comment-5", "delete-comment-5"] {
         assert!(!is_on_screen(&mut app, id), "{id}");
     }
+}
+
+fn pages() -> Vec<jirst_core::ask::Page> {
+    let page = |id: &str, title: &str| jirst_core::ask::Page {
+        id: id.into(),
+        title: title.into(),
+        space: "Docs".into(),
+        url: format!("https://example.atlassian.net/wiki/spaces/DOC/pages/{id}"),
+    };
+    vec![page("7", "Quote rules"), page("8", "Prices")]
+}
+
+#[gpui_kit::test]
+fn link_a_page(cx: &mut TestAppContext) {
+    let mut app = with_comments(cx, vec![]);
+    assert!(!is_on_screen(&mut app, "add-page"));
+    store(&mut app, |store| {
+        store.set_setting("site.confluence", "true").unwrap()
+    });
+    news(&mut app, changed(&[1]));
+    jira(
+        &mut app,
+        Fake {
+            confluence: Mutex::new(Some(pages())),
+            ..Fake::default()
+        },
+    );
+    app.click("add-page");
+    app.wait(REST);
+    assert!(has_label(&mut app, "Quote rules, in Docs"));
+    type_text(&mut app, "pri");
+    app.wait(REST);
+    press(&mut app, "enter");
+    let all = edits(&mut app);
+    assert!(
+        matches!(&all[0].change, Change::WebLink { id: None, url, title }
+        if title == "Prices" && url.ends_with("/pages/8"))
+    );
 }
 
 /// `M` opens the work item of the selected card with the keyboard in the field, and scrolls there.

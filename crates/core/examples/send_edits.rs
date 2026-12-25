@@ -613,7 +613,13 @@ impl Run {
         };
         let body = text(vec![shot(0, "one.png"), shot(1, "two.png")]);
         let steps = vec![
-            step(self.id, Change::AddComment { body }),
+            step(
+                self.id,
+                Change::AddComment {
+                    body,
+                    to_customer: false,
+                },
+            ),
             step(self.id, add("one.png", PIXEL, Some(&marks[0]))?),
             step(self.id, add("two.png", PIXEL, Some(&marks[1]))?),
         ];
@@ -732,6 +738,7 @@ impl Run {
                 from: comment["body"].clone(),
                 // Another text than the last time, or there is nothing to send.
                 to: from_markdown(&format!("B16 edited at {}", Utc::now())),
+                to_customer: false,
             })?;
             self.send("edit a comment", 0)?;
             let after = self.jira_comments()?;
@@ -798,7 +805,10 @@ impl Run {
 
         let back = self.find_move(|it| !it.has_form)?;
         let change = self.move_to(&back, None)?;
-        let comment = Some(from_markdown("B16 with a move"));
+        let comment = Some(Change::AddComment {
+            body: from_markdown("B16 with a move"),
+            to_customer: false,
+        });
         self.app.add_move(self.id, change, comment, Utc::now())?;
         self.send("a move with a comment", 0)?;
         self.delete_newest()
@@ -908,6 +918,7 @@ impl Run {
 fn say(text: &str) -> Change {
     Change::AddComment {
         body: from_markdown(text),
+        to_customer: false,
     }
 }
 

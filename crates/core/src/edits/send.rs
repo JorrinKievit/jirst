@@ -10,14 +10,14 @@ use super::{
     Change, Edit, EditState, Left, StatusRef, Transition, epics,
     fields::{self, TIME, parent_of_subtask},
     is_new, lifecycle, links, people,
-    stored::{SERVICE_SPACE, STILL_WORKING},
+    stored::STILL_WORKING,
     time,
 };
 use crate::{
     adf,
     api::{ApiError, messages},
     board::BoardKind,
-    facts,
+    facts, service,
     store::StoreError,
     sync::{SyncError, SyncEvent, Syncer, or_stop},
 };
@@ -32,6 +32,8 @@ const ENTRY_GONE: &str = "This logged time is gone, or you can't see it any more
 const LINK_GONE: &str = "This web link is gone";
 const NO_LONGER_ALLOWED: &str = "Jira doesn't allow this move any more";
 const FOR_THE_CUSTOMER: &str = "Jira would show this comment to the customer";
+const NO_REQUEST: &str =
+    "This isn't a request from a customer any more, so Jira has no internal notes for it";
 const NOT_NEEDED: &str = "It already has this status, so what you filled in wasn't sent";
 
 /// What to do with an edit after a look at the value in Jira.
@@ -383,10 +385,25 @@ impl Syncer {
         self.check_stop()?;
         self.store.trying_edit(edit.id, now())?;
         match self.client.change(method, path, body.as_ref()) {
-            Ok(answer) => Ok(match lifecycle::nothing_done(&answer) {
-                Some(reason) => refuse(reason),
-                None => Next::Arrived,
-            }),
+            Ok(answer) => {
+                // Both names, because the two parts of Jira each have their own.
+                let shows = answer["public"] == true || answer["jsdPublic"] == true;
+                let is_for_us = match edit.change {
+                    Change::AddNote { .. } => true,
+                    Change::EditComment { to_customer, .. } => {
+                        !to_customer && self.store.is_known_request(edit.item)?
+                    }
+                    _ => false,
+                };
+                if shows && is_for_us {
+                    let key = edit.key.clone();
+                    self.send(SyncEvent::NoteShows { key });
+                }
+                Ok(match lifecycle::nothing_done(&answer) {
+                    Some(reason) => refuse(reason),
+                    None => Next::Arrived,
+                })
+            }
             Err(failed) => {
                 let is_gone = matches!(failed.error, ApiError::Refused { status: 404, .. });
                 let removes = matches!(
@@ -416,11 +433,12 @@ impl Syncer {
         let path = format!("/rest/api/3/issue/{}", edit.item);
         let may_have_arrived = edit.may_have_arrived;
         let filled_in = edit.change.is_filled_in();
-        if let Change::AddComment { .. } | Change::LogTime(_) = edit.change
+        if let Change::AddComment { .. } | Change::AddNote { .. } | Change::LogTime(_) = edit.change
             && may_have_arrived
         {
-            let is_there = match edit.change {
+            let is_there = match &edit.change {
                 Change::LogTime(_) => self.has_entry(edit, &path)?,
+                Change::AddNote { text } => self.has_note(edit, text, &path)?,
                 _ => self.has_comment(edit, &path)?,
             };
             if is_there {
@@ -432,16 +450,13 @@ impl Syncer {
                 return Ok(Next::LookAgain);
             }
         }
-        if let Change::AddComment { .. } | Change::EditComment { .. } = edit.change {
-            // Someone can have moved it since the comment was written.
-            let item = self.client.get(&path, &[("fields", "project")])?;
-            match item["fields"]["project"]["projectTypeKey"].as_str() {
-                Some(SERVICE_SPACE) => return Ok(refuse(FOR_THE_CUSTOMER)),
-                Some(_) => {}
-                // Rather later than to a customer.
-                None => return Err(ApiError::Unexpected("a space without a type".into()).into()),
+        // Someone can have moved it since the comment was written.
+        let is_request = match edit.change {
+            Change::AddComment { .. } | Change::AddNote { .. } | Change::EditComment { .. } => {
+                self.is_request(&path)?
             }
-        }
+            _ => false,
+        };
         Ok(match &mut edit.change {
             Change::Status {
                 from,
@@ -503,12 +518,36 @@ impl Syncer {
                 let body = json!({"accountId": id(to)});
                 Next::Send(Method::PUT, format!("{path}/assignee"), Some(body))
             }
-            Change::AddComment { body } => {
+            Change::AddComment {
+                to_customer: false, ..
+            } if is_request => refuse(FOR_THE_CUSTOMER),
+            Change::AddNote { .. } if !is_request => refuse(NO_REQUEST),
+            // Never through the address for other comments: that shows it to the customer.
+            Change::AddNote { text } => {
+                if edit.there.is_none() {
+                    let there: Vec<String> = self
+                        .own_comments(&path)?
+                        .iter()
+                        .filter_map(|it| it["id"].as_str().map(String::from))
+                        .collect();
+                    self.store.set_there(edit.id, &there)?;
+                    edit.there = Some(there);
+                }
+                let path = format!("/rest/servicedeskapi/request/{}/comment", edit.item);
+                let body = json!({"body": service::as_markup(text), "public": false});
+                Next::Send(Method::POST, path, Some(body))
+            }
+            Change::AddComment { body, .. } => {
                 let marker = json!([{"key": MARKER, "value": {"id": edit.marker}}]);
                 let body = json!({"body": body, "properties": marker});
                 Next::Send(Method::POST, format!("{path}/comment"), Some(body))
             }
-            Change::EditComment { id, from, to } => {
+            Change::EditComment {
+                id,
+                from,
+                to,
+                to_customer,
+            } => {
                 let path = format!("{path}/comment/{id}");
                 let Some(comment) = self.part_in_jira(edit.item, &path)? else {
                     return Ok(refuse(COMMENT_GONE));
@@ -520,6 +559,9 @@ impl Syncer {
                 if !adf::same(theirs, from) {
                     let theirs = theirs.clone();
                     return Ok(Next::Stop(EditState::Conflict { theirs }));
+                }
+                if is_request && !*to_customer && comment["jsdPublic"] != false {
+                    return Ok(refuse(FOR_THE_CUSTOMER));
                 }
                 let mut body = json!({"body": to});
                 // A reply follows the comment it belongs to, and Jira doesn't take one for it.
@@ -771,6 +813,47 @@ impl Syncer {
             .filter_map(|entry| entry["properties"].as_array())
             .flatten();
         Ok(properties.any(|it| it["key"] == MARKER && it["value"]["id"] == *edit.marker))
+    }
+
+    /// Whether a customer reads the comments on this. In doubt it does, so nothing goes to one by
+    /// mistake.
+    fn is_request(&self, path: &str) -> Result<bool, SyncError> {
+        let field = self.store.request_field()?;
+        let fields = match &field {
+            Some(field) => format!("project,{field}"),
+            None => "project".into(),
+        };
+        let item = self.client.get(path, &[("fields", &fields)])?;
+        let is_request = service::is_request_in_jira(&item, field.as_deref());
+        // Rather later than to a customer.
+        is_request.ok_or_else(|| ApiError::Unexpected("a space without a type".into()).into())
+    }
+
+    /// The comments that this person wrote, as Jira has them.
+    fn own_comments(&self, path: &str) -> Result<Vec<Value>, SyncError> {
+        let path = format!("{path}/comment");
+        let mut all = self.client.pages(&path, "comments", COMMENTS, &[])?;
+        all.retain(|it| it["author"]["accountId"] == *self.account.account_id);
+        Ok(all)
+    }
+
+    /// Looks for a note of ours that wasn't there before the first try. A note can't carry a
+    /// property to find it by.
+    fn has_note(&mut self, edit: &Edit, text: &str, path: &str) -> Result<bool, SyncError> {
+        let there = edit.there.as_deref().unwrap_or_default();
+        let all = self.own_comments(path)?;
+        let ours = all
+            .iter()
+            .filter(|it| !there.iter().any(|id| it["id"] == **id))
+            .filter(|it| service::is_the_note(&it["body"], text));
+        let ours: Vec<_> = ours.collect();
+        let is_internal = ours.iter().any(|it| it["jsdPublic"] == false);
+        if !ours.is_empty() && !is_internal {
+            // Sending it again would show it to the customer twice.
+            let key = edit.key.clone();
+            self.send(SyncEvent::NoteShows { key });
+        }
+        Ok(!ours.is_empty())
     }
 
     /// Looks for the comment of an edit among our own, newest first.

@@ -105,7 +105,14 @@ fn answered_by_a_comment() {
     // One that waits for Jira counts too, until someone takes it back.
     let body = text("On it");
     store
-        .add_edit(7, Change::AddComment { body }, at(2, 12))
+        .add_edit(
+            7,
+            Change::AddComment {
+                body,
+                to_customer: false,
+            },
+            at(2, 12),
+        )
         .unwrap();
     assert_eq!(waiting(&store), []);
     let id = store.edits().unwrap()[0].id;

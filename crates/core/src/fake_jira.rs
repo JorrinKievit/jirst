@@ -8,7 +8,7 @@ mod writing;
 
 pub use files::media_id;
 pub use lists::NOT_YOUR_ROLE;
-pub use writing::{COLOUR, EPIC_STATUS, ESTIMATE, SPRINT, TIME_BOARD, comment, sprint};
+pub use writing::{COLOUR, EPIC_STATUS, ESTIMATE, REQUEST, SPRINT, TIME_BOARD, comment, sprint};
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -84,6 +84,7 @@ struct State {
     properties: HashMap<String, Value>,
     /// What a new work item has when nobody fills it in, such as its status.
     defaults: Value,
+    shows_notes: bool,
     /// Search doesn't find the work items that were made here.
     search_is_behind: bool,
     last_id: u64,

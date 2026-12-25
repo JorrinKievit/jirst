@@ -351,7 +351,7 @@ impl Change {
     fn texts(&mut self) -> Vec<&mut Value> {
         match self {
             Change::Status { form, .. } | Change::Action { form, .. } => form.iter_mut().collect(),
-            Change::AddComment { body } => vec![body],
+            Change::AddComment { body, .. } => vec![body],
             Change::EditComment { from, to, .. } | Change::Field { from, to, .. } => {
                 vec![from, to]
             }
@@ -366,6 +366,7 @@ impl Change {
             Change::RemoveTime { from, .. } => vec![from],
             Change::Move(to) => to.fields.values_mut().collect(),
             Change::Assignee { .. }
+            | Change::AddNote { .. }
             | Change::Rank { .. }
             | Change::Items { .. }
             | Change::Estimate { .. }
@@ -407,7 +408,7 @@ impl Change {
     fn marks(&self) -> HashSet<String> {
         let sent = match self {
             Change::EditComment { to, .. } | Change::Field { to, .. } => to.to_string(),
-            Change::AddComment { body } => body.to_string(),
+            Change::AddComment { body, .. } => body.to_string(),
             Change::LogTime(entry) | Change::EditTime { to: entry, .. } => {
                 json!(entry.note).to_string()
             }
@@ -837,7 +838,7 @@ impl Store {
     }
 
     /// What Jira had before the first try, to know our file from those.
-    fn set_there(&mut self, id: i64, there: &[String]) -> Result<(), StoreError> {
+    pub(super) fn set_there(&mut self, id: i64, there: &[String]) -> Result<(), StoreError> {
         let sql = "UPDATE edit SET there = ?2 WHERE id = ?1";
         self.db
             .execute(sql, params![id, json!(there).to_string()])?;

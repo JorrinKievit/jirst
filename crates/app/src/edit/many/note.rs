@@ -18,6 +18,8 @@ use super::{
 };
 use crate::{shell::Shell, theme::ActiveRoles, ui::problem};
 
+const WHO_READS: &str = "Jirst doesn't know yet if a customer would read this";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Goal {
     Comment,
@@ -51,8 +53,10 @@ pub(super) struct NoteDialog {
     shell: WeakEntity<Shell>,
     goal: Goal,
     items: Vec<u64>,
-    /// How many get no comment, because a customer would see it.
+    /// How many get no comment, because Jirst doesn't know who would read it.
     left_out: usize,
+    /// How many get an internal note, because a customer would read a comment.
+    notes: usize,
     comment: Entity<CommentEditor>,
     problem: Option<SharedString>,
     _typing: Subscription,
@@ -94,19 +98,17 @@ impl Shell {
             Goal::Flag(_) => |may: &jirst_core::forms::May| may.edit,
         };
         let items = self.allowed(&items, may, cx);
-        let is_open = |item: &&jirst_core::model::WorkItem| !self.is_service_space(&item.space_key);
-        let open = items.iter().filter(is_open);
-        let open: Vec<u64> = open.map(|item| item.id).collect();
-        let left_out = items.len() - open.len();
+        let requests = items.iter().map(|item| self.is_request(item));
+        let requests: Vec<Option<bool>> = requests.collect();
+        let count = |what| requests.iter().filter(|it| **it == what).count();
+        let (left_out, notes) = (count(None), count(Some(true)));
+        let mut both = items.iter().zip(&requests);
+        let first = both.find(|(_, it)| it.is_some()).map(|(item, _)| item.id);
         let all: Vec<u64> = items.iter().map(|item| item.id).collect();
-        let Some(first) = open.first().copied() else {
+        let Some(first) = first else {
             match goal {
                 _ if all.is_empty() => {}
-                Goal::Comment => self.say(
-                    "Jirst can't comment in a service space yet, because the customer would see it"
-                        .into(),
-                    cx,
-                ),
+                Goal::Comment => self.say(WHO_READS.into(), cx),
                 Goal::Flag(on) => {
                     if let Err(reason) = self.flag(all, on, None, cx) {
                         self.say_not_saved(reason, cx);
@@ -126,19 +128,19 @@ impl Shell {
             item: first,
             pictures: Rc::default(),
         };
-        let items = match goal {
-            Goal::Comment => open,
-            Goal::Flag(_) => all,
-        };
+        let items = all;
         let title = match (goal, items.len()) {
-            (Goal::Comment, count) => format!("Comment on {}", work_items(count)),
+            (Goal::Comment, count) => format!("Comment on {}", work_items(count - left_out)),
             (goal, 1) => goal.name().into(),
             (Goal::Flag(true), count) => format!("Add a flag to {}", work_items(count)),
             (Goal::Flag(false), count) => format!("Remove the flag of {}", work_items(count)),
         };
         let view = cx.new(|cx| {
-            let comment =
-                cx.new(|cx| CommentEditor::new(about, Purpose::Move { body: None }, window, cx));
+            let comment = {
+                // Who reads it differs per work item, and the line below says so.
+                let purpose = Purpose::Move { body: None };
+                cx.new(|cx| CommentEditor::new(about, Some(false), purpose, window, cx))
+            };
             let typing = cx.subscribe_in(
                 &comment,
                 window,
@@ -157,6 +159,7 @@ impl Shell {
                 goal,
                 items,
                 left_out,
+                notes,
                 comment,
                 problem: None,
                 _typing: typing,
@@ -175,10 +178,16 @@ impl Shell {
         body: &Value,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let steps = self.items(items, cx).into_iter().map(|item| Step {
-            item: item.id,
-            change: Change::AddComment { body: body.clone() },
-            after: Vec::new(),
+        let comment = Change::AddComment {
+            body: body.clone(),
+            to_customer: false,
+        };
+        let steps = self.items(items, cx).into_iter().filter_map(|item| {
+            Some(Step {
+                item: item.id,
+                change: self.comment_for(&item, &comment)?,
+                after: Vec::new(),
+            })
         });
         let steps: Vec<Step> = steps.collect();
         if steps.is_empty() {
@@ -211,22 +220,24 @@ impl NoteDialog {
 impl Render for NoteDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.roles().text_muted;
-        let left_out = (self.left_out > 0).then(|| {
-            let (what, is) = match self.left_out {
-                1 => ("1 work item in a service space".to_string(), "gets"),
-                count => (format!("{} in a service space", work_items(count)), "get"),
-            };
-            let text = match self.goal {
-                Goal::Comment => match self.left_out {
-                    1 => format!("{what} is left out, because the customer would see this"),
-                    _ => format!("{what} are left out, because customers would see this"),
-                },
-                Goal::Flag(_) => {
-                    format!("{what} {is} no comment, because the customer would see it")
-                }
-            };
-            super::super::note(text, cx)
-        });
+        let left_out = match (self.left_out, self.goal) {
+            (0, _) => None,
+            (1, Goal::Comment) => Some(format!("1 work item is left out: {WHO_READS}")),
+            (count, Goal::Comment) => {
+                Some(format!("{} are left out: {WHO_READS}", work_items(count)))
+            }
+            (1, _) => Some(format!("1 work item gets no comment: {WHO_READS}")),
+            (count, _) => Some(format!("{} get no comment: {WHO_READS}", work_items(count))),
+        };
+        let notes = match self.notes {
+            0 => None,
+            1 => Some("1 request gets this as an internal note, without formatting".to_string()),
+            count => Some(format!(
+                "{count} requests get this as an internal note, without formatting"
+            )),
+        };
+        let lines = notes.into_iter().chain(left_out);
+        let lines: Vec<_> = lines.map(|text| super::super::note(text, cx)).collect();
         let hint = matches!(self.goal, Goal::Flag(_)).then(|| {
             let hint = div().text_sm().text_color(muted);
             hint.child("Everyone sees the flag. Say why, if that helps.")
@@ -237,7 +248,7 @@ impl Render for NoteDialog {
             .gap_4()
             .children(hint)
             .child(self.comment.clone())
-            .children(left_out)
+            .children(lines)
             .children(self.problem.clone().map(|text| problem(text, cx)))
             .child(buttons(send))
     }

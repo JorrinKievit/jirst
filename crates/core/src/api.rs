@@ -629,6 +629,11 @@ impl Client {
         for_reading(self.ask(|| request.call()))
     }
 
+    /// The whole address of a path on the site.
+    pub(crate) fn address(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
     /// The bytes behind a path. It has to come from the site itself, because we follow no
     /// redirects.
     pub(crate) fn file(&self, path: &str) -> Result<Vec<u8>, ApiError> {

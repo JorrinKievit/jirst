@@ -112,7 +112,7 @@ After part 1 you can read everything, move cards, assign and comment. Everything
 
 - Profile pictures come only from the site and from `atl-paas.net`, where Atlassian keeps them. Many addresses go through Gravatar, which would tell another company who you work with. Those people keep their initials.
 - Jirst doesn't fetch titles or pictures of web links from other sites.
-- An internal note in a service space is never sent through a request that could make it visible to a customer. Until Jirst can write notes (B37), its core refuses every comment in a service space, so no screen can do it by mistake, and a clone leaves notes out.
+- An internal note in a service space is never sent through a request that could make it visible to a customer. The core refuses every comment on a request that isn't marked as a reply to the customer, so no screen can do it by mistake. A clone leaves notes out.
 - Files are uploaded only after you choose, drop or paste them.
 
 ## What the API can't do
@@ -134,7 +134,7 @@ Also without an API: renaming an attachment (F134) and the list of archived work
 ## Testing
 
 - As in part 1. Spaces BFOA (company-managed, scrum) and BFOB (team-managed, kanban) on the test site belong to part 2.
-- The test site is on Jira's Free plan. It can't show security levels, classification, development information, service spaces or Confluence. The first three are built from what is documented and tested against the fake Jira, and stay hidden where a site doesn't have them. Service spaces and Confluence need the owner to add both free products to the test site first (B37).
+- The test site is on Jira's Free plan. It can't show security levels, classification or development information. These are built from what is documented and tested against the fake Jira, and stay hidden where a site doesn't have them. It has a service space and Confluence since 2026-12-25.
 
 ## Decided
 

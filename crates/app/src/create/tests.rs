@@ -679,7 +679,7 @@ fn gets_its_key_while_someone_writes(cx: &mut TestAppContext) {
     press(&mut app, "ctrl-enter");
     let edit = edits(&mut app).remove(0);
     assert_eq!(edit.item, 4);
-    assert!(matches!(&edit.change, Change::AddComment { body }
+    assert!(matches!(&edit.change, Change::AddComment { body, .. }
         if jirst_core::adf::plain(body) == "Which colour? Red."));
     let left = store(&mut app, |store| store.draft_places(4).unwrap());
     assert!(left.is_empty());

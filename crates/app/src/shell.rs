@@ -1843,6 +1843,7 @@ impl Shell {
             SyncEvent::Created { was, id, key } => return self.is_real(was, id, key, cx),
             SyncEvent::Uploading { edit, percent } => return self.is_uploading(edit, percent, cx),
             SyncEvent::Notices { new, is_first } => return self.take_notices(&new, is_first, cx),
+            SyncEvent::NoteShows { key } => return self.say_note_shows(&key, cx),
             // It says when this person worked on something.
             SyncEvent::HistoryChanged { .. } => return self.tell_for_you(cx),
             // The board area shows these.

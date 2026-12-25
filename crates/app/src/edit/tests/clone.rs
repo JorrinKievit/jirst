@@ -60,7 +60,7 @@ fn chain(app: &mut TestApp) -> Vec<(usize, String)> {
                 format!("link {} {}", kind["name"].as_str().unwrap(), other.id)
             }
             Change::AddFile { name, .. } => format!("file {name}"),
-            Change::AddComment { body } => format!("comment {body}"),
+            Change::AddComment { body, .. } => format!("comment {body}"),
             Change::WebLink { url, .. } => format!("web {url}"),
             other => format!("{other:?}"),
         };
@@ -291,23 +291,26 @@ fn comments_in_a_clone(cx: &mut TestAppContext) {
     assert!(comments[0].1.contains("Kim wrote on") && comments[0].1.contains("Looks good"));
 }
 
+/// Jira gives a copy no request type, so no customer reads what comes with it.
 #[gpui_kit::test]
-fn no_comments_for_customers(cx: &mut TestAppContext) {
-    let mut app = begin(cx, vec![full(), plain(2), plain(3)]);
-    store(&mut app, |store| {
-        let desk = json!({"id": "1", "key": "AB", "name": "Alpha",
-            "projectTypeKey": "service_desk"});
-        store
-            .save_references(&[Reference {
-                json: desk,
-                ..crate::testing::space("1", "AB", "Alpha")
-            }])
-            .unwrap();
-    });
-    news(&mut app, SyncEvent::ReferencesChanged);
+fn clone_a_request(cx: &mut TestAppContext) {
+    let mut note = comment("62", "Internal");
+    note["jsdPublic"] = json!(false);
+    let all = json!({"comments": [comment("60", "Looks good"), note]});
+    let fields = json!({"status": status(TO_DO).json, "comment": all,
+        super::REQUEST: {"requestType": {"id": "1"}}});
+    let mut app = begin(cx, vec![item(1, TO_DO, fields)]);
+    super::service_space(&mut app);
     begin_clone(&mut app, 1);
-    assert!(is_on_screen(&mut app, "clone-files"));
-    assert!(!is_on_screen(&mut app, "clone-comments"));
+    click_label(&mut app, "Comments (1)");
+    send(&mut app);
+    let all = edits(&mut app);
+    let comments = all.iter().filter_map(|it| match &it.change {
+        Change::AddComment { to_customer, .. } => Some(*to_customer),
+        Change::AddNote { .. } => panic!("a note needs a request"),
+        _ => None,
+    });
+    assert_eq!(comments.collect::<Vec<_>>(), [false]);
 }
 
 #[gpui_kit::test]

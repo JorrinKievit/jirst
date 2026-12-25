@@ -14,7 +14,12 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use jirst_core::{adf::is_safe_link, edits::WebLink};
+use jirst_core::{
+    adf::is_safe_link,
+    edits::WebLink,
+    permalink::{self, SiteLink},
+};
+use serde_json::Value;
 
 use super::{Open, Panel, REST, part, related::pressable};
 use crate::{shell::Shell, theme::ActiveRoles};
@@ -31,15 +36,30 @@ pub(super) fn render(panel: &Panel, open: &Open, cx: &mut Context<Panel>) -> Opt
     Some(links.into_any_element())
 }
 
+/// Every address in a document.
+pub(super) fn links_in(node: &Value, out: &mut Vec<String>) {
+    let marks = node["marks"].as_array().into_iter().flatten();
+    let marks = marks.map(|mark| &mark["attrs"]["href"]);
+    let urls = marks.chain([&node["attrs"]["url"]]);
+    out.extend(urls.filter_map(|it| it.as_str().map(String::from)));
+    for child in node["content"].as_array().into_iter().flatten() {
+        links_in(child, out);
+    }
+}
+
 impl Panel {
     fn web_link(&self, link: &WebLink, may_link: bool, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.roles().text_muted;
         let (url, hint) = (link.url.clone(), SharedString::from(link.url.clone()));
-        let label = format!("{}, opens in the browser", link.title);
+        // A page that was linked by its address alone has a name all the same.
+        let title = Some(link).filter(|it| it.title == it.url);
+        let title = title.and_then(|it| self.sources.title(&it.url));
+        let title = title.map_or_else(|| link.title.clone(), |it| it.text);
+        let label = format!("{title}, opens in the browser");
         let host = link.url.split("://").nth(1).unwrap_or(&link.url);
         let host = host.split(['/', '?', '#']).next().unwrap_or(host);
         // Without a name, the address is there already.
-        let host = (link.title != link.url).then(|| host.to_string());
+        let host = (title != link.url).then(|| host.to_string());
         let line = pressable(SharedString::from(format!("web-link-{}", link.id)), cx)
             .aria_label(label)
             .test_support()
@@ -60,7 +80,7 @@ impl Panel {
                     .flex_shrink_0()
                     .text_color(muted),
             )
-            .child(div().min_w_0().truncate().child(link.title.clone()))
+            .child(div().min_w_0().truncate().child(title))
             .children(host.map(|it| {
                 let host = div().flex_shrink_0().text_xs().text_color(muted);
                 host.child(it)
@@ -100,6 +120,47 @@ impl Panel {
             .child(line)
             .children(tools)
             .into_any_element()
+    }
+
+    /// Asks Confluence for the titles of the pages that this work item links to. Each once each
+    /// time it opens, because a page can get another title.
+    pub(super) fn ask_pages(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let Some(content) = &open.content else { return };
+        let mut links = Vec::new();
+        links_in(&content.item.fields["description"], &mut links);
+        content.comments.iter().for_each(|it| it.links(&mut links));
+        links.extend(content.web_links.iter().map(|it| it.url.clone()));
+        for url in links {
+            let SiteLink::Page { id } = permalink::read(&url, &self.sources.site) else {
+                continue;
+            };
+            if !open.asked_pages.insert(id.clone()) {
+                continue;
+            }
+            let (questions, pages) = (self.questions.clone(), self.sources.pages.clone());
+            let asking = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(REST).await;
+                let page = id.clone();
+                let asking =
+                    cx.update(|cx| crate::edit::ask(questions, move |it| it.page_title(&page), cx));
+                let answer = asking.await;
+                let _ = this.update(cx, |this, cx| match answer {
+                    Ok(title) => {
+                        pages.borrow_mut().insert(id, title);
+                        this.sources.titles.borrow_mut().clear();
+                        cx.notify();
+                    }
+                    // The stored title stays, and the next news asks again.
+                    Err(_) => {
+                        if let Some(open) = &mut this.open {
+                            open.asked_pages.remove(&id);
+                        }
+                    }
+                });
+            });
+            open.loading.push(asking);
+        }
     }
 
     /// Asks Jira for the web links, which aren't part of a work item. Once each time it opens.

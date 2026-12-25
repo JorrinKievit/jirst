@@ -78,13 +78,31 @@ actions!(
     create,
     [
         /// Saves a form, from any of its fields.
-        Send
+        Send,
+        /// Out of an internal note. Tab would indent it otherwise.
+        LeaveNote,
+        /// The same with Shift+Tab.
+        LeaveNoteBack
     ]
 );
 
 pub fn init(cx: &mut App) {
     let bind = |form| KeyBinding::new("ctrl-enter", Send, Some(form));
-    cx.bind_keys(["CreateForm", "LogTime", "ShareForm", "SplitForm"].map(bind));
+    cx.bind_keys(
+        [
+            "CreateForm",
+            "LogTime",
+            "NoteField",
+            "ShareForm",
+            "SplitForm",
+        ]
+        .map(bind),
+    );
+    let note = Some("NoteField > Input");
+    cx.bind_keys([
+        KeyBinding::new("tab", LeaveNote, note),
+        KeyBinding::new("shift-tab", LeaveNoteBack, note),
+    ]);
     cx.bind_keys([KeyBinding::new("ctrl-v", PasteFiles, Some("CreateForm"))]);
 }
 

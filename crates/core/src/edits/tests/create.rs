@@ -582,17 +582,20 @@ fn real_id_takes_over() {
 fn chain_is_all_or_none() {
     let mut s = setup();
     let id = new_id();
-    let mut service = new_one("For a customer");
-    service.space["projectTypeKey"] = json!("service_desk");
+    // Without the field of the request type, it counts as a request.
+    let project = json!({"id": "1", "key": "AB", "projectTypeKey": "service_desk"});
+    s.fake.set_field(1, "project", project);
+    let item = s.syncer.client.work_items(&[1]).unwrap();
+    s.syncer.store.save_work_items(&item).unwrap();
     let steps = |last: Step| {
         vec![
             step(1, go("1", "2"), &[]),
-            step(id, Change::Create(service.clone()), &[]),
+            step(id, Change::Create(new_one("New")), &[]),
             last,
         ]
     };
     let store = &mut s.syncer.store;
-    let result = store.add_chain(steps(step(id, say("Hello"), &[1])), Utc::now());
+    let result = store.add_chain(steps(step(1, say("Hello"), &[0])), Utc::now());
     assert!(matches!(result, Err(EditError::ServiceSpace)));
     let result = store.add_chain(steps(step(99, go("1", "2"), &[0])), Utc::now());
     assert!(matches!(result, Err(EditError::Gone)));
@@ -974,7 +977,7 @@ fn comment_behind_a_change() {
     let mut s = setup();
     let id = s.create(new_one("New"));
     let store = &mut s.syncer.store;
-    let comment = Some(text("Because"));
+    let comment = Some(say("Because"));
     store
         .add_move(id, go("1", "2"), comment, Utc::now())
         .unwrap();
@@ -1288,7 +1291,7 @@ fn own_refusal_stays() {
     let id = s.create(new_one("New"));
     s.refuse_next("No");
     let store = &mut s.syncer.store;
-    let comment = Some(text("For the first move"));
+    let comment = Some(say("For the first move"));
     store
         .add_move(id, go("1", "2"), comment, Utc::now())
         .unwrap();

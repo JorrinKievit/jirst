@@ -451,6 +451,11 @@ impl RichText {
         self.about.people = Some(people);
     }
 
+    /// What a screen reader calls it.
+    pub fn set_name(&mut self, name: &'static str) {
+        self.about.name = name.into();
+    }
+
     pub fn set_small(&mut self, is_small: bool, cx: &mut Context<Self>) {
         self.is_small = is_small;
         cx.notify();
