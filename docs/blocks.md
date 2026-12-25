@@ -52,7 +52,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B39 | 2 | Profile pictures: task 2 of the same plan. Skills are listed there | F127 | B66 | todo | |
 | B40 | 2 | Flags and several cards at once: task 3 of the same plan. Skills are listed there | F028, F029, F056 | B20, B21, B23, B45, B71, B72 | todo | |
 | B41 | 2 | Polish all part 2 screens, and the end of part 2: task 4 of the same plan. Skills are listed there | none | B25-B36, B38-B40, B42-B45, B69, B71, B72 | todo | |
-| B42 | 2 | Write descriptions, comments and summaries with the editor: task 5 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Skills are listed there | F041, F060, F205 | B20, B23, B26, B27 | todo | |
+| B42 | 2 | Write descriptions, comments and summaries with the editor: task 5 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Skills are listed there | F041, F060, F205 | B20, B23, B26, B27 | busy | base B20 |
 | B43 | 2 | Pending edits for files: task 2 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F043 | B45, B66 | done | base B45 (merged) |
 | B44 | 2 | Pending edits for moving, archiving and deleting: task 3 of the same plan | part of F052-F055 | B45 | todo | |
 | B45 | 2 | New work items and edits that wait: task 3 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F030, F040 | B26, B68 | done |  |
