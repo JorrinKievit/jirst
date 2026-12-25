@@ -67,7 +67,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B53 | 3 | Releases: task 8 of the same plan. Skills are listed there | F088, F089, F141 | B32, B47, B49, B71 | todo | From B47: two early runs on the test site stopped with "This needs a connection" at the release step. Two later runs didn't, and the cause is unknown |
 | B54 | 3 | Components: task 9 of the same plan. Skills are listed there | F090 | B47, B58 | todo | |
 | B55 | 3 | Split a work item: task 10 of the same plan. Skills are listed there | F133 | B30, B43, B50 | todo | |
-| B56 | 3 | Stand-up and full screen: task 11 of the same plan. Skills are listed there | F031, F138 | B14, B22, B23 | busy |  |
+| B56 | 3 | Stand-up and full screen: task 11 of the same plan. Skills are listed there | F031, F138 | B14, B22, B23 | review |  |
 | B57 | 3 | Queries, choices and columns: task 1 of [search and filters](superpowers/plans/2026-12-24-8-search-and-filters.md) | part of F014, F070-F074, F076, F128 | B17, B66 | done |  |
 | B58 | 3 | All work: task 2 of the same plan. Skills are listed there | F070, F073 | B28, B40, B49, B57 | todo | |
 | B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B14, B57 | done | base B57 (merged) |
