@@ -474,7 +474,7 @@ impl RichText {
 }
 
 /// An address as people type it, which is often without the first part.
-fn address(typed: &str) -> Option<String> {
+pub fn address(typed: &str) -> Option<String> {
     let typed = typed.trim();
     let site = typed.split(['/', ':', '?']).next().unwrap_or_default();
     let is_site = site.contains('.') && !site.starts_with('.') && !site.ends_with('.');
@@ -485,11 +485,11 @@ fn address(typed: &str) -> Option<String> {
     web_address(typed)
 }
 
-fn to_jiff(date: NaiveDate) -> Option<jiff::civil::Date> {
+pub fn to_jiff(date: NaiveDate) -> Option<jiff::civil::Date> {
     let year = i16::try_from(date.year()).ok()?;
     jiff::civil::Date::new(year, date.month() as i8, date.day() as i8).ok()
 }
 
-fn from_jiff(date: jiff::civil::Date) -> Option<NaiveDate> {
+pub fn from_jiff(date: jiff::civil::Date) -> Option<NaiveDate> {
     NaiveDate::from_ymd_opt(date.year().into(), date.month() as u32, date.day() as u32)
 }

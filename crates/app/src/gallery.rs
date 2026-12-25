@@ -40,6 +40,7 @@ use crate::{
     panel::rich_text::{Around, Open, Picture, RichText},
     sample::{PEOPLE, SampleBoard},
     sample_charts::SampleCharts,
+    sample_fields::SampleFields,
     sign_in::title,
     theme::{ActiveRoles, contrast, lifted_shadow, raised_shadow},
     ui::{
@@ -57,11 +58,12 @@ enum Page {
     RichText,
     Editor,
     Jql,
+    Fields,
     Charts,
     Board,
 }
 
-const PAGES: [(Page, &str); 9] = [
+const PAGES: [(Page, &str); 10] = [
     (Page::Colors, "Colours"),
     (Page::Type, "Type"),
     (Page::Shape, "Shape, motion and icons"),
@@ -69,6 +71,7 @@ const PAGES: [(Page, &str); 9] = [
     (Page::RichText, "Rich text"),
     (Page::Editor, "Editor"),
     (Page::Jql, "JQL editor"),
+    (Page::Fields, "Fields"),
     (Page::Charts, "Charts"),
     (Page::Board, "Board"),
 ];
@@ -91,6 +94,7 @@ pub struct Gallery {
     worst: bool,
     /// What was pressed last in the rich text.
     opened: Entity<SharedString>,
+    fields: Entity<SampleFields>,
     charts: Entity<SampleCharts>,
     empty_input: Entity<InputState>,
     filled_input: Entity<InputState>,
@@ -164,6 +168,7 @@ impl Gallery {
                 };
                 editor::RichText::new(document.as_ref(), about, window, cx)
             }),
+            fields: cx.new(|cx| SampleFields::new(window, cx)),
             charts: cx.new(SampleCharts::new),
             checked: true,
             played: [0; 3],
@@ -839,6 +844,7 @@ impl Render for Gallery {
                 let editor = editor.child(self.editor.clone());
                 div().size_full().p_6().child(editor).into_any_element()
             }
+            Page::Fields => self.fields.clone().into_any_element(),
             Page::Charts => self.charts.clone().into_any_element(),
             page => {
                 let content = match page {

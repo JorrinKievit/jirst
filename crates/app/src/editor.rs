@@ -6,7 +6,7 @@ mod clipboard;
 mod element;
 mod insert;
 mod look;
-mod popup;
+pub mod popup;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -418,6 +418,11 @@ impl RichText {
     #[allow(dead_code, reason = "B42 asks before it throws something away")]
     pub fn changed(&self) -> bool {
         self.editor.changed()
+    }
+
+    /// Whether the keyboard is in a menu or popup of the editor, or somewhere else.
+    pub fn is_elsewhere(&self, window: &Window) -> bool {
+        self.popup.is_some() || self.suggest.is_some() || !self.focus.is_focused(window)
     }
 
     /// Starts again with nothing in it.

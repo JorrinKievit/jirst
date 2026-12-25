@@ -257,7 +257,7 @@ fn shown(value: &Value, kind: Option<&str>, custom: &str) -> Shown {
 }
 
 /// The name of an option, version, group and so on. An option can have one below it.
-pub(crate) fn name_of(value: &Value) -> Option<String> {
+pub fn name_of(value: &Value) -> Option<String> {
     let names = [
         value,
         &value["name"],

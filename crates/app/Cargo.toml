@@ -23,6 +23,8 @@ imagesize = "0.15"
 jiff = { version = "1", default-features = false }
 jirst-core = { path = "../core" }
 serde_json = "1"
+# The language of the system, for the order of a date. GPUI uses it already.
+sys-locale = "0.3"
 unicode-segmentation = "1.14"
 url = "2.5"
 

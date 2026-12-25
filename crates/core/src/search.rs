@@ -1,6 +1,9 @@
 //! Finds work items by what someone types: a key, a link or words.
 
-use std::{cmp::Reverse, collections::HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
 
 use icu_normalizer::{
     ComposingNormalizerBorrowed,
@@ -116,6 +119,46 @@ const MOST_WORDS: usize = 10;
 // ponytail: in descriptions and comments, Japanese is found only at the start of a run without
 // spaces. An index per character finds the rest.
 pub fn find(words: &str, index: &Index, store: &Store, max: usize) -> Result<Vec<Hit>, StoreError> {
+    find_among(words, index, store, max, |_| true)
+}
+
+/// The work items that can be the parent of one with this level in this space, by key or words.
+/// Without a text the last changed ones. Those of the space itself come first, and a sub-task
+/// has to stay in it. `space` is an id, and `levels` are those of the work types by their id.
+pub fn find_parents(
+    text: &str,
+    (space, level): (&str, i64),
+    levels: &HashMap<String, i64>,
+    (index, store): (&Index, &Store),
+    max: usize,
+) -> Result<Vec<u64>, StoreError> {
+    let is_here = |facts: &Facts| facts.first("project").is_some_and(|it| *it.id == *space);
+    let fits = |facts: &Facts| {
+        let work_type = facts.first("issuetype");
+        let above = work_type.and_then(|it| levels.get(&*it.id)) == Some(&(level + 1));
+        above && (level >= 0 || is_here(facts))
+    };
+    let mut found: Vec<u64> = if text.trim().is_empty() {
+        let mut all: Vec<&Facts> = index.iter().filter(|it| fits(it)).collect();
+        all.sort_by_key(|it| Reverse((it.basics().updated, it.id)));
+        all.into_iter().map(|it| it.id).collect()
+    } else {
+        // Without a limit, because the ones of this space can be further down.
+        let hits = find_among(text, index, store, usize::MAX, fits)?;
+        hits.into_iter().map(|it| it.id).collect()
+    };
+    found.sort_by_key(|id| !index.item(*id).is_some_and(is_here));
+    found.truncate(max);
+    Ok(found)
+}
+
+fn find_among(
+    words: &str,
+    index: &Index,
+    store: &Store,
+    max: usize,
+    keep: impl Fn(&Facts) -> bool,
+) -> Result<Vec<Hit>, StoreError> {
     let typed = fold(words.trim());
     let words = typed.split(|c: char| !c.is_alphanumeric());
     let words: Vec<&str> = words
@@ -127,7 +170,7 @@ pub fn find(words: &str, index: &Index, store: &Store, max: usize) -> Result<Vec
     }
     // How well it fits is a number per field, and lower is better.
     let mut found: Vec<(FoundIn, i64, &Facts)> = Vec::new();
-    for facts in index.iter() {
+    for facts in index.iter().filter(|facts| keep(facts)) {
         if let Some(fit) = fit_key(&typed, &facts.key) {
             found.push((FoundIn::Key, fit, facts));
         } else if let Some(Fact::Text(summary)) = facts.get("summary")
@@ -153,6 +196,7 @@ pub fn find(words: &str, index: &Index, store: &Store, max: usize) -> Result<Vec
                 // The index can be a moment behind.
                 if known.insert(id)
                     && let Some(facts) = index.item(id)
+                    && keep(facts)
                 {
                     found.push((found_in, fit, facts));
                 }
@@ -700,5 +744,40 @@ mod tests {
             }
         }
         assert!(slowest.as_millis() < 50, "{slowest:?}");
+    }
+
+    #[test]
+    fn parents_are_one_level_up() {
+        let dir = TempDir::new().unwrap();
+        let mut store = Store::open(&dir.path().join("copy"), &DbKey::random().unwrap()).unwrap();
+        let at = |id: u64, space: &str, work_type: &str, summary: &str| {
+            let mut item = item(id, summary, "", &[]);
+            item.fields["project"] = json!({"id": space, "key": space, "name": space});
+            item.fields["issuetype"] = json!({"id": work_type, "name": work_type});
+            item
+        };
+        let items = [
+            at(1, "10", "epic", "Tickets on your phone"),
+            at(2, "10", "story", "Buy a ticket"),
+            at(3, "10", "sub", "Ticket button"),
+            at(4, "20", "epic", "Ticket office"),
+            at(5, "20", "story", "Sell a ticket"),
+            at(6, "10", "epic", "Harbour"),
+        ];
+        store.save_work_items(&items).unwrap();
+        let index = Index::load(&store).unwrap();
+        let levels = [("epic", 1), ("story", 0), ("sub", -1)];
+        let levels = levels.map(|(id, level)| (id.to_string(), level)).into();
+        let find = |text: &str, child: (&str, i64), max| {
+            find_parents(text, child, &levels, (&index, &store), max).unwrap()
+        };
+        assert_eq!(find("", ("10", 0), 9), [6, 1, 4]);
+        assert_eq!(find("ticket", ("10", 0), 9), [1, 4]);
+        assert_eq!(find("ab-1", ("20", 0), 9), [1]);
+        // The one of the space itself also when there is room for only one.
+        assert_eq!(find("ticket", ("20", 0), 1), [4]);
+        // A sub-task stays in its space.
+        assert_eq!(find("", ("10", -1), 9), [2]);
+        assert_eq!(find("", ("10", 1), 9), [0; 0]);
     }
 }

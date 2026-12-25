@@ -42,6 +42,7 @@ use serde_json::{Value, json};
 use super::{LIST, ask, assignee, assignee::People, pending::clamped, status, status_change, why};
 use crate::{
     board::{BoardArea, card::browse_url},
+    fields::number,
     shell::Shell,
     theme::ActiveRoles,
     ui::{name as cut_off, person, problem, wrong, wrong_control},
@@ -270,16 +271,6 @@ fn still_there(kind: &FieldKind, answer: &Value) -> Option<Value> {
         }
         _ => Some(answer.clone()),
     }
-}
-
-/// A number as people here write it too, with a comma. In "1,000" it can mean two things.
-pub(super) fn number(text: &str) -> Option<f64> {
-    let after = text.trim().split_once(',').map(|(_, after)| after);
-    if after.is_some_and(|it| it.len() == 3) {
-        return None;
-    }
-    let number: f64 = text.trim().replace(',', ".").parse().ok()?;
-    number.is_finite().then_some(number)
 }
 
 impl Control {

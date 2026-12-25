@@ -241,6 +241,8 @@ Skills: `emil-gestures`, `emil-interaction-details`, `emil-forms-and-inputs`, `e
 
 - [ ] **Step 1: All screens together.** Go through the editor, every field, create dialog and dock, attachments, links and child items, activity, log time, share, clone, move, delete, settings, cards and several at once with `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`, one skill at a time. Fix what they find. The same thing must look and be called the same everywhere, also in part 1.
 
+  Known from B72: in dark, the selected row of a list is hard to tell from the others, everywhere. The names of the weekdays in the calendar of GPUI Kit are too faint.
+
 - [ ] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "Privacy and safety" of the [spec](../specs/2026-12-24-part-2-creating-and-editing-design.md) in the running Windows app. Anything missing that isn't under "Different from Jira" of one of the plans gets fixed, or a row in the feature map and a block. Internal notes and Confluence come later, in B37. Do all of part 2 once with only the keyboard.
 
 - [ ] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here, together with those of part 1 again:

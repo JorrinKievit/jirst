@@ -511,7 +511,7 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-fix-layout-sh
 
 B72 does steps 1 and 2: `FieldEditor` with everything in `fields/`, on a page of the gallery with made-up answers. It touches no panel, so the create dialog and several cards at once can start on it. B28 does the rest.
 
-**Files of B72:** Create `crates/app/src/fields.rs`, `crates/app/src/fields/{choice,people,date,text,time}.rs`. Modify `crates/app/src/gallery.rs`
+**Files of B72:** Create `crates/app/src/fields.rs`, `crates/app/src/fields/{choice,people,date,text,time}.rs`, `crates/app/src/sample_fields.rs`. Modify `crates/app/src/{gallery,main}.rs`, `crates/core/src/search.rs`
 
 **Files of B28:** Create `crates/app/src/panel/{menu,top,parent,links,children,people,development,activity}.rs`. Modify `crates/app/src/{panel,palette,shortcuts}.rs`, `crates/app/src/panel/fields.rs`, `crates/app/src/board/card.rs`, `crates/app/src/edit/form.rs`, `crates/core/src/details.rs`
 
@@ -520,12 +520,21 @@ B72 does steps 1 and 2: `FieldEditor` with everything in `fields/`, on a page of
 - Produces, used by task 7 and plans 5 and 6:
 
 ```rust
+pub fn init(cx: &mut App);                                           // binds the keys, once, when the app starts
 pub struct FieldEditor { /* an Entity for one field */ }
 impl FieldEditor { pub fn new(field: &FormField, value: &Value, place: FieldPlace, window: &mut Window, cx: &mut Context<Self>) -> Self;
-    pub fn value(&self) -> Result<Value, String>;                    // Err: what is wrong, as a sentence
-    pub fn change(&self) -> Option<Change>; }                        // Field, Items or Estimate
-pub struct FieldPlace { pub space: String, pub item: Option<u64>, pub in_panel: bool }
-pub fn can_edit(kind: &FieldKind) -> bool;
+    pub fn value(&self, cx: &App) -> Result<Value, String>;          // Err: what is wrong, as a sentence
+    pub fn check(&mut self, cx: &mut Context<Self>) -> bool;         // shows what is wrong. A form does this when it's sent
+    pub fn change(&self, cx: &App) -> Option<Change>; }              // Field, Items, Estimate or Assignee
+pub enum FieldEvent { Changed, Save(Left), Cancel }                  // the last two: the panel closes it. In a form they only come from Ctrl+Enter and Escape in a long text, and mean the form
+pub enum Left { Here, Next, Previous, Elsewhere }                    // where the keyboard goes: Enter, Tab, Shift+Tab, a click
+pub struct FieldPlace { pub space: String /* id */, pub space_key: String, pub item: Option<String> /* key */, pub is_subtask: bool, pub in_panel: bool,
+    pub estimate_of: Option<String> /* the board */, pub help: Rc<Help> }
+impl FieldPlace { pub fn text(&self, kind: &FieldKind, value: &Value) -> String; }   // the value while nobody edits it
+pub struct Help { /* what the local copy knows: people, labels, teams, roles, versions, parents, priorities, and `Questions` */ }
+pub fn can_edit(kind: &FieldKind, is_subtask: bool) -> bool;
+// search.rs in the core
+pub fn find_parents(text: &str, child: (&str, i64) /* space id, level */, levels: &HashMap<String, i64>, copy: (&Index, &Store), max: usize) -> Result<Vec<u64>, StoreError>;
 // panel/menu.rs: the "..." of a work item. The menu of a card and the palette read the same list. Every later block adds its group here
 pub struct Entry { pub name: &'static str, pub group: Group, pub shown: fn(&WorkItem, &May) -> bool, pub run: fn(&mut Shell, u64, &mut Window, &mut Context<Shell>) }
 pub fn entries() -> Vec<Entry>;
@@ -533,9 +542,15 @@ pub fn entries() -> Vec<Entry>;
 
 `panel.rs` keeps the layout, the scroll position and what is open. Every part of the panel gets a file of its own with `pub fn render(...)`: move what B18 built for the parent, links and child items there, and let `people`, `development` and `activity` show nothing or only the comments for now. Then the blocks of plan 5 each change their own files. B28 does this first, with the tests of B18 still green, before anything new. A file that B42 made already stays.
 
+B28 fills in `Help` from the local copy. Three parts need more than that:
+
+- The roles for `Restriction` need a question to Jira that doesn't exist yet. Without roles, the list only has the ones the work item has.
+- A sprint that was closed can still be "active" in the work item. Give the editor only the one that `open_sprint` of the core gives.
+- `find_parents` offers epics of other spaces too, below those of the space itself. Jira refuses some of them, such as one of a team-managed space, and then the edit is `Refused` with its reason.
+
 Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-details`, `emil-fix-layout-shift`, `emil-unslop-design`.
 
-- [ ] **Step 1: Write the failing tests of the editors** (B72)
+- [x] **Step 1: Write the failing tests of the editors** (B72)
 
 | Test | Asserts |
 |---|---|
@@ -543,13 +558,13 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 | `saves_when_you_leave` | Enter, Tab and a click elsewhere save; Escape doesn't; the same value gives no edit |
 | `wrong_value` | "Enter a number", "Enter a date like 24-12-2026", "Enter a time like 2h 30m" stay under the field, which keeps the focus and the text |
 | `reads_dates` | the calendar and typing, in the order of the system's language |
-| `estimates` | "1,5h" shows "1h 30m" before it is saved; original and remaining separately |
+| `estimates` | "1,5h" shows "Saves as 1h 30m" before it is saved; original and remaining separately |
 | `labels` | labels you type are offered from the local copy at once and from Jira after 250 ms; a new one says "Create label"; a space ends a label, because Jira doesn't allow one inside |
 | `versions` | released and unreleased apart, archived ones left out; the same for components without a group |
 | `sprint` | active and future sprints of the boards of this space, also empty ones; not on a sub-task, which follows its parent |
 | `parent` | only work items one level up, by key or words; "None"; a sub-task has no "None" |
 
-- [ ] **Step 2: Build the editors** (B72). Lists open with the current value selected and take typing at once. Dates in Jira are stored without a time zone, so never convert a due date. **Commit:** `feat: field editors`.
+- [x] **Step 2: Build the editors** (B72). Lists open with the current value selected and take typing at once. Dates in Jira are stored without a time zone, so never convert a due date. **Commit:** `feat: field editors`.
 
 - [ ] **Step 3: Write the failing screen tests** (B28)
 

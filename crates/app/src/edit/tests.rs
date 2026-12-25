@@ -933,11 +933,11 @@ fn form_keeps_what_cant_be_chosen(cx: &mut TestAppContext) {
 
 #[test]
 fn numbers() {
-    assert_eq!(form::number("2,5"), Some(2.5));
-    assert_eq!(form::number(" 1200 "), Some(1200.));
+    assert_eq!(crate::fields::number("2,5"), Some(2.5));
+    assert_eq!(crate::fields::number(" 1200 "), Some(1200.));
     // One, or one thousand.
-    assert_eq!(form::number("1,000"), None);
-    assert_eq!(form::number("1,000.5"), None);
+    assert_eq!(crate::fields::number("1,000"), None);
+    assert_eq!(crate::fields::number("1,000.5"), None);
 }
 
 /// Someone else moved it, and the copy still has the old status.
