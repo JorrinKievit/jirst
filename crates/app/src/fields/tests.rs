@@ -860,10 +860,10 @@ fn in_a_form(cx: &mut TestAppContext) {
     page.press("enter");
     page.write("high");
     page.press("enter");
-    assert_eq!(value(&mut page, 0).unwrap()["name"], "Highest");
+    assert_eq!(value(&mut page, 0).unwrap()["name"], "High");
     // Escape only closes the list.
     page.press("enter down escape");
-    assert_eq!(value(&mut page, 0).unwrap()["name"], "Highest");
+    assert_eq!(value(&mut page, 0).unwrap()["name"], "High");
     // Tab goes to the next field.
     // Between them is the button of the panel, here in the gallery.
     page.press("enter tab tab enter");
@@ -894,4 +894,13 @@ fn in_a_form(cx: &mut TestAppContext) {
     page.press("ctrl-enter escape");
     let all = [FieldEvent::Save(Left::Here), FieldEvent::Cancel];
     assert_eq!(*events.borrow(), all);
+}
+
+#[test]
+fn numbers() {
+    assert_eq!(text::number("2,5"), Some(2.5));
+    assert_eq!(text::number(" 1200 "), Some(1200.));
+    // One, or one thousand.
+    assert_eq!(text::number("1,000"), None);
+    assert_eq!(text::number("1,000.5"), None);
 }

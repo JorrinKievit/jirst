@@ -1,29 +1,20 @@
 //! The form of a move that asks for more information.
 
-use std::{collections::HashSet, rc::Rc};
+use std::rc::Rc;
 
-use chrono::{DateTime, Local, NaiveDateTime, SecondsFormat, TimeZone, Utc, Weekday};
+use chrono::Utc;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString,
     Subscription, Task, WeakEntity, Window,
-    assets::IconName,
-    base::TestSupportExt,
+    base::{TestSupportExt, actions::Cancel},
     component::{
-        Icon, IndexPath, Sizable, WindowExt,
+        WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
-        calendar::Date,
-        combobox::{Combobox, ComboboxState},
-        date_picker::{self, DatePicker, DatePickerState},
         dialog::{DialogButtonProps, DialogEntrance},
         form, h_flex,
-        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        input::{InputEvent, Textarea, TextareaState},
         link::Link,
-        list::ListState,
-        popover::Popover,
         scroll::ScrollableElement,
-        searchable_list::{SearchableListItem, SearchableVec},
-        select::{Select, SelectState},
-        time_field::TimePrecision,
         v_flex,
     },
     div,
@@ -34,78 +25,25 @@ use jirst_core::{
     adf,
     api::ApiError,
     ask::{FieldKind, FormField},
-    edits::{Change, Edit, EditState, Person, Place, Transition},
+    edits::{Change, Edit, EditState, Place, Transition},
     facts::Named,
 };
 use serde_json::{Value, json};
 
-use super::{LIST, ask, assignee, assignee::People, status, status_change, why};
+use super::{ask, status, status_change, why};
 use crate::{
     board::{BoardArea, card::browse_url},
-    fields::number,
+    fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, can_edit, value_of},
     shell::Shell,
     theme::ActiveRoles,
-    ui::{clamped, name as cut_off, person, problem, wrong, wrong_control},
+    ui::{clamped, problem},
 };
-
-/// From this many choices, there is a field to search them.
-const MANY: usize = 10;
-
-/// Something to choose in a form.
-#[derive(Clone)]
-struct Pick {
-    id: String,
-    name: SharedString,
-}
-
-impl SearchableListItem for Pick {
-    type Value = String;
-
-    fn title(&self) -> SharedString {
-        self.name.clone()
-    }
-
-    fn value(&self) -> &String {
-        &self.id
-    }
-}
-
-type Picks = SearchableVec<Pick>;
-
-/// What a field is filled in with.
-enum Control {
-    One(Entity<SelectState<Picks>>),
-    Some(Entity<ComboboxState<Picks>>),
-    Line(Entity<InputState>),
-    Number(Entity<InputState>),
-    Labels(Entity<InputState>),
-    Long {
-        input: Entity<TextareaState>,
-        /// Goes back as it came, unless someone changes the text.
-        was: (SharedString, Value),
-    },
-    Day(Entity<DatePickerState>),
-    Time {
-        picker: Entity<DatePickerState>,
-        /// Jira's time has seconds, and the picker has none.
-        was: (date_picker::DateTime, Value),
-    },
-    Who {
-        chosen: Option<Person>,
-        /// While it is open.
-        list: Option<Entity<ListState<People>>>,
-        button: FocusHandle,
-    },
-}
 
 struct Row {
     field: FormField,
-    control: Control,
-    /// What the work item has now, as Jira takes it.
-    before: Value,
-    /// What the form filled in. `None` when that wasn't right.
-    start: Option<Value>,
-    wrong: Option<SharedString>,
+    editor: Entity<FieldEditor>,
+    /// Filled in before, for a move that Jira refused.
+    was_typed: bool,
 }
 
 enum State {
@@ -131,8 +69,6 @@ pub struct MoveForm {
     then: Option<Place>,
     /// The edit that gets these answers. Without it, the form makes a new one.
     edit: Option<Edit>,
-    /// The fields of the work item.
-    now: Value,
     typed: Typed,
     state: State,
     rows: Vec<Row>,
@@ -151,44 +87,6 @@ pub struct MoveForm {
     _typing: Vec<Subscription>,
 }
 
-fn iso_date(text: &str) -> Date {
-    Date::Single(text.get(..10).and_then(|day| day.parse().ok()))
-}
-
-fn local_time(raw: &Value) -> date_picker::DateTime {
-    let time = raw.as_str().and_then(|text| {
-        let time = DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f%z");
-        time.or_else(|_| DateTime::parse_from_rfc3339(text)).ok()
-    });
-    let time = time.map(|time| time.with_timezone(&Local).format("%Y-%m-%dT%H:%M:00"));
-    date_picker::DateTime::Single(time.and_then(|time| time.to_string().parse().ok()))
-}
-
-/// The value of a field as Jira takes it, from how Jira gives it. `null` when it is empty.
-fn as_taken(kind: &FieldKind, raw: &Value) -> Value {
-    let id = |value: &Value| match value["id"].as_str() {
-        Some(id) => json!({"id": id}),
-        None => Value::Null,
-    };
-    match kind {
-        FieldKind::Choice(_) => id(raw),
-        FieldKind::Choices(_) | FieldKind::Versions(_) | FieldKind::Components(_) => {
-            let all = raw.as_array().into_iter().flatten();
-            Value::Array(all.map(id).filter(|it| !it.is_null()).collect())
-        }
-        FieldKind::Labels if !raw.is_array() => json!([]),
-        FieldKind::Person => match raw["accountId"].as_str() {
-            Some(id) => json!({"accountId": id}),
-            None => Value::Null,
-        },
-        FieldKind::Text | FieldKind::Url => match raw.as_str().unwrap_or_default().trim() {
-            "" => Value::Null,
-            text => json!(text),
-        },
-        _ => raw.clone(),
-    }
-}
-
 /// Lines up with the rest of the form.
 fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     div()
@@ -197,157 +95,20 @@ fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn is_empty(value: &Value) -> bool {
-    match value {
-        Value::Null => true,
-        Value::Array(all) => all.is_empty(),
-        Value::String(text) => text.trim().is_empty(),
-        _ => false,
-    }
-}
-
-fn is_same(kind: &FieldKind, a: &Value, b: &Value) -> bool {
-    match kind {
-        FieldKind::LongText => adf::same(a, b),
-        FieldKind::Number => a.as_f64() == b.as_f64(),
-        FieldKind::Choices(_) | FieldKind::Versions(_) | FieldKind::Components(_) => {
-            let ids = |all: &Value| -> HashSet<String> {
-                let all = all.as_array().into_iter().flatten();
-                all.filter_map(|it| Some(it["id"].as_str()?.to_string()))
-                    .collect()
-            };
-            ids(a) == ids(b)
-        }
-        _ => a == b,
-    }
-}
-
-fn picks(all: &[Named]) -> Picks {
-    let all = all.iter().map(|it| Pick {
-        id: it.id.to_string(),
-        name: it.name.to_string().into(),
-    });
-    SearchableVec::new(all.collect::<Vec<_>>())
-}
-
-fn place_in(all: &[Named], value: &Value) -> Option<IndexPath> {
-    let id = value["id"].as_str()?;
-    let at = all.iter().position(|it| *it.id == *id)?;
-    Some(IndexPath::default().row(at))
-}
-
-/// Adds what the work item has now but can't be chosen any more, such as an archived version.
-/// Without it, the form would take that away. For one required choice, someone has to choose
-/// again.
-fn keep_chosen(field: &mut FormField, now: &Value) {
-    let (all, now) = match &mut field.kind {
-        FieldKind::Choice(all) if !field.required => (all, std::slice::from_ref(now)),
-        FieldKind::Choices(all) | FieldKind::Versions(all) | FieldKind::Components(all) => {
-            (all, now.as_array().map_or(&[][..], |it| it))
-        }
-        _ => return,
-    };
-    for it in now {
-        let name = it["name"].as_str().or(it["value"].as_str());
-        if let Some((id, name)) = it["id"].as_str().zip(name)
-            && !all.iter().any(|it| *it.id == *id)
-        {
-            let (id, name) = (id.into(), name.into());
-            all.push(Named { id, name });
-        }
-    }
+fn is_in(all: &[Named], value: &Value) -> bool {
+    all.iter().any(|it| value["id"] == *it.id)
 }
 
 /// Earlier answers, without what can't be chosen any more.
 fn still_there(kind: &FieldKind, answer: &Value) -> Option<Value> {
     match kind {
-        FieldKind::Choice(all) if !answer.is_null() => {
-            place_in(all, answer).map(|_| answer.clone())
-        }
+        FieldKind::Choice(all) if !answer.is_null() => is_in(all, answer).then(|| answer.clone()),
         FieldKind::Choices(all) | FieldKind::Versions(all) | FieldKind::Components(all) => {
             let left = answer.as_array().into_iter().flatten();
-            let left = left.filter(|it| place_in(all, it).is_some());
+            let left = left.filter(|it| is_in(all, it));
             Some(left.cloned().collect())
         }
         _ => Some(answer.clone()),
-    }
-}
-
-impl Control {
-    fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.handle(cx).focus(window, cx);
-    }
-
-    fn handle(&self, cx: &App) -> FocusHandle {
-        match self {
-            Control::One(it) => it.focus_handle(cx),
-            Control::Some(it) => it.focus_handle(cx),
-            Control::Line(it) | Control::Number(it) | Control::Labels(it) => it.focus_handle(cx),
-            Control::Long { input, .. } => input.focus_handle(cx),
-            Control::Day(it) | Control::Time { picker: it, .. } => it.focus_handle(cx),
-            Control::Who { button, .. } => button.clone(),
-        }
-    }
-
-    /// What is filled in, as Jira takes it, or what is wrong with it.
-    fn value(&self, cx: &App) -> Result<Value, &'static str> {
-        Ok(match self {
-            Control::One(it) => match it.read(cx).selected_value() {
-                Some(id) => json!({"id": id}),
-                None => Value::Null,
-            },
-            Control::Some(it) => {
-                let ids = it.read(cx).selected_values().into_iter();
-                Value::Array(ids.map(|id| json!({"id": id})).collect())
-            }
-            Control::Line(it) => match it.read(cx).value().trim() {
-                "" => Value::Null,
-                text => json!(text),
-            },
-            Control::Number(it) => match it.read(cx).value().trim() {
-                "" => Value::Null,
-                text => json!(number(text).ok_or("Type a number, such as 3 or 2.5")?),
-            },
-            Control::Labels(it) => {
-                let text = it.read(cx).value();
-                json!(text.split_whitespace().collect::<Vec<_>>())
-            }
-            Control::Long { input, was } => {
-                let text = input.read(cx).value();
-                match text.trim() {
-                    _ if text == was.0 => was.1.clone(),
-                    "" => Value::Null,
-                    text => adf::from_markdown(text),
-                }
-            }
-            Control::Day(it) => match it.read(cx).date() {
-                Date::Single(Some(day)) => json!(day.to_string()),
-                _ => Value::Null,
-            },
-            Control::Time { picker, was } => {
-                let time = picker.read(cx).date_time();
-                match time {
-                    _ if time == was.0 => was.1.clone(),
-                    date_picker::DateTime::Single(Some(time)) => {
-                        let time = time.to_string();
-                        let time = NaiveDateTime::parse_from_str(&time, "%Y-%m-%dT%H:%M:%S");
-                        let time = time
-                            .ok()
-                            .and_then(|it| Local.from_local_datetime(&it).earliest());
-                        let time = time.ok_or("The clock skips this time. Choose another")?;
-                        // Jira takes no colon in the time zone.
-                        let time = time.to_rfc3339_opts(SecondsFormat::Millis, false);
-                        let (rest, minutes) = time.rsplit_once(':').unwrap_or((&time, ""));
-                        json!(format!("{rest}{minutes}"))
-                    }
-                    _ => Value::Null,
-                }
-            }
-            Control::Who { chosen, .. } => match chosen {
-                Some(it) => json!({"accountId": it.id}),
-                None => Value::Null,
-            },
-        })
     }
 }
 
@@ -477,7 +238,6 @@ impl Shell {
                 transition,
                 then,
                 edit,
-                now: now.fields,
                 typed,
                 state: State::Asking,
                 rows: Vec::new(),
@@ -590,26 +350,73 @@ impl MoveForm {
         cx.notify();
     }
 
+    /// Where its fields are, with what the local copy knows about them.
+    fn place(&self, cx: &App) -> Option<FieldPlace> {
+        let shell = self.shell.upgrade()?;
+        let shell = shell.read(cx);
+        let form = FormOf::of(&shell.item(self.item)?)?;
+        let known = Known {
+            copy: &shell.copy,
+            board_area: &shell.board_area,
+            me: shell.me(),
+            questions: shell.editing.questions.clone(),
+        };
+        Some(FieldPlace {
+            help: Rc::new(Help::read(known, &form, Rc::default(), cx)),
+            is_subtask: form.is_subtask(shell.board_area.read(cx)),
+            space: form.space,
+            space_key: form.space_key,
+            item: Some(self.key.clone()),
+            in_panel: false,
+            estimate_of: None,
+        })
+    }
+
+    /// What the work item has now.
+    fn value(&self, field: &FormField, cx: &App) -> Value {
+        let shell = self.shell.upgrade();
+        let shell = shell.as_ref().map(|shell| shell.read(cx));
+        let item = shell.and_then(|shell| shell.item(self.item));
+        let names = shell.and_then(|shell| shell.board_area.read(cx).names());
+        item.map_or(Value::Null, |item| value_of(&item, field, names))
+    }
+
     fn show(&mut self, fields: Vec<FormField>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.place(cx) else {
+            return self.state = State::Failed("Jirst can't read this work item".into());
+        };
         self.state = State::Ready;
-        for mut field in fields {
-            let now = &self.now[&field.id];
-            keep_chosen(&mut field, now);
-            let before = as_taken(&field.kind, now);
+        for field in fields {
+            if !can_edit(&field.kind, place.is_subtask) {
+                match field.required {
+                    true => self.blocked.push(field.name),
+                    false => self.left_out.push(field.name),
+                }
+                continue;
+            }
             let typed = self.typed.form.as_ref().and_then(|it| it.get(&field.id));
             let typed = typed.and_then(|it| still_there(&field.kind, it));
-            let start = typed.unwrap_or_else(|| before.clone());
-            match self.control(&field, start, window, cx) {
-                Some(control) => self.rows.push(Row {
-                    field,
-                    start: control.value(cx).ok(),
-                    control,
-                    before,
-                    wrong: None,
-                }),
-                None if field.required => self.blocked.push(field.name),
-                None => self.left_out.push(field.name),
+            let was_typed = typed.is_some();
+            let mut start = typed.unwrap_or_else(|| self.value(&field, cx));
+            // Someone has to choose again.
+            if field.required && still_there(&field.kind, &start).is_none() {
+                start = Value::Null;
             }
+            let place = place.clone();
+            let editor = cx.new(|cx| FieldEditor::new(&field, &start, place, window, cx));
+            let typing =
+                cx.subscribe_in(&editor, window, |this, _, event, window, cx| match event {
+                    FieldEvent::Save(_) => this.send(window, cx),
+                    // The dialog asks first when something is filled in.
+                    FieldEvent::Cancel => window.dispatch_action(Box::new(Cancel), cx),
+                    FieldEvent::Changed => this.changed(cx),
+                });
+            self._typing.push(typing);
+            self.rows.push(Row {
+                field,
+                editor,
+                was_typed,
+            });
         }
         // The keyboard starts in the first field, unless someone is in the comment already.
         let is_typing = self.comment.as_ref();
@@ -618,161 +425,10 @@ impl MoveForm {
             return;
         }
         match (self.blocked.is_empty(), self.rows.first(), &self.comment) {
-            (true, Some(row), _) => row.control.focus(window, cx),
+            (true, Some(row), _) => row.editor.focus_handle(cx).focus(window, cx),
             (true, None, Some(comment)) => comment.focus_handle(cx).focus(window, cx),
             _ => self.cancel.focus(window, cx),
         }
-    }
-
-    /// `None` when Jirst can't show the field.
-    fn control(
-        &mut self,
-        field: &FormField,
-        start: Value,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Control> {
-        let mut line = |text: String, hint: &'static str| {
-            let input = cx.new(|cx| {
-                let input = InputState::new(window, cx).placeholder(hint);
-                input.default_value(text)
-            });
-            let typing = cx.subscribe(&input, |this: &mut Self, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.check_again(cx);
-                }
-            });
-            self._typing.push(typing);
-            input
-        };
-        Some(match &field.kind {
-            FieldKind::Choice(all) => {
-                let (at, many) = (place_in(all, &start), all.len() >= MANY);
-                let all = picks(all);
-                let select = cx.new(|cx| SelectState::new(all, at, window, cx).searchable(many));
-                self._typing
-                    .push(cx.observe(&select, |this, _, cx| this.check_again(cx)));
-                Control::One(select)
-            }
-            FieldKind::Choices(all) | FieldKind::Versions(all) | FieldKind::Components(all) => {
-                let chosen = start.as_array().into_iter().flatten();
-                let chosen = chosen.filter_map(|it| place_in(all, it)).collect();
-                let many = all.len() >= MANY;
-                let all = picks(all);
-                let box_ = cx.new(|cx| {
-                    let state = ComboboxState::new(all, chosen, window, cx);
-                    state.multiple(true).searchable(many)
-                });
-                self._typing
-                    .push(cx.observe(&box_, |this, _, cx| this.check_again(cx)));
-                Control::Some(box_)
-            }
-            FieldKind::Person => {
-                let id = start["accountId"].as_str();
-                let now = Person::of(&self.now[&field.id]);
-                let shell = self.shell.upgrade()?;
-                let known = || {
-                    let area = shell.read(cx).board_area.read(cx);
-                    let space = self.key.rsplit_once('-')?.0;
-                    let mut all = area.people_in(space).into_iter();
-                    all.find(|it| Some(&*it.id) == id)
-                };
-                let chosen = now
-                    .filter(|it| Some(&*it.id) == id)
-                    .or_else(known)
-                    .or_else(|| {
-                        let id = id?.to_string();
-                        // Only possible when someone filled it in before, from Jira's answer.
-                        let name = "The person you chose".into();
-                        let email = None;
-                        Some(Person { id, name, email })
-                    });
-                Control::Who {
-                    chosen,
-                    list: None,
-                    button: cx.focus_handle(),
-                }
-            }
-            FieldKind::Text | FieldKind::Url => {
-                Control::Line(line(start.as_str().unwrap_or_default().into(), ""))
-            }
-            FieldKind::Number => {
-                let text = start.as_f64().map(|it| it.to_string());
-                Control::Number(line(text.unwrap_or_default(), ""))
-            }
-            FieldKind::Labels => {
-                let all = start.as_array().into_iter().flatten();
-                let all: Vec<&str> = all.filter_map(Value::as_str).collect();
-                Control::Labels(line(all.join(" "), "Separate labels with a space"))
-            }
-            FieldKind::LongText => {
-                let text = match is_empty(&start) {
-                    true => String::new(),
-                    // Something would get lost.
-                    false => adf::to_markdown(&start)?,
-                };
-                let input = cx.new(|cx| {
-                    let input = TextareaState::new(window, cx).auto_grow(3, 8);
-                    input.default_value(text.clone())
-                });
-                self.send_with_ctrl_enter(&input, window, cx);
-                Control::Long {
-                    input,
-                    was: (text.into(), start),
-                }
-            }
-            FieldKind::Date => {
-                let start = iso_date(start.as_str().unwrap_or_default());
-                Control::Day(self.picker(false, window, cx, |picker, window, cx| {
-                    picker.set_date(start, window, cx);
-                }))
-            }
-            FieldKind::DateTime => {
-                let time = local_time(&start);
-                let picker = self.picker(true, window, cx, |picker, window, cx| {
-                    picker.set_date_time(time, window, cx);
-                });
-                Control::Time {
-                    picker,
-                    was: (time, start),
-                }
-            }
-            // Nothing to fill these in with yet.
-            _ => return None,
-        })
-    }
-
-    fn picker(
-        &mut self,
-        has_time: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        fill: impl FnOnce(&mut DatePickerState, &mut Window, &mut Context<DatePickerState>),
-    ) -> Entity<DatePickerState> {
-        let first = self.shell.upgrade().and_then(|shell| {
-            let store = shell.read(cx).copy.store.borrow();
-            store.as_ref()?.week_start().ok()?
-        });
-        let first = first.unwrap_or(Weekday::Mon).num_days_from_monday();
-        let picker = cx.new(|cx| {
-            let picker = DatePickerState::new(window, cx);
-            let picker = match has_time {
-                true => picker
-                    .time_precision(TimePrecision::Minute)
-                    .date_format("%Y-%m-%d %H:%M"),
-                false => picker.date_format("%Y-%m-%d"),
-            };
-            // The first day of 2024 was a Monday.
-            let mut picker = match iso_date(&format!("2024-01-0{}", first + 1)) {
-                Date::Single(Some(day)) => picker.first_day_of_week(day.weekday()),
-                _ => picker,
-            };
-            fill(&mut picker, window, cx);
-            picker
-        });
-        self._typing
-            .push(cx.observe(&picker, |this, _, cx| this.check_again(cx)));
-        picker
     }
 
     fn send_with_ctrl_enter(
@@ -785,32 +441,15 @@ impl MoveForm {
             InputEvent::PressEnter {
                 secondary: true, ..
             } => this.send(window, cx),
-            InputEvent::Change => this.check_again(cx),
+            InputEvent::Change => this.changed(cx),
             _ => {}
         });
         self._typing.push(typing);
     }
 
-    fn check(row: &Row, cx: &App) -> Result<Value, SharedString> {
-        let value = row.control.value(cx)?;
-        match (row.field.required && is_empty(&value), &row.control) {
-            (false, _) => Ok(value),
-            (true, Control::One(_) | Control::Who { .. }) => Err("Choose one".into()),
-            (true, Control::Some(_)) => Err("Choose at least one".into()),
-            (true, Control::Day(_) | Control::Time { .. }) => Err("Choose a date".into()),
-            (true, _) => Err("Fill this in".into()),
-        }
-    }
-
-    /// What was wrong goes away as soon as it is right.
-    fn check_again(&mut self, cx: &mut Context<Self>) {
-        let mut changed = self.problem.take().is_some();
-        for row in self.rows.iter_mut().filter(|row| row.wrong.is_some()) {
-            let wrong = MoveForm::check(row, cx).err();
-            changed |= wrong != row.wrong;
-            row.wrong = wrong;
-        }
-        if changed {
+    /// A field says itself what is wrong with it, and when that is over.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        if self.problem.take().is_some() {
             cx.notify();
         }
     }
@@ -822,7 +461,7 @@ impl MoveForm {
             || self
                 .rows
                 .iter()
-                .any(|row| row.control.value(cx).ok() != row.start)
+                .any(|row| row.editor.read(cx).is_changed(cx))
     }
 
     fn can_send(&self) -> bool {
@@ -835,24 +474,21 @@ impl MoveForm {
         }
         let mut answers = json!({});
         let mut first_wrong = None;
-        for (at, row) in self.rows.iter_mut().enumerate() {
-            match MoveForm::check(row, cx) {
-                Ok(value) => {
-                    row.wrong = None;
-                    // What nobody changed stays out, so it can't undo what someone else did.
-                    if row.field.required || !is_same(&row.field.kind, &value, &row.before) {
-                        answers[&row.field.id] = value;
-                    }
-                }
-                Err(wrong) => {
-                    row.wrong = Some(wrong);
-                    first_wrong = first_wrong.or(Some(at));
-                }
+        for row in &self.rows {
+            if !row.editor.update(cx, |editor, cx| editor.check(cx)) {
+                first_wrong = first_wrong.or(Some(row.editor.clone()));
+                continue;
+            }
+            let editor = row.editor.read(cx);
+            // What nobody changed stays out, so it can't undo what someone else did.
+            if (row.field.required || row.was_typed || editor.is_changed(cx))
+                && let Ok(value) = editor.value(cx)
+            {
+                answers[&row.field.id] = value;
             }
         }
-        cx.notify();
-        if let Some(at) = first_wrong {
-            return self.rows[at].control.focus(window, cx);
+        if let Some(wrong) = first_wrong {
+            return wrong.focus_handle(cx).focus(window, cx);
         }
         let comment = self.comment.as_ref().map(|it| it.read(cx).value());
         let comment = comment.filter(|it| !it.trim().is_empty());
@@ -879,176 +515,6 @@ impl MoveForm {
             // The main window is closed.
             Err(_) => {}
         }
-    }
-
-    fn row(&self, at: usize, window: &Window, cx: &mut Context<Self>) -> form::Field {
-        let row = &self.rows[at];
-        let id = SharedString::from(format!("field-{}", row.field.id));
-        let name = SharedString::from(row.field.name.clone());
-        let is_optional = !row.field.required;
-        // For a screen reader, which doesn't get the star and the line below the field.
-        let mut label = row.field.name.clone();
-        label += if is_optional { "" } else { ", required" };
-        if let Some(wrong) = &row.wrong {
-            label += &format!(". {wrong}");
-        }
-        let label = SharedString::from(label);
-        let line = |input: &Entity<InputState>| {
-            let control = Input::new(input).id(id.clone()).aria_label(label.clone());
-            match row.wrong {
-                Some(_) => {
-                    let is_focused = input.focus_handle(cx).is_focused(window);
-                    wrong(control, is_focused, cx).into_any_element()
-                }
-                None => control.into_any_element(),
-            }
-        };
-        let control = match &row.control {
-            Control::One(it) => Select::new(it)
-                .id(id)
-                .accessibility_label(label.clone())
-                .placeholder("Choose")
-                .cleanable(is_optional)
-                .into_any_element(),
-            Control::Some(it) => div()
-                .id(id)
-                .role(gpui_kit::Role::Group)
-                .aria_label(label)
-                .test_support()
-                .child(
-                    Combobox::new(it)
-                        .placeholder("Choose")
-                        .cleanable(is_optional),
-                )
-                .into_any_element(),
-            Control::Line(it) | Control::Number(it) | Control::Labels(it) => line(it),
-            Control::Long { input, .. } => Textarea::new(input)
-                .accessibility_id(id)
-                .aria_label(label.clone())
-                .into_any_element(),
-            Control::Day(it) | Control::Time { picker: it, .. } => {
-                let has_time = matches!(row.control, Control::Time { .. });
-                let hint = if has_time {
-                    "Choose a date and time"
-                } else {
-                    "Choose a date"
-                };
-                DatePicker::new(it)
-                    .accessibility_label(label.clone())
-                    .placeholder(hint)
-                    .cleanable(is_optional)
-                    .into_any_element()
-            }
-            Control::Who {
-                chosen,
-                list,
-                button,
-            } => self.who(id, &label, chosen, (at, list), button, cx),
-        };
-        let has_edge = matches!(
-            row.control,
-            Control::Line(_) | Control::Number(_) | Control::Labels(_)
-        );
-        let control = match row.wrong.is_some() && !has_edge {
-            true => {
-                let is_focused = row.control.handle(cx).contains_focused(window, cx);
-                wrong_control(control, is_focused, cx).into_any_element()
-            }
-            false => control,
-        };
-        form::field()
-            .label(name)
-            .required(row.field.required)
-            .child(control)
-            .when_some(row.wrong.clone(), |field, wrong| field.error(wrong))
-    }
-
-    fn who(
-        &self,
-        id: SharedString,
-        label: &str,
-        chosen: &Option<Person>,
-        (at, list): (usize, &Option<Entity<ListState<People>>>),
-        button: &FocusHandle,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let name = chosen
-            .as_ref()
-            .map(|it| SharedString::from(it.name.clone()));
-        let text = name.clone().unwrap_or("Nobody".into());
-        let label = format!("{label}: {text}");
-        let trigger = Button::new(id.clone())
-            .track_focus(button)
-            .w_full()
-            .px_2()
-            .accessibility_label(label)
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .min_w_0()
-                    .child(person(name, cx))
-                    .child(div().flex_1().min_w_0().child(cut_off("person", text)))
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .small()
-                            .text_color(cx.roles().text_muted),
-                    ),
-            );
-        let popover = Popover::new(SharedString::from(format!("{id}-list")))
-            .p_0()
-            .open(list.is_some())
-            .on_open_change(cx.listener(move |this, open: &bool, window, cx| {
-                this.open_people(at, *open, window, cx);
-            }))
-            .trigger(trigger);
-        let Some(list) = list.clone() else {
-            return popover.into_any_element();
-        };
-        popover
-            .track_focus(&list.focus_handle(cx))
-            .content(move |_, _, cx| div().w(LIST).child(assignee::menu(&list, None, cx)))
-            .into_any_element()
-    }
-
-    fn open_people(&mut self, at: usize, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
-        let key = self.key.clone();
-        let Control::Who {
-            chosen,
-            list,
-            button,
-        } = &mut self.rows[at].control
-        else {
-            return;
-        };
-        if !open {
-            if list.take().is_some() {
-                button.focus(window, cx);
-            }
-            return cx.notify();
-        }
-        let current = chosen.as_ref().map(|it| it.id.clone());
-        let Some(shell) = self.shell.upgrade() else {
-            return;
-        };
-        let choose = Rc::new(
-            move |who: Option<Person>, window: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |this, cx| {
-                    if let Control::Who { chosen, .. } = &mut this.rows[at].control {
-                        *chosen = who;
-                    }
-                    this.open_people(at, false, window, cx);
-                    this.check_again(cx);
-                });
-            },
-        );
-        let people = shell.update(cx, |shell, cx| {
-            People::list(shell, key, current, choose, window, cx)
-        });
-        people.focus_handle(cx).focus(window, cx);
-        *list = Some(people);
-        cx.notify();
     }
 }
 
@@ -1105,7 +571,12 @@ impl Render for MoveForm {
                 note(text, cx)
             }
             State::Ready => {
-                let rows = (0..self.rows.len()).map(|at| self.row(at, window, cx));
+                let rows = self.rows.iter().map(|row| {
+                    form::field()
+                        .label(row.field.name.clone())
+                        .required(row.field.required)
+                        .child(row.editor.clone())
+                });
                 let rows: Vec<_> = rows.collect();
                 let comment = self.comment.as_ref().map(|input| {
                     form::field()

@@ -18,7 +18,8 @@ use gpui_kit::{
     IntoElement, Pixels, Point, Role, SharedString, Subscription, Window, anchored,
     base::{POPUP_PRIORITY, TestSupportExt, actions::Cancel},
     component::{
-        ThemeStyled, WindowExt,
+        ThemeStyled, WindowExt, h_flex,
+        kbd::Kbd,
         list::ListState,
         menu::{PopupMenu, PopupMenuItem},
         notification::Notification,
@@ -33,15 +34,13 @@ use jirst_core::{
     ask::Questions,
     edits::{Change, Edit, EditState, Person, Place, StatusRef, Transition},
     model::WorkItem,
+    session::Session,
     sync::Command,
 };
 use serde_json::Value;
 
 use crate::{
-    board::{End, card::browse_url},
-    palette::Palette,
-    shell::Shell,
-    theme::ActiveRoles,
+    board::card::browse_url, palette::Palette, shell::Shell, shortcuts, theme::ActiveRoles,
 };
 pub(crate) use assignee::People;
 pub(crate) use status::Moves;
@@ -127,6 +126,15 @@ pub(crate) fn why(error: &ApiError) -> String {
     match error {
         ApiError::Refused { messages, .. } if !messages.is_empty() => messages.join(" "),
         error => error.to_string(),
+    }
+}
+
+/// Who is signed in.
+pub(crate) fn me(session: &Session) -> Person {
+    Person {
+        id: session.account.account_id.clone(),
+        name: session.account.display_name.clone(),
+        email: Some(session.credentials.email.clone()),
     }
 }
 
@@ -330,12 +338,7 @@ impl Shell {
     }
 
     pub(crate) fn me(&self) -> Person {
-        let account = &self.session().account;
-        Person {
-            id: account.account_id.clone(),
-            name: account.display_name.clone(),
-            email: Some(self.session().credentials.email.clone()),
-        }
+        me(self.session())
     }
 
     /// As people see it, with its edits.
@@ -468,45 +471,46 @@ impl Shell {
         };
         let shell = cx.weak_entity();
         let needs_you = self.marks().contains_key(&item);
-        let now = self
-            .item(item)
-            .and_then(|it| Person::of(&it.fields["assignee"]));
-        let is_mine = now.is_some_and(|it| it.id == self.me().id);
-        let url = browse_url(&self.session().credentials.site, &key);
-        let area = self.board_area.read(cx);
-        let ends = [("Move to top", End::Top), ("Move to bottom", End::Bottom)];
-        let ends = ends.map(|(name, end)| (name, end, area.place_at(item, end).is_some()));
-        let area = self.board_area.downgrade();
+        let (actions, has_shortcuts) = (self.actions(item, cx), self.has_shortcuts);
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
             type Act = fn(&mut Shell, u64, &mut Window, &mut Context<Shell>);
-            let entry = |name: &'static str, act: Act| {
+            let entry = |name: &'static str, keys: Option<&'static str>, act: Act| {
                 let shell = shell.clone();
-                PopupMenuItem::new(name).on_click(move |_, window, cx| {
+                let line = match keys {
+                    None => PopupMenuItem::new(name),
+                    Some(keys) => PopupMenuItem::element(move |_, _| {
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .gap_4()
+                            .child(name)
+                            .child(Kbd::label(shortcuts::spoken(keys)))
+                    })
+                    .accessibility_label(name),
+                };
+                line.on_click(move |_, window, cx| {
                     let _ = shell.update(cx, |shell, cx| act(shell, item, window, cx));
                 })
             };
-            let to_me: Act = |shell, item, _, cx| shell.assign_to_me(item, cx);
             let pending: Act = |shell, _, window, cx| shell.show_pending(window, cx);
-            menu.accessibility_label(format!("Actions for {key}"))
+            let mut menu = menu
+                .accessibility_label(format!("Actions for {key}"))
                 .min_w(px(200.))
                 .when(needs_you, |menu| {
-                    menu.item(entry("Show pending edit", pending)).separator()
-                })
-                .item(entry("Change status", Shell::choose_status))
-                .item(entry("Assign", Shell::choose_assignee))
-                .item(entry("Assign to me", to_me).disabled(is_mine))
-                .when(ends.iter().any(|(.., can)| *can), |menu| {
-                    let ends = ends.into_iter().map(|(name, end, can)| {
-                        let area = area.clone();
-                        let entry = PopupMenuItem::new(name).disabled(!can);
-                        entry.on_click(move |_, _, cx| {
-                            let _ = area.update(cx, |area, cx| area.rank(item, end, cx));
-                        })
-                    });
-                    ends.fold(menu.separator(), |menu, end| menu.item(end))
-                })
-                .separator()
-                .item(PopupMenuItem::link("Open in browser", url.to_string()))
+                    menu.item(entry("Show pending edit", None, pending))
+                        .separator()
+                });
+            for (at, action) in actions.iter().enumerate() {
+                let is_next = at > 0 && actions[at - 1].group != action.group;
+                let keys = action.key.map(|key| key());
+                let keys = keys.and_then(|key| shortcuts::keys_of(&*key, has_shortcuts));
+                menu = menu.when(is_next, |menu| menu.separator()).item(entry(
+                    action.name,
+                    keys,
+                    action.run,
+                ));
+            }
+            menu
         });
         self.float(What::Card(menu), window, cx);
     }

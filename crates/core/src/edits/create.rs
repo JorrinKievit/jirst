@@ -10,9 +10,7 @@ use serde_json::{Map, Value, json};
 use ureq::http::Method;
 
 use super::{
-    Change, Edit, EditError, EditState, Person, StatusRef, Subject,
-    fields::{self, TIME},
-    files, jira_time,
+    Change, Edit, EditError, EditState, Person, StatusRef, Subject, fields, files, jira_time,
     send::{MARKER, Next},
     stored::{
         self, STILL_WORKING, add, creates, delete, edits_of, fail, is_in_circle, me, read_edit,
@@ -867,16 +865,9 @@ impl Syncer {
         if new.parent().is_some_and(is_new) {
             return Err(StoreError::Damaged.into());
         }
-        let mut all = json!({
-            "project": fields::for_jira(&new.space, false),
-            "issuetype": fields::for_jira(&new.work_type, false),
-        });
-        for (field, value) in &new.fields {
-            match fields::time_name(field) {
-                Some(name) => all[TIME][name] = json!(fields::minutes(value)),
-                None => all[field] = fields::for_jira(value, self.store.is_team(field)?),
-            }
-        }
+        let mut all = self.form_for_jira(&new.fields)?;
+        all["project"] = fields::for_jira(&new.space, false);
+        all["issuetype"] = fields::for_jira(&new.work_type, false);
         let marker = json!([{"key": MARKER, "value": {"id": create.marker}}]);
         Ok(json!({"fields": all, "properties": marker}))
     }

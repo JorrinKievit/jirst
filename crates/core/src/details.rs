@@ -1,10 +1,13 @@
 //! Which fields of a work item the panel lists as its details, and in which order.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
 use crate::{
     adf::{self, Block},
+    ask::FormField,
     edits::Person,
     facts::{date, time},
     model::{Reference, WorkItem},
@@ -37,7 +40,8 @@ pub struct Detail {
     /// The id, such as `customfield_10019`.
     pub field: String,
     pub name: String,
-    pub value: Shown,
+    /// `None` for an empty field of the form.
+    pub value: Option<Shown>,
 }
 
 /// Shown elsewhere in the panel, or not at all. Everything else with a value is a detail.
@@ -99,29 +103,30 @@ const FIRST: [&str; 13] = [
 ];
 const LAST: [&str; 3] = ["created", "updated", "resolutiondate"];
 
-/// Every field with a value that the panel doesn't show elsewhere. `fields` are the site's.
-pub fn details(item: &WorkItem, fields: &[Reference]) -> Vec<Detail> {
+/// Every field that the panel doesn't show elsewhere: those with a value, and those of `form`, what
+/// someone can fill in. `fields` are the site's.
+pub fn details(item: &WorkItem, fields: &[Reference], form: &[FormField]) -> Vec<Detail> {
+    let filled = item.fields.as_object().into_iter().flatten();
+    let filled = filled.filter(|(id, value)| !is_empty(id, value));
+    let ids: BTreeSet<&String> = filled
+        .map(|(id, _)| id)
+        .chain(form.iter().map(|field| &field.id))
+        .collect();
     let mut all = Vec::new();
-    for id in item
-        .fields
-        .as_object()
-        .into_iter()
-        .flat_map(|all| all.keys())
-    {
+    for id in ids {
         let field = fields.iter().find(|field| field.id == *id);
         let schema = field.map_or(&Value::Null, |field| &field.json["schema"]);
         let custom = type_of(schema);
         if LEFT_OUT.contains(&id.as_str()) || LEFT_OUT_TYPES.contains(&custom) {
             continue;
         }
-        let Some(value) = read(item, id, schema) else {
-            continue;
-        };
-        let name = field.map_or(id, |field| &field.name);
+        let in_form = || form.iter().find(|field| field.id == *id);
+        let name = field.map(|field| &field.name);
+        let name = name.or_else(|| Some(&in_form()?.name)).unwrap_or(id);
         let detail = Detail {
             field: id.clone(),
             name: name.clone(),
-            value,
+            value: read(item, id, schema),
         };
         all.push((place(id, name, custom), name.to_lowercase(), detail));
     }
@@ -300,8 +305,8 @@ mod tests {
     /// The value of a custom field with this type.
     fn value(kind: &str, custom: &str, value: Value) -> Option<Shown> {
         let field = field("customfield_1", "Field", kind, custom);
-        let all = details(&item(json!({"customfield_1": value})), &[field]);
-        all.into_iter().next().map(|detail| detail.value)
+        let all = details(&item(json!({"customfield_1": value})), &[field], &[]);
+        all.into_iter().next()?.value
     }
 
     fn text(text: &str) -> Option<Shown> {
@@ -342,7 +347,7 @@ mod tests {
             ),
             field("customfield_41", "Story Points", "number", "float"),
         ];
-        let all = details(&item, &fields);
+        let all = details(&item, &fields, &[]);
         let order: Vec<&str> = all.iter().map(|detail| &*detail.field).collect();
         assert_eq!(
             order,
@@ -372,9 +377,9 @@ mod tests {
             key: "AB-9".into(),
             summary: "Epic".into(),
         };
-        assert!(all[1].value == parent);
+        assert!(all[1].value == Some(parent));
         // As Jira writes it, because it knows how many hours a day has.
-        assert!(all[10].value == Shown::Text("1h 30m".into()));
+        assert!(all[10].value == Some(Shown::Text("1h 30m".into())));
     }
 
     #[test]
@@ -446,9 +451,9 @@ mod tests {
         }
 
         // A field that isn't in the list of fields yet.
-        let all = details(&item(json!({"customfield_7": "x"})), &[]);
+        let all = details(&item(json!({"customfield_7": "x"})), &[], &[]);
         assert_eq!(all[0].name, "customfield_7");
-        assert!(all[0].value == Shown::Text("x".into()));
+        assert!(all[0].value == Some(Shown::Text("x".into())));
     }
 
     #[test]
@@ -497,7 +502,7 @@ mod tests {
             fields[custom] = json!("x");
             field(custom, custom, "any", custom)
         });
-        let left: Vec<String> = details(&item(fields), &references)
+        let left: Vec<String> = details(&item(fields), &references, &[])
             .into_iter()
             .map(|detail| detail.field)
             .collect();
@@ -505,8 +510,8 @@ mod tests {
 
         // Who may see it is worth knowing, also when Jirst can't say who.
         let roles = json!({"issuerestrictions": {"projectrole": [{"id": "1"}]}});
-        let all = details(&item(json!({"issuerestriction": roles})), &[]);
-        assert!(all[0].value == Shown::Unknown);
+        let all = details(&item(json!({"issuerestriction": roles})), &[], &[]);
+        assert!(all[0].value == Some(Shown::Unknown));
     }
 
     #[test]
@@ -518,13 +523,44 @@ mod tests {
         let item = item(json!({
             "customfield_1": "Blue", "customfield_2": {"id": "a-b", "name": "Red"},
         }));
-        let all = details(&item, &fields);
+        let all = details(&item, &fields, &[]);
         let shown: Vec<_> = all.iter().map(|d| (&*d.field, &*d.name)).collect();
         assert_eq!(
             shown,
             [("customfield_1", "Team"), ("customfield_2", "Team")]
         );
-        assert!(all[0].value == Shown::Text("Blue".into()));
-        assert!(all[1].value == Shown::Text("Red".into()));
+        assert!(all[0].value == Some(Shown::Text("Blue".into())));
+        assert!(all[1].value == Some(Shown::Text("Red".into())));
+    }
+
+    #[test]
+    fn empty_fields_of_the_form() {
+        let empty = |id: &str, name: &str| FormField {
+            id: id.into(),
+            name: name.into(),
+            required: false,
+            kind: crate::ask::FieldKind::Text,
+            default: None,
+            operations: Vec::new(),
+        };
+        let form = [
+            empty("summary", "Summary"),
+            empty("duedate", "Due date"),
+            empty("labels", "Labels"),
+            empty("customfield_1", "Not on the site"),
+        ];
+        let item = item(json!({"duedate": "2026-12-24", "environment": null, "labels": []}));
+        let site = [field("labels", "Etiketten", "array", "")];
+        let all = details(&item, &site, &form);
+        let all: Vec<_> = all
+            .iter()
+            .map(|it| (&*it.name, it.value.is_some()))
+            .collect();
+        let expected = [
+            ("Etiketten", false),
+            ("Due date", true),
+            ("Not on the site", false),
+        ];
+        assert_eq!(all, expected);
     }
 }

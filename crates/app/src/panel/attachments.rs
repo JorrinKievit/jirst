@@ -397,7 +397,10 @@ impl Panel {
             .cursor_pointer()
             .hover(|row| row.bg(roles.raised_hover))
             .active(|row| row.bg(roles.pressed))
-            .focus_visible(|row| row.shadow(vec![ring(roles.accent_text, 2.)]))
+            .focus_visible(|row| {
+                row.bg(roles.raised)
+                    .shadow(vec![ring(roles.accent_text, 2.)])
+            })
             .on_click(cx.listener(move |this, _, window, cx| this.press(&id, window, cx)))
             .child(preview)
             .child(

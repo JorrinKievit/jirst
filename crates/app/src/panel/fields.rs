@@ -1,23 +1,40 @@
-//! The details of a work item: every field with a value that isn't shown elsewhere.
+//! The details of a work item: every field that isn't shown elsewhere, with the way to change it.
 
 use std::rc::Rc;
 
+use chrono::NaiveDate;
 use gpui_kit::{
-    AnyElement, Context, IntoElement, SharedString,
-    base::TestSupportExt,
-    component::{h_flex, v_flex},
+    AnyElement, App, ClickEvent, Context, Div, ElementId, IntoElement, Role, SharedString,
+    Stateful,
+    assets::IconName,
+    base::{A11yDisabledExt, TestSupportExt},
+    component::{
+        ElementExt, Sizable,
+        button::{Button, ButtonVariants},
+        h_flex, v_flex,
+    },
     div,
     prelude::*,
-    px,
+    px, rems,
 };
 use jirst_core::{
     adf::{self, Block, Inline, Marks},
+    ask::{FieldKind, FormField},
     details::{Shown, details},
+    forms::May,
+    jql::Names,
     model::{Reference, WorkItem},
 };
 
-use super::{Content, Panel, time_text, with_icon};
+use super::{
+    Content, Open, Panel, below,
+    editing::{is_classification, is_lock},
+    more,
+    related::{pressable, pressable_with},
+    time_text, with_icon,
+};
 use crate::{
+    fields::{FieldPlace, can_edit, value_of},
     shell::Shell,
     theme::ActiveRoles,
     ui::{Priority, name, person},
@@ -25,14 +42,32 @@ use crate::{
 
 /// A field with its value, ready to draw.
 pub(super) struct Field {
-    id: String,
-    name: SharedString,
-    value: Value,
+    pub id: String,
+    pub name: SharedString,
+    /// `None` when it is empty.
+    pub value: Option<Value>,
+    pub how: How,
+    /// The board that this is the estimate of.
+    pub estimate_of: Option<String>,
 }
 
-enum Value {
+/// How someone changes it.
+pub(super) enum How {
+    /// Not at all.
+    Plain,
+    /// In its place.
+    Edit(FormField),
+    /// With the list of people, which the key for it opens too.
+    Assignee,
+    /// Jirst has no editor for it.
+    Browser,
+}
+
+pub(super) enum Value {
     /// In the person's own words, or something with a link in it. It can be selected.
     Text(Rc<[Block]>),
+    /// Pressing it opens the editor.
+    Line(SharedString),
     Priority {
         id: String,
         name: SharedString,
@@ -42,55 +77,141 @@ enum Value {
         key: String,
         summary: SharedString,
     },
+    /// Jirst can't show it.
+    Unknown,
+}
+
+/// What Jirst knows about changing a work item.
+pub(super) struct Rules<'a> {
+    pub form: &'a [FormField],
+    pub may: May,
+    /// The board that the work item is a card on, and the field of its estimate.
+    pub estimate: Option<(String, String)>,
+    pub place: Option<&'a FieldPlace>,
+    pub names: Option<&'a Names>,
 }
 
 /// The fields in Jira's order. `site` are all fields that the site has.
-pub(super) fn read(item: &WorkItem, site: &[Reference]) -> Vec<Field> {
-    let details = details(item, site).into_iter();
+pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Field> {
+    let is_subtask = rules.place.is_some_and(|place| place.is_subtask);
+    let mut form = rules.form.to_vec();
+    let on_site = |id: &str| site.iter().find(|field| field.id == id);
+    let estimate = rules.estimate.filter(|_| rules.may.edit && !is_subtask);
+    if let Some((_, id)) = &estimate
+        && !form.iter().any(|field| field.id == *id)
+    {
+        // Jira takes it all the same.
+        let kind = match id.starts_with("time") {
+            true => FieldKind::Time,
+            false => FieldKind::Number,
+        };
+        form.push(FormField {
+            id: id.clone(),
+            name: on_site(id).map_or("Estimate", |field| &field.name).into(),
+            required: false,
+            kind,
+            default: None,
+            operations: vec!["set".into()],
+        });
+    }
+    let details = details(item, site, &form).into_iter();
     let mut fields: Vec<Field> = details
         .map(|detail| {
-            let value = match detail.value {
-                Shown::Text(name) if detail.field == "priority" => Value::Priority {
-                    id: item.fields["priority"]["id"].as_str().unwrap_or("").into(),
-                    name: name.into(),
-                },
-                Shown::Text(text) => plain(text),
-                Shown::Number(number) => plain(number.to_string()),
-                Shown::Date(date) => plain(date.format("%-d %b %Y").to_string()),
-                Shown::Time(time) => plain(time_text(time)),
-                Shown::Tags(tags) => plain(tags.join(", ")),
-                Shown::Person(person) => Value::People(vec![person.name.into()]),
-                Shown::People(all) => {
-                    Value::People(all.into_iter().map(|it| it.name.into()).collect())
-                }
-                Shown::Rich(document) => Value::Text(adf::read(&document).into()),
-                Shown::Link(url) => text(Inline::Link { url }),
-                Shown::WorkItem { key, summary } => Value::WorkItem {
-                    key,
-                    summary: summary.into(),
-                },
-                Shown::Unknown => text(Inline::Unknown {
-                    kind: "field".into(),
-                }),
+            let id = detail.field;
+            let in_form = form.iter().find(|field| field.id == id);
+            let schema = on_site(&id).map(|field| &field.json["schema"]);
+            let how = match in_form {
+                _ if id == "assignee" && rules.may.assign => How::Assignee,
+                _ if id == "assignee" => How::Plain,
+                Some(field) if can_edit(&field.kind, is_subtask) => How::Edit(field.clone()),
+                Some(field) if field.kind == FieldKind::Unknown => How::Browser,
+                None if schema.is_some_and(is_classification) => How::Browser,
+                _ => How::Plain,
             };
+            let text = |kind: &FieldKind, value: &serde_json::Value| {
+                let text = rules.place.map(|place| place.text(kind, value));
+                text.unwrap_or_default()
+            };
+            let value = match (detail.value, &how) {
+                (None, _) => None,
+                (Some(value), How::Edit(field)) => editable(&id, value, item, || {
+                    text(&field.kind, &value_of(item, field, rules.names))
+                }),
+                (Some(_), _) if id == "issuerestriction" => {
+                    Some(plain(text(&FieldKind::Restriction, &item.fields[&id])))
+                }
+                (Some(value), _) => Some(shown(&id, value, item)),
+            };
+            let board = estimate.as_ref().filter(|(_, field)| *field == id);
             Field {
-                id: detail.field,
                 name: detail.name.into(),
                 value,
+                how,
+                estimate_of: board.map(|(board, _)| board.clone()),
+                id,
             }
         })
         .collect();
-    // The only one that says something when it is empty.
-    if item.fields["assignee"].is_null() {
-        let name = site.iter().find(|field| field.id == "assignee");
+    // An empty one that nobody can fill in says nothing.
+    fields.retain(|field| field.value.is_some() || !matches!(field.how, How::Plain));
+    // Except this one.
+    if item.fields["assignee"].is_null() && !fields.iter().any(|field| field.id == "assignee") {
+        let name = on_site("assignee").map_or("Assignee", |field| &field.name);
         let assignee = Field {
             id: "assignee".into(),
-            name: name.map_or("Assignee".into(), |it| it.name.clone().into()),
-            value: Value::People(Vec::new()),
+            name: name.to_string().into(),
+            value: None,
+            how: match rules.may.assign {
+                true => How::Assignee,
+                false => How::Plain,
+            },
+            estimate_of: None,
         };
         fields.insert(0, assignee);
     }
     fields
+}
+
+/// A value that someone can press to change it. The editor writes it in the same way.
+fn editable(id: &str, value: Shown, item: &WorkItem, text: impl Fn() -> String) -> Option<Value> {
+    match value {
+        Shown::Rich(_) | Shown::Link(_) | Shown::WorkItem { .. } => Some(shown(id, value, item)),
+        Shown::Person(_) | Shown::People(_) => Some(shown(id, value, item)),
+        Shown::Text(_) if id == "priority" => Some(shown(id, value, item)),
+        // As the dates that nobody can change.
+        Shown::Date(date) => Some(Value::Line(day_text(date).into())),
+        Shown::Time(time) => Some(Value::Line(time_text(time).into())),
+        _ => Some(text())
+            .filter(|text| !text.is_empty())
+            .map(|text| Value::Line(text.into())),
+    }
+}
+
+fn shown(id: &str, value: Shown, item: &WorkItem) -> Value {
+    match value {
+        Shown::Text(name) if id == "priority" => Value::Priority {
+            id: item.fields["priority"]["id"].as_str().unwrap_or("").into(),
+            name: name.into(),
+        },
+        Shown::Text(text) => plain(text),
+        Shown::Number(number) => plain(number.to_string()),
+        Shown::Date(date) => plain(day_text(date)),
+        Shown::Time(time) => plain(time_text(time)),
+        Shown::Tags(tags) => plain(tags.join(", ")),
+        Shown::Person(person) => Value::People(vec![person.name.into()]),
+        Shown::People(all) => Value::People(all.into_iter().map(|it| it.name.into()).collect()),
+        Shown::Rich(document) => Value::Text(adf::read(&document).into()),
+        Shown::Link(url) => text(Inline::Link { url }),
+        Shown::WorkItem { key, summary } => Value::WorkItem {
+            key,
+            summary: summary.into(),
+        },
+        Shown::Unknown => Value::Unknown,
+    }
+}
+
+fn day_text(date: NaiveDate) -> String {
+    date.format("%-d %b %Y").to_string()
 }
 
 fn plain(value: String) -> Value {
@@ -108,49 +229,243 @@ impl Field {
     /// The texts in it, for their pictures.
     pub(super) fn blocks(&self) -> Option<&Rc<[Block]>> {
         match &self.value {
-            Value::Text(blocks) => Some(blocks),
+            Some(Value::Text(blocks)) => Some(blocks),
             _ => None,
+        }
+    }
+
+    /// Whether it is about who can see the work item. That is at the top, and not in the list.
+    pub(super) fn is_lock(&self) -> bool {
+        matches!(&self.how, How::Edit(field) if is_lock(&field.kind))
+    }
+
+    /// What stands there without a value.
+    fn nothing(&self) -> &'static str {
+        match &self.how {
+            How::Edit(field) if field.kind == FieldKind::Classification => "Space default",
+            _ => "None",
+        }
+    }
+
+    /// Whether it shows without a value too.
+    pub(super) fn is_always_there(&self) -> bool {
+        let is_level = matches!(&self.how, How::Edit(it) if it.kind == FieldKind::Classification);
+        self.id == "assignee" || self.estimate_of.is_some() || is_level
+    }
+
+    /// The value for a screen reader.
+    pub(super) fn words(&self) -> SharedString {
+        match &self.value {
+            None => self.nothing().into(),
+            Some(Value::Line(text) | Value::Priority { name: text, .. }) => text.clone(),
+            Some(Value::People(all)) => all.join(", ").into(),
+            Some(Value::WorkItem { key, summary }) => format!("{key} {summary}").into(),
+            Some(Value::Text(_) | Value::Unknown) => "".into(),
         }
     }
 }
 
+/// The list of details, and below them the empty fields.
+pub(super) fn render(
+    panel: &Panel,
+    open: &Open,
+    content: &Content,
+    cx: &mut Context<Panel>,
+) -> AnyElement {
+    let is_unfolded = panel.unfolded.contains(&open.view.id);
+    let fields = content.fields.iter().filter(|field| !field.is_lock());
+    let is_below = |field: &&Field| open.fields.below.contains(&field.id);
+    let (below, above): (Vec<_>, Vec<_>) = fields.partition(is_below);
+    let more = (!below.is_empty()).then(|| {
+        let label = match (is_unfolded, below.len()) {
+            (true, _) => "Show fewer fields".to_string(),
+            (false, 1) => "Show 1 more field".into(),
+            (false, count) => format!("Show {count} more fields"),
+        };
+        let id = open.view.id;
+        let more = more("more-fields", label).on_click(cx.listener(move |this, _, _, cx| {
+            if !this.unfolded.remove(&id) {
+                this.unfolded.insert(id);
+            }
+            // One that was filled in there stays in sight.
+            this.place_fields(cx);
+            this.finish_hidden(cx);
+            cx.notify();
+        }));
+        h_flex().h_8().child(more)
+    });
+    let no_form = open.fields.no_form.clone().map(|text| {
+        div()
+            .id("no-form")
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .test_support()
+            .pt_2()
+            .text_xs()
+            .text_color(cx.roles().text_muted)
+            .child(text)
+    });
+    let above: Vec<_> = above.iter().map(|it| panel.field(open, it, cx)).collect();
+    let below = below.iter().filter(|_| is_unfolded);
+    let below: Vec<_> = below.map(|it| panel.field(open, it, cx)).collect();
+    v_flex()
+        .children(above)
+        .children(more)
+        .children(below)
+        .children(no_form)
+        .into_any_element()
+}
+
 impl Panel {
-    pub(super) fn details(
-        &self,
-        content: &Content,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let rows = content.fields.iter().map(|field| {
-            let value = self.value(field, cx);
-            h_flex()
-                .id(SharedString::from(format!("field-{}", field.id)))
-                .role(gpui_kit::Role::Group)
-                .aria_label(field.name.clone())
-                .test_support()
-                .items_start()
-                .min_h_8()
-                .gap_2()
-                .text_sm()
-                .child(
-                    div()
-                        .w(px(120.))
-                        .flex_shrink_0()
-                        .py_1()
-                        .text_color(cx.roles().text_muted)
-                        .child(name("name", field.name.clone())),
-                )
-                .child(div().flex_1().min_w_0().py_1().child(value))
+    /// A field with its name in front. Its value and its editor take the same room.
+    fn field(&self, open: &Open, field: &Field, cx: &mut Context<Self>) -> AnyElement {
+        let in_place = open.fields.in_place.as_ref();
+        let in_place = in_place.filter(|it| it.field == field.id);
+        // Below its name, because its toolbar needs the room.
+        let is_long = in_place.is_some()
+            && matches!(&field.how, How::Edit(it) if it.kind == FieldKind::LongText);
+        let cell = div().min_w_0().map(|cell| match is_long {
+            true => cell.w_full().pb_2(),
+            false => cell.flex_1(),
         });
-        v_flex().children(rows.collect::<Vec<_>>())
+        let cell = match in_place {
+            Some(it) => {
+                let (reveal, scroll) = (open.fields.reveal.clone(), open.scroll.clone());
+                cell.min_h(it.height).child(it.editor.clone()).on_prepaint(
+                    move |bounds, window, _| {
+                        if !reveal.take() {
+                            return;
+                        }
+                        let view = scroll.bounds();
+                        let over = (bounds.bottom() - view.bottom()).max(px(0.));
+                        let under = (view.top() - bounds.top()).max(px(0.));
+                        if over + under > px(0.) {
+                            let mut offset = scroll.offset();
+                            offset.y += under - over;
+                            scroll.set_offset(offset);
+                            window.refresh();
+                        }
+                    },
+                )
+            }
+            None => {
+                let height = open.fields.heights.get(&field.id).cloned();
+                cell.py_1()
+                    .child(self.value(open, field, cx))
+                    .when_some(height, |cell, height| {
+                        cell.on_prepaint(move |bounds, _, _| height.set(bounds.size.height))
+                    })
+            }
+        };
+        let row = match is_long {
+            true => v_flex(),
+            false => h_flex().gap_2(),
+        };
+        row.id(SharedString::from(format!("field-{}", field.id)))
+            .role(Role::Group)
+            .aria_label(field.name.clone())
+            .test_support()
+            .items_start()
+            .min_h_8()
+            .text_sm()
+            .child(
+                div()
+                    .w(px(120.))
+                    .flex_shrink_0()
+                    .py_1()
+                    .text_color(cx.roles().text_muted)
+                    .child(name("name", field.name.clone())),
+            )
+            .child(cell)
+            .into_any_element()
     }
 
-    fn value(&self, field: &Field, cx: &mut Context<Self>) -> AnyElement {
+    fn value(&self, open: &Open, field: &Field, cx: &mut Context<Self>) -> AnyElement {
+        let drawn = self.drawn(field, cx);
+        let button = open.fields.buttons.get(&field.id);
+        let (How::Edit(_), Some(button)) = (&field.how, button) else {
+            return match field.how {
+                How::Assignee => {
+                    let (shell, item) = (self.shell.clone(), self.item());
+                    let (place, at) = (self.assignee_at.clone(), self.assignee_at.clone());
+                    let line = value_line("assignee", field, drawn, cx).test_support();
+                    let line = line.when_some(button, |line, button| line.track_focus(button));
+                    let line = line.on_click(move |_, window, cx| {
+                        let _ = shell.update(cx, |shell, cx| {
+                            if let Some(item) = item {
+                                let choose = Shell::choose_assignee;
+                                shell.choose_at(below(&at), choose, item, window, cx);
+                            }
+                        });
+                    });
+                    let line = line.a11y_disabled(false);
+                    let line = div()
+                        .on_prepaint(move |bounds, _, _| place.set(bounds))
+                        .child(line);
+                    line.into_any_element()
+                }
+                How::Browser => {
+                    let id = SharedString::from(format!("browse-{}", field.id));
+                    let label = format!("Edit {} in browser", field.name);
+                    let link = pressable(id, cx).aria_label(label).test_support();
+                    let link = link
+                        .underline()
+                        .text_color(cx.roles().accent_text)
+                        .on_click(cx.listener(|this, _, _, cx| cx.open_url(&this.url())))
+                        .child("Edit in browser")
+                        .a11y_disabled(false);
+                    let has_value = !matches!(field.value, None | Some(Value::Unknown));
+                    v_flex()
+                        .items_start()
+                        .when(has_value, |it| it.child(drawn))
+                        .child(link)
+                        .into_any_element()
+                }
+                _ => drawn,
+            };
+        };
+        let id = SharedString::from(format!("change-{}", field.id));
+        let change = {
+            let field = field.id.clone();
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.edit(&field, window, cx);
+            })
+        };
+        // In these, a press follows a link or selects the text.
+        if let Some(Value::Text(_) | Value::WorkItem { .. }) = field.value {
+            let label = format!("Edit {}", field.name);
+            let edit = Button::new(id)
+                .ghost()
+                .xsmall()
+                .icon(IconName::Pencil)
+                .track_focus(button)
+                .tooltip(label.clone())
+                .accessibility_label(label)
+                .on_click(change);
+            // As high as the first line of the text.
+            let edit = h_flex().h(rems(1.25)).child(edit);
+            return h_flex()
+                .items_start()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(drawn))
+                .child(edit)
+                .into_any_element();
+        }
+        let line = value_line(id, field, drawn, cx).test_support();
+        let line = line.track_focus(button);
+        line.on_click(change)
+            .a11y_disabled(false)
+            .into_any_element()
+    }
+
+    fn drawn(&self, field: &Field, cx: &mut Context<Self>) -> AnyElement {
         match &field.value {
-            Value::Text(blocks) => {
+            Some(Value::Text(blocks)) => {
                 let text = self.text(format!("value-{}", field.id), blocks);
                 div().children(text).into_any_element()
             }
-            Value::Priority { id, name } => {
+            Some(Value::Line(text)) => div().child(text.clone()).into_any_element(),
+            Some(Value::Priority { id, name }) => {
                 let level = self.board_area.read(cx).names();
                 let level = level.and_then(|names| names.priority_level(id));
                 let level = level.and_then(|level| Priority::ALL.get(level));
@@ -159,15 +474,14 @@ impl Panel {
                     None => name.clone().into_any_element(),
                 }
             }
-            Value::People(all) if field.id == "assignee" => {
-                let who = all.first().cloned();
-                let name = who.clone().unwrap_or("Unassigned".into());
-                let label = format!("{}: {name}", field.name);
-                let value = with_icon(person(who, cx), name);
-                let choose = Shell::choose_assignee;
-                self.choice("assignee", label, &self.assignee_at, choose, value)
+            _ if field.id == "assignee" => {
+                let name = match &field.value {
+                    Some(Value::People(all)) => all.first().cloned(),
+                    _ => None,
+                };
+                with_icon(person(name, cx), who(field)).into_any_element()
             }
-            Value::People(all) => {
+            Some(Value::People(all)) => {
                 let all = all.iter().enumerate().map(|(at, who)| {
                     let who = with_icon(person(Some(who.clone()), cx), who.clone());
                     div().id(at).child(who)
@@ -177,10 +491,51 @@ impl Panel {
                     .children(all.collect::<Vec<_>>())
                     .into_any_element()
             }
-            Value::WorkItem { key, summary } => {
+            Some(Value::WorkItem { key, summary }) => {
                 let id = SharedString::from(format!("field-item-{key}"));
                 self.link_to(id, key.clone(), summary.clone(), cx)
             }
+            Some(Value::Unknown) => {
+                let kind = "field".into();
+                let blocks = [Block::Paragraph(vec![Inline::Unknown { kind }])].into();
+                let text = self.text(format!("value-{}", field.id), &blocks);
+                div().children(text).into_any_element()
+            }
+            None => div()
+                .text_color(cx.roles().text_muted)
+                .child(field.nothing())
+                .into_any_element(),
         }
     }
+}
+
+/// A value that someone can press to change it, over the whole width. Its text stays in line with
+/// what is around it.
+fn value_line(
+    id: impl Into<ElementId>,
+    field: &Field,
+    drawn: AnyElement,
+    cx: &App,
+) -> Stateful<Div> {
+    let words = match field.id == "assignee" {
+        true => who(field),
+        false => field.words(),
+    };
+    pressable_with(id, cx.roles().hover, cx)
+        .role(Role::Button)
+        .aria_label(format!("{}: {words}", field.name))
+        .mx(px(-8.))
+        .my(px(-2.))
+        .px_2()
+        .py(px(2.))
+        .child(div().min_w_0().flex_1().child(drawn))
+}
+
+/// The assignee, or that there is none.
+fn who(field: &Field) -> SharedString {
+    match &field.value {
+        Some(Value::People(all)) => all.first().cloned(),
+        _ => None,
+    }
+    .unwrap_or("Unassigned".into())
 }

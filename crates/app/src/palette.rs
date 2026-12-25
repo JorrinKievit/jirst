@@ -14,9 +14,8 @@ use std::{
 
 use chrono::Utc;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight,
-    IntoElement, Pixels, Render, RenderOnce, Role, SharedString, Subscription, Task, WeakEntity,
-    Window,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Pixels,
+    Render, RenderOnce, Role, SharedString, Subscription, Task, WeakEntity, Window,
     assets::IconName,
     base::{TestSupportExt, actions::Cancel},
     component::{
@@ -27,7 +26,6 @@ use gpui_kit::{
         kbd::Kbd,
         list::{ListDelegate, ListState},
         live_region::LiveRegion,
-        notification::Notification,
         v_flex,
     },
     div,
@@ -52,9 +50,10 @@ use crate::{
         card::{browse_url, summary, work_type},
     },
     edit::{Moves, People, ask, assignee, note, status, why},
+    panel::menu::{self, Entry},
     screens::Screen,
     shell::{Board, LocalCopy, Places, Shell},
-    shortcuts::{self, Assign, AssignToMe, ShowShortcuts, ToggleSidebar},
+    shortcuts::{self, ShowShortcuts, ToggleSidebar},
     theme::ActiveRoles,
     ui::{Lozenge, StatusCategory, WorkType, name},
 };
@@ -104,12 +103,6 @@ impl Kind {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Act {
-    Status,
-    Assign,
-    ToMe,
-    CopyLink,
-    CopyKey,
-    Browser,
     Star,
     Sync,
     Shortcuts,
@@ -117,30 +110,10 @@ enum Act {
 }
 
 impl Act {
-    /// The ones about a work item come first.
-    const ALL: [Act; 10] = [
-        Act::Status,
-        Act::Assign,
-        Act::ToMe,
-        Act::CopyLink,
-        Act::CopyKey,
-        Act::Browser,
-        Act::Star,
-        Act::Sync,
-        Act::Shortcuts,
-        Act::Sidebar,
-    ];
-
-    fn is_about_item(self) -> bool {
-        !matches!(self, Act::Star | Act::Sync | Act::Shortcuts | Act::Sidebar)
-    }
+    const ALL: [Act; 4] = [Act::Star, Act::Sync, Act::Shortcuts, Act::Sidebar];
 
     fn icon(self) -> IconName {
         match self {
-            Act::Status => IconName::ArrowRight,
-            Act::Assign | Act::ToMe => IconName::User,
-            Act::CopyLink | Act::CopyKey => IconName::Copy,
-            Act::Browser => IconName::ExternalLink,
             Act::Star => IconName::Star,
             Act::Sync => IconName::RefreshCw,
             Act::Shortcuts => IconName::Info,
@@ -150,8 +123,6 @@ impl Act {
 
     fn keys(self, is_on: bool) -> Option<&'static str> {
         match self {
-            Act::Assign => shortcuts::keys_of(&Assign, is_on),
-            Act::ToMe => shortcuts::keys_of(&AssignToMe, is_on),
             Act::Shortcuts => shortcuts::keys_of(&ShowShortcuts, is_on),
             Act::Sidebar => shortcuts::keys_of(&ToggleSidebar, is_on),
             _ => None,
@@ -166,6 +137,8 @@ enum Row {
     /// A work item that isn't in the local copy, as far as we know.
     Key(String),
     Act(Act),
+    /// Something to do with the work item, by its name.
+    Entry(&'static str),
     /// Another tab, or an entry of the sidebar.
     Go(Screen),
     Board(String),
@@ -293,10 +266,10 @@ pub struct Palette {
     board_area: Entity<BoardArea>,
     questions: Option<Arc<dyn Questions>>,
     site: SiteUrl,
-    me: String,
     places: Places,
     /// The work item that actions are about, with its key.
     item: Option<(u64, String)>,
+    entries: Vec<Entry>,
     command: Entity<CommandState>,
     page: Page,
     before: Vec<Before>,
@@ -331,9 +304,11 @@ impl Palette {
         let item = shell.selected_item(window, cx);
         let item = item.or_else(|| shell.panel.read(cx).item());
         let item = item.and_then(|id| Some((id, shell.item(id)?.key)));
+        let entries = item.as_ref().map(|(id, _)| shell.actions(*id, cx));
+        let entries = entries.unwrap_or_default();
         let (copy, board_area) = (shell.copy.clone(), shell.board_area.clone());
         let (site, places) = (shell.session().credentials.site.clone(), shell.places());
-        let (questions, me) = (shell.editing.questions.clone(), shell.me().id);
+        let questions = shell.editing.questions.clone();
         let shell = cx.weak_entity();
         cx.new(|cx| {
             let following = cx.observe(&board_area, |this: &mut Palette, _, cx| {
@@ -345,9 +320,9 @@ impl Palette {
                 board_area,
                 questions,
                 site,
-                me,
                 places,
                 item,
+                entries,
                 command: cx.new(|cx| CommandState::new(window, cx)),
                 page: Page::Everything,
                 before: Vec::new(),
@@ -536,7 +511,7 @@ impl Palette {
     fn lines(&self, kind: Kind, text: &str, max: usize, cx: &App) -> Vec<Line> {
         match kind {
             Kind::Items => self.items(text, max, cx),
-            Kind::Actions => self.actions(text, max, cx),
+            Kind::Actions => self.actions(text, max),
             Kind::Boards => self.boards(text, max, None),
             Kind::Spaces => {
                 let all = self.places.spaces.iter().filter_map(|space| {
@@ -593,52 +568,51 @@ impl Palette {
         sorted(lines.collect(), max)
     }
 
-    fn actions(&self, text: &str, max: usize, cx: &App) -> Vec<Line> {
-        let index = self.board_area.read(cx).index();
-        let item = self.item.as_ref();
-        let facts = item.and_then(|(id, _)| index?.item(*id));
-        let is_mine = facts
-            .and_then(|it| it.first("assignee"))
-            .is_some_and(|it| *it.id == *self.me);
-        let lines = Act::ALL.into_iter().filter_map(|act| {
+    fn actions(&self, text: &str, max: usize) -> Vec<Line> {
+        let mut lines = Vec::new();
+        let has_shortcuts = self.places.has_shortcuts;
+        // The ones about the work item come first.
+        for entry in &self.entries {
+            let Some(fit) = fit_any(text, &[entry.name]) else {
+                continue;
+            };
+            let mut line = plain(Row::Entry(entry.name), entry.name, Some(entry.icon), fit);
+            if let Some((_, key)) = &self.item {
+                line.about(key.clone());
+            }
+            if [menu::STATUS, menu::ASSIGN].contains(&entry.name) {
+                line.asks_more();
+            }
+            let key = entry.key.map(|key| key());
+            line.has_keys(key.and_then(|key| shortcuts::keys_of(&*key, has_shortcuts)));
+            lines.push(line);
+        }
+        for act in Act::ALL {
             let can = match act {
-                Act::ToMe => item.is_some() && !is_mine,
                 Act::Star => self.places.current.is_some(),
                 Act::Sync => self.places.can_sync,
-                act => item.is_some() || !act.is_about_item(),
+                Act::Shortcuts | Act::Sidebar => true,
             };
             let label = match act {
-                Act::Status => "Change status",
-                Act::Assign => "Assign to",
-                Act::ToMe => "Assign to me",
-                Act::CopyLink => "Copy link",
-                Act::CopyKey => "Copy key",
-                Act::Browser => "Open in browser",
                 Act::Star if self.places.current.as_ref().is_some_and(|it| it.1) => "Unstar board",
                 Act::Star => "Star board",
                 Act::Sync => "Sync now",
                 Act::Shortcuts => "Keyboard shortcuts",
                 Act::Sidebar => "Show or hide the sidebar",
             };
-            let fit = can.then(|| fit_any(text, &[label]))??;
-            let mut line = plain(Row::Act(act), label, Some(act.icon()), fit);
-            if let Some((_, key)) = item.filter(|_| act.is_about_item()) {
-                line.about(key.clone());
+            if let Some(fit) = fit_any(text, &[label]).filter(|_| can) {
+                let mut line = plain(Row::Act(act), label, Some(act.icon()), fit);
+                line.has_keys(act.keys(has_shortcuts));
+                lines.push(line);
             }
-            if matches!(act, Act::Status | Act::Assign) {
-                line.asks_more();
+        }
+        for (label, screen) in &self.places.screens {
+            if let Some(fit) = fit_any(text, &[label]) {
+                let icon = Some(IconName::ArrowRight);
+                lines.push(plain(Row::Go(screen.clone()), label.clone(), icon, fit));
             }
-            if let Look::Plain { keys, .. } = &mut line.look {
-                *keys = act.keys(self.places.has_shortcuts);
-            }
-            Some(line)
-        });
-        let screens = self.places.screens.iter().filter_map(|(label, screen)| {
-            let fit = fit_any(text, &[label])?;
-            let icon = Some(IconName::ArrowRight);
-            Some(plain(Row::Go(screen.clone()), label.clone(), icon, fit))
-        });
-        sorted(lines.chain(screens).collect(), max)
+        }
+        sorted(lines, max)
     }
 
     fn items(&self, text: &str, max: usize, cx: &App) -> Vec<Line> {
@@ -1080,48 +1054,37 @@ impl Palette {
                 self.show(&query, None, window, cx);
             }
             Row::Act(act) => self.act(act, window, cx),
+            Row::Entry(name) => self.enter(name, window, cx),
+        }
+    }
+
+    /// Does something with the work item.
+    fn enter(&mut self, name: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let entry = self.entries.iter().find(|entry| entry.name == name);
+        let (Some(run), Some((id, _))) = (entry.map(|entry| entry.run), self.item.clone()) else {
+            return;
+        };
+        let shell = self.shell.clone();
+        match name {
+            menu::STATUS => {
+                let list = shell.update(cx, |shell, cx| shell.status_list(id, true, window, cx));
+                if let Ok(Some(list)) = list {
+                    cx.observe(&list, |_, _, cx| cx.notify()).detach();
+                    self.go(Page::Status(list), window, cx);
+                }
+            }
+            menu::ASSIGN => {
+                let list = shell.update(cx, |shell, cx| shell.assignee_list(id, window, cx));
+                if let Ok(Some(list)) = list {
+                    cx.observe(&list, |_, _, cx| cx.notify()).detach();
+                    self.go(Page::Assignee(list), window, cx);
+                }
+            }
+            _ => self.close_and(window, cx, |shell, window, cx| run(shell, id, window, cx)),
         }
     }
 
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        let copy = |text: String, said: String, shell: &Shell, cx: &mut Context<Shell>| {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            shell.notify(Notification::success(said), cx);
-        };
-        if let Some((id, key)) = self.item.clone().filter(|_| act.is_about_item()) {
-            let url = browse_url(&self.site, &key);
-            match act {
-                Act::Status => {
-                    let list = self
-                        .shell
-                        .update(cx, |shell, cx| shell.status_list(id, true, window, cx));
-                    if let Ok(Some(list)) = list {
-                        cx.observe(&list, |_, _, cx| cx.notify()).detach();
-                        self.go(Page::Status(list), window, cx);
-                    }
-                }
-                Act::Assign => {
-                    let list = self
-                        .shell
-                        .update(cx, |shell, cx| shell.assignee_list(id, window, cx));
-                    if let Ok(Some(list)) = list {
-                        cx.observe(&list, |_, _, cx| cx.notify()).detach();
-                        self.go(Page::Assignee(list), window, cx);
-                    }
-                }
-                Act::ToMe => {
-                    self.close_and(window, cx, |shell, _, cx| shell.assign_to_me(id, cx));
-                }
-                Act::CopyLink => self.close_and(window, cx, |shell, _, cx| {
-                    copy(url.into(), format!("Copied the link to {key}"), shell, cx)
-                }),
-                Act::CopyKey => self.close_and(window, cx, |shell, _, cx| {
-                    copy(key.clone(), format!("Copied {key}"), shell, cx)
-                }),
-                _ => self.browse(&url, window, cx),
-            }
-            return;
-        }
         self.close_and(window, cx, |shell, window, cx| match act {
             Act::Star => {
                 if let Some(id) = shell.current_board().map(String::from) {
@@ -1131,7 +1094,6 @@ impl Palette {
             Act::Sync => shell.sync_now(cx),
             Act::Shortcuts => shell.show_shortcuts(window, cx),
             Act::Sidebar => shell.toggle_sidebar(window, cx),
-            _ => {}
         });
     }
 
@@ -1297,6 +1259,12 @@ impl Line {
         self
     }
 
+    fn has_keys(&mut self, now: Option<&'static str>) {
+        if let Look::Plain { keys, .. } = &mut self.look {
+            *keys = now;
+        }
+    }
+
     fn asks_more(&mut self) {
         if let Look::Plain { has_more, .. } = &mut self.look {
             *has_more = true;
@@ -1324,15 +1292,16 @@ impl Line {
                     .children(about.clone().map(|about| {
                         let about = div().min_w_0().child(name("about", about));
                         // "Assign to" and then a key would read as one sentence.
-                        let is_act = matches!(self.row, Row::Act(_));
+                        let is_act = matches!(self.row, Row::Entry(_));
                         let about = about.when(is_act, |about| about.ml_auto());
                         about.text_xs().text_color(muted)
                     }))
                     .child(
                         h_flex()
-                            .when(about.is_none() || !matches!(self.row, Row::Act(_)), |end| {
-                                end.ml_auto()
-                            })
+                            .when(
+                                about.is_none() || !matches!(self.row, Row::Entry(_)),
+                                |end| end.ml_auto(),
+                            )
                             .flex_shrink_0()
                             .gap_2()
                             .children(keys)

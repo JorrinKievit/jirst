@@ -32,6 +32,7 @@ actions!(
         StarBoard,
         Assign,
         AssignToMe,
+        EditLabels,
         CardMenu,
         MoveToTop,
         MoveToBottom,
@@ -235,6 +236,13 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Main,
             keys: &["i"],
             action: || Box::new(AssignToMe),
+        },
+        Shortcut {
+            name: "Edit labels",
+            group: Board,
+            place: Place::Main,
+            keys: &["l"],
+            action: || Box::new(EditLabels),
         },
         Shortcut {
             name: "Move to top",

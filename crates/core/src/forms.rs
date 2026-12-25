@@ -83,6 +83,11 @@ macro_rules! permissions {
                 }
             }
 
+            /// Until sync knows better. Jira refuses what someone may not do.
+            pub fn everything() -> May {
+                May::of(|_| true)
+            }
+
             fn names(&self) -> Vec<&'static str> {
                 let mut names = Vec::new();
                 $(if self.$field { names.push($name); })+

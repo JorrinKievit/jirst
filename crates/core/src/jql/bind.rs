@@ -259,7 +259,7 @@ impl Names {
     }
 
     /// The id of the field that holds the sprints.
-    pub(crate) fn sprint_field(&self) -> Option<&str> {
+    pub fn sprint_field(&self) -> Option<&str> {
         let is_sprint = |it: &&Thing| {
             let custom = it.json["schema"]["custom"].as_str();
             custom.and_then(custom_kind) == Some(Kind::Sprint)

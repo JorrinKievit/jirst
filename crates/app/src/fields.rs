@@ -3,10 +3,11 @@
 
 mod choice;
 mod date;
+mod help;
 mod people;
 #[cfg(test)]
 mod tests;
-mod text;
+pub mod text;
 mod time;
 
 use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
@@ -57,7 +58,8 @@ use crate::{
 };
 use choice::{Look, Offer, Pick, Picks, Search, Source};
 pub use date::DateStyle;
-pub use text::number;
+pub use help::{FormOf, Known, value_of};
+use text::number;
 
 actions!(
     field_editor,
@@ -727,6 +729,26 @@ impl FieldEditor {
         self.wrong.is_none()
     }
 
+    /// Someone goes away without leaving the field first. Gives what is wrong with what they
+    /// changed, because that can't be saved.
+    pub fn end(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if let Control::List { list, is_open, .. } = &self.control
+            && *is_open
+        {
+            list.update(cx, |list, _| {
+                let picks = list.delegate_mut();
+                if picks.creates() {
+                    let typed = picks.query().to_string();
+                    picks.add_labels(&typed);
+                }
+            });
+        }
+        match self.is_same(cx) {
+            true => Ok(()),
+            false => self.value(cx).map(|_| ()),
+        }
+    }
+
     /// The calendar shows the day that is typed.
     fn show_day(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Control::Day {
@@ -958,6 +980,11 @@ impl FieldEditor {
             calendar.read(cx).focus_handle.clone().focus(window, cx);
             cx.notify();
         }
+    }
+
+    /// Whether someone changed something, right or wrong.
+    pub fn is_changed(&self, cx: &App) -> bool {
+        !self.is_same(cx)
     }
 
     /// Whether someone changed nothing.

@@ -1,0 +1,485 @@
+//! Changing a field in its place in the panel, and what Jira lets someone change.
+
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use gpui_kit::{
+    App, Context, Entity, FocusHandle, Focusable, KeyContext, Pixels, SharedString, Subscription,
+    Task, Window, component::notification::Notification, prelude::*, px,
+};
+use jirst_core::{
+    api::ApiError,
+    ask::{FieldKind, FormField},
+    edits::Change,
+    forms::Purpose,
+    model::WorkItem,
+    store::Store,
+};
+use serde_json::Value;
+
+use super::{
+    Content, Panel, REST,
+    fields::{Field, How},
+    pictures::can_pass,
+};
+use crate::{
+    edit::why,
+    fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, Left, value_of},
+};
+
+/// How long a form is used before Jira is asked again.
+const KEEP: TimeDelta = TimeDelta::hours(1);
+const OFFLINE: &str = "Jirst needs a connection once to know what you can change here";
+
+/// What someone can fill in, for all work items of one space and work type.
+#[derive(Clone)]
+pub(super) struct Form {
+    pub fields: Rc<[FormField]>,
+    pub at: DateTime<Utc>,
+}
+
+/// The forms that Jira gave since the start, by space and work type. Sync stores them a moment
+/// later.
+pub(super) type Forms = HashMap<(String, String), Form>;
+
+/// The field that is being changed.
+pub(super) struct InPlace {
+    pub field: String,
+    pub editor: Entity<FieldEditor>,
+    /// As high as the value was, so nothing below it moves.
+    pub height: Pixels,
+    _listening: Subscription,
+}
+
+/// What the open work item remembers about its fields.
+#[derive(Default)]
+pub(super) struct Fields {
+    pub in_place: Option<InPlace>,
+    /// Asked for with a key, before the form was here.
+    wanted: Option<&'static str>,
+    /// Why nobody knows what can be changed.
+    pub no_form: Option<SharedString>,
+    has_asked: bool,
+    /// The buttons that open them, for the keyboard.
+    pub buttons: HashMap<String, FocusHandle>,
+    pub heights: HashMap<String, Rc<Cell<Pixels>>>,
+    /// Fields that were empty, and stay below "Show more fields" while that is open.
+    pub below: HashSet<String>,
+    /// The fields that have a place already.
+    placed: HashSet<String>,
+    /// The estimate, asked for because the copy has none.
+    pub estimate: Option<Option<f64>>,
+    asking_estimate: Option<Task<()>>,
+    /// The field that has to come into view when it is drawn.
+    pub reveal: Rc<Cell<bool>>,
+}
+
+impl Fields {
+    pub fn button(&mut self, field: &str, cx: &App) {
+        if !self.buttons.contains_key(field) {
+            let button = cx.focus_handle().tab_stop(true);
+            self.buttons.insert(field.into(), button);
+            self.heights.insert(field.into(), Rc::default());
+        }
+    }
+
+    /// A field keeps the place that it had first, so nothing jumps when someone fills it in or
+    /// empties it. While the empty ones are folded away, one with a value has to show.
+    pub fn place(&mut self, field: &str, is_empty: bool, is_unfolded: bool) {
+        if self.placed.insert(field.into()) {
+            if is_empty {
+                self.below.insert(field.into());
+            }
+        } else if !is_empty && !is_unfolded {
+            self.below.remove(field);
+        }
+    }
+}
+
+impl Content {
+    /// The field that says who can see the work item.
+    pub(super) fn lock(&self) -> Option<&Field> {
+        self.fields.iter().find(|field| field.is_lock())
+    }
+}
+
+impl Panel {
+    /// Gives every field its place, and a button when it can be changed.
+    pub(super) fn place_fields(&mut self, cx: &App) {
+        let Some(open) = &mut self.open else { return };
+        let Some(content) = &open.content else { return };
+        let is_unfolded = self.unfolded.contains(&open.view.id);
+        for field in &content.fields {
+            // The lock isn't in the list.
+            if !field.is_lock() {
+                let is_empty = field.value.is_none() && !field.is_always_there();
+                open.fields.place(&field.id, is_empty, is_unfolded);
+            }
+            if matches!(field.how, How::Edit(_) | How::Assignee) {
+                open.fields.button(&field.id, cx);
+            }
+        }
+    }
+
+    /// Ends the field that is open when it isn't on the screen any more, because nobody could see
+    /// what is wrong with it.
+    pub(super) fn finish_hidden(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let (Some(in_place), Some(content)) = (&open.fields.in_place, &open.content) else {
+            return;
+        };
+        let is_unfolded = self.unfolded.contains(&open.view.id);
+        let is_folded = open.fields.below.contains(&in_place.field) && !is_unfolded;
+        if is_folded || content.fields.iter().all(|it| it.id != in_place.field) {
+            self.finish(cx);
+        }
+    }
+
+    /// The newest form that is here for this work item.
+    pub(super) fn form_of(&self, store: &Store, item: &WorkItem) -> Option<Form> {
+        let about = FormOf::of(item)?;
+        let stored = store.form(&about.space, &about.work_type, Purpose::Edit);
+        let stored = stored.ok().flatten().map(|form| Form {
+            fields: form.fields.into(),
+            at: form.at,
+        });
+        let heard = self.forms.get(&(about.space, about.work_type)).cloned();
+        [stored, heard].into_iter().flatten().max_by_key(|it| it.at)
+    }
+
+    /// Asks Jira what someone can change, unless that is here and fresh.
+    pub(super) fn ask_form(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let Some(content) = &open.content else { return };
+        let is_fresh = |at: DateTime<Utc>| (Utc::now() - at).abs() < KEEP;
+        if open.fields.has_asked || content.form_at.is_some_and(is_fresh) {
+            return;
+        }
+        let Some(about) = FormOf::of(&content.item) else {
+            return;
+        };
+        open.fields.has_asked = true;
+        let id = open.view.id;
+        let questions = self.questions.clone();
+        let asking = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let asking = cx.background_spawn(async move {
+                let questions = questions.ok_or(ApiError::Offline)?;
+                questions.edit_form(id)
+            });
+            let answer = asking.await;
+            let _ = this.update(cx, |this, cx| this.form_came(about, answer, cx));
+        });
+        open.loading.push(asking);
+    }
+
+    /// Asks Jira for the estimate that the copy doesn't have. Jira leaves it out of some work
+    /// items, and then "None" would be a lie.
+    pub(super) fn ask_estimate(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let Some(content) = &open.content else { return };
+        let Some((board, _)) = content.estimate.clone() else {
+            return;
+        };
+        if !content.lacks_estimate || open.fields.asking_estimate.is_some() {
+            return;
+        }
+        let (id, questions) = (open.view.id, self.questions.clone());
+        open.fields.asking_estimate = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let asking = cx.background_spawn(async move {
+                let questions = questions.ok_or(ApiError::Offline)?;
+                questions.estimate(id, &board)
+            });
+            // Without an answer it stays empty. An edit looks at what Jira has first.
+            let Ok(estimate) = asking.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(open) = &mut this.open
+                    && open.fields.estimate != Some(estimate)
+                {
+                    open.fields.estimate = Some(estimate);
+                    this.read(cx);
+                }
+            });
+        }));
+    }
+
+    /// The work item changed, so its estimate can be another one.
+    pub(super) fn ask_estimate_again(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.fields.asking_estimate = None;
+        }
+    }
+
+    fn form_came(
+        &mut self,
+        about: FormOf,
+        answer: Result<Vec<FormField>, ApiError>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &mut self.open else { return };
+        match answer {
+            Ok(fields) => {
+                let form = Form {
+                    fields: fields.into(),
+                    at: Utc::now(),
+                };
+                open.fields.no_form = None;
+                self.forms.insert((about.space, about.work_type), form);
+                self.read(cx);
+            }
+            Err(error) => {
+                open.fields.has_asked = !can_pass(&error);
+                open.is_incomplete |= can_pass(&error);
+                let has_form = open.content.as_ref().is_some_and(|it| it.form_at.is_some());
+                let reason: SharedString = match error {
+                    ApiError::Offline => OFFLINE.into(),
+                    error => format!(
+                        "Jirst doesn't know what you can change here. {}",
+                        why(&error)
+                    )
+                    .into(),
+                };
+                // An old one is better than none.
+                if !has_form {
+                    open.fields.no_form = Some(reason);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Where the fields of the open work item are. `help` can be only that for texts.
+    pub(super) fn place(
+        &self,
+        item: &WorkItem,
+        estimate_of: Option<String>,
+        help: Help,
+        cx: &App,
+    ) -> Option<FieldPlace> {
+        let about = FormOf::of(item)?;
+        Some(FieldPlace {
+            is_subtask: about.is_subtask(self.board_area.read(cx)),
+            space: about.space,
+            space_key: about.space_key,
+            item: Some(item.key.clone()),
+            in_panel: true,
+            estimate_of,
+            help: Rc::new(help),
+        })
+    }
+
+    /// Opens a field that a key asked for, as soon as Jirst knows that it can be changed.
+    pub fn edit_soon(&mut self, field: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let Some(content) = &open.content else { return };
+        if content.form_at.is_some() || open.fields.no_form.is_some() {
+            open.fields.wanted = None;
+            if !self.edit(field, window, cx) {
+                let open = self.open.as_ref();
+                let reason = open.and_then(|open| open.fields.no_form.clone());
+                let reason = reason.unwrap_or("You can't change this field here".into());
+                self.tell(reason, cx);
+            }
+        } else {
+            open.fields.wanted = Some(field);
+        }
+    }
+
+    /// The form came for a key that was pressed before.
+    pub(super) fn edit_wanted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let is_known = open.content.as_ref().is_some_and(|it| it.form_at.is_some());
+        if let Some(field) = open.fields.wanted
+            && (is_known || open.fields.no_form.is_some())
+        {
+            // Someone types somewhere else by now.
+            let is_typing = |it: &KeyContext| it.contains("Input") || it.contains("RichText");
+            if window.context_stack().iter().any(is_typing) {
+                if let Some(open) = &mut self.open {
+                    open.fields.wanted = None;
+                }
+                return;
+            }
+            let this = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.edit_soon(field, window, cx));
+            });
+        }
+    }
+
+    /// Opens the editor of a field in its place. `false` when it can't be changed here. The one
+    /// that is open stays when something is wrong in it.
+    pub(super) fn edit(
+        &mut self,
+        field: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let open = self.open.as_ref();
+        if let Some(open) = open.and_then(|open| open.fields.in_place.as_ref()) {
+            let editor = open.editor.clone();
+            if editor.update(cx, |it, cx| it.end(cx).is_err() && !it.check(cx)) {
+                editor.focus_handle(cx).focus(window, cx);
+                return true;
+            }
+        }
+        self.finish(cx);
+        let Some(content) = self.content() else {
+            return false;
+        };
+        let known = content.fields.iter().find(|it| it.id == field);
+        let Some((known, form)) = known.and_then(|it| match &it.how {
+            How::Edit(form) => Some((it, form.clone())),
+            _ => None,
+        }) else {
+            return false;
+        };
+        let names = self.board_area.read(cx).names();
+        let value = value_of(&content.item, &form, names);
+        let estimate_of = known.estimate_of.clone();
+        let (item, id) = (&content.item, content.item.id);
+        let (Some(about), Some(open)) = (FormOf::of(item), &self.open) else {
+            return false;
+        };
+        let known = Known {
+            copy: &self.copy,
+            board_area: &self.board_area,
+            me: self.me(),
+            questions: self.questions.clone(),
+        };
+        let help = Help::read(known, &about, open.around.clone(), cx);
+        let Some(place) = self.place(item, estimate_of, help, cx) else {
+            return false;
+        };
+        let editor = cx.new(|cx| FieldEditor::new(&form, &value, place, window, cx));
+        let listening = cx.subscribe_in(&editor, window, move |this, editor, event, window, cx| {
+            let left = match event {
+                FieldEvent::Changed => return,
+                FieldEvent::Cancel => Left::Here,
+                FieldEvent::Save(left) => {
+                    if let Some(change) = editor.read(cx).change(cx) {
+                        this.save(id, change, cx);
+                    }
+                    *left
+                }
+            };
+            this.left(editor, left, window, cx);
+        });
+        let Some(open) = &mut self.open else {
+            return false;
+        };
+        if open.fields.below.contains(field) {
+            self.unfolded.insert(open.view.id);
+        }
+        let height = open.fields.heights.get(field);
+        open.fields.reveal.set(true);
+        open.fields.in_place = Some(InPlace {
+            field: field.into(),
+            editor,
+            height: height.map_or(px(0.), |it| it.get()),
+            _listening: listening,
+        });
+        cx.notify();
+        true
+    }
+
+    /// The editor is done, and the keyboard goes on.
+    fn left(
+        &mut self,
+        editor: &Entity<FieldEditor>,
+        left: Left,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = &mut self.open else { return };
+        // A click can have opened another one.
+        let Some(done) = open.fields.in_place.take_if(|it| it.editor == *editor) else {
+            return;
+        };
+        cx.notify();
+        if left == Left::Elsewhere {
+            // Where the click was, unless that was nowhere.
+            if editor.focus_handle(cx).contains_focused(window, cx) {
+                self.focus.focus(window, cx);
+            }
+            return;
+        }
+        let button = open.fields.buttons.get(&done.field);
+        button.unwrap_or(&self.focus).focus(window, cx);
+        // From there to what is next, which can be a link too. The button has to be drawn first.
+        let go = match left {
+            Left::Next => Window::focus_next,
+            Left::Previous => Window::focus_prev,
+            _ => return,
+        };
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(go);
+        });
+    }
+
+    fn save(&mut self, item: u64, change: Change, cx: &mut Context<Self>) {
+        if let (Change::Estimate { to, .. }, Some(open)) = (&change, &mut self.open) {
+            open.fields.estimate = Some(*to);
+        }
+        let shell = self.shell.clone();
+        // The shell reads the panel again.
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |shell, cx| shell.edit(item, change, cx));
+        });
+    }
+
+    /// Someone goes away from a field without leaving it first, such as with the palette.
+    pub(super) fn finish(&mut self, cx: &mut Context<Self>) {
+        let name = self.open.as_ref().and_then(|open| {
+            let field = &open.fields.in_place.as_ref()?.field;
+            let mut all = open.content.as_ref()?.fields.iter();
+            all.find(|it| it.id == *field).map(|it| it.name.clone())
+        });
+        match self.take_change(cx) {
+            Some((item, Ok(change))) => self.save(item, change, cx),
+            Some((_, Err(wrong))) => {
+                let name = name.unwrap_or("A field".into());
+                self.tell(format!("{name} isn't saved. {wrong}").into(), cx);
+            }
+            None => {}
+        }
+    }
+
+    /// Closes the field that is open, and gives what someone changed there, or why that is wrong.
+    pub fn take_change(&mut self, cx: &mut Context<Self>) -> Option<(u64, Result<Change, String>)> {
+        let open = self.open.as_mut()?;
+        let done = open.fields.in_place.take()?;
+        if let Err(wrong) = done.editor.update(cx, |editor, cx| editor.end(cx)) {
+            return Some((open.view.id, Err(wrong)));
+        }
+        Some((open.view.id, Ok(done.editor.read(cx).change(cx)?)))
+    }
+
+    fn tell(&self, text: SharedString, cx: &mut Context<Self>) {
+        let shell = self.shell.clone();
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.notify(Notification::info(text), cx);
+            });
+        });
+    }
+}
+
+/// The field that decides who can see a work item: a level, or roles in a team-managed space.
+pub(super) fn is_lock(kind: &FieldKind) -> bool {
+    matches!(kind, FieldKind::Security(_) | FieldKind::Restriction)
+}
+
+/// A field with this name in the forms of some sites, and a level as its value.
+pub(super) fn is_classification(schema: &Value) -> bool {
+    let is_it = |name: &str| {
+        let text = schema[name].as_str().unwrap_or_default();
+        text.contains("classification")
+    };
+    ["type", "system", "custom"].into_iter().any(is_it)
+}

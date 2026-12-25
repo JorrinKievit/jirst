@@ -136,6 +136,11 @@ pub trait Questions: Send + Sync {
 
     // The answers from here on aren't stored.
 
+    /// The estimate that this board counts. Jira leaves it out of some work items when it isn't
+    /// on their screen, and then the store has none.
+    fn estimate(&self, _item: u64, _board: &str) -> Result<Option<f64>, ApiError> {
+        Err(ApiError::Offline)
+    }
     fn watchers(&self, _item: u64) -> Result<Vec<Person>, ApiError> {
         Err(ApiError::Offline)
     }
@@ -665,6 +670,12 @@ impl Questions for Ask {
         let pairs = all.iter();
         let pairs = pairs.filter_map(|it| Some((id(&it["id"])?, id(&it["parentId"]))));
         Ok(pairs.collect())
+    }
+
+    fn estimate(&self, item: u64, board: &str) -> Result<Option<f64>, ApiError> {
+        let path = format!("/rest/agile/1.0/issue/{item}/estimation");
+        let answer = self.client()?.get(&path, &[("boardId", board)]);
+        Ok(answer?["value"].as_f64())
     }
 
     fn file(&self, attachment: &str, thumbnail: bool) -> Result<Vec<u8>, ApiError> {

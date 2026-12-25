@@ -47,9 +47,10 @@ use crate::{
     panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST},
     screens::{Screen, Screens},
     shortcuts::{
-        self, Assign, AssignToMe, Back, CardMenu, Close, FirstRow, Forward, LastRow, MoveToBottom,
-        MoveToTop, NextCard, NextColumn, OpenCard, OpenRow, PreviousCard, PreviousColumn, RowDown,
-        RowUp, SIDEBAR, ShowPalette, ShowShortcuts, StarBoard, ToggleSidebar,
+        self, Assign, AssignToMe, Back, CardMenu, Close, EditLabels, FirstRow, Forward, LastRow,
+        MoveToBottom, MoveToTop, NextCard, NextColumn, OpenCard, OpenRow, PreviousCard,
+        PreviousColumn, RowDown, RowUp, SIDEBAR, ShowPalette, ShowShortcuts, StarBoard,
+        ToggleSidebar,
     },
     theme::{ActiveRoles, ring},
     ui::{LONG_NAME, chosen, person, section},
@@ -272,7 +273,7 @@ pub struct Shell {
     /// The section and id of the board that the keyboard is on in that list.
     cursor: Option<(&'static str, String)>,
     is_sidebar_hidden: bool,
-    has_shortcuts: bool,
+    pub(crate) has_shortcuts: bool,
     _tasks: [Task<()>; 2],
     _panel: [Subscription; 2],
     _subscriptions: [Subscription; 5],
@@ -377,7 +378,7 @@ impl Shell {
             PanelEvent::Close => this.close_panel(window, cx),
         });
         // Closing the window drops everything in it, with what someone was still typing.
-        let quitting = cx.on_release(|shell, cx| shell.save_queries(cx));
+        let quitting = cx.on_release(|shell, cx| shell.save_typed(cx));
         let mut shell = Shell {
             session,
             window: window.window_handle(),
@@ -418,7 +419,7 @@ impl Shell {
 
     /// Closes the local copy and gives back sync, so the caller can wait until it stops.
     pub fn close(&mut self, cx: &mut App) -> Option<SyncHandle> {
-        self.save_queries(cx);
+        self.save_typed(cx);
         self.copy.close();
         let sync = self.sync.take();
         if let Some(sync) = &sync {
@@ -427,7 +428,15 @@ impl Shell {
         sync
     }
 
-    fn save_queries(&self, cx: &mut App) {
+    /// What someone was still typing.
+    fn save_typed(&self, cx: &mut App) {
+        let change = self.panel.update(cx, |panel, cx| panel.take_change(cx));
+        if let Some((item, Ok(change))) = change
+            && let Some(store) = self.copy.store.borrow_mut().as_mut()
+        {
+            // There is no window left to say that it failed, or that something else was wrong.
+            let _ = store.add_edit(item, change, Utc::now());
+        }
         self.board_area
             .update(cx, |board_area, cx| board_area.save_queries(cx));
     }
@@ -1493,6 +1502,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &AssignToMe, window, cx| {
                 if let Some(item) = this.selected_item(window, cx) {
                     this.assign_to_me(item, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditLabels, window, cx| {
+                if let Some(item) = this.selected_item(window, cx) {
+                    this.edit_labels(item, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CardMenu, window, cx| {

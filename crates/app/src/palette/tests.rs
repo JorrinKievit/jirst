@@ -179,8 +179,8 @@ fn before_typing(cx: &mut TestAppContext) {
         "Change status, AB-1",
         "Assign to, AB-1",
         "Assign to me, AB-1",
-        "Copy link, AB-1",
-        "Copy key, AB-1",
+        "Edit labels, AB-1",
+        "Move to bottom, AB-1",
         "Show all actions",
         "Beta board, Alpha",
     ];
@@ -369,9 +369,15 @@ fn actions(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn palette_knows_them(cx: &mut TestAppContext) {
     let mut app = open(cx);
-    assert_eq!(Act::Assign.keys(true), Some("a"));
-    assert_eq!(Act::ToMe.keys(true), Some("i"));
-    assert_eq!(Act::ToMe.keys(false), None);
+    let key = |name: &str, is_on| {
+        let all = menu::entries().into_iter();
+        let key = all.filter(|it| it.name == name).find_map(|it| it.key);
+        shortcuts::keys_of(&*key.unwrap()(), is_on)
+    };
+    assert_eq!(key("Assign to", true), Some("a"));
+    assert_eq!(key("Assign to me", true), Some("i"));
+    assert_eq!(key("Assign to me", false), None);
+    assert_eq!(key("Edit labels", true), Some("l"));
     assert_eq!(Act::Shortcuts.keys(true), Some("?"));
     press(&mut app, "ctrl-k");
     type_text(&mut app, "keyboard");
@@ -614,7 +620,7 @@ fn status_before_jira_answers(cx: &mut TestAppContext) {
     press(&mut app, "ctrl-k");
     let it = palette(&mut app);
     app.window(|window, cx| {
-        it.update(cx, |it, cx| it.act(Act::Status, window, cx));
+        it.update(cx, |it, cx| it.enter(menu::STATUS, window, cx));
         let Page::Status(list) = &it.read(cx).page else {
             panic!("another page");
         };
@@ -631,7 +637,7 @@ fn status_before_jira_answers(cx: &mut TestAppContext) {
     // Emptying the field doesn't select the row that takes it back.
     press(&mut app, "ctrl-k");
     let it = palette(&mut app);
-    app.window(|window, cx| it.update(cx, |it, cx| it.act(Act::Status, window, cx)));
+    app.window(|window, cx| it.update(cx, |it, cx| it.enter(menu::STATUS, window, cx)));
     app.settle();
     type_text(&mut app, "start");
     press(&mut app, "escape");

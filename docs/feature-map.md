@@ -84,7 +84,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F039 | View images and attachments | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |
 | F040 | Create a work item or sub-task | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-work-item-and-a-subtask/) |
 | F041 | Edit summary and description | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/update-a-work-items-details/) |
-| F042 | Edit all other fields | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/update-a-work-items-details/) |
+| F042 | Edit all other fields | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/update-a-work-items-details/) |
 | F043 | Upload and delete attachments | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/add-an-attachment-to-an-issue/) |
 | F044 | View child items and links | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
 | F045 | Link work items | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
@@ -99,9 +99,9 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F054 | Delete | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/delete-an-issue-with-your-keyboard/) |
 | F055 | Archive | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/archive-an-issue/) |
 | F056 | Edit several at once | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/edit-multiple-issues-at-the-same-time/) |
-| F057 | Estimate | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/estimate-an-issue/) |
-| F058 | Security level | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-change-a-work-items-security-level/) |
-| F059 | Classification | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/classify-an-issue/) |
+| F057 | Estimate | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/estimate-an-issue/) |
+| F058 | Security level | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-change-a-work-items-security-level/) |
+| F059 | Classification | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/classify-an-issue/) |
 | F060 | Rich text editor shortcuts and Markdown | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/markdown-and-keyboard-shortcuts/) |
 | F205 | Tick a task in a description or comment while reading it | 2 | API | todo |  |
 | F061 | Arrange fields on the work item | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/personalize-the-fields-layout-on-your-work-view/) |

@@ -191,7 +191,7 @@ impl Picks {
 
     /// Whether someone went to another row than the one that a search selects by itself.
     pub fn has_moved(&self) -> bool {
-        self.selected.is_some() && self.selected != self.first_row()
+        self.selected.is_some() && self.selected != self.best_row()
     }
 
     pub fn creates(&self) -> bool {
@@ -290,12 +290,14 @@ impl Picks {
             let _ = list.update_in(cx, |list, window, cx| {
                 let picks = list.delegate_mut();
                 let was = picks.selected.and_then(|at| picks.row(at)).cloned();
+                let has_moved = picks.has_moved();
                 picks.answered(answer, cx);
                 let first = (!picks.query.is_empty())
-                    .then(|| picks.first_row())
+                    .then(|| picks.best_row())
                     .flatten();
                 // The row that was selected can be somewhere else now.
                 let at = was.and_then(|it| picks.place(it.id()));
+                let at = at.filter(|_| has_moved || picks.exact_row().is_none());
                 list.set_selected_index(at.or(first), window, cx);
                 cx.notify();
             });
@@ -337,7 +339,21 @@ impl Picks {
         })
     }
 
-    fn first_row(&self) -> Option<IndexPath> {
+    /// The row with just the name that someone typed. "High" is also in "Highest".
+    fn exact_row(&self) -> Option<IndexPath> {
+        let query = self.query.trim().to_lowercase();
+        let is_it = |row: &Row| matches!(row, Row::Pick(it) if it.name.to_lowercase() == query);
+        self.rows.iter().enumerate().find_map(|(section, rows)| {
+            let row = rows.iter().position(is_it)?;
+            Some(IndexPath::default().section(section).row(row))
+        })
+    }
+
+    /// What a search selects by itself.
+    fn best_row(&self) -> Option<IndexPath> {
+        if let Some(exact) = self.exact_row() {
+            return Some(exact);
+        }
         let section = self.rows.iter().position(|it| !it.is_empty())?;
         Some(IndexPath::default().section(section))
     }
@@ -450,16 +466,17 @@ impl ListDelegate for Picks {
         }
         self.look(cx);
         self.ask(window, cx);
-        if query.is_empty() {
-            // The list selects its first row after this, which can be "None". Enter or Tab would
-            // then empty the field.
-            cx.defer_in(window, |list, window, cx| {
-                if list.delegate().query.is_empty() {
-                    list.set_selected_index(list.delegate().at_rest(), window, cx);
-                    cx.notify();
-                }
-            });
-        }
+        // The list selects its first row after this. That can be "None", and Enter or Tab would
+        // then empty the field.
+        cx.defer_in(window, |list, window, cx| {
+            let picks = list.delegate();
+            let at = match picks.query.is_empty() {
+                true => picks.at_rest(),
+                false => picks.best_row(),
+            };
+            list.set_selected_index(at, window, cx);
+            cx.notify();
+        });
         Task::ready(())
     }
 

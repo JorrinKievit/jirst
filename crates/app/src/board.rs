@@ -611,6 +611,17 @@ impl BoardArea {
         people
     }
 
+    /// The open board and the field of its estimate, when this work item is a card on it. Only
+    /// scrum boards have one.
+    pub fn estimate_of(&self, item: u64) -> Option<(String, String)> {
+        let open = self.open.as_ref()?;
+        let settings = open.settings.as_ref()?;
+        let field = settings.estimate.clone()?;
+        let mut cards = open.cards.iter().flatten();
+        let is_here = settings.kind == board::BoardKind::Scrum && cards.any(|card| *card == item);
+        is_here.then(|| (open.id.clone(), field))
+    }
+
     /// The change that gives a work item a place in the order of the board.
     pub fn rank_change(&self, item: u64, place: edits::Place) -> Option<Change> {
         let field = self.open.as_ref()?.settings.as_ref()?.rank_field.clone();

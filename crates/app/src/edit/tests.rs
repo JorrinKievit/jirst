@@ -365,12 +365,13 @@ fn form(cx: &mut TestAppContext) {
     assert!(edits(&mut app).is_empty());
 
     done(&mut app, fields());
-    app.click("field-resolution");
-    press(&mut app, "down");
+    app.click("edit-resolution");
+    type_text(&mut app, "fixed");
     press(&mut app, "enter");
-    app.click("field-customfield_9");
+    app.click("edit-customfield_9");
     type_text(&mut app, "x");
     app.click("send-form");
+    assert!(has_label(&mut app, "Hours. Enter a number"));
     assert!(edits(&mut app).is_empty());
     press(&mut app, "backspace");
     type_text(&mut app, "2,5");
@@ -392,6 +393,62 @@ fn form(cx: &mut TestAppContext) {
     assert_eq!(jirst_core::adf::plain(body), "It works");
     assert_eq!(edits[1].after, [edits[0].id]);
     assert_eq!(cards(&mut app)[DONE], [1]);
+}
+
+/// The form of a move has the same editors as the panel.
+#[gpui_kit::test]
+fn forms_use_them(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let named = |id: &str, name: &str| Named {
+        id: id.into(),
+        name: name.into(),
+    };
+    let FieldKind::Choice(two) = choice(&["One", "Two"]) else {
+        unreachable!()
+    };
+    let cascade = FieldKind::Cascade(vec![(named("7", "Fruit"), two.clone())]);
+    // Each with what someone types.
+    let kinds = [
+        ("choice", FieldKind::Choice(two.clone()), "two"),
+        ("cascade", cascade, "fruit - one"),
+        ("due", FieldKind::Date, "2026-12-24"),
+        ("timeoriginalestimate", FieldKind::Time, "1,5h"),
+        ("person", FieldKind::Person, "lee"),
+        ("url", FieldKind::Url, "https://example.com"),
+    ];
+    let fields = kinds.iter().map(|(id, kind, _)| {
+        assert!(crate::fields::can_edit(kind, false));
+        field(id, id, true, kind.clone())
+    });
+    let mut fields: Vec<_> = fields.collect();
+    fields.push(field("goals", "Goals", false, FieldKind::Unknown));
+    done(&mut app, fields);
+    assert!(has_label(&mut app, "Not shown here: Goals"));
+    for (id, _, text) in &kinds {
+        app.click(format!("edit-{id}"));
+        type_text(&mut app, text);
+        app.wait(std::time::Duration::from_millis(300));
+        press(&mut app, "enter");
+        app.window(|_, _| {});
+    }
+    // Enter in the last one sent it.
+    let edits = edits(&mut app);
+    let Change::Status {
+        form: Some(form), ..
+    } = &edits[0].change
+    else {
+        panic!("{:?}", edits[0])
+    };
+    assert_eq!(form["choice"]["id"], "1");
+    let cascade = &form["cascade"];
+    assert_eq!(
+        (&cascade["id"], &cascade["child"]["id"]),
+        (&json!("7"), &json!("0"))
+    );
+    assert_eq!(form["due"], "2026-12-24");
+    assert_eq!(form["timeoriginalestimate"], 5400);
+    assert_eq!(form["person"]["accountId"], "lee");
+    assert_eq!(form["url"], "https://example.com");
 }
 
 #[gpui_kit::test]
@@ -888,10 +945,10 @@ fn every_kind_of_field(cx: &mut TestAppContext) {
         "tags": ["a", "b"],
         "text": "Hello",
         "long": long,
-        "many": [{"id": "1"}],
-        "fix": [{"id": "0"}],
+        "many": [{"id": "1", "value": "Two"}],
+        "fix": [{"id": "0", "name": "One"}],
         "url": "https://example.com",
-        "who": {"accountId": "kim"},
+        "who": who("kim", "Kim"),
     });
     assert_eq!(*form, expected);
 }
@@ -938,16 +995,8 @@ fn form_keeps_what_cant_be_chosen(cx: &mut TestAppContext) {
         form
     };
     assert_eq!(sent(false), json!({}));
-    assert_eq!(sent(true), json!({"versions": [{"id": "1"}, {"id": "77"}]}));
-}
-
-#[test]
-fn numbers() {
-    assert_eq!(crate::fields::number("2,5"), Some(2.5));
-    assert_eq!(crate::fields::number(" 1200 "), Some(1200.));
-    // One, or one thousand.
-    assert_eq!(crate::fields::number("1,000"), None);
-    assert_eq!(crate::fields::number("1,000.5"), None);
+    let all = json!([{"id": "1", "name": "Two"}, {"id": "77", "name": "Old"}]);
+    assert_eq!(sent(true), json!({"versions": all}));
 }
 
 /// Someone else moved it, and the copy still has the old status.

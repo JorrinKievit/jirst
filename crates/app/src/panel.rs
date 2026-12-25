@@ -2,14 +2,23 @@
 //!
 //! The parts of it are in files of their own. This one has the layout, and knows what is open.
 
+mod activity;
 mod attachments;
+mod children;
 mod comments;
+mod development;
+mod editing;
 mod fields;
+mod links;
+pub mod menu;
+mod parent;
+mod people;
 mod pictures;
 mod related;
 pub mod rich_text;
 #[cfg(test)]
 mod tests;
+mod top;
 mod viewer;
 
 use std::{
@@ -32,7 +41,6 @@ use gpui_kit::{
     component::{
         ElementExt, Icon, Sizable,
         button::{Button, ButtonVariants},
-        clipboard::Clipboard,
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
         scroll::ScrollableElement,
@@ -46,30 +54,31 @@ use jirst_core::{
     adf::{self, Block},
     api::ApiError,
     ask::{Questions, Threads},
+    edits::{Person, open_sprint},
     facts, files,
+    forms::May,
     model::{RefKind, Reference, WorkItem},
     search::{self, Typed},
     session::Session,
     store::{StoreError, Viewed},
     sync::SyncEvent,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
-    board::{
-        BoardArea,
-        card::{browse_url, work_type_of},
-    },
+    board::{BoardArea, card::browse_url},
+    edit::me,
+    fields::Help,
     shell::{LocalCopy, Shell, ago},
     shortcuts::PANEL,
     theme::ActiveRoles,
-    ui::{Lozenge, StatusCategory, TIGHT, WorkType, name},
+    ui::{Lozenge, StatusCategory, TIGHT, name},
 };
 use attachments::{Attachment, Transfer};
 use comments::{Comment, Order};
 use fields::Field;
+use links::Group;
 use pictures::{Pictures, Unnamed};
-use related::Group;
 use rich_text::{Around, RichText};
 
 const WIDTH: &str = "app.panel_width";
@@ -120,9 +129,17 @@ struct Content {
     item: WorkItem,
     description: Rc<[Block]>,
     fields: Vec<Field>,
+    /// The board and the field of its estimate, when it was read.
+    estimate: Option<(String, String)>,
+    /// The copy has no value for it.
+    lacks_estimate: bool,
+    /// The sprint it was in then.
+    sprint: Option<u64>,
     attachments: Vec<Attachment>,
     comments: Vec<Comment>,
     links: Vec<Group>,
+    /// When Jira said what someone can change, if it did.
+    form_at: Option<DateTime<Utc>>,
 }
 
 /// The work item in the panel.
@@ -130,6 +147,7 @@ struct Open {
     view: View,
     /// Its key when it was read last.
     key: String,
+    fields: editing::Fields,
     /// `None` when it is gone.
     content: Option<Content>,
     scroll: ScrollHandle,
@@ -162,12 +180,17 @@ pub struct Panel {
     /// Where the status and the assignee are, for the menus below them.
     status_at: Rc<Cell<Bounds<Pixels>>>,
     assignee_at: Rc<Cell<Bounds<Pixels>>>,
+    /// The same for its "...".
+    menu_at: Rc<Cell<Bounds<Pixels>>>,
     /// `None` without sync. Then nothing can be asked.
     pub questions: Option<Arc<dyn Questions>>,
     /// Where "Download" saves.
     downloads: Option<PathBuf>,
     /// The fields of the site. `None` when they have to be read again.
     fields: Option<Vec<Reference>>,
+    forms: editing::Forms,
+    /// The work items that show their empty fields too.
+    unfolded: HashSet<u64>,
     open: Option<Open>,
     /// Where "Back" goes. The last one is the nearest.
     before: Vec<View>,
@@ -207,9 +230,17 @@ impl Panel {
         let width = px(width.unwrap_or(400.)).clamp(NARROWEST, WIDEST);
         let is_full = setting(FULL).as_deref() == Some("true");
         let order = Order::read(setting(comments::ORDER));
-        let following = cx.observe(&board_area, |this, _, cx| {
-            if this.open.is_some() {
-                cx.notify();
+        let following = cx.observe(&board_area, |this, area, cx| {
+            let Some(id) = this.item() else { return };
+            // Its cards and the list of sprints can come later than the work item.
+            let area = area.read(cx);
+            let is_other = this.content().is_some_and(|it| {
+                let sprint = area.names().and_then(|names| open_sprint(&it.item, names));
+                it.estimate != area.estimate_of(id) || it.sprint != sprint
+            });
+            match is_other {
+                true => this.read(cx),
+                false => cx.notify(),
             }
         });
         Panel {
@@ -217,9 +248,12 @@ impl Panel {
             shell,
             status_at: Rc::default(),
             assignee_at: Rc::default(),
+            menu_at: Rc::default(),
             questions,
             downloads: files::downloads(),
             fields: None,
+            forms: HashMap::new(),
+            unfolded: HashSet::new(),
             open: None,
             before: Vec::new(),
             threads: HashMap::new(),
@@ -275,6 +309,7 @@ impl Panel {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.finish(cx);
         self.open = None;
         self.before.clear();
         cx.notify();
@@ -319,6 +354,7 @@ impl Panel {
     }
 
     fn show(&mut self, view: View, cx: &mut Context<Self>) {
+        self.finish(cx);
         self.opened = env::var_os("JIRST_TIMING").map(|_| Instant::now());
         let pictures = Rc::new(RefCell::new(Pictures::default()));
         let scroll = ScrollHandle::new();
@@ -344,6 +380,7 @@ impl Panel {
         self.open = Some(Open {
             view,
             key: String::new(),
+            fields: editing::Fields::default(),
             content: None,
             scroll,
             pictures,
@@ -364,7 +401,7 @@ impl Panel {
     /// Reads the open work item from the local copy, and gets what isn't in there.
     fn read(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.item() else { return };
-        let content = self.try_read(id);
+        let content = self.try_read(id, cx);
         let Some(open) = &mut self.open else { return };
         open.is_unread = content.is_err();
         // What is here stays.
@@ -375,11 +412,15 @@ impl Panel {
             open.key.clone_from(&content.item.key);
         }
         open.content = content;
+        self.place_fields(cx);
+        self.finish_hidden(cx);
         self.load(cx);
+        self.ask_form(cx);
+        self.ask_estimate(cx);
         cx.notify();
     }
 
-    fn try_read(&mut self, id: u64) -> Result<Option<Content>, StoreError> {
+    fn try_read(&mut self, id: u64, cx: &App) -> Result<Option<Content>, StoreError> {
         let copy = self.copy.store.borrow();
         let Some(store) = copy.as_ref() else {
             return Err(StoreError::Damaged);
@@ -396,13 +437,40 @@ impl Panel {
         if self.fields.is_none() {
             self.fields = Some(store.references(RefKind::Field)?);
         }
-        let fields = self.fields.as_deref().unwrap_or_default();
+        let site = self.fields.as_deref().unwrap_or_default();
+        let form = self.form_of(store, &item);
+        let place = self.place(&item, None, Help::for_texts(&self.copy), cx);
+        let may = place.as_ref().and_then(|it| store.may(&it.space).ok()?);
+        let board_area = self.board_area.read(cx);
+        let estimate = board_area.estimate_of(id);
+        let told = self.open.as_ref().and_then(|open| open.fields.estimate);
+        // Time is in every work item.
+        let missing = estimate.as_ref().map(|(_, field)| field);
+        let missing =
+            missing.filter(|it| !it.starts_with("time") && item.fields[it.as_str()].is_null());
+        let lacks_estimate = missing.is_some();
+        if let (Some(field), Some(told)) = (missing, told) {
+            item.fields[field] = json!(told);
+        }
+        let rules = fields::Rules {
+            form: form.as_ref().map_or(&[], |form| &form.fields),
+            may: may.unwrap_or_else(May::everything),
+            estimate: estimate.clone(),
+            place: place.as_ref(),
+            names: board_area.names(),
+        };
         Ok(Some(Content {
+            form_at: form.as_ref().map(|form| form.at),
             description: adf::read(&item.fields["description"]).into(),
-            fields: fields::read(&item, fields),
+            fields: fields::read(&item, site, rules),
+            estimate,
+            lacks_estimate,
+            sprint: board_area
+                .names()
+                .and_then(|names| open_sprint(&item, names)),
             attachments: attachments::read(&item.fields["attachment"]),
             comments: comments::read(comments),
-            links: related::links(&item.fields["issuelinks"]),
+            links: links::read(&item.fields["issuelinks"]),
             item,
         }))
     }
@@ -426,10 +494,14 @@ impl Panel {
                     matches!(key, Some(Ok(key)) if key.as_ref() != Some(&open.key))
                 };
                 if keys.contains(&open.key) || has_moved() {
+                    self.ask_estimate_again();
                     self.read(cx);
                 }
             }
-            SyncEvent::Synced { .. } if open.is_incomplete => self.load(cx),
+            SyncEvent::Synced { .. } if open.is_incomplete => {
+                self.load(cx);
+                self.ask_form(cx);
+            }
             _ => {}
         }
     }
@@ -437,6 +509,7 @@ impl Panel {
     /// Shows what this person changed.
     pub fn show_changes(&mut self, item: u64, cx: &mut Context<Self>) {
         if self.item() == Some(item) {
+            self.ask_estimate_again();
             self.read(cx);
         }
     }
@@ -503,6 +576,11 @@ impl Panel {
         open.scroll.set_offset(offset);
         cx.notify();
         true
+    }
+
+    /// Who is signed in.
+    fn me(&self) -> Person {
+        me(&self.session)
     }
 
     fn content(&self) -> Option<&Content> {
@@ -576,108 +654,6 @@ impl Panel {
     fn text(&self, id: impl Into<SharedString>, blocks: &Rc<[Block]>) -> Option<RichText> {
         let around = self.open.as_ref()?.around.clone();
         Some(RichText::new(id.into(), blocks.clone(), around))
-    }
-
-    /// The line at the top, with the key and what you can do with the panel itself.
-    fn top(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let muted = cx.roles().text_muted;
-        let back = (!self.before.is_empty()).then(|| {
-            Button::new("back")
-                .ghost()
-                .small()
-                .icon(IconName::ArrowLeft)
-                .tooltip("Back")
-                .accessibility_label("Back")
-                .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
-        });
-        let content = self.content();
-        let kind = content.map(|it| {
-            let id = it.item.fields["issuetype"]["id"].as_str();
-            let names = self.board_area.read(cx).names();
-            let kind = id.zip(names);
-            kind.map_or(WorkType::Other, |(id, names)| work_type_of(id, names))
-        });
-        let kind = kind.map(|kind| {
-            let name = content.and_then(|it| it.item.fields["issuetype"]["name"].as_str());
-            let icon = div().id("type").role(Role::Image);
-            icon.aria_label(name.unwrap_or(kind.name()).to_string())
-                .child(kind.icon(cx))
-        });
-        let key = self.open.as_ref().map(|open| open.key.clone());
-        let key = div()
-            .id("key")
-            .flex_shrink_0()
-            .font_weight(FontWeight::SEMIBOLD)
-            .children(key)
-            .test_support();
-        let (icon, label) = match self.is_full {
-            true => (IconName::Minimize2, "Show next to the board"),
-            false => (IconName::Maximize2, "Full width"),
-        };
-        let tools = content.is_some().then(|| {
-            h_flex()
-                .flex_shrink_0()
-                .child(
-                    // Its "Copied" belongs to this work item.
-                    div().id(("link-of", self.item().unwrap_or(0))).child(
-                        Clipboard::new("copy-link")
-                            .small()
-                            .value(self.url())
-                            .tooltip("Copy link")
-                            .accessibility_label("Copy link"),
-                    ),
-                )
-                .child(
-                    Button::new("open-item-in-browser")
-                        .ghost()
-                        .small()
-                        .icon(IconName::ExternalLink)
-                        .tooltip("Open in browser")
-                        .accessibility_label("Open in browser")
-                        .on_click(cx.listener(|this, _, _, cx| cx.open_url(&this.url()))),
-                )
-        });
-        let full = self.has_room.then(|| {
-            Button::new("full-width")
-                .ghost()
-                .small()
-                .icon(icon)
-                .tooltip(label)
-                .accessibility_label(label)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_full(cx)))
-        });
-        let line = h_flex()
-            .h(px(48.))
-            // A button has room around its icon, and the icon is what lines up.
-            .when(back.is_some(), |line| line.ml(px(-8.)))
-            .mr(px(-8.))
-            .gap_2()
-            .text_xs()
-            .text_color(muted)
-            .children(back)
-            .children(self.parent(cx))
-            .children(kind)
-            .child(key)
-            .child(div().flex_1())
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .children(tools)
-                    .children(full)
-                    .child(
-                        Button::new("close-panel")
-                            .ghost()
-                            .small()
-                            .icon(IconName::X)
-                            .tooltip("Close")
-                            .accessibility_label("Close")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
-                    ),
-            );
-        div()
-            .flex_shrink_0()
-            .px(self.margin())
-            .child(self.centred(line))
     }
 
     /// The room at both sides of what is in the panel.
@@ -762,10 +738,13 @@ impl Panel {
             .child(head)
             .child(part("Description", None, cx).child(description))
             .children(self.attachments(open, content, cx))
-            .children(self.children(open, cx))
-            .children(self.links(content, cx));
-        let details = part("Details", None, cx).child(self.details(content, cx));
-        let comments = self.comments(open, content, cx);
+            .children(children::render(self, open, cx))
+            .children(links::render(self, content, cx))
+            .children(development::render(self, content, cx));
+        let details = part("Details", None, cx)
+            .child(fields::render(self, open, content, cx))
+            .children(people::render(self, content, cx));
+        let comments = activity::render(self, open, content, cx);
         let inside = match self.is_wide {
             true => h_flex()
                 .items_start()
@@ -849,6 +828,7 @@ fn when(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.edit_wanted(window, cx);
         if let Some(opened) = self.opened.take() {
             window.on_next_frame(move |_, _| {
                 println!("panel drawn after {} ms", opened.elapsed().as_millis());
@@ -885,7 +865,7 @@ impl Render for Panel {
             }))
             .size_full()
             .bg(roles.raised)
-            .child(self.top(cx))
+            .child(top::render(self, cx))
             .child(
                 div()
                     .flex_1()
@@ -893,6 +873,7 @@ impl Render for Panel {
                     .children(body)
                     .when_some(scroll, |body, scroll| body.vertical_scrollbar(&scroll)),
             )
+            .children(top::lock_editor(self))
             .children(ring)
     }
 }

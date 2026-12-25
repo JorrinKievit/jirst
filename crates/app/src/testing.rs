@@ -144,7 +144,9 @@ impl<'a> TestApp<'a> {
             gpui_kit::init(cx);
             theme::init(cx);
             shortcuts::init(cx);
+            crate::editor::init(cx);
             crate::jql_editor::init(cx);
+            crate::fields::init(cx);
         });
         let events = Arc::new(Mutex::new(None));
         let to_sync = events.clone();

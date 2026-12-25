@@ -64,7 +64,7 @@ Measured on the test site on 2026-12-24.
 - `expand=editmeta` on a work item gives only the fields that `fields` asks for, so the form needs a request of its own.
 - People are taken by `accountId`, groups by `groupId`, a choice within a choice as `{"id", "child": {"id"}}`, a sprint as its number.
 - The first of the original and remaining estimate also becomes the other one. An empty original estimate becomes the remaining one too, so `0m` is the only way to take it away.
-- On some work types, Jira leaves an estimate that isn't on the screen out of every work item, also after it was changed. On the test site that is so for Task in BFOA and not for Story. `GET` on the `estimation` address does give it, so an edit compares with that. The new estimate then disappears from Jirst once it is saved.
+- On some work types, Jira leaves an estimate that isn't on the screen out of every work item, also after it was changed. On the test site that is so for Task in BFOA and not for Story. `GET` on the `estimation` address does give it, so an edit compares with that. The new estimate would disappear from Jirst once it is saved, so the panel asks that address too when the copy has no estimate.
 - The `estimation` address gives 400 for a work item that was made a moment ago, until Jira's search knows it.
 - Adding something that a list has, or removing what it doesn't have, is fine.
 - `jql/autocompletedata/suggestions` gives a label in quotes when it has something special in it.
@@ -536,7 +536,7 @@ pub fn can_edit(kind: &FieldKind, is_subtask: bool) -> bool;
 // search.rs in the core
 pub fn find_parents(text: &str, child: (&str, i64) /* space id, level */, levels: &HashMap<String, i64>, copy: (&Index, &Store), max: usize) -> Result<Vec<u64>, StoreError>;
 // panel/menu.rs: the "..." of a work item. The menu of a card and the palette read the same list. Every later block adds its group here
-pub struct Entry { pub name: &'static str, pub group: Group, pub shown: fn(&WorkItem, &May) -> bool, pub run: fn(&mut Shell, u64, &mut Window, &mut Context<Shell>) }
+pub struct Entry { pub name: &'static str, pub group: Group, pub icon: IconName, pub key: Option<fn() -> Box<dyn Action>> /* its shortcut */, pub shown: fn(&WorkItem, &May) -> bool, pub run: fn(&mut Shell, u64, &mut Window, &mut Context<Shell>) }
 pub fn entries() -> Vec<Entry>;
 ```
 
@@ -566,7 +566,7 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 
 - [x] **Step 2: Build the editors** (B72). Lists open with the current value selected and take typing at once. Dates in Jira are stored without a time zone, so never convert a due date. **Commit:** `feat: field editors`.
 
-- [ ] **Step 3: Write the failing screen tests** (B28)
+- [x] **Step 3: Write the failing screen tests** (B28)
 
 | Test | Asserts |
 |---|---|
@@ -575,18 +575,18 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 | `every_action_in_the_palette` | each entry of `entries()` that is shown for the open or selected work item is in the palette by its name, and in the menu of its card |
 | `security` | a lock at the top, with the levels and "None"; a team-managed space with roles shows them; both only when the form of the work item has the field |
 | `classification` | the levels with their colour and description, and "Space default", which empties it; only when the form has the field. A value without a field in the form shows with "Edit in browser" |
-| `estimate` | on a scrum board and on its cards' panel, also when the field isn't on the screen; a work item that is on no scrum board shows the field only when the form has it |
+| `estimate` | on a scrum board and on its cards' panel, also when the field isn't on the screen, and with the value that Jira leaves out of the work item; a work item that is on no scrum board shows the field only when the form has it |
 | `no_permission` | without the field in the form, the value is plain text and doesn't react to the pointer |
 | `cannot_edit_yet` | forms, goals and add-on fields: the value with "Edit in browser" |
 | `offline_the_first_time` | a work type never opened before: fields are plain, with "Jirst needs a connection once to know what you can change here" |
 | `empty_fields` | under "Show 6 more fields", which opens in place and stays open for this work item |
 | `forms_use_them` | the form of a transition can now fill in every kind that `can_edit`; "Jirst can't fill in ... yet" is left for the rest |
 
-- [ ] **Step 4: Build it.** A field that opens doesn't move anything around it. When a work item opens and `Store::form` has no edit form for it, or one with an `at` over an hour ago, ask `edit_form`.
+- [x] **Step 4: Build it.** A field that opens doesn't move anything around it. When a work item opens and `Store::form` has no edit form for it, or one with an `at` over an hour ago, ask `edit_form`.
 
-- [ ] **Step 5: Try it on Windows** in BFOA and BFOB: every field there is, a text field and a cascade that you add to BFOA's screen through the API, a change from `scripts/test-jira.sh` in between, and offline. Security levels and classification can't be tried on the test site: check their JSON against the API description, and check that both are absent there.
+- [x] **Step 5: Try it on Windows** in BFOA and BFOB: every field there is, a text field and a cascade that you add to BFOA's screen through the API, a change from `scripts/test-jira.sh` in between, and offline. Security levels and classification can't be tried on the test site: check their JSON against the API description, and check that both are absent there.
 
-- [ ] **Step 6: Commit:** `feat: edit all fields`. Set F042 and F057 to F059 to `done`, with "not tried on a real site" in the notes of the block for F058 and F059.
+- [x] **Step 6: Commit:** `feat: edit all fields`. Set F042 and F057 to F059 to `done`, with "not tried on a real site" in the notes of the block for F058 and F059.
 
 ---
 

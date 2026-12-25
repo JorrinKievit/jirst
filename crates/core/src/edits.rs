@@ -108,7 +108,7 @@ pub enum Change {
         from: StatusRef,
         to: StatusRef,
         transition: String,
-        /// The fields as Jira takes them.
+        /// What someone filled in, by field and with the values as in [`Change::Field`].
         form: Option<Value>,
     },
     /// A transition that keeps the status.

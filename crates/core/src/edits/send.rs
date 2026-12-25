@@ -3,11 +3,13 @@
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use ureq::http::Method;
 
 use super::{
-    Change, Edit, EditState, Left, Place, StatusRef, Transition, fields, is_new, links, people,
+    Change, Edit, EditState, Left, Place, StatusRef, Transition,
+    fields::{self, TIME},
+    is_new, links, people,
     stored::{SERVICE_SPACE, STILL_WORKING},
     time,
 };
@@ -329,12 +331,12 @@ impl Syncer {
                         None => refuse(NO_LONGER_ALLOWED),
                     });
                 };
-                move_with(&path, &chosen.id, form)
+                move_with(&path, &chosen.id, self.answers(form)?)
             }
             // There is nothing to see of it.
             Change::Action {
                 transition, form, ..
-            } => move_with(&path, transition, form),
+            } => move_with(&path, transition, self.answers(form)?),
             Change::Assignee { from, to } => {
                 let item = self.client.get(&path, &[("fields", "assignee")])?;
                 let theirs = &item["fields"]["assignee"];
@@ -565,6 +567,24 @@ impl Syncer {
         })
     }
 
+    /// What someone filled in for a move, as Jira takes it.
+    fn answers(&self, form: &Option<Value>) -> Result<Option<Value>, SyncError> {
+        let fields = form.as_ref().and_then(Value::as_object);
+        fields.map(|fields| self.form_for_jira(fields)).transpose()
+    }
+
+    /// Several fields at once, by id. Jira has one field for the two estimates.
+    pub(super) fn form_for_jira(&self, fields: &Map<String, Value>) -> Result<Value, SyncError> {
+        let mut all = json!({});
+        for (field, value) in fields {
+            match fields::time_name(field) {
+                Some(name) => all[TIME][name] = json!(fields::minutes(value)),
+                None => all[field] = fields::for_jira(value, self.store.is_team(field)?),
+            }
+        }
+        Ok(all)
+    }
+
     /// What a field has now, to compare with what an edit starts from.
     fn field_in_jira(&self, path: &str, field: &str, from: &Value) -> Result<Value, SyncError> {
         let mut item = self.client.get(path, &[("fields", field)])?;
@@ -729,10 +749,10 @@ fn compare(field: &str, from: &Value, to: &Value, theirs: Value) -> Option<Next>
     (!unchanged).then_some(Next::Stop(EditState::Conflict { theirs }))
 }
 
-fn move_with(path: &str, transition: &str, form: &Option<Value>) -> Next {
+fn move_with(path: &str, transition: &str, form: Option<Value>) -> Next {
     let mut body = json!({"transition": {"id": transition}});
     if let Some(fields) = form {
-        body["fields"] = fields.clone();
+        body["fields"] = fields;
     }
     Next::Send(Method::POST, format!("{path}/transitions"), Some(body))
 }

@@ -43,9 +43,11 @@ icon_assets!(
         List,
         ListOrdered,
         Lock,
+        LockOpen,
         Maximize2,
         Milestone,
         Minimize2,
+        Pencil,
         Pilcrow,
         Puzzle,
         SlidersHorizontal,
@@ -97,6 +99,7 @@ mod tests {
             format!("{src}/editor"),
             format!("{src}/panel"),
             format!("{src}/edit"),
+            format!("{src}/fields"),
         ]
         .map(|dir| {
             let files = std::fs::read_dir(dir).unwrap();

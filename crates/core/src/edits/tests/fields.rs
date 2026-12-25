@@ -1196,3 +1196,34 @@ fn leaves_time_for_changes() {
     assert!(longest < Duration::from_secs(5), "{longest:?}");
     assert_eq!(fake.writes().len(), 60);
 }
+
+/// A form keeps the names, for when Jira refuses it, and goes to Jira by id.
+#[test]
+fn sends_a_form_by_id() {
+    let mut s = with_lists();
+    let form = json!({
+        "resolution": named("5", "Done"),
+        "labels": ["a"],
+        "customfield_1": named("t-1", "Captains"),
+        "customfield_9": [{"accountId": "kim", "displayName": "Kim"}],
+        SPRINT: sprint(4, "active"),
+        "timeoriginalestimate": 12600,
+        "timeestimate": 5400,
+        "duedate": null,
+    });
+    s.add(1, fill_in("1", "2", Some(form.clone())));
+    assert!(matches!(&s.edits()[0].change, Change::Status { form: Some(it), .. } if *it == form));
+    s.send().unwrap();
+    let fields = json!({
+        "resolution": {"id": "5"},
+        "labels": ["a"],
+        "customfield_1": "t-1",
+        "customfield_9": [{"accountId": "kim"}],
+        SPRINT: 4,
+        "timetracking": {"originalEstimate": "210m", "remainingEstimate": "90m"},
+        "duedate": null,
+    });
+    let body = json!({"transition": {"id": "12"}, "fields": fields});
+    let request = String::from("POST /rest/api/3/issue/1/transitions");
+    assert_eq!(s.fake.writes(), [(request, body)]);
+}

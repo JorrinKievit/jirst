@@ -8,7 +8,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::{
     edits::{Change, StatusRef},
-    fake_jira::{ACCOUNT_ID, FakeJira, item},
+    fake_jira::{ACCOUNT_ID, ESTIMATE, FakeJira, item},
     forms::Purpose,
     jql,
     model::RefKind,
@@ -890,6 +890,15 @@ fn threads_of_comments() {
     let threads = ask(&fake).threads(1).unwrap();
     assert_eq!(threads.len(), 2);
     assert_eq!((&threads["5"], &threads["6"]), (&None, &Some("5".into())));
+}
+
+#[test]
+fn estimate_of_a_board() {
+    let fake = FakeJira::start();
+    fake.put_item(item(1, TimeDelta::zero()));
+    assert_eq!(ask(&fake).estimate(1, "7"), Ok(None));
+    fake.set_field(1, ESTIMATE, json!(2.5));
+    assert_eq!(ask(&fake).estimate(1, "7"), Ok(Some(2.5)));
 }
 
 #[test]
