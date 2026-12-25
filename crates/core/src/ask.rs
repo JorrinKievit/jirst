@@ -4,7 +4,7 @@
 mod tests;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt,
     sync::{Arc, Mutex, PoisonError},
     time::Instant,
@@ -71,6 +71,8 @@ pub trait Questions: Send + Sync {
     /// Ids of the attachments in the description or in a comment, in order. Jira leaves out
     /// those in some tables, so compare the number with what the text has.
     fn pictures(&self, item: u64, comment: Option<&str>) -> Result<Vec<String>, ApiError>;
+    /// Every comment, with the one it replies to. Work items come without that.
+    fn threads(&self, item: u64) -> Result<Threads, ApiError>;
     /// An attachment, or a small picture of it. At most 100 MB.
     fn file(&self, attachment: &str, thumbnail: bool) -> Result<Vec<u8>, ApiError>;
 
@@ -112,6 +114,9 @@ pub trait Questions: Send + Sync {
         Err(ApiError::Offline)
     }
 }
+
+/// Ids of comments, each with the id of the comment it replies to.
+pub type Threads = HashMap<String, Option<String>>;
 
 /// Where to look for people. Both are keys. A new work item has no key, so it goes by its space.
 #[derive(Clone, Copy)]
@@ -578,6 +583,18 @@ impl Questions for Ask {
                 })
                 .map(|html| attachments(&html)),
         )
+    }
+
+    fn threads(&self, item: u64) -> Result<Threads, ApiError> {
+        let all = self.sure(self.client()?.comments(&item.to_string()))?;
+        let id = |value: &Value| match value {
+            Value::String(id) => Some(id.clone()),
+            Value::Number(id) => Some(id.to_string()),
+            _ => None,
+        };
+        let pairs = all.iter();
+        let pairs = pairs.filter_map(|it| Some((id(&it["id"])?, id(&it["parentId"]))));
+        Ok(pairs.collect())
     }
 
     fn file(&self, attachment: &str, thumbnail: bool) -> Result<Vec<u8>, ApiError> {

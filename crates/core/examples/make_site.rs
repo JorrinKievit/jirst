@@ -149,6 +149,9 @@ fn work_item(id: u64, now: DateTime<Utc>) -> WorkItem {
         let due = now + Duration::days((mix % 60) as i64 - 30);
         fields["duedate"] = json!(due.format("%Y-%m-%d").to_string());
     }
+    if id <= 10 {
+        add_a_lot(&mut fields, id, now);
+    }
     if at == STATUSES.len() - 1 {
         fields["resolution"] = json!({"id": "1", "name": "Done"});
         fields["resolutiondate"] = json!(time(updated));
@@ -160,6 +163,58 @@ fn work_item(id: u64, now: DateTime<Utc>) -> WorkItem {
         updated,
         fields,
     }
+}
+
+/// For the first work items: a long description, 300 comments, attachments and links. None of the
+/// files exist.
+fn add_a_lot(fields: &mut Value, id: u64, now: DateTime<Utc>) {
+    let text =
+        |text: String| json!({"type": "paragraph", "content": [{"type": "text", "text": text}]});
+    let parts = (1..=60).flat_map(|part| {
+        let title = json!([{"type": "text", "text": format!("Part {part}")}]);
+        let heading = json!({"type": "heading", "attrs": {"level": 2}, "content": title});
+        [
+            heading,
+            text(format!("What part {part} of work item {id} says. ").repeat(12)),
+        ]
+    });
+    fields["description"] =
+        json!({"type": "doc", "version": 1, "content": parts.collect::<Vec<_>>()});
+    let time = |time: DateTime<Utc>| time.format("%Y-%m-%dT%H:%M:%S%.3f+0000").to_string();
+    let comments = (0..300).map(|at| {
+        let person = at % PEOPLE.len();
+        let created = time(now - Duration::hours(300 - at as i64));
+        let body = text(format!("Comment {at} about work item {id}. ").repeat(1 + at % 9));
+        json!({"id": (id * 1000 + at as u64).to_string(),
+            "author": {"accountId": format!("made-up-{person}"), "displayName": PEOPLE[person]},
+            "created": created, "updated": created,
+            "body": {"type": "doc", "version": 1, "content": [body]}})
+    });
+    fields["comment"] = json!({"comments": comments.collect::<Vec<_>>()});
+    let names = [
+        "Offer.pdf",
+        "Photo of the harbour.png",
+        "setup.exe",
+        "名前.docx",
+    ];
+    let files = (0..30u64).map(|at| {
+        json!({"id": (id * 100 + at).to_string(), "filename": names[at as usize % names.len()],
+            "mimeType": "application/octet-stream", "size": 1_000 * (at + 1).pow(3),
+            "created": time(now - Duration::days(at as i64))})
+    });
+    fields["attachment"] = json!(files.collect::<Vec<_>>());
+    let blocks = json!({"inward": "is blocked by", "outward": "blocks"});
+    let links = (1..=6).map(|at| {
+        let other = id + at;
+        let key = format!("S{}-{other}", (other - 1) % SPACES + 1);
+        let end = if at % 2 == 0 {
+            "inwardIssue"
+        } else {
+            "outwardIssue"
+        };
+        json!({"type": blocks, end: {"id": other.to_string(), "key": key, "fields": {}}})
+    });
+    fields["issuelinks"] = json!(links.collect::<Vec<_>>());
 }
 
 /// A column per status. The first has one of the hard names, and some are over their limit.

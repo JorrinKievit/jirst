@@ -244,7 +244,7 @@ impl Client {
         Ok(all)
     }
 
-    fn comments(&self, key: &str) -> Result<Vec<Value>, ApiError> {
+    pub(crate) fn comments(&self, key: &str) -> Result<Vec<Value>, ApiError> {
         let mut seen = HashSet::new();
         let path = format!("/rest/api/3/issue/{key}/comment");
         let mut all = self.pages(&path, "comments", 100, &[])?;

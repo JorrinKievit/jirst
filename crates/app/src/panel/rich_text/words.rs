@@ -8,8 +8,8 @@ use gpui_kit::{
     Pixels, Role, SharedString, StrikethroughStyle, StyledText, Subscription, TextLayout,
     UnderlineStyle, Window,
     base::{
-        TestSupportExt, TextSelection, TextSelectionHandle, TextSelectionRegistration,
-        TextSelectionRun,
+        A11yDisabledExt, TestSupportExt, TextSelection, TextSelectionHandle,
+        TextSelectionRegistration, TextSelectionRun,
     },
     component::{ActiveTheme, tooltip::Tooltip},
     div, fill,
@@ -355,6 +355,8 @@ impl Line {
                             .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
                     })
                     .test_support()
+                    // Tab scrolls to it.
+                    .a11y_disabled(false)
                     .into_any_element();
                 target.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
                 targets.push(target);

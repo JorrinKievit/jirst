@@ -93,6 +93,15 @@ impl Lozenge {
 }
 
 impl StatusCategory {
+    /// By Jira's key for it.
+    pub fn of(key: Option<&str>) -> StatusCategory {
+        match key {
+            Some("done") => StatusCategory::Done,
+            Some("indeterminate") => StatusCategory::InProgress,
+            _ => StatusCategory::ToDo,
+        }
+    }
+
     /// Text and background.
     pub fn colors(self, roles: &Roles) -> (Hsla, Hsla) {
         match self {

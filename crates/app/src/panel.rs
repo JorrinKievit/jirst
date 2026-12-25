@@ -1,3 +1,880 @@
-//! The parts of the work item panel.
+//! The work item panel: everything about one work item, from the local copy.
+//!
+//! The parts of it are in files of their own. This one has the layout, and knows what is open.
 
+mod attachments;
+mod comments;
+mod fields;
+mod pictures;
+mod related;
 pub mod rich_text;
+#[cfg(test)]
+mod tests;
+mod viewer;
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    env,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use chrono::{DateTime, Local, Utc};
+use gpui_kit::{
+    AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
+    IntoElement, KeyDownEvent, Keystroke, Pixels, Point, Render, Role, ScrollHandle, SharedString,
+    Subscription, Task, WeakEntity, Window,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{
+        ElementExt, Icon, Sizable,
+        button::{Button, ButtonVariants},
+        clipboard::Clipboard,
+        empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
+        h_flex,
+        scroll::ScrollableElement,
+        v_flex,
+    },
+    div, point,
+    prelude::*,
+    px, relative,
+};
+use jirst_core::{
+    adf::{self, Block},
+    api::ApiError,
+    ask::{Questions, Threads},
+    facts, files,
+    model::{RefKind, Reference, WorkItem},
+    search::{self, Typed},
+    session::Session,
+    store::StoreError,
+    sync::SyncEvent,
+};
+use serde_json::Value;
+
+use crate::{
+    board::{
+        BoardArea,
+        card::{browse_url, work_type_of},
+    },
+    shell::{LocalCopy, Shell, ago},
+    shortcuts::PANEL,
+    theme::ActiveRoles,
+    ui::{Lozenge, StatusCategory, TIGHT, WorkType, name},
+};
+use attachments::{Attachment, Transfer};
+use comments::{Comment, Order};
+use fields::Field;
+use pictures::{Pictures, Unnamed};
+use related::Group;
+use rich_text::{Around, RichText};
+
+const WIDTH: &str = "app.panel_width";
+const FULL: &str = "app.panel_full";
+
+pub const NARROWEST: Pixels = px(340.);
+pub const WIDEST: Pixels = px(900.);
+/// Below this, there is no room for a board next to the panel.
+pub const SMALL_WINDOW: Pixels = px(900.);
+/// From this width, the details are a column on the right.
+const TWO_COLUMNS: Pixels = px(760.);
+/// Someone who holds `J` goes past work items faster than Jira answers.
+const REST: Duration = Duration::from_millis(100);
+/// How many rows of a list show at first, and how many more with every click.
+const ROWS: usize = 20;
+
+pub enum PanelEvent {
+    /// Someone wants to close it.
+    Close,
+}
+
+/// How far someone is in a work item. "Back" returns to it.
+#[derive(Clone)]
+struct View {
+    id: u64,
+    scroll: Point<Pixels>,
+    children: usize,
+    attachments: usize,
+    comments: usize,
+}
+
+impl View {
+    fn new(id: u64) -> View {
+        View {
+            id,
+            scroll: Point::default(),
+            children: ROWS,
+            attachments: ROWS,
+            comments: ROWS,
+        }
+    }
+}
+
+/// What the panel shows of a work item, read once for every version of it.
+struct Content {
+    item: WorkItem,
+    description: Rc<[Block]>,
+    fields: Vec<Field>,
+    attachments: Vec<Attachment>,
+    comments: Vec<Comment>,
+    links: Vec<Group>,
+}
+
+/// The work item in the panel.
+struct Open {
+    view: View,
+    /// Its key when it was read last.
+    key: String,
+    /// `None` when it is gone.
+    content: Option<Content>,
+    scroll: ScrollHandle,
+    pictures: Rc<RefCell<Pictures>>,
+    around: Rc<Around>,
+    /// What is on its way from Jira. Going to another work item stops it, and nothing else does.
+    loading: Vec<Task<()>>,
+    /// Something isn't here because there was no connection.
+    is_incomplete: bool,
+    /// The search for a work item that someone pressed. Only the last press counts.
+    going: Option<Task<()>>,
+    /// The texts whose pictures Jira was asked about.
+    asked: HashSet<Unnamed>,
+    /// Also when Jira can't tell.
+    has_asked_threads: bool,
+    /// Why nobody knows which comments are replies.
+    no_replies: Option<&'static str>,
+    /// The local copy couldn't be read, so it isn't known whether the work item is there.
+    is_unread: bool,
+}
+
+pub struct Panel {
+    copy: LocalCopy,
+    session: Session,
+    /// It has the facts of all work items, which the lists here show.
+    board_area: Entity<BoardArea>,
+    /// It makes the changes.
+    shell: WeakEntity<Shell>,
+    /// Where the status and the assignee are, for the menus below them.
+    status_at: Rc<Cell<Bounds<Pixels>>>,
+    assignee_at: Rc<Cell<Bounds<Pixels>>>,
+    /// `None` without sync. Then nothing can be asked.
+    pub questions: Option<Arc<dyn Questions>>,
+    /// Where "Download" saves.
+    downloads: Option<PathBuf>,
+    /// The fields of the site. `None` when they have to be read again.
+    fields: Option<Vec<Reference>>,
+    open: Option<Open>,
+    /// Where "Back" goes. The last one is the nearest.
+    before: Vec<View>,
+    /// What Jira said about which comment is a reply, per work item.
+    threads: HashMap<u64, Threads>,
+    order: Order,
+    /// Per attachment.
+    transfers: HashMap<String, Transfer>,
+    width: Pixels,
+    is_full: bool,
+    /// Whether there is room for a second column. The main window knows.
+    is_wide: bool,
+    /// Whether the board fits next to it.
+    has_room: bool,
+    pub focus: FocusHandle,
+    /// Until it is drawn for the first time.
+    opened: Option<Instant>,
+    _following: Subscription,
+}
+
+impl EventEmitter<PanelEvent> for Panel {}
+
+impl Panel {
+    pub fn new(
+        session: Session,
+        copy: LocalCopy,
+        shell: WeakEntity<Shell>,
+        board_area: Entity<BoardArea>,
+        questions: Option<Arc<dyn Questions>>,
+        cx: &mut Context<Self>,
+    ) -> Panel {
+        let setting = |name| {
+            let copy = copy.store.borrow();
+            copy.as_ref()?.setting(name).ok()?
+        };
+        let width = setting(WIDTH).and_then(|width| width.parse().ok());
+        let width = px(width.unwrap_or(400.)).clamp(NARROWEST, WIDEST);
+        let is_full = setting(FULL).as_deref() == Some("true");
+        let order = Order::read(setting(comments::ORDER));
+        let following = cx.observe(&board_area, |this, _, cx| {
+            if this.open.is_some() {
+                cx.notify();
+            }
+        });
+        Panel {
+            session,
+            shell,
+            status_at: Rc::default(),
+            assignee_at: Rc::default(),
+            questions,
+            downloads: files::downloads(),
+            fields: None,
+            open: None,
+            before: Vec::new(),
+            threads: HashMap::new(),
+            order,
+            transfers: HashMap::new(),
+            width,
+            is_full,
+            is_wide: false,
+            has_room: true,
+            focus: cx.focus_handle(),
+            opened: None,
+            _following: following,
+            board_area,
+            copy,
+        }
+    }
+
+    /// Shows a work item, as someone chose it outside the panel.
+    pub fn open(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.before.clear();
+        if self.item() == Some(id) {
+            // "Back" may have to go.
+            return cx.notify();
+        }
+        self.show(View::new(id), cx);
+    }
+
+    /// Goes to a work item from the one that is open.
+    pub fn go_to(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(open) = self.open.as_ref().filter(|open| open.view.id != id) {
+            let mut view = open.view.clone();
+            view.scroll = open.scroll.offset();
+            self.before.push(view);
+            self.show(View::new(id), cx);
+        }
+    }
+
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        if self.open.is_some()
+            && let Some(view) = self.before.pop()
+        {
+            self.show(view, cx);
+        }
+    }
+
+    /// The id of the work item that is open.
+    pub fn item(&self) -> Option<u64> {
+        Some(self.open.as_ref()?.view.id)
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = None;
+        self.before.clear();
+        cx.notify();
+    }
+
+    pub fn width(&self) -> Pixels {
+        self.width
+    }
+
+    /// Whether it takes the room of the board too.
+    pub fn is_full(&self) -> bool {
+        self.is_full
+    }
+
+    /// Someone dragged its edge.
+    pub fn set_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        let width = width.round();
+        if width != self.width {
+            self.width = width;
+            self.remember(WIDTH, &f32::from(width).to_string());
+            cx.notify();
+        }
+    }
+
+    fn toggle_full(&mut self, cx: &mut Context<Self>) {
+        self.is_full = !self.is_full;
+        self.remember(FULL, &self.is_full.to_string());
+        cx.notify();
+    }
+
+    /// The main window says how much room there is, just before it draws the panel.
+    pub fn fits(&mut self, width: Pixels, has_room: bool) {
+        self.is_wide = width >= TWO_COLUMNS;
+        self.has_room = has_room;
+    }
+
+    /// Without it, only the next start is different.
+    fn remember(&self, setting: &str, value: &str) {
+        if let Some(store) = self.copy.store.borrow_mut().as_mut() {
+            let _ = store.set_setting(setting, value);
+        }
+    }
+
+    fn show(&mut self, view: View, cx: &mut Context<Self>) {
+        self.opened = env::var_os("JIRST_TIMING").map(|_| Instant::now());
+        let pictures = Rc::new(RefCell::new(Pictures::default()));
+        let scroll = ScrollHandle::new();
+        scroll.set_offset(view.scroll);
+        let looking = pictures.clone();
+        let panel = cx.weak_entity();
+        let around = Around {
+            picture: Box::new(move |media, _| looking.borrow().of(media)),
+            open: Rc::new(move |to, window, cx| {
+                let _ = panel.update(cx, |panel, cx| panel.follow(to, window, cx));
+            }),
+        };
+        self.open = Some(Open {
+            view,
+            key: String::new(),
+            content: None,
+            scroll,
+            pictures,
+            around: Rc::new(around),
+            loading: Vec::new(),
+            is_incomplete: false,
+            going: None,
+            asked: HashSet::new(),
+            has_asked_threads: false,
+            no_replies: None,
+            is_unread: false,
+        });
+        self.read_threads();
+        self.read(cx);
+    }
+
+    /// Reads the open work item from the local copy, and gets what isn't in there.
+    fn read(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.item() else { return };
+        let content = self.try_read(id);
+        let Some(open) = &mut self.open else { return };
+        open.is_unread = content.is_err();
+        // What is here stays.
+        let Ok(content) = content else {
+            return cx.notify();
+        };
+        if let Some(content) = &content {
+            open.key.clone_from(&content.item.key);
+        }
+        open.content = content;
+        self.load(cx);
+        cx.notify();
+    }
+
+    fn try_read(&mut self, id: u64) -> Result<Option<Content>, StoreError> {
+        let copy = self.copy.store.borrow();
+        let Some(store) = copy.as_ref() else {
+            return Err(StoreError::Damaged);
+        };
+        let item = match store.key_of(id)? {
+            Some(key) => store.work_item(&key)?,
+            None => None,
+        };
+        let Some(mut item) = item else {
+            return Ok(None);
+        };
+        let comments = item.fields.pointer_mut("/comment/comments");
+        let comments = comments.map(Value::take).unwrap_or_default();
+        if self.fields.is_none() {
+            self.fields = Some(store.references(RefKind::Field)?);
+        }
+        let fields = self.fields.as_deref().unwrap_or_default();
+        Ok(Some(Content {
+            description: adf::read(&item.fields["description"]).into(),
+            fields: fields::read(&item, fields),
+            attachments: attachments::read(&item.fields["attachment"]),
+            comments: comments::read(comments),
+            links: related::links(&item.fields["issuelinks"]),
+            item,
+        }))
+    }
+
+    pub fn on_sync(&mut self, event: &SyncEvent, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            if matches!(event, SyncEvent::ReferencesChanged) {
+                self.fields = None;
+            }
+            return;
+        };
+        match event {
+            SyncEvent::ReferencesChanged => {
+                self.fields = None;
+                self.read(cx);
+            }
+            SyncEvent::WorkItemsChanged { keys } => {
+                let has_moved = || {
+                    let copy = self.copy.store.borrow();
+                    let key = copy.as_ref().map(|store| store.key_of(open.view.id));
+                    matches!(key, Some(Ok(key)) if key.as_ref() != Some(&open.key))
+                };
+                if keys.contains(&open.key) || has_moved() {
+                    self.read(cx);
+                }
+            }
+            SyncEvent::Synced { .. } if open.is_incomplete => self.load(cx),
+            _ => {}
+        }
+    }
+
+    /// Shows what this person changed.
+    pub fn show_changes(&mut self, item: u64, cx: &mut Context<Self>) {
+        if self.item() == Some(item) {
+            self.read(cx);
+        }
+    }
+
+    /// Where something opens that a key asked for.
+    pub fn spot(&self) -> Point<Pixels> {
+        below(&self.status_at)
+    }
+
+    /// A value that opens a menu to change it. Its text stays in line with what is around it.
+    fn choice(
+        &self,
+        id: &'static str,
+        label: String,
+        place: &Rc<Cell<Bounds<Pixels>>>,
+        choose: fn(&mut Shell, u64, &mut Window, &mut Context<Shell>),
+        value: impl IntoElement,
+    ) -> AnyElement {
+        let (shell, item) = (self.shell.clone(), self.item());
+        let (place, at) = (place.clone(), place.clone());
+        let button = Button::new(id)
+            .ghost()
+            .small()
+            .accessibility_label(label)
+            .max_w_full()
+            .child(value)
+            .child(Icon::new(IconName::ChevronDown).xsmall().flex_shrink_0())
+            .on_click(move |_, window, cx| {
+                let at = below(&at);
+                let _ = shell.update(cx, |shell, cx| {
+                    if let Some(item) = item {
+                        shell.choose_at(at, choose, item, window, cx);
+                    }
+                });
+            });
+        h_flex()
+            .mx(px(-8.))
+            .min_w_0()
+            .on_prepaint(move |bounds, _, _| place.set(bounds))
+            .child(button)
+            .into_any_element()
+    }
+
+    /// Whether this key scrolls.
+    fn scroll_with(&self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        const LINE: Pixels = px(60.);
+        let Some(open) = self.open.as_ref().filter(|_| !key.modifiers.modified()) else {
+            return false;
+        };
+        // A bit of the last page stays in view.
+        let page = open.scroll.bounds().size.height - LINE;
+        let end = open.scroll.max_offset().y;
+        let down = match key.key.as_str() {
+            "down" => LINE,
+            "up" => -LINE,
+            "pagedown" => page,
+            "pageup" => -page,
+            "end" => end,
+            "home" => -end,
+            _ => return false,
+        };
+        let mut offset = open.scroll.offset();
+        offset.y = (offset.y - down).clamp(-end, Pixels::ZERO);
+        open.scroll.set_offset(offset);
+        cx.notify();
+        true
+    }
+
+    fn content(&self) -> Option<&Content> {
+        self.open.as_ref()?.content.as_ref()
+    }
+
+    fn url(&self) -> SharedString {
+        let key = self.open.as_ref().map_or("", |open| &open.key);
+        browse_url(&self.session.credentials.site, key)
+    }
+
+    /// Does what a press on something in a text asks for.
+    fn follow(&mut self, to: &rich_text::Open, window: &mut Window, cx: &mut Context<Self>) {
+        match to {
+            rich_text::Open::Browser => cx.open_url(&self.url()),
+            rich_text::Open::Media(media) => self.open_media(media, window, cx),
+            rich_text::Open::Link(url) => match search::read(url, &self.session.credentials.site) {
+                Typed::Key(key) => self.open_key(key, url.clone(), cx),
+                _ => cx.open_url(url),
+            },
+        }
+    }
+
+    /// Opens the work item with this key here, or its page when it isn't in the local copy.
+    fn open_key(&mut self, key: String, url: SharedString, cx: &mut Context<Self>) {
+        let here = |panel: &Self| {
+            let copy = panel.copy.store.borrow();
+            let item = copy.as_ref()?.work_item(&key).ok()?;
+            item.map(|item| item.id)
+        };
+        if let Some(id) = here(self) {
+            return self.go_to(id, cx);
+        }
+        // It can be the key it had before it moved to another space.
+        let asking = self.ask(move |questions| questions.find_key(&key), cx);
+        let looking = cx.spawn(async move |this, cx| {
+            let found = asking.await.ok().flatten();
+            let _ = this.update(cx, |this, cx| {
+                let copy = this.copy.store.borrow();
+                let has = |id: &u64| {
+                    let key = copy.as_ref().map(|store| store.key_of(*id));
+                    matches!(key, Some(Ok(Some(_))))
+                };
+                let found = found.filter(has);
+                drop(copy);
+                match found {
+                    Some(id) => this.go_to(id, cx),
+                    None => cx.open_url(&url),
+                }
+            });
+        });
+        // Not with someone who went elsewhere in the meantime.
+        if let Some(open) = &mut self.open {
+            open.going = Some(looking);
+        }
+    }
+
+    /// Asks Jira something, away from the screen.
+    fn ask<T: Send + 'static>(
+        &self,
+        question: impl FnOnce(&dyn Questions) -> Result<T, ApiError> + Send + 'static,
+        cx: &App,
+    ) -> Task<Result<T, ApiError>> {
+        let questions = self.questions.clone();
+        cx.background_spawn(async move {
+            let questions = questions.ok_or(ApiError::Offline)?;
+            question(&*questions)
+        })
+    }
+
+    fn text(&self, id: impl Into<SharedString>, blocks: &Rc<[Block]>) -> Option<RichText> {
+        let around = self.open.as_ref()?.around.clone();
+        Some(RichText::new(id.into(), blocks.clone(), around))
+    }
+
+    /// The line at the top, with the key and what you can do with the panel itself.
+    fn top(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let muted = cx.roles().text_muted;
+        let back = (!self.before.is_empty()).then(|| {
+            Button::new("back")
+                .ghost()
+                .small()
+                .icon(IconName::ArrowLeft)
+                .tooltip("Back")
+                .accessibility_label("Back")
+                .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
+        });
+        let content = self.content();
+        let kind = content.map(|it| {
+            let id = it.item.fields["issuetype"]["id"].as_str();
+            let names = self.board_area.read(cx).names();
+            let kind = id.zip(names);
+            kind.map_or(WorkType::Other, |(id, names)| work_type_of(id, names))
+        });
+        let kind = kind.map(|kind| {
+            let name = content.and_then(|it| it.item.fields["issuetype"]["name"].as_str());
+            let icon = div().id("type").role(Role::Image);
+            icon.aria_label(name.unwrap_or(kind.name()).to_string())
+                .child(kind.icon(cx))
+        });
+        let key = self.open.as_ref().map(|open| open.key.clone());
+        let key = div()
+            .id("key")
+            .flex_shrink_0()
+            .font_weight(FontWeight::SEMIBOLD)
+            .children(key)
+            .test_support();
+        let (icon, label) = match self.is_full {
+            true => (IconName::Minimize2, "Show next to the board"),
+            false => (IconName::Maximize2, "Full width"),
+        };
+        let tools = content.is_some().then(|| {
+            h_flex()
+                .flex_shrink_0()
+                .child(
+                    // Its "Copied" belongs to this work item.
+                    div().id(("link-of", self.item().unwrap_or(0))).child(
+                        Clipboard::new("copy-link")
+                            .small()
+                            .value(self.url())
+                            .tooltip("Copy link")
+                            .accessibility_label("Copy link"),
+                    ),
+                )
+                .child(
+                    Button::new("open-item-in-browser")
+                        .ghost()
+                        .small()
+                        .icon(IconName::ExternalLink)
+                        .tooltip("Open in browser")
+                        .accessibility_label("Open in browser")
+                        .on_click(cx.listener(|this, _, _, cx| cx.open_url(&this.url()))),
+                )
+        });
+        let full = self.has_room.then(|| {
+            Button::new("full-width")
+                .ghost()
+                .small()
+                .icon(icon)
+                .tooltip(label)
+                .accessibility_label(label)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_full(cx)))
+        });
+        let line = h_flex()
+            .h(px(48.))
+            // A button has room around its icon, and the icon is what lines up.
+            .when(back.is_some(), |line| line.ml(px(-8.)))
+            .mr(px(-8.))
+            .gap_2()
+            .text_xs()
+            .text_color(muted)
+            .children(back)
+            .children(self.parent(cx))
+            .children(kind)
+            .child(key)
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .children(tools)
+                    .children(full)
+                    .child(
+                        Button::new("close-panel")
+                            .ghost()
+                            .small()
+                            .icon(IconName::X)
+                            .tooltip("Close")
+                            .accessibility_label("Close")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
+                    ),
+            );
+        div()
+            .flex_shrink_0()
+            .px(self.margin())
+            .child(self.centred(line))
+    }
+
+    /// The room at both sides of what is in the panel.
+    fn margin(&self) -> Pixels {
+        px(if self.is_wide { 24. } else { 16. })
+    }
+
+    /// Lines longer than this don't read well.
+    fn centred(&self, inside: Div) -> Div {
+        div().w_full().max_w(px(1080.)).mx_auto().child(inside)
+    }
+
+    /// Instead of a work item that isn't here.
+    fn nothing(&self, is_unread: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (title, why) = match is_unread {
+            true => (
+                "Jirst can't read this work item",
+                "Something is wrong with the copy on this computer.",
+            ),
+            false => (
+                "This work item is gone",
+                "Someone deleted it, or you can't see it any more.",
+            ),
+        };
+        let button = match is_unread {
+            true => Button::new("read-again")
+                .label("Try again")
+                .on_click(cx.listener(|this, _, _, cx| this.read(cx))),
+            false => Button::new("close-gone")
+                .label("Close")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))),
+        };
+        let header = EmptyHeader::new()
+            .title(EmptyTitle::new().child(title))
+            .description(EmptyDescription::new().child(why));
+        Empty::new()
+            .header(header)
+            .content(EmptyContent::new().child(button))
+    }
+
+    fn body(&self, open: &Open, content: &Content, cx: &mut Context<Self>) -> AnyElement {
+        let fields = &content.item.fields;
+        let summary = fields["summary"].as_str().unwrap_or(&content.item.key);
+        let status = &fields["status"];
+        let lozenge = status["name"].as_str().map(|name| {
+            let category = StatusCategory::of(status["statusCategory"]["key"].as_str());
+            let lozenge = Lozenge::new(name.to_string(), category);
+            let label = format!("Status: {name}");
+            let choose = Shell::choose_status;
+            self.choice("status", label, &self.status_at, choose, lozenge)
+        });
+        let troubles = self
+            .shell
+            .update(cx, |shell, cx| shell.troubles(open.view.id, cx));
+        let head = v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .id("summary")
+                    .role(Role::Heading)
+                    .aria_label(summary.to_string())
+                    .text_xl()
+                    .line_height(relative(TIGHT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(summary.to_string())
+                    .test_support(),
+            )
+            .children(lozenge)
+            .children(troubles.ok().flatten());
+        let description = match content.description.is_empty() {
+            true => div()
+                .text_sm()
+                .text_color(cx.roles().text_muted)
+                .child("No description")
+                .into_any_element(),
+            false => div()
+                .children(self.text("description", &content.description))
+                .into_any_element(),
+        };
+        let main = v_flex()
+            .gap_6()
+            .child(head)
+            .child(part("Description", None, cx).child(description))
+            .children(self.attachments(open, content, cx))
+            .children(self.children(open, cx))
+            .children(self.links(content, cx));
+        let details = part("Details", None, cx).child(self.details(content, cx));
+        let comments = self.comments(open, content, cx);
+        let inside = match self.is_wide {
+            true => h_flex()
+                .items_start()
+                .gap_8()
+                .child(main.flex_1().min_w_0().children(comments))
+                .child(div().w(px(320.)).flex_shrink_0().child(details)),
+            false => main.child(details).children(comments),
+        };
+        div()
+            // What is unfolded in a text belongs to this work item.
+            .id(("work-item", content.item.id))
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&open.scroll)
+            .child(
+                div()
+                    .px(self.margin())
+                    .pt_1()
+                    .pb_6()
+                    .child(self.centred(inside)),
+            )
+            .into_any_element()
+    }
+}
+
+/// Just below this.
+fn below(place: &Cell<Bounds<Pixels>>) -> Point<Pixels> {
+    place.get().bottom_left() + point(px(0.), px(4.))
+}
+
+/// A part of the panel below its own heading.
+fn part(title: &'static str, beside: Option<AnyElement>, cx: &App) -> Div {
+    let title = div()
+        .id(title)
+        .role(Role::Heading)
+        .aria_label(title)
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.roles().text)
+        .child(title)
+        .test_support();
+    let line = h_flex().h_6().gap_2().justify_between().child(title);
+    v_flex().gap_1().child(line.children(beside))
+}
+
+/// The button below a list that isn't shown whole.
+fn more(id: &'static str, label: impl Into<SharedString>) -> Button {
+    Button::new(id).link().small().label(label)
+}
+
+/// A name after an icon or picture. The icons differ in size, and the texts start at one line.
+fn with_icon(icon: impl IntoElement, text: impl Into<SharedString>) -> Div {
+    h_flex()
+        .min_w_0()
+        .gap_2()
+        .child(h_flex().w_6().flex_shrink_0().justify_center().child(icon))
+        .child(name("value", text))
+}
+
+fn time_of(value: &Value) -> Option<DateTime<Utc>> {
+    facts::time(value.as_str()?)
+}
+
+fn date_text(at: DateTime<Utc>) -> String {
+    at.with_timezone(&Local).format("%-d %b %Y").to_string()
+}
+
+/// To the minute, in the time of this computer.
+fn time_text(at: DateTime<Utc>) -> String {
+    let at = at.with_timezone(&Local);
+    at.format("%-d %b %Y, %H:%M").to_string()
+}
+
+/// How long ago, or the date after a week.
+fn when(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    match (now - at).num_days() {
+        ..7 => ago(at, now),
+        _ => date_text(at),
+    }
+}
+
+impl Render for Panel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(opened) = self.opened.take() {
+            window.on_next_frame(move |_, _| {
+                println!("panel drawn after {} ms", opened.elapsed().as_millis());
+            });
+        }
+        let roles = cx.roles();
+        let label = match self.open.as_ref().map(|open| &open.key) {
+            Some(key) if !key.is_empty() => format!("Work item {key}"),
+            _ => "Work item".into(),
+        };
+        let body = self.open.as_ref().map(|open| match &open.content {
+            Some(content) => self.body(open, content, cx),
+            None => self.nothing(open.is_unread, cx).into_any_element(),
+        });
+        let scroll = self.open.as_ref().map(|open| open.scroll.clone());
+        // Not a shadow, because the window cuts that off.
+        let has_ring = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        let ring = has_ring.then(|| {
+            let ring = div().absolute().inset_0().border_2();
+            ring.border_color(roles.accent_text)
+        });
+        v_flex()
+            .id("panel")
+            .relative()
+            .role(Role::Region)
+            .aria_label(label)
+            .test_support()
+            .key_context(PANEL)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.scroll_with(&event.keystroke, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .size_full()
+            .bg(roles.raised)
+            .child(self.top(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .children(body)
+                    .when_some(scroll, |body, scroll| body.vertical_scrollbar(&scroll)),
+            )
+            .children(ring)
+    }
+}

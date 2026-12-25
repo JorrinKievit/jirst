@@ -246,6 +246,8 @@ fn columns_come_into_view(cx: &mut TestAppContext) {
     for lanes in [Swimlanes::None, Swimlanes::Priority] {
         change_view(&mut app, |view| view.swimlanes = lanes);
         select(&mut app, 1);
+        // The panel, which takes the place of the board here.
+        press(&mut app, "escape");
         for (key, id) in [("n", 3), ("n", 4), ("p", 3), ("p", 1)] {
             press(&mut app, key);
             assert_eq!(selected(&mut app), Some(id));
@@ -382,6 +384,8 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Star the board: S or Space",
         "Next card: J or Down",
         "Previous card: K or Up",
+        "Open the selected work item: O or Enter",
+        "Back in the work item panel: Alt+Left",
         "Next column: N or Right",
         "Previous column: P or Left",
         "Assign: A",
@@ -399,7 +403,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 12 + editor);
+    assert_eq!(labels(&mut app).len(), 14 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {
@@ -445,7 +449,9 @@ fn tab_order(cx: &mut TestAppContext) {
         press(&mut app, "tab");
         let at = app.window(|window, _| {
             let all = window.elements();
-            let all = all.iter().filter(|it| it.focused() == Some(true));
+            // Of some things in the panel, a test can't see the focus. Then it finds the panel.
+            let all = all.iter();
+            let all = all.filter(|it| it.try_focused() == Ok(Some(true)));
             // The deepest one, because what is around it has the focus too.
             let deepest = all.max_by_key(|it| it.path().len());
             deepest.map(|it| it.path().last().unwrap().to_string())
@@ -469,6 +475,10 @@ fn tab_order(cx: &mut TestAppContext) {
         "board",
         "subtasks",
         "close-settings",
+        "copy-link",
+        "close-panel",
+        "status",
+        "assignee",
         "sync-again",
     ];
     let places: Vec<_> = expected.iter().map(|id| place(id)).collect();
@@ -580,6 +590,8 @@ fn sub_tasks_come_into_view(cx: &mut TestAppContext) {
             area.open.as_mut().unwrap().expanded = [card].into();
         });
         select(&mut app, card);
+        // The panel, which makes the board narrower.
+        press(&mut app, "escape");
         // At the end of the view, with its sub-tasks below that.
         press(&mut app, "k");
         press(&mut app, "j");

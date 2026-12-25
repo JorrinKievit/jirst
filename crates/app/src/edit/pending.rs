@@ -8,7 +8,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ElementExt, Icon, Sizable, WindowExt,
+        ActiveTheme, ElementExt, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
         dialog::{DialogButtonProps, DialogEntrance},
         h_flex,
@@ -269,7 +269,8 @@ impl Shell {
                     .label("Open work item")
                     .on_click(cx.listener(move |note, _, window, cx| {
                         note.dismiss(window, cx);
-                        let _ = shell.update(cx, |shell, cx| shell.open_item(item, &key, cx));
+                        let _ =
+                            shell.update(cx, |shell, cx| shell.open_edited(item, &key, window, cx));
                     }));
                 // The kit's own button only shows under the pointer, so no key can get there.
                 let close = Button::new("close-note")
@@ -338,7 +339,7 @@ impl Shell {
         let rows: Vec<_> = edits
             .iter()
             .enumerate()
-            .map(|(at, edit)| self.pending_row(at, edit, cx))
+            .map(|(at, edit)| self.pending_row(at, edit, false, cx))
             .collect();
         let list = v_flex()
             .id("pending-list")
@@ -352,7 +353,32 @@ impl Shell {
         list.into_any_element()
     }
 
-    fn pending_row(&self, at: usize, edit: &Edit, cx: &mut Context<Self>) -> AnyElement {
+    /// The edits of a work item that someone has to look at, for the panel.
+    pub(crate) fn troubles(&self, item: u64, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let edits = self.editing.edits.iter();
+        let edits = edits.filter(|edit| edit.item == item && trouble(edit).is_some());
+        let rows = edits.enumerate();
+        let rows: Vec<_> = rows
+            .map(|(at, edit)| self.pending_row(at, edit, true, cx))
+            .collect();
+        let list = v_flex()
+            .id("troubles")
+            .role(Role::List)
+            .aria_label("Edits that need you")
+            .border_1()
+            .border_color(cx.roles().line)
+            .rounded(cx.theme().radius);
+        (!rows.is_empty()).then(|| list.children(rows).into_any_element())
+    }
+
+    /// `in_panel` when it is clear which work item it is about.
+    fn pending_row(
+        &self,
+        at: usize,
+        edit: &Edit,
+        in_panel: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (roles, now) = (cx.roles(), Utc::now());
         let (line, muted) = (roles.line, roles.text_muted);
         let site = &self.session().credentials.site;
@@ -387,7 +413,9 @@ impl Shell {
                 Act::Discard(text) => ("discard", text),
                 Act::FillIn => ("fill-in", "Fill in"),
             };
-            Button::new(SharedString::from(format!("{key}-{id}")))
+            // The list of all pending edits can be open too.
+            let place = if in_panel { "panel-" } else { "" };
+            Button::new(SharedString::from(format!("{place}{key}-{id}")))
                 .small()
                 .label(text)
                 .accessibility_label(format!("{text}: {}", edit.key))
@@ -421,7 +449,7 @@ impl Shell {
             .gap_1()
             .text_sm()
             .when(at > 0, |row| row.border_t_1().border_color(line))
-            .child(
+            .children((!in_panel).then(|| {
                 h_flex()
                     .gap_2()
                     .text_xs()
@@ -440,8 +468,8 @@ impl Shell {
                             .min_w_0()
                             .child(name("summary", edit.summary.clone())),
                     )
-                    .child(div().flex_shrink_0().child(ago(edit.made, now))),
-            )
+                    .child(div().flex_shrink_0().child(ago(edit.made, now)))
+            }))
             .child(clamped("change", edit.change.words(), 3))
             .children(theirs.map(|(ours, theirs)| {
                 v_flex()

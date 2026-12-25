@@ -137,7 +137,8 @@ pub(crate) fn date(text: &str) -> Option<NaiveDate> {
     date?.ok()
 }
 
-pub(crate) fn time(text: &str) -> Option<DateTime<Utc>> {
+/// A time as Jira writes it.
+pub fn time(text: &str) -> Option<DateTime<Utc>> {
     let time = DateTime::parse_from_rfc3339(text)
         .or_else(|_| DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f%z"));
     Some(time.ok()?.to_utc())

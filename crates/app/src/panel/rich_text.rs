@@ -16,7 +16,7 @@ use gpui_kit::{
     AnyElement, App, Div, ElementId, Entity, FontWeight, Image, ImageFormat, IntoElement,
     ObjectFit, Pixels, Role, ScrollHandle, SharedString, Stateful, Styled, StyledImage, Window,
     assets::IconName,
-    base::TestSupportExt,
+    base::{A11yDisabledExt, TestSupportExt},
     canvas,
     component::{
         ActiveTheme, Icon, Sizable,
@@ -170,6 +170,59 @@ fn gif_frames(bytes: &[u8]) -> Vec<usize> {
             _ => return frames,
         }
     }
+}
+
+/// Draws a picture in the room it gets. Only while it is near the screen: decoded pictures are large.
+pub fn picture(image: &Arc<Image>, fit: ObjectFit, cx: &App) -> impl IntoElement + use<> {
+    let (roles, radius) = (cx.roles(), cx.theme().radius);
+    let damaged = move || {
+        h_flex()
+            .size_full()
+            .justify_center()
+            .child(
+                Icon::new(IconName::ImageOff)
+                    .size_4()
+                    .text_color(roles.text_muted),
+            )
+            .into_any_element()
+    };
+    let image = image.clone();
+    canvas(
+        move |bounds, window, cx| {
+            // Decoded pictures are large, so only those on the screen are, and one screen
+            // around it. GPUI keeps them until someone says they can go.
+            let near = window.viewport_size().height;
+            let near = window.content_mask().bounds.dilate(near);
+            if !near.intersects(&bounds) {
+                return None;
+            }
+            let kept = image.clone();
+            window.use_keyed_state(("decoded", image.id()), cx, move |_, cx| {
+                kept.claim_asset(cx);
+                cx.on_release(|kept: &mut Arc<Image>, cx| kept.clone().release_asset(cx))
+                    .detach();
+                kept
+            });
+            let mut picture = img(image)
+                // An animation needs it.
+                .id("picture")
+                .size_full()
+                // Without it, a tall picture gets higher than its room.
+                .aspect_ratio(bounds.size.width / bounds.size.height)
+                .rounded(radius)
+                .object_fit(fit)
+                .with_fallback(damaged)
+                .into_any_element();
+            picture.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+            Some(picture)
+        },
+        |_, picture, window, cx| {
+            if let Some(mut picture) = picture {
+                picture.paint(window, cx);
+            }
+        },
+    )
+    .size_full()
 }
 
 /// What stands in the place of something Jirst can't show. `kind` is Jira's name for it.
@@ -817,7 +870,7 @@ impl Draw<'_> {
                     .tab_index(0)
                     .rounded(self.cx.theme().radius)
                     .cursor_pointer()
-                    .hover(|head| head.bg(roles.hover))
+                    .hover(|head| head.bg(roles.raised_hover))
                     .active(|head| head.bg(roles.pressed))
                     .focus_visible(|head| {
                         head.bg(roles.hover)
@@ -838,7 +891,8 @@ impl Draw<'_> {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
-            .test_support();
+            .test_support()
+            .a11y_disabled(false);
         let body = open.then(|| {
             // What is inside is numbered by itself, so what comes after it keeps its state.
             let inside = ElementId::from((self.id.clone(), format!("inside-{index}")));
@@ -1109,51 +1163,7 @@ impl Draw<'_> {
             .border_1()
             .border_color(picture_edge(self.cx))
             .group_hover("picture", |edge| edge.border_color(roles.line_input));
-        let damaged = move || {
-            h_flex()
-                .size_full()
-                .justify_center()
-                .child(
-                    Icon::new(IconName::ImageOff)
-                        .size_4()
-                        .text_color(roles.text_muted),
-                )
-                .into_any_element()
-        };
-        let image = image.clone();
-        let picture = canvas(
-            move |bounds, window, cx| {
-                // Decoded pictures are large, so only those on the screen are, and one screen
-                // around it. GPUI keeps them until someone says they can go.
-                let near = window.viewport_size().height;
-                let near = window.content_mask().bounds.dilate(near);
-                if !near.intersects(&bounds) {
-                    return None;
-                }
-                let kept = image.clone();
-                window.use_keyed_state(("decoded", image.id()), cx, move |_, cx| {
-                    kept.claim_asset(cx);
-                    cx.on_release(|kept: &mut Arc<Image>, cx| kept.clone().release_asset(cx))
-                        .detach();
-                    kept
-                });
-                let mut picture = img(image)
-                    // An animation needs it.
-                    .id("picture")
-                    .size_full()
-                    .rounded(radius)
-                    .object_fit(fit)
-                    .with_fallback(damaged)
-                    .into_any_element();
-                picture.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
-                Some(picture)
-            },
-            |_, picture, window, cx| {
-                if let Some(mut picture) = picture {
-                    picture.paint(window, cx);
-                }
-            },
-        );
+        let picture = picture(image, fit, self.cx);
         let still = self.still;
         room.role(if still { Role::Image } else { Role::Button })
             .aria_label(name.unwrap_or_else(|| "Picture".into()))
@@ -1172,9 +1182,10 @@ impl Draw<'_> {
                     .on_click(move |_, window, cx| open(&to, window, cx))
             })
             // Jira can be wrong about the shape of a picture. The room stays as it is.
-            .child(picture.absolute().inset_0().size_full())
+            .child(div().absolute().inset_0().child(picture))
             .child(edge)
             .test_support()
+            .a11y_disabled(false)
             .into_any_element()
     }
 }

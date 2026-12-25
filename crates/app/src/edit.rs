@@ -54,6 +54,8 @@ pub struct Editing {
     /// Whether `edits` was read since the start.
     is_read: bool,
     floating: Option<Floating>,
+    /// Where the next thing opens, when that isn't at the pointer or a card.
+    at: Option<Point<Pixels>>,
     /// What the status bar says about them now.
     pending_text: Option<String>,
     /// The button in the status bar. The list opens above it.
@@ -95,6 +97,7 @@ impl Editing {
             edits: Vec::new(),
             is_read: false,
             floating: None,
+            at: None,
             pending_text: None,
             pending_button: Rc::default(),
         }
@@ -191,6 +194,8 @@ impl Shell {
         let key = self.item(item).map(|item| item.key);
         self.board_area
             .update(cx, |area, cx| area.show_changes(item, key, change, cx));
+        self.panel
+            .update(cx, |panel, cx| panel.show_changes(item, cx));
         if let Some(sync) = &self.sync {
             sync.send(Command::Send);
         }
@@ -339,16 +344,29 @@ impl Shell {
         store.as_ref()?.work_item_in_jira(id).ok()?
     }
 
-    /// Selects a work item on the board, or opens it in the browser when it isn't there.
-    fn open_item(&mut self, item: u64, key: &str, cx: &mut Context<Self>) {
-        // ponytail: the panel of B18 can show any work item. Open it there then.
-        if !self
-            .board_area
-            .update(cx, |area, cx| area.show_item(item, cx))
-        {
+    /// Opens a work item in the panel, and selects it on the board when it is there.
+    fn open_edited(&mut self, id: u64, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.item_in_jira(id).is_none() {
             let site = &self.session().credentials.site;
-            cx.open_url(&browse_url(site, key));
+            return cx.open_url(&browse_url(site, key));
         }
+        self.board_area
+            .update(cx, |area, cx| area.show_item(id, cx));
+        self.open_item(id, window, cx);
+    }
+
+    /// Opens a menu at a place in the panel.
+    pub fn choose_at(
+        &mut self,
+        at: Point<Pixels>,
+        choose: fn(&mut Shell, u64, &mut Window, &mut Context<Shell>),
+        item: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing.at = Some(at);
+        choose(self, item, window, cx);
+        self.editing.at = None;
     }
 
     /// For what has no window at hand, such as news from sync.
@@ -366,11 +384,18 @@ impl Shell {
         );
     }
 
-    /// Where to open something about a work item: at the pointer, or at the card that has the
-    /// keyboard.
+    /// Where to open something about a work item: at the pointer, or at the card or the panel that
+    /// has the keyboard.
     fn spot(&self, window: &Window, cx: &App) -> Point<Pixels> {
+        if let Some(at) = self.editing.at {
+            return at;
+        }
         if let Some(open) = &self.editing.floating {
             return open.at;
+        }
+        let panel = self.panel.read(cx);
+        if window.last_input_was_keyboard() && panel.focus.contains_focused(window, cx) {
+            return panel.spot();
         }
         let card = self.board_area.read(cx).selected_bounds();
         match card.filter(|_| window.last_input_was_keyboard()) {

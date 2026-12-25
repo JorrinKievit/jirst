@@ -35,11 +35,7 @@ pub(super) fn status_of(item: &WorkItem) -> Option<StatusRef> {
 }
 
 pub(super) fn lozenge(status: &StatusRef) -> Lozenge {
-    let category = match status.json["statusCategory"]["key"].as_str() {
-        Some("done") => StatusCategory::Done,
-        Some("indeterminate") => StatusCategory::InProgress,
-        _ => StatusCategory::ToDo,
-    };
+    let category = StatusCategory::of(status.json["statusCategory"]["key"].as_str());
     Lozenge::new(status.name.clone(), category)
 }
 

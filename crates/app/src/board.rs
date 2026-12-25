@@ -56,6 +56,7 @@ use jirst_core::{
 
 use crate::{
     shell::{LocalCopy, ago, thousands},
+    shortcuts::CARDS,
     theme::ActiveRoles,
     ui::{ColumnHeader, Limit, column, count_text, name},
 };
@@ -76,7 +77,7 @@ const NARROWEST: f32 = 240.;
 
 pub enum BoardEvent {
     /// Someone chose this work item, which can be a sub-task in a card.
-    Selected(#[allow(dead_code, reason = "for the work item panel")] u64),
+    Selected(u64),
     /// What sync has to keep fresh from now on.
     Watch(Option<OpenBoard>),
     /// The work items on the board, in its order. Sync keeps their moves.
@@ -467,6 +468,16 @@ impl BoardArea {
             cx.emit(BoardEvent::Watch(None));
             cx.notify();
         }
+    }
+
+    /// The facts of all work items. `None` until they are read.
+    pub fn index(&self) -> Option<&Index> {
+        self.index.as_ref()
+    }
+
+    /// What the site calls things. `None` until the first refresh.
+    pub fn names(&self) -> Option<&Names> {
+        self.names.as_ref()
     }
 
     pub fn board(&self) -> Option<&Board> {
@@ -1448,6 +1459,7 @@ impl Render for BoardArea {
             .aria_label("Board")
             .test_support()
             .track_focus(&self.focus.clone().tab_stop(has_cards))
+            .when(has_focus, |body| body.key_context(CARDS))
             .relative()
             .flex_1()
             .min_w_0()

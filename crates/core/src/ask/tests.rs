@@ -881,6 +881,16 @@ fn columns_of_a_filter_or_mine() {
 }
 
 #[test]
+fn threads_of_comments() {
+    let fake = FakeJira::start();
+    let comments = json!({"total": 2, "comments": [{"id": "5"}, {"id": "6", "parentId": 5}]});
+    fake.set_full_answer("/rest/api/3/issue/1/comment", comments);
+    let threads = ask(&fake).threads(1).unwrap();
+    assert_eq!(threads.len(), 2);
+    assert_eq!((&threads["5"], &threads["6"]), (&None, &Some("5".into())));
+}
+
+#[test]
 fn stand_in_reaches_nothing() {
     let sync = SyncHandle::stand_in(|_| {});
     assert_eq!(sync.ask().query("anything", 1), Err(ApiError::Offline));

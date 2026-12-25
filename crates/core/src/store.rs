@@ -330,6 +330,13 @@ impl Store {
             .transpose()
     }
 
+    /// The key that a work item has now. It gets another one in another space.
+    pub fn key_of(&self, id: u64) -> Result<Option<String>, StoreError> {
+        let sql = "SELECT key FROM work_item WHERE id = ?1";
+        let mut query = self.db.prepare_cached(sql)?;
+        Ok(query.query_row([id as i64], |row| row.get(0)).optional()?)
+    }
+
     /// A work item as Jira last gave it.
     pub fn work_item_in_jira(&self, id: u64) -> Result<Option<WorkItem>, StoreError> {
         work_item_in_jira(&self.db, id)

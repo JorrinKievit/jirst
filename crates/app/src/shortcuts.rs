@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     Action, AnyElement, App, FontWeight, IntoElement, KeyBinding, KeyBindingContextPredicate,
-    Keystroke, Role, SharedString, Window, actions,
+    Keystroke, NoAction, Role, SharedString, Window, actions,
     base::TestSupportExt,
     component::{h_flex, kbd::Kbd, switch::Switch, v_flex},
     div,
@@ -35,6 +35,8 @@ actions!(
         CardMenu,
         MoveToTop,
         MoveToBottom,
+        OpenCard,
+        Back,
     ]
 );
 
@@ -42,6 +44,10 @@ actions!(
 const MAIN: &str = "Main";
 /// Next to it, while shortcuts are on.
 const ON: &str = "Shortcuts";
+/// The key context of the work item panel.
+pub const PANEL: &str = "WorkItem";
+/// The key context of the cards, while the keyboard is on them and not on a button there.
+pub const CARDS: &str = "Cards";
 /// The key context of the list of boards.
 pub const SIDEBAR: &str = "Sidebar";
 
@@ -168,6 +174,20 @@ pub fn shortcuts() -> &'static [Shortcut] {
             action: || Box::new(PreviousCard),
         },
         Shortcut {
+            name: "Open the selected work item",
+            group: Board,
+            place: Place::Main,
+            keys: &["o", "enter"],
+            action: || Box::new(OpenCard),
+        },
+        Shortcut {
+            name: "Back in the work item panel",
+            group: Board,
+            place: Place::Main,
+            keys: &["alt-left"],
+            action: || Box::new(Back),
+        },
+        Shortcut {
             name: "Next column",
             group: Board,
             place: Place::Main,
@@ -243,6 +263,8 @@ fn context(place: Place, keys: &str) -> String {
         Place::Main if keys.contains(' ') => {
             format!("{window} && !({typing} || {in_menu} || {SIDEBAR})")
         }
+        // Everywhere else, it presses the button that the keyboard is on.
+        Place::Main if keys == "enter" => format!("{window} > {CARDS}"),
         Place::Main => format!("{window} && !({typing} || {in_menu})"),
         Place::AlsoWhileTyping => format!("{window} && !({in_menu})"),
         Place::Sidebar => format!("{window} > {SIDEBAR}"),
@@ -261,6 +283,10 @@ pub fn init(cx: &mut App) {
     for shortcut in shortcuts() {
         let keys = shortcut.keys.iter();
         bindings.extend(keys.map(|keys| bind(keys, (shortcut.action)(), shortcut.place, cx)));
+    }
+    // There, these scroll what is under the keyboard.
+    for key in ["up", "down", "left", "right"] {
+        bindings.push(KeyBinding::new(key, NoAction, Some(PANEL)));
     }
     cx.bind_keys(bindings);
 }

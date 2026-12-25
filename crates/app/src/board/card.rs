@@ -65,7 +65,12 @@ pub fn browse_url(site: &SiteUrl, key: &str) -> SharedString {
 /// The icon of a work type. Unknown ones get the grey square.
 pub fn work_type(item: &Facts, names: &Names) -> WorkType {
     let kind = item.first("issuetype");
-    let Some(kind) = kind.and_then(|kind| names.work_type(&kind.id)) else {
+    kind.map_or(WorkType::Other, |kind| work_type_of(&kind.id, names))
+}
+
+/// The same, by the id of the work type.
+pub fn work_type_of(id: &str, names: &Names) -> WorkType {
+    let Some(kind) = names.work_type(id) else {
         return WorkType::Other;
     };
     match kind.jql_name.to_lowercase().as_str() {
@@ -78,7 +83,7 @@ pub fn work_type(item: &Facts, names: &Names) -> WorkType {
     }
 }
 
-fn summary(item: &Facts) -> SharedString {
+pub fn summary(item: &Facts) -> SharedString {
     match item.get("summary") {
         Some(Fact::Text(summary)) => summary.clone().into(),
         // Jira doesn't allow it, but an empty card would be a riddle.
@@ -86,7 +91,7 @@ fn summary(item: &Facts) -> SharedString {
     }
 }
 
-fn is_done(item: &Facts, names: &Names) -> bool {
+pub fn is_done(item: &Facts, names: &Names) -> bool {
     let status = item.first("status");
     status.is_some_and(|status| names.is_done(&status.id))
 }

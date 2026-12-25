@@ -429,7 +429,7 @@ Skills: `emil-design-foundations`, `emil-typography`, `emil-surfaces`, `emil-ui-
 
   A click doesn't open `doc`, `xls` and `ppt`: unlike the newer kinds, their name doesn't tell whether they have macros. `Files` starts again when it can't be read, because everything in it can be fetched again. Close every `Files` before signing out.
 
-- [ ] **Step 3: Write the failing screen tests**
+- [x] **Step 3: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -451,13 +451,26 @@ Skills: `emil-design-foundations`, `emil-typography`, `emil-surfaces`, `emil-ui-
 | `download_fails` | offline: "This file needs a connection", with "Try again" |
 | `comments` | by recent activity, newest or oldest first, which is remembered, and recent activity at the start as in Jira; 20 at a time with "Show older comments"; replies under their comment, for which the panel asks Jira for the comments of the open work item (see "Comments" above); "Edited"; a restricted comment names who can see it; in a service space "Internal note" or "Reply to customer" |
 
-- [ ] **Step 4: Build the panel.** From the top: parent and key with "Copy link", "Open in browser", "Full width" and "Close"; summary; status; description; attachments; child items; linked work items; details; comments. With enough width, details are a column on the right, as in Jira. Status and assignee are plain until task 5. Draw rich text with `RichText` in `panel/rich_text.rs` (B67): `Around::picture` looks up a picture that is already there, `Picture::read` makes one from bytes, and `Around::open` gets what was pressed. Every piece of text has a selection handle of its own, in the order of painting: with one handle for the document, only the last piece would be copied. Mentions, dates and statuses are styled parts of the text. Links open only when `is_safe_link`.
+- [x] **Step 4: Build the panel.** From the top: parent and key with "Copy link", "Open in browser", "Full width" and "Close"; summary; status; description; attachments; child items; linked work items; details; comments. With enough width, details are a column on the right, as in Jira. Status and assignee are plain until task 5. Draw rich text with `RichText` in `panel/rich_text.rs` (B67): `Around::picture` looks up a picture that is already there, `Picture::read` makes one from bytes, and `Around::open` gets what was pressed. Every piece of text has a selection handle of its own, in the order of painting: with one handle for the document, only the last piece would be copied. Mentions, dates and statuses are styled parts of the text. Links open only when `is_safe_link`.
 
-- [ ] **Step 5: Try it on Windows** with BTHR-4 and with `make_site`, whose first ten work items now get a long description and 300 comments: light, dark, narrow and full width. Open a pdf and a docx from the test site.
+- [x] **Step 5: Try it on Windows** with BTHR-4 and with `make_site`, whose first ten work items now get a long description and 300 comments: light, dark, narrow and full width. Open a pdf and a docx from the test site.
 
-- [ ] **Step 6: Measure** with `JIRST_TIMING=1`, which also prints the time from a click on a card to the first frame with the panel. Write the debug numbers here.
+- [x] **Step 6: Measure** with `JIRST_TIMING=1`, which also prints the time from a click on a card to the first frame with the panel. Write the debug numbers here.
 
-- [ ] **Step 7: Commit:** `feat: work item panel`. Set F034, F039 and F044 to `done`.
+  Debug build on Windows, with builds of other blocks running: 146 to 278 ms for a work item of BTHR, 300 to 450 ms for one on a board with 10,000 work items, and 645 ms for one with a long description and 300 comments. The release number comes with the targets at the end of this part.
+
+**As built:**
+- `panel.rs` has the layout and what is open. Its parts are in `fields`, `related` (parent, child items and links), `attachments`, `pictures`, `comments` and `viewer` (a picture shown large).
+- The local copy doesn't say which comment is a reply, so there is one more question: `Questions::threads`. The answer is kept in the local copy per work item. Before the first one, all comments are on one level.
+- Status and assignee open the menus of task 5 through `Shell::choose_at`, just below the value. Edits that need someone are listed below the status, with the same buttons as in the list of pending edits.
+- `A`, `I` and Shift+F10 are about the work item in the panel when the keyboard is there, and otherwise about the selected card.
+- `Shell::open_item` opens any work item in the panel. The palette can use it.
+- Enter opens a card only when the keyboard is on the cards. Everywhere else it presses the button it is on. In the panel, the arrow keys scroll.
+- "Open in browser" at the top of the panel is what the key on a card does, and the keyboard can reach it.
+- A picture that Jirst can't show large, and a file that can't be opened, say so in the panel itself.
+- Not tried with real data: a comment that only a role can see, because the test account has no role in BTHR. The test `who_can_see_a_comment` covers it.
+
+- [x] **Step 7: Commit:** `feat: work item panel`. Set F034, F039 and F044 to `done`.
 
 ---
 
@@ -482,7 +495,7 @@ pub fn assign_to_me(&mut self, item: u64, cx: &mut Context<Self>);
 ```
 
 **As built:**
-- `crates/app/src/edit.rs` holds what the four files share. `Shell::open_item` selects the card, or opens the work item in the browser when it isn't on this board. B18 changes only that function to open the panel.
+- `crates/app/src/edit.rs` holds what the four files share. "Open work item" goes through `Shell::open_edited`, which selects the card and opens the panel, or opens the browser when the work item isn't in the local copy.
 - Status, assignee, pending edits and the menu of a card share one floating place in the shell, so only one is open.
 - `BoardArea` tells sync which cards are on the board (`BoardEvent::Cards`), so moves are known before someone asks. B21 doesn't have to add that.
 - `BoardArea::rank_change` turns a `Place` into a change, for `move_to`. B21 uses it too.

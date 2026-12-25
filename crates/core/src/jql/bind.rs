@@ -204,6 +204,18 @@ impl Names {
         Some(&self.statuses.by_id(id)?.shown)
     }
 
+    /// Jira's key for one of its three kinds of statuses: `new`, `indeterminate` or `done`.
+    pub fn status_category(&self, status: &str) -> Option<&str> {
+        self.statuses.by_id(status)?.json["statusCategory"]["key"].as_str()
+    }
+
+    /// Whether customers can see comments in the space with this key.
+    pub fn is_service_space(&self, key: &str) -> bool {
+        let mut spaces = self.spaces.all.iter();
+        let space = spaces.find(|space| space.json["key"] == *key);
+        space.is_some_and(|space| space.json["projectTypeKey"] == "service_desk")
+    }
+
     /// Whether Jira counts this status as done.
     pub fn is_done(&self, status: &str) -> bool {
         self.statuses.by_id(status).is_some_and(is_done)

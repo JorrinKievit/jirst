@@ -23,7 +23,7 @@ use gpui_kit::{
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
         menu::{DropdownMenu, PopupMenuItem},
-        resizable::{h_resizable, resizable_panel},
+        resizable::{ResizableState, h_resizable, resizable_panel},
         scroll::ScrollableElement,
         status_bar::StatusBar,
         tooltip::Tooltip,
@@ -44,10 +44,11 @@ use jirst_core::{
 use crate::{
     board::{BoardArea, BoardEvent, End, Step, board_url},
     edit::Editing,
+    panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST},
     shortcuts::{
-        self, Assign, AssignToMe, CardMenu, Close, FirstRow, LastRow, MoveToBottom, MoveToTop,
-        NextCard, NextColumn, OpenRow, PreviousCard, PreviousColumn, RowDown, RowUp, SIDEBAR,
-        ShowShortcuts, StarBoard, ToggleSidebar,
+        self, Assign, AssignToMe, Back, CardMenu, Close, FirstRow, LastRow, MoveToBottom,
+        MoveToTop, NextCard, NextColumn, OpenCard, OpenRow, PreviousCard, PreviousColumn, RowDown,
+        RowUp, SIDEBAR, ShowShortcuts, StarBoard, ToggleSidebar,
     },
     theme::{ActiveRoles, ring},
     ui::{LONG_NAME, chosen, person, section},
@@ -217,6 +218,9 @@ pub struct Shell {
     session: Session,
     pub(crate) copy: LocalCopy,
     pub(crate) board_area: Entity<BoardArea>,
+    pub(crate) panel: Entity<Panel>,
+    /// The widths of the sidebar and what is next to it.
+    widths: Entity<ResizableState>,
     pub(crate) sync: Option<SyncHandle>,
     pub(crate) window: AnyWindowHandle,
     pub(crate) editing: Editing,
@@ -248,6 +252,7 @@ pub struct Shell {
     is_sidebar_hidden: bool,
     has_shortcuts: bool,
     _tasks: [Task<()>; 2],
+    _panel: [Subscription; 2],
     _subscriptions: [Subscription; 5],
 }
 
@@ -324,16 +329,32 @@ impl Shell {
                     cx.stop_active_drag(window);
                     this.say(text.clone(), cx);
                 }
-                // For the work item panel.
-                BoardEvent::Selected(_) => {}
+                BoardEvent::Selected(item) => this.open_item(*item, window, cx),
             },
         );
-        // Closing the window drops everything in it, with what someone was still typing.
-        let quitting = cx.on_release(|shell, cx| shell.save_queries(cx));
         let questions = sync.as_ref().map(|sync| {
             let questions: Arc<dyn Questions> = Arc::new(sync.ask());
             questions
         });
+        let shell = cx.weak_entity();
+        let panel = cx.new(|cx| {
+            let (session, copy) = (session.clone(), copy.clone());
+            Panel::new(
+                session,
+                copy,
+                shell,
+                board_area.clone(),
+                questions.clone(),
+                cx,
+            )
+        });
+        // It can be open in another size, or closed.
+        let following = cx.observe(&panel, |_, _, cx| cx.notify());
+        let closing = cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
+            PanelEvent::Close => this.close_panel(window, cx),
+        });
+        // Closing the window drops everything in it, with what someone was still typing.
+        let quitting = cx.on_release(|shell, cx| shell.save_queries(cx));
         let mut shell = Shell {
             session,
             window: window.window_handle(),
@@ -343,6 +364,8 @@ impl Shell {
             recent,
             copy,
             board_area,
+            panel,
+            widths: cx.new(|_| ResizableState::default()),
             sync,
             spaces: Vec::new(),
             boards: Vec::new(),
@@ -360,6 +383,7 @@ impl Shell {
             is_sidebar_hidden,
             has_shortcuts: !shortcuts_off,
             _tasks: [listening, ticking],
+            _panel: [following, closing],
             _subscriptions: [active, watching, quitting, lost, entering],
         };
         shell.load();
@@ -397,6 +421,11 @@ impl Shell {
     #[cfg(test)]
     pub(crate) fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    #[cfg(test)]
+    pub fn panel(&self) -> &Entity<Panel> {
+        &self.panel
     }
 
     #[cfg(test)]
@@ -441,6 +470,9 @@ impl Shell {
         if !self.shown_recent.iter().any(|id| id == board_id) {
             self.shown_recent.insert(0, board_id.into());
             self.shown_recent.retain(|id| self.recent.contains(id));
+        }
+        if self.current.as_deref() != Some(board_id) {
+            self.panel.update(cx, |panel, cx| panel.close(cx));
         }
         self.current = Some(board_id.into());
         self.show_board(cx);
@@ -555,13 +587,21 @@ impl Shell {
         let is_in = |name| contexts.iter().any(|context| context.contains(name));
         // Someone who types in the panel is done with the panel, not only with the field.
         let is_typing = is_in("Input") && !is_in("ViewSettings");
+        if !is_typing && !is_in("ViewSettings") && self.panel.read(cx).item().is_some() {
+            return self.close_panel(window, cx);
+        }
         self.board_area.update(cx, |area, cx| match is_typing {
             true => area.leave_field(window, cx),
             false => area.close_top(window, cx),
         });
     }
 
-    fn selected_item(&self, cx: &App) -> Option<u64> {
+    /// The work item that a key is about: the one in the panel when the keyboard is there.
+    fn selected_item(&self, window: &Window, cx: &App) -> Option<u64> {
+        let panel = self.panel.read(cx);
+        if panel.focus.contains_focused(window, cx) {
+            return panel.item();
+        }
         self.board_area.read(cx).selected()
     }
 
@@ -577,6 +617,51 @@ impl Shell {
     fn step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         self.board_area
             .update(cx, |area, cx| area.step(step, window, cx));
+        if self.panel.read(cx).item().is_some() {
+            self.open_selected(window, cx);
+        }
+    }
+
+    /// Shows the selected card in the panel.
+    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(item) = self.board_area.read(cx).selected() {
+            self.open_item(item, window, cx);
+        }
+    }
+
+    /// Shows a work item in the panel. The keyboard stays on the board while that is there.
+    pub fn open_item(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel.update(cx, |panel, cx| panel.open(item, cx));
+        if self.panel_covers(window, cx) {
+            self.panel.read(cx).focus.clone().focus(window, cx);
+        }
+    }
+
+    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel.update(cx, |panel, cx| panel.close(cx));
+        self.board_area.read(cx).focus.clone().focus(window, cx);
+    }
+
+    /// Whether the panel is in the place of the board.
+    fn panel_covers(&self, window: &Window, cx: &App) -> bool {
+        let panel = self.panel.read(cx);
+        panel.item().is_some() && (panel.is_full() || self.widest_panel(window, cx).is_none())
+    }
+
+    fn sidebar_width(&self, cx: &App) -> Pixels {
+        match self.widths.read(cx).sizes().first() {
+            _ if self.is_sidebar_hidden => px(0.),
+            Some(width) => *width,
+            None => px(260.),
+        }
+    }
+
+    /// How wide the panel can be with a column of the board next to it, if there is room for both.
+    fn widest_panel(&self, window: &Window, cx: &App) -> Option<Pixels> {
+        const BOARD: Pixels = px(280.);
+        let window = window.viewport_size().width;
+        let left = window - self.sidebar_width(cx) - BOARD;
+        (window >= SMALL_WINDOW && left >= NARROWEST).then(|| left.min(WIDEST))
     }
 
     /// The places of boards in `rows`.
@@ -769,6 +854,7 @@ impl Shell {
     fn on_sync(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
         self.board_area
             .update(cx, |area, cx| area.on_sync(&event, cx));
+        self.panel.update(cx, |panel, cx| panel.on_sync(&event, cx));
         self.status = match event {
             SyncEvent::ReferencesChanged => {
                 self.load();
@@ -1170,10 +1256,51 @@ impl Render for Shell {
         let sidebar = resizable_panel()
             .size(px(260.))
             .size_range(px(180.)..px(480.))
+            .fixed()
             .visible(!self.is_sidebar_hidden);
+        let covers = self.panel_covers(window, cx);
+        let is_beside = !covers && self.panel.read(cx).item().is_some();
+        let widths = self.widths.read(cx).sizes();
+        let widest = self.widest_panel(window, cx);
+        let most = widest.unwrap_or(WIDEST);
+        let chosen = self.panel.read(cx).width().min(most);
+        let panel_width = match (is_beside, widths.get(2)) {
+            (true, Some(width)) if *width >= NARROWEST => (*width).min(most),
+            (true, _) => chosen,
+            _ => window.viewport_size().width - self.sidebar_width(cx),
+        };
+        self.panel
+            .update(cx, |panel, _| panel.fits(panel_width, widest.is_some()));
+        let panel = resizable_panel()
+            .size(chosen)
+            .size_range(NARROWEST..most)
+            .fixed()
+            .child(self.panel.clone());
+        let main = match covers {
+            true => self.panel.clone().into_any_element(),
+            false => self.main_area(cx).into_any_element(),
+        };
+        let this = cx.weak_entity();
         let panels = h_resizable("shell")
+            .with_state(&self.widths)
+            .on_resize(move |widths, _, cx| {
+                let width = widths.read(cx).sizes().get(2).copied();
+                let _ = this.update(cx, |this, cx| {
+                    let is_there = this.panel.read(cx).item().is_some();
+                    // A small window can make it narrower than someone chose. That isn't a choice.
+                    let is_chosen = |width: &Pixels| {
+                        *width >= NARROWEST && (*width < most || this.panel.read(cx).width() < most)
+                    };
+                    if let Some(width) = width.filter(|width| is_there && is_chosen(width)) {
+                        this.panel
+                            .update(cx, |panel, cx| panel.set_width(width, cx));
+                    }
+                });
+            })
             .child(sidebar.child(self.sidebar(cx)))
-            .child(resizable_panel().child(self.main_area(cx)));
+            .child(resizable_panel().child(main))
+            // One that is only hidden would come back at its narrowest.
+            .when(is_beside, |panels| panels.child(panel));
         v_flex()
             .size_full()
             .key_context(shortcuts::main_context(self.has_shortcuts))
@@ -1198,22 +1325,36 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close_top(window, cx)))
             .on_action(cx.listener(|this, _: &Assign, window, cx| {
-                if let Some(item) = this.selected_item(cx) {
+                if let Some(item) = this.selected_item(window, cx) {
                     this.choose_assignee(item, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &AssignToMe, _, cx| {
-                if let Some(item) = this.selected_item(cx) {
+            .on_action(cx.listener(|this, _: &AssignToMe, window, cx| {
+                if let Some(item) = this.selected_item(window, cx) {
                     this.assign_to_me(item, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CardMenu, window, cx| {
-                if let Some(item) = this.selected_item(cx) {
+                if let Some(item) = this.selected_item(window, cx) {
                     this.open_card_menu(item, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &MoveToTop, _, cx| this.rank(End::Top, cx)))
             .on_action(cx.listener(|this, _: &MoveToBottom, _, cx| this.rank(End::Bottom, cx)))
+            .on_action(cx.listener(|this, _: &OpenCard, window, cx| {
+                if this.panel.read(cx).focus.contains_focused(window, cx) {
+                    // It is open, and "Back" has to keep where it goes.
+                    return;
+                }
+                this.open_selected(window, cx);
+                // Someone who opens it with a key wants to read it.
+                if this.panel.read(cx).item().is_some() {
+                    this.panel.read(cx).focus.clone().focus(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Back, _, cx| {
+                this.panel.update(cx, |panel, cx| panel.back(cx));
+            }))
             .child(div().flex_1().min_h_0().child(panels))
             .child(self.status_bar(cx))
             .children(self.floating(window, cx))

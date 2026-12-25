@@ -397,6 +397,36 @@ pub(crate) fn string(value: &Value) -> Option<String> {
     Some(text.into())
 }
 
+/// The pictures and files of the site itself, in order. As often as they are in the text.
+pub fn media_in(blocks: &[Block]) -> Vec<&Media> {
+    let mut out = Vec::new();
+    for block in blocks {
+        match block {
+            Block::Paragraph(text) | Block::Heading { text, .. } => add_media(text, &mut out),
+            Block::List { items, .. } => items.iter().for_each(|it| out.extend(media_in(it))),
+            Block::Tasks(tasks) => tasks.iter().for_each(|it| add_media(&it.text, &mut out)),
+            Block::Decisions(all) => all.iter().for_each(|it| add_media(it, &mut out)),
+            Block::Quote(blocks) | Block::Panel { blocks, .. } | Block::Expand { blocks, .. } => {
+                out.extend(media_in(blocks));
+            }
+            Block::Table { rows, .. } => {
+                let cells = rows.iter().flatten();
+                cells.for_each(|cell| out.extend(media_in(&cell.blocks)));
+            }
+            Block::Media(all) => out.extend(all.iter().filter(|it| it.media_id.is_some())),
+            Block::Code { .. } | Block::Rule | Block::Unknown { .. } => {}
+        }
+    }
+    out
+}
+
+fn add_media<'a>(text: &'a [Inline], out: &mut Vec<&'a Media>) {
+    out.extend(text.iter().filter_map(|inline| match inline {
+        Inline::Media(media) if media.media_id.is_some() => Some(media),
+        _ => None,
+    }));
+}
+
 /// All words on one line, for search and previews. Also those inside what Jirst can't show.
 pub fn plain(document: &Value) -> String {
     let mut words = String::new();
@@ -647,6 +677,29 @@ mod tests {
             assert_eq!(block, expected);
         }
         assert_eq!(blocks.len(), expected.len());
+    }
+
+    #[test]
+    fn media_in_order() {
+        let media = |id: &str| json!({"type": "media", "attrs": {"id": id, "type": "file"}});
+        let single = |id: &str| json!({"type": "mediaSingle", "content": [media(id)]});
+        let elsewhere = json!({"type": "mediaSingle", "content": [
+            {"type": "media", "attrs": {"type": "external", "url": "https://example.com/a.png"}},
+        ]});
+        let inline = json!({"type": "mediaInline", "attrs": {"id": "b"}});
+        let cell = json!({"type": "tableCell", "content": [single("c")]});
+        let blocks = read(&doc(json!([
+            single("a"),
+            elsewhere,
+            {"type": "paragraph", "content": [inline]},
+            {"type": "table", "content": [{"type": "tableRow", "content": [cell]}]},
+            {"type": "expand", "attrs": {"title": "x"}, "content": [single("a")]},
+        ])));
+        let ids: Vec<_> = media_in(&blocks)
+            .iter()
+            .map(|it| it.media_id.clone().unwrap())
+            .collect();
+        assert_eq!(ids, ["a", "b", "c", "a"]);
     }
 
     #[test]

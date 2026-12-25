@@ -105,6 +105,11 @@ pub fn may_open(name: &str) -> bool {
     ending.is_some_and(|end| MAY_OPEN.contains(&&*end.to_ascii_lowercase()))
 }
 
+/// Where this person's downloads go.
+pub fn downloads() -> Option<PathBuf> {
+    dirs::download_dir()
+}
+
 /// Writes an attachment to where another program can open it. The same one is written once.
 pub fn write_opened(dir: &Path, attachment: &str, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     // ponytail: one at a time, so two clicks on a file don't write it twice.

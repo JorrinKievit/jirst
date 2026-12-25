@@ -3,7 +3,10 @@ mod drag;
 use std::sync::Mutex;
 
 use chrono::{DateTime, Local, TimeDelta};
-use gpui_kit::{TestAppContext, test::TestQueryExt};
+use gpui_kit::{
+    TestAppContext,
+    test::{TestQueryExt, TestWindowExt},
+};
 use jirst_core::{
     ask::{Among, FieldKind, FormField},
     edits::EditState,
@@ -72,6 +75,9 @@ impl Questions for Fake {
     }
     fn pictures(&self, _: u64, _: Option<&str>) -> Answer<Vec<String>> {
         unreachable!()
+    }
+    fn threads(&self, _: u64) -> Answer<jirst_core::ask::Threads> {
+        Err(ApiError::Offline)
     }
     fn file(&self, _: &str, _: bool) -> Answer<Vec<u8>> {
         unreachable!()
@@ -637,6 +643,7 @@ fn refused(cx: &mut TestAppContext) {
     app.click("open-item");
     let area = area(&mut app);
     assert_eq!(app.cx.read(|cx| area.read(cx).selected()), Some(1));
+    assert!(has_label(&mut app, "Work item AB-1"));
     app.wait(std::time::Duration::from_secs(1));
     assert!(!is_on_screen(&mut app, "open-item"));
     // The same refusal isn't said twice, also not after a restart.
@@ -1104,4 +1111,84 @@ fn escape_keeps_a_filled_in_form(cx: &mut TestAppContext) {
     app.wait(wait);
     app.click("send-form");
     assert_eq!(edits(&mut app).len(), 1);
+}
+
+/// The panel opens the same menus, below what they change, and shows the change at once.
+#[gpui_kit::test]
+fn status_changes_at_once_in_the_panel(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    app.click("card-AB-1");
+    assert!(has_label(&mut app, "Status: To do"));
+    app.click("status");
+    let (button, menu) = app.window(|window, _| {
+        let (button, menu) = (window.find("status"), window.find("floating"));
+        (button.bounds(), menu.bounds())
+    });
+    assert!(menu.top() >= button.bottom() && menu.top() < button.bottom() + px(12.));
+    click_label(&mut app, "Pick up, to Doing");
+    assert!(has_label(&mut app, "Status: Doing"));
+    assert_eq!(cards(&mut app)[DOING], [1, 3]);
+
+    app.click("assignee");
+    type_text(&mut app, "Lee");
+    press(&mut app, "enter");
+    assert!(has_label(&mut app, "assignee: Lee"));
+    assert_eq!(edits(&mut app).len(), 2);
+}
+
+/// Keys are about the work item in the panel when the keyboard is there.
+#[gpui_kit::test]
+fn keys_in_the_panel(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    app.click("card-AB-1");
+    with(&mut app, |shell, window, cx| {
+        shell.panel.update(cx, |panel, cx| {
+            panel.go_to(2, cx);
+            panel.focus.clone().focus(window, cx);
+        });
+    });
+    press(&mut app, "i");
+    assert_eq!(edits(&mut app)[0].item, 2);
+    press(&mut app, "a");
+    assert!(is_on_screen(&mut app, "floating"));
+}
+
+#[gpui_kit::test]
+fn conflict_in_the_panel(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let id = move_1(&mut app);
+    app.click("card-AB-1");
+    assert!(!is_on_screen(&mut app, format!("panel-retry-{id}")));
+    let theirs = status(DONE).json;
+    let state = EditState::Conflict { theirs };
+    set(&mut app, id, state, false, None);
+    assert!(has_label(&mut app, "Yours: Doing") && has_label(&mut app, "Theirs: Done"));
+    app.click(format!("panel-discard-{id}"));
+    assert!(edits(&mut app).is_empty());
+    assert!(has_label(&mut app, "Status: To do"));
+    assert!(!has_label(&mut app, "Yours: Doing"));
+}
+
+#[gpui_kit::test]
+fn comment_as_theirs_in_the_panel(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let text = jirst_core::adf::from_markdown;
+    let comment = json!({"id": "5", "author": {"displayName": "Kim"}, "body": text("One"),
+        "created": "2026-01-05T10:00:00.000+0000", "updated": "2026-01-05T10:00:00.000+0000"});
+    let fields = json!({"status": status(TO_DO).json, "comment": {"comments": [comment]}});
+    store(&mut app, |store| {
+        store.save_work_items(&[item(1, TO_DO, fields)]).unwrap()
+    });
+    news(&mut app, changed(&[1]));
+    app.click("card-AB-1");
+    let change = Change::EditComment {
+        id: "5".into(),
+        from: text("One"),
+        to: text("Two"),
+    };
+    with(&mut app, |shell, _, cx| assert!(shell.edit(1, change, cx)));
+    let id = edits(&mut app)[0].id;
+    let theirs = text("Three");
+    set(&mut app, id, EditState::Conflict { theirs }, false, None);
+    assert!(has_label(&mut app, "Yours: Two") && has_label(&mut app, "Theirs: Three"));
 }
