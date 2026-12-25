@@ -157,7 +157,7 @@ pub struct Form {
 pub type Follows = dyn Fn(&'static str, &Values) -> Vec<(&'static str, Value)>;
 
 #[derive(Clone)]
-enum Control {
+pub(crate) enum Control {
     Line(Entity<InputState>),
     Text(Entity<TextareaState>),
     Field(Entity<FieldEditor>),
@@ -166,13 +166,13 @@ enum Control {
 
 /// A field with its input.
 #[derive(Clone)]
-struct Filled {
+pub(crate) struct Filled {
     row: Row,
     control: Control,
 }
 
 impl Filled {
-    fn new(row: Row, place: &FieldPlace, window: &mut Window, cx: &mut App) -> Filled {
+    pub(crate) fn new(row: Row, place: &FieldPlace, window: &mut Window, cx: &mut App) -> Filled {
         let start = row.value.as_str().unwrap_or_default().to_string();
         let control = match &row.kind {
             Kind::Line => {
@@ -205,7 +205,7 @@ impl Filled {
         Filled { row, control }
     }
 
-    fn focus(&self, cx: &App) -> FocusHandle {
+    pub(crate) fn focus(&self, cx: &App) -> FocusHandle {
         match &self.control {
             Control::Line(input) => input.focus_handle(cx),
             Control::Text(input) => input.focus_handle(cx),
@@ -214,7 +214,7 @@ impl Filled {
         }
     }
 
-    fn is_changed(&self, cx: &App) -> bool {
+    pub(crate) fn is_changed(&self, cx: &App) -> bool {
         let start = self.row.value.as_str().unwrap_or_default();
         match &self.control {
             Control::Line(input) => input.read(cx).value().trim() != start.trim(),
@@ -225,7 +225,7 @@ impl Filled {
     }
 
     /// `Err` when it can't be sent. A field of its own says why itself.
-    fn value(&self, cx: &mut App) -> Result<Value, Option<&'static str>> {
+    pub(crate) fn value(&self, cx: &mut App) -> Result<Value, Option<&'static str>> {
         let text = match &self.control {
             Control::Line(input) => input.read(cx).value().to_string(),
             Control::Text(input) => input.read(cx).value().to_string(),
@@ -243,7 +243,50 @@ impl Filled {
         }
     }
 
-    fn set(&self, value: &Value, window: &mut Window, cx: &mut App) {
+    /// The editor, for a field that has one of its own.
+    pub(crate) fn editor(&self) -> Option<&Entity<FieldEditor>> {
+        match &self.control {
+            Control::Field(editor) => Some(editor),
+            _ => None,
+        }
+    }
+
+    /// What is in a field of its own now, without saying what is wrong with it.
+    pub(crate) fn peek(&self, cx: &App) -> Value {
+        match &self.control {
+            Control::Field(editor) => editor.read(cx).value(cx).unwrap_or_default(),
+            _ => Value::Null,
+        }
+    }
+
+    /// Says what is wrong at each field, and goes to the first of those. Then it gives `None`.
+    pub(crate) fn read_all<'a>(
+        all: impl IntoIterator<Item = &'a Filled>,
+        dialog: &mut WaitingDialog,
+        window: &mut Window,
+        cx: &mut Context<WaitingDialog>,
+    ) -> Option<Values> {
+        let mut values = Values::new();
+        let mut first = None;
+        for it in all {
+            match it.value(cx) {
+                Ok(value) => drop(values.insert(it.row.name, value)),
+                Err(problem) => {
+                    if let Some(text) = problem {
+                        dialog.set_wrong(it.row.name, Some(text.into()), cx);
+                    }
+                    first.get_or_insert_with(|| it.focus(cx));
+                }
+            }
+        }
+        if let Some(first) = first {
+            first.focus(window, cx);
+            return None;
+        }
+        Some(values)
+    }
+
+    pub(crate) fn set(&self, value: &Value, window: &mut Window, cx: &mut App) {
         let text = value.as_str().unwrap_or_default().to_string();
         match &self.control {
             Control::Line(input) => {
@@ -261,7 +304,7 @@ impl Filled {
 
     /// What is typed goes to Jira as soon as someone presses the button, so nothing changes until
     /// it answers.
-    fn draw(&self, dialog: &WaitingDialog, window: &Window, cx: &mut App) -> AnyElement {
+    pub(crate) fn draw(&self, dialog: &WaitingDialog, window: &Window, cx: &mut App) -> AnyElement {
         let is_locked = dialog.is_locked();
         if let Control::Shares(shares) = &self.control {
             shares.update(cx, |shares, _| shares.lock(is_locked));
@@ -347,6 +390,67 @@ fn follow(
     }
 }
 
+/// Shows this field in the dialog, and draws that again when it changes.
+pub(crate) fn listen(
+    dialog: WaitingDialog,
+    it: &Filled,
+    cx: &mut Context<WaitingDialog>,
+) -> WaitingDialog {
+    let name = it.row.name;
+    let right = move |dialog: &mut WaitingDialog, cx: &mut Context<WaitingDialog>| {
+        dialog.typed(name, cx);
+        cx.notify();
+    };
+    // Lives as long as the input, which the dialog has.
+    match &it.control {
+        Control::Line(input) => cx.subscribe(input, move |dialog, _, event, cx| {
+            if let InputEvent::Change = event {
+                right(dialog, cx);
+            }
+        }),
+        Control::Text(input) => cx.subscribe(input, move |dialog, _, event, cx| {
+            if let InputEvent::Change = event {
+                right(dialog, cx);
+            }
+        }),
+        Control::Field(editor) => cx.subscribe(editor, move |dialog, _, event, cx| {
+            if let FieldEvent::Changed = event {
+                right(dialog, cx);
+            }
+        }),
+        Control::Shares(shares) => cx.subscribe(shares, move |dialog, _, _: &SharesChanged, cx| {
+            right(dialog, cx);
+        }),
+    }
+    .detach();
+    dialog.field(name, it.focus(cx))
+}
+
+/// What the fields of a form about this space need to know. The space is empty for the whole site.
+pub(crate) fn field_place(shell: &Shell, space: &str, cx: &App) -> FieldPlace {
+    let key = shell.space(space).and_then(|it| it.json["key"].as_str());
+    let space_key = key.unwrap_or_default().to_string();
+    let people = shell.people_of(&space_key, cx);
+    let store = shell.copy.store.borrow();
+    let week_start = store.as_ref().and_then(|it| it.week_start().ok()?);
+    drop(store);
+    let help = Help {
+        questions: shell.editing.questions.clone(),
+        people,
+        week_start: week_start.unwrap_or(chrono::Weekday::Mon),
+        ..Help::default()
+    };
+    FieldPlace {
+        space: space.into(),
+        space_key,
+        item: None,
+        is_subtask: false,
+        in_panel: false,
+        estimate_of: None,
+        help: Rc::new(help),
+    }
+}
+
 type Make = Rc<dyn Fn(&Values) -> SiteChange>;
 type Done = Rc<dyn Fn(&mut Shell, Option<String>, &Values, &mut Window, &mut Context<Shell>)>;
 
@@ -377,27 +481,8 @@ impl Shell {
         cx: &mut Context<Shell>,
     ) -> Entity<WaitingDialog> {
         let follows: Rc<Follows> = Rc::new(follows);
-        let key = self.space(space).and_then(|it| it.json["key"].as_str());
-        let space_key = key.unwrap_or_default().to_string();
-        let people = self.people_of(&space_key, cx);
-        let store = self.copy.store.borrow();
-        let week_start = store.as_ref().and_then(|it| it.week_start().ok()?);
-        drop(store);
-        let help = Help {
-            questions: self.editing.questions.clone(),
-            people: people.clone(),
-            week_start: week_start.unwrap_or(chrono::Weekday::Mon),
-            ..Help::default()
-        };
-        let place = FieldPlace {
-            space: space.into(),
-            space_key,
-            item: None,
-            is_subtask: false,
-            in_panel: false,
-            estimate_of: None,
-            help: Rc::new(help),
-        };
+        let place = field_place(self, space, cx);
+        let people = place.help.people.clone();
         let rows = form.rows.into_iter();
         let rows: Rc<[Filled]> = rows
             .map(|row| Filled::new(row, &place, window, cx))
@@ -425,22 +510,9 @@ impl Shell {
         };
         let (make, done): (Make, Done) = (Rc::new(make), Rc::new(done));
         let press = move |dialog: &mut WaitingDialog, window: &mut Window, cx: &mut Context<_>| {
-            let mut values = Values::new();
-            let mut first = None;
-            for it in sent.iter() {
-                match it.value(cx) {
-                    Ok(value) => drop(values.insert(it.row.name, value)),
-                    Err(problem) => {
-                        if let Some(text) = problem {
-                            dialog.set_wrong(it.row.name, Some(text.into()), cx);
-                        }
-                        first.get_or_insert_with(|| it.focus(cx));
-                    }
-                }
-            }
-            if let Some(first) = first {
-                return first.focus(window, cx);
-            }
+            let Some(values) = Filled::read_all(sent.iter(), dialog, window, cx) else {
+                return;
+            };
             let (change, done) = (make(&values), done.clone());
             let done = move |shell: &mut Shell, id, window: &mut Window, cx: &mut Context<_>| {
                 done(shell, id, &values, window, cx);
@@ -456,41 +528,21 @@ impl Shell {
         let known = people.clone();
         let dialog = cx.new(|cx| {
             let dialog = WaitingDialog::new(shell, form.title, form.button, content, press, cx);
-            let dialog = rows.iter().fold(dialog, |dialog, it| {
-                let name = it.row.name;
-                let right = move |dialog: &mut WaitingDialog, cx: &mut Context<WaitingDialog>| {
-                    dialog.typed(name, cx);
+            let dialog = rows
+                .iter()
+                .fold(dialog, |dialog, it| listen(dialog, it, cx));
+            for it in rows.iter() {
+                let Control::Field(editor) = &it.control else {
+                    continue;
                 };
-                // Lives as long as the input, which the dialog has.
-                match &it.control {
-                    Control::Line(input) => cx.subscribe(input, move |dialog, _, event, cx| {
-                        if let InputEvent::Change = event {
-                            right(dialog, cx);
-                        }
-                    }),
-                    Control::Text(input) => cx.subscribe(input, move |dialog, _, event, cx| {
-                        if let InputEvent::Change = event {
-                            right(dialog, cx);
-                        }
-                    }),
-                    Control::Field(editor) => {
-                        let (follows, rows) = (follows.clone(), rows.clone());
-                        cx.subscribe_in(editor, window, move |dialog, _, event, window, cx| {
-                            if let FieldEvent::Changed = event {
-                                right(dialog, cx);
-                                follow(&*follows, &rows, name, window, cx);
-                            }
-                        })
+                let (follows, rows, name) = (follows.clone(), rows.clone(), it.row.name);
+                cx.subscribe_in(editor, window, move |_, _, event, window, cx| {
+                    if let FieldEvent::Changed = event {
+                        follow(&*follows, &rows, name, window, cx);
                     }
-                    Control::Shares(shares) => {
-                        cx.subscribe(shares, move |dialog, _, _: &SharesChanged, cx| {
-                            right(dialog, cx);
-                        })
-                    }
-                }
+                })
                 .detach();
-                dialog.field(name, it.focus(cx))
-            });
+            }
             let dialog = dialog
                 .knows(people)
                 .changed_when(move |cx| asked.iter().any(|it| it.is_changed(cx)));

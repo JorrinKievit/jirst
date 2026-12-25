@@ -1170,6 +1170,33 @@ fn board_from_spaces() {
 }
 
 #[test]
+fn board_with_the_name_of_a_deleted_one() {
+    let s = setup();
+    let may = json!({"permissions": {"CREATE_SHARED_OBJECTS": {"havePermission": true}}});
+    s.fake.set_answer("/rest/api/3/mypermissions", 200, may);
+    let board = |space: &str| {
+        SiteChange::CreateBoard(BoardForm {
+            name: "Both".into(),
+            scrum: false,
+            from: BoardFrom::Spaces {
+                ids: vec![space.into()],
+                filter: None,
+            },
+            space: None,
+        })
+    };
+    // The filter of the first one is still there, and is about another space.
+    for space in ["1", "2", "2"] {
+        s.change(board(space)).unwrap();
+    }
+    let filters = s.app.references(RefKind::Filter).unwrap();
+    let mut names: Vec<_> = filters.iter().map(|it| &*it.name).collect();
+    names.retain(|it| it.starts_with("Filter for"));
+    names.sort();
+    assert_eq!(names, ["Filter for Both", "Filter for Both 2"]);
+}
+
+#[test]
 fn stops_with_sync() {
     let s = setup();
     let handle = SyncHandle::start(s.syncer);

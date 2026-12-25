@@ -730,6 +730,23 @@ impl Store {
         Ok(change.commit()?)
     }
 
+    /// Takes away how this person looked at a board that is deleted, for every screen it had.
+    pub fn forget_board(&mut self, id: &str) -> Result<(), StoreError> {
+        let change = self.change()?;
+        let own = ["board", "days_off", "timeline", "views.timeline"];
+        let own = own.map(|name| format!("app.{name}.{id}"));
+        for name in own.into_iter().chain([format!("{CLOSED_SPRINTS}{id}")]) {
+            change.execute("DELETE FROM setting WHERE name = ?1", [name])?;
+        }
+        // One per report.
+        let sql = "DELETE FROM setting WHERE name LIKE ?1";
+        change.execute(sql, [format!("app.report.{id}.%")])?;
+        change.execute("DELETE FROM board_sprint WHERE board = ?1", [id])?;
+        let sql = "DELETE FROM viewed WHERE kind = 'board' AND id = ?1";
+        change.execute(sql, [id])?;
+        Ok(change.commit()?)
+    }
+
     /// Adds or updates these, and puts them in this order in the places they have together.
     pub(crate) fn save_in_order(&mut self, some: &[Reference]) -> Result<(), StoreError> {
         let change = self.change()?;

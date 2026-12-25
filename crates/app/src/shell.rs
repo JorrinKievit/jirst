@@ -17,7 +17,7 @@ use gpui_kit::{
     ScrollStrategy, SharedString, Subscription, Task, Window,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Icon, IconName, Sizable, VirtualListScrollHandle, WindowExt,
+        ActiveTheme, Disableable, Icon, IconName, Sizable, VirtualListScrollHandle, WindowExt,
         button::{Button, ButtonVariants},
         dialog::DialogEntrance,
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
@@ -50,9 +50,11 @@ use crate::{
     avatars::Avatars,
     board::{BoardArea, BoardEvent, End, Step, board_url},
     create::{CreateForm, Start, dock},
+    create_board,
     edit::Editing,
     filters, new_files,
     panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST, pictures},
+    releases::OFFLINE,
     reports::Source,
     screens::{Screen, Screens},
     settings,
@@ -64,7 +66,7 @@ use crate::{
         ShowPalette, ShowShortcuts, ShowToday, StarBoard, Today, ToggleEpics, ToggleSidebar,
         ToggleVersions, ToggleWatch, ZoomMonths, ZoomPeriod, ZoomQuarters, ZoomWeeks, ZoomYears,
     },
-    theme::{ActiveRoles, Appearance, ring},
+    theme::{ActiveRoles, Appearance, ring, seen, unseen},
     timeline::Timeline,
     ui::{LONG_NAME, SpaceIcon, chosen, person, section},
 };
@@ -167,6 +169,8 @@ pub(crate) struct Board {
     pub(crate) is_software: bool,
     /// It has no screen of its own here, and shows the list of its space.
     pub(crate) is_business: bool,
+    /// The one of a team-managed space.
+    is_team: bool,
 }
 
 impl Board {
@@ -195,6 +199,10 @@ pub(crate) struct Places {
     pub can_sync: bool,
     /// How many rows are selected in "All work". `None` when it has nothing for a file.
     pub can_export: Option<usize>,
+    /// Whether boards can be made now.
+    pub can_create_board: bool,
+    /// The same for deleting the open one.
+    pub can_delete_board: bool,
     pub has_shortcuts: bool,
 }
 
@@ -210,6 +218,8 @@ pub(crate) enum Row {
         opens: Option<String>,
         /// `None` for what isn't a space.
         icon: Option<SpaceIcon>,
+        /// The id, when a board can go under it.
+        takes_boards: Option<String>,
     },
     Board {
         /// Keeps ids apart when a board is listed twice.
@@ -481,6 +491,11 @@ impl Shell {
                 }
                 BoardEvent::Selected(item) => this.open_item(*item, window, cx),
                 BoardEvent::FullScreen(on) => this.full_screen(*on, window, cx),
+                BoardEvent::Delete => {
+                    if let Some(id) = this.current_board().map(String::from) {
+                        this.delete_board(&id, window, cx);
+                    }
+                }
                 BoardEvent::Group(event) => this.act_on_group(event.clone(), window, cx),
                 BoardEvent::Sprint(act) => this.act_on_sprint(*act, window, cx),
                 BoardEvent::Bell => window.play_system_bell(),
@@ -633,10 +648,14 @@ impl Shell {
         let is_here = is_backlog || self.screens.is_board();
         let beside = self.current_board().filter(|_| self.screens.is_report());
         let board = self.current_board().filter(|_| is_here);
+        let is_team = board
+            .and_then(|id| self.board(id))
+            .is_some_and(|it| it.is_team);
         let on_timeline = self.chart(cx).is_some();
         self.board_area.update(cx, |area, cx| {
             area.releases = releases;
             area.set_board_space(space);
+            area.is_team = is_team;
             // A timeline says itself what it needs. This comes first, because a report asks for its
             // own board below.
             if board.is_none() && !on_timeline {
@@ -773,6 +792,9 @@ impl Shell {
                     .is_none()
                     .then(|| it.ticked(cx).len())
             }),
+            can_create_board: !self.is_offline(),
+            can_delete_board: !self.is_offline()
+                && cx.read_entity(&self.board_area, |area, _| area.can_delete()),
             has_shortcuts: self.has_shortcuts,
         }
     }
@@ -1332,6 +1354,36 @@ impl Shell {
         }
     }
 
+    /// Reads the lists again, for everything that shows them.
+    pub(crate) fn lists_changed(&mut self, cx: &mut Context<Self>) {
+        let had_screen = self.screens.here.is_some();
+        self.load();
+        if had_screen && self.screens.here.is_none() {
+            // It is deleted. Nothing is left to fill the window, or to show a card of.
+            self.is_full = false;
+            self.board_area.update(cx, |area, _| area.is_full = false);
+            self.panel.update(cx, |panel, cx| panel.close(cx));
+        }
+        self.filters_changed(cx);
+        self.show_board(cx);
+        cx.notify();
+    }
+
+    /// Takes away what is only here about a board that is deleted.
+    pub(crate) fn forget_board(&mut self, id: &str, cx: &mut Context<Self>) {
+        for list in [&mut self.starred, &mut self.recent, &mut self.shown_recent] {
+            list.retain(|it| it != id);
+        }
+        self.save(STARRED, cx);
+        self.save(RECENT, cx);
+        self.lists_changed(cx);
+        // Last, because the screens of the board save how they look.
+        if let Some(store) = self.copy.store.borrow_mut().as_mut() {
+            // Without it, some settings that nobody uses stay.
+            let _ = store.forget_board(id);
+        }
+    }
+
     fn try_load(&mut self) -> Result<(), StoreError> {
         let copy = self.copy.clone();
         let store = copy.store.borrow();
@@ -1361,6 +1413,7 @@ impl Shell {
                     is_business: is_here && space_type == Some("business"),
                     // Boards outside a space are always software boards.
                     is_software: space_type.is_none_or(|kind| kind == "software"),
+                    is_team: board.json["type"] == "simple",
                     id: board.id,
                     name: board.name.into(),
                     space_id,
@@ -1434,6 +1487,8 @@ impl Shell {
                     name: space.name.clone().into(),
                     address: address_of(&space.json).map(Into::into),
                 }),
+                takes_boards: (space.json["projectTypeKey"] == "software")
+                    .then(|| space.id.clone()),
             });
             rows.extend(per_space.remove(&Some(&*space.id)).unwrap_or_default());
         }
@@ -1442,6 +1497,7 @@ impl Shell {
                 name: "Other boards".into(),
                 opens: None,
                 icon: None,
+                takes_boards: None,
             });
             rows.extend(others);
         }
@@ -1477,10 +1533,7 @@ impl Shell {
         self.tell_dashboards(&event, cx);
         self.status = match event {
             SyncEvent::ReferencesChanged => {
-                self.load();
-                self.filters_changed(cx);
-                self.show_board(cx);
-                cx.notify();
+                self.lists_changed(cx);
                 return self.refresh_status(cx);
             }
             // It has no event of its own when an edit goes on.
@@ -1637,6 +1690,7 @@ impl Shell {
                 name,
                 opens: Some(space),
                 icon,
+                takes_boards: _,
             } => {
                 let is_open = self.open_space_id() == Some(&space);
                 let to_open = space.clone();
@@ -1684,11 +1738,15 @@ impl Shell {
                 name,
                 opens: None,
                 icon,
+                takes_boards,
             } => line
                 .items_end()
                 .gap_2()
                 .pb_0p5()
-                .px_4()
+                // The "+" lines up with the stars below it.
+                .pl_4()
+                .when(takes_boards.is_none(), |line| line.pr_4())
+                .group("space-row")
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .id(name.clone())
@@ -1697,7 +1755,15 @@ impl Shell {
                     line.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                 })
                 .children(icon)
-                .child(div().min_w_0().truncate().line_height(px(20.)).child(name))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .line_height(px(20.))
+                        .child(name.clone()),
+                )
+                .children(takes_boards.map(|space| self.new_board_button(space, &name, cx)))
                 .into_any_element(),
             Row::Board { section, index } => {
                 let board = &self.boards[index];
@@ -1802,6 +1868,29 @@ impl Shell {
                     .into_any_element()
             }
         }
+    }
+
+    /// Shows only under the pointer, because most of the time it is in the way. The palette has it
+    /// for who uses the keyboard.
+    fn new_board_button(
+        &self,
+        space: String,
+        name: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let is_offline = self.is_offline();
+        let create = Button::new(SharedString::from(format!("create-board-{space}")))
+            .ghost()
+            .small()
+            .icon(IconName::Plus)
+            .tab_stop(false)
+            .disabled(is_offline)
+            .tooltip(if is_offline { OFFLINE } else { "Create board" })
+            .accessibility_label(format!("Create board in {name}"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.create_board(create_board::Start::Space(space.clone()), window, cx);
+            }));
+        unseen(div().flex_shrink_0().child(create)).group_hover("space-row", seen)
     }
 
     /// After a click the keys go on from there.

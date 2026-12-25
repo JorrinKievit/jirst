@@ -150,6 +150,8 @@ pub enum BoardEvent {
     FullScreen(bool),
     /// Someone wants to release this version, or the finished work without one.
     Release(Option<String>),
+    /// Someone wants to delete the open board.
+    Delete,
     /// Something about the epics or versions next to the backlog.
     Group(GroupEvent),
     /// Someone does something with a sprint.
@@ -471,6 +473,8 @@ pub struct BoardArea {
     /// The space whose versions it can release, if someone may do that.
     pub releases: Option<String>,
     sprints: sprints::Sprints,
+    /// It belongs to a team-managed space, as far as the list of boards says.
+    pub is_team: bool,
     standup_choices: standup::Choices,
     /// Of the button "Next" of a stand-up.
     next_focus: FocusHandle,
@@ -579,6 +583,7 @@ impl BoardArea {
             is_full: false,
             releases: None,
             sprints: sprints::Sprints::default(),
+            is_team: false,
             standup_choices,
             next_focus: cx.focus_handle(),
             _looking_away: looking_away,
@@ -1960,10 +1965,12 @@ impl Render for BoardArea {
         // The way back stays there, also without a board to filter.
         let bar = bar.or_else(|| {
             let line = h_flex().flex_shrink_0().justify_end().px_4().py_2();
-            let line = self
-                .is_full
-                .then(|| line.child(self.full_screen_button(cx)));
-            line.map(IntoElement::into_any_element)
+            let full = self.is_full.then(|| self.full_screen_button(cx));
+            // A board without work can be deleted too.
+            let can_delete = !self.is_backlog && self.can_delete();
+            let more = can_delete.then(|| self.more_actions(cx));
+            let has_any = full.is_some() || more.is_some();
+            has_any.then(|| line.children(full).children(more).into_any_element())
         });
         let has_focus = self.focus.is_focused(window);
         self.has_ring = has_focus && window.last_input_was_keyboard();

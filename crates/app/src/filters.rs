@@ -13,7 +13,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ElementExt, Icon, Sizable, VirtualListScrollHandle,
+        Disableable, ElementExt, Icon, Sizable, VirtualListScrollHandle,
         button::{Button, ButtonVariants},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
@@ -33,6 +33,8 @@ use share::{all_called, host};
 
 use crate::{
     all_work::Search,
+    create_board::Start,
+    releases::OFFLINE,
     screens::Screen,
     shell::{LocalCopy, Shell, thousands},
     shortcuts::LIST,
@@ -305,6 +307,20 @@ impl FiltersPage {
             }))
     }
 
+    fn create_board(&self, is_offline: bool, cx: &mut Context<Self>) -> Button {
+        Button::new("create-board")
+            .icon(IconName::Plus)
+            .label("Create board")
+            .disabled(is_offline)
+            .when(is_offline, |button| button.tooltip(OFFLINE))
+            .on_click(cx.listener(|this, _, window, cx| {
+                let start = |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                    shell.create_board(Start::Here, window, cx);
+                };
+                this.with_shell(start, window, cx);
+            }))
+    }
+
     fn head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let width = self.width.get();
         let cells = By::ALL.into_iter().filter(|by| by.fits(width)).map(|by| {
@@ -504,6 +520,8 @@ impl Render for FiltersPage {
             shown if shown == self.all.len() => all,
             shown => format!("{} of {all}", thousands(shown as u64)),
         };
+        let shell = self.shell.upgrade();
+        let is_offline = shell.is_some_and(|it| it.read(cx).is_offline());
         let bar = h_flex()
             .flex_shrink_0()
             .flex_wrap()
@@ -522,6 +540,7 @@ impl Render for FiltersPage {
                     .child(count),
             )
             .child(div().flex_1())
+            .child(self.create_board(is_offline, cx))
             .child(self.create(cx));
         let body = match self.shown.is_empty() {
             true => self.nothing(cx),

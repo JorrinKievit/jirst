@@ -49,6 +49,7 @@ use crate::{
         full_screen_label, standup_label,
     },
     create::Start,
+    create_board,
     edit::{Moves, People, ask, assignee, many::work_items, note, status},
     panel::menu::{self, Entry},
     screens::Screen,
@@ -110,10 +111,12 @@ enum Act {
     FullScreen,
     ExportThese,
     ExportAll,
+    CreateBoard,
+    DeleteBoard,
 }
 
 impl Act {
-    const ALL: [Act; 10] = [
+    const ALL: [Act; 12] = [
         Act::Create,
         Act::Star,
         Act::Sync,
@@ -124,6 +127,8 @@ impl Act {
         Act::FullScreen,
         Act::ExportThese,
         Act::ExportAll,
+        Act::CreateBoard,
+        Act::DeleteBoard,
     ];
 
     fn icon(self) -> IconName {
@@ -137,6 +142,8 @@ impl Act {
             Act::StandUp => IconName::Play,
             Act::FullScreen => IconName::Maximize2,
             Act::ExportThese | Act::ExportAll => IconName::Download,
+            Act::CreateBoard => IconName::Columns2,
+            Act::DeleteBoard => IconName::Trash,
         }
     }
 
@@ -693,6 +700,8 @@ impl Palette {
             let can = match act {
                 Act::Star => self.places.current.is_some(),
                 Act::Sync => self.places.can_sync,
+                Act::CreateBoard => self.places.can_create_board,
+                Act::DeleteBoard => self.places.can_delete_board,
                 Act::Create | Act::Shortcuts | Act::Settings | Act::Sidebar => true,
                 Act::StandUp => self.places.has_standup.is_some(),
                 Act::FullScreen => self.places.is_full.is_some(),
@@ -700,6 +709,8 @@ impl Palette {
             };
             let label = match act {
                 Act::Create => "Create work item",
+                Act::CreateBoard => "Create board",
+                Act::DeleteBoard => "Delete board",
                 Act::Star if self.places.current.as_ref().is_some_and(|it| it.1) => "Unstar board",
                 Act::Star => "Star board",
                 Act::Sync => "Sync now",
@@ -1139,6 +1150,12 @@ impl Palette {
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         self.close_and(window, cx, |shell, window, cx| match act {
             Act::Create => _ = shell.create(Start::default(), window, cx),
+            Act::DeleteBoard => {
+                if let Some(id) = shell.current_board().map(String::from) {
+                    shell.delete_board(&id, window, cx);
+                }
+            }
+            Act::CreateBoard => shell.create_board(create_board::Start::Here, window, cx),
             Act::Star => {
                 if let Some(id) = shell.current_board().map(String::from) {
                     shell.star(&id, cx);

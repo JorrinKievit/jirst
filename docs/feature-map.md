@@ -63,13 +63,13 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F029 | Move several cards at once | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/change-the-status-of-multiple-issues/) |
 | F030 | Create a card on the board | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-edit-and-delete-work-items-on-the-board/) |
 | F031 | Stand-up mode | 3 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/run-a-standup-meeting-in-jira/) |
-| F032 | Create a board from a filter | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-board-based-on-filters/) |
+| F032 | Create a board from a filter | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-board-based-on-filters/) |
 | F126 | Search on the board | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/show-or-hide-issues-on-your-board/) |
 | F132 | Linked work items on cards | 2 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
 | F127 | Profile pictures | 2 | API | done |  |
 | F128 | Filter panel with every field | 3 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-custom-filters-in-team-managed-projects/) |
 | F138 | Full screen board and backlog | 3 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-your-view-of-the-board-and-backlog/) |
-| F139 | Delete a board | 3 | API | todo |  |
+| F139 | Delete a board | 3 | API | done |  |
 | F033 | Change columns, limits and custom filters | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-columns/) |
 
 ## Work items

@@ -1539,10 +1539,10 @@ impl Run<'_> {
         };
         let share = self.client.permissions(first)?.share;
         let spaces_of = |id: &String| Share::Space { id: id.clone() };
-        let filter = FilterForm {
-            name: format!("Filter for {}", board.trim()),
+        let mut filter = FilterForm {
+            name: filter_name(board),
             description: String::new(),
-            jql: format!("project in ({}) ORDER BY Rank ASC", spaces.join(", ")),
+            jql: query_for(spaces),
             viewers: match share {
                 true => spaces.iter().map(spaces_of).collect(),
                 false => Vec::new(),
@@ -1550,8 +1550,14 @@ impl Run<'_> {
             editors: Vec::new(),
         };
         let there = self.my_filters(&filter.name)?;
-        if let Some(there) = there.into_iter().find(|it| equal(&filter, &it.json)) {
-            return Ok(there.id);
+        // Jira keeps the filter of a deleted board, and a name can be there only once.
+        let first = filter.name.clone();
+        for number in 2.. {
+            match there.iter().find(|it| it.name == filter.name) {
+                Some(there) if equal(&filter, &there.json) => return Ok(there.id.clone()),
+                Some(_) => filter.name = format!("{first} {number}"),
+                None => break,
+            }
         }
         let made = self.create_filter(&SiteChange::CreateFilter(filter.clone()), &filter)?;
         Ok(made.ok_or_else(|| ApiError::Unexpected("a filter without id".into()))?)
@@ -1581,6 +1587,16 @@ impl Run<'_> {
         }
         made
     }
+}
+
+/// The filter that Jirst makes for a board with this name.
+pub fn filter_name(board: &str) -> String {
+    format!("Filter for {}", board.trim())
+}
+
+/// Everything in these spaces, by their ids, in the order that people give it.
+pub fn query_for(spaces: &[String]) -> String {
+    format!("project in ({}) ORDER BY Rank ASC", spaces.join(", "))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

@@ -322,6 +322,11 @@ impl WaitingDialog {
         self.is_busy || self.is_conflict()
     }
 
+    /// Who opened this.
+    pub(crate) fn shell(&self) -> Option<Entity<Shell>> {
+        self.shell.upgrade()
+    }
+
     pub fn is_busy(&self) -> bool {
         self.is_busy
     }

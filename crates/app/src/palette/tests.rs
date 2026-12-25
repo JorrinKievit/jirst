@@ -211,10 +211,12 @@ fn groups(cx: &mut TestAppContext) {
     assert_eq!(all[5], "Show all work items");
     let others = [
         "Star board",
+        "Create board",
+        "Delete board",
         "Keyboard shortcuts",
         "Go to Dashboards",
         "Alpha board, Alpha",
-        "Beta board, Alpha",
+        // The other board is below the edge of the list.
     ];
     assert_eq!(all[6..], others);
     click_label(&mut app, "Show all work items");

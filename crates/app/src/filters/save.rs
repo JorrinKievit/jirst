@@ -26,6 +26,7 @@ use serde_json::Value;
 use super::share::{Called, Known, Sharing, all_called, host};
 use crate::{
     all_work::{Base, Search},
+    create_board::Start,
     releases::{
         OFFLINE,
         dialog::{Form, Kind, Row, Values, text},
@@ -119,7 +120,7 @@ impl Shell {
     }
 
     /// What this person may do on the whole site. Every space tells the same.
-    fn may_on_site(&self) -> Option<May> {
+    pub(crate) fn may_on_site(&self) -> Option<May> {
         let store = self.copy.store.borrow();
         let store = store.as_ref()?;
         let mut spaces = self.copied_spaces();
@@ -540,6 +541,9 @@ pub fn filter_menu(
         acts.push(("Edit details…", Shell::edit_filter));
     }
     acts.push(("Copy…", Shell::copy_filter));
+    acts.push(("Create board…", |shell, filter, window, cx| {
+        shell.create_board(Start::Filter(filter.id.clone()), window, cx);
+    }));
     let mut last: Vec<(&'static str, Act)> = Vec::new();
     if this.can_give_away(filter) {
         acts.push(("Change owner…", Shell::give_filter));

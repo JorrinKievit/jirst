@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     backlog::{ListKind, SidePanel},
-    board::{BoardView, MOST_FIELDS, fields_to_show},
+    board::{BoardKind, BoardView, MOST_FIELDS, fields_to_show},
     facts::Named,
     jql::Names,
     model::RefKind,
@@ -780,21 +780,46 @@ impl BoardArea {
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(BoardEvent::FullScreen(!is_full))))
     }
 
+    /// The board of a team-managed space goes only with that space.
+    pub(crate) fn can_delete(&self) -> bool {
+        let Some(open) = &self.open else {
+            return false;
+        };
+        match &open.settings {
+            Some(it) => matches!(it.kind, BoardKind::Kanban | BoardKind::Scrum),
+            // Someone wants to lose a broken one too.
+            None => open.failed.is_some() && !self.is_team,
+        }
+    }
+
     /// The menu "…", where Jira has these too.
-    fn more_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn more_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let area = cx.weak_entity();
-        let is_on = self.has_standup() == Some(true);
+        let standup = self.has_standup();
+        let can_delete = self.can_delete();
+        let is_offline = self.connection != Connection::Fine;
         Button::new("more-actions")
             .ghost()
             .icon(IconName::Ellipsis)
             .tooltip("More actions")
             .accessibility_label("More actions")
             .dropdown_menu(move |menu, _, _| {
-                let area = area.clone();
-                let item = PopupMenuItem::new(standup_label(is_on));
-                menu.item(item.on_click(move |_, window, cx| {
-                    let _ = area.update(cx, |area, cx| area.toggle_standup(window, cx));
-                }))
+                let (area, to_delete) = (area.clone(), area.clone());
+                let menu = menu.when_some(standup, |menu, is_on| {
+                    let item = PopupMenuItem::new(standup_label(is_on));
+                    menu.item(item.on_click(move |_, window, cx| {
+                        let _ = area.update(cx, |area, cx| area.toggle_standup(window, cx));
+                    }))
+                });
+                if !can_delete {
+                    return menu;
+                }
+                let delete = PopupMenuItem::new("Delete board…").disabled(is_offline);
+                menu.when(standup.is_some(), |menu| menu.separator())
+                    .when(is_offline, |menu| menu.label(OFFLINE))
+                    .item(delete.on_click(move |_, _, cx| {
+                        let _ = to_delete.update(cx, |_, cx| cx.emit(BoardEvent::Delete));
+                    }))
             })
     }
 
@@ -904,7 +929,8 @@ impl BoardArea {
             .label("View settings")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)));
         // Only a board has a stand-up.
-        let more = (!self.is_backlog).then(|| self.more_actions(cx));
+        let more = (!self.is_backlog && (self.has_standup().is_some() || self.can_delete()))
+            .then(|| self.more_actions(cx));
         let full_screen = self.full_screen_button(cx);
         let filters = h_flex()
             .flex_1()

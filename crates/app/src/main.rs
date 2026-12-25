@@ -8,6 +8,7 @@ mod board;
 mod charts;
 mod components;
 mod create;
+mod create_board;
 mod dashboards;
 mod edit;
 mod editor;

@@ -775,7 +775,7 @@ impl Query {
     }
 
     /// Whether it goes by rank before anything else, also when only Jira can answer the rest.
-    pub(crate) fn is_by_rank(&self, names: &Names) -> bool {
+    pub fn is_by_rank(&self, names: &Names) -> bool {
         let first = self.order.first();
         first.is_some_and(|order| {
             let kind = names.field(&order.field).map(|(_, kind)| kind);

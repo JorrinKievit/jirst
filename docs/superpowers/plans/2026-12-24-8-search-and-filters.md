@@ -406,19 +406,19 @@ Skills: `emil-interaction-details`.
 
 Skills: `emil-forms-and-inputs`, `emil-unslop-design`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
 | `from_a_filter` | kanban or scrum, a name, a filter by name, and where it goes: a space or yourself; also "Create board" in the menu of a filter |
-| `from_spaces` | makes `project in (...) ORDER BY Rank ASC` as the filter "Filter for Bugs" first, shared with those spaces when you may share; when the board is refused, the next try uses that same filter |
+| `from_spaces` | makes `project in (...) ORDER BY Rank ASC` as the filter "Filter for Bugs" first, with a number after it when that name is taken, shared with those spaces when you may share; when the board is refused, the next try uses that same filter |
 | `without_rank` | a filter that isn't ordered by rank: "Work items on this board can't be put in another order" before you make it |
 | `private_filter` | "Only you will see this board, because the filter is private" |
 | `opens` | the new board opens, and is in the sidebar at once |
-| `where_from` | "+" at a space in the sidebar, in the palette and on the page Filters; a team-managed space says that a board needs a filter, as in Jira, and offers to make one |
+| `where_from` | "+" at a space in the sidebar, in the palette and on the page Filters; for a team-managed space it says that a board needs a filter, as in Jira, and that Jirst makes one |
 | `delete` | in the board's menu: "Delete board Bugs? Its work items and its filter stay."; not for the board of a team-managed space; stars, recent boards and settings of it go too |
 
-- [ ] **Step 2: Build it. Step 3: Try it on Windows** and delete what you made, and the boards 13 to 16 and filter 10019 of block B05. **Commit:** `feat: create and delete boards`. Set F032 and F139 to `done`.
+- [x] **Step 2: Build it. Step 3: Try it on Windows** and delete what you made, and the boards 13 to 16 and filter 10019 of block B05. **Commit:** `feat: create and delete boards`. Set F032 and F139 to `done`.
 
 ---
 
