@@ -22,7 +22,7 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
-    board::Filters,
+    board::{BoardView, MOST_FIELDS, fields_to_show},
     facts::Named,
     jql::Names,
     query::{FieldFilter, FilterOn, Found, Test},
@@ -42,13 +42,15 @@ const PEOPLE: usize = 6;
 const BUTTONS: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field {
+pub(super) enum Field {
     Assignee,
     Parent,
     Label,
     WorkType,
     Sprint,
     Custom,
+    /// Not a filter: the fields that cards show.
+    OnCards,
 }
 
 impl Field {
@@ -61,6 +63,7 @@ impl Field {
             Field::WorkType => ("Work type", ""),
             Field::Sprint => ("Sprint", ""),
             Field::Custom => ("More filters", ""),
+            Field::OnCards => ("Show fields", ""),
         }
     }
 }
@@ -72,7 +75,8 @@ struct Choice {
     name: SharedString,
 }
 
-fn is_chosen(filters: &Filters, field: Field, id: &Option<String>) -> bool {
+fn is_chosen(view: &BoardView, field: Field, id: &Option<String>) -> bool {
+    let filters = &view.filters;
     let number = || id.as_ref()?.parse::<u64>().ok();
     match field {
         Field::Assignee => filters.assignees.contains(id),
@@ -83,10 +87,12 @@ fn is_chosen(filters: &Filters, field: Field, id: &Option<String>) -> bool {
             .is_some_and(|id| filters.work_types.contains(id)),
         Field::Sprint => number().is_some_and(|id| filters.sprints.contains(&id)),
         Field::Custom => number().is_some_and(|id| filters.custom.contains(&id)),
+        Field::OnCards => id.as_ref().is_some_and(|id| view.fields.contains(id)),
     }
 }
 
-fn choose(filters: &mut Filters, field: Field, id: Option<String>) {
+fn choose(view: &mut BoardView, field: Field, id: Option<String>) {
+    let filters = &mut view.filters;
     let number = id.as_ref().and_then(|id| id.parse::<u64>().ok());
     match (field, id, number) {
         (Field::Assignee, id, _) => {
@@ -99,6 +105,11 @@ fn choose(filters: &mut Filters, field: Field, id: Option<String>) {
         (Field::WorkType, Some(name), _) => flip(&mut filters.work_types, name),
         (Field::Sprint, _, Some(id)) => flip(&mut filters.sprints, id),
         (Field::Custom, _, Some(id)) => flip(&mut filters.custom, id),
+        (Field::OnCards, Some(id), _)
+            if view.fields.contains(&id) || view.fields.len() < MOST_FIELDS =>
+        {
+            flip(&mut view.fields, id);
+        }
         _ => {}
     }
 }
@@ -140,6 +151,12 @@ impl ListDelegate for Choices {
         Task::ready(())
     }
 
+    /// The keyboard skips these.
+    fn is_item_disabled(&self, at: IndexPath, cx: &App) -> bool {
+        let choice = self.found.get(at.row).map(|at| &self.all[*at]);
+        choice.is_some_and(|it| self.is_full(cx) && !self.is_on(it, cx))
+    }
+
     fn render_item(
         &mut self,
         at: IndexPath,
@@ -166,6 +183,7 @@ impl ListDelegate for Choices {
                     .child(name("name", choice.name.clone())),
             );
         let item = ListItem::new(at).h_8().px_2().confirmed(is_on);
+        let item = item.disabled(self.is_item_disabled(at, cx));
         Some(item.check_icon(IconName::Check).child(line))
     }
 
@@ -201,17 +219,24 @@ impl ListDelegate for Choices {
         let Some(at) = at else { return };
         let (field, id) = (self.field, self.all[*at].id.clone());
         let _ = self.area.update(cx, |area, cx| {
-            area.change_view(|view| choose(&mut view.filters, field, id), cx);
+            area.change_view(|view| choose(view, field, id), cx);
         });
     }
 }
 
 impl Choices {
+    /// Whether nothing more can be chosen.
+    fn is_full(&self, cx: &App) -> bool {
+        let area = self.area.upgrade();
+        let open = area.as_ref().and_then(|area| area.read(cx).open.as_ref());
+        self.field == Field::OnCards && open.is_some_and(|it| it.view.fields.len() >= MOST_FIELDS)
+    }
+
     fn is_on(&self, choice: &Choice, cx: &App) -> bool {
         let area = self.area.upgrade();
         area.is_some_and(|area| {
             let open = area.read(cx).open.as_ref();
-            open.is_some_and(|open| is_chosen(&open.view.filters, self.field, &choice.id))
+            open.is_some_and(|open| is_chosen(&open.view, self.field, &choice.id))
         })
     }
 }
@@ -462,6 +487,30 @@ impl BoardArea {
                 let all = settings.into_iter().flat_map(|it| it.active_sprints());
                 all.map(|it| numbered(it.id, &it.name)).collect()
             }
+            Field::OnCards => {
+                let known = self.index.as_ref().zip(self.names.as_ref());
+                let Some((index, names)) = known else {
+                    return Vec::new();
+                };
+                // Also the ones that a filter hides now.
+                let cards = board.options.cards.iter().copied();
+                let mut all = fields_to_show(cards, index, names);
+                // One that no card has a value for any more can still be turned off.
+                let gone = open.view.fields.iter();
+                let gone = gone.filter(|id| !all.iter().any(|it| *it.id == ***id));
+                let gone: Vec<Named> = gone
+                    .map(|id| Named {
+                        id: id.as_str().into(),
+                        name: names.field_name(id).into(),
+                    })
+                    .collect();
+                all.splice(0..0, gone);
+                let all = all.into_iter().map(|it| Choice {
+                    id: Some(it.id.to_string()),
+                    name: it.name.to_string().into(),
+                });
+                all.collect()
+            }
             Field::Custom => {
                 let all = settings.into_iter().flat_map(|it| &it.custom_filters);
                 all.map(|it| numbered(it.id, &it.name)).collect()
@@ -493,7 +542,7 @@ impl BoardArea {
     }
 
     /// A button that opens the list of one filter.
-    fn menu(&self, field: Field, button: Button, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn menu(&self, field: Field, button: Button, cx: &mut Context<Self>) -> AnyElement {
         let menu = self.menu.as_ref().filter(|menu| menu.field == field);
         let id = SharedString::from(format!("filter-{field:?}"));
         let popover = Popover::new(id)
@@ -521,9 +570,9 @@ impl BoardArea {
 
     /// Such as "Label", or "Label: 2" when two are chosen.
     fn list_filter(&self, field: Field, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let filters = &self.open.as_ref()?.view.filters;
+        let view = &self.open.as_ref()?.view;
         let id = self.field_of(field);
-        if filters.more.iter().any(|it| Some(&*it.field) == id) {
+        if view.filters.more.iter().any(|it| Some(&*it.field) == id) {
             // It says something that this list can't, and has a button of its own.
             return None;
         }
@@ -531,7 +580,7 @@ impl BoardArea {
         if field == Field::Custom {
             all.drain(..BUTTONS.min(all.len()));
         }
-        let count = all.iter().filter(|it| is_chosen(filters, field, &it.id));
+        let count = all.iter().filter(|it| is_chosen(view, field, &it.id));
         let count = count.count();
         let is_useful = match field {
             Field::Parent | Field::Label => all.iter().any(|it| it.id.is_some()),
@@ -556,12 +605,12 @@ impl BoardArea {
 
     /// A circle per person, and "+7" for the rest.
     fn people(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let filters = &self.open.as_ref()?.view.filters;
+        let view = &self.open.as_ref()?.view;
         let all = self.choices(Field::Assignee);
         let ring = ring(cx.roles().accent_text, 2.);
         let circle = |choice: &Choice, cx: &mut Context<Self>| {
             let id = choice.id.clone();
-            let is_on = is_chosen(filters, Field::Assignee, &id);
+            let is_on = is_chosen(view, Field::Assignee, &id);
             let who = id.is_some().then(|| choice.name.clone());
             let key = id.clone().unwrap_or_default();
             Button::new(SharedString::from(format!("person-{key}")))
@@ -580,7 +629,7 @@ impl BoardArea {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let id = id.clone();
-                    this.change_view(|view| choose(&mut view.filters, Field::Assignee, id), cx);
+                    this.change_view(|view| choose(view, Field::Assignee, id), cx);
                 }))
         };
         let circles: Vec<_> = all.iter().take(PEOPLE).map(|it| circle(it, cx)).collect();
@@ -588,7 +637,7 @@ impl BoardArea {
         let more = more.map(|rest| {
             let is_on = rest
                 .iter()
-                .any(|it| is_chosen(filters, Field::Assignee, &it.id));
+                .any(|it| is_chosen(view, Field::Assignee, &it.id));
             let button = chosen(Button::new("more-people"), is_on, cx)
                 .ghost()
                 .small()
@@ -606,11 +655,11 @@ impl BoardArea {
         let Some(open) = &self.open else {
             return Vec::new();
         };
-        let filters = &open.view.filters;
+        let view = &open.view;
         let queries = open.settings.iter().flat_map(|it| &it.custom_filters);
         let buttons = self.choices(Field::Custom).into_iter().zip(queries);
         let buttons = buttons.take(BUTTONS).map(|(Choice { id, name }, filter)| {
-            let is_on = is_chosen(filters, Field::Custom, &id);
+            let is_on = is_chosen(view, Field::Custom, &id);
             chosen(Button::new(("custom", filter.id)), is_on, cx)
                 .ghost()
                 .toggled(is_on)
@@ -620,7 +669,7 @@ impl BoardArea {
                 .child(div().min_w_0().truncate().line_height(px(20.)).child(name))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let id = id.clone();
-                    this.change_view(|view| choose(&mut view.filters, Field::Custom, id), cx);
+                    this.change_view(|view| choose(view, Field::Custom, id), cx);
                 }))
                 .into_any_element()
         });

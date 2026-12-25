@@ -23,7 +23,7 @@ use crate::{
 };
 
 use face::Faces;
-pub use face::{Cover, Face, MOST_FIELDS};
+pub use face::{Cover, Face, MOST_FIELDS, fields_to_show};
 pub use time_in_column::{StatusChange, days_in_column, dots};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -552,6 +552,8 @@ pub struct FilterOptions {
     pub labels: Vec<Option<Named>>,
     /// The id is of one of the types with this name. [`Filters`] takes the name.
     pub work_types: Vec<Named>,
+    /// Ids of the cards themselves, for what they can show.
+    pub cards: Vec<u64>,
 }
 
 /// How many work items someone has on a board, by what kind of status they are in. Sub-tasks count
@@ -1411,6 +1413,7 @@ fn options<'a>(cards: &[Draft<'a>], chosen: &'a Filters, index: &'a Index) -> Fi
             .iter()
             .map(|(name, id)| named(id, name))
             .collect(),
+        cards: cards.iter().map(|it| it.card.item.id).collect(),
     }
 }
 

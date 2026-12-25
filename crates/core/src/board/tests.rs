@@ -1301,6 +1301,18 @@ fn fields_on_a_card() {
         ["Name of f2", "Name of f1"],
         "at most three are chosen"
     );
+
+    // What there is to choose from: only what some card has, and not what they all show.
+    let all = fields_to_show([1, 2].into_iter(), &s.index, &s.names);
+    let ids: Vec<&str> = all.iter().map(|it| &*it.id).collect();
+    for id in ["f1", "f2", "f8", "f9", "labels"] {
+        assert!(ids.contains(&id), "{id}");
+    }
+    for id in ["f11", "summary", "priority", "parent", "issuetype"] {
+        assert!(!ids.contains(&id), "{id}");
+    }
+    let of_second = fields_to_show([2].into_iter(), &s.index, &s.names);
+    assert!(of_second.iter().all(|it| !it.id.starts_with('f')));
 }
 
 #[test]

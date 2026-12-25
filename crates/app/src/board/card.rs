@@ -21,13 +21,18 @@ use gpui_kit::{
     px, relative,
 };
 use jirst_core::{
-    board::{self, CardColour},
+    board::{self, CardColour, Face},
     facts::{Fact, Facts, Index},
     jql::Names,
     site::SiteUrl,
 };
 
+use super::{
+    cover,
+    face::{self, LinkedItem, OnLinks},
+};
 use crate::{
+    panel::rich_text::Picture,
     theme::{ActiveRoles, lifted_shadow, raised_shadow, ring},
     ui::{Priority, TIGHT, WorkType, card_colour, name, person},
 };
@@ -48,6 +53,12 @@ pub struct CardContent {
     pub href: Option<SharedString>,
     /// The ones that aren't cards of their own.
     pub subtasks: Vec<Subtask>,
+    /// What someone chose to see.
+    pub face: Face,
+    /// Of its cover.
+    pub picture: Option<Picture>,
+    /// While their list is open.
+    pub linked: Option<Vec<LinkedItem>>,
 }
 
 #[derive(Clone)]
@@ -152,6 +163,9 @@ pub fn content(
         is_done: is_done(item, names),
         href: link_to(site, &item.key),
         subtasks: subtasks.collect(),
+        face: card.face.clone(),
+        picture: None,
+        linked: None,
     })
 }
 
@@ -167,7 +181,7 @@ pub enum CardState {
     Lifted,
 }
 
-type Act<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
+pub type Act<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
 /// A work item on a board.
 #[derive(IntoElement)]
@@ -186,6 +200,7 @@ pub struct Card {
     on_click: Option<Act<ClickEvent>>,
     on_expand: Option<Act<ClickEvent>>,
     on_subtask: Option<Act<u64>>,
+    on_links: Option<OnLinks>,
     grip: Option<Grip>,
     is_held: bool,
 }
@@ -275,6 +290,7 @@ impl Card {
             on_click: None,
             on_expand: None,
             on_subtask: None,
+            on_links: None,
             grip: None,
             is_held: false,
         }
@@ -342,6 +358,12 @@ impl Card {
     /// Opens or closes the list of sub-tasks.
     pub fn on_expand(mut self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Card {
         self.on_expand = Some(Rc::new(act));
+        self
+    }
+
+    /// What happens in the list of linked work items.
+    pub fn on_links(mut self, on_links: OnLinks) -> Card {
+        self.on_links = Some(on_links);
         self
     }
 
@@ -544,6 +566,9 @@ impl RenderOnce for Card {
             is_done,
             href,
             subtasks: all_subtasks,
+            face,
+            picture,
+            linked,
         } = self.content;
         // A sub-task that is open but not in view marks its parent.
         let mut has_selected = all_subtasks.iter().map(|it| Some(it.id));
@@ -568,8 +593,14 @@ impl RenderOnce for Card {
         };
         let background = match state {
             CardState::Open | CardState::Chosen => roles.selected,
+            _ if face.flagged => roles.flagged,
             _ => roles.raised,
         };
+        let hovered = match face.flagged {
+            true => roles.flagged_hover,
+            false => roles.raised_hover,
+        };
+        let is_current = has_selected || state == CardState::Open;
         let who = assignee.clone().unwrap_or("Unassigned".into());
         let key = shown_key(&key);
         let label = format!("{key} {summary}");
@@ -579,9 +610,19 @@ impl RenderOnce for Card {
         description.push(who.to_string());
         description.extend(parent.iter().map(|(_, parent)| format!("Parent {parent}")));
         description.extend(is_done.then(|| "Done".into()));
+        description.extend(face::in_words(&face, cx));
         description.extend(self.mark.iter().map(ToString::to_string));
         let strip = self.colour.map(|colour| card_colour(colour, cx));
         description.extend(strip.map(|(name, _)| format!("Card colour: {name}")));
+        let cover_height = face.cover.as_ref().map_or(0., cover::height);
+        let signs = face::signs(
+            &face,
+            linked.is_some(),
+            is_current,
+            href.clone(),
+            self.on_links.as_ref().map(|on| on.toggle.clone()),
+            cx,
+        );
         let key_text = Link::new("link")
             .min_w_0()
             .truncate()
@@ -608,7 +649,8 @@ impl RenderOnce for Card {
                 card.aria_active_descendant()
             })
             .when_some(strip, |card, (_, colour)| {
-                let strip = div().absolute().left_1().top_2p5().bottom_2p5().w_0p5();
+                let strip = div().absolute().left_1().bottom_2p5().w_0p5();
+                let strip = strip.top(px(cover_height + 10.));
                 card.relative().child(strip.rounded_full().bg(colour))
             })
             .w_full()
@@ -618,9 +660,14 @@ impl RenderOnce for Card {
             .bg(background)
             .shadow(shadow)
             .when(state == CardState::Rest, |card| {
-                card.hover(|card| card.bg(roles.raised_hover))
+                card.hover(|card| card.bg(hovered))
                     .active(|card| card.bg(roles.selected))
             })
+            .children(face.cover.as_ref().map(|cover| {
+                // Up to the edges of the card.
+                let edge = div().mt(px(-10.)).mx(px(-10.)).mb_0p5();
+                edge.child(cover::draw(cover, picture.as_ref(), cx))
+            }))
             .child(
                 div()
                     .text_sm()
@@ -629,6 +676,7 @@ impl RenderOnce for Card {
                     .text_ellipsis()
                     .child(summary),
             )
+            .children(face::fields(&face, cx))
             .children(parent.map(|(kind, parent)| {
                 h_flex()
                     .gap_1p5()
@@ -646,10 +694,7 @@ impl RenderOnce for Card {
                     is_expanded,
                     selected,
                     chosen,
-                    (
-                        has_selected || state == CardState::Open,
-                        self.is_focused && is_on_subtask,
-                    ),
+                    (is_current, self.is_focused && is_on_subtask),
                     expand,
                     open,
                     self.on_menu.clone(),
@@ -658,35 +703,63 @@ impl RenderOnce for Card {
                 ))
             })
             .child(
+                // What doesn't fit next to the key goes below it, so the key can still be read.
                 h_flex()
+                    .flex_wrap()
                     .gap_1p5()
-                    .child(work_type.icon(cx))
-                    .child(h_flex().flex_1().min_w_0().child(key_text))
-                    .children(self.mark.map(|mark| {
-                        let icon = Icon::new(IconName::TriangleAlert);
-                        div()
-                            .id("mark")
-                            .role(Role::Image)
-                            .aria_label(mark.clone())
-                            .child(icon.size_4().text_color(roles.warning))
-                            .tooltip(move |window, cx| Tooltip::new(mark.clone()).build(window, cx))
-                            .test_support()
-                    }))
-                    .children(priority.map(|(priority, name)| {
-                        div()
-                            .id("priority")
-                            .child(priority.icon(cx))
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(format!("{name} priority")).build(window, cx)
-                            })
-                    }))
                     .child(
-                        div()
-                            .id("assignee")
-                            .child(person(assignee, cx))
-                            .tooltip(move |window, cx| Tooltip::new(who.clone()).build(window, cx)),
+                        h_flex()
+                            .flex_auto()
+                            .min_w_0()
+                            .max_w_full()
+                            .gap_1p5()
+                            .child(work_type.icon(cx))
+                            .child(key_text),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .ml_auto()
+                            .max_w_full()
+                            .gap_1p5()
+                            .children(signs)
+                            .children(self.mark.map(|mark| {
+                                let icon = Icon::new(IconName::TriangleAlert);
+                                div()
+                                    .id("mark")
+                                    .role(Role::Image)
+                                    .aria_label(mark.clone())
+                                    .child(icon.size_4().text_color(roles.warning))
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(mark.clone()).build(window, cx)
+                                    })
+                                    .test_support()
+                            }))
+                            .children(priority.map(|(priority, name)| {
+                                div()
+                                    .id("priority")
+                                    .child(priority.icon(cx))
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(format!("{name} priority")).build(window, cx)
+                                    })
+                                    .test_support()
+                            }))
+                            .child(
+                                div()
+                                    .id("person")
+                                    .child(person(assignee, cx))
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(who.clone()).build(window, cx)
+                                    })
+                                    .test_support(),
+                            ),
                     ),
             )
+            .children(linked.map(|all| {
+                let is_tinted = background != roles.raised;
+                face::linked(all, is_current, is_tinted, self.on_links, cx)
+            }))
             .when_some(self.on_click, |card, act| {
                 card.on_click(move |click, window, cx| act(click, window, cx))
             })
@@ -696,7 +769,6 @@ impl RenderOnce for Card {
                 })
             })
             .when_some(self.on_menu, |card, act| {
-                let is_current = has_selected || state == CardState::Open;
                 let more = Button::new("more")
                     .ghost()
                     .xsmall()
@@ -716,7 +788,7 @@ impl RenderOnce for Card {
                     .rounded(cx.theme().radius_tokens().sm)
                     .bg(match state {
                         CardState::Open | CardState::Chosen => roles.selected,
-                        _ => roles.raised_hover,
+                        _ => hovered,
                     })
                     // The card would take this click too.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

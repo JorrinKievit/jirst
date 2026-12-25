@@ -377,6 +377,7 @@ impl Shell {
                         this.open_selected(window, cx);
                     }
                 }
+                BoardEvent::Unlink { item, link } => this.ask_unlink(*item, link, window, cx),
                 BoardEvent::Say(text) => this.say(text.clone(), cx),
                 BoardEvent::LetGo(text) => {
                     cx.stop_active_drag(window);

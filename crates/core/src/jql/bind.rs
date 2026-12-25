@@ -371,7 +371,7 @@ impl Names {
     }
 
     /// What the screen calls a field.
-    pub(crate) fn field_name<'a>(&'a self, id: &'a str) -> &'a str {
+    pub fn field_name<'a>(&'a self, id: &'a str) -> &'a str {
         self.fields.by_id(id).map_or(id, |field| &field.shown)
     }
 

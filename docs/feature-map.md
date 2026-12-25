@@ -56,16 +56,16 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F022 | Card colours | 1 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
 | F023 | Drag to another status | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/transition-an-issue/) |
 | F024 | Drag to change rank | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/rank-an-issue/) |
-| F025 | Extra fields on cards | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
-| F026 | Card covers | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-card-covers/) |
-| F027 | Days in column | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
-| F028 | Flag a work item | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/flag-an-issue/) |
+| F025 | Extra fields on cards | 2 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
+| F026 | Card covers | 2 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-card-covers/) |
+| F027 | Days in column | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
+| F028 | Flag a work item | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/flag-an-issue/) |
 | F029 | Move several cards at once | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/change-the-status-of-multiple-issues/) |
 | F030 | Create a card on the board | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-edit-and-delete-work-items-on-the-board/) |
 | F031 | Stand-up mode | 3 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/run-a-standup-meeting-in-jira/) |
 | F032 | Create a board from a filter | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-board-based-on-filters/) |
 | F126 | Search on the board | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/show-or-hide-issues-on-your-board/) |
-| F132 | Linked work items on cards | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
+| F132 | Linked work items on cards | 2 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
 | F127 | Profile pictures | 2 | API | todo |  |
 | F128 | Filter panel with every field | 3 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-custom-filters-in-team-managed-projects/) |
 | F138 | Full screen board and backlog | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-your-view-of-the-board-and-backlog/) |

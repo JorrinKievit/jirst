@@ -25,7 +25,7 @@ const NEEDS_CONNECTION: &str = "This picture needs a connection";
 const UNKNOWN: &str = "Jirst can't find this picture";
 
 /// The id of an attachment, and whether it is about the small picture of it.
-pub(super) type File = (String, bool);
+pub(crate) type File = (String, bool);
 
 /// What is known about the pictures of one work item. A text looks here for every frame.
 #[derive(Default)]
@@ -71,7 +71,7 @@ impl Pictures {
 
 /// Everything needed to get a file away from the screen.
 #[derive(Clone)]
-pub(super) struct Source {
+pub(crate) struct Source {
     pub reader: Reader,
     pub session: Session,
     pub questions: Option<Arc<dyn Questions>>,
@@ -79,13 +79,13 @@ pub(super) struct Source {
 
 impl Source {
     /// The file, if it's on this computer.
-    pub(super) fn kept(&self, file: &File) -> Option<Vec<u8>> {
+    pub(crate) fn kept(&self, file: &File) -> Option<Vec<u8>> {
         let (attachment, thumbnail) = file;
         let read = || Files::open(&self.session)?.get(attachment, *thumbnail);
         self.reader.read(read)?.ok()?
     }
 
-    pub(super) fn fetch(&self, file: &File) -> Result<Vec<u8>, ApiError> {
+    pub(crate) fn fetch(&self, file: &File) -> Result<Vec<u8>, ApiError> {
         let (attachment, thumbnail) = file;
         let questions = self.questions.as_ref().ok_or(ApiError::Offline)?;
         let bytes = questions.file(attachment, *thumbnail)?;
@@ -104,14 +104,14 @@ fn threads_of(item: u64) -> String {
 }
 
 /// Whether the same question can go well later.
-pub(super) fn can_pass(error: &ApiError) -> bool {
+pub(crate) fn can_pass(error: &ApiError) -> bool {
     matches!(
         error,
         ApiError::Offline | ApiError::SignIn | ApiError::SlowDown { .. }
     )
 }
 
-fn why_not(error: &ApiError) -> SharedString {
+pub(crate) fn why_not(error: &ApiError) -> SharedString {
     match error {
         ApiError::Offline => NEEDS_CONNECTION.into(),
         ApiError::SignIn => "Sign in again to see this picture".into(),

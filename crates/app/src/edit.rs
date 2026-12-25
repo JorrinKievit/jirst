@@ -48,7 +48,10 @@ use jirst_core::{
 use serde_json::Value;
 
 use crate::{
-    board::card::{browse_url, shown_key},
+    board::{
+        CoverPicker,
+        card::{browse_url, shown_key},
+    },
     item_picker::ItemPicker,
     palette::Palette,
     panel::menu::Entry,
@@ -113,6 +116,7 @@ enum What {
     Assignee(Entity<ListState<People>>),
     Pending(FocusHandle),
     Palette(Entity<Palette>),
+    Cover(Entity<CoverPicker>),
     /// Work items to choose one from.
     Items {
         list: Entity<ListState<ItemPicker>>,
@@ -130,6 +134,7 @@ impl What {
             What::Assignee(list) => list.focus_handle(cx),
             What::Pending(handle) => handle.clone(),
             What::Palette(palette) => palette.focus_handle(cx),
+            What::Cover(picker) => picker.read(cx).first.clone(),
             What::Items { list, .. } => list.focus_handle(cx),
         };
         handle.focus(window, cx);
@@ -603,6 +608,15 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn float_cover(
+        &mut self,
+        picker: Entity<CoverPicker>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.float(What::Cover(picker), window, cx);
+    }
+
     /// What someone can do with a card, or with everything that is selected when it is one of those.
     pub fn open_card_menu(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.board_area.read(cx).selected();
@@ -726,6 +740,7 @@ impl Shell {
             // It has a surface of its own.
             What::Card(menu) => ("", menu.clone().into_any_element()),
             What::Palette(palette) => ("", palette.clone().into_any_element()),
+            What::Cover(picker) => ("Select cover", picker.clone().into_any_element()),
             What::Status(list) => ("Change status", wide(status::menu(list, None, cx))),
             What::Assignee(list) => (
                 "Assign",

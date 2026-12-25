@@ -25,13 +25,13 @@ use jirst_core::{
     ask::Questions,
     board::{
         Backlog, BoardKind, BoardView, CardColour, ColourBy, ColourQuery, Colours, HideDone,
-        NamedQuery, Note, Subtasks, Swimlanes,
+        MOST_FIELDS, NamedQuery, Note, Subtasks, Swimlanes,
     },
     jql::{Query, parse},
     query::{Asked, PersonIn, people, suggest},
 };
 
-use super::{BoardArea, lanes::key};
+use super::{BoardArea, filters::Field, lanes::key};
 use crate::{
     jql_editor::{JqlEditor, JqlEvent, Knows, help},
     theme::ActiveRoles,
@@ -706,6 +706,82 @@ impl BoardArea {
         Some(all.child(h_flex().child(add)).into_any_element())
     }
 
+    /// What cards show: the fields someone chose, and what can be turned on or off.
+    fn on_cards(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.open.as_ref()?;
+        let (view, settings, names) = (&open.view, open.settings.as_ref()?, self.names.as_ref()?);
+        let chosen = view.fields.iter().map(|id| names.field_name(id));
+        let chosen = chosen.collect::<Vec<_>>().join(", ");
+        let text = match chosen.is_empty() {
+            true => "None".to_string(),
+            false => chosen,
+        };
+        let button = Button::new("show-fields")
+            .w_full()
+            .accessibility_label(format!("Show fields: {text}"))
+            .child(div().flex_1().min_w_0().truncate().child(text))
+            .child(Icon::new(IconName::ChevronDown).xsmall());
+        let hint = format!("Up to {MOST_FIELDS}, from what the cards of this board have.");
+        let hint = div()
+            .text_xs()
+            .text_color(cx.roles().text_muted)
+            .child(hint);
+        let fields = v_flex()
+            .gap_1()
+            .child(section("Show fields", cx))
+            // Above, because the open list covers what is below.
+            .child(hint)
+            .child(self.menu(Field::OnCards, button, cx));
+        let is_kanban = settings.kind == BoardKind::Kanban;
+        let days = view.days.unwrap_or(!settings.kind.has_sprints());
+        type Turn = fn(&mut BoardView, bool);
+        let switches: [(&str, &str, bool, Turn); 5] = [
+            ("show-days", "Days in column", days, |view, on| {
+                view.days = Some(on)
+            }),
+            ("show-estimate", "Estimate", view.estimate, |view, on| {
+                view.estimate = on
+            }),
+            ("show-links", "Linked work items", view.links, |view, on| {
+                view.links = on
+            }),
+            (
+                "show-development",
+                "Development",
+                view.development,
+                |view, on| {
+                    view.development = on;
+                },
+            ),
+            ("show-covers", "Covers", view.covers, |view, on| {
+                view.covers = on
+            }),
+        ];
+        let switches = switches.into_iter();
+        // A kanban board has no estimates.
+        let switches = switches.filter(|it| !(is_kanban && it.0 == "show-estimate"));
+        let switches = switches.map(|(id, label, is_on, turn)| {
+            Checkbox::new(id)
+                .label(label)
+                .checked(is_on)
+                .on_change(cx.listener(move |this, on: &bool, _, cx| {
+                    this.change_view(|view| turn(view, *on), cx);
+                }))
+        });
+        let switches = v_flex().gap_2().children(switches.collect::<Vec<_>>());
+        let switches = v_flex()
+            .gap_1p5()
+            .child(section("Show on cards", cx))
+            .child(switches);
+        Some(
+            v_flex()
+                .gap_4()
+                .child(fields)
+                .child(switches)
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn view_settings(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let scroll = &self.panel.as_ref()?.scroll;
         let open = self.open.as_ref()?;
@@ -779,6 +855,7 @@ impl BoardArea {
                     this.change_view(|view| view.epics = epics, cx);
                 }))
         });
+        let on_cards = self.on_cards(cx);
         let colours = self.choice(
             "colours",
             "Card colours",
@@ -801,16 +878,20 @@ impl BoardArea {
             ColourBy::Queries => self.query_rows(Queries::Colours, cx),
             _ => self.legend(cx),
         };
+        // It stays in view, because the rest can be longer than the window.
+        let top = v_flex().flex_shrink_0().px_4().pt_4().pb_3().gap_1();
+        let top = top.child(title).child(mine);
         let content = v_flex()
-            .p_4()
+            .px_4()
+            .pb_4()
             .gap_4()
-            .child(v_flex().gap_1().child(title).child(mine))
             // What belongs together is closer together.
             .child(v_flex().gap_2().child(group).children(lanes.flatten()))
             .children(hide)
             .children(subtasks)
             .children(epics)
-            .child(v_flex().gap_2().child(colours).children(legend));
+            .child(v_flex().gap_2().child(colours).children(legend))
+            .children(on_cards);
         let panel = div()
             .id("settings-panel")
             .key_context("ViewSettings")
@@ -822,10 +903,15 @@ impl BoardArea {
             .border_t_1()
             .border_color(roles.line)
             .relative()
+            .flex()
+            .flex_col()
+            .child(top)
             .child(
                 div()
                     .id("settings")
-                    .size_full()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(scroll)
                     .child(content),

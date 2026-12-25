@@ -14,18 +14,18 @@ use crate::{
 };
 
 /// A linked work item as the open one describes it. If it's in the local copy, that is newer.
-pub(super) struct Linked {
+pub(crate) struct Linked {
     /// The id of the link.
-    link: String,
+    pub link: String,
     /// In the words of the site, such as "is blocked by".
-    relation: String,
-    id: Option<u64>,
-    key: String,
-    fields: Value,
+    pub relation: String,
+    pub id: Option<u64>,
+    pub key: String,
+    pub fields: Value,
 }
 
 /// Those with the same relation are together.
-pub(super) fn read(all: &Value) -> Vec<Linked> {
+pub(crate) fn read(all: &Value) -> Vec<Linked> {
     let mut found: Vec<Linked> = Vec::new();
     let mut relations: Vec<String> = Vec::new();
     for link in all.as_array().into_iter().flatten() {

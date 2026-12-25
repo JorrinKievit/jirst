@@ -37,11 +37,18 @@ use jirst_core::{
 };
 use serde_json::{Value, json};
 
-use jirst_core::board::CardColour;
+use jirst_core::{
+    board::{CardColour, Cover, Face},
+    details::Shown,
+    development::{Development, PullRequestState},
+};
 
 use crate::{
     assets::LOGO,
-    board::card::{Card, CardContent, CardState, Subtask},
+    board::{
+        LinkedItem,
+        card::{Card, CardContent, CardState, Subtask},
+    },
     editor,
     filter_bar::sample::SampleFilters,
     jql_editor::{JqlEditor, sample},
@@ -607,6 +614,9 @@ impl Gallery {
             is_done: false,
             href: None,
             subtasks: Vec::new(),
+            face: Face::default(),
+            picture: None,
+            linked: None,
         };
         let short = |key| content(key, "Buy a return ticket in one go");
         let done = CardContent {
@@ -630,6 +640,46 @@ impl Gallery {
                 })
                 .into(),
             ..short(key)
+        };
+        let everything = |key| CardContent {
+            face: Face {
+                fields: vec![
+                    ("Due date".into(), Shown::Date(Utc::now().date_naive())),
+                    (
+                        "Labels".into(),
+                        Shown::Tags((1..=12).map(|it| format!("harbour-{it}")).collect()),
+                    ),
+                    ("Notes".into(), Shown::Text(LONG.into())),
+                ],
+                estimate: Some("5".into()),
+                days: Some(21),
+                links: 2,
+                flagged: true,
+                cover: Some(Cover::Colour(CardColour::Teal)),
+                development: Some(Development {
+                    pull_requests: 2,
+                    state: Some(PullRequestState::Merged),
+                    ..Development::default()
+                }),
+            },
+            ..short(key)
+        };
+        let linked = || {
+            [
+                ("1", "is blocked by", "FERRY-202"),
+                ("2", "relates to", "FERRY-187"),
+            ]
+            .map(|(link, relation, key)| LinkedItem {
+                link: link.into(),
+                relation: relation.into(),
+                id: None,
+                key: key.into(),
+                summary: LONG.into(),
+                work_type: WorkType::Bug,
+                status: Some(("In progress".into(), StatusCategory::InProgress)),
+                can_remove: true,
+            })
+            .into()
         };
         let cards = [
             ("At rest", Card::new(short("FERRY-1"))),
@@ -660,6 +710,21 @@ impl Gallery {
                 Card::new(short("FERRY-11"))
                     .mark(Some("Someone else changed this".into()))
                     .on_menu(|_, _, _| {}),
+            ),
+            (
+                "Everything on, and flagged",
+                Card::new(everything("FERRY-12")),
+            ),
+            (
+                "The same, with its links open",
+                Card::new(CardContent {
+                    linked: Some(linked()),
+                    ..everything("FERRY-13")
+                }),
+            ),
+            (
+                "Flagged and open in the panel",
+                Card::new(everything("FERRY-14")).state(CardState::Open),
             ),
             ("Done", Card::new(done)),
             ("Nothing filled in", Card::new(bare)),

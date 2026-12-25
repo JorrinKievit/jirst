@@ -19,6 +19,8 @@ use gpui_kit::{
     px, relative,
 };
 
+use jirst_core::board::Face;
+
 use crate::{
     board::card::{Card, CardContent, CardState},
     theme::ActiveRoles,
@@ -70,6 +72,9 @@ fn card(
         is_done: false,
         href: None,
         subtasks: Vec::new(),
+        face: Face::default(),
+        picture: None,
+        linked: None,
     }
 }
 

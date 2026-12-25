@@ -52,6 +52,8 @@ roles! {
     hover: (0.93, 0.007, 215.), (0.335, 0.013, 215.);
     pressed: (0.90, 0.009, 215.), (0.37, 0.014, 215.);
     selected: (0.925, 0.035, 205.), (0.32, 0.05, 205.);
+    flagged: (0.955, 0.065, 95.), (0.31, 0.055, 90.);
+    flagged_hover: (0.935, 0.08, 95.), (0.34, 0.06, 90.);
 
     text: (0.24, 0.015, 215.), (0.94, 0.005, 215.);
     text_muted: (0.48, 0.018, 215.), (0.755, 0.012, 215.);
@@ -477,6 +479,8 @@ mod tests {
                 "menu",
                 "hover",
                 "selected",
+                "flagged",
+                "flagged_hover",
             ];
             let texts = ["text", "text_muted", "accent_text", "danger", "warning"];
             at_least(4.5, &texts, &surfaces);
@@ -502,7 +506,18 @@ mod tests {
                 .filter(|it| it.starts_with("card_"))
                 .collect();
             assert_eq!(cards.len(), 9);
-            at_least(3., &cards, &["raised", "raised_hover", "selected", "menu"]);
+            at_least(
+                3.,
+                &cards,
+                &[
+                    "raised",
+                    "raised_hover",
+                    "selected",
+                    "flagged",
+                    "flagged_hover",
+                    "menu",
+                ],
+            );
             at_least(
                 3.,
                 &["line_input"],

@@ -2,7 +2,6 @@
 
 use std::rc::Rc;
 
-use chrono::NaiveDate;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, IntoElement, Role, SharedString,
     Stateful, Window,
@@ -27,7 +26,7 @@ use jirst_core::{
 };
 
 use super::{
-    Content, Open, Panel, below,
+    Content, Open, Panel, below, day_text,
     editing::{is_classification, is_lock},
     more,
     related::{pressable, pressable_with},
@@ -225,10 +224,6 @@ fn shown(id: &str, value: Shown, item: &WorkItem) -> Value {
         },
         Shown::Unknown => Value::Unknown,
     }
-}
-
-fn day_text(date: NaiveDate) -> String {
-    date.format("%-d %b %Y").to_string()
 }
 
 fn plain(value: String) -> Value {

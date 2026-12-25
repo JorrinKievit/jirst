@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     ask::{FieldKind, FormField, Questions},
-    board::BoardView,
+    board::{BoardView, CardColour, Cover},
     fake_jira::item_in,
     forms::Purpose,
     model::{RefKind, Reference},
@@ -470,6 +470,8 @@ fn real_id_takes_over() {
             .set_setting(&format!("{name}.{id}"), &widths.to_string())
             .unwrap();
     }
+    let cover = Cover::Colour(CardColour::Teal);
+    store.set_cover(id, Some(&cover)).unwrap();
     let moves = [Transition::of(&transition("12", "2", true)).unwrap()];
     store.save_transitions(id, "1", &moves).unwrap();
     let web = json!({"id": 5, "object": {"url": "https://example.com", "title": "A"}});
@@ -535,6 +537,7 @@ fn real_id_takes_over() {
     assert_eq!(s.shown(3).fields["parent"]["id"], real.to_string());
     let index = Index::load(store).unwrap();
     assert_eq!(index.children(real), [3, story]);
+    assert_eq!(index.cover(real), Some(&cover));
     let places: Vec<_> = s
         .edits()
         .into_iter()

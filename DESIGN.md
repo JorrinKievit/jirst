@@ -29,6 +29,8 @@ Values are OKLCH: lightness, chroma, hue. To repair contrast, change only the li
 | `hover` | 0.93 0.007 215 | 0.335 0.013 215 | A button or row under the pointer |
 | `pressed` | 0.9 0.009 215 | 0.37 0.014 215 | While pressed. Also behind the empty person |
 | `selected` | 0.925 0.035 205 | 0.32 0.05 205 | Chosen or open: the current board, the open card, a filter that is on |
+| `flagged` | 0.955 0.065 95 | 0.31 0.055 90 | A card with a flag. It wins from everything but `selected` |
+| `flagged_hover` | 0.935 0.08 95 | 0.34 0.06 90 | That card under the pointer |
 
 ### Text and lines
 
@@ -102,7 +104,7 @@ Values are OKLCH: lightness, chroma, hue. To repair contrast, change only the li
 | `card_purple` | 0.52 0.2 305 | 0.68 0.17 305 | Purple |
 | `card_grey` | 0.58 0.01 215 | 0.66 0.01 215 | Grey, for cards that match nothing |
 
-Only for the strip on a card, the square that explains it, and the square in front of a classification level. At least 3:1 on a card.
+Only for the strip on a card, a cover, the square that explains it, and the square in front of a classification level. At least 3:1 on a card.
 
 ### Charts
 
@@ -137,7 +139,7 @@ The font of the system: Segoe UI on Windows. It has every script Jira users writ
 | Headings in rich text | `text_style` in [rich_text.rs](crates/app/src/panel/rich_text.rs) | Level 1 to 6: 18, 16, 14, 14 muted, 12 and 12 muted, all semibold. Never larger than the summary above it |
 | Code | The same function | 14 in the font for code, in a line of text too |
 
-Text that is cut off gets a tooltip with all of it. The exception is a card, because opening it shows the rest.
+Text that is cut off gets a tooltip with all of it. The exception is the summary, parent and sub-tasks on a card, because opening it shows the rest.
 
 ## Space and shape
 
@@ -158,6 +160,13 @@ Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
 - **Input**: always a label above it, or `aria_label` in a toolbar. Wrong: `wrong()` for the edge, and a sentence that says how to fix it. Off: `sunken` background, `line` edge and `text_muted`, because GPUI Kit's own looks like another kind of input.
 - **Card**: in [card.rs](crates/app/src/board/card.rs). The summary first, at most 4 lines, then the parent, the sub-tasks behind "1 of 3 done", and work type, key, priority and assignee, as in Jira. The key is a link to Jira, without the colour of a link, because every card has one. `Open` is the one in the panel, `Lifted` is in the hand, and `focused` is the keyboard, which can be on an open card too. Not for things outside a board, because it looks like something you can drag: use a row, as for child items.
 - **The strip on a card**: 2 pixels, inside its left edge, in the colour someone chose in "View settings". A screen reader gets "Card colour: Red".
+- **What a card shows**: from top to bottom the cover, the summary, the fields that someone chose, the parent, the sub-tasks, and the row with the key. That row has, always in this order, the dots for days, the estimate, links, development, the flag, the mark, the priority and the person. What doesn't fit next to the key goes to a second line, on the right, so the key can always be read. A chosen field is one line: its name in `text_muted`, at most 45% of the width, and its value. A list shows three and "+9". This is where a card does have tooltips, because opening it to read a label is a detour.
+- **Dots for days in a column**: 4 pixels each, one to seven, as in Jira. No dots on the first day. They say nothing by themselves, so the tooltip has the number.
+- **Estimate on a card**: a number on `sunken`, so it isn't read as a count. On a flagged card `pressed`, because `sunken` can't be seen there.
+- **Linked work items on a card**: the link icon with a number opens a list below that row, inside the card, by relation. It shows ten, and the panel has the rest. "Unlink" asks first. One that Jirst has no copy of opens in the browser.
+- **Development on a card**: the icon of the furthest step, or a cross in `danger` when a build failed. A button and not a `Link`, although it opens the browser, because GPUI Kit's `Link` can't be reached with Tab. Its tooltip ends in "Open in browser".
+- **Flagged card**: `flagged` behind it and a flag in `warning`. The strip stays. The one that is open is `selected`, and keeps its flag.
+- **Cover**: up to the edges of the card, 24 pixels for a colour and 120 for a picture. That room is there before the picture is, and when it can't be had there is a small icon in it. You choose one in a list of 280 pixels, where the first colour has the keyboard.
 - **Swimlane**: a chevron, the icon of what it is about, its title and "3 work items", with a link to the work item if it's about one. The titles of the columns stay above the lanes. Each lane has troughs of its own.
 - **Filter bar**: search first, then people, lists, custom filters and "Clear filters". A list says how many are chosen: "Label: 2". It stays open while you choose, and a filter that is on has the look of `chosen()`. Someone who is chosen gets a ring. "Clear filters" has its own room on the right, so the first filter doesn't move the board. The search is 200 pixels wide, a custom filter at most 240, and a list 280 by at most 320.
 - **Filter panel**: every field to filter on, in [filter_bar](crates/app/src/filter_bar.rs). It is 320 pixels wide, in the place of "View settings", and only one of the two is open. The title and "Add field" stay in view while the fields scroll. At the top are three filters that people use every day, as buttons that are on or off. A field is a small heading with its control below it, and "..." has "Move up", "Move down", "Pin to the bar" and "Remove field". A handle in the margin drags it, and a line of 2 pixels in `accent_text` shows the place. Near the top or bottom the panel scrolls along. A field without a filter says "Any" in `text_muted`. A list opens over the panel, with "Is" and "Is not" above it, and how many cards have each choice at the right. A date, a number and a text start with a button that says what kind of filter it is, such as "Between" or "The last". A choice counts at once. Only words in a long text wait until someone stops typing, because Jira has to look for them. A filter on a field that isn't in the panel shows below the others, so none is hidden.

@@ -1,6 +1,6 @@
 //! What a card shows next to its summary, key and people.
 
-use std::{fmt, sync::Arc};
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::{BoardKind, BoardSettings, BoardView, CardColour, Column, days_in_column};
 use crate::{
     adf,
-    details::{Shown, is_time, type_of},
+    details::{LEFT_OUT_TYPES, Shown, is_time, type_of},
     development::{Development, FIELD_TYPE},
     duration,
     edits::Person,
@@ -18,6 +18,17 @@ use crate::{
 
 /// How many fields someone can add to the cards of a board.
 pub const MOST_FIELDS: usize = 3;
+
+/// Every card has these in a place of their own, or they hold what only Jira reads.
+const NOT_CHOSEN: [&str; 7] = [
+    "assignee",
+    "issuetype",
+    "parent",
+    "priority",
+    "statusCategory",
+    "summary",
+    "workratio",
+];
 
 /// What someone put at the top of a card. Jira's own covers can't be read, so it is only theirs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +70,42 @@ struct Chosen<'a> {
     kind: &'a str,
     is_list: bool,
     is_link: bool,
+}
+
+/// The fields that someone can add to the cards of a board, by name: those that at least one of
+/// these work items has a value for.
+pub fn fields_to_show(
+    items: impl Iterator<Item = u64>,
+    index: &Index,
+    names: &Names,
+) -> Vec<Named> {
+    // Every id is there once, so its address says which one it is. A board has a lot of them.
+    let mut seen: HashMap<*const u8, &Arc<str>> = HashMap::new();
+    for item in items.filter_map(|id| index.item(id)) {
+        for (field, fact) in &item.fields {
+            let is_empty =
+                matches!(fact, Fact::Long(text) | Fact::Text(text) if text.trim().is_empty());
+            if !is_empty {
+                seen.entry(field.as_ptr()).or_insert(field);
+            }
+        }
+    }
+    let can_show = |id: &&Arc<str>| {
+        let schema = names.field_schema(id);
+        !schema.is_null()
+            && !NOT_CHOSEN.contains(&&***id)
+            && !LEFT_OUT_TYPES.contains(&type_of(schema))
+            && names.flag_field() != Some(&***id)
+    };
+    let ids = seen.into_values().filter(can_show);
+    let mut all: Vec<Named> = ids
+        .map(|id| Named {
+            id: id.clone(),
+            name: names.field_name(id).into(),
+        })
+        .collect();
+    all.sort_by_cached_key(|it| (it.name.to_lowercase(), it.id.clone()));
+    all
 }
 
 /// Gives the face of every card of one board.

@@ -1,3 +1,4 @@
+mod face;
 mod filters;
 mod keys;
 mod standup;

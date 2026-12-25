@@ -33,10 +33,10 @@ use crate::{
     ui::name,
 };
 
-pub(super) struct Attachment {
+pub(crate) struct Attachment {
     pub id: String,
     pub name: SharedString,
-    size: Option<u64>,
+    pub size: Option<u64>,
     created: Option<DateTime<Utc>>,
     /// Whether it can be shown large in Jirst.
     pub is_picture: bool,
@@ -45,7 +45,7 @@ pub(super) struct Attachment {
 }
 
 /// The newest first.
-pub(super) fn read(all: &Value) -> Vec<Attachment> {
+pub(crate) fn read(all: &Value) -> Vec<Attachment> {
     let all = all.as_array().into_iter().flatten();
     let all = all.filter_map(|file| {
         let kind = file["mimeType"].as_str().unwrap_or_default();

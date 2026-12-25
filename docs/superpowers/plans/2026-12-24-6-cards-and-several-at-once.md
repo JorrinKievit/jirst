@@ -127,7 +127,7 @@ Decided while building:
 - A team-managed board doesn't say which field has its estimate. Cards on it use "Story point estimate".
 - `still_fast` is part of `big_board_in_time`. On 2026-12-25 it couldn't show the 20 ms, because the computer was busy: `main` itself took 47 to 50 ms. With everything on, the same board took about 35% longer than with nothing on. Measure it again on a quiet computer.
 
-- [ ] **Step 3: Write the failing screen tests**
+- [x] **Step 3: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -140,9 +140,9 @@ Decided while building:
 | `development_on_a_card` | an icon for the furthest of branch, commit and pull request, with the number in words as tooltip; a click opens the work item in the browser; nothing when it can't be read |
 | `long_values` | a field of 300 characters is one line with a tooltip; twelve labels show three and "+9" |
 
-- [ ] **Step 4: Build it, and try it on Windows** on boards 2, 7 and 8 and with `make_site`: everything on and everything off, light and dark. Compare the days with the changelog that Jira's API gives.
+- [x] **Step 4: Build it, and try it on Windows** on boards 2, 7 and 8 and with `make_site`: everything on and everything off, light and dark. Compare the days with the changelog that Jira's API gives.
 
-- [ ] **Step 5: Commit:** `feat: choose what cards show`. Set F025, F026, F027 and F132 to `done`.
+- [x] **Step 5: Commit:** `feat: choose what cards show`. Set F025, F026, F027 and F132 to `done`.
 
 ---
 

@@ -1,8 +1,10 @@
 //! The open board: its columns and cards, and what there is to say about them.
 
 pub mod card;
+mod cover;
 mod create;
 mod drag;
+mod face;
 mod filters;
 mod lanes;
 mod moves;
@@ -69,8 +71,10 @@ use crate::{
     ui::{ColumnHeader, Limit, column, count_text, name},
 };
 use card::{Card, CardState, InHand};
+pub use cover::CoverPicker;
 pub use create::NewCard;
 pub use drag::{End, FASTEST, cannot_go, pull};
+pub use face::LinkedItem;
 pub use filters::full_screen_label;
 pub use moves::Step;
 use selection::Selection;
@@ -120,6 +124,8 @@ pub enum BoardEvent {
         ranked: Vec<u64>,
         place: Option<edits::Place>,
     },
+    /// Someone wants to take away the link with this id.
+    Unlink { item: u64, link: String },
     /// Something to know about a drop.
     Say(String),
     /// The same, and the card can't stay in the hand.
@@ -305,6 +311,8 @@ struct Open {
     selection: Selection,
     /// Cards that show their sub-tasks.
     expanded: HashSet<u64>,
+    /// Cards that show their linked work items, and those.
+    linked: HashMap<u64, Vec<face::LinkedItem>>,
     /// Until it is drawn for the first time.
     opened: Option<Instant>,
     /// What someone was typing on it, while another board is open.
@@ -342,6 +350,9 @@ pub struct BoardArea {
     clock: fn() -> DateTime<Utc>,
     db_path: PathBuf,
     db_key: DbKey,
+    /// To get the pictures of covers with.
+    session: Session,
+    covers: cover::Covers,
     site: SiteUrl,
     account_id: String,
     /// `None` until it is read.
@@ -452,6 +463,8 @@ impl BoardArea {
             clock: Utc::now,
             db_path: session.db_path.clone(),
             db_key: session.db_key.clone(),
+            session: session.clone(),
+            covers: cover::Covers::default(),
             site: session.credentials.site.clone(),
             account_id: session.account.account_id.clone(),
             index: None,
@@ -556,6 +569,7 @@ impl BoardArea {
                 failed: None,
                 selection: Selection::default(),
                 expanded: HashSet::new(),
+                linked: HashMap::new(),
                 opened: Some(Instant::now()),
                 adding: None,
                 standup: None,
@@ -625,7 +639,23 @@ impl BoardArea {
     /// Changes how this person looks at the open board, and remembers it.
     pub fn change_view(&mut self, change: impl FnOnce(&mut BoardView), cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
+        let on_cards = |view: &BoardView| {
+            let on = [view.estimate, view.links, view.covers, view.development];
+            (view.fields.clone(), view.days, on)
+        };
+        let before = on_cards(&open.view);
         change(&mut open.view);
+        if on_cards(&open.view) != before {
+            // Cards outside the view get another height too.
+            let columns = open.columns.iter().map(|column| &column.list);
+            columns
+                .chain([&open.lanes.list])
+                .for_each(ListState::remeasure);
+        }
+        if !open.view.links {
+            // The button that closes them is gone.
+            open.linked.clear();
+        }
         let saved = match self.copy.store.borrow_mut().as_mut() {
             Some(store) => store.set_board_view(&open.id, &open.lasting_view()),
             None => Ok(()),
@@ -772,6 +802,9 @@ impl BoardArea {
             if open.expanded.remove(&was) {
                 open.expanded.insert(id);
             }
+            if let Some(links) = open.linked.remove(&was) {
+                open.linked.insert(id, links);
+            }
             if let Some(adding) = &mut open.adding {
                 adding.is_real(was, id);
             }
@@ -907,6 +940,7 @@ impl BoardArea {
             _ => {}
         }
         if was != (self.is_copying, self.connection) {
+            self.covers.try_again();
             cx.notify();
         }
     }
@@ -970,6 +1004,7 @@ impl BoardArea {
             return Ok(());
         };
         self.show_board(&mut open, cx);
+        self.refresh_links(&mut open);
         let spaces = open.board.as_ref().map_or(&[][..], |it| &it.spaces);
         self.creating.spaces = create::spaces_to_create(store, spaces)?;
         self.open = Some(open);
@@ -1610,6 +1645,8 @@ impl BoardArea {
             if lane.is_some() && parent.and_then(|parent| parent.id.parse().ok()) == lane {
                 content.parent = None;
             }
+            content.linked = open.linked.get(&card.id).cloned();
+            content.picture = self.picture_of(content.face.cover.as_ref(), cx);
             Some((open, content))
         });
         // Gone from the index a moment before the board is worked out again.
@@ -1639,6 +1676,7 @@ impl BoardArea {
         let card = Card::new(content)
             .state(state)
             .mark(mark)
+            .on_links(self.on_links(id, cx))
             .on_menu(cx.listener(move |_, subtask: &Option<u64>, _, cx| {
                 cx.emit(BoardEvent::Menu(subtask.unwrap_or(id)));
             }))

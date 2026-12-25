@@ -4,18 +4,18 @@
 
 mod activity;
 mod add;
-mod attachments;
+pub(crate) mod attachments;
 mod children;
 mod comments;
 mod description;
 mod development;
 mod editing;
 mod fields;
-mod links;
+pub(crate) mod links;
 pub mod menu;
 mod parent;
 mod people;
-mod pictures;
+pub(crate) mod pictures;
 mod pins;
 mod related;
 pub mod rich_text;
@@ -36,7 +36,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Local, NaiveDate, Utc};
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, FontWeight,
     IntoElement, KeyDownEvent, Keystroke, Pixels, Point, Render, Role, ScrollHandle, SharedString,
@@ -966,8 +966,12 @@ fn time_of(value: &Value) -> Option<DateTime<Utc>> {
     facts::time(value.as_str()?)
 }
 
-fn date_text(at: DateTime<Utc>) -> String {
+pub(crate) fn date_text(at: DateTime<Utc>) -> String {
     at.with_timezone(&Local).format("%-d %b %Y").to_string()
+}
+
+pub(crate) fn day_text(date: NaiveDate) -> String {
+    date.format("%-d %b %Y").to_string()
 }
 
 /// To the minute, in the time of this computer.

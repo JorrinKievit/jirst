@@ -73,7 +73,7 @@ const LEFT_OUT: [&str; 23] = [
 
 /// The same for types of custom fields. The parent and the status took the place of the epic
 /// fields, and the others hold codes that only Jira reads.
-const LEFT_OUT_TYPES: [&str; 9] = [
+pub(crate) const LEFT_OUT_TYPES: [&str; 9] = [
     "devsummarycf",
     "firstresponsedate",
     "gh-epic-color",

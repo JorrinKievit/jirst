@@ -483,7 +483,11 @@ impl BoardArea {
         });
         let (index, names) = (self.index.as_ref(), self.names.as_ref());
         let content = shown.as_ref().and_then(|shown| {
-            let content = card::content(shown, index?, names?, &self.site)?;
+            let mut content = card::content(shown, index?, names?, &self.site)?;
+            // As high as the one on the board.
+            let linked = self.open.as_ref().and_then(|open| open.linked.get(&item));
+            content.linked = linked.cloned();
+            content.picture = self.picture_of(content.face.cover.as_ref(), cx);
             Some((content, index?.item(item)?))
         });
         let Some((content, facts)) = content else {
