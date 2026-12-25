@@ -93,7 +93,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B112 | 4 | Wallboard: task 5 of the same plan. Skills are listed there | F105 | B36, B56, B109 | review |  |
 | B113 | 4 | What to tell you: task 1 of [notifications](superpowers/plans/2026-12-24-22-notifications.md) | part of F106, F107 | B100 | done |  |
 | B114 | 4 | The list and the desktop: task 2 of the same plan. Skills are listed there | F106, F107 | B33, B36, B49, B113 | busy |  |
-| B115 | 4 | Polish all part 4 screens, and the end of part 4: task 3 of the same plan. Skills are listed there | none | B74, B100-B114 | todo | From B103: "Save as CSV…", "Copy as table", "Try again", the working days menu and the new look of the copied picture are not tried in the running app yet |
+| B115 | 4 | Polish all part 4 screens, and the end of part 4: task 3 of the same plan. Skills are listed there | none | B74, B100-B114 | todo | From B103: "Save as CSV…", "Copy as table", "Try again", the working days menu and the new look of the copied picture are not tried in the running app yet. From B107: after a work item that you open from the insights closes, the keyboard goes to the board and not back to its row, and a work item that comes back after the insights has lost its "Back" and scroll position. The fixes after its second review are not looked at in the running app yet |
 | B200 | 5 | Rows, dates and tabs of a space: task 1 of [views of a space](superpowers/plans/2026-12-24-30-views-of-a-space.md) | part of F015, F109-F114 | B71 | done |  |
 | B201 | 5 | Space summary: task 2 of the same plan. Skills are listed there | F015 | B74, B100, B202 | done | base B202 (merged) |
 | B202 | 5 | List: task 3 of the same plan. Skills are listed there | F109, part of F200 | B29, B58, B60, B200 | done |  |
@@ -109,6 +109,6 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B212 | 5 | A plan on screen: task 3 of the same plan. Skills are listed there | part of F114, F115 | B32, B208, B210 | done |  |
 | B213 | 5 | Teams, capacity and schedule on screen: task 5 of the same plan. Skills are listed there | F115 | B211, B212 | todo | |
 | B214 | 5 | Program board: task 6 of the same plan. Skills are listed there | F116 | B211, B212 | todo | |
-| B215 | 5 | Overview, calendar, dependencies and releases of a plan: task 7 of the same plan. Skills are listed there | F114, F202 | B53, B201, B204, B211, B212 | todo | |
+| B215 | 5 | Overview, calendar, dependencies and releases of a plan: task 7 of the same plan. Skills are listed there | F114, F202 | B53, B201, B204, B211, B212 | busy |  |
 | B216 | 5 | Polish all part 5 screens, and the end of part 5: task 8 of the same plan. Skills are listed there | none | B56, B200-B205, B207-B215, B217 | todo | |
 | B217 | 5 | Views, filters and export of a plan: task 4 of the same plan. Skills are listed there | F200, F201, part of F114 | B209, B212 | todo | |
