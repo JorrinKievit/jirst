@@ -20,7 +20,7 @@ const LIMIT: u64 = 200 * 1024 * 1024;
 const LARGEST: usize = 50 * 1024 * 1024;
 
 /// The layout this version reads and writes. A file with another one starts again.
-const LAYOUT: i64 = 1;
+const LAYOUT: i64 = 2;
 /// The bytes are on their own, because marking a file as used writes its whole row again.
 const TABLES: &str = "
     CREATE TABLE file (id INTEGER PRIMARY KEY, attachment TEXT NOT NULL,
@@ -28,6 +28,10 @@ const TABLES: &str = "
         UNIQUE (attachment, thumbnail));
     CREATE INDEX file_used ON file (used);
     CREATE TABLE content (id INTEGER PRIMARY KEY, bytes BLOB NOT NULL);";
+/// Files that Jira doesn't have yet. The ids are random. Counted ones would start again with a new
+/// file database, and then an edit from before that would send the bytes of another file.
+const OUTGOING: &str = "
+    CREATE TABLE outgoing (id INTEGER PRIMARY KEY, bytes BLOB NOT NULL);";
 
 /// Windows allows 255 characters in a name and Linux 255 bytes, but Office wants a short path.
 const LONGEST_NAME: usize = 150;
@@ -272,6 +276,56 @@ impl Files {
         }
     }
 
+    /// Keeps the bytes of a file until Jira has it, for [`FileFrom::Kept`](crate::edits::FileFrom).
+    /// Nothing makes room for others here.
+    pub fn keep(&mut self, bytes: &[u8]) -> Result<i64, StoreError> {
+        match self.keep_once(bytes) {
+            Err(error) if is_damage(&error) => {
+                self.start_again()?;
+                self.keep_once(bytes)
+            }
+            done => done,
+        }
+    }
+
+    fn keep_once(&mut self, bytes: &[u8]) -> Result<i64, StoreError> {
+        let random = getrandom::u64().map_err(|_| StoreError::Damaged)?;
+        let id = (random >> 1) as i64;
+        // Nobody else may have these, so a power cut right after this mustn't undo it.
+        self.db.execute_batch("PRAGMA synchronous = FULL;")?;
+        let sql = "INSERT INTO outgoing (id, bytes) VALUES (?1, ?2)";
+        let kept = self.db.execute(sql, params![id, bytes]);
+        self.db.execute_batch("PRAGMA synchronous = NORMAL;")?;
+        kept?;
+        Ok(id)
+    }
+
+    /// The bytes that [`Files::keep`] got.
+    pub fn kept(&mut self, id: i64) -> Result<Option<Vec<u8>>, StoreError> {
+        let sql = "SELECT bytes FROM outgoing WHERE id = ?1";
+        let bytes = self.db.query_row(sql, [id], |row| row.get(0)).optional();
+        match bytes.map_err(StoreError::from) {
+            Err(error) if is_damage(&error) => {
+                self.start_again()?;
+                Ok(None)
+            }
+            bytes => bytes,
+        }
+    }
+
+    /// Removes the kept files that this says yes to.
+    pub(crate) fn let_go(&mut self, is_done: impl Fn(i64) -> bool) -> Result<(), StoreError> {
+        let mut query = self.db.prepare("SELECT id FROM outgoing")?;
+        let ids = query.query_map([], |row| row.get(0))?;
+        let ids: Vec<i64> = ids.collect::<rusqlite::Result<_>>()?;
+        drop(query);
+        for id in ids.into_iter().filter(|id| is_done(*id)) {
+            self.db
+                .execute("DELETE FROM outgoing WHERE id = ?1", [id])?;
+        }
+        Ok(())
+    }
+
     fn start_again(&mut self) -> Result<(), StoreError> {
         // Closes the file, because Windows doesn't delete one that is open.
         self.db = Connection::open_in_memory()?;
@@ -344,7 +398,7 @@ fn is_damage(error: &StoreError) -> bool {
     }
 }
 
-/// Everything in it can be fetched again.
+/// Almost everything in it can be fetched again. An upload whose bytes are gone says so.
 fn start_again(path: &Path, key: &DbKey) -> Result<Connection, StoreError> {
     delete_copy(path).map_err(|_| StoreError::WrongKey)?;
     connect(path, key)
@@ -364,6 +418,11 @@ fn connect(path: &Path, key: &DbKey) -> Result<Connection, StoreError> {
     match layout(&change)? {
         0 => {
             change.execute_batch(TABLES)?;
+            change.execute_batch(OUTGOING)?;
+            change.pragma_update(None, "user_version", LAYOUT)?;
+        }
+        1 => {
+            change.execute_batch(OUTGOING)?;
             change.pragma_update(None, "user_version", LAYOUT)?;
         }
         LAYOUT => {}
@@ -534,6 +593,32 @@ mod tests {
         files.put("5", false, &vec![0; LARGEST + 1]).unwrap();
         assert_eq!(files.get("5", false).unwrap(), None);
         assert!(files.get("1", false).unwrap().is_some());
+    }
+
+    #[test]
+    fn files_with_layout_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session(&dir);
+        let db = session.db_key.connect(&session.files_path()).unwrap();
+        db.execute_batch(TABLES).unwrap();
+        db.execute_batch(
+            "INSERT INTO file VALUES (1, 'a', 0, 1, 1); INSERT INTO content VALUES (1, x'07');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(db);
+        for _ in 0..2 {
+            let mut files = Files::open(&session).unwrap();
+            assert_eq!(files.get("a", false).unwrap(), Some(vec![7]));
+            let id = files.keep(&[8]).unwrap();
+            assert_eq!(files.kept(id).unwrap(), Some(vec![8]));
+        }
+        // An id never comes back for another file, also when the file database starts again.
+        let mut files = Files::open(&session).unwrap();
+        let old = files.keep(&[8]).unwrap();
+        files.start_again().unwrap();
+        assert_ne!(files.keep(&[9]).unwrap(), old);
+        assert_eq!(files.kept(old).unwrap(), None);
     }
 
     #[test]

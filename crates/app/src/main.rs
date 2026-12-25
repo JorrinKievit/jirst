@@ -47,7 +47,7 @@ use gpui_kit::{
 use jirst_core::{
     api::Client,
     edits::EditState,
-    files,
+    files::{self, Files},
     model::Credentials,
     session::{self, Keychain, Secrets, Session, SessionError},
     store::{Store, StoreError},
@@ -84,7 +84,8 @@ impl Services {
             start_sync: Arc::new(|session, events| {
                 let store = Store::open(&session.db_path, &session.db_key)?;
                 let client = Client::new(session.credentials.clone());
-                let syncer = Syncer::new(client, store, session.account.clone(), events);
+                let syncer = Syncer::new(client, store, session.account.clone(), events)
+                    .with_files(Files::open(session)?)?;
                 Ok(Some(SyncHandle::start(syncer)))
             }),
         }

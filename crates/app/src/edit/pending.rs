@@ -94,7 +94,9 @@ pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> 
         | Change::LogTime(_)
         | Change::Watch { .. }
         | Change::Vote { .. }
-        | Change::Share { .. } => return None,
+        | Change::Share { .. }
+        | Change::AddFile { .. }
+        | Change::RemoveFile { .. } => return None,
     })
 }
 
@@ -137,6 +139,8 @@ fn refused_title(edit: &Edit) -> String {
         Change::Watch { .. } => format!("The watchers of {key} aren't changed"),
         Change::Vote { .. } => format!("The vote for {key} isn't changed"),
         Change::Share { .. } => format!("{key} isn't shared"),
+        Change::AddFile { name, .. } => format!("{name} isn't attached to {key}"),
+        Change::RemoveFile { name, .. } => format!("{name} isn't deleted from {key}"),
     }
 }
 

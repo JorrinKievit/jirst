@@ -12,6 +12,8 @@
 //! That space is company-managed. Delete them afterwards.
 //!
 //! With `JIRST_REST=1` it only makes and removes links, logged time, watchers, votes and shares.
+//! With `JIRST_FILES=B43` it only sends files and pictures: to the first work item, to a new one in
+//! its space with that label, and to the second one, which can be in another space.
 
 use std::{
     env,
@@ -28,10 +30,12 @@ use jirst_core::{
     adf::from_markdown,
     api::Client,
     edits::{
-        Change, Left, LinkEnd, NewItem, Person, Place, StatusRef, Step, TimeEntry, Transition,
-        new_id, new_key,
+        Change, EditState, FileFrom, Left, LinkEnd, NewItem, Person, Place, StatusRef, Step,
+        TimeEntry, Transition, bring_along, new_id, new_key, new_mark,
     },
+    files::Files,
     model::{Credentials, RefKind, Token, WorkItem},
+    session::Session,
     site::SiteUrl,
     store::{DbKey, Store},
     sync::{Syncer, choose_spaces},
@@ -74,7 +78,7 @@ fn main() -> Result<(), Any> {
         email: env::var("JIRST_EMAIL")?,
         token: Token::new(fs::read_to_string(env::var("JIRST_TOKEN_FILE")?)?),
     };
-    let client = Client::new(credentials);
+    let client = Client::new(credentials.clone());
     let account = client.myself()?;
     let me = Person {
         id: account.account_id.clone(),
@@ -88,9 +92,17 @@ fn main() -> Result<(), Any> {
     let mut syncer = Syncer::new(
         client.clone(),
         Store::open(&path, &db_key)?,
-        account,
+        account.clone(),
         events,
     );
+    let session = Session {
+        credentials,
+        account,
+        db_path: path.clone(),
+        db_key: db_key.clone(),
+    };
+    syncer = syncer.with_files(Files::open(&session)?)?;
+    let mut files = Files::open(&session)?;
     let mut app = Store::open(&path, &db_key)?;
     syncer.refresh_references()?;
     choose_spaces(&mut app, &spaces)?;
@@ -105,13 +117,15 @@ fn main() -> Result<(), Any> {
         key,
         id,
     };
-    let label = env::var("JIRST_NEW").ok();
+    let label = env::var("JIRST_NEW").or(env::var("JIRST_FILES")).ok();
     let is_rest = env::var("JIRST_REST").is_ok();
     let mut result = match &label {
+        Some(label) if env::var("JIRST_FILES").is_ok() => run.files(label, other, &mut files),
         Some(label) => run.new_ones(label),
         None if is_rest => run.rest(&me, &[other, commented_id]),
         None => run.all(me, other),
     };
+    drop(files);
     if result.is_ok() && label.is_none() && !is_rest {
         (run.id, run.key) = (commented_id, commented.into());
         result = run.comments();
@@ -360,6 +374,140 @@ impl Run {
         Ok(())
     }
 
+    fn files(&mut self, label: &str, other: u64, files: &mut Files) -> Result<(), Any> {
+        let mut add = |name: &str, bytes: &[u8], mark: Option<&str>| {
+            Ok::<_, Any>(Change::AddFile {
+                name: name.into(),
+                size: bytes.len() as u64,
+                from: FileFrom::Kept(files.keep(bytes)?),
+                mark: mark.map(String::from),
+            })
+        };
+        let before = self.file_count(self.id)?;
+        // It has looked by the time this returns, so only the upload itself loses its answer.
+        self.add(add("answer lost é, 日本;x?.txt", b"hello", None)?)?;
+        self.syncer.send_edits(Utc::now())?;
+        LOSE_ANSWERS.store(true, Ordering::Relaxed);
+        self.wait_for_files(0);
+        LOSE_ANSWERS.store(false, Ordering::Relaxed);
+        println!("answer of an upload lost:");
+        self.states();
+        self.wait_for_files(10);
+        println!("  files more: {}", self.file_count(self.id)? - before);
+
+        let before = self.file_count(self.id)?;
+        let large: Vec<u8> = (0..30_u32 << 20).map(|at| ((at * 31) >> 3) as u8).collect();
+        self.add(add("cut off.bin", &large, None)?)?;
+        self.syncer.send_edits(Utc::now())?;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        OFFLINE.store(true, Ordering::Relaxed);
+        self.wait_for_files(0);
+        println!("30 MB, cut off halfway:");
+        self.states();
+        OFFLINE.store(false, Ordering::Relaxed);
+        println!("  files more: {}", self.file_count(self.id)? - before);
+        let start = Instant::now();
+        self.wait_for_files(130);
+        println!("  sent again in {} ms", start.elapsed().as_millis());
+        println!("  files more: {}", self.file_count(self.id)? - before);
+
+        let marks = [new_mark(), new_mark(), new_mark()];
+        let shot = |at: usize, name: &str| {
+            let id = format!("jirst:{}", marks[at]);
+            json!({"type": "mediaSingle", "attrs": {"layout": "center"}, "content": [{
+                "type": "media",
+                "attrs": {"type": "file", "id": id, "collection": "", "alt": name,
+                    "width": 1, "height": 1},
+            }]})
+        };
+        let text = |content: Vec<Value>| json!({"type": "doc", "version": 1, "content": content});
+        let step = |item, change| Step {
+            item,
+            change,
+            after: Vec::new(),
+        };
+        let body = text(vec![shot(0, "one.png"), shot(1, "two.png")]);
+        let steps = vec![
+            step(self.id, Change::AddComment { body }),
+            step(self.id, add("one.png", PIXEL, Some(&marks[0]))?),
+            step(self.id, add("two.png", PIXEL, Some(&marks[1]))?),
+        ];
+        self.app.add_chain(steps, Utc::now())?;
+        self.wait_for_files(0);
+        println!("a comment with two pictures:");
+        self.states();
+        let comment = self.jira_comments()?.pop().ok_or("no comment")?;
+        println!("  pictures in Jira: {}", pictures(&comment["body"]));
+
+        let mut new = self.new_one(label, "with a picture")?;
+        let description = text(vec![shot(2, "three.png")]);
+        new.fields.insert("description".into(), description);
+        let id = new_id();
+        let steps = vec![
+            step(id, Change::Create(new)),
+            step(id, add("three.png", PIXEL, Some(&marks[2]))?),
+        ];
+        self.app.add_chain(steps, Utc::now())?;
+        self.wait_for_files(0);
+        println!("a new work item with a picture:");
+        self.states();
+        let made = self.app.work_items()?.into_iter().map(|item| item.id).max();
+        let made = self.in_jira(made.ok_or("nothing made")?)?;
+        println!("  pictures in Jira: {}", pictures(&made["description"]));
+
+        let file = &made["attachment"][0];
+        let file = file["id"].as_str().zip(file["filename"].as_str());
+        let file = file.map(|(id, name)| (id.into(), name.into()));
+        let (description, mut changes) = bring_along(&made["description"], &[file]);
+        changes.push(Change::Field {
+            field: "description".into(),
+            name: "Description".into(),
+            from: self.in_jira(other)?["description"].clone(),
+            to: description,
+        });
+        let steps = changes.into_iter().map(|change| step(other, change));
+        self.app.add_chain(steps.collect(), Utc::now())?;
+        self.wait_for_files(0);
+        println!("a description brought along to another space:");
+        self.states();
+        let there = self.in_jira(other)?;
+        println!("  pictures in Jira: {}", pictures(&there["description"]));
+
+        let all = self.in_jira(self.id)?["attachment"].take();
+        let before = self.file_count(self.id)?;
+        for file in all.as_array().into_iter().flatten().take(2) {
+            self.add(Change::RemoveFile {
+                id: file["id"].as_str().ok_or("no id")?.into(),
+                name: String::new(),
+            })?;
+        }
+        self.send("two files deleted", 0)?;
+        println!("  files less: {}", before - self.file_count(self.id)?);
+        Ok(())
+    }
+
+    fn file_count(&self, id: u64) -> Result<usize, Any> {
+        let files = &self.in_jira(id)?["attachment"];
+        Ok(files.as_array().map_or(0, Vec::len))
+    }
+
+    /// Sends as if this many seconds passed, until no file is on its way or can go.
+    fn wait_for_files(&mut self, seconds: i64) {
+        let start = Instant::now();
+        loop {
+            let now = Utc::now() + TimeDelta::seconds(seconds);
+            if let Err(error) = self.syncer.send_edits(now) {
+                println!("  sync says '{error}'");
+            }
+            let is_going = |state: &EditState| matches!(state, EditState::Sending);
+            let mut edits = self.app.edits().into_iter().flatten();
+            if !edits.any(|edit| is_going(&edit.state)) || start.elapsed().as_secs() > 90 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
     fn new_one(&self, label: &str, summary: &str) -> Result<NewItem, Any> {
         let like = self.app.work_item_in_jira(self.id)?.ok_or("gone")?.fields;
         let fields = json!({"summary": format!("{label} {summary}"), "labels": [label]});
@@ -587,6 +735,20 @@ fn entry(minutes: i64, note: Option<Value>, left: Left) -> TimeEntry {
     }
 }
 
+/// A picture of one pixel.
+const PIXEL: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+    0x42, 0x60, 0x82,
+];
+
+/// How many real pictures a text has.
+fn pictures(text: &Value) -> usize {
+    text.to_string().matches("\"type\":\"media\"").count()
+}
+
 /// Passes on one connection, unless it has to go wrong.
 fn tunnel(mut client: TcpStream) -> Option<()> {
     if OFFLINE.load(Ordering::Relaxed) {
@@ -603,8 +765,13 @@ fn tunnel(mut client: TcpStream) -> Option<()> {
     client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").ok()?;
     let (mut from, mut to) = (client.try_clone().ok()?, site.try_clone().ok()?);
     std::thread::spawn(move || {
-        let _ = std::io::copy(&mut from, &mut to);
+        let mut buffer = [0; 16 * 1024];
+        while let Ok(read @ 1..) = from.read(&mut buffer)
+            && !OFFLINE.load(Ordering::Relaxed)
+            && to.write_all(&buffer[..read]).is_ok()
+        {}
         let _ = to.shutdown(Shutdown::Both);
+        let _ = from.shutdown(Shutdown::Both);
     });
     let mut buffer = [0; 16 * 1024];
     loop {

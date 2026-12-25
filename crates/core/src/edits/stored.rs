@@ -11,7 +11,7 @@ use super::{
     Change, Edit, EditError, EditState, Person, Step, Transition, apply,
     create::{self, create_of},
     fields::{self, ORIGINAL, REMAINING},
-    is_new, links, new_key, time,
+    files, is_new, links, new_key, time,
 };
 use crate::{
     api::Moves,
@@ -40,7 +40,7 @@ pub(super) const CHANGE_FAILED: &str = "The change before this one didn't go thr
 const SELECT: &str = "SELECT edit.id, item, ifnull(work_item.key, edit.key),
         ifnull(iif(json_valid(fields), json_extract(fields, '$.summary'), NULL), summary), change, state, made, may_have_arrived,
         tries, first_try, last_try, next_try, marker,
-        (SELECT json_group_array(waits_for) FROM edit_after WHERE edit_after.edit = edit.id)
+        (SELECT json_group_array(waits_for) FROM edit_after WHERE edit_after.edit = edit.id), there
     FROM edit LEFT JOIN work_item ON work_item.id = item";
 
 impl Store {
@@ -87,7 +87,9 @@ impl Store {
         // Jira has that one.
         let is_done = first.state == EditState::Sent;
         let after = if is_done { &[][..] } else { &[id] };
+        let is_rich = change.is_rich();
         add(&saving, first.item, change, now, after)?;
+        files::follow_pictures(&saving, first.item, is_rich)?;
         refresh_facts(&saving, first.item)?;
         if is_in_circle(&saving, first.item)? {
             return Err(EditError::Circle);
@@ -101,6 +103,7 @@ impl Store {
         let saving = self.change()?;
         let mut ids: Vec<Option<i64>> = Vec::with_capacity(steps.len());
         let mut items = Vec::new();
+        let mut rich = HashSet::new();
         for step in steps {
             let mut after = Vec::new();
             for at in step.after {
@@ -109,9 +112,13 @@ impl Store {
             if !items.contains(&step.item) {
                 items.push(step.item);
             }
+            if step.change.is_rich() {
+                rich.insert(step.item);
+            }
             ids.push(add(&saving, step.item, step.change, now, &after)?);
         }
         for item in &items {
+            files::follow_pictures(&saving, *item, rich.contains(item))?;
             refresh_facts(&saving, *item)?;
         }
         for item in items {
@@ -139,12 +146,14 @@ impl Store {
         match edit.state {
             EditState::Sending | EditState::Sent => return Ok(false),
             _ if edit.is_create() => create::discard(&saving, edit.item)?,
+            _ if edit.change.is_file() => files::take_back(&saving, &edit)?,
             // What waited for it can go.
             EditState::Unsure => {}
             _ => drop(undo(&saving, &edit)?),
         }
         delete(&saving, id)?;
         follow_time_left(&saving, left)?;
+        files::follow_pictures(&saving, edit.item, edit.change.is_rich())?;
         refresh_facts(&saving, edit.item)?;
         // Without this choice of a parent, two new ones would be below each other.
         if is_in_circle(&saving, edit.item)? {
@@ -170,7 +179,17 @@ impl Store {
             EditState::Refused { .. } => {
                 // On its own from now on, unless what it waited for goes again and takes it along.
                 let failed = failed_among(&saving, &edit.after)?;
-                edit.after.retain(|id| !failed.contains(id));
+                // It can't go without the files of its pictures, so those go again too.
+                for failed in failed {
+                    match read_edit(&saving, failed)?.filter(|it| it.change.is_file()) {
+                        Some(mut file) => {
+                            (file.tries, file.next_try) = (0, None);
+                            go_again(&saving, &mut file)?;
+                            refresh_facts(&saving, file.item)?;
+                        }
+                        None => edit.after.retain(|id| *id != failed),
+                    }
+                }
                 set_after(&saving, id, &edit.after)?;
                 go_again(&saving, &mut edit)?;
             }
@@ -180,10 +199,12 @@ impl Store {
             (form, &mut edit.change)
         {
             *form = Some(new);
+            files::fill_in_change(&saving, &mut edit.change)?;
         }
         (edit.tries, edit.next_try) = (0, None);
         write(&saving, &edit)?;
         follow_time_left(&saving, left)?;
+        files::follow_pictures(&saving, edit.item, false)?;
         refresh_facts(&saving, edit.item)?;
         if is_in_circle(&saving, edit.item)? {
             return Err(EditError::Circle);
@@ -277,6 +298,7 @@ impl Store {
                 return Ok(());
             }
         };
+        let body = files::fill_in_draft(&self.db, body)?;
         let sql = "INSERT OR REPLACE INTO draft (item, place, format, body)
                    VALUES (?1, ?2, ?3, ?4)";
         self.db.execute(sql, params![item, place, format, body])?;
@@ -296,7 +318,15 @@ impl Store {
         // Work items with a place that waits for something. The places of others don't,
         // unless they are next to one of these.
         let mut unplaced = HashSet::new();
-        for edit in self.edits()? {
+        let edits = self.edits()?;
+        // While Jira can have one, another file with that name would be taken for it.
+        let unclear: HashSet<_> = edits
+            .iter()
+            .filter(|it| it.change.is_file() && it.may_have_arrived && !it.is_refused())
+            .filter(|it| it.state != EditState::Sent)
+            .map(Edit::subject)
+            .collect();
+        for edit in edits {
             let is_rank = matches!(edit.change, Change::Rank { .. });
             match &edit.state {
                 EditState::Refused { .. } | EditState::Unsure => continue,
@@ -311,11 +341,18 @@ impl Store {
                 EditState::Waiting if !edit.after.is_empty() => {
                     match is_rank {
                         true => unplaced.insert(edit.item),
+                        // The unclear one goes first, or both would wait for each other.
+                        false if unclear.contains(&edit.subject()) => false,
                         false => held_up.insert(edit.queue()),
                     };
                     continue;
                 }
                 EditState::Waiting if held_up.contains(&edit.queue()) => continue,
+                EditState::Waiting
+                    if !edit.may_have_arrived && unclear.contains(&edit.subject()) =>
+                {
+                    continue;
+                }
                 // Jira has it, so the later ones can go.
                 EditState::Sent => {}
                 EditState::Waiting => {}
@@ -350,10 +387,11 @@ impl Store {
     /// Marks an edit as being sent, so nobody changes it any more. `None` when the person was
     /// faster and took it back.
     pub(super) fn claim_edit(&mut self, id: i64) -> Result<Option<Edit>, StoreError> {
-        self.on_edit(id, |_, edit| {
+        self.on_edit(id, |saving, edit| {
             // Someone can have given a new work item another parent just now.
             let waits = edit.state == EditState::Waiting && edit.after.is_empty();
             if waits {
+                files::without_marks(saving, &mut edit.change)?;
                 edit.state = EditState::Sending;
             }
             Ok(waits.then(|| edit.clone()))
@@ -520,6 +558,10 @@ impl Store {
     pub(crate) fn release_edits(&mut self) -> Result<(), StoreError> {
         for edit in self.edits()? {
             if edit.state == EditState::Sending {
+                if edit.change.is_file() && edit.may_have_arrived {
+                    // The last bytes can have gone out just now, long after that try began.
+                    self.tried_edit(edit.id, true, Utc::now())?;
+                }
                 self.put_back_edit(edit.id, None)?;
             }
         }
@@ -604,10 +646,24 @@ fn start_from_copy(
 pub(super) fn add(
     saving: &Transaction,
     item: u64,
-    change: Change,
+    mut change: Change,
     now: DateTime<Utc>,
     after: &[i64],
 ) -> Result<Option<i64>, EditError> {
+    files::fill_in_change(saving, &mut change)?;
+    if let Some(done) = files::prepare(saving, item, &mut change)? {
+        return Ok(done);
+    }
+    if let Change::Create(new) = &mut change {
+        // Jira can take its texts only without the pictures. They follow as edits.
+        let later = files::take_out(new);
+        if !later.is_empty() {
+            let new = new.clone();
+            let id = add(saving, item, change, now, after)?;
+            create::add_later(saving, item, &new, later, now)?;
+            return Ok(id);
+        }
+    }
     let mut news = change.names();
     news.extend((!matches!(change, Change::Create(_))).then_some(item));
     news.retain(|id| is_new(*id));
@@ -843,6 +899,7 @@ fn blank(item: u64, key: String, summary: String, change: Change, now: DateTime<
         may_have_arrived: false,
         next_try: None,
         after: Vec::new(),
+        there: None,
         tries: 0,
         first_try: None,
         last_try: None,
@@ -921,7 +978,7 @@ fn replace(
         if is_undone || is_for_other {
             next.after.retain(|id| *id != old.id);
             set_after(saving, next.id, &next.after)?;
-            fail(saving, next, reason_behind(old))?;
+            fail(saving, next, &reason_behind(old))?;
         }
     }
     if is_undone {
@@ -998,7 +1055,7 @@ pub(super) fn undo(saving: &Transaction, edit: &Edit) -> Result<Vec<String>, Sto
     }
     let mut keys = Vec::new();
     for next in waiting_for(saving, edit.id)? {
-        keys.extend(fail(saving, next, reason_behind(edit))?);
+        keys.extend(fail(saving, next, &reason_behind(edit))?);
     }
     Ok(keys)
 }
@@ -1028,15 +1085,16 @@ pub(super) fn fail(
     Ok(keys)
 }
 
-fn reason_behind(edit: &Edit) -> &'static str {
-    match edit.change {
-        Change::Status { .. } | Change::Action { .. } => MOVE_FAILED,
-        _ => CHANGE_FAILED,
+pub(super) fn reason_behind(edit: &Edit) -> String {
+    match &edit.change {
+        Change::Status { .. } | Change::Action { .. } => MOVE_FAILED.into(),
+        Change::AddFile { name, .. } => format!("Jira doesn't have {name}"),
+        _ => CHANGE_FAILED.into(),
     }
 }
 
 /// Lets a refused edit wait again, from the value of now, with what was refused because of it.
-fn go_again(saving: &Transaction, edit: &mut Edit) -> Result<(), EditError> {
+pub(super) fn go_again(saving: &Transaction, edit: &mut Edit) -> Result<(), EditError> {
     edit.state = EditState::Waiting;
     if let Some(now) = value_before(saving, edit)? {
         edit.change.set_from(&now);
@@ -1151,7 +1209,9 @@ pub(super) fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<V
         | Change::LogTime(_)
         | Change::Watch { .. }
         | Change::Vote { .. }
-        | Change::Share { .. } => None,
+        | Change::Share { .. }
+        | Change::AddFile { .. }
+        | Change::RemoveFile { .. } => None,
     })
 }
 
@@ -1205,7 +1265,7 @@ pub(super) fn creates(db: &Connection, ids: &[i64]) -> Result<Vec<i64>, StoreErr
 
 /// Which of these edits are refused. A new work item isn't one, because what waits for it goes on
 /// waiting.
-fn failed_among(db: &Connection, ids: &[i64]) -> Result<Vec<i64>, StoreError> {
+pub(super) fn failed_among(db: &Connection, ids: &[i64]) -> Result<Vec<i64>, StoreError> {
     those(db, ids, |edit| edit.is_refused() && !edit.is_create())
 }
 
@@ -1281,6 +1341,10 @@ fn read(row: &Row) -> Result<Edit, StoreError> {
         next_try: time(11)?,
         marker: row.get(12)?,
         after: from_json(&row.get::<_, String>(13)?)?,
+        there: row
+            .get::<_, Option<String>>(14)?
+            .map(|there| from_json(&there))
+            .transpose()?,
     })
 }
 

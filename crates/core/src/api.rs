@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt,
+    io::Read,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -11,7 +12,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use chrono::DateTime;
 use serde_json::{Value, json};
 use ureq::{
-    Agent, Body, Timeout,
+    Agent, Body, SendBody, Timeout,
     config::Config,
     http::{Method, Request, Response, Uri},
     unversioned::{
@@ -21,7 +22,7 @@ use ureq::{
 };
 
 use crate::board::{StatusChange, time_in_column::read_changes};
-use crate::edits::Transition;
+use crate::edits::{Transition, new_mark};
 use crate::model::{Account, Credentials, RefKind, Reference, WorkItem};
 use crate::query::JqlWords;
 
@@ -33,10 +34,16 @@ const VERSION_PARTS: &str = "driver,approvers";
 const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 /// A page of 100 work items with long descriptions can be tens of megabytes.
 const MAX_ANSWER: u64 = 512 * 1024 * 1024;
+/// An answer that sends us to another address has almost nothing in it.
+const MAX_ADDRESS: u64 = 1024 * 1024;
 /// The largest attachment that Jirst fetches.
 const MAX_FILE: u64 = 100 * 1024 * 1024;
 /// How long a file can take. The usual minute is too short for a large one on a slow line.
 const FILE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// How long an upload goes on while no bytes go out.
+const QUIET: Duration = Duration::from_secs(60);
+/// How long Jira can take to answer after the last bytes. The system still has some of those then.
+const UPLOAD_ANSWER: Duration = Duration::from_secs(5 * 60);
 /// The most work items Jira gives in one bulk fetch.
 pub(crate) const BATCH: usize = 100;
 /// The most work items whose changes Jira gives in one bulk fetch, and the most changes per page.
@@ -120,6 +127,7 @@ pub struct Client {
     authorization: String,
     /// All copies of a client have the same.
     shared: Arc<Shared>,
+    quiet: Duration,
 }
 
 impl Client {
@@ -152,7 +160,24 @@ impl Client {
             base: site.to_string(),
             authorization: format!("Basic {login}"),
             shared: Arc::default(),
+            quiet: QUIET,
         }
+    }
+
+    /// With this limit in place of a minute, for a whole request and for an upload without bytes.
+    #[cfg(test)]
+    pub(crate) fn in_a_hurry(mut self, limit: Duration) -> Client {
+        self.agent = Agent::with_parts(
+            Agent::config_builder()
+                .max_redirects(0)
+                .http_status_as_error(false)
+                .timeout_global(Some(limit))
+                .build(),
+            Connecting(DefaultConnector::default()),
+            Connecting(DefaultResolver::default()),
+        );
+        self.quiet = limit;
+        self
     }
 
     /// Asks again at once, although Jira wanted us to wait.
@@ -596,6 +621,75 @@ impl Client {
             .map_err(reading_error)
     }
 
+    /// Adds a file to a work item, and gives the list with it as Jira has it. `bytes` has to give
+    /// exactly `size` of them. Takes as long as it needs, while bytes go out.
+    pub(crate) fn upload(
+        &self,
+        item: u64,
+        name: &str,
+        size: u64,
+        bytes: &mut dyn Read,
+    ) -> Result<Value, Failed> {
+        // Random, because the file can hold any text.
+        let line = format!("jirst-{}", new_mark());
+        // Jira finds out by itself what kind of file it is.
+        let head = format!(
+            "--{line}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
+        );
+        let tail = format!("\r\n--{line}--\r\n");
+        let length = head.len() as u64 + size + tail.len() as u64;
+        let mut body = head.as_bytes().chain(bytes).chain(tail.as_bytes());
+        let request = self
+            .agent
+            .post(format!("{}/rest/api/3/issue/{item}/attachments", self.base))
+            .header("Authorization", &self.authorization)
+            .header("Accept", "application/json")
+            .header("X-Atlassian-Token", "no-check")
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={line}"),
+            )
+            .header("Content-Length", length)
+            .config()
+            .timeout_global(None)
+            .timeout_per_write(Some(self.quiet))
+            .timeout_recv_response(Some(UPLOAD_ANSWER))
+            .build();
+        let answer = self.ask(|| request.send(SendBody::from_reader(&mut body)))?;
+        serde_json::from_slice(&answer).map_err(|_| Failed {
+            fields: Vec::new(),
+            error: ApiError::Unexpected("not JSON".into()),
+            may_have_arrived: true,
+        })
+    }
+
+    /// The id that Atlassian's media store has for an attachment, for a picture in a text. Jira
+    /// tells it only in the address that it sends us to, and nobody promises what that looks like.
+    /// So this doesn't go there, and gives `None` when it can't read it.
+    pub(crate) fn media_id(&self, attachment: &str) -> Result<Option<String>, ApiError> {
+        let path = format!("/rest/api/3/attachment/content/{attachment}");
+        let request = self
+            .agent
+            .get(format!("{}{path}", self.base))
+            .header("Authorization", &self.authorization);
+        let mut media = None;
+        let answer = self.ask_up_to(MAX_ADDRESS, || {
+            let answer = request.call();
+            if let Ok(answer) = &answer {
+                let address = answer.headers().get("Location");
+                media = address.and_then(|it| media_in(it.to_str().ok()?));
+            }
+            answer
+        });
+        match answer.map_err(|failed| failed.error) {
+            Err(error @ (ApiError::SignIn | ApiError::SlowDown { .. } | ApiError::Offline)) => {
+                Err(error)
+            }
+            _ => Ok(media),
+        }
+    }
+
     /// A question that is too long for an address.
     pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
         let request = self
@@ -685,6 +779,16 @@ pub(crate) struct Moves {
     pub item: u64,
     pub status: String,
     pub all: Vec<Transition>,
+}
+
+/// The id in `/file/<id>/binary`, when it looks like one.
+fn media_in(address: &str) -> Option<String> {
+    let path = address.split(['?', '#']).next()?;
+    let id = path.split_once("/file/")?.1.split('/').next()?;
+    let parts: Vec<&str> = id.split('-').collect();
+    let is_hex = |part: &&str| part.bytes().all(|c| c.is_ascii_hexdigit());
+    let lengths: Vec<usize> = parts.iter().map(|part| part.len()).collect();
+    (lengths == [8, 4, 4, 4, 12] && parts.iter().all(is_hex)).then(|| id.into())
 }
 
 fn reading_error(failed: Failed) -> ApiError {

@@ -1,9 +1,6 @@
 //! The part of sync that sends pending edits. Only this changes something in Jira.
 
-use std::{
-    collections::HashSet,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -44,11 +41,13 @@ pub(super) enum Next {
     Stop(EditState),
     /// It isn't there, and Jira can still be working on it.
     LookAgain,
-    /// A new work item is in the local copy as Jira has it.
+    /// A new work item is in the local copy as Jira has it, or a file is here and waits again.
     Done,
+    /// A file goes out on a thread of its own.
+    OnItsWay,
 }
 
-fn refuse(reason: impl Into<String>) -> Next {
+pub(super) fn refuse(reason: impl Into<String>) -> Next {
     let reason = reason.into();
     Next::Stop(EditState::Refused { reason })
 }
@@ -56,7 +55,8 @@ fn refuse(reason: impl Into<String>) -> Next {
 impl Syncer {
     /// How long until an edit can go. `None` when none waits for a time.
     pub(crate) fn edits_due(&self, now: DateTime<Utc>) -> Option<Duration> {
-        let (edit, soonest) = self.store.next_edit(now, &HashSet::new()).ok()?;
+        let in_line = self.files_in_line().ok()?;
+        let (edit, soonest) = self.store.next_edit(now, &in_line).ok()?;
         if edit.is_some() {
             return Some(Duration::ZERO);
         }
@@ -81,12 +81,15 @@ impl Syncer {
     ) -> Result<(), SyncError> {
         let now = || start + TimeDelta::from_std(began.elapsed()).unwrap_or_default();
         self.more_to_send = false;
-        let mut tried = HashSet::new();
+        self.finish_upload(&now)?;
+        let mut tried = self.files_in_line()?;
+        let mut is_first = true;
         while let (Some(edit), _) = self.store.next_edit(now(), &tried)? {
             self.check_stop()?;
             // At least one goes each time, however slow this computer is.
-            let is_first = tried.is_empty() && sent_before.is_zero();
-            if !is_first && sent_before + began.elapsed() >= self.send_at_most {
+            let may_wait = !is_first || !sent_before.is_zero();
+            is_first = false;
+            if may_wait && sent_before + began.elapsed() >= self.send_at_most {
                 self.more_to_send = true;
                 return Ok(());
             }
@@ -100,6 +103,11 @@ impl Syncer {
             };
             self.tell_about(&edit);
             let result = self.send_one(&mut edit, &now);
+            if self.is_uploading(edit.id) {
+                tried.extend(self.files_in_line()?);
+                self.tell_about(&edit);
+                continue;
+            }
             // Whatever went wrong, it doesn't stay claimed.
             self.store.release_edit(edit.id)?;
             self.tell_about(&edit);
@@ -110,7 +118,7 @@ impl Syncer {
         Ok(())
     }
 
-    fn tell_about(&mut self, edit: &Edit) {
+    pub(super) fn tell_about(&mut self, edit: &Edit) {
         self.send(SyncEvent::WorkItemsChanged { keys: edit.keys() });
     }
 
@@ -120,13 +128,13 @@ impl Syncer {
         edit: &mut Edit,
         now: &impl Fn() -> DateTime<Utc>,
     ) -> Result<bool, SyncError> {
-        let is_new = edit.is_create();
-        let next = match is_new {
-            true => self.create(edit, now),
-            false => self.look(edit, now()),
+        let next = match edit.change {
+            Change::Create(_) => self.create(edit, now),
+            Change::AddFile { .. } => self.send_file(edit, now),
+            _ => self.look(edit, now()),
         };
         let next = next.and_then(|next| match next {
-            Next::Done => Ok(next),
+            Next::Done | Next::OnItsWay => Ok(next),
             Next::Send(method, path, body) => self.write(edit, method, &path, body, now),
             next => {
                 // In a public space, a dead token gives what everyone can see.
@@ -134,12 +142,22 @@ impl Syncer {
                 Ok(next)
             }
         });
+        self.came_of(edit, next, now)
+    }
+
+    /// Saves what came of an edit. Tells whether Jira has it now.
+    pub(super) fn came_of(
+        &mut self,
+        edit: &Edit,
+        next: Result<Next, SyncError>,
+        now: &impl Fn() -> DateTime<Utc>,
+    ) -> Result<bool, SyncError> {
         let error = match next {
             Ok(Next::Arrived | Next::Send(..)) => {
                 self.store.edit_arrived(edit.id)?;
                 return Ok(true);
             }
-            Ok(Next::Done) => return Ok(false),
+            Ok(Next::Done | Next::OnItsWay) => return Ok(false),
             Ok(Next::Stop(state)) => {
                 self.stop(edit, state)?;
                 return Ok(false);
@@ -202,6 +220,12 @@ impl Syncer {
         let answer = match self.client.change(method, path, body.as_ref()) {
             Ok(answer) => answer,
             Err(failed) => {
+                let is_gone = matches!(failed.error, ApiError::Refused { status: 404, .. });
+                if is_gone && matches!(edit.change, Change::RemoveFile { .. }) {
+                    // Someone else was faster.
+                    self.check_sign_in()?;
+                    return Ok(Next::Arrived);
+                }
                 // An earlier try can still arrive, whatever happened to this one.
                 let may_have_arrived = failed.may_have_arrived || edit.may_have_arrived;
                 self.store.tried_edit(edit.id, may_have_arrived, now())?;
@@ -435,7 +459,8 @@ impl Syncer {
                 let path = format!("{path}?boardId={board}");
                 Next::Send(Method::PUT, path, Some(json!({"value": value})))
             }
-            Change::Create(_) => return Err(StoreError::Damaged.into()),
+            Change::RemoveFile { id, .. } => self.look_at_old_file(edit.item, id)?,
+            Change::Create(_) | Change::AddFile { .. } => return Err(StoreError::Damaged.into()),
             // The same link again changes nothing.
             Change::Link {
                 kind,
@@ -633,7 +658,7 @@ impl Syncer {
     }
 
     /// Fetches the version that has the edit in it, and saves it in the place of the edit.
-    fn fetch_sent(&mut self, edit: &Edit, now: DateTime<Utc>) -> Result<(), SyncError> {
+    pub(super) fn fetch_sent(&mut self, edit: &Edit, now: DateTime<Utc>) -> Result<(), SyncError> {
         let result = self.finish(edit);
         if or_stop(result)?.is_some() {
             self.check_sign_in()?;
@@ -669,8 +694,13 @@ impl Syncer {
             // The edit can have hidden it from us. A dead token looks the same.
             None => self.check_sign_in()?,
         }
+        // These go away with it.
+        let files = self.sent_files(edit.item)?;
         if self.store.finish_edit(edit, item, other)? {
             self.send(SyncEvent::ReferencesChanged);
+        }
+        for file in &files {
+            self.let_go_of_file(file)?;
         }
         self.send(SyncEvent::WorkItemsChanged { keys });
         Ok(())

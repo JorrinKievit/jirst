@@ -1,5 +1,6 @@
 mod create;
 mod fields;
+mod files;
 mod rest;
 
 use std::{

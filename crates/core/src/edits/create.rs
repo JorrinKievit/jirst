@@ -12,7 +12,7 @@ use ureq::http::Method;
 use super::{
     Change, Edit, EditError, EditState, Person, StatusRef, Subject,
     fields::{self, TIME},
-    jira_time,
+    files, jira_time,
     send::{MARKER, Next},
     stored::{
         self, STILL_WORKING, add, creates, delete, edits_of, fail, is_in_circle, me, read_edit,
@@ -464,12 +464,20 @@ impl Store {
             return Err(EditError::BeingSent);
         }
         check_parent(&saving, &item)?;
+        let mut change = Change::Create(item);
+        files::fill_in_change(&saving, &mut change)?;
+        let mut later = Vec::new();
+        if let Change::Create(item) = &mut change {
+            later = files::take_out(item);
+        }
         for edit in with_changes(&saving, &create, false)?.taken {
             take(&saving, edit.id, create.id)?;
         }
-        create.change = Change::Create(item);
+        create.change = change;
         write(&saving, &create)?;
         save_row(&saving, &create)?;
+        add_later(&saving, id, new_in(&create)?, later, Utc::now())?;
+        files::follow_pictures(&saving, id, true)?;
         refresh_facts(&saving, id)?;
         if is_in_circle(&saving, id)? {
             return Err(EditError::Circle);
@@ -513,7 +521,9 @@ impl Store {
         {
             leave(&saving, &create, PARENT, "Parent", value)?;
         }
+        take_first(&saving, create.item, &mut new)?;
         create.change = Change::Create(new);
+        files::without_marks(&saving, &mut create.change)?;
         create.may_have_arrived = true;
         create.first_try.get_or_insert(now);
         create.last_try = Some(now);
@@ -663,6 +673,60 @@ fn check_parent(db: &Connection, new: &NewItem) -> Result<(), EditError> {
         Some(parent) if create_of(db, parent)?.is_none() => Err(EditError::Gone),
         _ => Ok(()),
     }
+}
+
+/// The texts with pictures of a new work item, as edits. `later` has each with its field and the
+/// text without them, which the work item is made with.
+pub(super) fn add_later(
+    saving: &Transaction,
+    item: u64,
+    new: &NewItem,
+    later: Vec<(String, Value, Value)>,
+    now: DateTime<Utc>,
+) -> Result<(), EditError> {
+    if later.is_empty() {
+        return Ok(());
+    }
+    let id = |value: &Value| value["id"].as_str().unwrap_or_default().to_string();
+    let form = create_fields(saving, &id(&new.space), &id(&new.work_type))?;
+    for (field, from, to) in later {
+        let known = form.iter().flatten().find(|it| it.id == field);
+        let name = match known {
+            Some(known) => known.name.clone(),
+            None if field == "description" => "Description".into(),
+            None => field.clone(),
+        };
+        let change = Change::Field {
+            field,
+            name,
+            from,
+            to,
+        };
+        add(saving, item, change, now, &[])?;
+    }
+    Ok(())
+}
+
+/// Gives a new work item its texts that wait for files, as Jira can take them now. The edits stay,
+/// and start from that.
+fn take_first(saving: &Transaction, item: u64, new: &mut NewItem) -> Result<(), StoreError> {
+    let id = |value: &Value| value["id"].as_str().unwrap_or_default().to_string();
+    let form = create_fields(saving, &id(&new.space), &id(&new.work_type))?;
+    for mut edit in edits_of(saving, item)? {
+        let Change::Field { field, to, .. } = &edit.change else {
+            continue;
+        };
+        let is_on_it = form.iter().flatten().any(|it| it.id == *field);
+        if edit.state != EditState::Waiting || !(is_on_it || new.fields.contains_key(field)) {
+            continue;
+        }
+        if let Some(first) = files::without_waiting(to) {
+            new.fields.insert(field.clone(), first.clone());
+            edit.change.set_from(&first);
+            write(saving, &edit)?;
+        }
+    }
+    Ok(())
 }
 
 /// An edit is part of the new work item now. What waited for it waits for that.

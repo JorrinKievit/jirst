@@ -3,7 +3,7 @@
 use std::{
     collections::HashSet,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -18,6 +18,8 @@ use crate::{
     ask::{Ask, Cards, CardsSlot},
     board::refresh::Boards,
     duration::WorkTime,
+    edits::{UPLOAD_LIMIT, Upload},
+    files::Files,
     forms::Forms,
     model::{Account, RefKind, Reference, WorkItem},
     site_changes::{FeaturesLater, Home},
@@ -155,6 +157,10 @@ pub struct Syncer {
     pub(crate) cards: Cards,
     pub(crate) forms: Forms,
     pub(crate) features_later: FeaturesLater,
+    pub(crate) files: Option<Files>,
+    pub(crate) upload: Option<Upload>,
+    /// Wakes sync when an upload is over. Weak, because sync ends when nobody else has it.
+    pub(crate) wake: Weak<mpsc::Sender<Command>>,
     /// How long it sent edits since it last looked at what changed in Jira.
     pub(crate) sending: Duration,
     pub(crate) send_at_most: Duration,
@@ -244,6 +250,9 @@ impl Syncer {
             cards: Cards::default(),
             forms: Forms::default(),
             features_later: FeaturesLater::default(),
+            files: None,
+            upload: None,
+            wake: Weak::new(),
             sending: Duration::ZERO,
             send_at_most: SEND_AT_MOST,
             saw_changes: false,
@@ -421,8 +430,18 @@ impl Syncer {
             }
             answer => answer.ok(),
         };
+        // Without it, Jira says itself that a file is too large.
+        let limit = match self.client.get("/rest/api/3/attachment/meta", &[]) {
+            Err(error @ (ApiError::SignIn | ApiError::SlowDown { .. })) => {
+                return Err(error.into());
+            }
+            answer => answer.ok().and_then(|it| it["uploadLimit"].as_u64()),
+        };
         // An empty list can also mean that the token stopped working.
         self.check_sign_in()?;
+        if let Some(limit) = limit {
+            self.remember(UPLOAD_LIMIT, &limit.to_string())?;
+        }
         if let Some(time) = configuration.as_ref().and_then(WorkTime::of) {
             let time = serde_json::to_string(&time).map_err(|_| StoreError::Damaged)?;
             self.remember(WORK_TIME, &time)?;
@@ -897,9 +916,10 @@ pub struct SyncHandle {
 }
 
 impl SyncHandle {
-    pub fn start(syncer: Syncer) -> SyncHandle {
+    pub fn start(mut syncer: Syncer) -> SyncHandle {
         let (commands, receiver) = mpsc::channel();
         let commands = Arc::new(commands);
+        syncer.wake = Arc::downgrade(&commands);
         let (stop, new_edit) = (syncer.stop.clone(), syncer.new_edit.clone());
         let (open, cards) = (syncer.boards.slot.clone(), syncer.cards.slot.clone());
         let mut ask = Ask::new(syncer.client.clone(), &syncer.account).leaving(

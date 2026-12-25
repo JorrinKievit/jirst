@@ -2,6 +2,7 @@
 
 mod create;
 pub(crate) mod fields;
+mod files;
 mod links;
 mod people;
 mod send;
@@ -21,10 +22,12 @@ use crate::{adf, duration::WorkTime, model::WorkItem, store::StoreError};
 
 pub use create::{NOT_IN_JIRA, NewItem, is_new, new_id, new_key};
 pub use fields::open_sprint;
+pub use files::{FileFrom, bring_along, new_mark, without_waiting};
+pub(crate) use files::{UPLOAD_LIMIT, Upload};
 pub(crate) use stored::{all_edits, edits_of, with_edits};
 pub use time::entry_words;
 
-/// What the id of a comment, a link or logged time starts with while Jira doesn't have it.
+/// What the id of a comment, a link, a file or logged time starts with while Jira doesn't have it.
 const OWN: &str = "edit-";
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,6 +218,19 @@ pub enum Change {
         to: Vec<Person>,
         note: String,
     },
+    AddFile {
+        name: String,
+        /// In bytes. Not known yet for a file that is still at another work item.
+        size: u64,
+        from: FileFrom,
+        /// For a picture in a text, from [`new_mark`].
+        mark: Option<String>,
+    },
+    /// The id can be one of a file that isn't sent yet.
+    RemoveFile {
+        id: String,
+        name: String,
+    },
 }
 
 /// One of several changes that are saved together.
@@ -263,6 +279,8 @@ pub struct Edit {
     pub next_try: Option<DateTime<Utc>>,
     /// The edits that Jira has to have first.
     pub after: Vec<i64>,
+    /// The files that the work item had before the first try to add this one.
+    pub(crate) there: Option<Vec<String>>,
     pub(crate) tries: u32,
     pub(crate) first_try: Option<DateTime<Utc>>,
     pub(crate) last_try: Option<DateTime<Utc>>,
@@ -286,6 +304,9 @@ pub enum EditError {
     Address,
     #[error("Log at least a minute")]
     NoTime,
+    /// The largest size in bytes.
+    #[error("This file is larger than the {} that this site allows", files::in_words(*.0))]
+    TooLarge(u64),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -314,6 +335,11 @@ debug_as!(LinkEnd, it => "LinkEnd({})", it.id);
 debug_as!(TimeEntry, it => "TimeEntry({} s)", it.seconds);
 debug_as!(WebLink, it => "WebLink({})", it.id);
 debug_as!(NewItem, it => "NewItem({})", it.space["id"]);
+debug_as!(FileFrom, it => "{}", match it {
+    FileFrom::Kept(_) => "Kept",
+    FileFrom::Disk { .. } => "Disk",
+    FileFrom::Jira { .. } => "Jira",
+});
 debug_as!(Change, it => "{}", it.kind());
 debug_as!(EditState, it => "{}", it.name());
 debug_as!(Edit, it => "Edit({} {} {:?} {:?})", it.id, it.key, it.change, it.state);
@@ -384,6 +410,10 @@ enum Subject {
     Watch(u64, String),
     Vote(u64),
     Share(i64),
+    /// Files with the same name, because then nobody can see which one arrived. The size of one
+    /// that is still at another work item isn't known.
+    File(u64, String),
+    OldFile(String),
 }
 
 impl Change {
@@ -424,6 +454,8 @@ impl Change {
             Change::Watch { .. } => "Watch",
             Change::Vote { .. } => "Vote",
             Change::Share { .. } => "Share",
+            Change::AddFile { .. } => "AddFile",
+            Change::RemoveFile { .. } => "RemoveFile",
         }
     }
 
@@ -503,6 +535,8 @@ impl Change {
             Change::Vote { on: true } => "Voted for it".into(),
             Change::Vote { on: false } => "Took a vote back".into(),
             Change::Share { to, .. } => format!("Shared with {}", people::names(to)),
+            Change::AddFile { name, .. } => format!("New file: {name}"),
+            Change::RemoveFile { name, .. } => format!("Deleted file: {name}"),
         }
     }
 
@@ -543,7 +577,9 @@ impl Change {
             | Change::LogTime(_)
             | Change::Watch { .. }
             | Change::Vote { .. }
-            | Change::Share { .. } => None,
+            | Change::Share { .. }
+            | Change::AddFile { .. }
+            | Change::RemoveFile { .. } => None,
         }
     }
 
@@ -576,7 +612,9 @@ impl Change {
             | Change::LogTime(_)
             | Change::Watch { .. }
             | Change::Vote { .. }
-            | Change::Share { .. } => {}
+            | Change::Share { .. }
+            | Change::AddFile { .. }
+            | Change::RemoveFile { .. } => {}
         }
     }
 
@@ -750,6 +788,8 @@ impl Edit {
             Change::Watch { person, .. } => Subject::Watch(self.item, person.id.clone()),
             Change::Vote { .. } => Subject::Vote(self.item),
             Change::Share { .. } => Subject::Share(self.id),
+            Change::AddFile { name, .. } => Subject::File(self.item, name.clone()),
+            Change::RemoveFile { id, .. } => Subject::OldFile(id.clone()),
         }
     }
 
@@ -865,9 +905,27 @@ fn apply(
             }
             Change::Watch { .. } | Change::Vote { .. } => people::apply(item, edit, me),
             Change::Share { .. } => {}
+            Change::AddFile { .. } => change_files(item, |all| {
+                // It arrived, and we don't know that yet.
+                if !all.iter().any(|it| files::is_the_file(it, edit, &me.id)) {
+                    all.extend(files::as_attachment(edit, me, &made));
+                }
+            }),
+            Change::RemoveFile { id, .. } => {
+                change_files(item, |all| all.retain(|it| it["id"] != **id));
+            }
         }
     }
     Ok(())
+}
+
+fn change_files(item: &mut WorkItem, change: impl FnOnce(&mut Vec<Value>)) {
+    let mut all = match item.fields["attachment"].take() {
+        Value::Array(all) => all,
+        _ => Vec::new(),
+    };
+    change(&mut all);
+    item.fields["attachment"] = json!(all);
 }
 
 fn change_comments(item: &mut WorkItem, change: impl FnOnce(&mut Vec<Value>)) {

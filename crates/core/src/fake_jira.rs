@@ -1,8 +1,10 @@
 //! A small Jira on 127.0.0.1 for tests. It only knows the JQL that sync sends.
 
+mod files;
 mod lists;
 mod writing;
 
+pub use files::media_id;
 pub use writing::{ESTIMATE, SPRINT, TIME_BOARD, comment, sprint};
 
 use std::{
@@ -80,6 +82,7 @@ struct State {
     related_work: Vec<Value>,
     reading_broken: bool,
     after_references: Option<(RefKind, Hook)>,
+    files: files::FakeFiles,
     time_zone: Option<String>,
     /// The first day of the week. Sunday when not set.
     week_start: Option<Weekday>,
@@ -118,6 +121,12 @@ impl FakeJira {
         let answering = fake.clone();
         std::thread::spawn(move || {
             for request in server.incoming_requests() {
+                if request.url().ends_with("/attachments") {
+                    // The real one answers others while a file comes in.
+                    let fake = answering.clone();
+                    std::thread::spawn(move || fake.answer(request));
+                    continue;
+                }
                 answering.answer(request);
             }
         });
@@ -261,10 +270,19 @@ impl FakeJira {
             Some((path, query)) => (path.to_string(), parse_query(query)),
             None => (request.url().to_string(), HashMap::new()),
         };
-        let mut body = String::new();
-        request.as_reader().read_to_string(&mut body).unwrap();
-        let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         let method = request.method().clone();
+        let body = match path.ends_with("/attachments") {
+            true => match self.read_file(&mut request) {
+                Some(file) => file,
+                // The other side gave up halfway.
+                None => return,
+            },
+            false => {
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).unwrap();
+                serde_json::from_str(&body).unwrap_or(Value::Null)
+            }
+        };
         let authorized = request.headers().iter().any(|header| {
             header.field.equiv("Authorization") && header.value.as_str() == AUTHORIZATION
         });
@@ -317,6 +335,15 @@ impl FakeJira {
         }
         let mut state = self.state.lock().unwrap();
         let known = authorized && !state.token_invalid && !state.anonymous;
+        if let Some(id) = path.strip_prefix("/rest/api/3/attachment/content/")
+            && known
+            && state.broken.is_none()
+        {
+            let answer = state.content(id, query.contains_key("redirect"));
+            drop(state);
+            let _ = request.respond(answer);
+            return;
+        }
         let trouble = match is_write {
             true => state.troubles.pop_front(),
             false => None,

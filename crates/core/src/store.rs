@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 11;
+const LAYOUT: i64 = 12;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -138,6 +138,12 @@ const LAYOUT_11: &str = "
     CREATE TRIGGER status_change_deleted AFTER DELETE ON facts BEGIN
         DELETE FROM status_change WHERE item = old.id;
     END;";
+
+/// What became of the files of pictures: an id of the media store, or only a name. And the files
+/// that a work item had before one was added, by their ids.
+const LAYOUT_12: &str = "
+    CREATE TABLE mark (mark TEXT PRIMARY KEY, media TEXT, name TEXT NOT NULL);
+    ALTER TABLE edit ADD COLUMN there TEXT;";
 
 /// Jira's order of references.
 const IN_ORDER: &str = "position, id";
@@ -314,6 +320,9 @@ impl Store {
             }
             if found < 11 {
                 change.execute_batch(LAYOUT_11)?;
+            }
+            if found < 12 {
+                change.execute_batch(LAYOUT_12)?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -1442,7 +1451,8 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 15] = [
+        const NEW: [&str; 16] = [
+            "mark",
             "web_link",
             "history",
             // Written again.

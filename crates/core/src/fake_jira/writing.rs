@@ -112,13 +112,13 @@ impl FakeJira {
 }
 
 impl State {
-    fn place(&self, id_or_key: &str) -> Option<usize> {
+    pub(super) fn place(&self, id_or_key: &str) -> Option<usize> {
         let id_or_key = self.old_keys.get(id_or_key).map_or(id_or_key, |id| id);
         let mut items = self.items.iter();
         items.position(|item| item["id"] == id_or_key || item["key"] == id_or_key)
     }
 
-    fn touch(&mut self, at: usize) {
+    pub(super) fn touch(&mut self, at: usize) {
         let now = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3f%z").to_string();
         self.items[at]["fields"]["updated"] = json!(now);
     }
@@ -176,6 +176,14 @@ impl State {
             }
             let value = self.items[at]["fields"][ESTIMATE].clone();
             return Some((200, json!({"fieldId": ESTIMATE, "value": value})));
+        }
+        if let Some(id) = path.strip_prefix("/rest/api/3/attachment/")
+            && *method == Method::Delete
+        {
+            return Some(self.delete_file(id, known));
+        }
+        if let Some(refused) = self.check_pictures(path, body) {
+            return Some(refused);
         }
         if path == "/rest/api/3/issue" {
             return Some(match known {
@@ -259,6 +267,7 @@ impl State {
                 self.touch(at);
                 (204, Value::Null)
             }
+            (Method::Post, ["attachments"]) => (200, json!([self.add_file(at, body)])),
             (Method::Put, ["assignee"]) => {
                 let id = body["accountId"].as_str();
                 self.items[at]["fields"]["assignee"] = id.map_or(

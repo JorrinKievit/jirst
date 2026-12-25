@@ -6,7 +6,7 @@
 
 **Architecture:** Tasks 1 to 3 add the remaining kinds of pending edits and questions to `jirst-core`. They touch no app file, so they can be built next to the screens of plan 4. The other tasks are screens that use them. Each has its own files in the panel, so they can be built side by side.
 
-**Tech stack:** As in [plan 4](2026-12-24-4-editing-and-creating.md), plus the `multipart` feature of ureq 3.6.
+**Tech stack:** As in [plan 4](2026-12-24-4-editing-and-creating.md). The form around an upload is a few lines of our own.
 
 **Spec:** [2026-12-24-part-2-creating-and-editing-design.md](../specs/2026-12-24-part-2-creating-and-editing-design.md)
 
@@ -41,6 +41,9 @@ Measured on the test site on 2026-12-24.
 - `POST /rest/api/3/issue/{id}/attachments` with the part `file` and `X-Atlassian-Token: no-check` gives the new attachments with their ids. Names with accents, Japanese, commas and semicolons come back the same. An empty file is accepted, and so is a second one with the same name. `updated` changes.
 - `/rest/api/3/attachment/meta` gives the largest allowed size, 1 GB on the test site. Jira's help forbids `\ / " % : $ ? *` in names.
 - Deleting one that is gone gives 404. Renaming has no API.
+- Jira turns each of `< > : " / \ | ? *` in a name into `_`, and keeps `%`, `$`, spaces around it, a tab and accents as they were sent. It doesn't read `%22` as a quote. Jirst does the same before it saves the edit, because it finds a file back by its name.
+- Jira finds the type of a file itself, whatever the upload says.
+- An upload of which only the answer is lost is in the list of files right after. One that is cut off halfway never shows up.
 - The answer to `GET /rest/api/3/attachment/content/{id}` is a documented 303. Its `Location` holds the media id that a picture in a text needs (plan 4). Atlassian doesn't document how that address is built.
 
 **Links**
@@ -175,7 +178,11 @@ A personal setting is written straight away by `Questions::set_setting`, the one
 pub enum Change { /* as before */ AddFile { name: String, size: u64, from: FileFrom, mark: Option<String> }, RemoveFile { id: String, name: String } }
 pub enum FileFrom { Kept(i64), Disk { path: PathBuf, modified: DateTime<Utc> }, Jira { attachment: String } }
     // up to 100 MB is kept; larger stays where it is. `Jira`: fetched just before it is uploaded again
-impl Files { pub fn keep(&mut self, bytes: &[u8]) -> Result<i64, StoreError>; }  // also for a file in a draft or in the create dialog
+impl Files { pub fn keep(&mut self, bytes: &[u8]) -> Result<i64, StoreError>;    // also for a file in a draft or in the create dialog
+    pub fn kept(&mut self, id: i64) -> Result<Option<Vec<u8>>, StoreError>; }    // for a preview
+impl FileFrom { pub fn of(path: &Path, files: &mut Files) -> io::Result<(u64, FileFrom)>; }  // size, and kept or on the disk. An error for a folder
+impl Syncer { pub fn with_files(self, files: Files) -> Result<Syncer, StoreError>; }         // without it, no file can go. Also forgets what nothing names
+pub enum EditError { /* as before */ TooLarge(u64) }                             // the limit of the site, in bytes
 /// A picture in a text that waits for its file is a `media` node with id "jirst:<mark>". The text waits for the file, and gets the real id when that is there.
 pub fn new_mark() -> String;
 /// For a new work item: the text as Jira can take it now, with the name of the file where a waiting picture is. None when there is no such picture.
@@ -183,6 +190,12 @@ pub fn without_waiting(document: &Value) -> Option<Value>;
 /// For a text that goes to another work item: each picture becomes a waiting one. `attachments`: id and name for each picture in order. One without gets its name as text.
 pub fn bring_along(document: &Value, attachments: &[Option<(String, String)>]) -> (Value, Vec<Change>);
 ```
+
+A file that isn't in Jira yet is in `attachment` with the id `edit-<id of the edit>`, and `RemoveFile` with that id takes the edit back. Setting `app.create` can hold a `FileFrom` as JSON, also as a text in JSON: `with_files` looks for `Kept` in it.
+
+Add a file in one chain with the text that has its picture, or save a draft with the mark before it. A text on its own goes to Jira at once, with the name in place of the picture. A file with a mark that is in no text goes away with the next change to a text of that work item.
+
+A `Jira` file is fetched, kept and then uploaded like any other. Its size is 0 until then. One over 100 MB is `Refused`, because Jirst doesn't fetch those. Files with the same name on one work item go one after the other, and none goes while it isn't clear whether another arrived. That ends when someone discards the unclear one: if Jira saves it later after all, and the next one with that name and size loses its connection too, the wrong one can count as arrived. Kept files have random ids, so a new file database never gives an old edit the bytes of another file.
 
 A new work item with a picture in its description is this chain: `Create` with `without_waiting`, then the files, then the description as a `Field` edit that waits for all of them. `add_chain` and `change_new` make that out of a `Create` with waiting pictures, for every rich text field, and `new_item` puts it together again. A screen never sees the two halves.
 
@@ -192,7 +205,7 @@ A file can arrive while its text is open in an editor. So when it arrives, its m
 
 When a `Create` is sent and a text of its create form still waits for files, the transaction right before the request puts `without_waiting` of that text in the `NewItem`. The edit itself keeps waiting, with that text as its `from`, so discarding it later doesn't leave the name of the file behind unnoticed. So a required description that was filled in later, with only a picture, is there too.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
@@ -204,7 +217,7 @@ When a `Create` is sent and a text of its create form still waits for files, the
 | `too_large` | over `uploadLimit` nothing is added, and the reason names the limit |
 | `file_arrives_once` | the ids of the attachments that are there are stored before the first try. After a lost connection, one with that name and size, by you, that wasn't there and belongs to no other edit counts as arrived; two files with the same name and size that you added on purpose both go. "Not there" counts only 2 minutes after the last try, because Jira can still be working on it: after a 504 on a large file that Jira saves a minute later, it is there once. Times from Jira aren't compared with our clock |
 | `upload_takes_long` | no limit of 60 seconds while bytes still go out; it stops after 60 seconds without any; changes from Jira keep coming in meanwhile |
-| `text_waits_for_its_pictures` | a description and a comment with two new pictures go after both files, with both media ids; when a file is refused, the text is kept and `Refused` too, with the name of the file |
+| `text_waits_for_its_pictures` | a description and a comment with two new pictures go after both files, with both media ids; when a file is refused, the text is kept and `Refused` too, with the name of the file. "Try again" on the text takes the file along |
 | `picture_in_a_new_work_item` | the fake refuses a media id of another work item, as Jira does: the chain above still ends with the picture in the description; a required description with only a picture isn't empty |
 | `refused_with_a_picture` | `Create` with a picture is refused: `new_item` gives the text with the picture. After `change_new` with another text, "Try again" ends with the new text and the picture, without a conflict; a picture that was taken out isn't uploaded. A normal attachment, and a comment with a picture of its own, that wait for the same `Create` still arrive |
 | `text_changed_before_it_goes` | the description of a new work item with a picture, changed with `add_edit` before the `Create` goes: Jira ends with the new text, also when the new one has another picture or none |
@@ -215,13 +228,13 @@ When a `Create` is sent and a text of its create form still waits for files, the
 | `a_mark_is_never_sent` | no `media` node in a request has an id that starts with `jirst:`, for every `Change` with a text |
 | `address_we_do_not_know` | a redirect of another form, or none: the file is an attachment, and the text goes with its name in place of the picture. The address isn't followed and isn't in the log |
 
-- [ ] **Step 2: Implement.** The file database gets `outgoing(id INTEGER PRIMARY KEY, bytes)`. Layout 9 of the local copy adds `mark(mark PRIMARY KEY, media, name)`; at start, marks that no edit, no draft and no text in setting `app.create` holds are removed. Reading the media id asks for `attachment/content/{id}` without following the redirect, and takes the id only when it has the form of a UUID after `/file/`.
+- [x] **Step 2: Implement.** The file database gets `outgoing(id INTEGER PRIMARY KEY, bytes)`. Layout 12 of the local copy adds `mark(mark PRIMARY KEY, media, name)` and `edit.there`, the files from before the first try; at start, marks that no edit, no draft and no text in setting `app.create` holds are removed. Reading the media id asks for `attachment/content/{id}` without following the redirect, and takes the id only when it has the form of a UUID after `/file/`.
 
-- [ ] **Step 3: Send large files without holding up the rest.** An upload runs on a thread of its own, one at a time. The sync thread claims the edit, goes on with other work items, and finishes the edit when the upload reports back. The rule "only from a pending edit" stays.
+- [x] **Step 3: Send large files without holding up the rest.** An upload runs on a thread of its own, one at a time. The sync thread claims the edit, goes on with other work items, and finishes the edit when the upload reports back. The rule "only from a pending edit" stays.
 
-- [ ] **Step 4: Try it on the test site** in BFOB: a file with the network cut off, a comment with two pictures, a new work item with one in its description, and a description with a picture brought along to BFOA. Write what is new under "What Jira really does".
+- [x] **Step 4: Try it on the test site** in BFOB: a file with the network cut off, a comment with two pictures, a new work item with one in its description, and a description with a picture brought along to BFOA. Write what is new under "What Jira really does".
 
-- [ ] **Step 5: Run all tests. Commit:** `feat: pending edits for files`.
+- [x] **Step 5: Run all tests. Commit:** `feat: pending edits for files`.
 
 ---
 
