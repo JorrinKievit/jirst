@@ -379,11 +379,13 @@ impl BoardArea {
     /// Whether this one is in the hand, on its own or with others.
     pub fn is_held(&self, item: u64) -> bool {
         let hand = self.dragging.hand.as_ref();
-        hand.is_some_and(|hand| hand.all.contains(&item))
+        hand.is_some_and(|hand| hand.all.contains(&item)) || self.holds_row(item)
     }
 
+    /// One that is in the hand now.
     pub fn in_hand(&self) -> Option<u64> {
-        self.dragging.hand.as_ref().map(|hand| hand.item)
+        let card = self.dragging.hand.as_ref().map(|hand| hand.item);
+        card.or_else(|| self.rows_in_hand.as_ref()?.all.iter().next().copied())
     }
 
     /// What makes this card something you can pick up.
@@ -535,6 +537,10 @@ impl BoardArea {
         self.dragging.hand = None;
         self.dragging.landing = None;
         self.dragging.has_news = false;
+        self.rows_in_hand = None;
+        self.boundary = None;
+        self.has_row_news = false;
+        self.editing_row = None;
     }
 
     /// Ends the drag without a change.
@@ -591,6 +597,11 @@ impl BoardArea {
     /// stay behind, and without the card itself nothing moves. `false` when there is nothing to
     /// wait for.
     pub(super) fn holds_back(&mut self, cx: &mut Context<Self>) -> bool {
+        // Every row has to stay where it is while someone chooses a place between them.
+        if self.rows_in_hand.is_some() || self.boundary.is_some() {
+            self.has_row_news = true;
+            return true;
+        }
         let Some(hand) = &self.dragging.hand else {
             return false;
         };
@@ -1058,6 +1069,9 @@ impl BoardArea {
     /// Where this work item goes for one end of its column, or of the sub-tasks in its card.
     /// `None` when it is there, or when people don't decide the order of this board.
     pub fn place_at(&self, item: u64, to: End) -> Option<edits::Place> {
+        if self.is_backlog {
+            return self.row_place(item, to);
+        }
         let board = self.board().filter(|board| board.is_ranked)?;
         let ranks = ranks_with(item, self.index.as_ref()?, self.names.as_ref()?);
         let place = place_of(board, item)?;
@@ -1476,7 +1490,7 @@ fn line(
 }
 
 /// A short text at the top of a column, where the card in the hand covers it least.
-fn hint(text: SharedString, cx: &Context<BoardArea>) -> AnyElement {
+pub(super) fn hint(text: SharedString, cx: &Context<BoardArea>) -> AnyElement {
     let roles = cx.roles();
     let text = div()
         .id("hint")

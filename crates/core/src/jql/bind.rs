@@ -277,7 +277,7 @@ impl Names {
     }
 
     /// One of the list of sprints.
-    pub(crate) fn sprint(&self, id: &str) -> Option<Sprint> {
+    pub fn sprint(&self, id: &str) -> Option<Sprint> {
         let sprint = self.sprints.by_id(id)?;
         Sprint::of(&sprint.id, &sprint.shown, &sprint.json)
     }
@@ -306,7 +306,7 @@ impl Names {
     }
 
     /// The versions of a space with what Jira says about them, in its order.
-    pub(crate) fn versions_of(&self, space: &str) -> impl Iterator<Item = (&str, &Json)> {
+    pub fn versions_of(&self, space: &str) -> impl Iterator<Item = (&str, &Json)> {
         let all = self.versions.all.iter();
         let here = move |it: &&Thing| id_in(&it.json["projectId"]).as_deref() == Some(space);
         all.filter(here).map(|it| (&*it.id, &it.json))

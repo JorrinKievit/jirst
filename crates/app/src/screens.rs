@@ -24,6 +24,7 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
+    backlog::has_backlog,
     board::BoardSettings,
     site_changes::Features,
     store::{Store, StoreError, Viewed},
@@ -61,6 +62,8 @@ pub enum Screen {
     AllWork,
     /// Every filter that this person can see.
     Filters,
+    /// The backlog of this board.
+    Backlog(String),
     // Without a board they are about a business space, and otherwise a tab of that board.
     Summary {
         space: String,
@@ -98,7 +101,7 @@ impl Screen {
             | Screen::Calendar { space, board }
             | Screen::SpaceList { space, board, .. }
             | Screen::Releases { space, board, .. } => Some((space, board.as_deref())),
-            Screen::Board(_) | Screen::AllWork | Screen::Filters => None,
+            Screen::Board(_) | Screen::Backlog(_) | Screen::AllWork | Screen::Filters => None,
             #[cfg(test)]
             Screen::MadeUp(_) => None,
         }
@@ -128,11 +131,12 @@ pub struct Tab {
     pub screen: fn(Option<&BoardSettings>, &str) -> Screen,
 }
 
-/// In the order on screen. A later screen adds its line here: Backlog comes after Board, Reports
-/// after List, and Components after Releases.
+/// In the order on screen. A later screen adds its line here: Reports after List, and Components
+/// after Releases.
 const TABS: &[Tab] = &[
     space::SUMMARY,
     BOARD,
+    BACKLOG,
     space::TIMELINE,
     space::CALENDAR,
     space::LIST,
@@ -143,6 +147,12 @@ const BOARD: Tab = Tab {
     name: "Board",
     shown: |board, _| board.is_some(),
     screen: |board, _| Screen::Board(board.map(|board| board.id.clone()).unwrap_or_default()),
+};
+
+const BACKLOG: Tab = Tab {
+    name: "Backlog",
+    shown: |board, _| board.is_some_and(has_backlog),
+    screen: |board, _| Screen::Backlog(board.map(|board| board.id.clone()).unwrap_or_default()),
 };
 
 /// A screen that belongs to no board. It is at the top of the sidebar.
@@ -203,6 +213,11 @@ impl Screens {
     pub fn is_board(&self) -> bool {
         let here = self.here.as_ref();
         here.is_some_and(|it| matches!(it.screen, Screen::Board(_)))
+    }
+
+    pub fn is_backlog(&self) -> bool {
+        let here = self.here.as_ref();
+        here.is_some_and(|it| matches!(it.screen, Screen::Backlog(_)))
     }
 
     /// The view of the open screen, unless that is a board.
@@ -276,7 +291,7 @@ impl Screens {
     }
 }
 
-/// `None` for a board, because [`BoardArea`](crate::board::BoardArea) shows those.
+/// `None` for a board and its backlog, because [`BoardArea`](crate::board::BoardArea) shows those.
 fn make(
     screen: &Screen,
     shell: &Shell,
@@ -284,7 +299,7 @@ fn make(
     cx: &mut Context<Shell>,
 ) -> Option<AnyView> {
     match screen {
-        Screen::Board(_) => None,
+        Screen::Board(_) | Screen::Backlog(_) => None,
         Screen::AllWork => {
             let (this, area) = (cx.weak_entity(), shell.board_area.clone());
             let (copy, session) = (shell.copy.clone(), shell.session());
@@ -370,7 +385,7 @@ impl Shell {
     /// The board whose tabs are above a screen that someone opens now.
     fn board_of(&self, screen: &Screen) -> Option<String> {
         match screen {
-            Screen::Board(id) => Some(id.clone()),
+            Screen::Board(id) | Screen::Backlog(id) => Some(id.clone()),
             Screen::AllWork | Screen::Filters => None,
             Screen::Summary { board, .. }
             | Screen::Timeline { board, .. }
@@ -477,7 +492,7 @@ impl Shell {
             self.panel.update(cx, |panel, cx| panel.close(cx));
             if had_keyboard {
                 let focus = match to.screen {
-                    Screen::Board(_) => self.board_area.read(cx).focus.clone(),
+                    Screen::Board(_) | Screen::Backlog(_) => self.board_area.read(cx).focus.clone(),
                     _ => self.focus.clone(),
                 };
                 focus.focus(window, cx);

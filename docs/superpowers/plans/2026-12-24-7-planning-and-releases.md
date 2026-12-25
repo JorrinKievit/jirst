@@ -114,7 +114,7 @@ Measured on the test site on 2026-12-24.
 | `crates/core/src/backlog.rs` | The lists of a backlog, epics, versions, and what a drop means |
 | `crates/core/src/sprints.rs` | Names, dates and what completing means |
 | `crates/app/src/screens.rs` | Which screen is open, back and forward, tabs |
-| `crates/app/src/backlog.rs`, `backlog/{list,row,drag,epics,versions,split}.rs` | The backlog on screen |
+| `crates/app/src/board/backlog.rs`, `board/backlog/{list,row,drag,boundary,settings,epics,versions,split}.rs` | The backlog on screen |
 | `crates/app/src/sprints.rs` | The dialogs of a sprint |
 | `crates/app/src/releases.rs`, `releases/{page,dialog,release}.rs` | Versions |
 | `crates/app/src/components.rs` | Components |
@@ -409,22 +409,24 @@ Skills: `emil-design-foundations`, `emil-ui-polish`, `emil-forms-and-inputs`, `e
 
 ### Task 5: The backlog on screen (B50)
 
-**Files:** Create `crates/app/src/backlog.rs`, `crates/app/src/backlog/{list,row,drag}.rs`. Modify `crates/app/src/{screens,shortcuts,palette}.rs`, `crates/app/src/board/{filters,view_settings,selection,create,drag}.rs`, `crates/core/examples/make_site.rs`
+**Files:** Create `crates/app/src/board/backlog.rs`, `crates/app/src/board/backlog/{list,row,drag,boundary,settings}.rs`, `crates/app/src/edit/backlog.rs`. Modify `crates/app/src/{board,edit,screens,shell}.rs`, `crates/app/src/board/{create,drag,face,filters,moves,view_settings}.rs`, `crates/app/src/edit/many.rs`, `crates/app/src/panel/editing.rs`, `crates/core/src/backlog.rs`
+
+The backlog isn't an area of its own. It is the second way in which `BoardArea` shows the open board, so both have the same index, filters, selection, panel and keys.
 
 **Interfaces:**
 - Consumes: `backlog::{build, drop}`, `add_chain`, `Shell::{move_to, create, edit}`, `FieldEditor`, the selection and `many.rs` of plan 6, `rank::between`.
-- Produces: `BacklogArea` with `pub fn page(&self) -> &BacklogPage`, `pub fn selected(&self) -> &[u64]` and `pub fn move_selected(&mut self, list: ListKind, spot: Spot, window: &mut Window, cx: &mut Context<Self>)`. `Selection` works for a board, a backlog and, in plan 8, a table.
+- Produces: on `BoardArea`: `page() -> Option<&BacklogPage>`, which is `None` on the board, `selected() -> &[u64]`, `move_items(items, list, spot, cx)`, `rank_rows(items, end, cx)`, `rank_selected(end, cx)` and `list_of(item)`. `Panel::in_row` gives the editor of a field of a work item that isn't open.
 
 Skills: `emil-ui-research` for backlogs, `emil-design-foundations`, `emil-gestures`, `emil-interaction-details`, `emil-performance`, `emil-fix-layout-shift`, `emil-interrupt-ui`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
 | `backlog_tab` | "Backlog" with a backlog in the settings, and "Go to backlog" in the palette; what is filtered on the board is filtered here, and "Clear filters" clears versions too; the work item panel stays open between the two |
 | `lists` | name, dates, goal, "8 work items", or "3 of 8" while filtering, and the three sums with a text for a screen reader; "2 more on other boards" when `elsewhere` isn't 0; a list folds and stays folded after a restart |
 | `row` | work type, key, summary, version, epic, status, priority, assignee, estimate and due date |
-| `view_settings` | hides each field of the row but the summary; up to three more fields, with the list and the short form of plan 6 task 1; custom filters, "Compact", "Show epics" and "Show versions"; "Expand all" and "Collapse all" for sub-tasks. All stay after a restart, and the board keeps its own fields |
+| `view_settings` | hides each field of the row but the summary; up to three more fields, with the list and the short form of plan 6 task 1; custom filters and "Compact"; "Expand all" and "Collapse all" for sub-tasks. All stay after a restart, and the board keeps its own fields |
 | `edit_in_the_row` | summary, status, assignee, estimate, parent and priority open in place; nothing around it moves |
 | `drag` | between rows, to another list, to an empty or folded list, several at once with their number; Escape puts them back; the edges scroll; a sync during a drag doesn't move the drop place |
 | `drag_shows_at_once` | 50 rows are in the new list on the next frame |
@@ -436,22 +438,21 @@ Skills: `emil-ui-research` for backlogs, `emil-design-foundations`, `emil-gestur
 | `create_here` | "+ Create" under each list and "+" between two rows; the new one is in that sprint, or has the first status of that column, at that place, and stays "New" until Jira has it. While filtering on an epic or version, the new one gets it |
 | `sub_tasks` | a row with sub-tasks opens in place; folded it moves with them, open it moves alone, as in Jira |
 | `empty` | "Plan a sprint by dragging work items here", "Your backlog is empty", "No work items match your filters" with "Clear filters", and the notes of the board |
-| `offline` | everything here works but making and changing sprints, which say why |
 | `thousands` | 10,000 rows: only those near the visible part are drawn |
 
-- [ ] **Step 2: Build it.** All lists are one virtual list, so the page has one scrollbar. The name of the list you are in stays in view. The filter bar is the one of the board, with "Version" added.
+- [x] **Step 2: Build it.** All lists are one virtual list, so the page has one scrollbar. The name of the list you are in stays in view. The filter bar is the one of the board, with "Version" added.
 
-- [ ] **Step 3: Try it on Windows** on boards 10, 11 and 12, and with `make_site`, which now also makes a scrum board with an active, two future and three closed sprints. Compare each list with Jira's API after ten moves. Board 12 has no backlog tab, because the API can't turn it on: that view is tested with the fake only, so say so in the notes.
+- [x] **Step 3: Try it on Windows** on boards 10, 11 and 18, and with `make_site`, whose first board has an active and 20 closed sprints. After ten changes, the lists and their order are the same as in Jira's API. Board 12 has no backlog tab, because the API can't turn it on: that view is tested with the fake only. Board 18 shows that Jira doesn't share its backlog.
 
-- [ ] **Step 4: Measure** with `JIRST_TIMING=1`: opening the backlog, dropping 50, and the slowest frame of a drag. Write the debug numbers here.
+- [x] **Step 4: Measure** with `JIRST_TIMING=1`. In a debug build with 10,000 work items, on a computer that was busy with other builds: the backlog opens in 480 to 820 ms, where the board takes 470 ms to 3 s. The slowest frame of a drag is 199 ms, against 263 ms on the board. With 10 rows in view after a filter on a small site it is 80 to 105 ms. Dropping 50 shows on the next frame, in `drag_shows_at_once`.
 
-- [ ] **Step 5: Commit:** `feat: backlog`. Set F077, F078 and F084 to `done`.
+- [x] **Step 5: Commit:** `feat: backlog`. Set F077, F078 and F084 to `done`.
 
 ---
 
 ### Task 6: Sprints (B51)
 
-**Files:** Create `crates/app/src/sprints.rs`. Modify `crates/app/src/backlog/list.rs`, `crates/app/src/board.rs`, `crates/app/src/palette.rs`
+**Files:** Create `crates/app/src/sprints.rs`. Modify `crates/app/src/board/backlog/list.rs`, `crates/app/src/board.rs`, `crates/app/src/palette.rs`
 
 **Interfaces:**
 - Consumes: `SiteChange`, `WaitingDialog`, `sprints::{next_name, suggest, length}`, `Store::{unfinished, drop_unfinished}`, `Ask::go_on`, `BoardSettings::last_column`, `List`.
@@ -477,6 +478,7 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-unslop-design
 | `reopen` | "Reopen in browser" on a closed sprint in the palette |
 | `workload` | the faces at the top of a sprint, with "Kim: 4 work items, 13 points"; the menu has the whole table |
 | `may_not` | without permission in every space of the board there are no buttons |
+| `offline` | everything in the backlog works but making and changing sprints, which say why |
 
 - [ ] **Step 2: Build it. Step 3: Try it on Windows** in BFIA and BFIB: a whole sprint from making it to completing it into a new one, with the process killed right after "Complete". Two active at once. Compare the sprint field of each work item with Jira.
 
@@ -486,7 +488,7 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-unslop-design
 
 ### Task 7: Epics and versions next to the backlog (B52)
 
-**Files:** Create `crates/app/src/backlog/{epics,versions}.rs`. Modify `crates/app/src/backlog.rs`, `crates/app/src/{shortcuts,theme}.rs`, `DESIGN.md`
+**Files:** Create `crates/app/src/board/backlog/{epics,versions}.rs`. Modify `crates/app/src/board/backlog.rs`, `crates/app/src/{shortcuts,theme}.rs`, `DESIGN.md`
 
 **Interfaces:**
 - Consumes: `Group`, `BoardView`, `Change::{Field, Items, Epic, Rank}`, `Shell::create`, `SiteChange::CreateVersion`.
@@ -506,6 +508,7 @@ Skills: `emil-gestures`, `emil-color` for the 14 colours, `emil-component-design
 | `version_panel` | the same with `V`; the bar has the three status categories; "Create version" for people who may |
 | `drop_on_a_version` | adds it and keeps the others; "No version" removes all; a version of another space doesn't take them |
 | `both_panels` | one at a time |
+| `view_settings` | "Show epics" and "Show versions" |
 
 - [ ] **Step 2: Build it.** The 14 colours get a name in `DESIGN.md`, with 4.5:1 for the text on them. The lozenge of an epic on cards uses them too.
 
@@ -583,7 +586,7 @@ Skills: `emil-forms-and-inputs`, `emil-design-foundations`.
 
 ### Task 10: Split a work item (B55)
 
-**Files:** Create `crates/app/src/backlog/split.rs`. Modify `crates/app/src/panel/menu.rs`
+**Files:** Create `crates/app/src/board/backlog/split.rs`. Modify `crates/app/src/panel/menu.rs`
 
 **Interfaces:**
 - Consumes: `copy_fields`, `add_chain`, `new_id`, `Link`, `Place`, `FieldEditor` for the estimate, `RefKind::LinkType`.
@@ -609,8 +612,6 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`.
 ### Task 11: Stand-up and full screen (B56)
 
 **Files:** Create `crates/app/src/board/standup.rs`. Modify `crates/app/src/{board,shell,palette,shortcuts}.rs`
-
-**With B50:** `full_screen` on the backlog too.
 
 **Interfaces:**
 - Consumes: `Board`, `BoardArea::change_view`, setting `app.standup`.

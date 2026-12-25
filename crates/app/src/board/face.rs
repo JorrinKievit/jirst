@@ -106,6 +106,11 @@ fn value(value: &Shown) -> (String, usize, String) {
     }
 }
 
+/// All of a value in words.
+pub fn text(it: &Shown) -> String {
+    value(it).2
+}
+
 /// The icon of the furthest step, and all of them in words. `None` when there is nothing to say.
 fn development(it: &Development) -> Option<(IconName, String)> {
     let branches = counted(it.branches, "branch", "branches");

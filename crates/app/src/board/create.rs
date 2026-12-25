@@ -22,12 +22,14 @@ use gpui_kit::{
 };
 use jirst_core::{
     ask::{FieldKind, FormField, SprintChoice},
-    board::{Card, Column, Swimlanes},
-    edits::{self, NewItem, Person, StatusRef, Step, Transition, new_id},
-    facts::Named,
+    backlog::ListKind,
+    board::{Backlog, BoardKind, BoardSettings, Card, Column, Sprint, Swimlanes},
+    edits::{self, Change, NewItem, Person, StatusRef, Step, Transition, new_id},
+    facts::{Facts, Named},
     forms::{Form, Purpose},
     jql,
     model::RefKind,
+    query::Test,
     store::{Store, StoreError},
 };
 use serde_json::{Map, Value, json};
@@ -53,12 +55,25 @@ const SAMPLES: usize = 200;
 /// Where on the board someone makes a work item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spot {
+    /// On the backlog, and then without a lane.
+    pub(super) list: Option<ListKind>,
     /// The id of the swimlane. Empty without swimlanes.
     lane: String,
-    /// The name of the column.
+    /// The name of the column or list.
     column: String,
     /// The card it comes above. Without one it goes to the end.
-    before: Option<u64>,
+    pub(super) before: Option<u64>,
+}
+
+impl Spot {
+    pub(super) fn in_list(list: ListKind, name: String, before: Option<u64>) -> Spot {
+        Spot {
+            list: Some(list),
+            lane: String::new(),
+            column: name,
+            before,
+        }
+    }
 }
 
 /// What someone typed there.
@@ -73,7 +88,7 @@ pub struct NewCard {
 
 /// The open field on the board. There is one.
 pub(super) struct Adding {
-    spot: Spot,
+    pub spot: Spot,
     summary: Entity<InputState>,
     space: String,
     types: Vec<Named>,
@@ -145,7 +160,107 @@ fn status_in(column: &Column, form: &Form, seen: &[Vec<Transition>]) -> Option<(
     status.map(|it| (it.clone(), true))
 }
 
+/// A work item as the parent of another one.
+fn parent_json(it: &Facts) -> Value {
+    let kind = it.first("issuetype").map(|it| &*it.id);
+    let shown = json!({"summary": card::summary(it).as_str(), "issuetype": {"id": kind}});
+    json!({"id": it.id.to_string(), "key": it.key, "fields": shown})
+}
+
+/// A sprint as the value of its field.
+fn sprint_json(sprint: &Sprint, settings: &BoardSettings) -> Value {
+    let sprint = SprintChoice {
+        id: sprint.id,
+        name: sprint.name.clone(),
+        active: sprint.active,
+        board: String::new(),
+        board_id: match sprint.board {
+            0 => settings.id.parse().unwrap_or_default(),
+            board => board,
+        },
+    };
+    sprint.json()
+}
+
+/// The statuses that a new work item can have in a list of the backlog. Without any it keeps the
+/// one it starts in.
+fn column_of(settings: &BoardSettings, list: ListKind, name: &str) -> Column {
+    let statuses = match (list, &settings.backlog) {
+        (ListKind::Backlog, Backlog::Statuses(statuses)) => statuses.clone(),
+        (ListKind::Column, _) => {
+            let first = settings.columns.first();
+            first.map(|it| it.statuses.clone()).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+    Column {
+        name: name.into(),
+        statuses,
+        min: None,
+        max: None,
+    }
+}
+
 impl BoardArea {
+    /// What a new work item needs to be in this list, and to match the filters on one parent and
+    /// one version.
+    fn start_in_list(&self, list: ListKind, space: &str, fields: &mut Map<String, Value>) {
+        let (Some(open), Some(names)) = (&self.open, &self.names) else {
+            return;
+        };
+        let Some(settings) = &open.settings else {
+            return;
+        };
+        if let Some(field) = names.sprint_field() {
+            // The filter of a board can say another one.
+            fields.remove(field);
+            let sprint = open.sprint(list);
+            fields.extend(sprint.map(|it| (field.to_string(), sprint_json(it, settings))));
+        }
+        let filters = &open.view.filters;
+        if let [Some(parent)] = filters.parents.as_slice()
+            && let Some(parent) = parent
+                .parse()
+                .ok()
+                .and_then(|id| self.index.as_ref()?.item(id))
+        {
+            fields.insert("parent".into(), parent_json(parent));
+        }
+        let version = filters.more.iter().find(|it| it.field == "fixVersions");
+        if let Some(Test::Any(choices)) = version.map(|it| &it.test)
+            && let [Some(version)] = choices.as_slice()
+            && let [id] = version.ids.as_slice()
+            // On a board with several spaces it can be a version of another one.
+            && names.versions_of(space).any(|(it, _)| *it == **id)
+        {
+            let version = json!([{"id": &**id, "name": version.name}]);
+            fields.insert("fixVersions".into(), version);
+        }
+    }
+
+    /// On a team-managed board without sprints, a work item is on the board or in the backlog.
+    fn on_board(&self, spot: &Spot) -> Option<Step> {
+        let settings = self.open.as_ref()?.settings.as_ref()?;
+        let is_team = matches!(settings.kind, BoardKind::Team { .. });
+        if !is_team || settings.kind.has_sprints() {
+            return None;
+        }
+        let on = match spot.list? {
+            ListKind::Board => true,
+            ListKind::Backlog => false,
+            _ => return None,
+        };
+        let change = Change::OnBoard {
+            board: settings.id.clone(),
+            on,
+        };
+        Some(Step {
+            item: 0,
+            change,
+            after: Vec::new(),
+        })
+    }
+
     fn lane_at(&self, id: &str) -> Option<usize> {
         self.board()?.lanes.iter().position(|it| it.id == id)
     }
@@ -158,6 +273,7 @@ impl BoardArea {
     fn spot(&self, lane: usize, column: usize, before: Option<u64>) -> Option<Spot> {
         let board = self.board()?;
         Some(Spot {
+            list: None,
             // A board without cards has no lanes.
             lane: board
                 .lanes
@@ -197,6 +313,12 @@ impl BoardArea {
 
     /// The space of the card above, because that is most often the right one.
     fn space_near(&self, spot: &Spot) -> Option<&Named> {
+        if let Some(kind) = spot.list {
+            let mut lists = self.page()?.lists.iter();
+            let list = lists.find(|it| it.kind == kind)?;
+            let near = spot.before.or_else(|| Some(list.rows.last()?.id))?;
+            return self.index.as_ref()?.item(near)?.first("project");
+        }
         let (lane, column) = (self.lane_at(&spot.lane)?, self.column_at(&spot.column)?);
         let cards = cell(self.board()?, lane, column);
         let near = spot.before.or_else(|| Some(cards.last()?.id))?;
@@ -212,7 +334,11 @@ impl BoardArea {
         let subtasks = self.makes_subtasks(lane);
         let names = self.names.as_ref()?;
         let by = self.open.as_ref().map(|open| open.view.swimlanes);
-        let in_epic = by == Some(Swimlanes::Epic) && !lane.is_empty();
+        // On the backlog a new one gets the parent that someone filters on.
+        let in_parent = self.page().and(self.open.as_ref());
+        let in_parent = in_parent.map(|open| open.view.filters.parents.as_slice());
+        let in_epic =
+            by == Some(Swimlanes::Epic) && !lane.is_empty() || matches!(in_parent, Some([Some(_)]));
         types.retain(|it| {
             let kind = names.work_type(&it.id);
             // An epic isn't in another one.
@@ -265,6 +391,7 @@ impl BoardArea {
             to_view: Rc::new(Cell::new(true)),
             _typing: typing,
         });
+        self.lay_out_backlog();
         cx.notify();
     }
 
@@ -279,6 +406,7 @@ impl BoardArea {
     ) {
         let (lane, column) = (lane.into(), "To do".into());
         let spot = Spot {
+            list: None,
             lane,
             column,
             before,
@@ -288,6 +416,7 @@ impl BoardArea {
 
     pub(super) fn close_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating.adding.take().is_some() {
+            self.lay_out_backlog();
             self.focus.focus(window, cx);
             cx.notify();
         }
@@ -429,6 +558,18 @@ impl BoardArea {
         if self.spaces_at(&spot.lane).is_empty() {
             return None;
         }
+        self.plus(next, spot, false, cx)
+    }
+
+    /// The line with a "+" between two of them, for the room that it is drawn in. It is at the top
+    /// of that with `is_above`, and otherwise at the bottom.
+    pub(super) fn plus(
+        &self,
+        next: u64,
+        spot: Spot,
+        is_above: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let shows = self.creating.plus == Some(next);
         let strip = div()
             .id(("between", next))
@@ -437,7 +578,11 @@ impl BoardArea {
             .right_0()
             .on_hover(cx.listener(move |this, inside, _, cx| this.rest_above(next, *inside, cx)));
         if !shows {
-            return Some(strip.bottom_0().h(px(GAP)).into_any_element());
+            let strip = match is_above {
+                true => strip.top_0(),
+                false => strip.bottom_0(),
+            };
+            return Some(strip.h(px(GAP)).into_any_element());
         }
         let roles = cx.roles();
         let line = || {
@@ -463,7 +608,10 @@ impl BoardArea {
             .test_support()
             .occlude()
             .cursor_pointer()
-            .bottom(px((GAP - PLUS) / 2.))
+            .map(|strip| match is_above {
+                true => strip.top(px(-PLUS / 2.)),
+                false => strip.bottom(px((GAP - PLUS) / 2.)),
+            })
             .h(px(PLUS))
             .flex()
             .items_center()
@@ -475,6 +623,12 @@ impl BoardArea {
             }));
         // Over the next card, which is drawn later.
         Some(deferred(strip).into_any_element())
+    }
+
+    /// The "+" goes when the pointer has something else to do.
+    pub(super) fn hide_plus(&mut self) {
+        self.creating.plus = None;
+        self.creating.resting = None;
     }
 
     fn rest_above(&mut self, card: u64, inside: bool, cx: &mut Context<Self>) {
@@ -497,7 +651,7 @@ impl BoardArea {
         }));
     }
 
-    fn new_form(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn new_form(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let adding = self.creating.adding.as_ref()?;
         let names = self.names.as_ref()?;
         let spaces = self.spaces_at(&adding.spot.lane);
@@ -626,6 +780,9 @@ impl BoardArea {
         let (Some(open), Some(adding)) = (&self.open, &self.creating.adding) else {
             return;
         };
+        if self.is_backlog {
+            return self.scroll_rows_to(bottom, cx);
+        }
         let list = match open.view.swimlanes {
             Swimlanes::None => {
                 let column = self.column_at(&adding.spot.column);
@@ -662,7 +819,14 @@ impl BoardArea {
     }
 
     /// What a new work item needs to be in this lane, and to match the filters of the board.
-    fn starts_with(&self, lane: &str, form: &[FormField], me: &Person) -> Map<String, Value> {
+    fn starts_with(
+        &self,
+        spot: &Spot,
+        space: &str,
+        form: &[FormField],
+        me: &Person,
+    ) -> Map<String, Value> {
+        let lane = &*spot.lane;
         let mut fields = Map::new();
         let (Some(open), Some(names)) = (&self.open, &self.names) else {
             return fields;
@@ -689,12 +853,7 @@ impl BoardArea {
                 Swimlanes::Epic | Swimlanes::Stories => {
                     let index = self.index.as_ref();
                     let item = lane.item.and_then(|it| index?.item(it));
-                    fields.extend(item.map(|it| {
-                        let kind = it.first("issuetype").map(|it| &*it.id);
-                        let shown = json!({"summary": card::summary(it).as_str(), "issuetype": {"id": kind}});
-                        let parent = json!({"id": it.id.to_string(), "key": it.key, "fields": shown});
-                        ("parent".to_string(), parent)
-                    }));
+                    fields.extend(item.map(|it| ("parent".to_string(), parent_json(it))));
                 }
                 Swimlanes::None | Swimlanes::Queries | Swimlanes::Space => {}
             }
@@ -710,23 +869,17 @@ impl BoardArea {
                 fields.entry(field).or_insert(value);
             }
         }
+        if let Some(list) = spot.list {
+            self.start_in_list(list, space, &mut fields);
+            return fields;
+        }
         let mut sprints = settings.active_sprints();
         // With several, nobody knows which.
         if let (Some(sprint), None) = (sprints.next(), sprints.next())
             && let Some(field) = names.sprint_field()
             && !self.makes_subtasks(lane.map_or("", |it| &it.id))
         {
-            let sprint = SprintChoice {
-                id: sprint.id,
-                name: sprint.name.clone(),
-                active: true,
-                board: String::new(),
-                board_id: match sprint.board {
-                    0 => settings.id.parse().unwrap_or_default(),
-                    board => board,
-                },
-            };
-            fields.insert(field.into(), sprint.json());
+            fields.insert(field.into(), sprint_json(sprint, settings));
         }
         fields
     }
@@ -783,9 +936,23 @@ impl Shell {
         let on_form = form.as_ref().map_or(&[][..], |it| it.fields.as_slice());
         let area = self.board_area.read(cx);
         let settings = area.open.as_ref().and_then(|it| it.settings.as_ref());
-        let column = settings.and_then(|it| it.columns.iter().find(|it| it.name == spot.column));
-        let Some(column) = column else { return };
-        let mut fields = area.starts_with(&spot.lane, on_form, &me);
+        let Some(settings) = settings else { return };
+        let found = match spot.list {
+            Some(list) => Some(column_of(settings, list, &spot.column)),
+            None => settings
+                .columns
+                .iter()
+                .find(|it| it.name == spot.column)
+                .cloned(),
+        };
+        let Some(column) = &found else { return };
+        let mut fields = area.starts_with(&spot, &space, on_form, &me);
+        // An epic isn't in another one. Someone can choose the filter after the work type.
+        let kind = work_type.as_ref().zip(area.names.as_ref());
+        let kind = kind.and_then(|(kind, names)| names.work_type(&kind.id));
+        if spot.list.is_some() && kind.is_some_and(|it| it.is_epic) {
+            fields.remove("parent");
+        }
         if !summary.is_empty() {
             fields.insert("summary".into(), json!(summary));
         }
@@ -803,6 +970,7 @@ impl Shell {
             let seen = area.moves_of_others(&space, &kind.id, &first.id);
             status_in(column, form, &seen)
         });
+        let on_board = area.on_board(&spot);
         let is_filled = |field: &FormField| {
             !field.required
                 || field.default.is_some()
@@ -825,8 +993,9 @@ impl Shell {
                     Some(_) => status.filter(|it| it.1).map(|it| it.0),
                     None => in_column,
                 },
-                then: place.into_iter().collect(),
-                column: Some(spot.column),
+                then: place.into_iter().chain(on_board).collect(),
+                // A list of a backlog can hold every status.
+                column: spot.list.is_none().then_some(spot.column),
             };
             return match self.create(start, window, cx) {
                 true => {
@@ -834,13 +1003,14 @@ impl Shell {
                     // The keyboard is in the dialog.
                     area.update(cx, |area, cx| {
                         area.creating.adding = None;
+                        area.lay_out_backlog();
                         cx.notify();
                     });
                 }
                 false => self.say("Finish or discard this new work item first".into(), cx),
             };
         };
-        let mut then: Vec<Step> = place.into_iter().collect();
+        let mut then: Vec<Step> = place.into_iter().chain(on_board).collect();
         then.extend(self.sprint_after(&fields, form, cx));
         fields.retain(|id, _| on_form.iter().any(|it| it.id == *id));
         let first = || first_status(&form.statuses).map(|it| (it.clone(), false));
@@ -864,7 +1034,11 @@ impl Shell {
         let area = self.board_area.clone();
         area.update(cx, |area, cx| area.new_is_made(window, cx));
         // A card where someone expects it says enough.
-        if let Some(more) = self.not_where_made(id, &spot.column, cx) {
+        let elsewhere = match spot.list {
+            Some(list) => self.not_in_list(id, list, &spot.column, cx),
+            None => self.not_where_made(id, &spot.column, cx),
+        };
+        if let Some(more) = elsewhere {
             self.say_created(id, Some(more), cx);
         }
     }

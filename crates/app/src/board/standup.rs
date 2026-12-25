@@ -126,6 +126,8 @@ impl Timer {
 pub struct StandUp {
     /// The filters that come back at the end.
     pub before: Filters,
+    /// While someone looks at the backlog. Then this has the filters of the stand-up.
+    pub is_aside: bool,
     /// In the order they talk. [`StandUp::line_up`] puts some at the end.
     people: Vec<Speaker>,
     /// Whose turn it is. At first that is nobody.
@@ -224,6 +226,7 @@ impl BoardArea {
         let Some(board) = &open.board else { return };
         let mut standup = StandUp {
             before: open.view.filters.clone(),
+            is_aside: false,
             people: Vec::new(),
             on: None,
             timer: Timer::Stopped,

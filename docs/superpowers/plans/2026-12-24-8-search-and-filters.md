@@ -293,7 +293,6 @@ This block builds the bar and the panel, and uses them on the board.
 
 - **With B23:** Shift+`F` in the list of shortcuts.
 - **With B48:** the backlog filters on these fields too (`crates/core/src/backlog.rs`).
-- **With B50:** `board_panel` on the backlog.
 - **With B58:** `basic` and `types_and_statuses_follow_the_space` in "All work" (`all_work.rs`). F072 is `done` with this part.
 - **With B58 and B59:** `switch`.
 

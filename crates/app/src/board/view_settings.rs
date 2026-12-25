@@ -83,7 +83,7 @@ pub struct Panel {
     colours: Vec<Row>,
     scroll: ScrollHandle,
     /// The focus of its first control.
-    first: FocusHandle,
+    pub(super) first: FocusHandle,
 }
 
 /// How much higher the panel gets with one more query.
@@ -786,7 +786,7 @@ impl BoardArea {
         let scroll = &self.panel.as_ref()?.scroll;
         let open = self.open.as_ref()?;
         let (view, settings) = (&open.view, open.settings.as_ref()?);
-        let spaces = open.board.as_ref()?.spaces.len();
+        let spaces = self.spaces_here().len();
         let roles = cx.roles();
         let close = Button::new("close-settings")
             .ghost()
@@ -881,17 +881,21 @@ impl BoardArea {
         // It stays in view, because the rest can be longer than the window.
         let top = v_flex().flex_shrink_0().px_4().pt_4().pb_3().gap_1();
         let top = top.child(title).child(mine);
-        let content = v_flex()
-            .px_4()
-            .pb_4()
-            .gap_4()
-            // What belongs together is closer together.
-            .child(v_flex().gap_2().child(group).children(lanes.flatten()))
-            .children(hide)
-            .children(subtasks)
-            .children(epics)
-            .child(v_flex().gap_2().child(colours).children(legend))
-            .children(on_cards);
+        let content = match self.is_backlog {
+            true => self.backlog_settings(cx)?,
+            false => v_flex()
+                .px_4()
+                .pb_4()
+                .gap_4()
+                // What belongs together is closer together.
+                .child(v_flex().gap_2().child(group).children(lanes.flatten()))
+                .children(hide)
+                .children(subtasks)
+                .children(epics)
+                .child(v_flex().gap_2().child(colours).children(legend))
+                .children(on_cards)
+                .into_any_element(),
+        };
         let panel = div()
             .id("settings-panel")
             .key_context("ViewSettings")

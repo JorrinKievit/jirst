@@ -432,6 +432,15 @@ impl Shell {
                         this.open_selected(window, cx);
                     }
                 }
+                BoardEvent::Planned { dropped, to } => {
+                    this.plan_items(dropped.clone(), to.clone(), window, cx)
+                }
+                BoardEvent::EditInRow { item, field, at } => {
+                    this.edit_in_row(*item, field.clone(), *at, window, cx)
+                }
+                BoardEvent::Edited { item, change } => {
+                    this.edit(*item, change.clone(), cx);
+                }
                 BoardEvent::Unlink { item, link } => this.ask_unlink(*item, link, window, cx),
                 BoardEvent::Say(text) => this.say(text.clone(), cx),
                 BoardEvent::LetGo(text) => {
@@ -582,11 +591,13 @@ impl Shell {
     pub(crate) fn show_board(&mut self, cx: &mut Context<Self>) {
         self.read_tabs();
         let releases = self.space_to_release();
-        let board = self.current_board().filter(|_| self.screens.is_board());
+        let is_backlog = self.screens.is_backlog();
+        let is_here = is_backlog || self.screens.is_board();
+        let board = self.current_board().filter(|_| is_here);
         self.board_area.update(cx, |area, cx| {
             area.releases = releases;
             match board {
-                Some(id) => area.open(id, cx),
+                Some(id) => area.open(id, is_backlog, cx),
                 None => area.close(cx),
             }
         });
@@ -751,7 +762,7 @@ impl Shell {
 
     /// Whether the open screen can fill the window.
     pub(crate) fn can_be_full(&self) -> bool {
-        self.screens.is_board()
+        self.screens.is_board() || self.screens.is_backlog()
     }
 
     /// Takes away everything around the screen, or brings it back.
@@ -945,6 +956,9 @@ impl Shell {
             return table.update(cx, |table, cx| table.rank(to, cx));
         }
         self.board_area.update(cx, |area, cx| {
+            if area.selected().len() > 1 && area.page().is_some() {
+                return area.rank_selected(to, cx);
+            }
             if area.selected().len() > 1 {
                 let text = "Select one card to move it to the top or bottom";
                 return cx.emit(BoardEvent::Say(text.into()));

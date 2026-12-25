@@ -31,6 +31,7 @@ mod worklog;
 pub(crate) use activity::Tab;
 pub(crate) use comments::is_pending;
 
+pub use editing::InRow;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},

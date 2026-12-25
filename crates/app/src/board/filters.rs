@@ -22,6 +22,7 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
+    backlog::ListKind,
     board::{BoardView, MOST_FIELDS, fields_to_show},
     facts::Named,
     jql::Names,
@@ -53,6 +54,8 @@ pub(super) enum Field {
     Custom,
     /// Not a filter: the fields that cards show.
     OnCards,
+    /// The same for the rows of the backlog.
+    OnRows,
 }
 
 impl Field {
@@ -65,7 +68,7 @@ impl Field {
             Field::WorkType => ("Work type", ""),
             Field::Sprint => ("Sprint", ""),
             Field::Custom => ("More filters", ""),
-            Field::OnCards => ("Show fields", ""),
+            Field::OnCards | Field::OnRows => ("Show fields", ""),
         }
     }
 }
@@ -90,6 +93,10 @@ fn is_chosen(view: &BoardView, field: Field, id: &Option<String>) -> bool {
         Field::Sprint => number().is_some_and(|id| filters.sprints.contains(&id)),
         Field::Custom => number().is_some_and(|id| filters.custom.contains(&id)),
         Field::OnCards => id.as_ref().is_some_and(|id| view.fields.contains(id)),
+        Field::OnRows => {
+            let id = id.as_ref();
+            id.is_some_and(|id| view.backlog.fields.contains(id))
+        }
     }
 }
 
@@ -111,6 +118,11 @@ fn choose(view: &mut BoardView, field: Field, id: Option<String>) {
             if view.fields.contains(&id) || view.fields.len() < MOST_FIELDS =>
         {
             flip(&mut view.fields, id);
+        }
+        (Field::OnRows, Some(id), _)
+            if view.backlog.fields.contains(&id) || view.backlog.fields.len() < MOST_FIELDS =>
+        {
+            flip(&mut view.backlog.fields, id);
         }
         _ => {}
     }
@@ -231,7 +243,11 @@ impl Choices {
     fn is_full(&self, cx: &App) -> bool {
         let area = self.area.upgrade();
         let open = area.as_ref().and_then(|area| area.read(cx).open.as_ref());
-        self.field == Field::OnCards && open.is_some_and(|it| it.view.fields.len() >= MOST_FIELDS)
+        open.is_some_and(|it| match self.field {
+            Field::OnCards => it.view.fields.len() >= MOST_FIELDS,
+            Field::OnRows => it.view.backlog.fields.len() >= MOST_FIELDS,
+            _ => false,
+        })
     }
 
     fn is_on(&self, choice: &Choice, cx: &App) -> bool {
@@ -263,10 +279,15 @@ impl Offers for WeakEntity<BoardArea> {
     fn field(&self, id: &str, cx: &App) -> FilterOn {
         let area = self.upgrade();
         let names = area.as_ref().and_then(|it| it.read(cx).names.as_ref());
-        names.map_or_else(
+        let mut on = names.map_or_else(
             || Names::default().filter_on(id),
             |names| names.filter_on(id),
-        )
+        );
+        // Jira calls the field "Fix versions", and its own filter "Version".
+        if id == VERSION {
+            on.name = "Version".into();
+        }
+        on
     }
 
     fn options(&self, field: &str, test: Option<&Test>, cx: &App) -> Vec<Found> {
@@ -275,8 +296,14 @@ impl Offers for WeakEntity<BoardArea> {
             let area = area.read(cx);
             let open = area.open.as_ref()?;
             let (index, names) = (area.index.as_ref()?, area.names.as_ref()?);
-            let (board, settings) = (open.board.as_ref()?, open.settings.as_ref()?);
-            Some(board.options_for(field, test, settings, index, names))
+            let settings = open.settings.as_ref()?;
+            if let Some(page) = area.page() {
+                return Some(page.options_for(field, test, settings, index, names));
+            }
+            Some(
+                area.board()?
+                    .options_for(field, test, settings, index, names),
+            )
         });
         found.unwrap_or_default()
     }
@@ -310,6 +337,9 @@ impl Offers for WeakEntity<BoardArea> {
         area.map_or(String::new(), |area| area.read(cx).account_id.clone())
     }
 }
+
+/// The id of the field that Jira calls "Fix versions".
+const VERSION: &str = "fixVersions";
 
 /// The fields that this bar has a button for, when there is something to choose.
 const OWN: [Field; 5] = [
@@ -377,7 +407,7 @@ impl BoardArea {
             if by_key {
                 self.opens_filters.focus(window, cx);
             }
-        } else if self.board().is_some() {
+        } else if self.options().is_some() {
             if self.panel.is_some() {
                 self.toggle_panel(window, cx);
             }
@@ -415,7 +445,7 @@ impl BoardArea {
 
     /// Has the panel and the bar follow the view, wherever a filter was changed.
     pub(super) fn follow_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.open.as_ref().filter(|it| it.board.is_some()) else {
+        let Some(open) = self.open.as_ref().filter(|_| self.options().is_some()) else {
             self.filter_panel = None;
             return;
         };
@@ -427,12 +457,19 @@ impl BoardArea {
         else {
             return;
         };
-        let all = now.1.fields(settings, index, names);
+        let all = match self.page() {
+            Some(page) => page.filtered(&now.1, settings, index, names),
+            None => now.1.fields(settings, index, names),
+        };
         let is_filtered = open.is_filtered();
         let more = now.1.more.clone();
         let (board, own) = (open.id.clone(), self.own_fields());
         let mut pinned = self.filter_setup().pinned;
         // Also when this one says something that the button of the bar itself can't.
+        // What goes in a release is planned here, so this one is always at hand.
+        if self.is_backlog && !pinned.iter().any(|id| id == VERSION) {
+            pinned.insert(0, VERSION.into());
+        }
         pinned.retain(|id| !own.contains(id));
         self.followed = Some(now);
         let panel = self.filter_panel.as_ref().map(|(panel, _)| panel.clone());
@@ -451,7 +488,7 @@ impl BoardArea {
 
     /// All there is to choose from.
     fn choices(&self, field: Field) -> Vec<Choice> {
-        let Some((open, board)) = self.open.as_ref().zip(self.board()) else {
+        let Some((open, options)) = self.open.as_ref().zip(self.options()) else {
             return Vec::new();
         };
         let numbered = |id: u64, name: &str| Choice {
@@ -471,34 +508,45 @@ impl BoardArea {
         };
         match field {
             Field::Assignee => {
-                let mut all = named(&board.options.assignees);
+                let mut all = named(&options.assignees);
                 // "Only mine" is what people look for most.
                 all.sort_by_key(|it| it.id.as_deref() != Some(&*self.account_id));
                 all
             }
-            Field::Parent => named(&board.options.parents),
-            Field::Label => named(&board.options.labels),
+            Field::Parent => named(&options.parents),
+            Field::Label => named(&options.labels),
             Field::WorkType => {
-                let all = board.options.work_types.iter().map(|it| Choice {
+                let all = options.work_types.iter().map(|it| Choice {
                     id: Some(it.name.to_string()),
                     name: it.name.to_string().into(),
                 });
                 all.collect()
             }
             Field::Sprint => {
+                if let Some(page) = self.page() {
+                    let all = page.lists.iter().filter_map(|list| match list.kind {
+                        ListKind::Sprint(id) => Some(numbered(id, &list.name)),
+                        _ => None,
+                    });
+                    return all.collect();
+                }
                 let all = settings.into_iter().flat_map(|it| it.active_sprints());
                 all.map(|it| numbered(it.id, &it.name)).collect()
             }
-            Field::OnCards => {
+            Field::OnCards | Field::OnRows => {
+                let fields = match field {
+                    Field::OnRows => &open.view.backlog.fields,
+                    _ => &open.view.fields,
+                };
                 let known = self.index.as_ref().zip(self.names.as_ref());
                 let Some((index, names)) = known else {
                     return Vec::new();
                 };
                 // Also the ones that a filter hides now.
-                let cards = board.options.cards.iter().copied();
+                let cards = options.cards.iter().copied();
                 let mut all = fields_to_show(cards, index, names);
                 // One that no card has a value for any more can still be turned off.
-                let gone = open.view.fields.iter();
+                let gone = fields.iter();
                 let gone = gone.filter(|id| !all.iter().any(|it| *it.id == ***id));
                 let gone: Vec<Named> = gone
                     .map(|id| Named {
@@ -759,7 +807,7 @@ impl BoardArea {
 
     pub(super) fn filter_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.open.as_ref()?;
-        open.board.as_ref()?;
+        self.options()?;
         let roles = cx.roles();
         let search = Input::new(&self.search)
             .id("search-board")
@@ -784,7 +832,8 @@ impl BoardArea {
         let clear = clear.then(|| self.button(Action::ClearFilters, cx).link());
         // Always takes its room, or the first filter would move the board down.
         let clear = h_flex().w(px(96.)).h_8().justify_end().children(clear);
-        let lanes = self.all_lanes_collapsed().map(|is_collapsed| {
+        let lanes = self.all_lanes_collapsed().filter(|_| !self.is_backlog);
+        let lanes = lanes.map(|is_collapsed| {
             let (icon, label) = match is_collapsed {
                 true => (IconName::ChevronsUpDown, "Expand all swimlanes"),
                 false => (IconName::ChevronsDownUp, "Collapse all swimlanes"),
@@ -815,7 +864,8 @@ impl BoardArea {
             .icon(IconName::SlidersHorizontal)
             .label("View settings")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)));
-        let more = self.more_actions(cx);
+        // Only a board has a stand-up.
+        let more = (!self.is_backlog).then(|| self.more_actions(cx));
         let full_screen = self.full_screen_button(cx);
         let filters = h_flex()
             .flex_1()
@@ -844,7 +894,7 @@ impl BoardArea {
             .children(self.release_button(cx))
             .child(settings)
             .child(full_screen)
-            .child(more)
+            .children(more)
             .test_support();
         Some(bar.into_any_element())
     }

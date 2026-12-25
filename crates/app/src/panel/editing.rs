@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     edit::{comment::DESCRIPTION, why},
-    fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, Left, value_of},
+    fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, Left, can_edit, value_of},
 };
 
 /// How long a form is used before Jira is asked again.
@@ -122,7 +122,79 @@ pub(super) fn is_typing(window: &Window) -> bool {
     window.context_stack().iter().any(is_text)
 }
 
+/// What there is to change a field with in a row of another screen.
+pub enum InRow {
+    Editor(Entity<FieldEditor>),
+    /// This person can't change it.
+    Not,
+    /// Jira has to say first. Give the answer to [`Panel::know_form`].
+    Unknown(FormOf),
+}
+
 impl Panel {
+    /// The editor of a field of a work item that doesn't have to be open here. The panel has the
+    /// forms, so this works without one too.
+    pub(crate) fn in_row(
+        &mut self,
+        item: u64,
+        field: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> InRow {
+        let found = {
+            let store = self.copy.store.borrow();
+            store.as_ref().and_then(|store| {
+                let item = store.work_item(&store.key_of(item).ok()??).ok()??;
+                let form = self.form_of(store, &item);
+                let space = item.fields["project"]["id"].as_str().unwrap_or_default();
+                let may = store.may(space).ok().flatten();
+                Some((item, form, may.is_none_or(|may| may.edit)))
+            })
+        };
+        let Some((item, form, may_edit)) = found else {
+            return InRow::Not;
+        };
+        if !may_edit {
+            return InRow::Not;
+        }
+        let estimate = self.board_area.read(cx).estimate_of(item.id);
+        let estimate = estimate.filter(|(_, id)| id == field);
+        let Some(form) = form else {
+            return FormOf::of(&item).map_or(InRow::Not, InRow::Unknown);
+        };
+        let known = form.fields.iter().find(|it| it.id == field).cloned();
+        // Jira takes the estimate of a board, also when the form doesn't have it.
+        let known = known.or_else(|| {
+            let name = self
+                .board_area
+                .read(cx)
+                .names()?
+                .field_name(field)
+                .to_string();
+            estimate.as_ref().map(|_| FormField {
+                id: field.into(),
+                name,
+                required: false,
+                kind: match field.starts_with("time") {
+                    true => FieldKind::Time,
+                    false => FieldKind::Number,
+                },
+                default: None,
+                operations: vec!["set".into()],
+            })
+        });
+        let is_subtask =
+            FormOf::of(&item).is_some_and(|it| it.is_subtask(self.board_area.read(cx)));
+        let known = known.filter(|it| can_edit(&it.kind, is_subtask));
+        let board = estimate.map(|(board, _)| board);
+        let editor = known.and_then(|form| self.editor_for(&item, &form, board, window, cx));
+        editor.map_or(InRow::Not, InRow::Editor)
+    }
+
+    pub(crate) fn know_form(&mut self, about: FormOf, fields: Vec<FormField>) {
+        self.learn_form(about, fields);
+    }
+
     /// Gives every field its place, and a button when it can be changed.
     pub(super) fn place_fields(&mut self, cx: &App) {
         let Some(open) = &mut self.open else { return };
@@ -284,7 +356,8 @@ impl Panel {
             me: self.me(),
             questions: self.questions.clone(),
         };
-        let around = self.open.as_ref()?.around.clone();
+        let around = self.open.as_ref().map(|it| it.around.clone());
+        let around = around.unwrap_or_default();
         let help = Help::read(known, &about, around, cx);
         let place = self.place(item, estimate_of, help, cx)?;
         Some(cx.new(|cx| FieldEditor::new(form, &value, place, window, cx)))

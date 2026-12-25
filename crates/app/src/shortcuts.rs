@@ -68,6 +68,8 @@ pub const CARDS: &str = "Cards";
 pub const TABS: &str = "Tabs";
 /// The key context of a list where the arrows go through the rows.
 pub const LIST: &str = "RowList";
+/// The key context of the line between two lists of the backlog.
+pub const LINE: &str = "Line";
 /// The key context of the list of boards.
 pub const SIDEBAR: &str = "Sidebar";
 
@@ -451,6 +453,10 @@ pub fn init(cx: &mut App) {
     }
     for key in ["up", "down"] {
         bindings.push(KeyBinding::new(key, NoAction, Some(LIST)));
+    }
+    // And so does the line between two lists.
+    for key in ["up", "down", "enter", "escape"] {
+        bindings.push(KeyBinding::new(key, NoAction, Some(LINE)));
     }
     cx.bind_keys(bindings);
 }

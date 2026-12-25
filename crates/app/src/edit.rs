@@ -3,6 +3,7 @@
 //! they all do the same.
 
 pub(crate) mod assignee;
+mod backlog;
 mod clone;
 pub(crate) mod comment;
 mod drop;
@@ -92,7 +93,9 @@ pub struct Editing {
     is_above: bool,
     /// Forms of moves that open after the one that is open now.
     forms: VecDeque<form::Asked>,
-    /// One of those is open.
+    /// Sub-tasks that go along when the form of their parent is sent, by that parent.
+    folded: HashMap<u64, Vec<(u64, Transition)>>,
+    /// One of those forms is open.
     has_form: bool,
     /// Changes of several work items at once, by the time at which they were made.
     batches: HashMap<i64, many::Batch>,
@@ -157,6 +160,7 @@ impl Editing {
             at: None,
             is_above: false,
             forms: VecDeque::new(),
+            folded: HashMap::new(),
             has_form: false,
             batches: HashMap::new(),
             open_batch: None,
@@ -695,6 +699,7 @@ impl Shell {
         let needs_you = self.marks().contains_key(&item);
         self.open_actions(
             format!("Actions for {}", shown_key(&key)),
+            vec![item],
             actions,
             needs_you,
             window,
@@ -720,12 +725,13 @@ impl Shell {
             Some((action, Rc::new(run) as Act))
         });
         let actions = actions.collect();
-        self.open_actions(label, actions, needs_you, window, cx);
+        self.open_actions(label, items, actions, needs_you, window, cx);
     }
 
     fn open_actions(
         &mut self,
         label: String,
+        items: Vec<u64>,
         actions: Vec<(Entry, Act)>,
         needs_you: bool,
         window: &mut Window,
@@ -733,9 +739,10 @@ impl Shell {
     ) {
         let shell = cx.weak_entity();
         let has_shortcuts = self.has_shortcuts;
+        let lists = self.lists_to_move_to(&items, cx);
         // It only scrolls when the window is too low for all of them.
         let room = window.viewport_size().height - px(24.);
-        let menu = PopupMenu::build(window, cx, |menu, _, _| {
+        let menu = PopupMenu::build(window, cx, |menu, window, cx| {
             let entry = |name: &'static str, keys: Option<&'static str>, act: Act| {
                 let shell = shell.clone();
                 let line = match keys {
@@ -773,7 +780,14 @@ impl Shell {
                 let menu_so_far = menu.when(is_next, |menu| menu.separator());
                 menu = menu_so_far.item(entry(action.name, keys, act));
             }
-            menu
+            if lists.is_empty() {
+                return menu;
+            }
+            let shell = shell.clone();
+            menu.separator()
+                .submenu("Move to", window, cx, move |menu, _, _| {
+                    backlog::move_menu(menu, &shell, &items, &lists)
+                })
         });
         self.float(What::Card(menu), window, cx);
     }

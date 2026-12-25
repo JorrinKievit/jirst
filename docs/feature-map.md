@@ -68,7 +68,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F132 | Linked work items on cards | 2 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
 | F127 | Profile pictures | 2 | API | todo |  |
 | F128 | Filter panel with every field | 3 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-custom-filters-in-team-managed-projects/) |
-| F138 | Full screen board and backlog | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-your-view-of-the-board-and-backlog/) |
+| F138 | Full screen board and backlog | 3 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-your-view-of-the-board-and-backlog/) |
 | F139 | Delete a board | 3 | API | todo |  |
 | F033 | Change columns, limits and custom filters | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-columns/) |
 
@@ -141,15 +141,15 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 
 | ID | Feature | Part | Source | Status | Jira help |
 |---|---|---|---|---|---|
-| F077 | Scrum backlog | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-your-scrum-backlog/) |
-| F078 | Kanban backlog | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-your-kanban-backlog/) |
+| F077 | Scrum backlog | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-your-scrum-backlog/) |
+| F078 | Kanban backlog | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-your-kanban-backlog/) |
 | F079 | Create and edit sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-sprints-in-company-managed-projects/) |
 | F080 | Start and complete sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/complete-a-sprint/) |
 | F081 | Delete sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/delete-a-sprint/) |
 | F140 | Reopen a sprint | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/reopen-a-sprint/) |
 | F082 | Reorder sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/reorder-a-sprint-in-a-company-managed-project/) |
 | F083 | Parallel sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-parallel-sprints/) |
-| F084 | Move work items between sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/add-issues-to-an-active-sprint/) |
+| F084 | Move work items between sprints | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/add-issues-to-an-active-sprint/) |
 | F085 | Epic panel | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-epics-in-a-scrum-project/) |
 | F086 | Version panel | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-versions-in-a-scrum-project/) |
 | F145 | Colour and finish epics | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-epics-in-a-scrum-project/) |

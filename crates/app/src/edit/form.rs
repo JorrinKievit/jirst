@@ -236,6 +236,9 @@ impl Shell {
     /// A form is closed, saved or not. What isn't saved goes back to where it was.
     fn form_closed(&mut self, items: &[u64], window: &mut Window, cx: &mut Context<Self>) {
         self.editing.has_form = false;
+        items
+            .iter()
+            .for_each(|item| drop(self.editing.folded.remove(item)));
         // A new one can have its real id by now.
         let items: Vec<u64> = items.iter().map(|item| self.id_now(*item)).collect();
         self.board_area
@@ -603,7 +606,15 @@ impl MoveForm {
         match saved {
             Ok(Ok(())) => {
                 window.close_dialog(cx);
-                let _ = shell.update(cx, |shell, cx| shell.form_closed(&self.items, window, cx));
+                let _ = shell.update(cx, |shell, cx| {
+                    let along = self.items.iter();
+                    let along = along.filter_map(|item| shell.editing.folded.remove(item));
+                    let along: Vec<_> = along.flatten().collect();
+                    shell.form_closed(&self.items, window, cx);
+                    if !along.is_empty() {
+                        shell.move_all(along, &[], None, window, cx);
+                    }
+                });
             }
             Ok(Err(reason)) => self.problem = Some(format!("This isn't saved. {reason}").into()),
             // The main window is closed.

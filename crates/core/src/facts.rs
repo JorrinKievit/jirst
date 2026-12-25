@@ -296,7 +296,7 @@ impl Facts {
     }
 
     /// All items of a field such as labels or sprints.
-    pub(crate) fn items(&self, field: &str) -> &[Named] {
+    pub fn items(&self, field: &str) -> &[Named] {
         match self.get(field) {
             Some(Fact::Items(items)) => items,
             _ => &[],

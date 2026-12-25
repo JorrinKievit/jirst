@@ -277,7 +277,7 @@ impl Shell {
 
     /// Moves work items, each with a transition of its own. Those with a form ask for that first,
     /// once for all with the same transition. `ranked` get the place, in this order.
-    fn move_all(
+    pub(super) fn move_all(
         &mut self,
         ways: Vec<(u64, Transition)>,
         ranked: &[u64],
@@ -436,7 +436,7 @@ impl Shell {
     }
 
     /// One after the other, because a hundred questions at once would slow everything down.
-    fn ask_all_transitions(
+    pub(super) fn ask_all_transitions(
         &self,
         items: Vec<u64>,
         cx: &mut Context<Self>,

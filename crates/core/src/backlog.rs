@@ -14,7 +14,7 @@ use crate::{
         face::{Faces, estimate_field},
         filters, is_ranked, items_in, options, or_default, title,
     },
-    edits::{Change, Step},
+    edits::{Change, Place, Step},
     facts::{Fact, Facts, Index, Named},
     jql::{Bound, Names},
     query::{FieldFilter, Found, Test},
@@ -679,12 +679,16 @@ pub enum Spot {
     After(u64),
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Dropped {
     pub steps: Vec<Step>,
     /// Work items that need another status, with those of the column, the first choice first. They
     /// come apart, because a status can ask for a form.
     pub to_status: Vec<(u64, Vec<String>)>,
+    /// Those that get a rank, in this order, and where. The steps say it too, but not every work
+    /// item in `to_status` can go there, and then the others need new ranks.
+    pub ranked: Vec<u64>,
+    pub place: Option<Place>,
 }
 
 /// What dropping these work items here means, as steps for
@@ -805,6 +809,7 @@ pub fn drop(
     let place = at.and_then(|at| rank::place(ids, at, &moving, counts));
     let changes =
         place.and_then(|place| rank::changes(&settings.rank_field, &ranked, place, index));
+    (dropped.ranked, dropped.place) = (ranked, place);
     let changes = changes.into_iter().flatten();
     dropped
         .steps

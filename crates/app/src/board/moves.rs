@@ -347,12 +347,18 @@ impl Open {
 impl BoardArea {
     /// Everything that is selected, as it is on the board.
     pub fn selected_in_order(&self) -> Vec<u64> {
+        if self.is_backlog {
+            return self.selected_rows();
+        }
         let open = self.open.as_ref();
         open.map(Open::selected_in_order).unwrap_or_default()
     }
 
     /// Whether the selected card is somewhere on screen or a scroll away.
     pub(super) fn shows_selected(&self) -> bool {
+        if self.is_backlog {
+            return self.shows_selected_row();
+        }
         let open = self.open.as_ref();
         open.is_some_and(|open| open.selected_place().is_some())
     }
@@ -361,6 +367,9 @@ impl BoardArea {
     ///
     /// This doesn't send `BoardEvent::Selected`, because that means someone wants to see it.
     pub fn step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_backlog {
+            return self.step_rows(step, false, window, cx);
+        }
         let Some(open) = &mut self.open else { return };
         let Some(board) = &open.board else { return };
         if board.lanes.is_empty() {
@@ -377,6 +386,9 @@ impl BoardArea {
 
     /// Selects the next card too, or takes the last one out again on the way back.
     pub fn step_more(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_backlog {
+            return self.step_rows(step, true, window, cx);
+        }
         let Some(open) = &self.open else { return };
         if open.selection.last().is_none() {
             return self.step(step, window, cx);
@@ -393,6 +405,9 @@ impl BoardArea {
 
     /// Brings the selected card into view.
     pub(super) fn reveal_selected(&mut self, cx: &mut Context<Self>) {
+        if self.is_backlog {
+            return self.reveal_row(cx);
+        }
         self.revealing = TRIES;
         self.reveal_again(cx);
     }
@@ -400,6 +415,10 @@ impl BoardArea {
     /// Runs after every frame while `revealing` counts down. By then the heights around the card
     /// are known, so this looks again until nothing moves any more.
     pub(super) fn reveal_again(&mut self, cx: &mut Context<Self>) {
+        if self.is_backlog {
+            self.revealing = 0;
+            return self.reveal_row(cx);
+        }
         let is_first = self.revealing == TRIES;
         self.revealing = self.revealing.saturating_sub(1);
         cx.notify();
@@ -436,11 +455,13 @@ impl BoardArea {
 
     /// Selects a work item and scrolls to it. `false` when it isn't on this board.
     pub fn show_item(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
-        let Some(open) = &mut self.open else {
-            return false;
+        let is_here = match self.is_backlog {
+            true => self.list_of(id).is_some(),
+            false => self
+                .board()
+                .is_some_and(|board| place_of(board, id).is_some()),
         };
-        let place = open.board.as_ref().and_then(|board| place_of(board, id));
-        if place.is_none() {
+        if !is_here {
             return false;
         }
         self.select(Some(id), cx);

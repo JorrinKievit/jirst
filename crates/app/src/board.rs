@@ -1,5 +1,6 @@
 //! The open board: its columns and cards, and what there is to say about them.
 
+mod backlog;
 pub mod card;
 mod cover;
 mod create;
@@ -51,6 +52,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     ask::Questions,
+    backlog::Dropped,
     board::{self, Answers, Board, BoardSettings, BoardView, Filters, HideDone, Note, Swimlanes},
     edits::{self, Change, Person, Transition},
     facts::{Fact, Index, Named},
@@ -125,6 +127,16 @@ pub enum BoardEvent {
         ranked: Vec<u64>,
         place: Option<edits::Place>,
     },
+    /// Someone moved work items on the backlog. `to` is the name of the list.
+    Planned { dropped: Dropped, to: String },
+    /// Someone wants to change a field in a row of the backlog, that is here in the window.
+    EditInRow {
+        item: u64,
+        field: String,
+        at: Bounds<Pixels>,
+    },
+    /// Someone changed that field.
+    Edited { item: u64, change: Change },
     /// Someone wants to take away the link with this id.
     Unlink { item: u64, link: String },
     /// Something to know about a drop.
@@ -303,6 +315,8 @@ struct Open {
     /// Without swimlanes.
     columns: Vec<Column>,
     lanes: lanes::Lanes,
+    /// The same board as a backlog.
+    backlog: backlog::Shown,
     /// Sideways.
     scroll: ScrollHandle,
     /// What sync was told.
@@ -332,16 +346,24 @@ impl Open {
     /// What to remember. The filters of a stand-up go when it ends, or when Jirst stops.
     fn lasting_view(&self) -> BoardView {
         let mut view = self.view.clone();
-        if let Some(standup) = &self.standup {
+        if let Some(standup) = self.standup.as_ref().filter(|it| !it.is_aside) {
             view.filters = standup.before.clone();
         }
         view
     }
 
+    /// A stand-up is on the board, so the backlog has the filters from before it.
+    fn set_aside(&mut self, is_aside: bool) {
+        if let Some(standup) = self.standup.as_mut().filter(|it| it.is_aside != is_aside) {
+            standup.is_aside = is_aside;
+            mem::swap(&mut standup.before, &mut self.view.filters);
+        }
+    }
+
     /// Takes what is remembered. A stand-up keeps its own filters.
     fn take_view(&mut self, view: BoardView) {
         let ours = mem::replace(&mut self.view, view).filters;
-        if let Some(standup) = &mut self.standup {
+        if let Some(standup) = self.standup.as_mut().filter(|it| !it.is_aside) {
             standup.before = mem::replace(&mut self.view.filters, ours);
         }
     }
@@ -375,6 +397,8 @@ pub struct BoardArea {
     is_copying: bool,
     connection: Connection,
     open: Option<Open>,
+    /// The backlog of the open board is on the screen, and not its cards.
+    is_backlog: bool,
     /// Boards that were open, the last one at the end. They are worked out again when they open.
     kept: Vec<Open>,
     /// Set for a short while after each refresh.
@@ -411,6 +435,15 @@ pub struct BoardArea {
     selected_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     dragging: drag::Dragging,
     creating: create::Creating,
+    /// Rows of the backlog that someone drags.
+    rows_in_hand: Option<backlog::Hand>,
+    /// The line between two lists that someone moves.
+    boundary: Option<backlog::Boundary>,
+    /// News that came in during one of those, which would have moved the rows.
+    has_row_news: bool,
+    /// When the backlog scrolled last under what is held at its edge.
+    scrolled_rows: Option<Instant>,
+    editing_row: Option<backlog::Editing>,
     /// Whether it fills the window. The main window decides.
     pub is_full: bool,
     /// The space whose versions it can release, if someone may do that.
@@ -452,8 +485,14 @@ impl BoardArea {
             }
         });
         let looking_away = cx.observe_window_activation(window, |this, window, cx| {
-            if this.is_dragging() && !window.is_window_active() {
+            if window.is_window_active() {
+                return;
+            }
+            if this.is_dragging() {
                 this.put_down(window, cx);
+            }
+            if this.rows_in_hand.is_some() || this.boundary.is_some() {
+                this.put_rows_back(window, cx);
             }
         });
         let offers = Rc::new(cx.weak_entity());
@@ -485,6 +524,7 @@ impl BoardArea {
             is_copying: !matches!(copied, Some(Ok(true))),
             connection: Connection::Fine,
             open: None,
+            is_backlog: false,
             kept: Vec::new(),
             resting: None,
             changed_meanwhile: false,
@@ -505,6 +545,11 @@ impl BoardArea {
             selected_bounds: Rc::default(),
             dragging: drag::Dragging::default(),
             creating: create::Creating::default(),
+            rows_in_hand: None,
+            boundary: None,
+            has_row_news: false,
+            scrolled_rows: None,
+            editing_row: None,
             is_full: false,
             releases: None,
             standup_choices,
@@ -548,9 +593,25 @@ impl BoardArea {
         cx.notify();
     }
 
-    /// Shows this board from the local copy, and has sync keep it fresh.
-    pub fn open(&mut self, board_id: &str, cx: &mut Context<Self>) {
-        if self.open.as_ref().is_some_and(|open| open.id == board_id) {
+    /// Shows this board or its backlog from the local copy, and has sync keep it fresh.
+    pub fn open(&mut self, board_id: &str, is_backlog: bool, cx: &mut Context<Self>) {
+        let was_backlog = self.is_backlog;
+        let is_same = self.open.as_ref().is_some_and(|open| open.id == board_id);
+        if is_same && was_backlog != is_backlog {
+            self.end_typing(cx);
+        }
+        self.is_backlog = is_backlog;
+        if let Some(open) = self.open.as_mut().filter(|open| open.id == board_id) {
+            if was_backlog != is_backlog {
+                open.opened = Some(Instant::now());
+                open.set_aside(is_backlog);
+                self.menu = None;
+                self.let_go();
+                // What is typed is for a place that isn't on the screen any more.
+                self.creating.adding = None;
+                self.followed = None;
+                self.refresh(cx);
+            }
             return;
         }
         self.put_away(cx);
@@ -573,6 +634,7 @@ impl BoardArea {
                 board: None,
                 columns: Vec::new(),
                 lanes: lanes::Lanes::new(),
+                backlog: backlog::Shown::new(),
                 scroll: ScrollHandle::new(),
                 watched: None,
                 cards: None,
@@ -585,7 +647,10 @@ impl BoardArea {
                 standup: None,
             },
         });
-        self.creating.adding = self.open.as_mut().and_then(|open| open.adding.take());
+        if let Some(open) = &mut self.open {
+            open.set_aside(is_backlog);
+            self.creating.adding = open.adding.take();
+        }
         self.refresh(cx);
     }
 
@@ -597,16 +662,20 @@ impl BoardArea {
         }
     }
 
-    /// Keeps where someone is on the open board. Tells whether there was one.
-    fn put_away(&mut self, cx: &mut Context<Self>) -> bool {
-        self.save_queries(cx);
-        self.menu = None;
-        // For this board, and not for the next one.
+    /// What someone was typing in a filter is for this screen, and not for the next one.
+    fn end_typing(&mut self, cx: &mut Context<Self>) {
         self.end_filters(cx);
         let typed = self.more_filters.update(cx, |bar, cx| bar.close(cx));
         if let Some(filter) = typed {
             self.filter(filter, cx);
         }
+    }
+
+    /// Keeps where someone is on the open board. Tells whether there was one.
+    fn put_away(&mut self, cx: &mut Context<Self>) -> bool {
+        self.save_queries(cx);
+        self.menu = None;
+        self.end_typing(cx);
         self.let_go();
         let creating = mem::take(&mut self.creating);
         let Some(mut open) = self.open.take() else {
@@ -657,8 +726,29 @@ impl BoardArea {
         self.is_copying
     }
 
+    /// The cards, while those are on the screen.
     pub fn board(&self) -> Option<&Board> {
-        self.open.as_ref()?.board.as_ref()
+        let open = self.open.as_ref().filter(|_| !self.is_backlog)?;
+        open.board.as_ref()
+    }
+
+    /// What there is to filter on, on the board or its backlog.
+    fn options(&self) -> Option<&board::FilterOptions> {
+        let backlog = self.page().map(|page| &page.options);
+        backlog.or_else(|| Some(&self.board()?.options))
+    }
+
+    /// Ids of the spaces with work items here.
+    fn spaces_here(&self) -> &[String] {
+        let backlog = self.page().map(|page| &page.spaces);
+        let spaces = backlog.or_else(|| Some(&self.board()?.spaces));
+        spaces.map_or(&[], Vec::as_slice)
+    }
+
+    fn notes_here(&self) -> Option<&[Note]> {
+        let backlog = self.page().map(|page| &page.notes);
+        let notes = backlog.or_else(|| Some(&self.board()?.notes))?;
+        Some(notes)
     }
 
     /// What this board can release. `None` when it doesn't do that.
@@ -727,7 +817,10 @@ impl BoardArea {
         let Some(open) = &mut self.open else { return };
         let fits = match up_to {
             true => {
-                let order = open.order_around(card);
+                let order = match self.is_backlog {
+                    true => open.backlog.items(false),
+                    false => open.order_around(card),
+                };
                 open.selection.extend(&order, card)
             }
             false => open.selection.flip(card),
@@ -1028,16 +1121,22 @@ impl BoardArea {
             return Ok(());
         };
         self.show_board(&mut open, cx);
-        self.refresh_links(&mut open);
-        let spaces = open.board.as_ref().map_or(&[][..], |it| &it.spaces);
-        self.creating.spaces = create::spaces_to_create(store, spaces)?;
+        if !self.is_backlog {
+            self.refresh_links(&mut open);
+        }
         self.open = Some(open);
+        self.creating.spaces = create::spaces_to_create(store, self.spaces_here())?;
         Ok(())
     }
 
     fn show_board(&self, open: &mut Open, cx: &mut Context<Self>) {
         let (mut asks, mut spaces) = (Vec::new(), Vec::new());
-        if let Some(settings) = &open.settings {
+        if self.is_backlog {
+            let Some(tell) = self.show_backlog(open, cx) else {
+                return;
+            };
+            (asks, spaces) = tell;
+        } else if let Some(settings) = &open.settings {
             let (Some(index), Some(names)) = (&self.index, &self.names) else {
                 // Not telling sync yet: it deletes the answers to queries that nobody asks.
                 return;
@@ -1145,9 +1244,8 @@ impl BoardArea {
                 _ => nothing("Getting this board from Jira", "This takes a moment.", &[]),
             };
         };
-        let board = open.board.as_ref()?;
         // The filter of the board itself is the query "".
-        for note in &board.notes {
+        for note in self.notes_here()? {
             match note {
                 Note::NeedsJira { jql, part } if jql.is_empty() => {
                     let text = match part.is_empty() {
@@ -1176,6 +1274,10 @@ impl BoardArea {
                 _ => {}
             }
         }
+        if let Some(page) = self.page() {
+            return self.no_backlog(page);
+        }
+        let board = self.board()?;
         let sum = |count: fn(&board::ColumnHead) -> usize| -> usize {
             board.columns.iter().map(count).sum()
         };
@@ -1229,14 +1331,14 @@ impl BoardArea {
             let text = "Jirst couldn't refresh this board. It may be out of date.";
             add(text.into(), reason, true, Some(Action::TryAgain));
         }
-        let Some(board) = &open.board else {
+        let Some(notes) = self.notes_here() else {
             return lines;
         };
         if self.is_copying {
             let text = "Still copying work items. Some cards may be missing.";
             add(text.into(), "", false, None);
         }
-        let answered = board.notes.iter().filter_map(|note| match note {
+        let answered = notes.iter().filter_map(|note| match note {
             Note::AnsweredByJira { part, at } => Some((part.as_str(), *at)),
             _ => None,
         });
@@ -1253,15 +1355,16 @@ impl BoardArea {
             }
         }
         // Otherwise the last column or the end of the swimlanes says this.
-        let last = board.columns.last();
-        if board.hidden_done > 0
+        let last = self.board().and_then(|board| board.columns.last());
+        let hidden_done = self.board().map_or(0, |board| board.hidden_done);
+        if hidden_done > 0
             && open.view.swimlanes == Swimlanes::None
             && last.is_some_and(|it| open.view.collapsed_columns.contains(&it.name))
         {
-            let text = hidden_text(board.hidden_done);
+            let text = hidden_text(hidden_done);
             add(text, "", false, Some(Action::ShowFinished));
         }
-        for note in &board.notes {
+        for note in notes {
             match note {
                 Note::AnsweredByJira { .. } => {}
                 // Instead of the cards.
@@ -1274,6 +1377,8 @@ impl BoardArea {
                     let detail = format!("{jql}\n{message}");
                     add("Jira doesn't accept a filter".into(), &detail, true, None);
                 }
+                // Instead of the lists.
+                Note::BacklogUnknown if self.is_backlog => {}
                 Note::BacklogUnknown => {
                     let text = "Jira doesn't share which cards are in the backlog, so they are \
                                 all here";
@@ -1721,13 +1826,15 @@ fn days_left(end: NaiveDate, today: NaiveDate) -> String {
 
 impl Render for BoardArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_backlog = self.is_backlog;
         if let Some(open) = &mut self.open
-            && open.board.is_some()
+            && (open.board.is_some() || open.backlog.page.is_some())
             && let Some(opened) = open.opened.take()
             && env::var_os("JIRST_TIMING").is_some()
         {
             window.on_next_frame(move |_, _| {
-                println!("board drawn after {} ms", opened.elapsed().as_millis());
+                let what = if is_backlog { "backlog" } else { "board" };
+                println!("{what} drawn after {} ms", opened.elapsed().as_millis());
             });
         }
         self.follow_view(window, cx);
@@ -1755,10 +1862,15 @@ impl Render for BoardArea {
             self.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
         let has_cards = nothing.is_none();
         // With what the last frame drew, so before the columns are drawn again.
-        let drag_layer = self.drag_layer(window, cx);
+        let mut drag_layer = self.drag_layer(window, cx);
+        if is_backlog {
+            drag_layer.extend(self.row_drag_layer(window, cx));
+            drag_layer.extend(self.row_editor(cx));
+        }
         let drew_body = self.drew_body();
         let body = match nothing {
             Some(nothing) => Some(self.empty(nothing, cx)),
+            None if is_backlog => self.backlog_body(cx),
             None => self.columns(cx),
         };
         // Around everything, until a card is selected.
@@ -1785,7 +1897,7 @@ impl Render for BoardArea {
         let body = v_flex()
             .id("board")
             .role(Role::Group)
-            .aria_label("Board")
+            .aria_label(if is_backlog { "Backlog" } else { "Board" })
             .test_support()
             .track_focus(&self.focus.clone().tab_stop(has_cards))
             .when(has_focus, |body| body.key_context(CARDS))
@@ -1806,14 +1918,14 @@ impl Render for BoardArea {
             .size_full()
             // Otherwise the header above it gives this room.
             .when(self.is_full, |area| area.pt_2())
-            .children(self.sprints(cx))
+            .children((!is_backlog).then(|| self.sprints(cx)).flatten())
             .children(bar)
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .children(self.standup(cx))
+                    .children((!is_backlog).then(|| self.standup(cx)).flatten())
                     .child(body)
                     .children(self.view_settings(cx))
                     .children(self.filter_panel.as_ref().map(|(panel, _)| panel.clone())),
