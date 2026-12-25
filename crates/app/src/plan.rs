@@ -6,6 +6,7 @@
 //! [`Shell::put_in_plan`].
 
 mod calendar;
+mod capacity;
 mod card;
 mod dependencies;
 mod export;
@@ -53,6 +54,7 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
+    board::Sprint,
     edits::{Change, Place, Step},
     facts::Named,
     jql::parse,
@@ -61,7 +63,7 @@ use jirst_core::{
     plan::{self, Opened, Plan, PlanChange, PlanError, PlanState, Scenario, Source, review},
     query::{Choice, ask_jira},
     rows::{self, Column, Row, RowsView, Sort},
-    spans::sprint_days,
+    spans::{Span, sprint_days},
     store::Store,
     sync::OpenBoard,
     timeline::{TimelineView, dependencies, linked, work},
@@ -70,7 +72,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, json};
 
 use self::{
-    card::Card, dependencies::DependenciesPage, overview::Overview, releases::ReleasesPage,
+    capacity::Capacity, card::Card, dependencies::DependenciesPage, overview::Overview,
+    releases::ReleasesPage, schedule::Scheduling,
 };
 pub use self::{
     file::{Kept, kept, lost},
@@ -115,6 +118,7 @@ const STEPS_BACK: usize = 50;
 
 const OVERVIEW: &str = "Summary";
 const TIMELINE: &str = "Timeline";
+const TEAMS: &str = "Teams";
 const CALENDAR: &str = "Calendar";
 const DEPENDENCIES: &str = "Dependencies";
 const RELEASES: &str = "Releases";
@@ -129,7 +133,7 @@ const TABS: [(&str, bool); 7] = [
     (CALENDAR, calendar::READY),
     (DEPENDENCIES, dependencies::READY),
     (RELEASES, releases::READY),
-    ("Teams", teams::READY),
+    (TEAMS, teams::READY),
 ];
 
 /// How someone looks at a plan. The core gives new work items their real id in it.
@@ -301,6 +305,11 @@ pub struct PlanScreen {
     adding_column: Option<Adding>,
     adding: Option<(NewAt, Entity<NewRow>)>,
     card: Option<(Entity<Card>, Subscription)>,
+    /// How full the teams are. `None` while that doesn't show.
+    capacity: Option<Entity<Capacity>>,
+    /// The keyboard on "Add team".
+    adds_team: FocusHandle,
+    scheduling: Option<Scheduling>,
     /// How the plan was before and after each change.
     undo: Vec<(Plan, Plan)>,
     /// What [`BoardArea::version`] was when it was read last.
@@ -383,6 +392,9 @@ impl PlanScreen {
             adding_column: None,
             adding: None,
             card: None,
+            capacity: None,
+            adds_team: cx.focus_handle().tab_stop(true),
+            scheduling: None,
             undo: Vec::new(),
             version: 0,
             is_stale: true,
@@ -636,7 +648,12 @@ impl PlanScreen {
                 let page = self.pages.calendar.clone();
                 div().size_full().children(page).into_any_element()
             }
-            _ => self.chart.clone().into_any_element(),
+            TEAMS => self.teams_page(cx),
+            _ => v_flex()
+                .size_full()
+                .child(div().flex_1().min_h_0().w_full().child(self.chart.clone()))
+                .children(self.capacity.clone())
+                .into_any_element(),
         }
     }
 
@@ -690,6 +707,10 @@ impl PlanScreen {
         self.show(cx);
         self.resolve(cx);
         self.follow_card(cx);
+        // Its result was about the plan as it was.
+        if self.scheduling.is_some() {
+            self.work_out(cx);
+        }
         if let Some(started) = started {
             println!("plan: {} ms", started.elapsed().as_millis());
         }
@@ -700,6 +721,7 @@ impl PlanScreen {
         self.trouble = Some(why.into());
         self.opened = None;
         self.card = None;
+        (self.capacity, self.scheduling) = (None, None);
         if self.is_top {
             self.lay_over(cx);
         }
@@ -849,21 +871,40 @@ impl PlanScreen {
         };
         let kinds = view.kinds(names);
         let others = linked(&opened.items, &kinds, index);
-        let (fixed, unlinkable) = {
+        // A schedule that nobody accepted yet shows in the bars only.
+        let preview = self.preview().cloned();
+        let drawn = preview.clone().unwrap_or_else(|| opened.clone());
+        let (mut fixed, mut unlinkable) = {
             let store = self.copy.store.borrow();
             refused_spaces(&spaces, &others, index, store.as_ref())
         };
+        if preview.is_some() {
+            // What someone drags there would start from dates that the plan doesn't have.
+            fixed.extend(spaces.iter().cloned());
+            unlinkable.extend(spaces.iter().cloned());
+        }
+        let is_at = |all: &Opened, id: &u64| {
+            let span = all.spans.get(id)?;
+            Some((span.start.map(|it| it.0), span.end.map(|it| it.0)))
+        };
+        let before = opened
+            .items
+            .iter()
+            .filter(|id| preview.is_some() && is_at(&opened, id) != is_at(&drawn, id));
+        let before = before.filter_map(|id| Some((*id, opened.spans.get(id)?.clone())));
+        let before: HashMap<u64, Span> = before.collect();
+        let outside = self.sprints_outside(&sprints);
         let mut marks = (*self.marks).clone();
         marks.places = places;
         self.marks = Rc::new(marks);
         // ponytail: another end outside the plan has dates only for the usual types, so with other
         // types a link to there never says that it is late.
         let links = match kinds == TimelineView::default().kinds(names) {
-            true => opened.dependencies.clone(),
+            true => drawn.dependencies.clone(),
             false => dependencies(
                 &opened.items,
                 &kinds,
-                &opened.spans,
+                &drawn.spans,
                 plan.same_period,
                 index,
                 names,
@@ -871,7 +912,7 @@ impl PlanScreen {
         };
         // The other ends of links never move along with a parent that is here.
         let is_here: HashSet<u64> = opened.items.iter().copied().collect();
-        let (spans, elsewhere) = opened
+        let (spans, elsewhere) = drawn
             .spans
             .iter()
             .map(|(id, span)| (*id, span.clone()))
@@ -889,6 +930,9 @@ impl PlanScreen {
             links,
             marks: Some(self.marks.clone()),
             dated_by,
+            before,
+            outside,
+            capacity: Some((self.view.capacity, !plan.teams.is_empty())),
         };
         self.scope = items;
         if let Some(calendar) = &self.pages.calendar {
@@ -922,6 +966,7 @@ impl PlanScreen {
             chart.set_below(below, cx);
             chart.show(view, data, cx);
         });
+        self.show_capacity(cx);
     }
 
     /// Someone wants to see something else.
@@ -1052,6 +1097,9 @@ impl PlanScreen {
         }
         if let Some(page) = &self.pages.dependencies {
             page.update(cx, |page, _| page.is_real(was, id));
+        }
+        if let Some(scheduling) = &mut self.scheduling {
+            scheduling.is_real(was, id);
         }
         self.is_stale = true;
         cx.notify();
@@ -1184,6 +1232,42 @@ impl PlanScreen {
         }));
     }
 
+    fn today(&self, cx: &App) -> NaiveDate {
+        let names = self.area.read(cx).names();
+        let now = Utc::now();
+        names.map_or(now.date_naive(), |it| {
+            now.with_timezone(&it.zone()).date_naive()
+        })
+    }
+
+    /// The sprints of boards that aren't in the plan. Only for a plan with teams, because then
+    /// it matters that they have no capacity.
+    fn sprints_outside(&self, sprints: &[(Sprint, bool)]) -> HashSet<u64> {
+        let Some(plan) = self.plan.as_ref().filter(|it| !it.teams.is_empty()) else {
+            return HashSet::new();
+        };
+        let store = self.copy.store.borrow();
+        let boards = store
+            .as_ref()
+            .and_then(|it| it.references(RefKind::Board).ok());
+        let boards = boards.unwrap_or_default();
+        let of_teams = plan.teams.iter().filter_map(|it| it.source.as_ref());
+        let sources: Vec<&Source> = plan.sources.iter().chain(of_teams).collect();
+        let is_here = |board: &str| {
+            let place = boards.iter().find(|it| it.id == board);
+            let place = place.map(|it| it.json["location"]["projectId"].to_string());
+            let place = place.unwrap_or_default();
+            sources.iter().any(|source| match source {
+                Source::Board(id) => id == board,
+                Source::Space(id) => *id == place.trim_matches('"'),
+                Source::Filter(_) => false,
+            })
+        };
+        let outside = sprints.iter();
+        let outside = outside.filter(|(it, _)| it.board != 0 && !is_here(&it.board.to_string()));
+        outside.map(|(it, _)| it.id).collect()
+    }
+
     /// What to call a source.
     fn name_of(&self, source: &Source) -> String {
         sources::name(&self.copy, source)
@@ -1231,6 +1315,10 @@ impl PlanScreen {
                     shell.ask_unlink(item, &link, window, cx);
                 };
                 page::with_shell(&self.shell, ask, window, cx);
+            }
+            TimelineEvent::Capacity(is_on) => {
+                self.view.capacity = *is_on;
+                self.view_changed(cx);
             }
         }
     }
@@ -1557,6 +1645,7 @@ impl PlanScreen {
             .children(of_timeline.into_iter().flatten())
             .child(self.settings_button(cx))
             .child(page::more_button(plan, self.shell.clone(), cx))
+            .child(self.schedule_button(cx))
             .child(review);
         Some(
             h_flex()
@@ -1702,21 +1791,30 @@ impl PlanScreen {
 
     /// What someone has to know about the sources.
     fn notes(&self, cx: &mut Context<Self>) -> Vec<Note> {
-        let Some(opened) = &self.opened else {
+        let (Some(plan), Some(opened)) = (&self.plan, &self.opened) else {
             return Vec::new();
         };
+        // Others only say which work is of a team.
+        let is_in = |source: &Source| plan.sources.contains(source);
         let mut notes = Vec::new();
         for (at, source) in opened.waits.iter().enumerate() {
             let name = self.name_of(source);
             let why = self.failed.iter().find(|(it, _)| it == source);
             notes.push(Note {
                 text: match why {
-                    Some((_, why)) => format!("{name} isn't in the plan now. {why}").into(),
+                    Some((_, why)) if is_in(source) => {
+                        format!("{name} isn't in the plan now. {why}").into()
+                    }
+                    Some((_, why)) => {
+                        format!("Jirst doesn't know which work {name} gives to its team. {why}")
+                            .into()
+                    }
                     None => format!("Waiting for Jira to answer {name}").into(),
                 },
                 detail: match why {
                     Some(_) => SharedString::default(),
-                    None => "Its work shows up here by itself".into(),
+                    None if is_in(source) => "Its work shows up here by itself".into(),
+                    None => "It is the source of a team".into(),
                 },
                 is_problem: why.is_some(),
                 button: why.map(|_| {
@@ -1742,7 +1840,13 @@ impl PlanScreen {
                 is_problem: true,
                 button: Some(remove.on_click(cx.listener(move |this, _, _, cx| {
                     let gone = gone.clone();
-                    this.set(move |plan| plan.sources.retain(|it| *it != gone), cx);
+                    let remove = move |plan: &mut Plan| {
+                        plan.sources.retain(|it| *it != gone);
+                        let teams = plan.teams.iter_mut();
+                        let its = teams.filter(|it| it.source.as_ref() == Some(&gone));
+                        its.for_each(|it| it.source = None);
+                    };
+                    this.set(remove, cx);
                 }))),
             });
         }
@@ -1751,19 +1855,26 @@ impl PlanScreen {
 
     /// Instead of the rows.
     fn empty(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // The source of a team adds no work.
+        let is_in = |source: &Source| {
+            let plan = self.plan.as_ref();
+            plan.is_some_and(|it| it.sources.contains(source))
+        };
         let (title, text): (_, SharedString) = match (&self.trouble, &self.opened) {
             (Some(why), _) => ("This plan can't be shown", why.clone()),
             (None, None) => return Some(div().into_any_element()),
             (None, Some(opened)) if !opened.items.is_empty() => return None,
             // What someone left out has to come back somewhere.
             (None, Some(_)) if self.tab == RELEASES => return None,
-            (None, Some(opened)) if !opened.waits.is_empty() => match self.failed.is_empty() {
-                true => ("Waiting for Jira", "This takes a moment.".into()),
-                false => (
-                    "Jira didn't answer",
-                    "What it said is above. The work shows up here when it does.".into(),
-                ),
-            },
+            (None, Some(opened)) if opened.waits.iter().any(is_in) => {
+                match self.failed.is_empty() {
+                    true => ("Waiting for Jira", "This takes a moment.".into()),
+                    false => (
+                        "Jira didn't answer",
+                        "What it said is above. The work shows up here when it does.".into(),
+                    ),
+                }
+            }
             (None, Some(_)) => (
                 "No work in this plan",
                 "Its boards, spaces and filters have no work, or its rules leave it all out."
@@ -1807,9 +1918,14 @@ impl Render for PlanScreen {
             });
         }
         let content = match self.empty(cx) {
+            _ if self.tab == TEAMS && self.opened.is_some() => self.page(window, cx),
             Some(nothing) => nothing,
             None => self.page(window, cx),
         };
+        let content = v_flex()
+            .size_full()
+            .children(self.schedule_bar(cx))
+            .child(div().flex_1().min_h_0().w_full().child(content));
         let notes = notes_below(self.notes(cx), cx);
         let card = self.card.as_ref().map(|(card, _)| card.clone());
         let sidebar = self.shell.upgrade();
@@ -2073,14 +2189,10 @@ impl Shell {
         all
     }
 
-    /// The teams that only the plan has. The others are in a field of the work item.
+    /// The teams of the plan.
     fn teams_to_choose(&self, cx: &App) -> Vec<(String, String)> {
         let plan = self.screens.plan();
-        let plan = plan.as_ref().and_then(|it| it.read(cx).plan.as_ref());
-        let teams = plan.into_iter().flat_map(|plan| &plan.teams);
-        let own = teams.filter(|team| team.id.starts_with("plan:"));
-        own.map(|team| (team.id.clone(), team.name.clone()))
-            .collect()
+        plan.map_or(Vec::new(), |it| it.read(cx).teams_here(cx))
     }
 
     pub(crate) fn choose_team(
@@ -2096,17 +2208,15 @@ impl Shell {
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
             let menu = menu.accessibility_label("Change team");
             let teams = teams.into_iter().map(|(id, name)| (Some(id), name));
-            let all = teams.chain([(None, "No team of this plan".into())]);
+            let all = teams.chain([(None, "No team".into())]);
             all.fold(menu, |menu, (id, name)| {
                 let (plan, items) = (plan.clone(), items.clone());
                 let line = PopupMenuItem::new(name);
                 menu.item(line.on_click(move |_, _, cx| {
-                    let teams = items.iter().map(|it| (*it, id.clone())).collect();
-                    let change = PlanChange {
-                        steps: Vec::new(),
-                        teams,
-                    };
-                    let _ = plan.update(cx, |plan, cx| plan.change(change, cx));
+                    let _ = plan.update(cx, |plan, cx| {
+                        let change = plan.give_team(&items, id.as_deref(), cx);
+                        plan.change(change, cx);
+                    });
                 }))
             })
         });

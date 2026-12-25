@@ -275,13 +275,13 @@ impl Offers for WeakEntity<BoardArea> {
         let Some(area) = self.upgrade() else {
             return Vec::new();
         };
-        let names = area.read(cx).names.as_ref();
+        let names = area.read(cx).names.as_deref();
         names.map_or(Vec::new(), Names::filter_fields)
     }
 
     fn field(&self, id: &str, cx: &App) -> FilterOn {
         let area = self.upgrade();
-        let names = area.as_ref().and_then(|it| it.read(cx).names.as_ref());
+        let names = area.as_ref().and_then(|it| it.read(cx).names.as_deref());
         let mut on = names.map_or_else(
             || Names::default().filter_on(id),
             |names| names.filter_on(id),

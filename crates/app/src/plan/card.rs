@@ -215,10 +215,27 @@ impl PlanScreen {
                 field: TEAM.into(),
                 name: "Team in this plan".into(),
                 text: team.map(|it| it.name.clone()).unwrap_or_default().into(),
-                mark: None,
+                mark: self.marks.on_cell(item.id, "team"),
             });
         }
         lines
+    }
+
+    /// The sprint of a work item, when it is of a board that isn't in the plan.
+    fn sprint_outside(&self, item: u64, cx: &App) -> Option<String> {
+        let names = self.area.read(cx).names()?;
+        let facts = self.opened.as_ref()?.index.item(item)?;
+        let its = facts.items(names.sprint_field()?);
+        if its.is_empty() {
+            return None;
+        }
+        let mut sprints = names.sprints();
+        sprints.retain(|(it, is_closed)| {
+            !is_closed && its.iter().any(|its| *its.id == *it.id.to_string())
+        });
+        let outside = self.sprints_outside(&sprints);
+        let (sprint, _) = sprints.into_iter().find(|it| outside.contains(&it.0.id))?;
+        Some(sprint.name)
     }
 
     /// The board of the estimate of a work item, when it is that of a board, and its field.
@@ -550,6 +567,13 @@ impl Render for Card {
                 plan.marks.on_work(item.id),
             )
         };
+        let (no_team, no_sprint) = {
+            let plan = plan.read(cx);
+            (
+                plan.missing_team(item.id, cx),
+                plan.sprint_outside(item.id, cx),
+            )
+        };
         let key = shown_key(&item.key).to_string();
         let kind = shell.read(cx).board_area.read(cx).names();
         let icon = kind.map(|names| {
@@ -686,6 +710,29 @@ impl Render for Card {
                     .children(on_work.map(|text| note("card-changed", text)))
                     .children(outside.map(|text| note("card-outside", text.into())))
                     .child(v_flex().px_4().gap_0p5().children(lines))
+                    .children(no_team.map(|team| {
+                        let text = format!("{} is a team that isn't in this plan", team.name);
+                        let add = Button::new("card-add-team")
+                            .link()
+                            .xsmall()
+                            .label("Add")
+                            .accessibility_label(format!("Add {} to the plan", team.name))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let (plan, team) = (this.plan.clone(), team.clone());
+                                // The plan draws this card again.
+                                window.defer(cx, move |window, cx| {
+                                    let _ = plan.update(cx, |plan, cx| {
+                                        plan.add_team(team, window, cx);
+                                    });
+                                });
+                            }));
+                        let text = note("card-team", text.into());
+                        h_flex().child(text).child(add)
+                    }))
+                    .children(no_sprint.map(|name| {
+                        let text = format!("{name} is a sprint of a board that isn't in this plan");
+                        note("card-sprint", text.into())
+                    }))
                     .children((!linked.is_empty()).then(|| {
                         let links = v_flex().px_4().gap_1();
                         links

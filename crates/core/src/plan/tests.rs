@@ -375,6 +375,25 @@ fn source_that_waits() {
     let found = opened(&plan, &site);
     assert_eq!(sorted(&found.items), [1, 2]);
     assert_eq!(found.waits, waits[1..]);
+
+    // Also those that only say which work is of a team.
+    plan.sources.truncate(1);
+    let team = |source: &Source| PlanTeam {
+        id: "a".into(),
+        name: "a".into(),
+        people: Vec::new(),
+        style: Style::Sprints,
+        source: Some(source.clone()),
+        weeks: 2,
+        capacity: 30.,
+        other: Default::default(),
+    };
+    plan.teams = vec![team(&waits[1]), team(&waits[1]), team(&gone[0])];
+    let found = opened(&plan, &site);
+    assert_eq!(
+        (found.waits, found.gone),
+        (waits[1..].to_vec(), gone[..1].to_vec())
+    );
 }
 
 #[test]

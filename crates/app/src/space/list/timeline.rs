@@ -545,6 +545,8 @@ impl List {
                     self.show_rows(cx);
                 }
             }
+            // Only a plan has teams.
+            TimelineEvent::Capacity(_) => {}
             TimelineEvent::Split(width) => {
                 if let Some(store) = self.copy.store.borrow_mut().as_mut() {
                     // Without it, only the next start is different.

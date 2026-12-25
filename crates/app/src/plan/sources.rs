@@ -144,6 +144,33 @@ pub fn picker(chosen: &[Source], copy: &LocalCopy, window: &mut Window, cx: &mut
     choices(all, &chosen, HEADINGS, true, window, cx)
 }
 
+/// The same list, to choose one from or none.
+pub fn one_source(
+    chosen: Option<&Source>,
+    copy: &LocalCopy,
+    window: &mut Window,
+    cx: &mut App,
+) -> Choices {
+    let known = all(copy);
+    let chosen = chosen.map(|it| {
+        let (section, _, id) = parts(it);
+        let id = format!("{section}:{id}");
+        let found = known.iter().find(|it| it.id == id).cloned();
+        found.unwrap_or_else(|| Pick::new(id, name(copy, it), Value::Null))
+    });
+    let offer = Offer {
+        none: Some("No source".into()),
+        look: Look::Plain,
+        several: false,
+        known,
+        headings: HEADINGS,
+        source: choice::Source::Known,
+        creates: false,
+    };
+    let picks = Picks::new(offer, chosen.into_iter().collect(), None, cx);
+    cx.new(|cx| ListState::new(picks, window, cx).searchable(true))
+}
+
 /// The ids that someone chose.
 pub fn ids(list: &Choices, cx: &App) -> Vec<String> {
     let chosen = &list.read(cx).delegate().chosen;

@@ -520,7 +520,7 @@ fn children_that_stay(cx: &mut TestAppContext) {
     assert_eq!(messages(&mut app), 1);
 }
 
-fn sprint(id: u64, state: &str, first: i64, last: i64) -> Reference {
+pub(crate) fn sprint(id: u64, state: &str, first: i64, last: i64) -> Reference {
     let name = format!("Sprint {id}");
     let at = |by: i64| format!("{}T10:00:00.000Z", day(by));
     Reference {

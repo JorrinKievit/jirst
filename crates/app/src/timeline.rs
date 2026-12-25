@@ -98,6 +98,12 @@ pub struct TimelineData {
     pub marks: Option<Rc<Marks>>,
     /// The fields that the dates come from there.
     pub dated_by: Vec<String>,
+    /// Where bars were before a schedule that nobody accepted yet.
+    pub before: HashMap<u64, Span>,
+    /// The sprints of boards that a plan doesn't have.
+    pub outside: HashSet<u64>,
+    /// Whether the capacity of teams shows, and whether there are any. `None` outside a plan.
+    pub capacity: Option<(bool, bool)>,
 }
 
 /// A sprint or version above the bars.
@@ -139,6 +145,8 @@ pub enum TimelineEvent {
     View(Box<TimelineView>),
     /// The line between the rows and the bars is somewhere else.
     Split(f32),
+    /// Someone wants to see how full the teams are, or not any more.
+    Capacity(bool),
 }
 
 pub struct Timeline {
@@ -344,7 +352,24 @@ impl Timeline {
         cx.notify();
     }
 
-    fn scroll(&mut self, pixels: f32, cx: &mut Context<Self>) {
+    /// Where these days are, from the left edge of the bars.
+    pub fn place_of(&self, first: NaiveDate, last: NaiveDate) -> (f32, f32) {
+        (self.x(number(first)), self.x(number(last) + 1))
+    }
+
+    pub fn bars_width(&self) -> f32 {
+        self.width()
+    }
+
+    /// How wide the rows beside the bars are.
+    pub fn rows_width(&self) -> f32 {
+        match self.total > 0. {
+            true => self.fitting(self.split),
+            false => self.split,
+        }
+    }
+
+    pub fn scroll(&mut self, pixels: f32, cx: &mut Context<Self>) {
         if let Some(left) = &mut self.left {
             *left += f64::from(pixels) / day_width(self.view.zoom, self.bounds.size.width.into());
             // Beyond this no calendar has a day.
@@ -693,10 +718,7 @@ impl Render for Timeline {
         let roles = cx.roles();
         let on_top = self.on_top(self.day_width(), cx);
         let count = |lanes: &[usize]| lanes.iter().max().map_or(0, |last| last + 1);
-        let split = match self.total > 0. {
-            true => self.fitting(self.split),
-            false => self.split,
-        };
+        let split = self.rows_width();
         // The heading of the table is lower than the two lines with days and the one below them.
         let gap = LINE * 2. + px(1.) - ROW;
         let names = on_top.iter().map(|(name, _, lanes)| {

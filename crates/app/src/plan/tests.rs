@@ -1,4 +1,5 @@
 mod pages;
+mod teams;
 
 use gpui_kit::{
     Modifiers, MouseButton, TestAppContext,
@@ -25,7 +26,10 @@ use crate::{
     edit::tests::{Fake, edits, field, jira, named, rows as menu_rows, status, with},
     space::list::tests::{
         EPIC, below, epic, open,
-        timeline::{START, bounds, dates, day, plan as work_of_plan, pull, said, with_dates},
+        timeline::{
+            SPRINT, START, bounds, dates, day, field_of, plan as work_of_plan, pull, said, sprint,
+            with_dates,
+        },
     },
     testing::TestApp,
 };

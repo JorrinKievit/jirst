@@ -190,7 +190,7 @@ impl Unit {
 }
 
 /// With thousands apart and at most two decimals: "1,204.5".
-fn number(value: f64) -> String {
+pub(crate) fn number(value: f64) -> String {
     let hundredths = (value.abs() * 100.).round();
     let mut text = crate::shell::thousands((hundredths / 100.).floor() as u64);
     let rest = (hundredths % 100.) as u64;

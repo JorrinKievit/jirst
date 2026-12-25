@@ -409,7 +409,7 @@ pub struct BoardArea {
     over: Option<Arc<Index>>,
     /// Goes up when the index or the names have something new.
     version: u64,
-    names: Option<Names>,
+    names: Option<Arc<Names>>,
     /// The fields and functions of JQL. They come with the names.
     words: JqlWords,
     names_are_stale: bool,
@@ -842,7 +842,12 @@ impl BoardArea {
 
     /// What the site calls things. `None` until the first refresh.
     pub fn names(&self) -> Option<&Names> {
-        self.names.as_ref()
+        self.names.as_deref()
+    }
+
+    /// The same, for work on another thread.
+    pub fn shared_names(&self) -> Option<Arc<Names>> {
+        self.names.clone()
     }
 
     /// A number that changes when [`index`](Self::index) or [`names`](Self::names) does.
@@ -1034,7 +1039,7 @@ impl BoardArea {
 
     /// Whether this work item has the flag that everyone sees.
     pub fn is_flagged(&self, item: u64) -> bool {
-        let field = self.names.as_ref().and_then(Names::flag_field);
+        let field = self.names.as_deref().and_then(Names::flag_field);
         let item = self.index.as_ref().and_then(|index| index.item(item));
         let flag = item.zip(field).and_then(|(item, field)| item.get(field));
         matches!(flag, Some(Fact::Items(_)))
@@ -1322,7 +1327,7 @@ impl BoardArea {
             index.reload(store, &self.changed)?;
             self.changed.clear();
             if self.names_are_stale {
-                self.names = Some(Names::load(store, &self.account_id)?);
+                self.names = Some(Arc::new(Names::load(store, &self.account_id)?));
                 self.words = store.jql_words()?;
                 self.followed = None;
                 self.names_are_stale = false;

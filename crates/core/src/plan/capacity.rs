@@ -520,6 +520,8 @@ pub struct Load {
     pub done: f64,
     /// How much of each work item is in `planned`.
     pub items: Vec<(u64, f64)>,
+    /// Work that counts in `done`.
+    pub finished: Vec<u64>,
     /// Open stories that are in this period only by their dates, while the team has sprints.
     pub no_sprint: Vec<u64>,
     /// Open work without an estimate. Not when what is below it counts.
@@ -545,7 +547,10 @@ pub fn loads(team: &PlanTeam, periods: &[Period], opened: &Opened) -> Vec<Load> 
         };
         for (part, load) in parts.iter().zip(&mut loads[first..]) {
             match work.is_done {
-                true => load.done += part,
+                true => {
+                    load.done += part;
+                    load.finished.push(*id);
+                }
                 false => {
                     load.planned += part;
                     load.items.push((*id, *part));

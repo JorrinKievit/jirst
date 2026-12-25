@@ -1209,7 +1209,7 @@ impl WorkTable {
     }
 
     /// Ticks a row or takes the tick away, or ticks everything up to it.
-    fn tick(&mut self, id: u64, up_to: bool, cx: &mut Context<Self>) {
+    pub(crate) fn tick(&mut self, id: u64, up_to: bool, cx: &mut Context<Self>) {
         let fits = self.change(
             |rows| match up_to {
                 true => rows.ticked.extend(&rows.ids, id),

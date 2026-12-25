@@ -4,7 +4,7 @@
 pub(crate) mod choice;
 mod date;
 mod help;
-mod people;
+pub(crate) mod people;
 #[cfg(test)]
 mod tests;
 pub mod text;

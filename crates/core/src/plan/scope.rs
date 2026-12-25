@@ -58,7 +58,9 @@ pub(super) fn found(
         let is_in = is_in(&source);
         let (kind, id) = source.reference();
         let Some((_, json)) = names.thing(kind, id) else {
-            found.gone.extend(is_in.then(|| source.clone()));
+            if !found.gone.contains(source) {
+                found.gone.push(source.clone());
+            }
             continue;
         };
         let ids = match source {
@@ -87,7 +89,9 @@ pub(super) fn found(
             }
         };
         let Some(mut ids) = ids else {
-            found.waits.extend(is_in.then(|| source.clone()));
+            if !found.waits.contains(source) {
+                found.waits.push(source.clone());
+            }
             continue;
         };
         ids.retain(|id| index.item(*id).is_some());

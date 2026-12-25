@@ -588,7 +588,7 @@ impl Timeline {
 
     /// Opens the dialog for a picture. `name` is that of the board, space or plan.
     pub fn ask_export(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let (this, days) = (cx.weak_entity(), self.days_in_view());
+        let (this, days) = (cx.weak_entity(), self.days_in_view(cx));
         let rows = self.row_count(cx);
         let zoom = match self.view.zoom {
             Zoom::Range(..) => Zoom::Months,

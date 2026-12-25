@@ -157,11 +157,14 @@ impl Timeline {
             .into_any_element()
     }
 
-    pub(super) fn days_in_view(&self) -> (NaiveDate, NaiveDate) {
+    pub(crate) fn days_in_view(&self, cx: &App) -> (NaiveDate, NaiveDate) {
         match self.view.zoom {
             Zoom::Range(first, last) => (first, last),
             _ => {
-                let left = self.left.unwrap_or_default();
+                // Before it is drawn for the first time, it isn't at a day yet.
+                let Some(left) = self.left else {
+                    return (self.today(cx), self.today(cx));
+                };
                 let right = left + f64::from(self.width()) / self.day_width();
                 (super::date(left.ceil() as i64), super::date(right as i64))
             }
@@ -176,7 +179,7 @@ impl Timeline {
             self.focus.focus(window, cx);
             return;
         }
-        let (first, last) = self.days_in_view();
+        let (first, last) = self.days_in_view(cx);
         let (from, to) = (day_input(first, window, cx), day_input(last, window, cx));
         let typing = [&from, &to].map(|input| {
             cx.subscribe_in(input, window, |this, _, event, window, cx| {
@@ -334,6 +337,12 @@ impl Timeline {
         let dot = div().size_3().rounded_full().bg(paint.fill);
         let dot = dot.border_2().border_color(paint.edge);
         lines.push(row(dot.into_any_element(), "Only one date".into()));
+        if !self.data.before.is_empty() {
+            let was = div().w_8().h_4().rounded(cx.theme().radius).border_1();
+            let was = was.border_dashed().border_color(roles.line_input);
+            let text = "Where it was before this schedule";
+            lines.push(row(was.into_any_element(), text.into()));
+        }
         let today = div().w(px(2.)).h_4().bg(roles.accent_text);
         lines.push(row(today.into_any_element(), "Today".into()));
         if self.view.links == LinksAs::Lines && self.has_link_types(cx) {
@@ -446,6 +455,7 @@ impl Timeline {
             })
             .collect()
         };
+        let capacity = self.data.capacity;
         Button::new("timeline-settings")
             .ghost()
             .small()
@@ -463,6 +473,19 @@ impl Timeline {
                     .item(flip("Progress", view.progress, |it| {
                         it.progress = !it.progress
                     }))
+                    .when_some(capacity, |menu, (is_on, has_teams)| {
+                        let this = this.clone();
+                        let label = match has_teams {
+                            true => "Capacity",
+                            false => "Capacity (add a team first)",
+                        };
+                        let line = PopupMenuItem::new(label).checked(is_on && has_teams);
+                        menu.item(line.disabled(!has_teams).on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |_, cx| {
+                                cx.emit(TimelineEvent::Capacity(!is_on));
+                            });
+                        }))
+                    })
                     .item(flip("Show inline hierarchy", view.rows.nested, |it| {
                         it.rows.nested = !it.rows.nested;
                     }))

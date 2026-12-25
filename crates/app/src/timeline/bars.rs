@@ -164,17 +164,23 @@ impl Timeline {
         (index, names): (&Index, &Names),
         cx: &App,
     ) -> String {
-        let dates = dates(span, self.today(cx));
+        let days = dates(span, self.today(cx));
         let status = item.first("status").map_or("", |it| &*it.name);
         let mut words = vec![shown_key(&item.key).to_string(), summary(item).to_string()];
-        words.push(match dates.is_empty() {
+        words.push(match days.is_empty() {
             true => "no dates".into(),
-            false => dates,
+            false => days,
         });
         words.push(status.to_lowercase());
         words.push(assignee(item.first("assignee")));
         if let (done, all @ 1..) = progress(item.id, index, names) {
             words.push(format!("{done} of {all} done"));
+        }
+        if let Some(before) = self.data.before.get(&item.id) {
+            words.push(match dates(before, self.today(cx)) {
+                before if before.is_empty() => "had no dates".into(),
+                before => format!("was {before}"),
+            });
         }
         words.extend(self.link_words(row, cx));
         words.extend(
@@ -427,6 +433,7 @@ impl Timeline {
                 )
             }
         };
+        let line = line.children(self.was_there(item, cx));
         let bar = sides(&span, |day| self.x(day));
         let has_keyboard = is_chosen && self.has_keyboard;
         let of_links = bar.map(|bar| {
@@ -438,6 +445,20 @@ impl Timeline {
             .children(self.held_dates(item, left, right, &span, cx))
             .test_support()
             .into_any_element()
+    }
+
+    /// The outline of where a bar was, while a schedule shows where it would go.
+    fn was_there(&self, item: u64, cx: &App) -> Option<AnyElement> {
+        let span = self.data.before.get(&item)?;
+        let (start, end) = (span.start.or(span.end)?.0, span.end.or(span.start)?.0);
+        let (left, right) = self.place_of(start.min(end), end.max(start));
+        let was = div().id(("before", item)).absolute().top(px(GAP));
+        let was = was.left(px(left)).w(px((right - left).max(4.)));
+        let was = was.h(ROW - px(2. * GAP)).rounded(cx.theme().radius);
+        let was = was.border_1().border_dashed();
+        let was = was.border_color(cx.roles().line_input);
+        let label = format!("Was {}", dates(span, self.today(cx)));
+        Some(was.aria_label(label).test_support().into_any_element())
     }
 
     /// Takes this part of a bar, or opens it when the pointer doesn't move.
@@ -918,6 +939,11 @@ impl Timeline {
             )
             .child(line(format!("{}, {dates}", it.state.words())))
             .children(done.map(line))
+            .children({
+                let is_outside = |id: u64| it.id == format!("sprint-{id}");
+                let is_outside = self.data.outside.iter().copied().any(is_outside);
+                is_outside.then(|| line("Not in this plan, so it has no capacity".into()))
+            })
             .when(!it.about.is_empty(), |all| {
                 all.child(crate::ui::clamped("about", it.about.clone(), 6))
             })

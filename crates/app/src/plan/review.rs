@@ -11,11 +11,12 @@ use gpui_kit::{
     Subscription, WeakEntity, Window,
     base::TestSupportExt,
     component::{
-        Disableable, VirtualListScrollHandle, WindowExt,
+        Disableable, Sizable, VirtualListScrollHandle, WindowExt,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         scroll::ScrollableElement,
         v_flex, v_virtual_list,
     },
@@ -25,10 +26,10 @@ use gpui_kit::{
 };
 use jirst_core::{
     edits::{Change, Step, is_new},
-    plan::{Scenario, review},
+    plan::{Opened, Scenario, review},
 };
 
-use super::{PlanScreen, changes, marks::both, scenarios::scenario_of};
+use super::{PlanScreen, changes, marks::both, scenarios::scenario_of, teams::is_own};
 use crate::{
     board::card::shown_key,
     edit::{comment::confirm, many::show_dialog},
@@ -44,26 +45,28 @@ const ROW: Pixels = px(32.);
 const TWO_LINES: Pixels = px(48.);
 
 /// One change, as text.
-struct Line {
+pub(super) struct Line {
     /// Its place among the steps. `None` can't be saved.
     step: Option<usize>,
     /// The places of the steps that have to go along.
     needs: Vec<usize>,
-    name: SharedString,
-    was: SharedString,
-    wanted: SharedString,
+    pub name: SharedString,
+    pub was: SharedString,
+    pub wanted: SharedString,
     /// What Jira has now, when that isn't what the plan started from.
     meanwhile: Option<SharedString>,
     is_new: bool,
+    /// The id of a team of the plan only, because two can have the same name.
+    team: Option<String>,
     /// Someone took its work item out of the plan.
     is_out: bool,
 }
 
 /// The changes of one work item.
-struct Group {
+pub(super) struct Group {
     item: u64,
-    title: SharedString,
-    lines: Vec<Line>,
+    pub title: SharedString,
+    pub lines: Vec<Line>,
     /// What the filter looks in, in small letters.
     words: String,
 }
@@ -99,10 +102,9 @@ fn items(count: usize) -> String {
 }
 
 impl PlanScreen {
-    /// Every change of the open scenario, per work item.
-    fn groups(&self) -> Option<Vec<Group>> {
+    /// Every change of a scenario of this plan, per work item.
+    pub(super) fn groups(&self, scenario: &Scenario, cx: &App) -> Option<Vec<Group>> {
         let (plan, opened) = (self.plan.as_ref()?, self.opened.as_ref()?);
-        let scenario = plan.scenario();
         let help = Help::for_texts(&self.copy);
         let all = {
             let store = self.copy.store.borrow();
@@ -118,8 +120,8 @@ impl PlanScreen {
                 None => {
                     let id = it.wanted["id"].as_str().unwrap_or_default();
                     let team = plan.teams.iter().find(|team| team.id == id);
-                    let team = team.map_or(wanted, |team| team.name.clone());
-                    ("Only in the plan".into(), team)
+                    let team = team.map_or(wanted, |team| self.team_name(team, cx));
+                    (was, team)
                 }
                 Some(Change::Create(_)) => ("Not in Jira yet".into(), wanted),
                 Some(Change::Rank { .. }) => (String::new(), "Another place in the order".into()),
@@ -136,6 +138,10 @@ impl PlanScreen {
                 wanted: wanted.into(),
                 meanwhile: (it.was != it.now).then(|| now.into()),
                 is_new: is_create,
+                team: match change {
+                    None => it.wanted["id"].as_str().map(String::from),
+                    Some(_) => None,
+                },
                 is_out: plan.leave_out.items.contains(&it.item),
             };
             let at = *places.entry(it.item).or_insert_with(|| {
@@ -169,7 +175,8 @@ impl PlanScreen {
     pub(super) fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What changed in Jira since is in it too.
         self.read(cx);
-        let (Some(groups), Some(plan)) = (self.groups(), &self.plan) else {
+        let Some(plan) = &self.plan else { return };
+        let Some(groups) = self.groups(plan.scenario(), cx) else {
             return;
         };
         let (steps, at, this) = (plan.scenario().steps.clone(), plan.open, cx.weak_entity());
@@ -292,6 +299,108 @@ impl ReviewForm {
             !changed.contains(at) && !it.needs.iter().any(|at| changed.contains(at))
         });
         self.chosen = usual.map(|(at, _)| at).collect();
+    }
+
+    /// Every work item here with the same team of the plan only as this one. Work that is gone can't
+    /// be saved, so that isn't among them.
+    fn of_same_team(&self, item: u64, opened: &Opened) -> Vec<u64> {
+        let team = |group: &Group| group.lines.iter().find_map(|it| it.team.clone());
+        let its = self.groups.iter().find(|it| it.item == item).and_then(team);
+        let same = self
+            .groups
+            .iter()
+            .filter(|it| its.is_some() && team(it) == its && opened.index.item(it.item).is_some());
+        same.map(|it| it.item).collect()
+    }
+
+    /// Gives work another team, because Jira doesn't have the one it is given here.
+    fn use_team(&mut self, items: &[u64], team: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.plan.update(cx, |plan, cx| {
+            let change = plan.give_team(items, Some(team), cx);
+            plan.try_change(change, cx)?;
+            let scenario = plan.plan.as_ref().ok_or(CHANGED)?.scenario();
+            let groups = plan.groups(scenario, cx).ok_or(CHANGED)?;
+            Ok::<_, String>((scenario.steps.clone(), groups))
+        });
+        match changed {
+            Ok(Ok((steps, groups))) => {
+                let was = std::mem::replace(&mut self.steps, steps);
+                let chosen = std::mem::take(&mut self.chosen);
+                let along = std::mem::take(&mut self.along);
+                self.groups = groups;
+                // What someone chose or not stays so. Only the new steps are chosen for them.
+                self.choose_usual();
+                for (at, step) in self.steps.iter().enumerate() {
+                    let Some(before) = was.iter().position(|it| it == step) else {
+                        continue;
+                    };
+                    match chosen.contains(&before) {
+                        true => _ = self.chosen.insert(at),
+                        false => _ = self.chosen.remove(&at),
+                    }
+                    if along.contains(&before) {
+                        self.along.insert(at);
+                    }
+                }
+                let lines = self.groups.iter().flat_map(|it| &it.lines);
+                let lacks = lines.filter(|it| it.needs.iter().any(|at| !self.chosen.contains(at)));
+                let lacks: Vec<usize> = lacks.filter_map(|it| it.step).collect();
+                self.chosen.retain(|at| !lacks.contains(at));
+                self.arrange(cx);
+            }
+            Ok(Err(why)) => {
+                self.problem = Some(why.into());
+                cx.notify();
+            }
+            Err(_) => window.close_dialog(cx),
+        }
+    }
+
+    /// What to do about a team that Jira doesn't have.
+    fn team_buttons(&self, item: u64, team: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let plan = self.plan.upgrade()?;
+        let plan = plan.read(cx);
+        plan.opened.as_ref()?.index.item(item)?;
+        let mut teams = plan.teams_here(cx);
+        teams.retain(|(id, _)| !is_own(id));
+        let site = plan.shell.upgrade()?;
+        let site = &site.read(cx).session().credentials.site;
+        let url = format!("{site}/jira/people");
+        let create = Button::new(("create-team", item))
+            .link()
+            .xsmall()
+            .label("Create this team in browser")
+            .accessibility_label(format!("Create {team} in browser"))
+            .on_click(move |_, _, cx| cx.open_url(&url));
+        let this = cx.weak_entity();
+        let other = Button::new(SharedString::from(format!("use-team-{item}")))
+            .link()
+            .xsmall()
+            .dropdown_caret(true)
+            .label("Use another team")
+            .accessibility_label(format!("Use another team than {team}"));
+        let same = Rc::new(self.of_same_team(item, plan.opened.as_ref()?));
+        let other = other.dropdown_menu(move |menu: PopupMenu, _, _| {
+            if teams.is_empty() {
+                return menu.label("This plan has no team that Jira has too");
+            }
+            let menu = match same.len() {
+                0 | 1 => menu,
+                count => menu.label(format!(
+                    "For all {} with it",
+                    crate::edit::many::work_items(count)
+                )),
+            };
+            teams.iter().fold(menu, |menu, (id, name)| {
+                let (this, id, same) = (this.clone(), id.clone(), same.clone());
+                let line = PopupMenuItem::new(name.clone());
+                menu.item(line.on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.use_team(&same, &id, window, cx));
+                }))
+            })
+        });
+        let both = h_flex().gap_2().child(create).child(other);
+        Some(both.into_any_element())
     }
 
     fn arrange(&mut self, cx: &mut Context<Self>) {
@@ -439,6 +548,9 @@ impl ReviewForm {
                 let item = self.groups[at].item;
                 let it = &self.groups[at].lines[place];
                 let change = match it.was.is_empty() {
+                    _ if it.step.is_none() => {
+                        format!("{} → {}, which Jira doesn't have", it.was, it.wanted)
+                    }
                     true => it.wanted.to_string(),
                     false => format!("{} → {}", it.was, it.wanted),
                 };
@@ -450,6 +562,11 @@ impl ReviewForm {
                 let label = std::iter::once(spoken).chain(note.clone().map(|it| it.0));
                 let label = label.collect::<Vec<_>>().join(". ");
                 let step = it.step;
+                let teams = step
+                    .is_none()
+                    .then(|| self.team_buttons(item, &it.wanted, cx))
+                    .flatten();
+                let it = &self.groups[at].lines[place];
                 let check = Checkbox::new(SharedString::from(format!("review-{item}-{place}")))
                     .checked(step.is_some_and(|it| self.chosen.contains(&it)))
                     .disabled(step.is_none())
@@ -474,7 +591,9 @@ impl ReviewForm {
                             .flex_1()
                             .min_w_0()
                             .child(cut_off("change", change))
-                            .children(note.map(|(note, matters)| {
+                            .children(teams)
+                            // The buttons take the place of the note, which the change says too.
+                            .children(note.filter(|_| step.is_some()).map(|(note, matters)| {
                                 let note = div().text_xs().child(cut_off("note", note));
                                 note.text_color(match matters {
                                     true => roles.warning,
