@@ -44,7 +44,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B32 | 2 | Links, child items and parent: task 5 of the same plan. Skills are listed there | F045-F047 | B28, B29, B30 | done |  |
 | B33 | 2 | Activity and logged time: task 6 of the same plan. Skills are listed there | F048, F049, F129, F135, F136 | B28, B30, B42 | review | base B42 (merged) |
 | B34 | 2 | Watch, vote, share and development: task 7 of the same plan. Skills are listed there | F050, F051, F062 | B28, B30, B71 | todo | |
-| B35 | 2 | Clone, move, archive and delete: task 8 of the same plan. Skills are listed there | F052-F055 | B28, B29, B30, B43, B44 | busy | base B44 |
+| B35 | 2 | Clone, move, archive and delete: task 8 of the same plan. Skills are listed there | F052-F055 | B28, B29, B30, B43, B44 | busy | base B44 (merged) |
 | B36 | 2 | Arrange fields and personal settings: task 9 of the same plan. Skills are listed there | F013, F061 | B28, B30 | done | base B28 (merged) |
 | B37 | 2 | Service spaces and Confluence: task 10 of the same plan | F037, F063 | B32, B33, B35, B40, B42 | owner | Confluence is on the test site since 2026-12-25, on the Free plan. Jira Service Management isn't: Atlassian answered "already locked" (409) that night. The orchestrator tries again in the T3 browser, where the owner signed in, with https://www.atlassian.com/try/cloud/signup?bundle=service-collection&edition=free, and sets this to `todo` when it works. Only the Free plan: "Add app" in the administration starts a trial that becomes paid |
 | B71 | 2 | What a card shows, without a screen: steps 1 and 2 of task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md) | part of F025-F027, F028, F062, F077, F132 | B14, B26, B66 | done | base B26 (merged). Resumed once on 2026-12-25: its test command hung |
@@ -61,7 +61,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B47 | 3 | Changes that wait for edits, and names and dates of sprints: the rest of task 2 of the same plan | part of F079-F081, F089, F090 | B45, B73 | done |  |
 | B48 | 3 | What is in a backlog: task 3 of the same plan | part of F077, F078, F083, F085, F086 | B45, B71 | review |  |
 | B49 | 3 | Screens and tabs: task 4 of the same plan. Skills are listed there | part of F014, F070, F077, F088, F090 | B22, B23, B73 | done | base B22, B73 (both merged) |
-| B50 | 3 | The backlog on screen: task 5 of the same plan. Skills are listed there | F077, F078, F084, F138 | B28, B29, B38, B40, B48, B49 | busy | base B48. From B56: full screen works on the board. For the backlog, add it to `Shell::can_be_full`, take `full_screen_label` for its button, and give it the same room at the top |
+| B50 | 3 | The backlog on screen: task 5 of the same plan. Skills are listed there | F077, F078, F084, F138 | B28, B29, B38, B40, B48, B49 | busy | base B48. From B56: full screen works on the board. For the backlog, add it to `Shell::can_be_full`, take `full_screen_label` for its button, and give it the same room at the top. From B48: the plain item list of board 8 has as many work items as in Jira, but in another order. The sorting code is older than B48, and the cause is unknown |
 | B51 | 3 | Sprints: task 6 of the same plan. Skills are listed there | F079-F083 | B47, B50 | todo | From B47: closing the app for real halfway through completing a sprint isn't tried yet |
 | B52 | 3 | Epics and versions next to the backlog: task 7 of the same plan. Skills are listed there | F085, F086, F145 | B46, B50, B73 | todo | |
 | B53 | 3 | Releases: task 8 of the same plan. Skills are listed there | F088, F089, F141 | B32, B47, B49, B71 | review | base B32 (merged). From B47: two early runs on the test site stopped with "This needs a connection" at the release step. Two later runs didn't, and the cause is unknown |
@@ -96,7 +96,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B115 | 4 | Polish all part 4 screens, and the end of part 4: task 3 of the same plan. Skills are listed there | none | B74, B100-B114 | todo | |
 | B200 | 5 | Rows, dates and tabs of a space: task 1 of [views of a space](superpowers/plans/2026-12-24-30-views-of-a-space.md) | part of F015, F109-F114 | B71 | done |  |
 | B201 | 5 | Space summary: task 2 of the same plan. Skills are listed there | F015 | B74, B100, B202 | todo | |
-| B202 | 5 | List: task 3 of the same plan. Skills are listed there | F109, part of F200 | B29, B58, B60, B200 | todo | |
+| B202 | 5 | List: task 3 of the same plan. Skills are listed there | F109, part of F200 | B29, B58, B60, B200 | busy | base B58 |
 | B203 | 5 | Format rules: task 4 of the same plan. Skills are listed there | F110 | B202 | todo | |
 | B204 | 5 | Calendar: task 5 of the same plan. Skills are listed there | F111 | B29, B49, B60, B200 | todo | |
 | B205 | 5 | Synced blocks and templates: task 6 of the same plan. Skills are listed there. The test site has no synced block made by Jira, so the design says how to test this | F065 | B42 | todo | |
