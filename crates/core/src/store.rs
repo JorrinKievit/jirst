@@ -16,19 +16,18 @@ use rusqlite::{
 use serde_json::Value;
 
 use crate::{
-    board::{
-        Answer, Answers, BoardSettings, BoardView, Cover, StatusChange, time_in_column::History,
-    },
+    board::{Answer, Answers, BoardSettings, BoardView, Cover},
     duration::WorkTime,
-    edits::{NOT_IN_JIRA, all_edits, edits_of, is_new, with_edits},
+    edits::{NOT_IN_JIRA, is_new, with_edits},
     facts::{self, Fact, Facts},
+    log::{CLOSED_SPRINTS, mark_old},
     model::{RefKind, Reference, WorkItem},
     query::{AnsweredBy, JqlWords, Results},
     search::save_words,
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 12;
+const LAYOUT: i64 = 13;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -144,6 +143,34 @@ const LAYOUT_11: &str = "
 const LAYOUT_12: &str = "
     CREATE TABLE mark (mark TEXT PRIMARY KEY, media TEXT, name TEXT NOT NULL);
     ALTER TABLE edit ADD COLUMN there TEXT;";
+
+/// What changed on work items, of which `status_change` had a part. A list per field, because a
+/// row per change takes several times as long to read. `log_state` tells which fields were asked
+/// for, and the status that the changes end in. `log_wanted` are the work items that need more of
+/// their history.
+const LAYOUT_13: &str = "
+    CREATE TABLE log (item INTEGER NOT NULL, field TEXT NOT NULL, list TEXT NOT NULL,
+        PRIMARY KEY (item, field)) WITHOUT ROWID;
+    CREATE TABLE log_state (item INTEGER PRIMARY KEY, updated INTEGER NOT NULL,
+        fields TEXT NOT NULL, status TEXT);
+    CREATE TABLE log_wanted (item INTEGER PRIMARY KEY);
+    CREATE TABLE person (number INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL);
+    CREATE TABLE board_sprint (board TEXT NOT NULL, sprint TEXT NOT NULL,
+        PRIMARY KEY (board, sprint)) WITHOUT ROWID;
+    CREATE INDEX work_item_updated ON work_item (updated);
+    INSERT INTO log SELECT item, 'status', (SELECT json_group_array(json_array(key,
+            json_extract(value, '$.at'), NULL, json_extract(value, '$.from'),
+            json_extract(value, '$.to'))) FROM json_each(list))
+        FROM status_change WHERE list <> '[]';
+    INSERT INTO log_state SELECT item, updated, '[\"status\"]', status FROM status_change;
+    DROP TRIGGER status_change_deleted;
+    DROP TABLE status_change;
+    CREATE TRIGGER log_deleted AFTER DELETE ON facts BEGIN
+        DELETE FROM log WHERE item = old.id;
+        DELETE FROM log_state WHERE item = old.id;
+        DELETE FROM log_wanted WHERE item = old.id;
+    END;";
 
 /// Jira's order of references.
 const IN_ORDER: &str = "position, id";
@@ -323,6 +350,9 @@ impl Store {
             }
             if found < 12 {
                 change.execute_batch(LAYOUT_12)?;
+            }
+            if found < 13 {
+                change.execute_batch(LAYOUT_13)?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -629,6 +659,8 @@ impl Store {
     ) -> Result<(bool, bool), StoreError> {
         let json = serde_json::to_string(settings).map_err(|_| StoreError::Damaged)?;
         let old = self.board_settings(&settings.id)?;
+        let open = old.iter().flat_map(|old| &old.sprints);
+        let open: Vec<u64> = open.map(|sprint| sprint.id).collect();
         let change = self.change()?;
         // Jira answers within the filter of the board, so another one makes them all wrong.
         if old.is_none_or(|old| old.filter != settings.filter) {
@@ -637,6 +669,12 @@ impl Store {
         let sql = "INSERT INTO board (id, settings) VALUES (?1, ?2)
                    ON CONFLICT (id) DO UPDATE SET settings = ?2 WHERE settings <> ?2";
         let changed = change.execute(sql, [&settings.id, &json])? > 0;
+        // One that isn't open any more is closed. It can have started since the last time.
+        let is_open = |id: u64| settings.sprints.iter().any(|sprint| sprint.id == id);
+        if open.iter().any(|id| !is_open(*id)) {
+            let sql = "DELETE FROM setting WHERE name = ?1";
+            change.execute(sql, [format!("{CLOSED_SPRINTS}{}", settings.id)])?;
+        }
         let sprints_changed = save_references(&change, sprints)?;
         change.commit()?;
         Ok((changed, sprints_changed))
@@ -695,98 +733,6 @@ impl Store {
         let asks = serde_json::json!(asks).to_string();
         self.db.prepare_cached(sql)?.execute([id, &asks])?;
         Ok(())
-    }
-
-    /// The status changes of the cards that sync asked for, with the moves that wait.
-    pub(crate) fn all_status_histories(&self) -> Result<HashMap<u64, History>, StoreError> {
-        // Both from the same moment, as in `work_item`.
-        let now = self.db.unchecked_transaction()?;
-        let mut query = now.prepare_cached("SELECT item, list, status FROM status_change")?;
-        let rows = query.query_map([], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get(1)?, row.get(2)?))
-        })?;
-        let mut all = HashMap::new();
-        for row in rows {
-            let (id, list, status) = row?;
-            all.insert(id as u64, read_history(list, status)?);
-        }
-        for edit in all_edits(&now)? {
-            if let Some(history) = all.get_mut(&edit.item) {
-                history.add_move(&edit);
-            }
-        }
-        Ok(all)
-    }
-
-    /// The same for one work item. `None` when they aren't here.
-    pub(crate) fn status_history(&self, id: u64) -> Result<Option<History>, StoreError> {
-        let now = self.db.unchecked_transaction()?;
-        let sql = "SELECT list, status FROM status_change WHERE item = ?1";
-        let row = now
-            .prepare_cached(sql)?
-            .query_row([id as i64], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()?;
-        let Some((list, status)) = row else {
-            return Ok(None);
-        };
-        let mut history = read_history(list, status)?;
-        for edit in edits_of(&now, id)? {
-            history.add_move(&edit);
-        }
-        Ok(Some(history))
-    }
-
-    /// Those of these work items whose status changes aren't here, or are from before their last
-    /// update. With the time of that update.
-    pub(crate) fn without_status_changes(
-        &self,
-        ids: &[u64],
-    ) -> Result<Vec<(u64, i64)>, StoreError> {
-        let sql = "SELECT work_item.updated FROM work_item
-                   LEFT JOIN status_change ON item = work_item.id
-                   WHERE work_item.id = ?1 AND ifnull(status_change.updated < work_item.updated, 1)";
-        let mut query = self.db.prepare_cached(sql)?;
-        let mut due = Vec::new();
-        for id in ids {
-            let updated = query.query_row([*id as i64], |row| row.get(0));
-            due.extend(updated.optional()?.map(|updated| (*id, updated)));
-        }
-        Ok(due)
-    }
-
-    /// Saves the status changes of the work items in `due`, which comes from
-    /// [`Store::without_status_changes`]. Gives the keys of those with other changes than before.
-    pub(crate) fn save_status_changes(
-        &mut self,
-        due: &[(u64, i64)],
-        all: &HashMap<u64, Vec<StatusChange>>,
-    ) -> Result<Vec<String>, StoreError> {
-        let change = self.change()?;
-        let mut keys = Vec::new();
-        for (id, updated) in due {
-            let changes = all.get(id).map_or(&[][..], Vec::as_slice);
-            let list = serde_json::to_string(changes).map_err(|_| StoreError::Damaged)?;
-            let sql = "SELECT 1 FROM status_change WHERE item = ?1 AND list = ?2
-                       AND status IS ifnull(?3, (SELECT json_extract(fields, '$.status.id')
-                           FROM work_item WHERE id = ?1))";
-            let status = changes.last().map(|last| &last.to);
-            let same = change
-                .prepare_cached(sql)?
-                .exists(params![*id as i64, list, status])?;
-            let sql = "INSERT OR REPLACE INTO status_change (item, list, status, updated)
-                       VALUES (?1, ?2, ifnull(?3, (SELECT json_extract(fields, '$.status.id')
-                           FROM work_item WHERE id = ?1)), ?4)";
-            let values = params![*id as i64, list, status, updated];
-            change.prepare_cached(sql)?.execute(values)?;
-            if !same {
-                let sql = "SELECT key FROM work_item WHERE id = ?1";
-                let mut query = change.prepare_cached(sql)?;
-                let key = query.query_row([*id as i64], |row| row.get(0));
-                keys.extend(key.optional()?);
-            }
-        }
-        change.commit()?;
-        Ok(keys)
     }
 
     /// Every cover that someone chose. One that can't be read is as if there is none.
@@ -985,13 +931,24 @@ impl RefKind {
 /// Tells whether that changed the lists of sprints, versions or components.
 pub(crate) fn save_work_item(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
     let (id, updated) = (item.id as i64, item.updated.timestamp_millis());
-    let sql = "SELECT updated > ?2 FROM work_item WHERE id = ?1";
-    let mut newer = change.prepare_cached(sql)?;
-    let newer: Option<bool> = newer
-        .query_row([id, updated], |row| row.get(0))
+    let sql = "SELECT updated > ?2,
+            iif(json_valid(fields), json_extract(fields, '$.parent.id'), NULL)
+        FROM work_item WHERE id = ?1";
+    let old: Option<(bool, Option<String>)> = change
+        .prepare_cached(sql)?
+        .query_row([id, updated], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
-    if newer == Some(true) {
+    if old.as_ref().is_some_and(|(is_newer, _)| *is_newer) {
         return Ok(false);
+    }
+    // A parent has in its history which children came and went, without being updated for it.
+    // Jira doesn't know a new work item yet.
+    let was = old.and_then(|(_, parent)| parent);
+    let parent = item.fields["parent"]["id"].as_str();
+    if was.as_deref() != parent && !is_new(item.id) {
+        let both = [was.as_deref(), parent].into_iter().flatten();
+        let both: Vec<u64> = both.filter_map(|id| id.parse().ok()).collect();
+        mark_old(change, &both)?;
     }
     // A moved work item keeps its id and gets a new key, so an old row can still hold this key.
     for sql in [
@@ -1001,8 +958,9 @@ pub(crate) fn save_work_item(change: &Transaction, item: &WorkItem) -> Result<bo
         change.prepare_cached(sql)?.execute(params![item.key, id])?;
     }
     // A changed workflow gives a work item another status, and leaves the time of its last update.
-    // Without this, sync wouldn't ask for its status changes again.
-    let sql = "DELETE FROM status_change WHERE item = ?1 AND updated = ?2 AND status IS NOT ?3";
+    // Without this, sync wouldn't ask for its history again.
+    let sql = "UPDATE log_state SET updated = -1
+               WHERE item = ?1 AND updated = ?2 AND status IS NOT ?3";
     let values = params![id, updated, item.fields["status"]["id"].as_str()];
     change.prepare_cached(sql)?.execute(values)?;
     let sql = "INSERT OR REPLACE INTO work_item (id, key, space_key, updated, fields)
@@ -1141,7 +1099,10 @@ fn replace_in_space(
     Ok(true)
 }
 
-fn save_references(change: &Transaction, some: &[Reference]) -> Result<bool, StoreError> {
+pub(crate) fn save_references(
+    change: &Transaction,
+    some: &[Reference],
+) -> Result<bool, StoreError> {
     let mut changed = false;
     for reference in some {
         let Reference {
@@ -1236,11 +1197,6 @@ fn read_facts(row: &Row) -> Result<Facts, StoreError> {
         fields,
         links,
     })
-}
-
-fn read_history(list: String, status: Option<String>) -> Result<History, StoreError> {
-    let changes = serde_json::from_str(&list).map_err(|_| StoreError::Damaged)?;
-    Ok(History { changes, status })
 }
 
 fn parse(json: &str) -> Result<Value, StoreError> {
@@ -1451,13 +1407,17 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 16] = [
+        const NEW: [&str; 20] = [
             "mark",
             "web_link",
             "history",
             // Written again.
             "facts",
-            "status_change",
+            "log",
+            "log_state",
+            "log_wanted",
+            "person",
+            "board_sprint",
             "query_answer",
             "viewed",
             "edit_after",
@@ -1772,13 +1732,57 @@ mod tests {
     }
 
     #[test]
+    fn takes_over_status_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.db");
+        let key = DbKey::random().unwrap();
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))
+            .unwrap();
+        for layout in [
+            LAYOUT_1, LAYOUT_2, LAYOUT_3, LAYOUT_4, LAYOUT_5, LAYOUT_6, LAYOUT_7, LAYOUT_8,
+            LAYOUT_9, LAYOUT_10, LAYOUT_11, LAYOUT_12,
+        ] {
+            old.execute_batch(layout).unwrap();
+        }
+        old.execute_batch(
+            r#"INSERT INTO work_item VALUES (1, 'AB-1', 'AB', 5, '{"status":{"id":"1","name":"x"}}'),
+                   (2, 'AB-2', 'AB', 5, '{"status":{"id":"1","name":"x"}}'),
+                   (3, 'AB-3', 'AB', 5, '{}');
+               INSERT INTO facts SELECT id, json_array(key, json_array(json_array('status',
+                   json('{"i":[{"i":"1","n":"x"}]}'))), json_array()) FROM work_item;
+               INSERT INTO status_change VALUES (1, '[{"at":2000,"from":"1","to":"2"},
+                   {"at":3000,"from":"2","to":"1"}]', '1', 5), (2, '[]', '1', 5);
+               PRAGMA user_version = 12;"#,
+        )
+        .unwrap();
+        drop(old);
+        for _ in 0..2 {
+            let store = Store::open(&path, &key).unwrap();
+            let index = facts::Index::load(&store).unwrap();
+            let changes = index.status_changes(1).unwrap().iter();
+            let changes: Vec<_> = changes
+                .map(|it| (it.at.timestamp(), &*it.from, &*it.to))
+                .collect();
+            assert_eq!(changes, [(2, "1", "2"), (3, "2", "1")]);
+            assert_eq!(index.status_changes(2), Some(&[][..]));
+            assert_eq!(index.status_changes(3), None);
+            // The other fields come in the background.
+            let first = ["status".to_string(), "child".into()];
+            assert_eq!(store.history_missing(&first[..1], 9).unwrap(), [3]);
+            assert_eq!(store.history_missing(&first, 9).unwrap(), [1, 2, 3]);
+        }
+    }
+
+    #[test]
     fn status_changes_go_with_the_work_item() {
         let (_dir, _path, _key, mut store) = new_store();
         store
             .save_work_items(&[item(1, "AB-1", TEN), item(2, "AB-2", TEN)])
             .unwrap();
-        let due = store.without_status_changes(&[1, 2]).unwrap();
-        store.save_status_changes(&due, &HashMap::new()).unwrap();
+        let updated = TEN.parse().unwrap();
+        let none = [(1, updated, Vec::new()), (2, updated, Vec::new())];
+        store.save_log(&none, &["status".into()]).unwrap();
         assert_eq!(store.all_status_histories().unwrap().len(), 2);
         // Another work item takes over the key of the first.
         store.save_work_items(&[item(3, "AB-1", TEN)]).unwrap();

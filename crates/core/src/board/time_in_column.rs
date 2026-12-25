@@ -1,10 +1,8 @@
 //! How long a card is in its column, from the status changes of its work item.
 
-use std::{collections::HashMap, fmt};
+use std::fmt;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::Column;
 use crate::edits::{Change, Edit};
@@ -13,9 +11,8 @@ use crate::edits::{Change, Edit};
 const DOTS: [u16; 7] = [1, 2, 3, 5, 8, 12, 20];
 
 /// A move from one status to another. Both are ids.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StatusChange {
-    #[serde(with = "chrono::serde::ts_milliseconds")]
     pub at: DateTime<Utc>,
     pub from: String,
     pub to: String,
@@ -79,32 +76,6 @@ pub fn days_in_column(
         total += (now - since).max(TimeDelta::zero());
     }
     total.num_days().try_into().unwrap_or(u16::MAX)
-}
-
-/// Adds the status changes in one answer of Jira to those of the work items they are about. One
-/// work item can be spread over several answers.
-pub(crate) fn read_changes(answer: &Value, all: &mut HashMap<u64, Vec<StatusChange>>) {
-    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
-    for item in list(&answer["issueChangeLogs"]) {
-        let id = item["issueId"].as_str().and_then(|id| id.parse().ok());
-        let Some(changes) = id.and_then(|id| all.get_mut(&id)) else {
-            continue;
-        };
-        for history in list(&item["changeHistories"]) {
-            let at = history["created"].as_i64();
-            let Some(at) = at.and_then(DateTime::from_timestamp_millis) else {
-                continue;
-            };
-            for change in list(&history["items"]) {
-                if change["fieldId"] == "status"
-                    && let (Some(from), Some(to)) = (change["from"].as_str(), change["to"].as_str())
-                {
-                    let (from, to) = (from.into(), to.into());
-                    changes.push(StatusChange { at, from, to });
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

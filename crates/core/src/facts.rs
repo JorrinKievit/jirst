@@ -373,7 +373,7 @@ pub struct Index {
     children: HashMap<u64, Vec<u64>>,
     /// Per field, how many times something is used.
     uses: HashMap<Arc<str>, HashMap<Named, u32>>,
-    /// The ones that sync asked for. An empty list means that the status never changed.
+    /// The ones whose history is here. An empty list means that the status never changed.
     changes: HashMap<u64, Vec<StatusChange>>,
     covers: HashMap<u64, Cover>,
     /// One copy of every id and name.

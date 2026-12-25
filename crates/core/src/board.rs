@@ -81,6 +81,9 @@ pub struct Sprint {
     /// The id of the board it was made on, which can be another one. 0 when Jira doesn't tell.
     #[serde(default)]
     pub board: u64,
+    /// When someone closed it.
+    #[serde(default)]
+    pub completed: Option<DateTime<Utc>>,
 }
 
 fn yes() -> bool {

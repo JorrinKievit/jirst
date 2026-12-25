@@ -37,6 +37,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     result?;
     syncer.refresh_space_lists()?;
     syncer.find_week_start(Utc::now())?;
+    let start = Instant::now();
+    let (mut requests, mut state) = (0, Store::open(&path, &key)?.history_state()?);
+    while state.known < state.all {
+        syncer.fetch_history()?;
+        requests += 1;
+        let now = Store::open(&path, &key)?.history_state()?;
+        if now == state && requests > 20 {
+            break;
+        }
+        state = now;
+    }
+    let took = start.elapsed().as_secs_f32();
+    println!(
+        "history of {} of {} in {requests} requests and {took:.1} s",
+        state.known, state.all
+    );
     drop(syncer);
 
     let store = Store::open(&path, &key)?;

@@ -21,6 +21,7 @@ use crate::{
     edits::{UPLOAD_LIMIT, Upload},
     files::Files,
     forms::Forms,
+    log::{Histories, HistoryState},
     model::{Account, RefKind, Reference, WorkItem},
     site_changes::{FeaturesLater, Home},
     store::{JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, WEEK_START, WORK_TIME},
@@ -67,6 +68,11 @@ pub enum SyncEvent {
     ReferencesChanged,
     WorkItemsChanged {
         keys: Vec<String>,
+    },
+    /// What changed on these work items is here now. It comes after `WorkItemsChanged`.
+    HistoryChanged {
+        items: Vec<u64>,
+        state: HistoryState,
     },
     /// Jira made a new work item, so its temporary id `was` is gone. The keys of both follow in
     /// `WorkItemsChanged`.
@@ -161,6 +167,7 @@ pub struct Syncer {
     pub(crate) upload: Option<Upload>,
     /// Wakes sync when an upload is over. Weak, because sync ends when nobody else has it.
     pub(crate) wake: Weak<mpsc::Sender<Command>>,
+    pub(crate) histories: Histories,
     /// How long it sent edits since it last looked at what changed in Jira.
     pub(crate) sending: Duration,
     pub(crate) send_at_most: Duration,
@@ -253,6 +260,7 @@ impl Syncer {
             files: None,
             upload: None,
             wake: Weak::new(),
+            histories: Histories::default(),
             sending: Duration::ZERO,
             send_at_most: SEND_AT_MOST,
             saw_changes: false,
@@ -286,7 +294,7 @@ impl Syncer {
         let mut failed = or_stop(self.fetch_changes(Utc::now()))?;
         if !matches!(failed, Some(SyncError::Api(ApiError::Offline))) {
             self.fetch_transitions()?;
-            self.fetch_status_changes()?;
+            self.fetch_history()?;
             self.fetch_forms(Utc::now())?;
         }
         // A refresh that is still going on comes first.
@@ -374,11 +382,11 @@ impl Syncer {
 
     /// What the screen asks for between two rounds. A card that just got another status needs
     /// other transitions too.
-    fn between_rounds(&mut self) -> Result<(), SyncError> {
+    pub(crate) fn between_rounds(&mut self) -> Result<(), SyncError> {
         self.keep_learned()?;
         self.send_some_edits(Utc::now())?;
         self.fetch_transitions()?;
-        self.fetch_status_changes()
+        self.fetch_history()
     }
 
     /// Sends the edits that can go now, for as long as a round may take for that.
@@ -791,20 +799,23 @@ impl Syncer {
 
     /// Saves work items and names only the ones that really changed.
     pub(crate) fn save(&mut self, items: Vec<WorkItem>) -> Result<(), SyncError> {
-        let mut changed = Vec::new();
+        let (mut changed, mut was) = (Vec::new(), Vec::new());
         for item in self.meet_new(items)? {
             let stored = match self.store.work_item_in_jira(item.id) {
                 // This version takes the place of one that can't be read.
                 Err(StoreError::Damaged) => None,
                 stored => stored?,
             };
-            let same = stored.is_some_and(|old| old == item || old.updated > item.updated);
+            let same = stored.as_ref();
+            let same = same.is_some_and(|old| *old == item || old.updated > item.updated);
             if !same {
+                was.extend(stored);
                 changed.push(item);
             }
         }
         if !changed.is_empty() {
             self.check_lists(&changed)?;
+            self.follow(&changed, &was)?;
             if self.store.save_work_items(&changed)? {
                 self.send(SyncEvent::ReferencesChanged);
             }
@@ -884,7 +895,10 @@ impl Syncer {
             SyncEvent::WorkItemsChanged { .. } | SyncEvent::ReferencesChanged
         ) {
             self.boards.changed = true;
+            self.histories.look = true;
         }
+        // It can count its estimates in another field now.
+        self.histories.look |= matches!(event, SyncEvent::BoardChanged { .. });
         // Nobody listening is fine: the store is what counts.
         let _ = self.events.try_send(event);
     }
@@ -980,8 +994,9 @@ impl SyncHandle {
         self.ask.clone()
     }
 
-    /// Keeps the status changes of these work items fresh from now on, and the transitions of the
-    /// first 1,000, and no others. Give them in the order of the board. None of them stops it.
+    /// Fetches the history of these work items before that of others from now on, and keeps the
+    /// transitions of the first 1,000 fresh. Give them in the order of the board. None of them
+    /// stops it.
     pub fn open_cards(&self, cards: Vec<u64>) {
         *self.cards.lock().unwrap_or_else(PoisonError::into_inner) = Some(cards);
         self.send(Command::Cards);
@@ -1063,10 +1078,12 @@ fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
         only_asked = false;
         loop {
             let mut left = wait.map(|wait| wait.saturating_sub(started.elapsed()));
+            // History goes on in between, one request at a time.
             let edits_due = match edits_wait {
-                true => syncer.edits_due(Utc::now()),
-                false => None,
+                true => [syncer.edits_due(Utc::now()), syncer.history_due()],
+                false => [None, None],
             };
+            let edits_due = edits_due.into_iter().flatten().min();
             let edits_first = edits_due.is_some_and(|due| left.is_none_or(|left| due < left));
             if edits_first {
                 left = edits_due;

@@ -61,14 +61,20 @@ struct State {
     write_hook: Option<Hook>,
     /// Runs before the nth bulk fetch that asks for transitions.
     moves_hook: Option<(usize, Hook)>,
-    /// Runs before the next request for status changes.
-    history_hook: Option<Hook>,
+    /// Runs before the nth request for histories.
+    history_hook: Option<(usize, Hook)>,
     /// By path.
     full_answers: HashMap<String, Value>,
     /// By the old key, the id of the work item that had it.
     old_keys: HashMap<String, String>,
-    /// By work item, when it went from which status to which.
-    status_changes: Vec<(u64, DateTime<Utc>, &'static str, &'static str)>,
+    /// By work item, the changes as Jira gives them.
+    histories: Vec<(u64, Value)>,
+    /// How many fields one page of those has. Three when it is 0.
+    history_page: usize,
+    /// The fields and work items of every request for them.
+    asked_histories: Vec<(Vec<String>, Vec<u64>)>,
+    /// Jira gives an error on a request for histories with this one.
+    refused_history: Option<u64>,
     /// Method, path and body of every request that wanted to change something.
     writes: Vec<(String, Value)>,
     /// The properties of comments and of the work items that were made here, by their id.
@@ -160,9 +166,21 @@ impl FakeJira {
         state.items.push(item);
     }
 
-    /// Gives them in this order. Every page has at most three.
-    pub fn set_status_changes(&self, all: Vec<(u64, DateTime<Utc>, &'static str, &'static str)>) {
-        self.state.lock().unwrap().status_changes = all;
+    /// By work item, the changes as Jira gives them, in this order. A page has at most this many
+    /// fields, so one change can be on two.
+    pub fn set_histories(&self, all: Vec<(u64, Value)>, page: usize) {
+        let mut state = self.state.lock().unwrap();
+        (state.histories, state.history_page) = (all, page);
+    }
+
+    /// Gives an error on every request for histories with this work item.
+    pub fn refuse_history(&self, item: Option<u64>) {
+        self.state.lock().unwrap().refused_history = item;
+    }
+
+    /// The fields and work items of every request for histories since the last time.
+    pub fn asked_histories(&self) -> Vec<(Vec<String>, Vec<u64>)> {
+        std::mem::take(&mut self.state.lock().unwrap().asked_histories)
     }
 
     /// Pretends that every query finds this many work items.
@@ -181,7 +199,8 @@ impl FakeJira {
     }
 
     /// What a path of one board, sprint or filter answers. Anything else there is "not found".
-    /// For a query on a board, put `?jql=` and the query behind the path.
+    /// For a query on a board, put `?jql=` and the query behind the path, and `?state=closed` for
+    /// closed sprints.
     pub fn set_answer(&self, path: &str, status: u16, answer: Value) {
         let mut state = self.state.lock().unwrap();
         state.answers.insert(path.into(), (status, answer));
@@ -202,9 +221,9 @@ impl FakeJira {
         self.state.lock().unwrap().moves_hook = Some((n, Box::new(f)));
     }
 
-    /// Runs `f` just before the next request for status changes.
-    pub fn before_history(&self, f: impl FnOnce(&FakeJira) + Send + 'static) {
-        self.state.lock().unwrap().history_hook = Some(Box::new(f));
+    /// Runs `f` just before the nth page of histories from now, counting from 1.
+    pub fn before_history(&self, n: usize, f: impl FnOnce(&FakeJira) + Send + 'static) {
+        self.state.lock().unwrap().history_hook = Some((n, Box::new(f)));
     }
 
     pub fn fail_matches(&self, fail: bool) {
@@ -307,7 +326,15 @@ impl FakeJira {
             } else if !body["expand"].is_null() && state.moves_hook.is_some() {
                 countdown(&mut state.moves_hook)
             } else if path == "/rest/api/3/changelog/bulkfetch" {
-                state.history_hook.take()
+                let texts = |name: &str| -> Vec<String> {
+                    let all = body[name].as_array().unwrap().iter();
+                    all.map(|it| it.as_str().unwrap().into()).collect()
+                };
+                let ids = texts("issueIdsOrKeys");
+                let ids = ids.iter().map(|id| id.parse().unwrap()).collect();
+                let asked = (texts("fieldIds"), ids);
+                state.asked_histories.push(asked);
+                countdown(&mut state.history_hook)
             } else if path == "/rest/api/3/search/jql" {
                 state.pages += 1;
                 let page = state.pages;
@@ -548,23 +575,36 @@ impl State {
             (Method::Post, "/rest/api/3/changelog/bulkfetch") => {
                 let ids = body["issueIdsOrKeys"].as_array().unwrap();
                 assert!(ids.len() <= 1000, "Jira takes at most 1,000 ids");
-                assert_eq!(body["fieldIds"], json!(["status"]));
-                let all = self.status_changes.iter();
-                let all = all.filter(|(id, ..)| known && ids.contains(&json!(id.to_string())));
-                let all: Vec<_> = all.collect();
+                let fields = body["fieldIds"].as_array().unwrap();
+                assert!(fields.len() <= 10, "Jira takes at most 10 fields");
+                let is_refused = |id: u64| ids.contains(&json!(id.to_string()));
+                if self.refused_history.is_some_and(is_refused) {
+                    return (400, json!({"errorMessages": ["Not this one"]}));
+                }
+                let all = self.histories.iter();
+                let all = all.filter(|(id, _)| known && ids.contains(&json!(id.to_string())));
+                let all = all.flat_map(|(id, history)| {
+                    let changes = history["items"].as_array().unwrap().iter();
+                    let changes = changes.filter(|change| fields.contains(&change["fieldId"]));
+                    changes.map(move |change| {
+                        let mut history = history.clone();
+                        history["items"] = json!([change]);
+                        json!({"issueId": id.to_string(), "changeHistories": [history]})
+                    })
+                });
+                let all: Vec<Value> = all.collect();
                 let start = body["nextPageToken"]
                     .as_str()
                     .map_or(0, |it| it.parse().unwrap());
-                let page = all[start..].iter().take(3);
-                let page = page.map(|(id, at, from, to)| {
-                    let items = json!([{"fieldId": "status", "from": from, "to": to}]);
-                    let history =
-                        json!([{"id": "1", "created": at.timestamp_millis(), "items": items}]);
-                    json!({"issueId": id.to_string(), "changeHistories": history})
-                });
-                let mut answer = json!({"issueChangeLogs": page.collect::<Vec<_>>()});
-                if all.len() > start + 3 {
-                    answer["nextPageToken"] = json!((start + 3).to_string());
+                let page = if self.history_page == 0 {
+                    3
+                } else {
+                    self.history_page
+                };
+                let end = (start + page).min(all.len());
+                let mut answer = json!({"issueChangeLogs": all[start..end]});
+                if end < all.len() {
+                    answer["nextPageToken"] = json!(end.to_string());
                 }
                 (200, answer)
             }
@@ -608,6 +648,18 @@ impl State {
     }
 }
 
+/// A change by Kim, as Jira gives it: per field its id, and what it went from and to. Those are
+/// ids as well as texts here.
+pub fn history(id: u64, at: DateTime<Utc>, fields: &[(&str, &str, &str)]) -> Value {
+    let items = fields.iter().map(|(field, from, to)| {
+        json!({"field": field, "fieldId": field, "from": from, "fromString": from,
+            "to": to, "toString": to})
+    });
+    json!({"id": id.to_string(), "created": at.timestamp_millis(),
+        "author": {"accountId": "kim", "displayName": "Kim", "active": true},
+        "items": items.collect::<Vec<_>>()})
+}
+
 /// The hook, when it's its turn.
 fn countdown(waiting: &mut Option<(usize, Hook)>) -> Option<Hook> {
     match waiting.take() {
@@ -633,9 +685,10 @@ fn is_write(method: &Method, path: &str) -> bool {
 
 /// What an answer is stored under.
 fn asked(path: &str, query: &HashMap<String, String>) -> String {
-    match query.get("jql") {
-        Some(jql) => format!("{path}?jql={jql}"),
-        None => path.into(),
+    match (query.get("jql"), query.get("state")) {
+        (Some(jql), _) => format!("{path}?jql={jql}"),
+        (_, Some(state)) if state == "closed" => format!("{path}?state=closed"),
+        _ => path.into(),
     }
 }
 

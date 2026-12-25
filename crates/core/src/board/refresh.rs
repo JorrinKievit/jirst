@@ -6,12 +6,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use super::{Answer, Backlog, BoardKind, BoardSettings, Column, CustomFilter, LimitCounts, Sprint};
 use crate::{
     api::{ApiError, Seen},
+    log::CLOSED_SPRINTS,
     model::{RefKind, Reference},
     sync::{OpenBoard, OpenSlot, RETRY_PART, SyncError, SyncEvent, Syncer, or_stop},
 };
@@ -197,6 +198,10 @@ impl Syncer {
                 .board_settings(id)?
                 .map(|settings| settings.filter);
             error = or_stop(self.refresh_board(id))?;
+            if error.is_none() {
+                // Only reports need these. When it fails, the next refresh tries again.
+                or_stop(self.fetch_closed_sprints(id))?;
+            }
             visit.settings_failed = error.as_ref().map(SyncError::to_string);
             let stored = self.store.board_settings(id)?;
             visit.settings_due = match stored.as_ref().map(|settings| &settings.backlog) {
@@ -286,6 +291,31 @@ impl Syncer {
             self.send(SyncEvent::ReferencesChanged);
         }
         if changed || sprints_changed {
+            self.send(SyncEvent::BoardChanged { id: id.into() });
+        }
+        Ok(())
+    }
+
+    /// Fetches the closed sprints of a board, unless none was closed since the last time. A site
+    /// can have thousands, so only a board that someone opens gets them. Once a day anyway, because
+    /// one can start and close without this seeing it.
+    fn fetch_closed_sprints(&mut self, id: &str) -> Result<(), SyncError> {
+        let settings = self.store.board_settings(id)?;
+        let has_sprints = settings.is_some_and(|settings| settings.kind.has_sprints());
+        let known = self.store.setting(&format!("{CLOSED_SPRINTS}{id}"))?;
+        let known = known.and_then(|at| DateTime::from_timestamp_millis(at.parse().ok()?));
+        if !has_sprints || known.is_some_and(|at| Utc::now() - at < TimeDelta::days(1)) {
+            return Ok(());
+        }
+        self.check_stop()?;
+        let all = match self.client.sprints_of(id, "closed") {
+            Err(error) => return Err(self.server_error(error)?.into()),
+            all => all?,
+        };
+        // A dead token also gives an empty list.
+        self.check_sign_in()?;
+        if self.store.save_closed_sprints(id, &all)? {
+            self.send(SyncEvent::ReferencesChanged);
             self.send(SyncEvent::BoardChanged { id: id.into() });
         }
         Ok(())
@@ -568,7 +598,7 @@ fn custom_filter(json: &Value) -> Option<CustomFilter> {
     })
 }
 
-fn sprint(reference: &Reference) -> Option<Sprint> {
+pub(crate) fn sprint(reference: &Reference) -> Option<Sprint> {
     let time = |name: &str| reference.json[name].as_str()?.parse().ok();
     Some(Sprint {
         id: reference.id.parse().ok()?,
@@ -578,6 +608,7 @@ fn sprint(reference: &Reference) -> Option<Sprint> {
         active: reference.json["state"] == "active",
         start: time("startDate"),
         board: reference.json["originBoardId"].as_u64().unwrap_or_default(),
+        completed: time("completeDate"),
     })
 }
 
@@ -976,6 +1007,77 @@ mod tests {
         s.fake.forget_requests();
         s.syncer.refresh_board("3").unwrap();
         assert_eq!(s.count("/1.0/sprint/"), 0);
+    }
+
+    #[test]
+    fn closed_sprints_of_a_board() {
+        let mut s = setup(0);
+        s.add_board(3, "scrum");
+        s.active_sprints(3, vec![sprint_json(6, "active")]);
+        let closed = |id: u64, day: u64| {
+            let mut sprint = sprint_json(id, "closed");
+            sprint["completeDate"] = json!(format!("2026-11-{day}T10:00:00.000Z"));
+            sprint
+        };
+        let path = format!("{}?state=closed", board(3, "sprint"));
+        s.fake
+            .set_answer(&path, 200, values(json!([closed(5, 20), closed(4, 10)])));
+        let asked = |s: &Setup| s.count("state=closed");
+        // Only for a board that someone opens.
+        s.syncer.refresh_board("3").unwrap();
+        assert_eq!(asked(&s), 0);
+        s.open(3, &[], &[]);
+        s.syncer.visit_board().unwrap();
+        let ids = |s: &Setup, board: &str| -> Vec<u64> {
+            let all = s.syncer.store.closed_sprints(board).unwrap();
+            all.iter().map(|sprint| sprint.id).collect()
+        };
+        assert_eq!((asked(&s), ids(&s, "3")), (1, vec![4, 5]));
+        assert_eq!(ids(&s, "4"), Vec::<u64>::new());
+        let first = s.syncer.store.closed_sprints("3").unwrap().remove(0);
+        assert_eq!(first.completed, "2026-11-10T10:00:00Z".parse().ok());
+        assert!(!first.active);
+        s.later();
+        s.syncer.visit_board().unwrap();
+        assert_eq!(asked(&s), 1);
+
+        // A sprint that closes, and Jira can't give them the first time.
+        s.active_sprints(3, vec![]);
+        s.fake.set_references(RefKind::Sprint, vec![closed(6, 25)]);
+        s.fake.set_answer(&path, 400, json!({}));
+        s.later();
+        s.syncer.visit_board().unwrap();
+        assert_eq!((asked(&s), ids(&s, "3")), (2, vec![4, 5]));
+        let all = json!([closed(5, 20), closed(4, 10), closed(6, 25)]);
+        s.fake.set_answer(&path, 200, values(all));
+        s.later();
+        s.syncer.visit_board().unwrap();
+        assert_eq!((asked(&s), ids(&s, "3")), (3, vec![4, 5, 6]));
+        s.later();
+        s.syncer.visit_board().unwrap();
+        assert_eq!(asked(&s), 3);
+
+        // One that was still in the future, and closed before this looked again.
+        s.active_sprints(3, vec![sprint_json(7, "future")]);
+        s.later();
+        s.syncer.visit_board().unwrap();
+        assert_eq!(asked(&s), 3);
+        s.active_sprints(3, vec![]);
+        s.fake
+            .set_references(RefKind::Sprint, vec![closed(6, 25), closed(7, 26)]);
+        s.later();
+        s.syncer.visit_board().unwrap();
+        assert_eq!(asked(&s), 4);
+        // Once a day in any case.
+        let yesterday = (Utc::now() - TimeDelta::hours(25)).timestamp_millis();
+        let setting = format!("{CLOSED_SPRINTS}3");
+        s.syncer
+            .store
+            .set_setting(&setting, &yesterday.to_string())
+            .unwrap();
+        s.later();
+        s.syncer.visit_board().unwrap();
+        assert_eq!(asked(&s), 5);
     }
 
     #[test]

@@ -1,14 +1,17 @@
 //! Fills a folder with a made-up local copy, to measure Jirst with a lot of work items:
-//! 10,000 work items, 40 spaces and 200 boards. Board 1 finds all of them, and the others those of
-//! one space. Open it with the same `JIRST_DIR`.
+//! 10,000 work items with their history, 40 spaces and 200 boards. Boards 1 and 2 find all of them,
+//! and the others those of one space. Board 1 has 20 closed sprints and an active one. Open it with
+//! the same `JIRST_DIR`.
 //!
 //! JIRST_DIR=/some/empty/folder cargo run -p jirst-core --example make_site
 
-use std::{env, error::Error, path::PathBuf};
+use std::{env, error::Error, path::PathBuf, sync::Arc};
 
 use chrono::{DateTime, Duration, Utc};
 use jirst_core::{
-    board::{Backlog, BoardKind, BoardSettings, Column, LimitCounts},
+    board::{Backlog, BoardKind, BoardSettings, Column, LimitCounts, Sprint},
+    edits::Person,
+    log::{Entry, Fetched, Logged},
     model::{Account, Credentials, RefKind, Reference, Token, WorkItem},
     session::{self, Keychain},
     site::SiteUrl,
@@ -70,7 +73,7 @@ const LABELS: [&str; 6] = [
     "tiny",
 ];
 /// Id, name in JQL and type of the fields that the work items have.
-const FIELDS: [(&str, &str, &str); 14] = [
+const FIELDS: [(&str, &str, &str); 16] = [
     ("summary", "summary", "string"),
     ("project", "project", "project"),
     ("status", "status", "status"),
@@ -85,7 +88,26 @@ const FIELDS: [(&str, &str, &str); 14] = [
     ("resolution", "resolution", "resolution"),
     ("resolutiondate", "resolved", "datetime"),
     ("customfield_10019", "Rank", "any"),
+    (SPRINT, "Sprint", "array"),
+    (POINTS, "Story Points", "number"),
 ];
+const SPRINT: &str = "customfield_10020";
+const POINTS: &str = "customfield_10041";
+/// The fields of [`history`], and the others that sync asks for.
+const LOGGED: [&str; 9] = [
+    "status",
+    "resolution",
+    "timeoriginalestimate",
+    "timeestimate",
+    "timespent",
+    "fixVersions",
+    "child",
+    SPRINT,
+    POINTS,
+];
+/// The last one is active, and they are all of board 1.
+const SPRINTS: u64 = 21;
+const SPRINT_DAYS: i64 = 10;
 
 fn status(at: usize) -> Value {
     let (name, category, key, category_name) = STATUSES[at];
@@ -103,8 +125,108 @@ fn priority(at: usize) -> Value {
     json!({"id": (at + 1).to_string(), "name": PRIORITIES[at]})
 }
 
+/// When a sprint starts. The active one is halfway.
+fn sprint_start(id: u64, now: DateTime<Utc>) -> DateTime<Utc> {
+    now - Duration::days((SPRINTS - id) as i64 * SPRINT_DAYS + SPRINT_DAYS / 2)
+}
+
+fn sprint(id: u64, now: DateTime<Utc>) -> Value {
+    let start = sprint_start(id, now);
+    let end = start + Duration::days(SPRINT_DAYS);
+    let mut json = json!({"id": id, "name": format!("Sprint {id}"), "boardId": 1,
+        "originBoardId": 1, "state": "active", "startDate": start.to_rfc3339(),
+        "endDate": end.to_rfc3339()});
+    if id < SPRINTS {
+        json["state"] = json!("closed");
+        json["completeDate"] = json!(end.to_rfc3339());
+    }
+    json
+}
+
+/// 5 to 15 changes that end in this status: work that goes into sprints and out of them, is done,
+/// reopened and estimated again. Also gives its sprints and points of now.
+fn history(
+    id: u64,
+    (created, updated): (DateTime<Utc>, DateTime<Utc>),
+    status: usize,
+    now: DateTime<Utc>,
+) -> (Vec<Entry>, Vec<u64>, u64) {
+    let mix = id * 7919 % 10_007;
+    let count = 5 + mix % 11;
+    let (mut sprints, mut points, mut was): (Vec<u64>, u64, usize) = (Vec::new(), 0, 0);
+    let mut entries = Vec::new();
+    for n in 0..count {
+        let at = created + (updated - created) / count as i32 * (n as i32 + 1);
+        let person = ((mix + n) % 5) as usize;
+        let mut add = |field: Logged, from: Option<String>, to: Option<String>| {
+            entries.push(Entry {
+                id: id * 100 + n,
+                at,
+                by: Some(Arc::new(Person {
+                    id: format!("made-up-{person}"),
+                    name: PEOPLE[person].into(),
+                    email: None,
+                })),
+                field,
+                from,
+                to,
+            });
+        };
+        let list = |sprints: &[u64]| {
+            let all: Vec<String> = sprints.iter().map(u64::to_string).collect();
+            (!all.is_empty()).then(|| all.join(", "))
+        };
+        let number = |points: u64| (points > 0).then(|| points.to_string());
+        match n % 5 {
+            _ if n == count - 1 || matches!(n % 5, 2 | 3) => {
+                // Halfway it is done, and then reopened.
+                let to = match n {
+                    _ if n == count - 1 => status,
+                    3 => STATUSES.len() - 1,
+                    _ => 1 + (mix + n) as usize % 3,
+                };
+                if to != was {
+                    let id = |at: usize| Some((at + 1).to_string());
+                    let done = |at: usize| (at == STATUSES.len() - 1).then(|| "1".to_string());
+                    add(Logged::Status, id(was), id(to));
+                    if done(was) != done(to) {
+                        add(Logged::Resolution, done(was), done(to));
+                    }
+                    was = to;
+                }
+            }
+            0 | 4 => {
+                let before = list(&sprints);
+                let is_closed = |id: &u64| at > sprint_start(id + 1, now);
+                let was_open = sprints.last().is_some_and(|id| !is_closed(id));
+                sprints.retain(is_closed);
+                // One in three goes back to the backlog.
+                if !(was_open && (mix + n).is_multiple_of(3)) {
+                    let running = (1..=SPRINTS).find(|id| !is_closed(id));
+                    let next = running.unwrap_or(SPRINTS) + (mix + n) % 2;
+                    sprints.push(next.min(SPRINTS));
+                    sprints.dedup();
+                }
+                let after = list(&sprints);
+                if before != after {
+                    add(Logged::Sprint, before, after);
+                }
+            }
+            _ => {
+                let more = [1, 2, 3, 5, 8, 13][(mix + n) as usize % 6];
+                if more != points {
+                    let field = Logged::Estimate(POINTS.into());
+                    add(field, number(points), number(more));
+                    points = more;
+                }
+            }
+        }
+    }
+    (entries, sprints, points)
+}
+
 /// The same work item every time, except that the times count back from now.
-fn work_item(id: u64, now: DateTime<Utc>) -> WorkItem {
+fn work_item(id: u64, now: DateTime<Utc>) -> (WorkItem, Vec<Entry>) {
     // Each space gets its work items in groups of 10: an epic, 4 children of it, a sub-task
     // of the last child, and 4 without a parent.
     let (space, row) = ((id - 1) % SPACES + 1, (id - 1) / SPACES);
@@ -118,9 +240,10 @@ fn work_item(id: u64, now: DateTime<Utc>) -> WorkItem {
     // Jumps around, so neighbours differ.
     let mix = id * 7919 % 10_007;
     let updated = now - Duration::minutes(id as i64 * 9);
-    let created = updated - Duration::days((mix % 200) as i64);
+    let created = updated - Duration::days(20 + (mix % 180) as i64);
     let time = |time: DateTime<Utc>| time.format("%Y-%m-%dT%H:%M:%S%.3f+0000").to_string();
     let at = (mix % 5) as usize;
+    let (entries, sprints, points) = history(id, (created, updated), at, now);
     let text = format!("Made-up text of work item {id}. ").repeat(40);
     let mut fields = json!({
         "summary": format!("Made-up work item {id}"),
@@ -149,6 +272,13 @@ fn work_item(id: u64, now: DateTime<Utc>) -> WorkItem {
         let due = now + Duration::days((mix % 60) as i64 - 30);
         fields["duedate"] = json!(due.format("%Y-%m-%d").to_string());
     }
+    if !sprints.is_empty() {
+        let sprints = sprints.iter().map(|id| sprint(*id, now));
+        fields[SPRINT] = json!(sprints.collect::<Vec<_>>());
+    }
+    if points > 0 {
+        fields[POINTS] = json!(points);
+    }
     if id <= 10 {
         add_a_lot(&mut fields, id, now);
     }
@@ -156,13 +286,14 @@ fn work_item(id: u64, now: DateTime<Utc>) -> WorkItem {
         fields["resolution"] = json!({"id": "1", "name": "Done"});
         fields["resolutiondate"] = json!(time(updated));
     }
-    WorkItem {
+    let item = WorkItem {
         id,
         key: format!("{space_key}-{id}"),
         space_key,
         updated,
         fields,
-    }
+    };
+    (item, entries)
 }
 
 /// For the first work items: a long description, 300 comments, attachments and links. None of the
@@ -218,7 +349,7 @@ fn add_a_lot(fields: &mut Value, id: u64, now: DateTime<Utc>) {
 }
 
 /// A column per status. The first has one of the hard names, and some are over their limit.
-fn board_settings(id: u64) -> BoardSettings {
+fn board_settings(id: u64, now: DateTime<Utc>) -> BoardSettings {
     let columns = STATUSES
         .iter()
         .zip(1u32..)
@@ -231,21 +362,40 @@ fn board_settings(id: u64) -> BoardSettings {
             min: (at == 4).then_some(900),
             max: (at == 2).then_some(4),
         });
+    let sprints = match id {
+        1 => vec![Sprint {
+            id: SPRINTS,
+            name: format!("Sprint {SPRINTS}"),
+            goal: None,
+            start: Some(sprint_start(SPRINTS, now)),
+            end: Some(sprint_start(SPRINTS + 1, now)),
+            active: true,
+            board: 1,
+            completed: None,
+        }],
+        _ => Vec::new(),
+    };
     BoardSettings {
         id: id.to_string(),
-        kind: BoardKind::Kanban,
+        kind: match id {
+            1 => BoardKind::Scrum,
+            _ => BoardKind::Kanban,
+        },
         filter: Some(match id {
-            1 => "ORDER BY Rank ASC".into(),
+            1 | 2 => "ORDER BY Rank ASC".into(),
             _ => format!("project = S{} ORDER BY Rank ASC", id % (SPACES - 1) + 1),
         }),
         sub_filter: None,
         columns: columns.collect(),
         limits: LimitCounts::All,
         custom_filters: Vec::new(),
-        sprints: Vec::new(),
-        backlog: Backlog::Statuses(Vec::new()),
+        sprints,
+        backlog: match id {
+            1 => Backlog::None,
+            _ => Backlog::Statuses(Vec::new()),
+        },
         rank_field: "customfield_10019".into(),
-        estimate: None,
+        estimate: (id == 1).then(|| POINTS.into()),
     }
 }
 
@@ -297,6 +447,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let fields = FIELDS.map(|(id, name, kind)| {
         let custom = match name {
             "Rank" => "com.pyxis.greenhopper.jira:gh-lexo-rank",
+            "Sprint" => "com.pyxis.greenhopper.jira:gh-sprint",
+            "Story Points" => "com.atlassian.jira.plugin.system.customfieldtypes:float",
             _ => "",
         };
         json!({"id": id, "name": name, "clauseNames": [name],
@@ -325,15 +477,30 @@ fn main() -> Result<(), Box<dyn Error>> {
         store.replace_references(kind, &all.collect::<Vec<_>>())?;
     }
 
+    let now = Utc::now();
     for id in 1..=BOARDS {
-        store.save_board(&board_settings(id), &[])?;
+        store.save_board(&board_settings(id, now), &[])?;
     }
+    let sprint = |id: u64| {
+        let json = sprint(id, now);
+        reference(RefKind::Sprint, id, format!("Sprint {id}"), json)
+    };
+    store.save_references(&[sprint(SPRINTS)])?;
+    store.save_closed_sprints("1", &(1..SPRINTS).map(sprint).collect::<Vec<_>>())?;
     // What sync writes down after the first copy. Without it every board says it's incomplete.
     store.set_setting("sync.first_copy_done", "yes")?;
 
-    let now = Utc::now();
     let items = (1..=WORK_ITEMS).map(|id| work_item(id, now));
-    store.save_work_items(&items.collect::<Vec<_>>())?;
-    println!("{WORK_ITEMS} work items, {SPACES} spaces and {BOARDS} boards are ready");
+    let (items, entries): (Vec<_>, Vec<_>) = items.unzip();
+    store.save_work_items(&items)?;
+    let histories = items.iter().zip(entries);
+    let histories: Vec<Fetched> = histories
+        .map(|(item, entries)| (item.id, item.updated, entries))
+        .collect();
+    let changes: usize = histories.iter().map(|(.., entries)| entries.len()).sum();
+    store.save_log(&histories, &LOGGED.map(String::from))?;
+    println!(
+        "{WORK_ITEMS} work items with {changes} changes, {SPACES} spaces and {BOARDS} boards are ready"
+    );
     Ok(())
 }

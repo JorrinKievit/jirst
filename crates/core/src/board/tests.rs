@@ -7,6 +7,7 @@ use super::*;
 use crate::{
     details::Shown,
     edits::{Change, Place, StatusRef},
+    log::{Entry, Logged},
     model::{RefKind, Reference, WorkItem},
     store::{DbKey, Store, TIME_ZONE},
     sync::choose_spaces,
@@ -230,6 +231,7 @@ impl Setup {
             active: true,
             start: None,
             board: 3,
+            completed: None,
         });
         self.settings.sprints = sprints.collect();
     }
@@ -1089,14 +1091,17 @@ fn add_fields(s: &mut Setup, more: Vec<Value>) {
 }
 
 fn save_changes(s: &mut Setup, id: u64, changes: &[(&str, u64, u64)]) {
-    let changes = changes.iter().map(|(at, from, to)| StatusChange {
+    let changes = changes.iter().zip(1..).map(|((at, from, to), id)| Entry {
+        id,
         at: at.parse().unwrap(),
-        from: from.to_string(),
-        to: to.to_string(),
+        by: None,
+        field: Logged::Status,
+        from: Some(from.to_string()),
+        to: Some(to.to_string()),
     });
-    let due = s.store.without_status_changes(&[id]).unwrap();
-    let all = HashMap::from([(id, changes.collect())]);
-    s.store.save_status_changes(&due, &all).unwrap();
+    let updated = s.store.updated(&[id]).unwrap()[0].1;
+    let all = [(id, updated, changes.collect())];
+    s.store.save_log(&all, &["status".into()]).unwrap();
     s.index = Index::load(&s.store).unwrap();
 }
 
@@ -1150,17 +1155,15 @@ fn changed_workflow_asks_again() {
     let created = json!({"created": LONG_AGO});
     let mut s = setup(vec![item(1, DOING, TASK, created.clone())]);
     save_changes(&mut s, 1, &[]);
-    assert!(s.store.without_status_changes(&[1]).unwrap().is_empty());
+    let missing = |s: &Setup| s.store.history_missing(&["status".into()], 9).unwrap();
+    assert!(missing(&s).is_empty());
     // Another status, and the same time of the last update.
     let moved = item(1, DONE, TASK, created);
     s.store.save_work_items(&[moved]).unwrap();
-    let due = s.store.without_status_changes(&[1]).unwrap();
-    assert_eq!(due.len(), 1);
-    let keys = s.store.save_status_changes(&due, &HashMap::new()).unwrap();
-    assert_eq!(keys, ["AB-1"]);
-    s.index.reload(&s.store, &keys).unwrap();
+    assert_eq!(missing(&s), [1]);
+    save_changes(&mut s, 1, &[]);
     assert!(face(&s, 1).days.is_some());
-    assert!(s.store.without_status_changes(&[1]).unwrap().is_empty());
+    assert!(missing(&s).is_empty());
 }
 
 #[test]
@@ -1411,22 +1414,25 @@ fn big_board_in_time() {
         .into();
     s.settings.estimate = Some("customfield_11".into());
     let ids: Vec<u64> = (1..=10_000).collect();
-    let due = s.store.without_status_changes(&ids).unwrap();
-    let change = |day, from: u64, to: u64| StatusChange {
+    let change = |id, day, from: u64, to: u64| Entry {
+        id,
         at: now() - Duration::days(day),
-        from: from.to_string(),
-        to: to.to_string(),
+        by: None,
+        field: Logged::Status,
+        from: Some(from.to_string()),
+        to: Some(to.to_string()),
     };
     let changes = |id: u64| {
         vec![
-            change(9, 1, 2),
-            change(6, 2, 3),
-            change(4, 3, 1),
-            change(2, 1, id * 7919 % 10_007 % 3 + 1),
+            change(1, 9, 1, 2),
+            change(2, 6, 2, 3),
+            change(3, 4, 3, 1),
+            change(4, 2, 1, id * 7919 % 10_007 % 3 + 1),
         ]
     };
-    let all = ids.iter().map(|id| (*id, changes(*id))).collect();
-    s.store.save_status_changes(&due, &all).unwrap();
+    let all = ids.iter().map(|id| (*id, now(), changes(*id)));
+    let all: Vec<_> = all.collect();
+    s.store.save_log(&all, &["status".into()]).unwrap();
     // In one go, because every change of its own waits for the disk.
     let covers = ids.iter().map(|id| {
         let cover = Cover::Colour(CardColour::ALL[*id as usize % 9]);

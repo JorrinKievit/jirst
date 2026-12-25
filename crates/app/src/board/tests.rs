@@ -950,6 +950,7 @@ fn sprint_above_the_board(cx: &mut TestAppContext) {
         active: true,
         start: None,
         board: 10,
+        completed: None,
     }];
     let mut app = start(cx, on_board, vec![]);
     app.window(|window, _| {
@@ -1123,6 +1124,7 @@ fn sprints_to_filter_on(cx: &mut TestAppContext) {
         active: true,
         start: None,
         board: 10,
+        completed: None,
     };
     let mut on_board = settings("10");
     on_board.kind = BoardKind::Scrum;

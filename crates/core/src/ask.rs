@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use ureq::http::Method;
 
 use crate::{
-    api::{ApiError, BATCH, CHANGES_BATCH, Client, list, text, work_item_id},
+    api::{ApiError, BATCH, Client, list, text, work_item_id},
     editor::attachments,
     edits::{Person, StatusRef, Transition, WebLink, is_new},
     facts::Named,
@@ -25,7 +25,7 @@ use crate::{
     model::{Account, RefKind},
     query::{Columns, ColumnsFrom, Suggestion, SuggestionKind, suggest::without_tags},
     site_changes::{ChangeError, Changing, SiteChange},
-    sync::{IDS_PAGE, RETRY_PART, SyncError, SyncEvent, Syncer, or_stop},
+    sync::{IDS_PAGE, RETRY_PART, SyncError, Syncer, or_stop},
 };
 
 /// How many cards of a board keep their transitions.
@@ -865,20 +865,27 @@ impl Questions for Ask {
 /// Where the screen leaves the cards of the board it shows.
 pub(crate) type CardsSlot = Arc<Mutex<Option<Vec<u64>>>>;
 
-/// The cards whose status changes sync keeps, and the transitions of the first of them.
+/// The cards whose history goes before the rest, and the first of them whose transitions sync
+/// keeps.
 #[derive(Default)]
 pub(crate) struct Cards {
     pub slot: CardsSlot,
-    ids: Vec<u64>,
+    pub ids: Vec<u64>,
     /// Jira doesn't give these. They go away with the next check for removals.
     hidden: HashSet<u64>,
     /// After a failure.
     not_before: Option<Instant>,
-    /// The same for the status changes.
-    changes_not_before: Option<Instant>,
+    /// Nobody looked for their history yet.
+    are_new: bool,
 }
 
 impl Cards {
+    /// Whether there are other ones since the last time.
+    pub fn take_new(&mut self) -> bool {
+        self.look();
+        std::mem::take(&mut self.are_new)
+    }
+
     /// Takes over what the screen left in the slot.
     fn look(&mut self) {
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
@@ -886,7 +893,7 @@ impl Cards {
         ids.retain(|id| !is_new(*id));
         self.hidden.retain(|id| ids.contains(id));
         self.ids = ids;
-        (self.not_before, self.changes_not_before) = (None, None);
+        (self.not_before, self.are_new) = (None, true);
     }
 
     fn others_wait(&self) -> bool {
@@ -927,47 +934,6 @@ impl Syncer {
                 return Ok(());
             }
         }
-    }
-
-    /// Fetches the status changes of the cards on the screen that changed since the last time.
-    /// Without them a card doesn't say how long it is in its column, so an error is none here.
-    pub(crate) fn fetch_status_changes(&mut self) -> Result<(), SyncError> {
-        loop {
-            self.cards.look();
-            let later = self.cards.changes_not_before;
-            if later.is_some_and(|at| at > Instant::now()) {
-                return Ok(());
-            }
-            let mut due = self.store.without_status_changes(&self.cards.ids)?;
-            due.truncate(CHANGES_BATCH);
-            if due.is_empty() {
-                return Ok(());
-            }
-            self.check_stop()?;
-            if let Some(error) = or_stop(self.fetch_status_changes_of(&due))? {
-                if matches!(error, SyncError::Api(ApiError::Offline)) {
-                    self.check_sign_in()?;
-                }
-                self.cards.changes_not_before = Some(Instant::now() + RETRY_PART);
-                return Ok(());
-            }
-            self.do_what_someone_waits_for()?;
-        }
-    }
-
-    /// With when each work item was updated in the version that is here.
-    fn fetch_status_changes_of(&mut self, due: &[(u64, i64)]) -> Result<(), SyncError> {
-        let ids: Vec<u64> = due.iter().map(|(id, _)| *id).collect();
-        let all = self.client.status_changes(&ids)?;
-        if all.values().any(Vec::is_empty) {
-            // A dead token looks the same.
-            self.check_sign_in()?;
-        }
-        let keys = self.store.save_status_changes(due, &all)?;
-        if !keys.is_empty() {
-            self.send(SyncEvent::WorkItemsChanged { keys });
-        }
-        Ok(())
     }
 
     fn fetch_transitions_of(&mut self, ids: &[u64]) -> Result<(), SyncError> {

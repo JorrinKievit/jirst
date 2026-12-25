@@ -10,6 +10,7 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use chrono::DateTime;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use ureq::{
     Agent, Body, SendBody, Timeout,
@@ -21,7 +22,6 @@ use ureq::{
     },
 };
 
-use crate::board::{StatusChange, time_in_column::read_changes};
 use crate::edits::{Transition, new_mark};
 use crate::model::{Account, Credentials, RefKind, Reference, WorkItem};
 use crate::query::JqlWords;
@@ -46,9 +46,8 @@ const QUIET: Duration = Duration::from_secs(60);
 const UPLOAD_ANSWER: Duration = Duration::from_secs(5 * 60);
 /// The most work items Jira gives in one bulk fetch.
 pub(crate) const BATCH: usize = 100;
-/// The most work items whose changes Jira gives in one bulk fetch, and the most changes per page.
+/// The most work items whose changes Jira gives in one bulk fetch.
 pub(crate) const CHANGES_BATCH: usize = 1000;
-const CHANGES_PAGE: usize = 10_000;
 
 #[derive(Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ApiError {
@@ -299,34 +298,6 @@ impl Client {
                 status: status.into(),
                 all: moves.iter().filter_map(Transition::of).collect(),
             });
-        }
-        Ok(all)
-    }
-
-    /// The status changes of each of these work items, the oldest first. Takes at most
-    /// [`CHANGES_BATCH`] ids. One without changes has an empty list, and Jira doesn't tell whether
-    /// it is gone.
-    pub(crate) fn status_changes(
-        &self,
-        ids: &[u64],
-    ) -> Result<HashMap<u64, Vec<StatusChange>>, ApiError> {
-        let mut all: HashMap<_, _> = ids.iter().map(|id| (*id, Vec::new())).collect();
-        let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
-        let mut body =
-            json!({"issueIdsOrKeys": ids, "fieldIds": ["status"], "maxResults": CHANGES_PAGE});
-        loop {
-            let answer = self.post("/rest/api/3/changelog/bulkfetch", &body)?;
-            if !answer["issueChangeLogs"].is_array() {
-                return Err(ApiError::Unexpected("no status changes".into()));
-            }
-            read_changes(&answer, &mut all);
-            match answer["nextPageToken"].as_str() {
-                Some(next) => body["nextPageToken"] = json!(next),
-                None => break,
-            }
-        }
-        for changes in all.values_mut() {
-            changes.sort_by_key(|change| change.at);
         }
         Ok(all)
     }
@@ -692,6 +663,15 @@ impl Client {
 
     /// A question that is too long for an address.
     pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
+        self.post_for(path, body)
+    }
+
+    /// The same for a long answer, of which only a part is needed.
+    pub(crate) fn post_for<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &Value,
+    ) -> Result<T, ApiError> {
         let request = self
             .agent
             .post(format!("{}{path}", self.base))
@@ -799,7 +779,7 @@ fn reading_error(failed: Failed) -> ApiError {
     }
 }
 
-fn for_reading(answer: Result<Vec<u8>, Failed>) -> Result<Value, ApiError> {
+fn for_reading<T: DeserializeOwned>(answer: Result<Vec<u8>, Failed>) -> Result<T, ApiError> {
     let answer = answer.map_err(reading_error)?;
     serde_json::from_slice(&answer).map_err(|_| ApiError::Unexpected("not JSON".into()))
 }

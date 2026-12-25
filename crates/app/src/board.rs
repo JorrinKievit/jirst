@@ -643,6 +643,7 @@ impl BoardArea {
         match event {
             SyncEvent::ReferencesChanged
             | SyncEvent::WorkItemsChanged { .. }
+            | SyncEvent::HistoryChanged { .. }
             | SyncEvent::Created { .. }
             | SyncEvent::BoardChanged { .. }
             | SyncEvent::BoardFailed { .. }
@@ -659,6 +660,13 @@ impl BoardArea {
             }
             SyncEvent::WorkItemsChanged { keys } => {
                 self.changed.extend_from_slice(keys);
+                self.refresh_soon(cx);
+            }
+            SyncEvent::HistoryChanged { items, .. } => {
+                // Cards say how long they are in their column.
+                let index = self.index.as_ref();
+                let items = items.iter().filter_map(|id| index?.item(*id));
+                self.changed.extend(items.map(|item| item.key.to_string()));
                 self.refresh_soon(cx);
             }
             SyncEvent::BoardChanged { id } => {
