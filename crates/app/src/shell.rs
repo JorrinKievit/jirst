@@ -1212,6 +1212,13 @@ impl Shell {
         self.boards.iter().find(|board| board.id == id)
     }
 
+    /// The first board of a space that Jirst can show.
+    pub(crate) fn first_board_of(&self, space: &str) -> Option<String> {
+        let mut boards = self.boards.iter().filter(|it| it.is_software);
+        let board = boards.find(|it| it.space_id.as_deref() == Some(space))?;
+        Some(board.id.clone())
+    }
+
     /// A space that is in the local copy.
     pub(crate) fn space(&self, id: &str) -> Option<&Reference> {
         let mut spaces = self.spaces.iter();

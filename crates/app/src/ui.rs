@@ -1,8 +1,8 @@
 //! Components that several screens share. `jirst gallery` shows them all.
 
 use gpui_kit::{
-    AnyElement, App, Div, FontWeight, Hsla, IntoElement, RenderOnce, Role, SharedString, Stateful,
-    Window,
+    AnyElement, App, Bounds, Div, FontWeight, Hsla, IntoElement, Pixels, RenderOnce, Role,
+    ScrollHandle, SharedString, Stateful, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -373,6 +373,20 @@ pub struct Note {
     /// Whether something is wrong, and not only different.
     pub is_problem: bool,
     pub button: Option<Button>,
+}
+
+/// Scrolls as little as it takes to show all of something. For while it is laid out.
+pub fn scroll_to(bounds: Bounds<Pixels>, scroll: &ScrollHandle, window: &mut Window) {
+    let view = scroll.bounds();
+    let over = (bounds.bottom() - view.bottom()).max(px(0.));
+    let under = (view.top() - bounds.top()).max(px(0.));
+    if over + under > px(0.) {
+        let mut offset = scroll.offset();
+        offset.y += under - over;
+        scroll.set_offset(offset);
+        // This frame has its place already, and a refresh does nothing while it is drawn.
+        window.on_next_frame(|window, _| window.refresh());
+    }
 }
 
 /// The lines below cards or rows. `None` without any.

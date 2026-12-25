@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -30,8 +30,14 @@ const REFUSALS: usize = 25;
 /// the next time, and it gets further.
 const RETRY_REST: Duration = Duration::from_secs(30 * 60);
 
+/// Where a screen leaves the work items of which it wants to show the whole history.
+pub(crate) type HistorySlot = Arc<Mutex<Vec<u64>>>;
+
 /// What sync remembers about histories.
 pub(crate) struct Histories {
+    pub slot: HistorySlot,
+    /// What was in there last.
+    on_screen: Vec<u64>,
     /// Something changed, so there can be some to fetch.
     pub look: bool,
     /// After a failure.
@@ -47,6 +53,8 @@ pub(crate) struct Histories {
 impl Default for Histories {
     fn default() -> Histories {
         Histories {
+            slot: HistorySlot::default(),
+            on_screen: Vec::new(),
             look: true,
             not_before: None,
             halves: Vec::new(),
@@ -178,10 +186,17 @@ impl Syncer {
     }
 
     /// Fetches the history of at most 1,000 work items: first what changed on work of this
-    /// person, then what reports need, with the cards on the screen in front. An error is none
+    /// person, then what reports need, with what is on the screen in front. An error is none
     /// here, because reports say what isn't complete.
     pub fn fetch_history(&mut self) -> Result<(), SyncError> {
         if self.cards.take_new() {
+            (self.histories.not_before, self.histories.look) = (None, true);
+        }
+        let slot = self.histories.slot.lock();
+        let wanted = std::mem::take(&mut *slot.unwrap_or_else(PoisonError::into_inner));
+        if !wanted.is_empty() {
+            self.store.want_more_history(&wanted)?;
+            self.histories.on_screen = wanted;
             (self.histories.not_before, self.histories.look) = (None, true);
         }
         if self.history_due() != Some(Duration::ZERO) {
@@ -234,11 +249,12 @@ impl Syncer {
         let first = known.first();
         let mut others = self.store.estimate_fields()?;
         others.retain(|field| !first.contains(field));
+        let first_items = [&*self.cards.ids, &*self.histories.on_screen].concat();
         // Every work item, because sync doesn't know which are on a board. The answer is small.
         for fields in [&*first].into_iter().chain(others.chunks(FIELDS)) {
             let items = self.store.history_wanted(&Wanted {
                 fields,
-                first: &self.cards.ids,
+                first: &first_items,
                 without: &without,
                 max: CHANGES_BATCH,
             })?;

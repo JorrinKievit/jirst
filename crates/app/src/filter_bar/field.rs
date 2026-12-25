@@ -84,6 +84,7 @@ impl Mode {
                 Mode::Empty,
                 Mode::Filled,
             ],
+            Control::Period => &[Mode::Between, Mode::Last, Mode::Next, Mode::ThisWeek],
             Control::Numbers => &[Mode::Between, Mode::Empty, Mode::Filled],
         }
     }

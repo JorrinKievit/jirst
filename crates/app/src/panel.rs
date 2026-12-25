@@ -94,7 +94,7 @@ use crate::{
     shell::{LocalCopy, Shell, ago},
     shortcuts::PANEL,
     theme::ActiveRoles,
-    ui::{Lozenge, StatusCategory, name},
+    ui::{Lozenge, StatusCategory, name, scroll_to},
 };
 use attachments::{Attachment, Transfer};
 use children::Adding;
@@ -263,17 +263,8 @@ impl Open {
     ) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
         let (reveal, scroll) = (reveal.clone(), self.scroll.clone());
         move |bounds, window, _| {
-            if !reveal.take() {
-                return;
-            }
-            let view = scroll.bounds();
-            let over = (bounds.bottom() - view.bottom()).max(px(0.));
-            let under = (view.top() - bounds.top()).max(px(0.));
-            if over + under > px(0.) {
-                let mut offset = scroll.offset();
-                offset.y += under - over;
-                scroll.set_offset(offset);
-                window.refresh();
+            if reveal.take() {
+                scroll_to(bounds, &scroll, window);
             }
         }
     }

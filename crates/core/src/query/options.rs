@@ -18,6 +18,8 @@ pub enum Control {
     /// Only Jira can look for words in it, because the facts have at most its start.
     LongText,
     Dates,
+    /// Dates too, for something that always has one.
+    Period,
     Numbers,
 }
 

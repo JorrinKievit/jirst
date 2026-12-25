@@ -474,3 +474,27 @@ fn first_history_in_time() {
     let counts: HashMap<u64, usize> = [(1, s.log(1).len())].into();
     assert_eq!(counts[&1], 10);
 }
+
+#[test]
+fn all_of_it_for_a_screen() {
+    let mut s = setup(30);
+    s.fetch_all();
+    let store = |s: &Setup| s.syncer.store.without_history(&[3, 4, 999]).unwrap();
+    assert_eq!(store(&s), [3, 4]);
+    // Later is soon enough for something that nobody waits for.
+    s.syncer.histories.not_before = Some(Instant::now() + Duration::from_secs(60));
+    *s.syncer.histories.slot.lock().unwrap() = vec![3, 4];
+    s.syncer.between_rounds().unwrap();
+    let asked = s.fake.asked_histories();
+    assert_eq!(asked, [(s.fields().second(), vec![3, 4])]);
+    assert!(store(&s).is_empty());
+
+    // Also when nothing is here yet: then the first set comes for these before the others.
+    let mut s = setup(30);
+    *s.syncer.histories.slot.lock().unwrap() = vec![20, 21];
+    let asked = s.fetch_all();
+    let of_screen = |(_, items): &(Vec<String>, Vec<u64>)| items.contains(&20);
+    let asked: Vec<_> = asked.into_iter().filter(of_screen).collect();
+    assert!(asked[0].0 == s.fields().second() && asked[1].0 == s.fields().first());
+    assert_eq!(asked[1].1[..2], [20, 21]);
+}

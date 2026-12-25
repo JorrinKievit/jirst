@@ -64,7 +64,7 @@ impl PieChart {
 }
 
 /// Such as "34%". Something is never "0%", and not everything is never "100%".
-pub(super) fn share(value: f64, total: f64) -> String {
+pub(crate) fn share(value: f64, total: f64) -> String {
     let percent = value / total * 100.;
     match percent {
         ..1. => "<1%".into(),

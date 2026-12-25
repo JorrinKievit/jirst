@@ -24,7 +24,7 @@ use crate::{
     store::{Store, StoreError, save_references, set_setting},
 };
 
-pub(crate) use fetch::Histories;
+pub(crate) use fetch::{Histories, HistorySlot};
 pub use past::Past;
 pub(crate) use past::ids_in;
 
@@ -341,6 +341,22 @@ impl Store {
         rows.map(|row| dated(row?)).collect()
     }
 
+    /// Those of these work items whose history isn't complete here: what reports need, and what
+    /// else someone wants to know.
+    pub fn without_history(&self, items: &[u64]) -> Result<Vec<u64>, StoreError> {
+        let fields = Fields::load(self)?;
+        let all: Vec<String> = fields.first().into_iter().chain(fields.second()).collect();
+        let sql = format!(
+            "SELECT id FROM work_item LEFT JOIN log_state ON item = id
+             WHERE id < {NOT_IN_JIRA} AND {IS_MISSING}
+                 AND id IN (SELECT value FROM json_each(?2)) ORDER BY id"
+        );
+        let mut query = self.db.prepare_cached(&sql)?;
+        let values = params![json!(all).to_string(), json!(items).to_string()];
+        let rows = query.query_map(values, |row| Ok(row.get::<_, i64>(0)? as u64))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// How far the first set of history is.
     pub fn history_state(&self) -> Result<HistoryState, StoreError> {
         let fields = Fields::load(self)?.first();
@@ -372,6 +388,13 @@ impl Store {
         let values = params![json!(without).to_string(), max as i64];
         let rows = query.query_map(values, |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.map(|row| dated(row?)).collect()
+    }
+
+    /// Has sync fetch the second set of history of these work items too.
+    pub(crate) fn want_more_history(&mut self, items: &[u64]) -> Result<(), StoreError> {
+        let sql = "INSERT OR IGNORE INTO log_wanted (item) SELECT value FROM json_each(?1)";
+        self.db.execute(sql, [json!(items).to_string()])?;
+        Ok(())
     }
 
     pub(crate) fn more_history_came(&mut self, items: &[u64]) -> Result<(), StoreError> {

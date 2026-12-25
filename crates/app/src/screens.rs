@@ -328,7 +328,10 @@ fn make(
             let view = cx.new(|cx| FiltersPage::new(this, copy, &site, window, cx));
             Some(view.into())
         }
-        Screen::Summary { .. } => Some(cx.new(|_| space::summary::Summary).into()),
+        Screen::Summary { space, board } => {
+            let of = (&**space, board.as_deref());
+            Some(space::summary::Summary::new(shell, of, window, cx).into())
+        }
         Screen::Timeline { .. } => Some(cx.new(|_| space::timeline::Timeline).into()),
         Screen::Calendar { .. } => Some(cx.new(|_| space::calendar::Calendar).into()),
         Screen::SpaceList { space, board, only } => {

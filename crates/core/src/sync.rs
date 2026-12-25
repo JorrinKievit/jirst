@@ -22,7 +22,7 @@ use crate::{
     edits::{UPLOAD_LIMIT, Upload, moved_sprint},
     files::Files,
     forms::Forms,
-    log::{Histories, HistoryState},
+    log::{Histories, HistorySlot, HistoryState},
     model::{Account, RefKind, Reference, WorkItem},
     notices::start_notices,
     site_changes::{FeaturesLater, Home},
@@ -1040,6 +1040,7 @@ pub struct SyncHandle {
     dashboard: DashboardSlot,
     space: SpaceSlot,
     cards: CardsSlot,
+    histories: HistorySlot,
     ask: Ask,
     thread: JoinHandle<()>,
 }
@@ -1053,6 +1054,7 @@ impl SyncHandle {
         let (open, cards) = (syncer.boards.slot.clone(), syncer.cards.slot.clone());
         let dashboard = syncer.dashboards.slot.clone();
         let space = syncer.boards.space.clone();
+        let histories = syncer.histories.slot.clone();
         let mut ask = Ask::new(syncer.client.clone(), &syncer.account).leaving(
             syncer.forms.learned.clone(),
             syncer.store.levels().ok().flatten(),
@@ -1071,6 +1073,7 @@ impl SyncHandle {
             dashboard,
             space,
             cards,
+            histories,
             ask,
             thread,
         }
@@ -1089,6 +1092,7 @@ impl SyncHandle {
             dashboard: DashboardSlot::default(),
             space: SpaceSlot::default(),
             cards: CardsSlot::default(),
+            histories: HistorySlot::default(),
             ask: Ask::nobody(),
             thread: std::thread::spawn(move || run(receiver)),
         }
@@ -1140,6 +1144,14 @@ impl SyncHandle {
     /// stops it.
     pub fn open_cards(&self, cards: Vec<u64>) {
         *self.cards.lock().unwrap_or_else(PoisonError::into_inner) = Some(cards);
+        self.send(Command::Cards);
+    }
+
+    /// Fetches everything that Jirst keeps of the history of these work items, before that of
+    /// others.
+    pub fn want_history(&self, items: Vec<u64>) {
+        let slot = self.histories.lock();
+        *slot.unwrap_or_else(PoisonError::into_inner) = items;
         self.send(Command::Cards);
     }
 

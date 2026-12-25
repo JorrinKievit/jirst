@@ -36,6 +36,7 @@ use gpui_kit::{
 pub use bars::BarChart;
 pub use dots::{Dot, DotChart};
 pub use picture::png;
+pub(crate) use pie::share;
 pub use pie::{PieChart, Slice};
 pub use time::{Band, TimeChart};
 

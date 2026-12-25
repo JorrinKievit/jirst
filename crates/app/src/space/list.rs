@@ -3,11 +3,10 @@
 mod change;
 mod new_row;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod toolbar;
 
 use std::{
-    cell::RefCell,
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::{Arc, atomic::AtomicBool},
@@ -33,7 +32,7 @@ use jirst_core::{
     api::ApiError,
     jql::{Query, parse, write},
     model::{RefKind, Reference},
-    query::{Basic, Choice, FieldFilter, Test, ask_jira},
+    query::{Basic, Choice, FieldFilter, ask_jira},
     rows::{self, Column, Row, RowsView, Sort},
     search::{self, FoundIn},
     session::Session,
@@ -191,13 +190,7 @@ impl List {
             name: key.clone(),
             ids: vec![space.into()],
         };
-        let offers = Rc::new(InSpaces {
-            area: area.downgrade(),
-            spaces: Rc::new(RefCell::new(Some(FieldFilter {
-                field: "project".into(),
-                test: Test::Any(vec![Some(here)]),
-            }))),
-        });
+        let offers = Rc::new(InSpaces::one(area.downgrade(), here));
         let bar = cx.new(|cx| FilterBar::new(offers.clone(), true, cx.focus_handle()));
         let words = cx.new(|cx| InputState::new(window, cx).placeholder("Search this list"));
         let subscriptions = [

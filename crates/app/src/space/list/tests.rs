@@ -11,6 +11,7 @@ use jirst_core::{
     edits::{Change, Edit},
     forms::May,
     model::WorkItem,
+    query::Test,
     store::Store,
     sync::SyncEvent,
 };
@@ -79,7 +80,7 @@ fn below(parent: u64, more: Value) -> Value {
 }
 
 /// Epic 1 with stories 2 and 3, of which 2 has sub-task 5. Story 4 is done, and epic 6 is empty.
-fn six() -> Vec<WorkItem> {
+pub(crate) fn six() -> Vec<WorkItem> {
     let kim = json!({"accountId": "kim", "displayName": "Kim"});
     vec![
         epic(1, "Roof works"),
@@ -110,14 +111,14 @@ fn list_of(space: &str, board: Option<&str>, only: Option<(String, Vec<u64>)>) -
     }
 }
 
-fn business() -> Reference {
+pub(crate) fn business() -> Reference {
     let mut space = space("5", "MK", "Marketing");
     space.json["projectTypeKey"] = "business".into();
     space
 }
 
 /// The list of space AB with these work items.
-fn start(cx: &mut TestAppContext, items: Vec<WorkItem>) -> TestApp<'_> {
+pub(crate) fn start(cx: &mut TestAppContext, items: Vec<WorkItem>) -> TestApp<'_> {
     start_with(cx, items, story())
 }
 
@@ -144,7 +145,7 @@ fn start_with(cx: &mut TestAppContext, items: Vec<WorkItem>, form: Vec<FormField
     app
 }
 
-fn open(app: &mut TestApp, screen: Screen) {
+pub(crate) fn open(app: &mut TestApp, screen: Screen) {
     with(app, |shell, window, cx| shell.go(screen, window, cx));
     frames(app);
 }
@@ -155,7 +156,7 @@ fn view(app: &mut TestApp) -> Entity<List> {
 
 /// The rows: a work item by its id, two spaces for each level, `+` when it is closed and `~` when
 /// it is muted.
-fn rows(app: &mut TestApp) -> Vec<String> {
+pub(crate) fn rows(app: &mut TestApp) -> Vec<String> {
     let list = view(app);
     app.cx.read(|cx| {
         let rows = list.read(cx).shown.iter().map(|row| match row {

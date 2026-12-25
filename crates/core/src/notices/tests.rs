@@ -1007,3 +1007,33 @@ fn older_copy_starts_now() {
         .query_row(count, [], |row| row.get::<_, i64>(0));
     assert_eq!(count.unwrap(), 0);
 }
+
+/// For "What happened lately": everything in one change, also by yourself.
+#[test]
+fn one_change_in_words() {
+    let mut s = setup();
+    let mut words = |entries: &[(&str, &str, &str)]| {
+        s.change(OTHER, me(), json!({}), entries);
+        s.sync();
+        s.store().want_more_history(&[OTHER]).unwrap();
+        s.syncer.histories.look = true;
+        s.catch_up();
+        let all = s.store().history_of(&[OTHER]).unwrap().remove(0).1;
+        let change = all.chunk_by(|a, b| a.id == b.id).last().unwrap();
+        s.store().words_of(OTHER, change).unwrap()
+    };
+    assert_eq!(
+        words(&[
+            ("status", "1", "2"),
+            ("resolution", "", "1"),
+            ("priority", "3", "4")
+        ]),
+        "changed the status to Done and changed priority to High"
+    );
+    assert_eq!(words(&[("assignee", "", "gone")]), "changed assignee");
+    assert_eq!(
+        words(&[("timespent", "", "60"), ("timeestimate", "60", "0")]),
+        "logged time"
+    );
+    assert_eq!(words(&[("child", "", "9")]), "added a child item");
+}

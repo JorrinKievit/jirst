@@ -41,7 +41,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F012 | Keyboard shortcuts | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-keyboard-shortcuts/) |
 | F013 | Personal settings | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-your-jira-personal-settings/) |
 | F014 | For you page | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-for-you-page/) |
-| F015 | Space summary | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-summary-view/) |
+| F015 | Space summary | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-summary-view/) |
 
 ## Boards
 

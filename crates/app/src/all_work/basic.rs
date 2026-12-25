@@ -44,6 +44,20 @@ pub(crate) struct InSpaces {
     pub spaces: Rc<RefCell<Option<FieldFilter>>>,
 }
 
+impl InSpaces {
+    /// Only what there is in this space.
+    pub fn one(area: WeakEntity<BoardArea>, space: Choice) -> InSpaces {
+        let only = FieldFilter {
+            field: "project".into(),
+            test: Test::Any(vec![Some(space)]),
+        };
+        InSpaces {
+            area,
+            spaces: Rc::new(RefCell::new(Some(only))),
+        }
+    }
+}
+
 impl Offers for InSpaces {
     fn fields(&self, cx: &App) -> Vec<FilterOn> {
         self.area.fields(cx)

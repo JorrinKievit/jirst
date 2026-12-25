@@ -366,35 +366,13 @@ impl Reader<'_> {
                 // The rest is from before this person had anything to do with it.
                 continue;
             }
-            let has = |field: Logged| change.iter().any(|it| it.field == field);
-            if let Some(entry) = change.iter().rfind(|it| it.field == Logged::Status) {
-                let to = entry.to.as_deref().and_then(|to| name(&entry.field, to));
-                let words = match to {
-                    Some(to) => format!("changed the status to {to}"),
-                    None => "changed the status".into(),
-                };
+            if let Some(words) = moved(change, name) {
                 add("status", NoticeKind::Status, words, false);
             }
-            let is_added = |it: &Entry| it.field == Logged::Attachment && it.to.is_some();
-            let files = change.iter().filter(|it| is_added(it));
-            let files: Vec<Option<String>> = files
-                .map(|it| it.to.as_deref().and_then(|id| name(&it.field, id)))
-                .collect();
-            if !files.is_empty() {
-                let names: Option<Vec<String>> = files.iter().cloned().collect();
-                let words = match names {
-                    Some(names) => format!("attached {}", list(&names)),
-                    None if files.len() == 1 => "attached a file".into(),
-                    None => format!("attached {} files", files.len()),
-                };
+            if let Some(words) = attached(change, name) {
                 add("attached", NoticeKind::Attached, words, false);
             }
-            let rest = change.iter().copied().filter(|it| match it.field {
-                Logged::Status | Logged::Child | Logged::TimeSpent => false,
-                // Those follow from the status and from logging time.
-                Logged::Resolution => !has(Logged::Status),
-                Logged::TimeLeft => !has(Logged::TimeSpent),
-                Logged::Attachment => it.to.is_none(),
+            let rest = others(change).filter(|it| match it.field {
                 Logged::Assignee => !to_me(it) && went.is_none_or(|went| went.0 != id),
                 _ => true,
             });
@@ -423,6 +401,66 @@ fn list(all: &[String]) -> String {
         [one] => one.clone(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
+}
+
+/// What a change says about the status.
+fn moved(change: &[&Entry], name: &dyn Fn(&Logged, &str) -> Option<String>) -> Option<String> {
+    let entry = change.iter().rfind(|it| it.field == Logged::Status)?;
+    let to = entry.to.as_deref().and_then(|to| name(&entry.field, to));
+    Some(match to {
+        Some(to) => format!("changed the status to {to}"),
+        None => "changed the status".into(),
+    })
+}
+
+/// The files that someone added in a change.
+fn attached(change: &[&Entry], name: &dyn Fn(&Logged, &str) -> Option<String>) -> Option<String> {
+    let is_added = |it: &&&Entry| it.field == Logged::Attachment && it.to.is_some();
+    let files = change.iter().filter(is_added);
+    let files: Vec<Option<String>> = files
+        .map(|it| it.to.as_deref().and_then(|id| name(&it.field, id)))
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    let names: Option<Vec<String>> = files.iter().cloned().collect();
+    Some(match names {
+        Some(names) => format!("attached {}", list(&names)),
+        None if files.len() == 1 => "attached a file".into(),
+        None => format!("attached {} files", files.len()),
+    })
+}
+
+/// What else is in a change, for [`changed`].
+fn others<'a>(change: &[&'a Entry]) -> impl Iterator<Item = &'a Entry> {
+    let has = |field: Logged| change.iter().any(|it| it.field == field);
+    change.iter().copied().filter(move |it| match it.field {
+        Logged::Status | Logged::Child | Logged::TimeSpent => false,
+        // Those follow from the status and from logging time.
+        Logged::Resolution => !has(Logged::Status),
+        Logged::TimeLeft => !has(Logged::TimeSpent),
+        Logged::Attachment => it.to.is_none(),
+        _ => true,
+    })
+}
+
+/// Everything that someone did in one change.
+fn all_words(change: &[&Entry], name: &dyn Fn(&Logged, &str) -> Option<String>) -> String {
+    let mut parts: Vec<String> = moved(change, name).into_iter().collect();
+    parts.extend(attached(change, name));
+    let rest: Vec<&Entry> = others(change).collect();
+    if let Some(first) = rest.first() {
+        parts.push(changed(&rest, first.at, name));
+    }
+    for entry in change {
+        parts.extend(match (&entry.field, &entry.to) {
+            (Logged::Child, Some(_)) => Some("added a child item".to_string()),
+            (Logged::Child, None) => Some("removed a child item".into()),
+            (Logged::TimeSpent, _) => Some("logged time".into()),
+            _ => None,
+        });
+    }
+    list(&parts)
 }
 
 /// Such as "changed priority to High and due date to 3 Jan".
@@ -778,6 +816,17 @@ fn read_notice(row: &Row) -> Result<Notice, StoreError> {
 }
 
 impl Store {
+    /// What someone did in one change of a work item, such as "changed the status to Done", with
+    /// the names of today.
+    pub fn words_of(&self, item: u64, change: &[Entry]) -> Result<String, StoreError> {
+        let Some(item) = work_item_in_jira(&self.db, item)? else {
+            return Ok(String::new());
+        };
+        let name = |field: &Logged, id: &str| name_of(&self.db, &item, field, id);
+        let change: Vec<&Entry> = change.iter().collect();
+        Ok(all_words(&change, &name))
+    }
+
     /// The notices per work item, with the last thing that happened first. Without those about work
     /// that is archived or waits to be deleted.
     pub fn notice_groups(&self, which: Which, max: usize) -> Result<Vec<Group>, StoreError> {
