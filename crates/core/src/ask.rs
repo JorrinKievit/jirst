@@ -20,8 +20,9 @@ use crate::{
     edits::{Person, StatusRef, Transition, is_new},
     facts::Named,
     forms::{Learned, LearnedSlot, Levels, May, Purpose, form_fields},
-    model::Account,
+    model::{Account, RefKind},
     query::{Columns, ColumnsFrom, Suggestion, SuggestionKind, suggest::without_tags},
+    site_changes::{ChangeError, Changing, SiteChange},
     sync::{IDS_PAGE, RETRY_PART, SyncError, Syncer, or_stop},
 };
 
@@ -112,6 +113,12 @@ pub trait Questions: Send + Sync {
     /// The classification levels of the site. None when it doesn't have any.
     fn levels(&self) -> Result<Vec<Level>, ApiError> {
         Err(ApiError::Offline)
+    }
+    /// Changes something that isn't a work item, and stores what came of it. Gives the id of what
+    /// was made. After [`ChangeError::Offline`] or [`ChangeError::Unsure`], Jira may have done it.
+    /// The same change again finds that out first.
+    fn change(&self, _change: &SiteChange) -> Result<Option<String>, ChangeError> {
+        Err(ChangeError::Offline)
     }
 }
 
@@ -320,6 +327,7 @@ pub struct Ask {
     account_id: String,
     learned: LearnedSlot,
     levels: Arc<Mutex<Option<Levels>>>,
+    pub(crate) changing: Changing,
 }
 
 impl Ask {
@@ -329,6 +337,7 @@ impl Ask {
             account_id: account.account_id.clone(),
             learned: LearnedSlot::default(),
             levels: Arc::default(),
+            changing: Changing::default(),
         }
     }
 
@@ -350,10 +359,15 @@ impl Ask {
             account_id: String::new(),
             learned: LearnedSlot::default(),
             levels: Arc::default(),
+            changing: Changing::default(),
         }
     }
 
-    fn client(&self) -> Result<&Client, ApiError> {
+    pub(crate) fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
+    pub(crate) fn client(&self) -> Result<&Client, ApiError> {
         self.client.as_ref().ok_or(ApiError::Offline)
     }
 
@@ -371,6 +385,11 @@ impl Ask {
             return Err(ApiError::SignIn);
         }
         answer
+    }
+
+    /// Fails when the token isn't that of this account any more.
+    pub(crate) fn check_sign_in(&self) -> Result<(), ApiError> {
+        self.sure::<()>(Ok(Vec::new())).map(drop)
     }
 
     /// One page of a query, and where the next one starts.
@@ -699,6 +718,7 @@ impl Questions for Ask {
     fn sprints(&self, space: &str) -> Result<Vec<SprintChoice>, ApiError> {
         let client = self.client()?;
         let (mut choices, mut found) = (Vec::<SprintChoice>::new(), Vec::new());
+        let seen = client.seen(&[RefKind::Sprint]);
         for (board_id, board) in self.sure(client.boards_of(space))? {
             let sprints = match client.sprints_of(&board_id.to_string(), "active,future") {
                 Ok(sprints) => sprints,
@@ -725,7 +745,7 @@ impl Questions for Ask {
             }
         }
         // So queries know a sprint before a work item has it.
-        self.learn(Learned::Sprints(found));
+        self.learn(Learned::Sprints(seen, found));
         self.sure(Ok(choices))
     }
 
@@ -749,6 +769,10 @@ impl Questions for Ask {
             Err(ApiError::SignIn) => Err(ApiError::SignIn),
             Err(_) => Ok(old.map(|(_, levels)| levels).unwrap_or_default()),
         }
+    }
+
+    fn change(&self, change: &SiteChange) -> Result<Option<String>, ChangeError> {
+        self.change_site(change)
     }
 }
 

@@ -11,11 +11,19 @@ use serde_json::Value;
 
 use super::{Answer, Backlog, BoardKind, BoardSettings, Column, CustomFilter, LimitCounts, Sprint};
 use crate::{
-    api::ApiError,
+    api::{ApiError, Seen},
     model::{RefKind, Reference},
     sync::{OpenBoard, OpenSlot, RETRY_PART, SyncError, SyncEvent, Syncer, or_stop},
 };
 
+/// What can be changed from here. The first three are in the settings of a board.
+const CHANGED_HERE: [RefKind; 5] = [
+    RefKind::Sprint,
+    RefKind::Filter,
+    RefKind::Board,
+    RefKind::Version,
+    RefKind::Component,
+];
 const SETTINGS_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Nothing on a work item tells that it left the backlog of a team-managed board.
 const BACKLOG_EVERY: Duration = Duration::from_secs(60);
@@ -47,6 +55,10 @@ pub(crate) struct Boards {
 /// The board on the screen.
 struct Visit {
     board: OpenBoard,
+    /// Jirst didn't look at it before. Features can have changed since the last time.
+    opened: bool,
+    /// How often the lists were changed from here.
+    seen: Option<Seen>,
     settings_due: Instant,
     /// The versions and components of its spaces.
     lists_due: Instant,
@@ -87,6 +99,8 @@ impl Boards {
                     settings_failed,
                     answers_failed,
                     board,
+                    opened: true,
+                    seen: None,
                     settings_due: now,
                     lists_due: now,
                     answers_due: Some(now),
@@ -149,6 +163,16 @@ impl Syncer {
     }
 
     fn visit(&mut self, visit: &mut Visit) -> Result<(), SyncError> {
+        // A sprint that was started here, for example, or another query of the filter.
+        let seen = self.client.seen(&CHANGED_HERE);
+        if let Some(before) = visit.seen.replace(seen.clone())
+            && before != seen
+        {
+            self.boards.changed = true;
+            if before[..3] != seen[..3] {
+                visit.settings_due = Instant::now();
+            }
+        }
         if std::mem::take(&mut self.boards.changed) {
             let due = visit.asked + ANSWERS_EVERY;
             // A query that failed doesn't make the others wait longer.
@@ -222,6 +246,10 @@ impl Syncer {
             }
         }
         let id = id.clone();
+        if visit.opened && !is_offline(&error) && stop.is_ok() {
+            visit.opened = false;
+            stop = self.fetch_features_of_board(&id, &visit.board.spaces);
+        }
         let failed = visit.settings_failed.as_ref();
         if let Some(reason) = failed.or(visit.answers_failed.as_ref()) {
             // Also when only the other part was tried, because news about that takes the
@@ -236,13 +264,24 @@ impl Syncer {
 
     /// Fetches the settings of a board, and the sprints it shows.
     pub fn refresh_board(&mut self, id: &str) -> Result<(), SyncError> {
-        let (settings, sprints) = match self.board_settings(id) {
-            Err(SyncError::Api(error)) => return Err(self.server_error(error)?.into()),
-            result => result?,
-        };
-        // A dead token also gives "not found".
-        self.check_sign_in()?;
-        let (changed, sprints_changed) = self.store.save_board(&settings, &sprints)?;
+        let mut saved = None;
+        // Once more when someone changed a sprint or filter here while we asked. After that, what
+        // is here stays until the next refresh.
+        for _ in 0..2 {
+            let seen = self.client.seen(&CHANGED_HERE[..3]);
+            let (settings, sprints) = match self.board_settings(id) {
+                Err(SyncError::Api(error)) => return Err(self.server_error(error)?.into()),
+                result => result?,
+            };
+            // A dead token also gives "not found".
+            self.check_sign_in()?;
+            let store = || self.store.save_board(&settings, &sprints);
+            saved = self.client.unless_changed(&seen, store).transpose()?;
+            if saved.is_some() {
+                break;
+            }
+        }
+        let (changed, sprints_changed) = saved.unwrap_or_default();
         if sprints_changed {
             self.send(SyncEvent::ReferencesChanged);
         }

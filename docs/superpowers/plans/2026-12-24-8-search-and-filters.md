@@ -44,11 +44,12 @@ Measured on the test site on 2026-12-24.
 - `project-unknown` in the list is a share with a space that you can't see. It can't be sent back.
 - `PUT` and `DELETE /filter/{id}/favourite` star and unstar.
 - `GET /filter/{id}/columns` gives 404 when the filter has none of its own. `PUT` takes `{"columns": [...]}`, `DELETE` removes them.
+- Deleting a filter that is gone gives 400, and changing it 404.
 - `isWritable`, `favouritedCount` and `subscriptions` come with `expand`. Subscriptions can only be read.
 
 **Columns**
 
-- `GET /rest/api/3/user/columns` gives your defaults, or the site's when you have none. `PUT` is documented as form data, with `columns` once per column. `DELETE` goes back to the site's.
+- `GET /rest/api/3/user/columns` gives your defaults, or the site's when you have none. `PUT` is documented as form data, but that gives 415. It takes `{"columns": [...]}`. `DELETE` goes back to the site's.
 - Fields with `navigable` in `/field` can be columns: 91 on the test site.
 
 **JQL**
@@ -199,7 +200,7 @@ Good to know for the screens:
 
 ### Task 2: All work (B58)
 
-**Files:** Create `crates/app/src/all_work.rs`, `crates/app/src/all_work/{table,cell,columns,side}.rs`. Modify `crates/app/src/{screens,palette,shortcuts,shell}.rs`, `crates/app/src/board/selection.rs`, `scripts/test-jira.sh`
+**Files:** Create `crates/app/src/all_work.rs`, `crates/app/src/all_work/{table,cell,columns,side}.rs`. Modify `crates/app/src/{screens,palette,shortcuts,shell}.rs`, `crates/app/src/board/selection.rs`
 
 **Interfaces:**
 - Consumes: `query::{run, cell, Columns}`, `Search`, `FieldEditor`, `Selection`, `many.rs`, `entries()`, `SiteChange::{MyColumns, FilterColumns}`, `Store::{view, viewed}`, GPUI Kit's `DataTable`.
@@ -227,7 +228,7 @@ Skills: `emil-ui-research` for tables, `emil-design-foundations`, `emil-performa
 | `several` | boxes, Shift+click, "Select all 248"; more than 1,000 says so; all of plan 6 |
 | `nothing_found` | "No work items match" with "Clear filters"; during the first copy "Still copying. Some work items may be missing." |
 
-- [ ] **Step 2: Build it.** `test-jira.sh` learns `form:name=value&name=value`, because `user/columns` takes form data. Read whole work items only for the rows on screen, in the background, and keep 500 of them. Sort and find on the index.
+- [ ] **Step 2: Build it.** Read whole work items only for the rows on screen, in the background, and keep 500 of them. Sort and find on the index.
 
 - [ ] **Step 3: Try it on Windows** with the test site and with `make_site`: 10,000 results with 12 columns. Compare the order and columns with Jira's API. Put the columns of the test account back.
 

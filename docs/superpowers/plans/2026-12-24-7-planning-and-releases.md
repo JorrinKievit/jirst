@@ -50,6 +50,8 @@ Measured on the test site on 2026-12-24.
 - `POST /sprint/{id}` leaves out what isn't in the request, and ignores `startDate: null`. `goal: ""` empties the goal. `PUT` replaces everything, so that one can remove dates.
 - `POST /sprint/{id}/swap` exchanges two sprints, so sending it twice undoes it. With a closed one it answers 204 and does nothing. `GET /board/{id}/sprint` gives the order: closed, active, future.
 - A board that doesn't do sprints gives 400 for `/sprint`.
+- An empty name, a start after the end, and starting without dates come back under `errors`, by the name of the field. A date that can't be read comes under `errorMessages`. Jira takes spaces around a name away.
+- `PUT` for an active sprint needs both dates.
 - A sprint shows on every board whose filter finds one of its work items.
 - The work items of a sprint come from `/rest/software/1.0/board/{id}/sprint/{sprint}/issue`. A work item that was just made in a sprint can be missing there for one to two seconds. One that moved to the sprint, or got another status, is right at once, and so is `bulkfetch`. The same address under `/rest/agile/1.0` stops on 30 January 2027, and so do the lists of a board, its backlog and its epics there.
 
@@ -78,9 +80,13 @@ Measured on the test site on 2026-12-24.
 - `PUT /version/{id}` with `released: true` and `moveUnfixedIssuesTo` (the full address of the other version) moves the open work items and changes their `updated`. `released: false` and `archived` work too. `startDate: null` empties it.
 - Deleting is `POST /version/{id}/removeAndSwap`, which changes `updated` of the work items. In a company-managed space it gave 400 for the site admin, whose `mypermissions` has `ADMINISTER_PROJECTS` false there. Creating, changing and archiving worked with only `ADMINISTER`.
 - `driver` is accepted and comes back with `expand=driver`. `approvers` is accepted without an error and stays empty.
+- Spaces around the name of a version stay, so Jirst takes them away.
+- `driver` comes back as only an account id. Jira ignores `driver: null`, and gives a server error for an empty one, so it can't be removed.
 - `POST /version/{id}/move` takes `position` or `after`. Jira lists versions in that order.
-- Related work: `POST /version/{id}/relatedwork` with `category`, `title` and `url`. The same request twice makes two. Without `url` it gives 400, and `issueId` can only be read.
+- Related work: `POST /version/{id}/relatedwork` with `category`, `title` and `url`. The same request twice makes two. Without `url` it gives 400, and `issueId` can only be read. Its id is `relatedWorkId`. Deleting one that is gone gives a server error.
 - Components: create, change and delete worked in company-managed and team-managed spaces, also with only `ADMINISTER`. Deleting with `moveIssuesTo` changes `updated` of the work items.
+- Making a component needs `project` with the key of the space. The id gives 404, and only `projectId` 400.
+- `leadAccountId: null` does nothing, and an empty one removes the lead of a component.
 - `GET /rest/api/3/project/{key}/features` says which tabs a space has, such as `jsw.classic.releases`, `jsw.agility.releases` and `jsw.classic.components`. `PUT /project/{key}/features/{feature}` turns one on. In BFIB the releases are off.
 
 ## Different from Jira
@@ -168,7 +174,7 @@ B73 does steps 1 to 3: `Ask::change` with every change that doesn't have to wait
 pub enum SiteChange {
     CreateSprint { board: String, sprint: SprintForm }, EditSprint { id: u64, from: SprintForm, to: SprintForm },
     StartSprint { id: u64, from: SprintForm, to: SprintForm }, CompleteSprint { id: u64, board: String, last: Vec<String> /* statuses of its last column */, open: Vec<u64> /* what the dialog shows */, to: OpenWork },
-    MoveSprint { id: u64, swaps: Vec<u64> }, DeleteSprint { id: u64 },
+    MoveSprint { board: String /* the one on the screen */, id: u64, swaps: Vec<u64> }, DeleteSprint { id: u64 },
     CreateVersion { space: String, version: VersionForm }, EditVersion { id: String, from: VersionForm, to: VersionForm },
     Release { id: String, date: NaiveDate, open_to: Option<String> },
     ReleaseFinished { space: String, version: VersionForm, items: Vec<u64>, date: NaiveDate } /* kanban: a new version for these */, Unrelease { id: String }, ArchiveVersion { id: String, on: bool },
@@ -192,11 +198,13 @@ pub enum BoardFrom { Filter(String), Spaces { ids: Vec<String>, filter: Option<S
 pub enum ChangeError { Refused { reason: String, fields: Vec<(String, String)> }, Changed { theirs: Value },
     EditsFirst { items: Vec<u64> } /* their edits were refused, are in conflict, or haven't gone after 30 seconds */,
     Unsure { again_at: DateTime<Utc> }, Offline, SlowDown { until: DateTime<Utc> }, SignIn, Store(StoreError) }
-impl Ask { pub fn change(&self, change: &SiteChange) -> Result<Option<String>, ChangeError>;      // the id of what was made
-    pub fn go_on(&self, unfinished: i64) -> Result<Option<String>, ChangeError>; }                // "Try again" and "Release anyway"
+trait Questions { fn change(&self, change: &SiteChange) -> Result<Option<String>, ChangeError>; }      // the id of what was made. In the trait, so tests of the app can answer it
+impl Ask { pub fn go_on(&self, unfinished: i64) -> Result<Option<String>, ChangeError>; }                // "Try again" and "Release anyway"
 impl Store { pub fn remove_reference(&mut self, kind: RefKind, id: &str) -> Result<(), StoreError>;
     pub fn unfinished(&self) -> Result<Vec<Unfinished>, StoreError>; pub fn drop_unfinished(&mut self, id: i64) -> Result<(), StoreError>;
-    pub fn features(&self, space: &str) -> Result<Features, StoreError>; }
+    pub fn features(&self, space: &str) -> Result<Features, StoreError>;
+    pub fn may_sprints(&self, spaces: &[String]) -> Result<bool, StoreError>; }      // for every space of a board
+// SprintForm, VersionForm, ComponentForm and FilterForm have `of(json: &Value)`, for what is in the lists
 pub struct Unfinished { pub id: i64, pub change: SiteChange, pub before: Vec<String> /* ids that were there */,
     pub open: Vec<u64> /* what has to move */, pub made: Option<String>,
     pub tried: DateTime<Utc>, pub stuck: Option<Stuck> }
@@ -218,7 +226,7 @@ pub fn length(weeks: u8, start: DateTime<Utc>, zone: Tz) -> DateTime<Utc>;      
 
 **Going on.** Sync goes through `unfinished` in every round, after it sent the edits. It skips a row that a running `change` is working on, and one that is `stuck`. `go_on` takes a stuck row further: `NotCompleted` starts again from "Edits first", `EditsRefused` releases without looking at edits, and `Refused` sends the refused step again. A new `CompleteSprint` for the same sprint replaces the row that is there, and so does a new `ReleaseFinished` for a version with the same name. The new row takes over `before` and `made` when the new sprint or version has the same name, so it isn't made twice. `CompleteSprint` for a sprint that Jira has as closed, without an earlier row, sends nothing and gives `Refused` with "Sprint 12 is already completed". `Client`, `Ask` and sync share one small struct in memory: the "wait until" of a 429, the rows that `change` is working on, and a count of changes per `RefKind`.
 
-- [ ] **Step 1: Write the failing tests for each change that doesn't wait** (B73)
+- [x] **Step 1: Write the failing tests for each change that doesn't wait** (B73)
 
 | Test | Asserts |
 |---|---|
@@ -234,11 +242,13 @@ pub fn length(weeks: u8, start: DateTime<Utc>, zone: Tz) -> DateTime<Utc>;      
 | `dead_token` | `SignIn`, and nothing is dropped |
 | `permissions` | `versions` and `components` with `ADMINISTER_PROJECTS`, `MANAGE_VERSIONS` (versions only) or `ADMINISTER`; `delete_versions` not with `ADMINISTER` alone; `sprints` only when `MANAGE_SPRINTS_PERMISSION` is there for every space of the board; `share` is `CREATE_SHARED_OBJECTS` |
 
-- [ ] **Step 2: Implement** (B73). A new layout adds `unfinished` with the fields of `Unfinished`. Of the changes of B73, only `CreateSprint` and `CreateBoard` use it. A row that is only for creating goes away after 10 minutes, and sync leaves it alone. Saving the answer of a change and raising the count happen under one lock, and so do looking at the count and `replace_references`. That holds for every place that stores a list: `refresh_site_lists`, `fetch_some_lists` and `board/refresh.rs`.
+- [x] **Step 2: Implement** (B73). A new layout adds `unfinished` with the fields of `Unfinished`. Of the changes of B73, only `CreateSprint` and `CreateBoard` use it. A row that is only for creating goes away after an hour, and sync leaves it alone. Saving the answer of a change and raising the count happen under one lock, and so do looking at the count and `replace_references`. That holds for every place that stores a list: `refresh_site_lists`, `fetch_some_lists` and `board/refresh.rs`.
 
-- [ ] **Step 3: Fetch what the screens need** (B73). Filters come with `expand=description,owner,jql,favourite,favouritedCount,sharePermissions,editPermissions,isWritable`. Versions come with `expand=driver,approvers`. Features of a space are stored with the spaces, once a day and when one of its boards opens.
+- [x] **Step 3: Fetch what the screens need** (B73). Filters come with `expand=description,owner,jql,favourite,favouritedCount,sharePermissions,editPermissions,isWritable`. Versions come with `expand=driver,approvers`. Features of a space are stored once a day, for five spaces per round, and when one of its boards opens.
 
   Try each of these changes once on the test site, as in step 7. **Run all tests. Commit:** `feat: change sprints, versions, components, filters and boards`. B73 ends here.
+
+  What B47 and B61 have to know: `SiteChange` doesn't have the six changes and `OpenWork` of B47 yet. A list with a role or `Hidden` in it is never sent, and changing one gives a reason, until B61 builds roles. `Client::after_change` stores a change and raises the count, and `Client::unless_changed` stores a list that was fetched. After a change sync looks at the open board at once. A row of `create_written_down` goes away only when everything after it worked too. For B50 and B51: sync doesn't store the order of future sprints, so a colleague's new order comes only with the sprints in the settings of a board.
 
 - [ ] **Step 4: Write the failing tests for changes that wait for edits** (B47)
 

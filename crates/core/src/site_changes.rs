@@ -1,0 +1,1187 @@
+//! Changes to what isn't a work item: sprints, versions, components, filters, columns and boards.
+//! Someone waits for the answer of Jira, and only then they are in the local copy.
+
+mod features;
+mod forms;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    cell::Cell,
+    fmt,
+    sync::{Arc, Mutex, PoisonError, Weak, mpsc},
+    time::Instant,
+};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use ureq::http::Method;
+
+use crate::{
+    api::{ApiError, Client, Failed, reference, text},
+    ask::Ask,
+    forms::{from_json, to_json},
+    model::{RefKind, Reference},
+    store::{Store, StoreError},
+    sync::{Command, SyncEvent},
+};
+
+pub use features::Features;
+pub(crate) use features::FeaturesLater;
+pub use forms::{
+    BoardForm, BoardFrom, ComponentForm, DefaultAssignee, FilterForm, RelatedWork, Share,
+    SprintForm, VersionForm,
+};
+use forms::{Form, body, same};
+
+/// How long after a request without an answer Jira can still be doing it.
+const MAY_STILL_COME: TimeDelta = TimeDelta::minutes(2);
+/// How long to remember that something was maybe made.
+const KEEP_CREATING: TimeDelta = TimeDelta::hours(1);
+
+/// Spaces, people and everything else go by their id. For an edit, `from` is what someone saw
+/// when they started.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub enum SiteChange {
+    CreateSprint {
+        board: String,
+        sprint: SprintForm,
+    },
+    EditSprint {
+        id: u64,
+        from: SprintForm,
+        to: SprintForm,
+    },
+    StartSprint {
+        id: u64,
+        from: SprintForm,
+        to: SprintForm,
+    },
+    /// Changes places with each of these, the nearest first, in the order of this board.
+    MoveSprint {
+        board: String,
+        id: u64,
+        swaps: Vec<u64>,
+    },
+    CreateVersion {
+        space: String,
+        version: VersionForm,
+    },
+    EditVersion {
+        id: String,
+        from: VersionForm,
+        to: VersionForm,
+    },
+    Unrelease {
+        id: String,
+    },
+    ArchiveVersion {
+        id: String,
+        on: bool,
+    },
+    /// `None` puts it first.
+    MoveVersion {
+        id: String,
+        after: Option<String>,
+    },
+    AddRelatedWork {
+        version: String,
+        work: RelatedWork,
+    },
+    EditRelatedWork {
+        version: String,
+        work: RelatedWork,
+    },
+    RemoveRelatedWork {
+        version: String,
+        id: String,
+    },
+    CreateComponent {
+        space: String,
+        component: ComponentForm,
+    },
+    EditComponent {
+        id: String,
+        from: ComponentForm,
+        to: ComponentForm,
+    },
+    CreateFilter(FilterForm),
+    EditFilter {
+        id: String,
+        from: FilterForm,
+        to: FilterForm,
+    },
+    DeleteFilter {
+        id: String,
+    },
+    StarFilter {
+        id: String,
+        on: bool,
+    },
+    /// Makes someone else the owner.
+    GiveFilter {
+        id: String,
+        to: String,
+    },
+    /// `None` goes back to everyone's own columns.
+    FilterColumns {
+        id: String,
+        columns: Option<Vec<String>>,
+    },
+    /// None of them goes back to those of the site.
+    MyColumns(Vec<String>),
+    CreateBoard(BoardForm),
+    DeleteBoard {
+        id: String,
+    },
+}
+
+/// Why a change didn't happen, or maybe did.
+#[derive(thiserror::Error)]
+pub enum ChangeError {
+    #[error("Jira refused this")]
+    Refused {
+        /// What isn't about one field. Empty when everything is.
+        reason: String,
+        /// By the name that Jira gives the field, such as `startDate`.
+        fields: Vec<(String, String)>,
+    },
+    /// Someone else changed the same thing. These are their values, by the names in our form.
+    #[error("Someone else changed this")]
+    Changed { theirs: Value },
+    /// Edits of these work items were refused, are in conflict, or didn't go in time.
+    #[error("These changes aren't in Jira yet")]
+    EditsFirst { items: Vec<u64> },
+    /// Jira may still do it. After this time, trying again can't do it twice.
+    #[error("Jira hasn't answered")]
+    Unsure { again_at: DateTime<Utc> },
+    #[error("This needs a connection")]
+    Offline,
+    #[error("Jira asked us to wait")]
+    SlowDown { until: DateTime<Utc> },
+    #[error("Jira didn't accept this email and token")]
+    SignIn,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// Without what Jira wrote, so it can't end up in a log.
+impl fmt::Debug for ChangeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ChangeError({self})")
+    }
+}
+
+/// A change in several steps that Jirst wrote down, so it can go on or find out what happened.
+#[derive(Clone, PartialEq)]
+pub struct Unfinished {
+    pub id: i64,
+    pub change: SiteChange,
+    /// Ids of what was there before. A new one with the same name is ours.
+    pub before: Vec<String>,
+    /// The work items that have to move.
+    pub open: Vec<u64>,
+    /// The id of what was made on the way.
+    pub made: Option<String>,
+    pub tried: DateTime<Utc>,
+    pub stuck: Option<Stuck>,
+}
+
+/// Why it waits for the person.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub enum Stuck {
+    NotCompleted,
+    EditsRefused { items: Vec<u64> },
+    Refused { reason: String },
+}
+
+impl Store {
+    /// The oldest first.
+    pub fn unfinished(&self) -> Result<Vec<Unfinished>, StoreError> {
+        let sql = "SELECT id, change, before, open, made, tried, stuck FROM unfinished ORDER BY id";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query([])?;
+        let mut all = Vec::new();
+        while let Some(row) = rows.next()? {
+            let text = |at: usize| row.get::<_, String>(at);
+            let stuck: Option<String> = row.get(6)?;
+            all.push(Unfinished {
+                id: row.get(0)?,
+                change: from_json(&text(1)?)?,
+                before: from_json(&text(2)?)?,
+                open: from_json(&text(3)?)?,
+                made: row.get(4)?,
+                tried: DateTime::from_timestamp_millis(row.get(5)?).ok_or(StoreError::Damaged)?,
+                stuck: stuck.map(|json| from_json(&json)).transpose()?,
+            });
+        }
+        Ok(all)
+    }
+
+    pub fn drop_unfinished(&mut self, id: i64) -> Result<(), StoreError> {
+        let sql = "DELETE FROM unfinished WHERE id = ?1";
+        self.db.execute(sql, [id])?;
+        Ok(())
+    }
+
+    fn write_down(
+        &mut self,
+        change: &SiteChange,
+        before: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<i64, StoreError> {
+        let sql = "INSERT INTO unfinished (change, before, open, tried) VALUES (?1, ?2, '[]', ?3)";
+        let values = params![to_json(change)?, to_json(&before)?, now.timestamp_millis()];
+        self.db.execute(sql, values)?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    fn tried_again(&mut self, id: i64, now: DateTime<Utc>) -> Result<(), StoreError> {
+        let sql = "UPDATE unfinished SET tried = ?2 WHERE id = ?1";
+        self.db.execute(sql, params![id, now.timestamp_millis()])?;
+        Ok(())
+    }
+
+    /// Forgets the sprints and boards that were maybe made long ago.
+    fn forget_creating(&mut self, now: DateTime<Utc>) -> Result<(), StoreError> {
+        let old = |row: &Unfinished| row.change.only_creates() && row.tried < now - KEEP_CREATING;
+        for row in self.unfinished()?.iter().filter(|row| old(row)) {
+            self.drop_unfinished(row.id)?;
+        }
+        Ok(())
+    }
+}
+
+/// What changes need next to the client. All copies of an [`Ask`] share it.
+#[derive(Clone, Default)]
+pub(crate) struct Changing {
+    pub home: Option<Home>,
+    /// Held while something is made that can be there twice, with what was made last and when.
+    making: Arc<Mutex<Option<(SiteChange, Instant, String)>>>,
+    memory: Arc<Mutex<Memory>>,
+}
+
+/// The changes that got no answer, so the next try looks before it does them again.
+#[derive(Default)]
+struct Memory {
+    creating: Vec<SiteChange>,
+    moving: Vec<Moving>,
+}
+
+/// A move of a sprint without an answer. After a while the same swaps mean moving it back.
+struct Moving {
+    id: u64,
+    swaps: Vec<u64>,
+    /// The order that it should give.
+    goal: Vec<String>,
+    at: DateTime<Utc>,
+}
+
+/// Where changes end up, and who has to know.
+#[derive(Clone)]
+pub(crate) struct Home {
+    /// `None` after sync stopped, because signing out deletes the file.
+    store: Arc<Mutex<Option<Store>>>,
+    // Weak, because sync and the screen stop when the other side is gone.
+    events: async_channel::WeakSender<SyncEvent>,
+    commands: Weak<mpsc::Sender<Command>>,
+}
+
+impl Home {
+    pub fn new(
+        store: Store,
+        events: &async_channel::Sender<SyncEvent>,
+        commands: &Arc<mpsc::Sender<Command>>,
+    ) -> Home {
+        Home {
+            store: Arc::new(Mutex::new(Some(store))),
+            events: events.downgrade(),
+            commands: Arc::downgrade(commands),
+        }
+    }
+
+    pub fn close(&self) {
+        *self.store.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    fn store<T>(&self, f: impl FnOnce(&mut Store) -> Result<T, StoreError>) -> Result<T, Stop> {
+        let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = store.as_mut().ok_or(ChangeError::Offline)?;
+        f(store).map_err(|error| ChangeError::from(error).into())
+    }
+
+    /// Has the screen show it, and sync look at the open board again.
+    fn tell(&self) {
+        if let Some(events) = self.events.upgrade() {
+            let _ = events.try_send(SyncEvent::ReferencesChanged);
+        }
+        if let Some(commands) = self.commands.upgrade() {
+            let _ = commands.send(Command::Now);
+        }
+    }
+}
+
+/// Why a change stopped, before it's clear what that means.
+enum Stop {
+    Jira(Failed),
+    Say(ChangeError),
+}
+
+impl From<Failed> for Stop {
+    fn from(failed: Failed) -> Stop {
+        Stop::Jira(failed)
+    }
+}
+
+/// Only for questions, because those change nothing.
+impl From<ApiError> for Stop {
+    fn from(error: ApiError) -> Stop {
+        Stop::Jira(Failed::new(error, false))
+    }
+}
+
+impl From<ChangeError> for Stop {
+    fn from(error: ChangeError) -> Stop {
+        Stop::Say(error)
+    }
+}
+
+impl From<Stop> for ChangeError {
+    fn from(stop: Stop) -> ChangeError {
+        let Failed { error, fields, .. } = match stop {
+            Stop::Say(error) => return error,
+            Stop::Jira(failed) => failed,
+        };
+        match error {
+            ApiError::SignIn => ChangeError::SignIn,
+            ApiError::Offline => ChangeError::Offline,
+            ApiError::SlowDown { wait } => ChangeError::SlowDown {
+                until: Utc::now() + wait,
+            },
+            ApiError::Refused { ref messages, .. } => {
+                let mut general = messages.clone();
+                general.retain(|message| !fields.iter().any(|(_, it)| it == message));
+                let reason = match general.is_empty() && fields.is_empty() {
+                    true => error.to_string(),
+                    false => general.join(" "),
+                };
+                let ours = |(field, message): (String, String)| match &*field {
+                    "filterName" => ("name".into(), message),
+                    _ => (field, message),
+                };
+                ChangeError::Refused {
+                    reason,
+                    fields: fields.into_iter().map(ours).collect(),
+                }
+            }
+            error => refused(&error.to_string()),
+        }
+    }
+}
+
+fn refused(reason: &str) -> ChangeError {
+    ChangeError::Refused {
+        reason: reason.into(),
+        fields: Vec::new(),
+    }
+}
+
+impl SiteChange {
+    /// What it changes, when that is in one of the lists.
+    fn about(&self) -> Option<(RefKind, String)> {
+        Some(match self {
+            SiteChange::EditSprint { id, .. }
+            | SiteChange::StartSprint { id, .. }
+            | SiteChange::MoveSprint { id, .. } => (RefKind::Sprint, id.to_string()),
+            SiteChange::EditVersion { id, .. }
+            | SiteChange::Unrelease { id }
+            | SiteChange::ArchiveVersion { id, .. }
+            | SiteChange::MoveVersion { id, .. }
+            | SiteChange::AddRelatedWork { version: id, .. }
+            | SiteChange::EditRelatedWork { version: id, .. }
+            | SiteChange::RemoveRelatedWork { version: id, .. } => (RefKind::Version, id.clone()),
+            SiteChange::EditComponent { id, .. } => (RefKind::Component, id.clone()),
+            SiteChange::EditFilter { id, .. }
+            | SiteChange::DeleteFilter { id }
+            | SiteChange::StarFilter { id, .. }
+            | SiteChange::GiveFilter { id, .. }
+            | SiteChange::FilterColumns { id, .. } => (RefKind::Filter, id.clone()),
+            SiteChange::DeleteBoard { id } => (RefKind::Board, id.clone()),
+            SiteChange::CreateSprint { .. }
+            | SiteChange::CreateVersion { .. }
+            | SiteChange::CreateComponent { .. }
+            | SiteChange::CreateFilter(_)
+            | SiteChange::MyColumns(_)
+            | SiteChange::CreateBoard(_) => return None,
+        })
+    }
+
+    fn deletes(&self) -> bool {
+        matches!(
+            self,
+            SiteChange::DeleteFilter { .. } | SiteChange::DeleteBoard { .. }
+        )
+    }
+
+    /// Whether its row is only there to find what was made. Sync leaves those alone.
+    pub(crate) fn only_creates(&self) -> bool {
+        matches!(
+            self,
+            SiteChange::CreateSprint { .. } | SiteChange::CreateBoard(_)
+        )
+    }
+}
+
+impl Ask {
+    pub(crate) fn change_site(&self, change: &SiteChange) -> Result<Option<String>, ChangeError> {
+        let run = Run {
+            ask: self,
+            client: self.client().map_err(|_| ChangeError::Offline)?,
+            home: self.changing.home.as_ref().ok_or(ChangeError::Offline)?,
+        };
+        let failed = match run.once(change) {
+            Err(Stop::Jira(failed)) => failed,
+            result => return result.map_err(ChangeError::from),
+        };
+        let not_there = matches!(
+            failed.error,
+            ApiError::NotFound | ApiError::NotAllowed | ApiError::Refused { .. }
+        );
+        if not_there {
+            // To a dead token, Jira says that nothing is there.
+            match self.check_sign_in() {
+                Ok(()) => {}
+                Err(ApiError::SignIn) => return Err(ChangeError::SignIn),
+                // Then we can't tell, and what Jira said is still the reason.
+                Err(_) => return Err(Stop::Jira(failed).into()),
+            }
+            // For a filter that is gone, Jira gives 400 when you delete it.
+            if let Some((kind, id)) = change.about()
+                && failed.fields.is_empty()
+                && matches!(run.client.one(kind, &id), Ok(None))
+            {
+                run.forget(kind, &id)?;
+                return match change.deletes() {
+                    true => Ok(None),
+                    false => Err(refused(
+                        "This is gone. Someone deleted it, or you can't see it any more.",
+                    )),
+                };
+            }
+        }
+        Err(Stop::Jira(failed).into())
+    }
+}
+
+/// One change, while it runs.
+struct Run<'a> {
+    ask: &'a Ask,
+    client: &'a Client,
+    home: &'a Home,
+}
+
+type Done = Result<Option<String>, Stop>;
+
+impl Run<'_> {
+    /// Someone who presses a button twice wants one sprint, and gets the same one twice.
+    fn once(&self, change: &SiteChange) -> Done {
+        if !change.only_creates() && !matches!(change, SiteChange::AddRelatedWork { .. }) {
+            return self.change(change);
+        }
+        let asked = Instant::now();
+        let making = self.ask.changing.making.lock();
+        let mut making = making.unwrap_or_else(PoisonError::into_inner);
+        if let Some((last, at, id)) = &*making
+            && last == change
+            && asked < *at
+        {
+            return Ok(Some(id.clone()));
+        }
+        let made = self.change(change)?;
+        *making = made.clone().map(|id| (change.clone(), Instant::now(), id));
+        Ok(made)
+    }
+
+    fn change(&self, change: &SiteChange) -> Done {
+        match change {
+            SiteChange::CreateSprint { board, sprint } => {
+                return self.create_sprint(change, board, sprint);
+            }
+            SiteChange::EditSprint { id, from, to } => self.edit_sprint(*id, from, to, false)?,
+            SiteChange::StartSprint { id, from, to } => self.edit_sprint(*id, from, to, true)?,
+            SiteChange::MoveSprint { board, id, swaps } => self.move_sprint(board, *id, swaps)?,
+
+            SiteChange::CreateVersion { space, version } => {
+                let find = || self.client.versions(space);
+                let body = in_space(version.body(), space)?;
+                let path = "/rest/api/3/version";
+                return self.create_named(change, RefKind::Version, version, find, path, &body);
+            }
+            SiteChange::EditVersion { id, from, to } => {
+                if from.driver.is_some() && to.driver.is_none() {
+                    // Jira ignores `null`, and gives a server error for an empty one.
+                    return Err(refused(
+                        "Jira doesn't let Jirst remove the driver. Choose someone else, or remove it in the browser.",
+                    )
+                    .into());
+                }
+                self.edit(RefKind::Version, id, from, to, |_, changes| {
+                    self.put(&version(id), &body::<VersionForm>(changes))
+                })?;
+            }
+            SiteChange::Unrelease { id } => {
+                let answer = self.put(&version(id), &json!({"released": false}))?;
+                self.keep(RefKind::Version, id, &answer)?;
+            }
+            SiteChange::ArchiveVersion { id, on } => {
+                let answer = self.put(&version(id), &json!({"archived": on}))?;
+                self.keep(RefKind::Version, id, &answer)?;
+            }
+            SiteChange::MoveVersion { id, after } => self.move_version(id, after.as_deref())?,
+            SiteChange::AddRelatedWork { version, work } => {
+                return self.add_related_work(change, version, work);
+            }
+            SiteChange::EditRelatedWork { version, work } => {
+                let mut body = related_work(work);
+                body["relatedWorkId"] = json!(work.id);
+                self.put(&related_work_of(version), &body)?;
+            }
+            SiteChange::RemoveRelatedWork { version, id } => {
+                let path = related_work_of(version);
+                let answer = self.send(Method::DELETE, &format!("{path}/{id}"), None);
+                if let Err(failed) = answer {
+                    // For one that is gone, Jira gives a server error.
+                    let left = self.client.whole_list(&path);
+                    if !left.is_ok_and(|all| all.iter().all(|it| it["relatedWorkId"] != **id)) {
+                        return Err(failed.into());
+                    }
+                    self.ask.check_sign_in()?;
+                }
+            }
+
+            SiteChange::CreateComponent { space, component } => {
+                let find = || self.client.components(space);
+                let mut body = component.body();
+                // The only thing that Jira doesn't take by the id of the space.
+                let there = self
+                    .client
+                    .get(&format!("/rest/api/3/project/{space}"), &[])?;
+                body["project"] = json!(text(&there, "key")?);
+                let (kind, path) = (RefKind::Component, "/rest/api/3/component");
+                return self.create_named(change, kind, component, find, path, &body);
+            }
+            SiteChange::EditComponent { id, from, to } => {
+                self.edit(RefKind::Component, id, from, to, |_, changes| {
+                    let path = format!("/rest/api/3/component/{id}");
+                    self.put(&path, &body::<ComponentForm>(changes))
+                })?;
+            }
+
+            SiteChange::CreateFilter(filter) => return self.create_filter(change, filter),
+            SiteChange::EditFilter { id, from, to } => {
+                self.edit(RefKind::Filter, id, from, to, |now, changes| {
+                    let now = FilterForm::of(now);
+                    let lists = [
+                        ("viewers", &now.viewers, &to.viewers),
+                        ("editors", &now.editors, &to.editors),
+                    ];
+                    for (name, old, new) in lists {
+                        if changes.contains_key(name) {
+                            can_send(old)?;
+                            can_send(new)?;
+                        }
+                    }
+                    self.put(&filter(id), &body::<FilterForm>(changes))
+                })?;
+            }
+            SiteChange::DeleteFilter { id } => {
+                self.send(Method::DELETE, &filter(id), None)?;
+                self.forget(RefKind::Filter, id)?;
+            }
+            SiteChange::StarFilter { id, on } => {
+                let method = if *on { Method::PUT } else { Method::DELETE };
+                let path = format!("{}/favourite", filter(id));
+                let answer = self.send(method, &path, None)?;
+                self.keep(RefKind::Filter, id, &answer)?;
+            }
+            SiteChange::GiveFilter { id, to } => {
+                let path = format!("{}/owner", filter(id));
+                self.put(&path, &json!({"accountId": to}))?;
+                self.keep(RefKind::Filter, id, &Value::Null)?;
+            }
+            SiteChange::FilterColumns { id, columns } => {
+                let path = format!("{}/columns", filter(id));
+                match columns {
+                    Some(columns) => self.put(&path, &json!({"columns": columns}))?,
+                    None => self.send(Method::DELETE, &path, None)?,
+                };
+            }
+            SiteChange::MyColumns(columns) => {
+                let path = "/rest/api/3/user/columns";
+                match columns.is_empty() {
+                    true => self.send(Method::DELETE, path, None)?,
+                    false => self.put(path, &json!({"columns": columns}))?,
+                };
+            }
+
+            SiteChange::CreateBoard(board) => return self.create_board(board),
+            SiteChange::DeleteBoard { id } => {
+                let path = format!("/rest/agile/1.0/board/{id}");
+                self.send(Method::DELETE, &path, None)?;
+                self.forget(RefKind::Board, id)?;
+            }
+        }
+        Ok(None)
+    }
+
+    fn send(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Value, Failed> {
+        self.client.change(method, path, body)
+    }
+
+    fn put(&self, path: &str, body: &Value) -> Result<Value, Stop> {
+        Ok(self.send(Method::PUT, path, Some(body))?)
+    }
+
+    /// Stores what Jira has now after a change to it. `answer` is what the change itself gave,
+    /// for when Jira can't tell more.
+    fn keep(&self, kind: RefKind, id: &str, answer: &Value) -> Result<(), Stop> {
+        // Only once, because after another change it's old.
+        let answer = Cell::new(Some(answer));
+        let now = || match (self.client.one(kind, id), answer.take()) {
+            (Err(_), Some(answer)) => reference(kind, answer.clone()).map(Some),
+            (now, _) => now,
+        };
+        self.save_fetched(kind, now, |store, now| match now {
+            Some(now) => store.save_references(&[now]).map(drop),
+            None => store.remove_reference(kind, id),
+        })
+    }
+
+    /// Fetches something that a change made different, and stores it. Asks again when another
+    /// change came in between, because the answer can be from before that one. When Jira can't
+    /// give it, sync will bring it.
+    fn save_fetched<T>(
+        &self,
+        kind: RefKind,
+        fetch: impl Fn() -> Result<T, ApiError>,
+        store: impl Fn(&mut Store, T) -> Result<(), StoreError>,
+    ) -> Result<(), Stop> {
+        // ponytail: after a few tries sync brings it. Only changes without a pause get there.
+        for _ in 0..5 {
+            let seen = self.client.seen(&[kind]);
+            let Ok(now) = fetch() else { break };
+            let stored = self
+                .client
+                .change_unless_changed(&seen, kind, || self.home.store(|it| store(it, now)));
+            if let Some(stored) = stored {
+                stored?;
+                self.home.tell();
+                return Ok(());
+            }
+        }
+        // What sync is fetching now can still be from before the change.
+        self.save(kind, |_| Ok(()))
+    }
+
+    fn forget(&self, kind: RefKind, id: &str) -> Result<(), Stop> {
+        self.save(kind, |store| store.remove_reference(kind, id))
+    }
+
+    fn save(
+        &self,
+        kind: RefKind,
+        store: impl FnOnce(&mut Store) -> Result<(), StoreError>,
+    ) -> Result<(), Stop> {
+        self.client.after_change(kind, || self.home.store(store))?;
+        self.home.tell();
+        Ok(())
+    }
+
+    /// Sends only what is different, unless someone else changed that too.
+    fn edit<F: Form>(
+        &self,
+        kind: RefKind,
+        id: &str,
+        from: &F,
+        to: &F,
+        send: impl FnOnce(&Value, Map<String, Value>) -> Result<Value, Stop>,
+    ) -> Result<(), Stop> {
+        let now = self.client.one(kind, id)?.ok_or(ApiError::NotFound)?;
+        let changes = differences(from, to, &F::of(&now.json))?;
+        let answer = match changes.is_empty() {
+            true => now.json,
+            false => send(&now.json, changes)?,
+        };
+        self.keep(kind, id, &answer)
+    }
+
+    fn edit_sprint(
+        &self,
+        id: u64,
+        from: &SprintForm,
+        to: &SprintForm,
+        start: bool,
+    ) -> Result<(), Stop> {
+        let (id, path) = (id.to_string(), format!("/rest/agile/1.0/sprint/{id}"));
+        let now = self.client.one(RefKind::Sprint, &id)?;
+        let now = now.ok_or(ApiError::NotFound)?.json;
+        let changes = differences(from, to, &SprintForm::of(&now))?;
+        let start = start && now["state"] != "active";
+        if start && now["state"] == "closed" {
+            return Err(refused("This sprint is already completed.").into());
+        }
+        let removes_date = changes.values().any(Value::is_null);
+        let mut fields = body::<SprintForm>(changes);
+        if start {
+            fields["state"] = json!("active");
+            // Jira wants both. What you didn't change can have been changed by someone else.
+            for date in ["startDate", "endDate"] {
+                if fields.get(date).is_none() && !now[date].is_null() {
+                    fields[date] = now[date].clone();
+                }
+            }
+        }
+        let unchanged = fields.as_object().is_none_or(Map::is_empty);
+        let answer = if unchanged {
+            now
+        } else if removes_date {
+            // `POST` ignores an empty date, and `PUT` empties everything that isn't there.
+            let mut all = json!({});
+            let known = ["name", "state", "goal", "startDate", "endDate"];
+            for name in known.into_iter().chain(["completeDate", "originBoardId"]) {
+                let value = fields.get(name).unwrap_or(&now[name]);
+                if !value.is_null() {
+                    all[name] = value.clone();
+                }
+            }
+            self.put(&path, &all)?
+        } else {
+            self.send(Method::POST, &path, Some(&fields))?
+        };
+        self.keep(RefKind::Sprint, &id, &answer)
+    }
+
+    /// `board` is the one on the screen, because a sprint can show on boards that aren't its own.
+    fn move_sprint(&self, board: &str, id: u64, swaps: &[u64]) -> Result<(), Stop> {
+        let all = || self.client.sprints_of(board, "active,future");
+        let ids = |all: Vec<Reference>| all.into_iter().map(|it| it.id).collect::<Vec<_>>();
+        let mut order = ids(all()?);
+        let id_text = id.to_string();
+        let before = |order: &[String], other: &str| {
+            let place = |id: &str| order.iter().position(|it| it == id);
+            place(&id_text) < place(other)
+        };
+        let memory = || self.ask.changing.memory.lock();
+        let memory = || memory().unwrap_or_else(PoisonError::into_inner);
+        let earlier = {
+            let moving = &mut memory().moving;
+            moving.retain(|it| Utc::now() < it.at + MAY_STILL_COME);
+            let at = moving
+                .iter()
+                .position(|it| it.id == id && it.swaps == swaps);
+            at.map(|at| moving.remove(at).goal)
+        };
+        let goal = earlier.unwrap_or_else(|| {
+            let mut goal = order.clone();
+            for other in swaps {
+                swap(&mut goal, &id_text, &other.to_string());
+            }
+            goal
+        });
+        let mut result = Ok(());
+        for other in swaps.iter().map(u64::to_string) {
+            if !order.contains(&id_text) || !order.contains(&other) {
+                result = Err(refused("The order of the sprints changed. Try again.").into());
+                break;
+            }
+            if before(&order, &other) == before(&goal, &other) {
+                continue;
+            }
+            let path = format!("/rest/agile/1.0/sprint/{id}/swap");
+            let number: u64 = other.parse().unwrap_or_default();
+            let body = json!({"sprintToSwapWith": number});
+            let Err(failed) = self.send(Method::POST, &path, Some(&body)) else {
+                swap(&mut order, &id_text, &other);
+                continue;
+            };
+            if failed.may_have_arrived {
+                // A second swap would undo it, so look first whether Jira did it.
+                if let Ok(now) = all() {
+                    order = ids(now);
+                    if before(&order, &other) == before(&goal, &other) {
+                        continue;
+                    }
+                }
+                memory().moving.push(Moving {
+                    id,
+                    swaps: swaps.to_vec(),
+                    goal,
+                    at: Utc::now(),
+                });
+            }
+            result = Err(failed.into());
+            break;
+        }
+        // Also after a failure, because some of them can have worked.
+        let stored =
+            self.save_fetched(RefKind::Sprint, all, |store, now| store.save_in_order(&now));
+        result.and(stored)
+    }
+
+    fn move_version(&self, id: &str, after: Option<&str>) -> Result<(), Stop> {
+        let now = self.client.one(RefKind::Version, id)?;
+        let now = now.ok_or(ApiError::NotFound)?;
+        let body = match after {
+            None => json!({"position": "First"}),
+            Some(after) => {
+                let after = self.client.one(RefKind::Version, after)?;
+                let gone = || refused("The version to put it after is gone.");
+                json!({"after": after.ok_or_else(gone)?.json["self"]})
+            }
+        };
+        self.send(Method::POST, &format!("{}/move", version(id)), Some(&body))?;
+        let space = now.json["projectId"].to_string();
+        let (kind, all) = (RefKind::Version, || self.client.versions(&space));
+        self.save_fetched(kind, all, |store, all| {
+            store.replace_in_space(kind, &space, &all).map(drop)
+        })
+    }
+
+    fn add_related_work(&self, change: &SiteChange, version: &str, work: &RelatedWork) -> Done {
+        let path = related_work_of(version);
+        let find = || {
+            let all = self.client.whole_list(&path)?;
+            let same = |it: &&Value| {
+                it["category"] == *work.category
+                    && it["title"] == *work.title
+                    && it["url"] == *work.url
+            };
+            Ok(all.iter().find(same).cloned())
+        };
+        let made = self.create_once(change, find, || {
+            self.send(Method::POST, &path, Some(&related_work(work)))
+        })?;
+        Ok(made["relatedWorkId"].as_str().map(String::from))
+    }
+
+    fn create_filter(&self, change: &SiteChange, filter: &FilterForm) -> Done {
+        can_send(&filter.viewers)?;
+        can_send(&filter.editors)?;
+        let find = || self.my_filters(&filter.name);
+        let (body, path) = (filter.body(), "/rest/api/3/filter");
+        self.create_named(change, RefKind::Filter, filter, find, path, &body)
+    }
+
+    /// The filters of this person with this text in their name.
+    fn my_filters(&self, name: &str) -> Result<Vec<Reference>, ApiError> {
+        let me = self.ask.account_id();
+        let query = [
+            ("filterName", name.trim()),
+            ("accountId", me),
+            ("expand", "description,jql,sharePermissions,editPermissions"),
+        ];
+        let all = self
+            .client
+            .pages("/rest/api/3/filter/search", "values", 50, &query)?;
+        let filter = |json| reference(RefKind::Filter, json);
+        all.into_iter().map(filter).collect()
+    }
+
+    /// Makes something whose name can be there only once.
+    fn create_named<F: Form>(
+        &self,
+        change: &SiteChange,
+        kind: RefKind,
+        form: &F,
+        all: impl Fn() -> Result<Vec<Reference>, ApiError>,
+        path: &str,
+        body: &Value,
+    ) -> Done {
+        let find = || {
+            // Someone who may edit a filter may see it, so Jira keeps only one of those.
+            let ours = |it: &Reference| match kind {
+                RefKind::Filter => {
+                    let (ours, theirs) = (form.json(), F::of(&it.json).json());
+                    let shares = |form: &Map<String, Value>| {
+                        let lists = ["viewers", "editors"].map(|name| form[name].as_array());
+                        json!(lists.into_iter().flatten().flatten().collect::<Vec<_>>())
+                    };
+                    ["name", "jql", "description"]
+                        .iter()
+                        .all(|name| ours[*name] == theirs[*name])
+                        && same(&shares(&ours), &shares(&theirs))
+                }
+                _ => equal(form, &it.json),
+            };
+            Ok(all()?.into_iter().find(ours).map(|it| it.json))
+        };
+        let made = self.create_once(change, find, || self.send(Method::POST, path, Some(body)))?;
+        let made = reference(kind, made)?;
+        self.keep(kind, &made.id, &made.json)?;
+        Ok(Some(made.id))
+    }
+
+    /// Makes something, unless an earlier try without an answer did.
+    fn create_once(
+        &self,
+        change: &SiteChange,
+        find: impl Fn() -> Result<Option<Value>, ApiError>,
+        make: impl FnOnce() -> Result<Value, Failed>,
+    ) -> Result<Value, Stop> {
+        let memory = || self.ask.changing.memory.lock();
+        let memory = || memory().unwrap_or_else(PoisonError::into_inner);
+        let tried = memory().creating.contains(change);
+        let forget = || memory().creating.retain(|it| it != change);
+        if tried && let Some(found) = find()? {
+            forget();
+            return Ok(found);
+        }
+        let failed = match make() {
+            Ok(made) => {
+                forget();
+                return Ok(made);
+            }
+            Err(failed) => failed,
+        };
+        if failed.may_have_arrived && !tried {
+            memory().creating.push(change.clone());
+        }
+        // An earlier try can have arrived just now. Then Jira says that the name is taken.
+        if (failed.may_have_arrived || tried)
+            && let Ok(Some(found)) = find()
+        {
+            forget();
+            return Ok(found);
+        }
+        if !failed.may_have_arrived && matches!(failed.error, ApiError::Refused { .. }) {
+            forget();
+        }
+        Err(failed.into())
+    }
+
+    fn create_sprint(&self, change: &SiteChange, board: &str, sprint: &SprintForm) -> Done {
+        let origin: u64 = board
+            .parse()
+            .map_err(|_| refused("There is no such board."))?;
+        let mut body = sprint.body();
+        body["originBoardId"] = json!(origin);
+        let name = sprint.name.trim();
+        // One of the same name counts too. What else is different is changed below.
+        let same = |other: &SiteChange| {
+            matches!(other, SiteChange::CreateSprint { board: on, sprint }
+                if on == board && sprint.name.trim() == name)
+        };
+        let all = || self.client.sprints_of(board, "active,future");
+        let path = "/rest/agile/1.0/sprint";
+        let (row, made) =
+            self.create_written_down(change, same, RefKind::Sprint, name, all, path, &body)?;
+        let now = SprintForm::of(&made.json);
+        self.keep(RefKind::Sprint, &made.id, &made.json)?;
+        if !equal(sprint, &made.json)
+            && let Ok(id) = made.id.parse()
+        {
+            self.edit_sprint(id, &now, sprint, false)?;
+        }
+        self.home.store(|store| store.drop_unfinished(row))?;
+        Ok(Some(made.id))
+    }
+
+    fn create_board(&self, board: &BoardForm) -> Done {
+        let filter = match &board.from {
+            BoardFrom::Filter(id) => id.clone(),
+            BoardFrom::Spaces {
+                filter: Some(id), ..
+            } => id.clone(),
+            BoardFrom::Spaces { ids, filter: None } => self.filter_for(&board.name, ids)?,
+        };
+        let name = board.name.trim();
+        let kind = if board.scrum { "scrum" } else { "kanban" };
+        let number: u64 = filter
+            .parse()
+            .map_err(|_| refused("There is no such filter."))?;
+        let place = match &board.space {
+            Some(space) => json!({"type": "project", "projectKeyOrId": space}),
+            None => json!({"type": "user"}),
+        };
+        let body = json!({"name": name, "type": kind, "filterId": number, "location": place});
+        // With the filter in it, a second try is the same change.
+        let change = SiteChange::CreateBoard(BoardForm {
+            name: name.into(),
+            from: BoardFrom::Filter(filter),
+            ..board.clone()
+        });
+        let path = "/rest/agile/1.0/board";
+        let all = || {
+            let all = self
+                .client
+                .pages(path, "values", 50, &[("name", name), ("type", kind)])?;
+            let board = |json| reference(RefKind::Board, json);
+            all.into_iter().map(board).collect()
+        };
+        let same = |other: &SiteChange| *other == change;
+        let (row, made) =
+            self.create_written_down(&change, same, RefKind::Board, name, all, path, &body)?;
+        self.keep(RefKind::Board, &made.id, &made.json)?;
+        self.home.store(|store| store.drop_unfinished(row))?;
+        Ok(Some(made.id))
+    }
+
+    /// The filter for a board with everything in these spaces. When the board is refused, the
+    /// next try finds the one that is there already.
+    fn filter_for(&self, board: &str, spaces: &[String]) -> Result<String, Stop> {
+        let [first, ..] = spaces else {
+            return Err(refused("Choose a space.").into());
+        };
+        let share = self.client.permissions(first)?.share;
+        let spaces_of = |id: &String| Share::Space { id: id.clone() };
+        let filter = FilterForm {
+            name: format!("Filter for {}", board.trim()),
+            description: String::new(),
+            jql: format!("project in ({}) ORDER BY Rank ASC", spaces.join(", ")),
+            viewers: match share {
+                true => spaces.iter().map(spaces_of).collect(),
+                false => Vec::new(),
+            },
+            editors: Vec::new(),
+        };
+        let there = self.my_filters(&filter.name)?;
+        if let Some(there) = there.into_iter().find(|it| equal(&filter, &it.json)) {
+            return Ok(there.id);
+        }
+        let made = self.create_filter(&SiteChange::CreateFilter(filter.clone()), &filter)?;
+        Ok(made.ok_or_else(|| ApiError::Unexpected("a filter without id".into()))?)
+    }
+
+    /// Makes something whose name can be there twice. So it writes down what is there first, and
+    /// a new one with this name is ours. Gives what it wrote down too, to drop when all is done.
+    #[allow(clippy::too_many_arguments)]
+    fn create_written_down(
+        &self,
+        change: &SiteChange,
+        same: impl Fn(&SiteChange) -> bool,
+        kind: RefKind,
+        name: &str,
+        all: impl Fn() -> Result<Vec<Reference>, ApiError>,
+        path: &str,
+        body: &Value,
+    ) -> Result<(i64, Reference), Stop> {
+        let find = |before: &[String]| {
+            let ours = |it: &Reference| it.name.trim() == name && !before.contains(&it.id);
+            Ok::<_, ApiError>(all()?.into_iter().find(ours))
+        };
+        let started = Utc::now();
+        let rows = self.home.store(|store| {
+            store.forget_creating(started)?;
+            store.unfinished()
+        })?;
+        let (row, before) = match rows.into_iter().find(|row| same(&row.change)) {
+            Some(row) => {
+                if let Some(made) = find(&row.before)? {
+                    return Ok((row.id, made));
+                }
+                let again_at = row.tried + MAY_STILL_COME;
+                if started < again_at {
+                    return Err(ChangeError::Unsure { again_at }.into());
+                }
+                self.home
+                    .store(|store| store.tried_again(row.id, started))?;
+                (row.id, row.before)
+            }
+            None => {
+                let before: Vec<String> = all()?.into_iter().map(|it| it.id).collect();
+                let write = |store: &mut Store| store.write_down(change, &before, started);
+                (self.home.store(write)?, before)
+            }
+        };
+        let failed = match self.send(Method::POST, path, Some(body)) {
+            Ok(made) => {
+                return Ok((row, reference(kind, made)?));
+            }
+            Err(failed) => failed,
+        };
+        if !failed.may_have_arrived {
+            self.home.store(|store| store.drop_unfinished(row))?;
+            return Err(failed.into());
+        }
+        // The request itself can have taken a minute.
+        let tried = Utc::now();
+        self.home.store(|store| store.tried_again(row, tried))?;
+        if matches!(failed.error, ApiError::SlowDown { .. }) {
+            return Err(failed.into());
+        }
+        match find(&before)? {
+            Some(made) => Ok((row, made)),
+            None => Err(ChangeError::Unsure {
+                again_at: tried + MAY_STILL_COME,
+            }
+            .into()),
+        }
+    }
+}
+
+/// What someone changed, by the names in the form. Leaves out what Jira has already.
+fn differences<F: Form>(from: &F, to: &F, theirs: &F) -> Result<Map<String, Value>, ChangeError> {
+    let (from, mut to, theirs) = (from.json(), to.json(), theirs.json());
+    to.retain(|name, to| !same(to, &from[name]) && !same(to, &theirs[name]));
+    let mut conflicts = Map::new();
+    for (name, value) in theirs {
+        if to.contains_key(&name) && !same(&value, &from[&name]) {
+            conflicts.insert(name, value);
+        }
+    }
+    match conflicts.is_empty() {
+        true => Ok(to),
+        false => Err(ChangeError::Changed {
+            theirs: Value::Object(conflicts),
+        }),
+    }
+}
+
+/// Whether Jira has exactly what is in this form.
+fn equal<F: Form>(form: &F, json: &Value) -> bool {
+    let (ours, theirs) = (form.json(), F::of(json).json());
+    ours.iter().all(|(name, value)| same(value, &theirs[name]))
+}
+
+/// Refuses a list that Jira would change into something else.
+fn can_send(shares: &[Share]) -> Result<(), ChangeError> {
+    match shares.iter().all(|share| share.json().is_some()) {
+        true => Ok(()),
+        false => Err(refused(
+            "This is shared in a way that Jirst can't change. Change sharing in the browser.",
+        )),
+    }
+}
+
+fn swap(order: &mut [String], one: &str, other: &str) {
+    let place = |id: &str| order.iter().position(|it| it == id);
+    if let (Some(one), Some(other)) = (place(one), place(other)) {
+        order.swap(one, other);
+    }
+}
+
+fn in_space(mut body: Value, space: &str) -> Result<Value, ChangeError> {
+    let id: u64 = space
+        .parse()
+        .map_err(|_| refused("There is no such space."))?;
+    body["projectId"] = json!(id);
+    Ok(body)
+}
+
+fn version(id: &str) -> String {
+    format!("/rest/api/3/version/{id}")
+}
+
+fn filter(id: &str) -> String {
+    format!("/rest/api/3/filter/{id}")
+}
+
+fn related_work_of(version: &str) -> String {
+    format!("/rest/api/3/version/{version}/relatedwork")
+}
+
+fn related_work(work: &RelatedWork) -> Value {
+    json!({"category": work.category, "title": work.title, "url": work.url})
+}

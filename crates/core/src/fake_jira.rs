@@ -1,5 +1,6 @@
 //! A small Jira on 127.0.0.1 for tests. It only knows the JQL that sync sends.
 
+mod lists;
 mod writing;
 
 pub use writing::{ESTIMATE, SPRINT, TIME_BOARD, comment, sprint};
@@ -71,6 +72,10 @@ struct State {
     /// Search doesn't find the work items that were made here.
     search_is_behind: bool,
     last_id: u64,
+    /// Of all versions together.
+    related_work: Vec<Value>,
+    reading_broken: bool,
+    after_references: Option<(RefKind, Hook)>,
     time_zone: Option<String>,
     /// The first day of the week. Sunday when not set.
     week_start: Option<Weekday>,
@@ -301,6 +306,10 @@ impl FakeJira {
             false => None,
         };
         let broken = state.broken.clone().filter(|(part, _)| path.contains(part));
+        let broken = match state.reading_broken && !is_write {
+            true => Some((String::new(), 503)),
+            false => broken,
+        };
         let (status, answer) = match (trouble, broken) {
             (_, Some((_, status))) => (status, json!({})),
             (Some(Trouble::Refuse(status, message)), _) => {
@@ -311,7 +320,9 @@ impl FakeJira {
                 // What someone without an account sees of a work item in a public space.
                 let answer = state.answers.get(&path).cloned();
                 let seen_by_all = answer.filter(|_| !known && !is_write);
-                let answer = match state.issue(&method, &path, &query, &body, known) {
+                let own = state.issue(&method, &path, &query, &body, known);
+                let own = own.or_else(|| state.lists(&method, &path, &query, &body, known));
+                let answer = match own {
                     Some(answer) => seen_by_all.unwrap_or(answer),
                     None => state.route(&method, &path, &query, &body, known),
                 };
@@ -322,20 +333,41 @@ impl FakeJira {
                 }
             }
         };
+        let asked = kind(&path).or_else(|| path.ends_with("/sprint").then_some(RefKind::Sprint));
+        let after = match state.after_references.take() {
+            Some((wanted, hook)) if !is_write && asked == Some(wanted) => Some(hook),
+            other => {
+                state.after_references = other;
+                None
+            }
+        };
         drop(state);
-        if status == 0 {
-            // Not an answer at all, so to the client the connection is broken.
-            let mut connection = request.into_writer();
-            let _ = connection.write_all(b"lost\r\n\r\n");
-            let _ = connection.flush();
+        if let Some(after) = after {
+            // Someone else's turn first, on a thread of its own.
+            let fake = self.clone();
+            std::thread::spawn(move || {
+                after(&fake);
+                respond(request, status, answer);
+            });
             return;
         }
-        let text = match answer {
-            Value::Null => String::new(),
-            answer => answer.to_string(),
-        };
-        let _ = request.respond(Response::from_string(text).with_status_code(status));
+        respond(request, status, answer);
     }
+}
+
+fn respond(request: Request, status: u16, answer: Value) {
+    if status == 0 {
+        // Not an answer at all, so to the client the connection is broken.
+        let mut connection = request.into_writer();
+        let _ = connection.write_all(b"lost\r\n\r\n");
+        let _ = connection.flush();
+        return;
+    }
+    let text = match answer {
+        Value::Null => String::new(),
+        answer => answer.to_string(),
+    };
+    let _ = request.respond(Response::from_string(text).with_status_code(status));
 }
 
 impl State {

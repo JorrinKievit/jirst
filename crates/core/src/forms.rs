@@ -12,7 +12,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::{
-    api::{ApiError, Client, list},
+    api::{ApiError, Client, Seen, list},
     ask::{FieldKind, FormField, Level},
     edits::{
         StatusRef,
@@ -58,14 +58,28 @@ macro_rules! permissions {
     ($($(#[$doc:meta])* $field:ident: $name:literal,)+) => {
         /// What this person may do in a space.
         #[derive(Clone, Debug, Default, PartialEq, Eq)]
-        pub struct May { $($(#[$doc])* pub $field: bool,)+ }
+        pub struct May {
+            $($(#[$doc])* pub $field: bool,)+
+            /// Make and change versions.
+            pub versions: bool,
+            /// Admins of the whole site can do all of the above, but not this.
+            pub delete_versions: bool,
+            pub components: bool,
+        }
 
         /// What Jira calls them.
         const PERMISSIONS: &[&str] = &[$($name),+];
 
         impl May {
             fn of(has: impl Fn(&str) -> bool) -> May {
-                May { $($field: has($name),)+ }
+                May {
+                    $($field: has($name),)+
+                    versions: ["ADMINISTER_PROJECTS", "MANAGE_VERSIONS", "ADMINISTER"]
+                        .into_iter()
+                        .any(&has),
+                    delete_versions: has("ADMINISTER_PROJECTS") || has("MANAGE_VERSIONS"),
+                    components: has("ADMINISTER_PROJECTS") || has("ADMINISTER"),
+                }
             }
 
             fn names(&self) -> Vec<&'static str> {
@@ -107,6 +121,12 @@ permissions! {
     archive: "ARCHIVE_ISSUES",
     change_many: "BULK_CHANGE",
     administer: "ADMINISTER",
+    administer_space: "ADMINISTER_PROJECTS",
+    manage_versions: "MANAGE_VERSIONS",
+    /// For a board, someone needs it in every space of it: see [`Store::may_sprints`].
+    sprints: "MANAGE_SPRINTS_PERMISSION",
+    /// Share filters and dashboards.
+    share: "CREATE_SHARED_OBJECTS",
 }
 
 /// The statuses per work type of a space.
@@ -131,7 +151,8 @@ pub(crate) enum Learned {
         space: String,
         all: Statuses,
     },
-    Sprints(Vec<Reference>),
+    /// With how often that list was changed before we asked.
+    Sprints(Seen, Vec<Reference>),
     Levels(DateTime<Utc>, Vec<Level>),
 }
 
@@ -313,6 +334,16 @@ impl Store {
         Ok(names.map(|names| May::of(|name| names.iter().any(|it| it == name))))
     }
 
+    /// Whether this person may change the sprints of a board with work items of these spaces.
+    pub fn may_sprints(&self, spaces: &[String]) -> Result<bool, StoreError> {
+        for space in spaces {
+            if !self.may(space)?.is_some_and(|may| may.sprints) {
+                return Ok(false);
+            }
+        }
+        Ok(!spaces.is_empty())
+    }
+
     fn field_name(&self, id: &str) -> Result<Option<String>, StoreError> {
         let sql = "SELECT name FROM reference WHERE kind = 'field' AND id = ?1";
         let mut query = self.db.prepare_cached(sql)?;
@@ -429,11 +460,11 @@ fn write_statuses(saving: &Transaction, space: &str, all: &Statuses) -> Result<(
     Ok(())
 }
 
-fn to_json(value: &impl Serialize) -> Result<String, StoreError> {
+pub(crate) fn to_json(value: &impl Serialize) -> Result<String, StoreError> {
     serde_json::to_string(value).map_err(|_| StoreError::Damaged)
 }
 
-fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, StoreError> {
+pub(crate) fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, StoreError> {
     serde_json::from_str(json).map_err(|_| StoreError::Damaged)
 }
 
@@ -461,8 +492,9 @@ impl Syncer {
                     store.save_form(&space, &work_type, purpose, &fields, Utc::now())?;
                 }
                 Learned::Statuses { space, all } => self.store.save_statuses(&space, &all)?,
-                Learned::Sprints(all) => {
-                    if self.store.save_references(&all)? {
+                Learned::Sprints(seen, all) => {
+                    let store = || self.store.save_references(&all);
+                    if self.client.unless_changed(&seen, store).transpose()? == Some(true) {
                         self.send(SyncEvent::ReferencesChanged);
                     }
                 }

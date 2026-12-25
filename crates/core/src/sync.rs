@@ -14,12 +14,13 @@ use std::{
 use chrono::{DateTime, Datelike, Days, TimeDelta, Timelike, Utc};
 
 use crate::{
-    api::{ApiError, Client},
+    api::{ApiError, Client, Seen},
     ask::{Ask, Cards, CardsSlot},
     board::refresh::Boards,
     duration::WorkTime,
     forms::Forms,
-    model::{Account, RefKind, WorkItem},
+    model::{Account, RefKind, Reference, WorkItem},
+    site_changes::{FeaturesLater, Home},
     store::{JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, WEEK_START, WORK_TIME},
 };
 
@@ -151,6 +152,7 @@ pub struct Syncer {
     pub(crate) boards: Boards,
     pub(crate) cards: Cards,
     pub(crate) forms: Forms,
+    pub(crate) features_later: FeaturesLater,
     /// How long it sent edits since it last looked at what changed in Jira.
     pub(crate) sending: Duration,
     pub(crate) send_at_most: Duration,
@@ -239,6 +241,7 @@ impl Syncer {
             boards: Boards::default(),
             cards: Cards::default(),
             forms: Forms::default(),
+            features_later: FeaturesLater::default(),
             sending: Duration::ZERO,
             send_at_most: SEND_AT_MOST,
             saw_changes: false,
@@ -303,6 +306,7 @@ impl Syncer {
         }
         if !offline {
             self.fetch_some_boards()?;
+            self.fetch_some_features(Utc::now())?;
         }
         if self.week_start_due <= Instant::now() {
             self.week_start_due = Instant::now() + RETRY_PART;
@@ -402,15 +406,7 @@ impl Syncer {
         self.lists_asked = Some(Instant::now());
         let mut fetched = Vec::new();
         for kind in RefKind::OF_SITE {
-            self.check_stop()?;
-            match self.client.references(kind) {
-                Ok(all) => fetched.push((kind, all)),
-                // Without a licence for software spaces there are no boards.
-                Err(ApiError::NotAllowed | ApiError::NotFound) if kind == RefKind::Board => {
-                    fetched.push((kind, Vec::new()));
-                }
-                Err(error) => return Err(error.into()),
-            }
+            fetched.push((kind, self.site_list(kind)?));
         }
         self.check_stop()?;
         // Without it, Jira's own default counts.
@@ -426,12 +422,44 @@ impl Syncer {
             let time = serde_json::to_string(&time).map_err(|_| StoreError::Damaged)?;
             self.remember(WORK_TIME, &time)?;
         }
-        for (kind, all) in fetched {
-            self.store.replace_references(kind, &all)?;
-        }
         self.lists_incomplete = false;
+        for (kind, list) in fetched {
+            if !self.store_site_list(kind, list)? {
+                // Someone changed one of them here in the meantime, so this list is old.
+                let list = self.site_list(kind)?;
+                self.check_sign_in()?;
+                self.lists_incomplete |= !self.store_site_list(kind, list)?;
+            }
+        }
         self.send(SyncEvent::ReferencesChanged);
         Ok(())
+    }
+
+    fn site_list(&self, kind: RefKind) -> Result<(Seen, Vec<Reference>), SyncError> {
+        self.check_stop()?;
+        let seen = self.client.seen(&[kind]);
+        match self.client.references(kind) {
+            Ok(all) => Ok((seen, all)),
+            // Without a licence for software spaces there are no boards.
+            Err(ApiError::NotAllowed | ApiError::NotFound) if kind == RefKind::Board => {
+                Ok((seen, Vec::new()))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Tells whether it did. A list from before a change that was made here isn't stored.
+    fn store_site_list(
+        &mut self,
+        kind: RefKind,
+        (seen, all): (Seen, Vec<Reference>),
+    ) -> Result<bool, SyncError> {
+        let store = || self.store.replace_references(kind, &all);
+        Ok(self
+            .client
+            .unless_changed(&seen, store)
+            .transpose()?
+            .is_some())
     }
 
     /// Fetches versions, components and sprints. Jira doesn't mark work items as changed when
@@ -478,6 +506,7 @@ impl Syncer {
             if done > 0 && (self.boards.someone_waits() || self.new_edit.load(Ordering::Relaxed)) {
                 break;
             }
+            let seen = self.client.seen(&[*kind]);
             let answer = match kind {
                 RefKind::Version => self.client.versions(id),
                 RefKind::Component => self.client.components(id),
@@ -485,7 +514,7 @@ impl Syncer {
             };
             done += 1;
             match answer {
-                Ok(all) => fetched.push((*kind, id.clone(), all)),
+                Ok(all) => fetched.push((*kind, id.clone(), seen, all)),
                 // Gone or hidden. What we know about it stays.
                 Err(ApiError::NotAllowed | ApiError::NotFound) => {}
                 // No more requests now, so this part starts again later.
@@ -500,14 +529,20 @@ impl Syncer {
         }
         // A dead token also gives "not found".
         self.check_sign_in()?;
-        let mut changed = false;
-        for (kind, id, all) in fetched {
-            changed |= match kind {
-                RefKind::Sprint => self.store.save_references(&all)?,
-                _ => self.store.replace_in_space(kind, &id, &all)?,
+        let (mut changed, mut again) = (false, Vec::new());
+        for (kind, id, seen, all) in fetched {
+            let store = || match kind {
+                RefKind::Sprint => self.store.save_references(&all),
+                _ => self.store.replace_in_space(kind, &id, &all),
             };
+            match self.client.unless_changed(&seen, store) {
+                Some(stored) => changed |= stored?,
+                // Someone changed one of them here in the meantime, so this list is old.
+                None => again.push((kind, id)),
+            }
         }
         self.lists_left.drain(..done);
+        self.lists_left.extend(again);
         if changed {
             self.send(SyncEvent::ReferencesChanged);
         }
@@ -832,7 +867,8 @@ pub enum Command {
 
 /// Sync running on its own thread.
 pub struct SyncHandle {
-    commands: mpsc::Sender<Command>,
+    /// The only strong one, because sync stops when it's gone.
+    commands: Arc<mpsc::Sender<Command>>,
     stop: Arc<AtomicBool>,
     new_edit: Arc<AtomicBool>,
     open: OpenSlot,
@@ -844,12 +880,17 @@ pub struct SyncHandle {
 impl SyncHandle {
     pub fn start(syncer: Syncer) -> SyncHandle {
         let (commands, receiver) = mpsc::channel();
+        let commands = Arc::new(commands);
         let (stop, new_edit) = (syncer.stop.clone(), syncer.new_edit.clone());
         let (open, cards) = (syncer.boards.slot.clone(), syncer.cards.slot.clone());
-        let ask = Ask::new(syncer.client.clone(), &syncer.account).leaving(
+        let mut ask = Ask::new(syncer.client.clone(), &syncer.account).leaving(
             syncer.forms.learned.clone(),
             syncer.store.levels().ok().flatten(),
         );
+        // Without it nothing but work items can be changed, and everything else works.
+        if let Ok(store) = syncer.store.again() {
+            ask.changing.home = Some(Home::new(store, &syncer.events, &commands));
+        }
         let thread = std::thread::spawn(move || run(syncer, receiver));
         SyncHandle {
             commands,
@@ -868,7 +909,7 @@ impl SyncHandle {
     pub fn stand_in(run: impl FnOnce(mpsc::Receiver<Command>) + Send + 'static) -> SyncHandle {
         let (commands, receiver) = mpsc::channel();
         SyncHandle {
-            commands,
+            commands: Arc::new(commands),
             stop: Arc::default(),
             new_edit: Arc::default(),
             open: OpenSlot::default(),
@@ -911,6 +952,9 @@ impl SyncHandle {
     pub fn stop(self) {
         self.send(Command::Stop);
         let _ = self.thread.join();
+        if let Some(home) = &self.ask.changing.home {
+            home.close();
+        }
     }
 }
 

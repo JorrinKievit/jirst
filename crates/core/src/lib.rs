@@ -18,6 +18,7 @@ pub mod rank;
 pub mod search;
 pub mod session;
 pub mod site;
+pub mod site_changes;
 pub mod store;
 pub mod sync;
 

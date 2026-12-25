@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 8;
+const LAYOUT: i64 = 9;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -100,6 +100,14 @@ const LAYOUT_8: &str = "
         WHERE json_extract(change, '$.AddComment.after') IN (SELECT id FROM edit);
     UPDATE edit SET change = json_remove(change, '$.AddComment.after')
         WHERE json_type(change, '$.AddComment') IS NOT NULL;";
+
+/// Changes to sprints and boards that aren't finished, and what the spaces have turned on.
+/// Permissions have more in them now, so sync asks for them again.
+const LAYOUT_9: &str = "
+    CREATE TABLE unfinished (id INTEGER PRIMARY KEY AUTOINCREMENT, change TEXT NOT NULL,
+        before TEXT NOT NULL, open TEXT NOT NULL, made TEXT, tried INTEGER NOT NULL, stuck TEXT);
+    CREATE TABLE features (space TEXT PRIMARY KEY, list TEXT NOT NULL, at INTEGER NOT NULL);
+    DELETE FROM permission;";
 
 /// Jira's order of references.
 const IN_ORDER: &str = "position, id";
@@ -211,6 +219,7 @@ pub enum Viewed {
 
 pub struct Store {
     pub(crate) db: Connection,
+    key: DbKey,
 }
 
 impl Store {
@@ -263,6 +272,9 @@ impl Store {
             if found < 8 {
                 change.execute_batch(LAYOUT_8)?;
             }
+            if found < 9 {
+                change.execute_batch(LAYOUT_9)?;
+            }
             // Last, because it needs all tables.
             if found < 2 {
                 add_facts(&change, "")?;
@@ -273,7 +285,14 @@ impl Store {
             change.pragma_update(None, "user_version", LAYOUT)?;
             change.commit()?;
         }
-        Ok(Store { db })
+        let key = key.clone();
+        Ok(Store { db, key })
+    }
+
+    /// Another connection to the same local copy.
+    pub(crate) fn again(&self) -> Result<Store, StoreError> {
+        let path = self.db.path().ok_or(StoreError::Damaged)?;
+        Store::open(Path::new(path), &self.key)
     }
 
     /// Starts a change. It waits for another connection that is writing. One that would start
@@ -473,6 +492,45 @@ impl Store {
         let changed = save_references(&change, some)?;
         change.commit()?;
         Ok(changed)
+    }
+
+    /// Takes something out of the lists. With a board goes what Jira told about it.
+    pub fn remove_reference(&mut self, kind: RefKind, id: &str) -> Result<(), StoreError> {
+        let change = self.change()?;
+        let sql = "DELETE FROM reference WHERE kind = ?1 AND id = ?2";
+        change.execute(sql, [kind.name(), id])?;
+        if kind == RefKind::Board {
+            change.execute("DELETE FROM board WHERE id = ?1", [id])?;
+            change.execute("DELETE FROM answer WHERE board_id = ?1", [id])?;
+        }
+        Ok(change.commit()?)
+    }
+
+    /// Adds or updates these, and puts them in this order in the places they have together.
+    pub(crate) fn save_in_order(&mut self, some: &[Reference]) -> Result<(), StoreError> {
+        let change = self.change()?;
+        save_references(&change, some)?;
+        let mut places = Vec::new();
+        for reference in some {
+            let sql = "SELECT position FROM reference WHERE kind = ?1 AND id = ?2";
+            let place = change
+                .prepare_cached(sql)?
+                .query_row([reference.kind.name(), &reference.id], |row| {
+                    row.get::<_, i64>(0)
+                })?;
+            places.push(place);
+        }
+        places.sort();
+        // Lists from different spaces can have the same places.
+        for at in 1..places.len() {
+            places[at] = places[at].max(places[at - 1] + 1);
+        }
+        for (reference, place) in some.iter().zip(places) {
+            let sql = "UPDATE reference SET position = ?3 WHERE kind = ?1 AND id = ?2";
+            let values = params![reference.kind.name(), reference.id, place];
+            change.prepare_cached(sql)?.execute(values)?;
+        }
+        Ok(change.commit()?)
     }
 
     /// All references of one kind, by name.
@@ -1174,7 +1232,7 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 9] = [
+        const NEW: [&str; 11] = [
             "query_answer",
             "viewed",
             "edit_after",
@@ -1184,6 +1242,8 @@ mod tests {
             "form",
             "statuses",
             "permission",
+            "unfinished",
+            "features",
         ];
         // FTS5 has a few tables of its own for `words`.
         after.retain(|(name, _)| !NEW.contains(&&**name) && !name.starts_with("words"));

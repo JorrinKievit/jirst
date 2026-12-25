@@ -1,7 +1,7 @@
 //! The Jira client. It makes one attempt per call; sync decides when to try again.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
@@ -24,6 +24,10 @@ use crate::edits::Transition;
 use crate::model::{Account, Credentials, RefKind, Reference, WorkItem};
 use crate::query::JqlWords;
 
+/// What to ask for next to what Jira always gives.
+const FILTER_PARTS: &str =
+    "description,owner,jql,favourite,favouritedCount,sharePermissions,editPermissions,isWritable";
+const VERSION_PARTS: &str = "driver,approvers";
 /// How long to wait when Jira says to slow down without saying how long.
 const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 /// A page of 100 work items with long descriptions can be tens of megabytes.
@@ -66,7 +70,31 @@ pub(crate) struct Failed {
     pub error: ApiError,
     /// Jira may have done what we asked anyway.
     pub may_have_arrived: bool,
+    /// What Jira says about one field, by its name. The error has these messages too.
+    pub fields: Vec<(String, String)>,
 }
+
+impl Failed {
+    pub fn new(error: ApiError, may_have_arrived: bool) -> Failed {
+        Failed {
+            error,
+            may_have_arrived,
+            fields: Vec::new(),
+        }
+    }
+}
+
+/// What everyone who talks to the same site shares.
+#[derive(Default)]
+struct Shared {
+    /// When Jira wants to hear from us again.
+    wait_until: Mutex<Option<Instant>>,
+    /// How often a list was changed from here.
+    changes: Mutex<HashMap<RefKind, u64>>,
+}
+
+/// How often some lists were changed from here, at one moment.
+pub(crate) type Seen = Vec<(RefKind, u64)>;
 
 /// One page of search results.
 #[derive(Clone)]
@@ -86,8 +114,8 @@ pub struct Client {
     agent: Agent,
     base: String,
     authorization: String,
-    /// When Jira wants to hear from us again. All copies of a client wait together.
-    wait_until: Arc<Mutex<Option<Instant>>>,
+    /// All copies of a client have the same.
+    shared: Arc<Shared>,
 }
 
 impl Client {
@@ -119,14 +147,14 @@ impl Client {
             ),
             base: site.to_string(),
             authorization: format!("Basic {login}"),
-            wait_until: Arc::default(),
+            shared: Arc::default(),
         }
     }
 
     /// Asks again at once, although Jira wanted us to wait.
     #[cfg(test)]
     pub(crate) fn forget_wait(&self) {
-        *self.wait_until.lock().unwrap() = None;
+        *self.lock_wait() = None;
     }
 
     /// The account the token belongs to. The only call that reports a bad token:
@@ -283,7 +311,7 @@ impl Client {
             RefKind::Space => self.pages("/rest/api/3/project/search", "values", 50, &[])?,
             RefKind::Board => self.pages("/rest/agile/1.0/board", "values", 50, &[])?,
             RefKind::Filter => {
-                let query = [("expand", "jql")];
+                let query = [("expand", FILTER_PARTS)];
                 self.pages("/rest/api/3/filter/search", "values", 50, &query)?
             }
             RefKind::Status => self.whole_list("/rest/api/3/status")?,
@@ -299,7 +327,7 @@ impl Client {
 
     pub fn versions(&self, space_id: &str) -> Result<Vec<Reference>, ApiError> {
         let path = format!("/rest/api/3/project/{space_id}/version");
-        let all = self.pages(&path, "values", 50, &[])?;
+        let all = self.pages(&path, "values", 50, &[("expand", VERSION_PARTS)])?;
         let version = |json| reference(RefKind::Version, json);
         all.into_iter().map(version).collect()
     }
@@ -313,6 +341,83 @@ impl Client {
     pub fn sprint(&self, id: &str) -> Result<Reference, ApiError> {
         let json = self.get(&format!("/rest/agile/1.0/sprint/{id}"), &[])?;
         reference(RefKind::Sprint, json)
+    }
+
+    /// One of those that can be changed from here. `None` when it's gone or hidden.
+    pub(crate) fn one(&self, kind: RefKind, id: &str) -> Result<Option<Reference>, ApiError> {
+        let (path, parts) = match kind {
+            RefKind::Sprint => ("/rest/agile/1.0/sprint", ""),
+            RefKind::Board => ("/rest/agile/1.0/board", ""),
+            RefKind::Version => ("/rest/api/3/version", VERSION_PARTS),
+            RefKind::Component => ("/rest/api/3/component", ""),
+            RefKind::Filter => ("/rest/api/3/filter", FILTER_PARTS),
+            _ => {
+                return Err(ApiError::Unexpected(
+                    "not something that changes here".into(),
+                ));
+            }
+        };
+        let query = [("expand", parts)];
+        let query = if parts.is_empty() { &[][..] } else { &query };
+        match self.get(&format!("{path}/{id}"), query) {
+            Ok(json) => reference(kind, json).map(Some),
+            Err(ApiError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The names of what a space has turned on.
+    pub(crate) fn features(&self, space: &str) -> Result<Vec<String>, ApiError> {
+        let path = format!("/rest/api/3/project/{space}/features");
+        let all = list(&mut self.get(&path, &[])?, "features")?;
+        let on = all.iter().filter(|it| it["state"] == "ENABLED");
+        Ok(on
+            .filter_map(|it| it["feature"].as_str().map(String::from))
+            .collect())
+    }
+
+    /// Ask for this before fetching lists, so [`unless_changed`](Client::unless_changed) can
+    /// tell whether they are old by the time they are here.
+    pub(crate) fn seen(&self, kinds: &[RefKind]) -> Seen {
+        let changes = self.lock_changes();
+        let count = |kind| changes.get(kind).copied().unwrap_or(0);
+        kinds.iter().map(|kind| (*kind, count(kind))).collect()
+    }
+
+    /// Stores lists that were fetched, unless something in them was changed from here since.
+    pub(crate) fn unless_changed<T>(&self, seen: &Seen, store: impl FnOnce() -> T) -> Option<T> {
+        // Held while storing, so nobody can store a change in between.
+        let changes = self.lock_changes();
+        let same = |(kind, count): &(RefKind, u64)| changes.get(kind).unwrap_or(&0) == count;
+        seen.iter().all(same).then(store)
+    }
+
+    /// Stores what came of a change, so older lists don't take its place.
+    pub(crate) fn after_change<T>(&self, kind: RefKind, store: impl FnOnce() -> T) -> T {
+        let mut changes = self.lock_changes();
+        *changes.entry(kind).or_default() += 1;
+        store()
+    }
+
+    /// Both at once: for a change of which the result was fetched again.
+    pub(crate) fn change_unless_changed<T>(
+        &self,
+        seen: &Seen,
+        kind: RefKind,
+        store: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let mut changes = self.lock_changes();
+        let same = |(kind, count): &(RefKind, u64)| changes.get(kind).unwrap_or(&0) == count;
+        if !seen.iter().all(same) {
+            return None;
+        }
+        *changes.entry(kind).or_default() += 1;
+        Some(store())
+    }
+
+    fn lock_changes(&self) -> std::sync::MutexGuard<'_, HashMap<RefKind, u64>> {
+        let changes = self.shared.changes.lock();
+        changes.unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The fields and functions of JQL on this site.
@@ -460,9 +565,11 @@ impl Client {
             .uri(format!("{}{path}", self.base))
             .header("Authorization", &self.authorization)
             .header("Accept", "application/json");
-        let not_sent = |_| Failed {
-            error: ApiError::Unexpected("a request we can't send".into()),
-            may_have_arrived: false,
+        let not_sent = |_| {
+            Failed::new(
+                ApiError::Unexpected("a request we can't send".into()),
+                false,
+            )
         };
         let answer = match body {
             Some(body) => {
@@ -478,10 +585,8 @@ impl Client {
         if answer.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Null);
         }
-        serde_json::from_slice(&answer).map_err(|_| Failed {
-            error: ApiError::Unexpected("not JSON".into()),
-            may_have_arrived: true,
-        })
+        let not_json = |_| Failed::new(ApiError::Unexpected("not JSON".into()), true);
+        serde_json::from_slice(&answer).map_err(not_json)
     }
 
     fn ask(
@@ -500,10 +605,7 @@ impl Client {
         let until = *self.lock_wait();
         let left = until.map(|until| until.saturating_duration_since(Instant::now()));
         if let Some(wait) = left.filter(|wait| !wait.is_zero()) {
-            return Err(Failed {
-                error: ApiError::SlowDown { wait },
-                may_have_arrived: false,
-            });
+            return Err(Failed::new(ApiError::SlowDown { wait }, false));
         }
         let answer = read(send(), max);
         if let Err(Failed {
@@ -517,7 +619,8 @@ impl Client {
     }
 
     fn lock_wait(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
-        self.wait_until
+        self.shared
+            .wait_until
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
@@ -557,6 +660,7 @@ fn read(answer: Result<Response<Body>, ureq::Error>, max: u64) -> Result<Vec<u8>
         }
         body.with_config().limit(max).read_to_vec()
     };
+    let mut fields = Vec::new();
     let error = match (status, wait) {
         (200..=299, _) => {
             return body().map_err(|error| Failed {
@@ -573,6 +677,10 @@ fn read(answer: Result<Response<Body>, ureq::Error>, max: u64) -> Result<Vec<u8>
         (400..=499, _) => {
             let body = body().unwrap_or_default();
             let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let per_field = body["errors"].as_object().into_iter().flatten();
+            fields = per_field
+                .filter_map(|(field, message)| Some((field.clone(), message.as_str()?.into())))
+                .collect();
             ApiError::Refused {
                 status,
                 messages: messages(&body),
@@ -583,6 +691,7 @@ fn read(answer: Result<Response<Body>, ureq::Error>, max: u64) -> Result<Vec<u8>
     Err(Failed {
         error,
         may_have_arrived: !(400..=499).contains(&status),
+        fields,
     })
 }
 
@@ -649,13 +758,10 @@ fn connection_error(error: ureq::Error) -> Failed {
         }
         _ => (ApiError::Offline, never_connected),
     };
-    Failed {
-        error,
-        may_have_arrived: !never_sent,
-    }
+    Failed::new(error, !never_sent)
 }
 
-fn reference(kind: RefKind, json: Value) -> Result<Reference, ApiError> {
+pub(crate) fn reference(kind: RefKind, json: Value) -> Result<Reference, ApiError> {
     let id = match &json["id"] {
         Value::Number(id) => id.to_string(),
         _ => text(&json, "id")?,
