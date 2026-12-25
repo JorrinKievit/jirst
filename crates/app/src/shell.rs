@@ -51,8 +51,8 @@ use crate::{
     shortcuts::{
         self, Assign, AssignToMe, Back, CardMenu, Close, Comment, Create, EditDescription,
         EditLabels, FirstRow, Forward, LastRow, MoveToBottom, MoveToTop, NextCard, NextColumn,
-        OpenCard, OpenRow, PreviousCard, PreviousColumn, RowDown, RowUp, SIDEBAR, ShowPalette,
-        ShowShortcuts, StarBoard, ToggleSidebar,
+        OpenCard, OpenRow, PreviousCard, PreviousColumn, RowDown, RowUp, SIDEBAR, SelectNext,
+        SelectPrevious, ShowPalette, ShowShortcuts, StarBoard, ToggleSidebar,
     },
     theme::{ActiveRoles, Appearance, ring},
     ui::{LONG_NAME, chosen, person, section},
@@ -359,12 +359,24 @@ impl Shell {
                 }
                 BoardEvent::Menu(item) => this.open_card_menu(*item, window, cx),
                 BoardEvent::AskMoves(item) => this.ask_moves(*item, cx),
+                BoardEvent::AskAllMoves(items) => this.ask_all_moves(items, cx),
                 BoardEvent::Dropped {
                     item,
                     transition,
                     place,
                 } => this.drop_item(*item, transition.clone(), *place, window, cx),
                 BoardEvent::Create(new) => this.create_on_board(new.clone(), window, cx),
+                BoardEvent::DroppedSeveral {
+                    moves,
+                    ranked,
+                    place,
+                } => this.drop_several(moves.clone(), ranked, *place, window, cx),
+                BoardEvent::Extended => {
+                    // The panel shows the last one, but nobody asked to open it.
+                    if this.panel.read(cx).item().is_some() {
+                        this.open_selected(window, cx);
+                    }
+                }
                 BoardEvent::Say(text) => this.say(text.clone(), cx),
                 BoardEvent::LetGo(text) => {
                     cx.stop_active_drag(window);
@@ -744,6 +756,14 @@ impl Shell {
         let is_in = |name| contexts.iter().any(|context| context.contains(name));
         // Someone who types in the panel is done with the panel, not only with the field.
         let is_typing = is_in("Input") && !is_in("ViewSettings");
+        let in_panel = self.panel.read(cx).focus.contains_focused(window, cx);
+        let is_several = self.board_area.read(cx).selected().len() > 1;
+        if is_several && !is_typing && !in_panel && !is_in("ViewSettings") {
+            let has_panel = self.panel.read(cx).item().is_some();
+            return self
+                .board_area
+                .update(cx, |area, cx| area.select_less(has_panel, cx));
+        }
         if !is_typing && !is_in("ViewSettings") && self.panel.read(cx).item().is_some() {
             return self.close_panel(window, cx);
         }
@@ -762,13 +782,43 @@ impl Shell {
         if panel.focus.contains_focused(window, cx) {
             return panel.item();
         }
-        self.board_area.read(cx).selected()
+        self.board_area.read(cx).current()
+    }
+
+    /// Everything that a key is about: what is selected, or the work item in the panel when the
+    /// keyboard is there.
+    pub(crate) fn selected_items(&self, window: &Window, cx: &App) -> Vec<u64> {
+        let area = self.board_area.read(cx);
+        let in_panel = self.panel.read(cx).focus.contains_focused(window, cx);
+        match area.selected().len() > 1 && !in_panel {
+            true => area.selected_in_order(),
+            false => self.selected_item(window, cx).into_iter().collect(),
+        }
+    }
+
+    /// Does something with what is selected, however much that is.
+    fn with_selected(
+        &mut self,
+        one: impl FnOnce(&mut Shell, u64, &mut Window, &mut Context<Shell>),
+        several: impl FnOnce(&mut Shell, Vec<u64>, &mut Window, &mut Context<Shell>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.selected_items(window, cx)[..] {
+            [] => {}
+            [item] => one(self, item, window, cx),
+            ref items => several(self, items.to_vec(), window, cx),
+        }
     }
 
     /// Moves the selected card to one end of its column.
     fn rank(&mut self, to: End, cx: &mut Context<Self>) {
         self.board_area.update(cx, |area, cx| {
-            if let Some(item) = area.selected() {
+            if area.selected().len() > 1 {
+                let text = "Select one card to move it to the top or bottom";
+                return cx.emit(BoardEvent::Say(text.into()));
+            }
+            if let Some(item) = area.current() {
                 area.rank(item, to, cx);
             }
         });
@@ -782,9 +832,14 @@ impl Shell {
         }
     }
 
+    fn step_more(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        self.board_area
+            .update(cx, |area, cx| area.step_more(step, window, cx));
+    }
+
     /// Shows the selected card in the panel.
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(item) = self.board_area.read(cx).selected() {
+        if let Some(item) = self.board_area.read(cx).current() {
             self.open_item(item, window, cx);
         }
     }
@@ -1451,7 +1506,9 @@ impl Shell {
         let view = self.screens.view();
         let view = view.or_else(|| board.map(|_| self.board_area.clone().into()));
         match view {
-            Some(view) => area.child(div().flex_1().min_h_0().child(view)),
+            Some(view) => area
+                .child(div().flex_1().min_h_0().child(view))
+                .children(self.several_bar(cx)),
             None => {
                 let (title, text) = self.nothing_open();
                 let header = EmptyHeader::new()
@@ -1605,6 +1662,12 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PreviousCard, window, cx| {
                 this.step(Step::Previous, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                this.step_more(Step::Next, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                this.step_more(Step::Previous, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &NextColumn, window, cx| {
                 this.step(Step::NextColumn, window, cx)
             }))
@@ -1625,24 +1688,24 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close_top(window, cx)))
             .on_action(cx.listener(|this, _: &Assign, window, cx| {
-                if let Some(item) = this.selected_item(window, cx) {
-                    this.choose_assignee(item, window, cx);
-                }
+                let several = Shell::choose_assignee_of;
+                this.with_selected(Shell::choose_assignee, several, window, cx);
             }))
             .on_action(cx.listener(|this, _: &AssignToMe, window, cx| {
-                if let Some(item) = this.selected_item(window, cx) {
-                    this.assign_to_me(item, cx);
-                }
+                let one = |shell: &mut Shell, item, _: &mut Window, cx: &mut Context<Shell>| {
+                    shell.assign_to_me(item, cx)
+                };
+                let several =
+                    |shell: &mut Shell, items, _: &mut Window, cx: &mut Context<Shell>| {
+                        shell.assign_all(items, Some(shell.me()), cx)
+                    };
+                this.with_selected(one, several, window, cx);
             }))
             .on_action(cx.listener(|this, _: &EditLabels, window, cx| {
-                if let Some(item) = this.selected_item(window, cx) {
-                    this.edit_labels(item, window, cx);
-                }
+                this.with_selected(Shell::edit_labels, Shell::edit_labels_of, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Comment, window, cx| {
-                if let Some(item) = this.selected_item(window, cx) {
-                    this.comment(item, window, cx);
-                }
+                this.with_selected(Shell::comment, Shell::comment_on, window, cx);
             }))
             .on_action(cx.listener(|this, _: &EditDescription, window, cx| {
                 if let Some(item) = this.selected_item(window, cx) {

@@ -6,6 +6,7 @@ mod epics;
 pub(crate) mod fields;
 mod files;
 mod links;
+mod many;
 mod people;
 mod send;
 mod stored;
@@ -27,6 +28,7 @@ pub use fields::open_sprint;
 pub(crate) use fields::{moved_sprint, subtasks};
 pub use files::{FileFrom, bring_along, new_mark, without_waiting};
 pub(crate) use files::{UPLOAD_LIMIT, Upload, pictures_as_names};
+pub use many::{MOST_AT_ONCE, Move, shared_fields, shared_moves};
 pub(crate) use stored::{add_steps, all_edits, board_with_edits, edits_of, with_edits};
 pub use time::entry_words;
 

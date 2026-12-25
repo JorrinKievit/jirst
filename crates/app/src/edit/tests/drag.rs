@@ -19,7 +19,7 @@ use crate::board::{
 
 const RANK: &str = "customfield_1";
 
-fn know(app: &mut TestApp, id: u64, all: &[Transition]) {
+pub(super) fn know(app: &mut TestApp, id: u64, all: &[Transition]) {
     let all = all.to_vec();
     store(app, |store| {
         let now = store.work_item_in_jira(id).unwrap().unwrap();
@@ -29,7 +29,7 @@ fn know(app: &mut TestApp, id: u64, all: &[Transition]) {
 }
 
 /// From every status to every other one, without forms.
-fn everywhere() -> Vec<Transition> {
+pub(super) fn everywhere() -> Vec<Transition> {
     vec![
         transition("1", "To do", TO_DO, false),
         transition("2", "Doing", DOING, false),
@@ -65,7 +65,7 @@ fn bounds(app: &mut TestApp, id: &'static str) -> Bounds<Pixels> {
 }
 
 /// The middle of a column, below its cards.
-fn column(app: &mut TestApp, at: usize) -> Point<Pixels> {
+pub(super) fn column(app: &mut TestApp, at: usize) -> Point<Pixels> {
     app.window(|window, _| {
         let mut columns = window.elements().into_iter().filter(|it| {
             let id = it.path().last().map(ToString::to_string);
@@ -77,7 +77,7 @@ fn column(app: &mut TestApp, at: usize) -> Point<Pixels> {
 }
 
 /// Takes a card or sub-task by its middle.
-fn pick(app: &mut TestApp, id: &'static str) {
+pub(super) fn pick(app: &mut TestApp, id: &'static str) {
     let at = bounds(app, id).center();
     app.window(|window, cx| {
         window.pointer_move(at, None, cx);
@@ -87,19 +87,19 @@ fn pick(app: &mut TestApp, id: &'static str) {
     app.settle();
 }
 
-fn hold_at(app: &mut TestApp, at: Point<Pixels>) {
+pub(super) fn hold_at(app: &mut TestApp, at: Point<Pixels>) {
     app.window(|window, cx| window.pointer_move(at, Some(MouseButton::Left), cx));
     app.settle();
 }
 
-fn release(app: &mut TestApp, at: Point<Pixels>) {
+pub(super) fn release(app: &mut TestApp, at: Point<Pixels>) {
     hold_at(app, at);
     app.window(|window, cx| window.pointer_up(at, MouseButton::Left, cx));
     app.settle();
 }
 
 /// Just above or below the middle of a card.
-fn near(app: &mut TestApp, id: &'static str, below: f32) -> Point<Pixels> {
+pub(super) fn near(app: &mut TestApp, id: &'static str, below: f32) -> Point<Pixels> {
     bounds(app, id).center() + point(px(0.), px(below))
 }
 
@@ -108,7 +108,7 @@ fn is_held(app: &mut TestApp) -> bool {
 }
 
 /// What the board says from now on.
-fn said(app: &mut TestApp) -> Rc<RefCell<Vec<String>>> {
+pub(super) fn said(app: &mut TestApp) -> Rc<RefCell<Vec<String>>> {
     let said = Rc::new(RefCell::new(Vec::new()));
     let (all, area) = (said.clone(), area(app));
     app.cx.update(|cx| {
@@ -162,7 +162,7 @@ fn drag_to_another_column(cx: &mut TestAppContext) {
     assert_eq!(moved_to(&edits[0]), Some("2"));
     // A drag isn't a click.
     let area = area(&mut app);
-    assert_eq!(app.cx.read(|cx| area.read(cx).selected()), None);
+    assert_eq!(app.cx.read(|cx| area.read(cx).current()), None);
 }
 
 #[gpui_kit::test]
@@ -322,7 +322,7 @@ fn unknown_transitions(cx: &mut TestAppContext) {
 }
 
 /// Drops card 1 before Jira could answer.
-fn drop_at_once(app: &mut TestApp, to: Point<Pixels>) {
+pub(super) fn drop_at_once(app: &mut TestApp, to: Point<Pixels>) {
     let at = bounds(app, "card-AB-1").center();
     app.window(|window, cx| window.drag(at, to, cx));
 }

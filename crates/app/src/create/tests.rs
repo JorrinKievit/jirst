@@ -698,8 +698,8 @@ fn gets_its_key(cx: &mut TestAppContext) {
     press(&mut app, "escape");
     let selected = app
         .cx
-        .read(|cx| shell.read(cx).board_area.read(cx).selected());
-    assert_eq!(selected, Some(4));
+        .read(|cx| shell.read(cx).board_area.read(cx).selected().to_vec());
+    assert_eq!(selected, [4]);
     // The message is over the top of the panel.
     app.wait(Duration::from_secs(10));
     app.click("back");

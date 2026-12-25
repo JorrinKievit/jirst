@@ -5,7 +5,7 @@ use super::*;
 fn selected(app: &mut TestApp) -> Option<u64> {
     let area = area(app);
     app.cx
-        .read(|cx| area.read(cx).open.as_ref().unwrap().selected)
+        .read(|cx| area.read(cx).open.as_ref().unwrap().selection.last())
 }
 
 fn select(app: &mut TestApp, id: u64) {
@@ -388,6 +388,8 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Star the board: S or Space",
         "Next card: J or Down",
         "Previous card: K or Up",
+        "Select the next card too: Shift+J or Shift+Down",
+        "Select the previous card too: Shift+K or Shift+Up",
         "Open the selected work item: O or Enter",
         "Next column: N or Right",
         "Previous column: P or Left",
@@ -409,7 +411,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 16 + editor);
+    assert_eq!(labels(&mut app).len(), 18 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {

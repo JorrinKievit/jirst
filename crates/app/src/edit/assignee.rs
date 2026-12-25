@@ -284,8 +284,14 @@ impl ListDelegate for People {
     }
 }
 
-/// With `room`, it is a page of the palette instead of a menu.
-pub(crate) fn menu(list: &Entity<ListState<People>>, room: Option<Pixels>, cx: &App) -> AnyElement {
+/// With `room`, it is a page of the palette instead of a menu. One above a button keeps its height,
+/// so the search field stays in place when there are fewer results.
+pub(crate) fn menu(
+    list: &Entity<ListState<People>>,
+    room: Option<Pixels>,
+    is_above: bool,
+    cx: &App,
+) -> AnyElement {
     let about = list.read(cx).delegate().note.clone();
     v_flex()
         .child(
@@ -293,6 +299,7 @@ pub(crate) fn menu(list: &Entity<ListState<People>>, room: Option<Pixels>, cx: &
                 .search_placeholder("Search people")
                 .max_h(room.unwrap_or(px(320.)))
                 .when(room.is_some(), |list| list.large())
+                .when(is_above, |list| list.h(px(320.)))
                 .p_1(),
         )
         .children(about.map(|text| note(text, cx)))

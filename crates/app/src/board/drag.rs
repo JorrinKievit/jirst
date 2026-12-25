@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env,
     rc::Rc,
     time::{Duration, Instant},
@@ -29,7 +29,7 @@ use super::{
     card::{Carried, Grip, shown_key},
     moves::{Place, cell, place_of},
 };
-use crate::theme::ActiveRoles;
+use crate::{shell::thousands, theme::ActiveRoles};
 
 /// Close to an edge, a card in the hand scrolls what is under it. Faster when it's closer.
 const EDGE: f32 = 80.;
@@ -67,6 +67,14 @@ enum Moves {
     Failed(String),
 }
 
+/// Another card that goes along with the one in the hand, because both are selected.
+struct Along {
+    item: u64,
+    key: String,
+    status: String,
+    moves: Moves,
+}
+
 /// A card in the hand.
 struct Hand {
     item: u64,
@@ -78,6 +86,11 @@ struct Hand {
     parent: Option<u64>,
     /// The column and place where it still waited for Jira's answer.
     waited: Option<(usize, edits::Place)>,
+    /// The others, in their order on the board.
+    along: Vec<Along>,
+    /// The ids of all of them, in that order too.
+    order: Vec<u64>,
+    all: Rc<HashSet<u64>>,
     carried: Entity<Carried>,
     /// Where in the card the pointer has it.
     grip: Point<Pixels>,
@@ -124,8 +137,17 @@ pub(super) struct Dragging {
 impl Dragging {
     /// A card in the hand or on its way can be one that Jira just gave its real id.
     pub(super) fn is_real(&mut self, was: u64, id: u64, key: &str) {
-        if let Some(hand) = self.hand.as_mut().filter(|it| it.item == was) {
-            (hand.item, hand.key) = (id, key.into());
+        if let Some(hand) = &mut self.hand
+            && let Some(at) = hand.order.iter().position(|it| *it == was)
+        {
+            hand.order[at] = id;
+            hand.all = Rc::new(hand.order.iter().copied().collect());
+            if hand.item == was {
+                (hand.item, hand.key) = (id, key.into());
+            }
+            for along in hand.along.iter_mut().filter(|it| it.item == was) {
+                (along.item, along.key) = (id, key.into());
+            }
         }
         for waits in self.waiting.iter_mut().filter(|it| it.item == was) {
             (waits.item, waits.key) = (id, key.into());
@@ -164,6 +186,95 @@ pub fn pull(at: Pixels, start: Pixels, end: Pixels) -> f32 {
     after - before
 }
 
+/// What going to one status does.
+fn target_of(status: &str, moves: &Moves, now_in: &str) -> Target {
+    let column = board::Column {
+        name: String::new(),
+        statuses: vec![status.into()],
+        min: None,
+        max: None,
+    };
+    let known = match moves {
+        Moves::Known(all) => Some(all.as_slice()),
+        _ => None,
+    };
+    let mut targets = board::targets(&column, known, now_in);
+    targets
+        .pop()
+        .map_or(Target::NotAllowed, |(_, target)| target)
+}
+
+/// How many of the cards in the hand can go to a status.
+#[derive(Default)]
+struct Count {
+    can: usize,
+    asking: usize,
+}
+
+impl Hand {
+    fn each(&self) -> impl Iterator<Item = (u64, &str, &str, &Moves)> {
+        let first = (self.item, &*self.key, &*self.status, &self.moves);
+        let along = self.along.iter();
+        let along = along.map(|it| (it.item, &*it.key, &*it.status, &it.moves));
+        std::iter::once(first).chain(along)
+    }
+
+    /// Jirst doesn't know where any of them can go.
+    fn has_failed(&self) -> bool {
+        self.each().all(|(.., it)| matches!(it, Moves::Failed(_)))
+    }
+
+    fn count(&self, status: &str) -> Count {
+        let mut count = Count::default();
+        for (_, _, now_in, moves) in self.each() {
+            match target_of(status, moves, now_in) {
+                Target::Here | Target::Status { .. } => count.can += 1,
+                Target::Unknown if matches!(moves, Moves::Asking) => count.asking += 1,
+                Target::Unknown | Target::NotAllowed => {}
+            }
+        }
+        count
+    }
+
+    /// What each status of a column takes. Of several cards, what the most willing one does.
+    fn targets(&self, column: &board::Column) -> Vec<(String, Target)> {
+        let best = |status: &String| {
+            let mut best = Target::NotAllowed;
+            for (_, _, now_in, moves) in self.each() {
+                let target = target_of(status, moves, now_in);
+                let rank = |it: &Target| match it {
+                    Target::NotAllowed => 0,
+                    Target::Unknown => 1,
+                    Target::Here => 2,
+                    Target::Status { .. } => 3,
+                };
+                if rank(&target) > rank(&best) {
+                    best = target;
+                }
+                if rank(&best) == 3 {
+                    break;
+                }
+            }
+            (status.clone(), best)
+        };
+        column.statuses.iter().map(best).collect()
+    }
+
+    /// What to say about a status that not all of them can go to.
+    fn some_can(&self, status: &str) -> Option<SharedString> {
+        let all = self.along.len() + 1;
+        let count = (all > 1).then(|| self.count(status))?;
+        match count {
+            Count { asking: 1.., .. } => Some("Asking Jira…".into()),
+            Count { can, .. } if can == 0 || can == all => None,
+            Count { can, .. } => {
+                let (can, all) = (thousands(can as u64), thousands(all as u64));
+                Some(format!("{can} of {all} can go here").into())
+            }
+        }
+    }
+}
+
 /// Before which of these the pointer is. Only those in view have bounds, and with none in view
 /// nobody can see where a card would go.
 fn slot(ids: &[u64], bounds: impl Fn(u64) -> Option<Bounds<Pixels>>, y: Pixels) -> Option<usize> {
@@ -180,19 +291,23 @@ fn slot(ids: &[u64], bounds: impl Fn(u64) -> Option<Bounds<Pixels>>, y: Pixels) 
 }
 
 /// The place between the cards before and after `at`. Only those that `counts` decide a place.
-/// `None` when the work item is there already.
+/// `items` are those that go there. `None` when they are there already, next to each other.
 fn between(
     ids: &[u64],
     at: usize,
-    item: u64,
+    items: &HashSet<u64>,
     counts: impl Fn(u64) -> bool,
 ) -> Option<edits::Place> {
-    let counts = |id: &&u64| **id != item && counts(**id);
+    let counts = |id: &&u64| !items.contains(id) && counts(**id);
     let around = |at: usize| {
         let above = ids[..at].iter().rev().find(counts).copied();
         (above, ids[at..].iter().find(counts).copied())
     };
-    let was = ids.iter().position(|id| *id == item);
+    let was = ids.iter().position(|id| items.contains(id));
+    let was = was.filter(|was| {
+        let together = ids[*was..].iter().take_while(|id| items.contains(id));
+        together.count() == items.len()
+    });
     if was.is_some_and(|was| around(was) == around(at)) {
         return None;
     }
@@ -288,6 +403,12 @@ impl BoardArea {
         self.dragging.hand.is_some()
     }
 
+    /// Whether this one is in the hand, on its own or with others.
+    pub fn is_held(&self, item: u64) -> bool {
+        let hand = self.dragging.hand.as_ref();
+        hand.is_some_and(|hand| hand.all.contains(&item))
+    }
+
     pub fn in_hand(&self) -> Option<u64> {
         self.dragging.hand.as_ref().map(|hand| hand.item)
     }
@@ -296,6 +417,7 @@ impl BoardArea {
     pub(super) fn grip(&self, card: u64, cx: &mut Context<Self>) -> Grip {
         let area = cx.entity();
         let drawn = self.dragging.drawn.clone();
+        let held = self.dragging.hand.as_ref().map(|hand| hand.all.clone());
         Grip {
             lift: Rc::new(move |subtask, at, window, cx| {
                 area.update(cx, |this, cx| this.lift(card, subtask, at, window, cx))
@@ -303,17 +425,20 @@ impl BoardArea {
             drawn: Rc::new(move |subtask, bounds| {
                 drawn.borrow_mut().subtasks.insert(subtask, bounds);
             }),
-            held: self.in_hand(),
+            is_held: Rc::new(move |id| held.as_ref().is_some_and(|all| all.contains(&id))),
         }
     }
 
     /// How a card shows while it, or its copy, is somewhere else.
     pub(super) fn strength(&self, card: u64) -> f32 {
-        let (hand, landing) = (&self.dragging.hand, &self.dragging.landing);
-        if hand.as_ref().is_some_and(|hand| hand.item == card) {
+        if self.is_held(card) {
             return crate::theme::LEFT_BEHIND;
         }
-        let is_landing = landing.as_ref().is_some_and(|it| it.item == card);
+        let is_landing = self
+            .dragging
+            .landing
+            .as_ref()
+            .is_some_and(|it| it.item == card);
         if is_landing { 0. } else { 1. }
     }
 
@@ -331,7 +456,15 @@ impl BoardArea {
         // It waited for Jira's answer where it was dropped before. This drop is the one that counts.
         let waited = self.dragging.waiting.iter().find(|it| it.item == item);
         let waited = waited.and_then(|it| Some((it.column, it.place?)));
-        self.dragging.has_news |= self.moved(item);
+        let open = self.open.as_ref();
+        let several = open.filter(|open| open.selection.is_several() && open.selection.has(item));
+        let mut order = several.map_or(vec![item], Open::selected_in_order);
+        if !order.contains(&item) {
+            order = vec![item];
+        }
+        for item in &order {
+            self.dragging.has_news |= self.moved(*item);
+        }
         let width = self.dragging.drawn.borrow().cards.get(&card).copied();
         let width = width.map_or(px(super::NARROWEST), |bounds| bounds.size.width);
         let shown = self.board().and_then(|board| {
@@ -363,12 +496,27 @@ impl BoardArea {
                 is_expanded: false,
                 colour: None,
                 width,
+                count: 1,
             });
         };
+        let along = order.iter().filter(|it| **it != item).filter_map(|id| {
+            let facts = index?.item(*id)?;
+            let status = facts.first("status").map(|it| it.id.to_string());
+            Some(Along {
+                item: *id,
+                key: facts.key.to_string(),
+                status: status.unwrap_or_default(),
+                moves: Moves::Asking,
+            })
+        });
+        let along: Vec<Along> = along.collect();
         let status = facts.first("status").map(|it| it.id.to_string());
         let status = status.unwrap_or_default();
         let key = facts.key.to_string();
-        cx.emit(BoardEvent::AskMoves(item));
+        cx.emit(match along.is_empty() {
+            true => BoardEvent::AskMoves(item),
+            false => BoardEvent::AskAllMoves(order.clone()),
+        });
         let colour = shown.and_then(|shown| shown.colour);
         let open = self.open.as_ref();
         let is_expanded = open.is_some_and(|open| open.expanded.contains(&item));
@@ -377,6 +525,7 @@ impl BoardArea {
             is_expanded,
             colour,
             width,
+            count: along.len() + 1,
         });
         let area = cx.weak_entity();
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
@@ -392,6 +541,9 @@ impl BoardArea {
             moves: Moves::Asking,
             parent: subtask.map(|_| card),
             waited,
+            along,
+            all: Rc::new(order.iter().copied().collect()),
+            order,
             carried: carried.clone(),
             grip,
             frames: Rc::default(),
@@ -458,53 +610,96 @@ impl BoardArea {
     }
 
     /// News from sync during a drag waits, because it would move the cards under the pointer.
-    /// Only when it is about the card in the hand, that card can be gone. `false` when there is
-    /// nothing to wait for.
+    /// Only when it is about a card in the hand, that card can be gone. Then those that came along
+    /// stay behind, and without the card itself nothing moves. `false` when there is nothing to
+    /// wait for.
     pub(super) fn holds_back(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(hand) = &self.dragging.hand else {
             return false;
         };
         self.dragging.has_news = true;
         let (item, key) = (hand.item, hand.key.clone());
-        let status = hand.status.clone();
-        if !self.changed.contains(&key) {
+        let each = hand.each();
+        let news = each.filter(|(_, key, ..)| self.changed.iter().any(|it| it == key));
+        let news = news.map(|(id, key, status, _)| (id, key.to_string(), status.to_string()));
+        let news: Vec<(u64, String, String)> = news.collect();
+        if news.is_empty() {
             return true;
         }
-        self.changed.retain(|it| *it != key);
-        let stays = self.stays(item, &key, &status);
-        if stays {
+        self.changed
+            .retain(|it| !news.iter().any(|(_, key, _)| key == it));
+        let gone = self.gone(news);
+        if gone.is_empty() {
+            return true;
+        }
+        if !gone.iter().any(|(id, _)| *id == item) {
+            self.leave_behind(&gone, cx);
             return true;
         }
         self.dragging.hand = None;
         self.dragging.has_news = false;
         cx.emit(BoardEvent::LetGo(format!(
-            "{key} changed while you moved it. Nothing was saved."
+            "{} changed while you moved it. Nothing was saved.",
+            shown_key(&key)
         )));
         false
     }
 
-    /// Whether the board still has this work item, with the same status.
-    fn stays(&mut self, item: u64, key: &str, status: &str) -> bool {
+    /// Which of these the board doesn't have any more, or has with another status. Each comes with
+    /// its key and the status it had.
+    fn gone(&mut self, mut cards: Vec<(u64, String, String)>) -> Vec<(u64, String)> {
         let copy = self.copy.store.borrow();
         let (Some(store), Some(index)) = (copy.as_ref(), &mut self.index) else {
-            return true;
+            return Vec::new();
         };
-        if index.reload(store, &[key.to_string()]).is_err() {
-            return true;
+        let keys: Vec<String> = cards.iter().map(|(_, key, _)| key.clone()).collect();
+        if index.reload(store, &keys).is_err() {
+            return Vec::new();
         }
-        let now = index.item(item).and_then(|it| it.first("status"));
-        if now.is_none_or(|now| *now.id != *status) {
-            return false;
-        }
-        let (Some(open), Some(names)) = (&self.open, &self.names) else {
-            return true;
+        let settings = self.open.as_ref().and_then(|open| open.settings.as_ref());
+        let board = match (&self.open, &self.names, settings) {
+            (Some(open), Some(names), Some(settings)) => {
+                let now = (self.clock)();
+                let (view, answers) = (&open.view, &open.answers);
+                Some(board::build(settings, view, index, names, answers, now))
+            }
+            _ => None,
         };
-        let Some(settings) = &open.settings else {
-            return true;
+        cards.retain(|(item, _, status)| {
+            let now = index.item(*item).and_then(|it| it.first("status"));
+            now.is_none_or(|now| *now.id != **status)
+                || board
+                    .as_ref()
+                    .is_some_and(|it| place_of(it, *item).is_none())
+        });
+        cards
+            .into_iter()
+            .map(|(item, key, _)| (item, key))
+            .collect()
+    }
+
+    /// Takes cards that someone else changed out of the hand.
+    fn leave_behind(&mut self, gone: &[(u64, String)], cx: &mut Context<Self>) {
+        let Some(hand) = &mut self.dragging.hand else {
+            return;
         };
-        let now = (self.clock)();
-        let board = board::build(settings, &open.view, index, names, &open.answers, now);
-        place_of(&board, item).is_some()
+        let is_gone = |item: u64| gone.iter().any(|(id, _)| *id == item);
+        hand.along.retain(|it| !is_gone(it.item));
+        hand.order.retain(|item| !is_gone(*item));
+        hand.all = Rc::new(hand.order.iter().copied().collect());
+        let count = hand.order.len();
+        hand.carried.update(cx, |carried, cx| {
+            carried.count = count;
+            cx.notify();
+        });
+        cx.emit(BoardEvent::Say(match gone {
+            [(_, key)] => format!("{} changed while you moved it, so it stays", shown_key(key)),
+            gone => format!(
+                "{} cards changed while you moved them, so they stay",
+                gone.len()
+            ),
+        }));
+        cx.notify();
     }
 
     /// Shows the cards that wait for something where they were dropped.
@@ -536,60 +731,103 @@ impl BoardArea {
         }
     }
 
-    /// Jira's answer to [`BoardEvent::AskMoves`], or why there is none.
+    /// The same for several.
+    pub fn put_all_back(&mut self, items: &[u64], cx: &mut Context<Self>) {
+        // Not `any`, because that stops at the first one.
+        if items.iter().filter(|item| self.moved(**item)).count() > 0 {
+            self.refresh(cx);
+        }
+    }
+
+    /// Jira's answers to [`BoardEvent::AskMoves`] and [`BoardEvent::AskAllMoves`], or why there is
+    /// none. Cards that were dropped before the answers came go on together.
     pub fn know_moves(
         &mut self,
-        item: u64,
-        answer: Result<Vec<Transition>, String>,
+        answers: Vec<(u64, Result<Vec<Transition>, String>)>,
         cx: &mut Context<Self>,
     ) {
-        let shown = self.index.as_ref().and_then(|index| index.item(item));
-        let shown = shown.and_then(|it| it.first("status"));
-        let shown = shown.map(|it| it.id.to_string()).unwrap_or_default();
-        if let Some(hand) = self.dragging.hand.as_mut().filter(|it| it.item == item) {
-            hand.moves = match answer {
-                Ok(all) => Moves::Known(all),
-                Err(reason) => Moves::Failed(reason),
+        let mut moves = Vec::new();
+        let mut stay: Vec<(String, Vec<String>)> = Vec::new();
+        let mut failed: Option<String> = None;
+        let mut has_waited = false;
+        for (item, answer) in answers {
+            if let Some(moves) = self.moves_in_hand(item) {
+                *moves = match answer {
+                    Ok(all) => Moves::Known(all),
+                    Err(reason) => Moves::Failed(reason),
+                };
+                continue;
+            }
+            let shown = self.index.as_ref().and_then(|index| index.item(item));
+            let shown = shown.and_then(|it| it.first("status"));
+            let shown = shown.map(|it| it.id.to_string()).unwrap_or_default();
+            let waiting = &mut self.dragging.waiting;
+            let is_it = |it: &Waiting| it.item == item && it.asks_for.is_some();
+            let Some(at) = waiting.iter().position(is_it) else {
+                continue;
             };
-            return cx.notify();
-        }
-        let waiting = &mut self.dragging.waiting;
-        let is_it = |it: &Waiting| it.item == item && it.asks_for.is_some();
-        let Some(at) = waiting.iter().position(is_it) else {
-            return;
-        };
-        let mut waits = waiting.remove(at);
-        let status = waits.asks_for.take().unwrap_or_default();
-        let found = answer.map(|all| {
-            let column = board::Column {
-                name: String::new(),
-                statuses: vec![status.clone()],
-                min: None,
-                max: None,
-            };
-            board::targets(&column, Some(&all), &shown).pop()
-        });
-        match found {
-            Ok(Some((_, Target::Status { transition }))) => {
-                let place = waits.place;
-                if transition.has_form {
-                    waiting.push(waits);
+            has_waited = true;
+            let mut waits = waiting.remove(at);
+            let status = waits.asks_for.take().unwrap_or_default();
+            match answer.map(|all| target_of(&status, &Moves::Known(all), &shown)) {
+                Ok(Target::Status { transition }) => {
+                    let place = waits.place;
+                    if transition.has_form {
+                        waiting.push(waits);
+                    }
+                    match place {
+                        // It was dropped on its own.
+                        Some(_) => cx.emit(BoardEvent::Dropped {
+                            item,
+                            transition: Some(transition),
+                            place,
+                        }),
+                        None => moves.push((item, transition)),
+                    }
                 }
-                cx.emit(BoardEvent::Dropped {
-                    item,
-                    transition: Some(transition),
-                    place,
-                });
+                Ok(Target::Here) => {}
+                Ok(_) => match stay.iter_mut().find(|(to, _)| *to == status) {
+                    Some((_, keys)) => keys.push(waits.key),
+                    None => stay.push((status, vec![waits.key])),
+                },
+                Err(reason) => failed = Some(reason),
             }
-            Ok(Some((_, Target::Here))) => {}
-            Ok(_) => {
-                let status = self.status_name(&status);
-                let text = format!("{} can't go to {status} from here", shown_key(&waits.key));
-                cx.emit(BoardEvent::Say(text));
-            }
-            Err(reason) => cx.emit(BoardEvent::Say(reason)),
         }
-        self.refresh(cx);
+        if moves.len() > 1 {
+            let moves = moves.into_iter().map(|(item, way)| (item, Some(way)));
+            cx.emit(BoardEvent::DroppedSeveral {
+                moves: moves.collect(),
+                ranked: Vec::new(),
+                place: None,
+            });
+        } else if let Some((item, transition)) = moves.pop() {
+            cx.emit(BoardEvent::Dropped {
+                item,
+                transition: Some(transition),
+                place: None,
+            });
+        }
+        for (status, keys) in stay {
+            let status = self.status_name(&status);
+            cx.emit(BoardEvent::Say(cannot_go(&keys, &status)));
+        }
+        if let Some(reason) = failed {
+            cx.emit(BoardEvent::Say(reason));
+        }
+        match has_waited {
+            true => self.refresh(cx),
+            false => cx.notify(),
+        }
+    }
+
+    /// Where a card in the hand can go.
+    fn moves_in_hand(&mut self, item: u64) -> Option<&mut Moves> {
+        let hand = self.dragging.hand.as_mut()?;
+        if hand.item == item {
+            return Some(&mut hand.moves);
+        }
+        let along = hand.along.iter_mut().find(|it| it.item == item);
+        along.map(|it| &mut it.moves)
     }
 
     fn status_name(&self, id: &str) -> SharedString {
@@ -610,10 +848,6 @@ impl BoardArea {
             wide.contains(&at)
         })?;
         let settings = open.settings.as_ref()?.columns.get(column)?;
-        let transitions = match &hand.moves {
-            Moves::Known(all) => Some(all.as_slice()),
-            _ => None,
-        };
         let here = vec![(hand.status.clone(), Target::Here)];
         // In the card of its parent it is where it was. Between the sub-tasks it can get a rank.
         if let Some(parent) = hand.parent
@@ -626,7 +860,7 @@ impl BoardArea {
             let all = all.reduce(|a, b| a.union(&b));
             let is_between = board.is_ranked && all.is_some_and(|all| all.contains(&at));
             let slot = slot(siblings, bounds, at.y).filter(|_| is_between);
-            let place = slot.and_then(|slot| between(siblings, slot, hand.item, ranks));
+            let place = slot.and_then(|slot| between(siblings, slot, &hand.all, ranks));
             return Some(Aim {
                 lane,
                 column,
@@ -638,7 +872,7 @@ impl BoardArea {
                 in_card: true,
             });
         }
-        let targets = board::targets(settings, transitions, &hand.status);
+        let targets = hand.targets(settings);
         let parts = targets.len().max(1);
         let below = open.below_name(column, area);
         let part = (at.y - below.top()) / below.size.height * parts as f32;
@@ -646,7 +880,7 @@ impl BoardArea {
         let is_open = !open.view.collapsed_columns.contains(&settings.name);
         let is_allowed = match targets.as_slice() {
             [(_, Target::Here | Target::Status { .. })] => true,
-            [(_, Target::Unknown)] => !matches!(hand.moves, Moves::Failed(_)),
+            [(_, Target::Unknown)] => !hand.has_failed(),
             _ => false,
         };
         let mut place = None;
@@ -655,7 +889,7 @@ impl BoardArea {
             let ids: Vec<u64> = cards.iter().map(|card| card.id).collect();
             let bounds = |id: u64| drawn.cards.get(&id).copied();
             let slot = slot(&ids, bounds, at.y);
-            place = slot.and_then(|slot| between(&ids, slot, hand.item, ranks));
+            place = slot.and_then(|slot| between(&ids, slot, &hand.all, ranks));
         }
         let bounds = |id: u64| drawn.cards.get(&id).copied();
         Some(Aim {
@@ -691,6 +925,9 @@ impl BoardArea {
         if aim.target >= aim.targets.len() {
             return;
         }
+        if !hand.along.is_empty() {
+            return self.finish_several(hand, aim, cx);
+        }
         // Dropped again where it was waiting, it still has to go there.
         let waited = hand.waited.filter(|(column, _)| *column == aim.column);
         aim.place = aim.place.or(waited.map(|(_, place)| place));
@@ -705,7 +942,7 @@ impl BoardArea {
             (Target::Here, _) => None,
             (Target::Status { transition }, _) => Some(transition),
             (Target::Unknown, _) => {
-                self.wait(&hand, &aim, Some(status));
+                self.wait((hand.item, &hand.key), aim.column, aim.place, Some(status));
                 self.dragging.has_news = true;
                 return;
             }
@@ -714,7 +951,7 @@ impl BoardArea {
             cx.emit(BoardEvent::Say(text));
         }
         if transition.as_ref().is_some_and(|it| it.has_form) {
-            self.wait(&hand, &aim, None);
+            self.wait((hand.item, &hand.key), aim.column, aim.place, None);
             self.dragging.has_news = true;
         }
         cx.emit(BoardEvent::Dropped {
@@ -724,35 +961,121 @@ impl BoardArea {
         });
     }
 
-    fn wait(&mut self, hand: &Hand, aim: &Aim, asks_for: Option<String>) {
+    /// The same for several cards. Those that can't go there stay where they are.
+    fn finish_several(&mut self, hand: Hand, aim: Aim, cx: &mut Context<Self>) {
+        let (status, _) = &aim.targets[aim.target];
+        let (mut moves, mut waits) = (Vec::new(), Vec::new());
+        let (mut stay, mut failed) = (Vec::new(), None);
+        let each: HashMap<u64, _> = hand
+            .each()
+            .map(|(id, key, now_in, moves)| (id, (key, now_in, moves)))
+            .collect();
+        for item in &hand.order {
+            let Some((key, now_in, known)) = each.get(item) else {
+                continue;
+            };
+            // Between the sub-tasks of a card, this is only about their order.
+            let target = match aim.in_card {
+                true => Target::Here,
+                false => target_of(status, known, now_in),
+            };
+            match (target, known) {
+                (Target::Here, _) => moves.push((*item, None)),
+                (Target::Status { transition }, _) => {
+                    if transition.has_form {
+                        waits.push((*item, *key, None));
+                    }
+                    moves.push((*item, Some(transition)));
+                }
+                (Target::Unknown, Moves::Failed(reason)) => failed = Some(reason.clone()),
+                (Target::Unknown, _) => waits.push((*item, *key, Some(status.clone()))),
+                (Target::NotAllowed, _) => stay.push(key.to_string()),
+            }
+        }
+        // The rank of a card says nothing about that of a sub-task.
+        let ranked: Vec<u64> = match (&self.index, &self.names) {
+            (Some(index), Some(names)) if aim.place.is_some() => {
+                let ranks = ranks_with(hand.item, index, names);
+                let ids = moves.iter().map(|(id, _)| *id);
+                ids.filter(|id| ranks(*id)).collect()
+            }
+            _ => Vec::new(),
+        };
+        for (item, key, asks_for) in waits {
+            // ponytail: one that Jirst has to ask about goes to the end of its column, and not
+            // among the others. Fine as long as sync keeps the moves of the open board.
+            let place = aim.place.filter(|_| asks_for.is_none());
+            self.wait((item, key), aim.column, place, asks_for);
+            self.dragging.has_news = true;
+        }
+        if !stay.is_empty() {
+            let status = self.status_name(status);
+            cx.emit(BoardEvent::Say(cannot_go(&stay, &status)));
+        }
+        if let Some(reason) = failed {
+            cx.emit(BoardEvent::Say(reason));
+        }
+        if let Some(text) = self.lane_stays(&hand, &aim) {
+            cx.emit(BoardEvent::Say(text));
+        }
+        moves.retain(|(id, transition)| transition.is_some() || ranked.contains(id));
+        if !moves.is_empty() {
+            cx.emit(BoardEvent::DroppedSeveral {
+                moves,
+                ranked,
+                place: aim.place,
+            });
+        }
+    }
+
+    fn wait(
+        &mut self,
+        (item, key): (u64, &str),
+        column: usize,
+        place: Option<edits::Place>,
+        asks_for: Option<String>,
+    ) {
         let Some(open) = &self.open else { return };
         self.dragging.waiting.push(Waiting {
-            item: hand.item,
-            key: hand.key.clone(),
+            item,
+            key: key.into(),
             board: open.id.clone(),
-            column: aim.column,
+            column,
             asks_for,
-            place: aim.place,
+            place,
         });
     }
 
     /// What to say when a card was dropped in the lane of another one.
     fn lane_stays(&self, hand: &Hand, aim: &Aim) -> Option<String> {
         let open = self.open.as_ref()?;
-        let was = place_of(open.board.as_ref()?, hand.item)?;
-        if was.lane == aim.lane {
+        let what = match open.view.swimlanes {
+            Swimlanes::None => return None,
+            Swimlanes::Assignee => "assignee",
+            Swimlanes::Epic | Swimlanes::Stories => "parent",
+            Swimlanes::Priority => "priority",
+            Swimlanes::Queries => "",
+            Swimlanes::Space => "space",
+        };
+        let board = open.board.as_ref()?;
+        // This runs for every frame, so it looks through one lane and not for each card.
+        let lane = board.lanes.get(aim.lane)?.cells.iter().flatten();
+        let ids = lane.flat_map(|card| std::iter::once(&card.id).chain(&card.subtasks));
+        let here: HashSet<&u64> = ids.filter(|id| hand.all.contains(id)).collect();
+        if here.len() == hand.all.len() {
             return None;
         }
-        let decides = match open.view.swimlanes {
-            Swimlanes::None => return None,
-            Swimlanes::Assignee => "Its assignee decides",
-            Swimlanes::Epic | Swimlanes::Stories => "Its parent decides",
-            Swimlanes::Priority => "Its priority decides",
-            Swimlanes::Queries => "The queries of the swimlanes decide",
-            Swimlanes::Space => "Its space decides",
+        let (whose, stay) = match hand.along.is_empty() {
+            true => (
+                "Its",
+                format!("{} stays in its own swimlane.", shown_key(&hand.key)),
+            ),
+            false => ("The", "Cards stay in their own swimlane.".into()),
         };
-        let key = shown_key(&hand.key);
-        Some(format!("{key} stays in its own swimlane. {decides} that."))
+        Some(match what {
+            "" => format!("{stay} The queries of the swimlanes decide that."),
+            what => format!("{stay} {whose} {what} decides that."),
+        })
     }
 
     /// Where this work item goes for one end of its column, or of the sub-tasks in its card.
@@ -770,7 +1093,7 @@ impl BoardArea {
             End::Top => 0,
             End::Bottom => ids.len(),
         };
-        between(&ids, at, item, ranks)
+        between(&ids, at, &HashSet::from([item]), ranks)
     }
 
     /// Moves a work item to one end of its column.
@@ -781,7 +1104,7 @@ impl BoardArea {
                 transition: None,
                 place: Some(place),
             });
-            if self.selected() == Some(item) {
+            if self.current() == Some(item) {
                 self.reveal_selected(cx);
             }
         }
@@ -959,15 +1282,12 @@ impl BoardArea {
             on.w(area.size.width).h(area.size.height).rounded(radius)
         };
         let aim = self.aim(hand, drawn, window.mouse_position());
-        let transitions = match &hand.moves {
-            Moves::Known(all) => Some(all.as_slice()),
-            _ => None,
-        };
-        let unknown = match &hand.moves {
-            Moves::Failed(_) => "Jirst doesn't know if it can go here",
+        let has_failed = hand.has_failed();
+        let unknown = match (has_failed, hand.along.is_empty()) {
+            (true, true) => "Jirst doesn't know if it can go here",
+            (true, false) => "Jirst doesn't know if they can go here",
             _ => "Asking Jira…",
         };
-        let has_failed = matches!(hand.moves, Moves::Failed(_));
         let takes = |target: &Target| match target {
             Target::Here | Target::Status { .. } => true,
             Target::Unknown => !has_failed,
@@ -986,7 +1306,7 @@ impl BoardArea {
             let Some(column) = settings.columns.get(column) else {
                 continue;
             };
-            let targets = board::targets(column, transitions, &hand.status);
+            let targets = hand.targets(column);
             if !targets.iter().any(|(_, target)| takes(target)) {
                 layer.push(on(area).bg(crate::theme::veil(cx)).into_any_element());
             }
@@ -1004,14 +1324,17 @@ impl BoardArea {
                 .map(|(at, (status, target))| {
                     let is_over = at == aim.target;
                     let about = match target {
-                        Target::Here => Some("Its status now"),
+                        _ if hand.some_can(status).is_some() => hand.some_can(status),
+                        Target::Here if hand.along.is_empty() => Some("Its status now".into()),
+                        Target::Here => Some("Their status now".into()),
                         Target::Status { .. } => None,
-                        Target::NotAllowed => Some("Not allowed from here"),
-                        Target::Unknown => Some(unknown),
+                        Target::NotAllowed => Some("Not allowed from here".into()),
+                        Target::Unknown => Some(unknown.into()),
                     };
                     let takes = takes(target);
                     let name = self.status_name(status);
-                    let label = about.map_or(name.to_string(), |about| format!("{name}: {about}"));
+                    let label = about.as_ref();
+                    let label = label.map_or(name.to_string(), |about| format!("{name}: {about}"));
                     v_flex()
                         .id(("part", at))
                         .role(Role::Note)
@@ -1053,18 +1376,23 @@ impl BoardArea {
                         .test_support()
                 });
             let parts: Vec<_> = parts.collect();
-            let none = parts.is_empty().then(|| hint("No status here", cx));
+            let none = parts.is_empty().then(|| hint("No status here".into(), cx));
             let split = on(below).flex().flex_col().gap_1().bg(roles.sunken);
             layer.push(split.children(parts).children(none).into_any_element());
             return layer;
         }
         let is_ranked = open.board.as_ref().is_some_and(|board| board.is_ranked);
-        let target = &aim.targets[0].1;
-        let text = match target {
-            Target::NotAllowed => Some("Not allowed from here"),
-            Target::Unknown => Some(unknown),
-            _ if self.lane_stays(hand, &aim).is_some() => Some("Stays in its own swimlane"),
-            Target::Here if !is_ranked => Some("Ordered by the board's filter"),
+        let (status, target) = &aim.targets[0];
+        let some_can = hand.some_can(status).filter(|_| !aim.in_card);
+        let text: Option<SharedString> = match target {
+            Target::NotAllowed => Some("Not allowed from here".into()),
+            Target::Unknown => Some(unknown.into()),
+            _ if some_can.is_some() => some_can,
+            _ if self.lane_stays(hand, &aim).is_some() => Some(match hand.along.is_empty() {
+                true => "Stays in its own swimlane".into(),
+                false => "Cards stay in their own swimlane".into(),
+            }),
+            Target::Here if !is_ranked => Some("Ordered by the board's filter".into()),
             _ => None,
         };
         let area = on(aim.area);
@@ -1099,9 +1427,7 @@ impl BoardArea {
         let target = aim.as_ref().and_then(|aim| aim.targets.get(aim.target));
         let cursor = match target {
             Some((_, Target::NotAllowed)) => CursorStyle::OperationNotAllowed,
-            Some((_, Target::Unknown)) if matches!(hand.moves, Moves::Failed(_)) => {
-                CursorStyle::OperationNotAllowed
-            }
+            Some((_, Target::Unknown)) if hand.has_failed() => CursorStyle::OperationNotAllowed,
             _ => CursorStyle::ClosedHand,
         };
         if cx.active_drag_cursor_style() != Some(cursor) {
@@ -1141,6 +1467,23 @@ impl BoardArea {
     }
 }
 
+/// What to say about work items that can't go to a status. Many keys would be a wall.
+pub fn cannot_go(keys: &[String], status: &str) -> String {
+    const FEW: usize = 5;
+    match keys {
+        [key] => format!("{} can't go to {status} from here", shown_key(key)),
+        keys => {
+            let count = thousands(keys.len() as u64);
+            let names = keys.iter().take(FEW).map(|key| shown_key(key));
+            let mut names = names.collect::<Vec<_>>().join(", ");
+            if keys.len() > FEW {
+                names += &format!(" and {} more", thousands((keys.len() - FEW) as u64));
+            }
+            format!("{count} work items can't go to {status} from here: {names}")
+        }
+    }
+}
+
 /// A line where something would go. `below` is the room between two cards.
 fn line(
     place: edits::Place,
@@ -1156,12 +1499,12 @@ fn line(
 }
 
 /// A short text at the top of a column, where the card in the hand covers it least.
-fn hint(text: &'static str, cx: &Context<BoardArea>) -> AnyElement {
+fn hint(text: SharedString, cx: &Context<BoardArea>) -> AnyElement {
     let roles = cx.roles();
     let text = div()
         .id("hint")
         .role(Role::Note)
-        .aria_label(text)
+        .aria_label(text.clone())
         .px_2()
         .py_1()
         .rounded(cx.theme().radius)
@@ -1184,17 +1527,25 @@ mod tests {
         use edits::Place::{After, Before};
         let ids = [1, 2, 3];
         let all = |_| true;
-        assert_eq!(between(&ids, 0, 9, all), Some(Before(1)));
-        assert_eq!(between(&ids, 3, 9, all), Some(After(3)));
-        assert_eq!(between(&[], 0, 9, all), None);
+        let one = |id| HashSet::from([id]);
+        assert_eq!(between(&ids, 0, &one(9), all), Some(Before(1)));
+        assert_eq!(between(&ids, 3, &one(9), all), Some(After(3)));
+        assert_eq!(between(&[], 0, &one(9), all), None);
         // On both sides of itself it stays where it is.
-        assert_eq!(between(&ids, 1, 2, all), None);
-        assert_eq!(between(&ids, 2, 2, all), None);
-        assert_eq!(between(&ids, 0, 2, all), Some(Before(1)));
+        assert_eq!(between(&ids, 1, &one(2), all), None);
+        assert_eq!(between(&ids, 2, &one(2), all), None);
+        assert_eq!(between(&ids, 0, &one(2), all), Some(Before(1)));
         // 2 is a sub-task, which says nothing about the place of another card.
-        assert_eq!(between(&ids, 1, 9, |id| id != 2), Some(Before(3)));
-        assert_eq!(between(&ids, 2, 1, |id| id != 2), None);
-        assert_eq!(between(&[1, 2], 2, 9, |id| id != 2), Some(After(1)));
+        assert_eq!(between(&ids, 1, &one(9), |id| id != 2), Some(Before(3)));
+        assert_eq!(between(&ids, 2, &one(1), |id| id != 2), None);
+        assert_eq!(between(&[1, 2], 2, &one(9), |id| id != 2), Some(After(1)));
+        // Several that are next to each other stay too, and others come together.
+        let two = |a, b| HashSet::from([a, b]);
+        let ids = [1, 2, 3, 4];
+        assert_eq!(between(&ids, 2, &two(2, 3), all), None);
+        assert_eq!(between(&ids, 2, &two(2, 4), all), Some(Before(3)));
+        assert_eq!(between(&ids, 4, &two(1, 2), all), Some(After(4)));
+        assert_eq!(between(&ids, 1, &two(1, 9), all), Some(Before(2)));
     }
 
     #[test]

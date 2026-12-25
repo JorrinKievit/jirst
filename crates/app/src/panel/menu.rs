@@ -36,15 +36,26 @@ pub struct Entry {
     pub key: Option<fn() -> Box<dyn Action>>,
     pub shown: fn(&WorkItem, &May) -> bool,
     pub run: fn(&mut Shell, u64, &mut Window, &mut Context<Shell>),
+    /// The same for several at once. `None` for what is about one.
+    pub several: Option<Several>,
 }
+
+type Several = fn(&mut Shell, Vec<u64>, &mut Window, &mut Context<Shell>);
 
 // The palette asks what these need on a page of its own.
 pub const STATUS: &str = "Change status";
 pub const ASSIGN: &str = "Assign to";
 // What a work item and permissions don't tell. See [`Shell::actions`].
 const TO_ME: &str = "Assign to me";
+const EDIT_FIELDS: &str = "Edit fields";
+const ADD_FLAG: &str = "Add flag";
+const REMOVE_FLAG: &str = "Remove flag";
 const TO_TOP: &str = "Move to top";
 const TO_BOTTOM: &str = "Move to bottom";
+
+fn is_watched(item: &WorkItem) -> bool {
+    item.fields["watches"]["isWatching"] == true
+}
 
 /// All of them, in the order on screen.
 pub fn entries() -> Vec<Entry> {
@@ -56,6 +67,16 @@ pub fn entries() -> Vec<Entry> {
             key: None,
             shown: |_, may| may.transition,
             run: Shell::choose_status,
+            several: Some(Shell::choose_status_of),
+        },
+        Entry {
+            name: EDIT_FIELDS,
+            group: Group::Change,
+            icon: IconName::ListChecks,
+            key: None,
+            shown: |_, may| may.edit,
+            run: |shell, item, window, cx| shell.edit_fields(vec![item], window, cx),
+            several: Some(Shell::edit_fields),
         },
         Entry {
             name: ASSIGN,
@@ -64,6 +85,7 @@ pub fn entries() -> Vec<Entry> {
             key: Some(|| Box::new(Assign)),
             shown: |_, may| may.assign,
             run: Shell::choose_assignee,
+            several: Some(Shell::choose_assignee_of),
         },
         Entry {
             name: TO_ME,
@@ -72,6 +94,7 @@ pub fn entries() -> Vec<Entry> {
             key: Some(|| Box::new(AssignToMe)),
             shown: |_, may| may.assign,
             run: |shell, item, _, cx| shell.assign_to_me(item, cx),
+            several: Some(|shell, items, _, cx| shell.assign_all(items, Some(shell.me()), cx)),
         },
         Entry {
             name: "Edit labels",
@@ -80,6 +103,7 @@ pub fn entries() -> Vec<Entry> {
             key: Some(|| Box::new(EditLabels)),
             shown: |_, may| may.edit,
             run: Shell::edit_labels,
+            several: None,
         },
         Entry {
             name: "Comment",
@@ -88,6 +112,43 @@ pub fn entries() -> Vec<Entry> {
             key: Some(|| Box::new(Comment)),
             shown: |_, may| may.comment,
             run: Shell::comment,
+            several: Some(Shell::comment_on),
+        },
+        Entry {
+            name: ADD_FLAG,
+            group: Group::Change,
+            icon: IconName::Flag,
+            key: None,
+            shown: |_, may| may.edit,
+            run: |shell, item, window, cx| shell.ask_flag(vec![item], true, window, cx),
+            several: Some(|shell, items, window, cx| shell.ask_flag(items, true, window, cx)),
+        },
+        Entry {
+            name: REMOVE_FLAG,
+            group: Group::Change,
+            icon: IconName::FlagOff,
+            key: None,
+            shown: |_, may| may.edit,
+            run: |shell, item, window, cx| shell.ask_flag(vec![item], false, window, cx),
+            several: Some(|shell, items, window, cx| shell.ask_flag(items, false, window, cx)),
+        },
+        Entry {
+            name: "Watch",
+            group: Group::Change,
+            icon: IconName::Eye,
+            key: None,
+            shown: |item, _| !is_watched(item),
+            run: |shell, item, _, cx| shell.watch_all(vec![item], true, cx),
+            several: Some(|shell, items, _, cx| shell.watch_all(items, true, cx)),
+        },
+        Entry {
+            name: "Stop watching",
+            group: Group::Change,
+            icon: IconName::EyeOff,
+            key: None,
+            shown: |item, _| is_watched(item),
+            run: |shell, item, _, cx| shell.watch_all(vec![item], false, cx),
+            several: Some(|shell, items, _, cx| shell.watch_all(items, false, cx)),
         },
         Entry {
             name: "Edit description",
@@ -96,6 +157,7 @@ pub fn entries() -> Vec<Entry> {
             key: Some(|| Box::new(EditDescription)),
             shown: |_, may| may.edit,
             run: Shell::edit_description,
+            several: None,
         },
         Entry {
             name: "Link work item",
@@ -104,6 +166,7 @@ pub fn entries() -> Vec<Entry> {
             key: None,
             shown: |_, may| may.link,
             run: Shell::choose_link,
+            several: None,
         },
         Entry {
             name: TO_TOP,
@@ -115,6 +178,7 @@ pub fn entries() -> Vec<Entry> {
                 let area = shell.board_area.clone();
                 area.update(cx, |area, cx| area.rank(item, End::Top, cx));
             },
+            several: None,
         },
         Entry {
             name: TO_BOTTOM,
@@ -126,6 +190,7 @@ pub fn entries() -> Vec<Entry> {
                 let area = shell.board_area.clone();
                 area.update(cx, |area, cx| area.rank(item, End::Bottom, cx));
             },
+            several: None,
         },
         Entry {
             name: "Copy link",
@@ -139,6 +204,7 @@ pub fn entries() -> Vec<Entry> {
                     shell.copy_text(url.into(), format!("Copied the link to {key}"), cx);
                 }
             },
+            several: None,
         },
         Entry {
             name: "Copy key",
@@ -151,6 +217,7 @@ pub fn entries() -> Vec<Entry> {
                     shell.copy_text(key.clone(), format!("Copied {key}"), cx);
                 }
             },
+            several: None,
         },
         Entry {
             name: "Open in browser",
@@ -163,6 +230,7 @@ pub fn entries() -> Vec<Entry> {
                     cx.open_url(&browse_url(&shell.session().credentials.site, &key));
                 }
             },
+            several: None,
         },
     ]
 }
@@ -170,25 +238,64 @@ pub fn entries() -> Vec<Entry> {
 impl Shell {
     /// What someone can do with this work item now. None when it isn't here.
     pub(crate) fn actions(&self, id: u64, cx: &Context<Self>) -> Vec<Entry> {
+        let mut all = self.actions_on(id, entries(), cx);
+        // One has the panel for that.
+        all.retain(|entry| entry.name != EDIT_FIELDS);
+        all
+    }
+
+    /// What someone can do with at least one of these at once.
+    pub(crate) fn actions_of_several(&self, ids: &[u64], cx: &Context<Self>) -> Vec<Entry> {
+        let mut all = entries();
+        all.retain(|entry| entry.several.is_some());
+        let mut found: Vec<&str> = Vec::new();
+        let area = self.board_area.read(cx);
+        for (at, id) in ids.iter().enumerate() {
+            let is_flagged = area.is_flagged(*id);
+            let missing = all.iter().filter(|it| !found.contains(&it.name));
+            let missing = missing.filter(|it| match it.name {
+                ADD_FLAG => !is_flagged,
+                REMOVE_FLAG => is_flagged,
+                // ponytail: reading a thousand of them takes too long for a menu, so what only a
+                // later one can do is left out. The index would have to know who watches.
+                _ => at < 100,
+            });
+            let missing: Vec<Entry> = missing.copied().collect();
+            // Usually the first one can do nearly everything.
+            if missing.is_empty() {
+                continue;
+            }
+            found.extend(self.actions_on(*id, missing, cx).iter().map(|it| it.name));
+        }
+        all.retain(|entry| found.contains(&entry.name));
+        all
+    }
+
+    /// What this person may do with a work item.
+    pub(crate) fn may_with(&self, item: &WorkItem) -> May {
+        let store = self.copy.store.borrow();
+        let space = item.fields["project"]["id"].as_str().unwrap_or_default();
+        let may = store.as_ref().and_then(|store| store.may(space).ok()?);
+        may.unwrap_or_else(May::everything)
+    }
+
+    fn actions_on(&self, id: u64, mut all: Vec<Entry>, cx: &Context<Self>) -> Vec<Entry> {
         let Some(item) = self.item(id) else {
             return Vec::new();
         };
-        let may = {
-            let store = self.copy.store.borrow();
-            let space = item.fields["project"]["id"].as_str().unwrap_or_default();
-            store.as_ref().and_then(|store| store.may(space).ok()?)
-        };
-        let may = may.unwrap_or_else(May::everything);
+        let may = self.may_with(&item);
         let assignee = Person::of(&item.fields["assignee"]);
         let is_mine = assignee.is_some_and(|it| it.id == self.me().id);
         let area = self.board_area.read(cx);
-        let mut all = entries();
+        let has_flags = area.names().is_some_and(|it| it.flag_field().is_some());
         all.retain(|entry| {
             (entry.shown)(&item, &may)
                 // Jira doesn't have it yet, so it has no key and no page.
                 && !(entry.group == Group::Share && is_new(id))
                 && match entry.name {
                     TO_ME => !is_mine,
+                    ADD_FLAG => has_flags && !area.is_flagged(id),
+                    REMOVE_FLAG => has_flags && area.is_flagged(id),
                     TO_TOP => area.place_at(id, End::Top).is_some(),
                     TO_BOTTOM => area.place_at(id, End::Bottom).is_some(),
                     _ => true,

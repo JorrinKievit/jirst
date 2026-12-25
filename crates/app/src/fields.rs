@@ -658,8 +658,8 @@ impl FieldEditor {
         editor
     }
 
-    /// Gives it the keyboard, and opens it in the panel.
-    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Gives it the keyboard, and opens its list.
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.control {
             Control::List { .. } => self.open_list(window, cx),
             Control::Line { input, .. } | Control::Day { input, .. } => {
@@ -1123,50 +1123,109 @@ impl FieldEditor {
         }
         let to = self.value(cx).ok()?;
         let from = self.was.clone();
-        let (field, name) = (self.field.id.clone(), self.field.name.clone());
         if let Some(board) = self.place.estimate_of.clone() {
             return Some(Change::Estimate {
                 board,
-                field,
+                field: self.field.id.clone(),
                 from: from.as_f64(),
                 to: to.as_f64(),
             });
         }
+        self.place.change(&self.field, from, to)
+    }
+}
+
+/// How several work items get a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    Set,
+    Add,
+    Remove,
+    Clear,
+}
+
+/// Lists in which people add and remove, next to replacing all of it.
+pub fn takes_more(kind: &FieldKind) -> bool {
+    matches!(
+        kind,
+        FieldKind::Labels
+            | FieldKind::Choices(_)
+            | FieldKind::Versions(_)
+            | FieldKind::Components(_)
+    )
+}
+
+impl FieldPlace {
+    /// The change that gives a field another value. Both are as Jira gives them.
+    fn change(&self, field: &FormField, from: Value, to: Value) -> Option<Change> {
+        let (id, name, kind) = (field.id.clone(), field.name.clone(), &field.kind);
         // So it takes the place of an assignment that was made in another way.
-        if field == "assignee" {
+        if id == "assignee" {
             let (from, to) = (Person::of(&from), Person::of(&to));
             return Some(Change::Assignee { from, to });
         }
-        let can = |act: &str| self.field.operations.iter().any(|it| it == act);
-        let is_items = matches!(
-            self.field.kind,
-            FieldKind::Labels
-                | FieldKind::Choices(_)
-                | FieldKind::Versions(_)
-                | FieldKind::Components(_)
-        );
-        if is_items && can("add") && can("remove") {
-            let kind = &self.field.kind;
-            let (old, new) = (self.place.picks(kind, &from), self.place.picks(kind, &to));
-            let without = |all: Vec<Pick>, others: &[Pick]| -> Vec<Value> {
-                let is_new = |it: &Pick| !others.iter().any(|other| other.id == it.id);
-                let all = all.into_iter().filter(is_new);
-                all.map(|it| it.value).collect()
-            };
+        let can = |act: &str| field.operations.iter().any(|it| it == act);
+        if takes_more(kind) && can("add") && can("remove") {
+            let (old, new) = (self.picks(kind, &from), self.picks(kind, &to));
+            let add = without(&new, &old);
+            let remove = without(&old, &new);
             return Some(Change::Items {
-                field,
+                field: id,
                 name,
-                add: without(new.clone(), &old),
-                remove: without(old, &new),
+                add,
+                remove,
             });
         }
         Some(Change::Field {
-            field,
+            field: id,
             name,
             from,
             to,
         })
     }
+
+    /// The change that a work item with the value `from` gets, when several get `value` in one
+    /// go. `None` when it is like that already.
+    pub fn change_how(
+        &self,
+        field: &FormField,
+        how: How,
+        from: Value,
+        value: &Value,
+    ) -> Option<Change> {
+        let (old, given) = (
+            self.picks(&field.kind, &from),
+            self.picks(&field.kind, value),
+        );
+        let to = match how {
+            How::Set => value.clone(),
+            How::Add => {
+                let mut all: Vec<Value> = old.iter().map(|it| it.value.clone()).collect();
+                all.extend(without(&given, &old));
+                Value::Array(all)
+            }
+            How::Remove => Value::Array(without(&old, &given)),
+            How::Clear if is_several(&field.kind) => json!([]),
+            How::Clear => Value::Null,
+        };
+        let change = self.change(field, from, to)?;
+        match &change {
+            Change::Items { add, remove, .. } if add.is_empty() && remove.is_empty() => None,
+            Change::Field { from, to, .. } if from == to => None,
+            Change::Assignee { from, to } => {
+                let id = |it: &Option<Person>| it.as_ref().map(|it| it.id.clone());
+                (id(from) != id(to)).then_some(change)
+            }
+            _ => Some(change),
+        }
+    }
+}
+
+/// The values of these that aren't among the others.
+fn without(all: &[Pick], others: &[Pick]) -> Vec<Value> {
+    let is_new = |it: &&Pick| !others.iter().any(|other| other.id == it.id);
+    let all = all.iter().filter(is_new);
+    all.map(|it| it.value.clone()).collect()
 }
 
 fn sentence(text: SharedString, role: Role, colour: Hsla) -> AnyElement {

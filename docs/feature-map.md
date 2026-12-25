@@ -60,7 +60,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F026 | Card covers | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-card-covers/) |
 | F027 | Days in column | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
 | F028 | Flag a work item | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/flag-an-issue/) |
-| F029 | Move several cards at once | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/change-the-status-of-multiple-issues/) |
+| F029 | Move several cards at once | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/change-the-status-of-multiple-issues/) |
 | F030 | Create a card on the board | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-edit-and-delete-work-items-on-the-board/) |
 | F031 | Stand-up mode | 3 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/run-a-standup-meeting-in-jira/) |
 | F032 | Create a board from a filter | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-board-based-on-filters/) |
@@ -98,7 +98,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F053 | Change work type or move to another space | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/move-multiple-issues/) |
 | F054 | Delete | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/delete-an-issue-with-your-keyboard/) |
 | F055 | Archive | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/archive-an-issue/) |
-| F056 | Edit several at once | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/edit-multiple-issues-at-the-same-time/) |
+| F056 | Edit several at once | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/edit-multiple-issues-at-the-same-time/) |
 | F057 | Estimate | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/estimate-an-issue/) |
 | F058 | Security level | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-change-a-work-items-security-level/) |
 | F059 | Classification | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/classify-an-issue/) |

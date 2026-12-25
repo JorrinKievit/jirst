@@ -161,6 +161,8 @@ pub enum CardState {
     Rest,
     /// Open in the work item panel.
     Open,
+    /// One of several that are selected, and not the last one.
+    Chosen,
     /// In the hand.
     Lifted,
 }
@@ -176,6 +178,7 @@ pub struct Card {
     is_focused: bool,
     is_expanded: bool,
     selected_subtask: Option<u64>,
+    chosen_subtasks: Vec<u64>,
     /// What someone has to look at.
     mark: Option<SharedString>,
     on_menu: Option<Act<Option<u64>>>,
@@ -184,6 +187,7 @@ pub struct Card {
     on_expand: Option<Act<ClickEvent>>,
     on_subtask: Option<Act<u64>>,
     grip: Option<Grip>,
+    is_held: bool,
 }
 
 type Lift = dyn Fn(Option<u64>, Point<Pixels>, &mut Window, &mut App) -> Entity<Carried>;
@@ -195,8 +199,8 @@ pub struct Grip {
     pub lift: Rc<Lift>,
     /// Where a sub-task was drawn.
     pub drawn: Rc<dyn Fn(u64, Bounds<Pixels>)>,
-    /// What is in the hand now.
-    pub held: Option<u64>,
+    /// Whether this one is in the hand now.
+    pub is_held: Rc<dyn Fn(u64) -> bool>,
 }
 
 /// The value of a drag. What is in the hand is in the board area.
@@ -210,6 +214,8 @@ pub struct Carried {
     pub is_expanded: bool,
     pub colour: Option<CardColour>,
     pub width: Pixels,
+    /// How many go along, this one included.
+    pub count: usize,
 }
 
 impl Render for Carried {
@@ -223,11 +229,33 @@ impl Render for Carried {
             let card = Card::new(content).state(CardState::Lifted);
             card.colour(self.colour).expanded(self.is_expanded)
         });
+        let roles = cx.roles();
+        let (count, radius) = (self.count, cx.theme().radius);
+        // The edge of a card below it says more than a second card would.
+        let below = (count > 1).then(|| {
+            let below = div().absolute().top_1().left_1().right(px(-4.));
+            let below = below.bottom(px(-4.)).rounded(radius).bg(roles.raised);
+            below.shadow(lifted_shadow(cx))
+        });
+        let number = (count > 1).then(|| {
+            let number = h_flex().absolute().top(px(-8.)).right(px(-8.));
+            let number = number.h_6().min_w_6().px_1p5().justify_center();
+            number
+                .rounded_full()
+                .bg(roles.accent)
+                .text_color(roles.on_accent)
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(crate::shell::thousands(count as u64))
+        });
         // GPUI draws this outside the window's own view, so it doesn't inherit the colour.
         div()
+            .relative()
             .w(self.width)
-            .text_color(cx.roles().text)
-            .children(card)
+            .text_color(roles.text)
+            .children(below)
+            .children(card.map(|card| div().relative().child(card)))
+            .children(number)
     }
 }
 
@@ -240,6 +268,7 @@ impl Card {
             is_focused: false,
             is_expanded: false,
             selected_subtask: None,
+            chosen_subtasks: Vec::new(),
             mark: None,
             on_menu: None,
             colour: None,
@@ -247,11 +276,13 @@ impl Card {
             on_expand: None,
             on_subtask: None,
             grip: None,
+            is_held: false,
         }
     }
 
     /// Lets people drag the card and the sub-tasks in it.
-    pub fn grip(mut self, grip: Grip) -> Card {
+    pub fn grip(mut self, grip: Grip, card: u64) -> Card {
+        self.is_held = (grip.is_held)(card);
         self.grip = Some(grip);
         self
     }
@@ -276,6 +307,12 @@ impl Card {
     /// The one that is open in the work item panel, if it is in this card.
     pub fn selected_subtask(mut self, id: Option<u64>) -> Card {
         self.selected_subtask = id;
+        self
+    }
+
+    /// Those that are selected, when several work items are.
+    pub fn chosen_subtasks(mut self, ids: Vec<u64>) -> Card {
+        self.chosen_subtasks = ids;
         self
     }
 
@@ -321,6 +358,7 @@ fn subtasks(
     all: Vec<Subtask>,
     is_expanded: bool,
     selected: Option<u64>,
+    chosen: Vec<u64>,
     (is_current, has_ring): (bool, bool),
     on_expand: Option<Act<ClickEvent>>,
     on_subtask: Option<Act<u64>>,
@@ -353,7 +391,8 @@ fn subtasks(
         });
     let rows = all.into_iter().filter(|_| is_expanded);
     let rows = rows.map(|subtask| SubtaskRow {
-        is_selected: selected == Some(subtask.id),
+        is_selected: selected == Some(subtask.id) || chosen.contains(&subtask.id),
+        is_last: selected == Some(subtask.id),
         has_ring: has_ring && selected == Some(subtask.id),
         subtask,
         is_current,
@@ -378,6 +417,8 @@ fn subtasks(
 struct SubtaskRow {
     subtask: Subtask,
     is_selected: bool,
+    /// Of several that are selected.
+    is_last: bool,
     /// Whether the keyboard is on the board, with this one selected.
     has_ring: bool,
     /// Whether it is in the card that the keyboard is on.
@@ -428,7 +469,7 @@ impl RenderOnce for SubtaskRow {
             .aria_description(if subtask.is_done { "Done" } else { "" })
             .aria_selected(self.is_selected)
             // As on a card. GPUI doesn't allow it on what has the focus itself.
-            .when(self.is_selected && !has_focus, |row| {
+            .when(self.is_last && !has_focus, |row| {
                 row.aria_active_descendant()
             })
             .test_support()
@@ -471,7 +512,7 @@ impl RenderOnce for SubtaskRow {
                 row.on_click(move |_, window, cx| act(&subtask.id, window, cx))
             })
             .when_some(self.grip, |row, grip| {
-                let row = row.when(grip.held == Some(subtask.id), crate::theme::left_behind);
+                let row = row.when((grip.is_held)(subtask.id), crate::theme::left_behind);
                 row.on_drag(InHand, move |_, at, window, cx| {
                     (grip.lift)(Some(subtask.id), at, window, cx)
                 })
@@ -507,20 +548,26 @@ impl RenderOnce for Card {
         // A sub-task that is open but not in view marks its parent.
         let mut has_selected = all_subtasks.iter().map(|it| Some(it.id));
         let has_selected = has_selected.any(|id| id == self.selected_subtask);
+        let has_chosen = !self.chosen_subtasks.is_empty();
         let state = match self.state {
-            CardState::Rest if has_selected && !self.is_expanded => CardState::Open,
+            CardState::Rest | CardState::Chosen if has_selected && !self.is_expanded => {
+                CardState::Open
+            }
+            CardState::Rest if has_chosen && !self.is_expanded => CardState::Chosen,
             state => state,
         };
         // The keyboard is on the sub-task when you see it, and else on its card.
         let is_on_subtask = has_selected && self.is_expanded;
         let shadow = match state {
+            // It would show through a faded card.
+            CardState::Open | CardState::Chosen if self.is_held => Vec::new(),
             _ if self.is_focused && !is_on_subtask => vec![ring(roles.accent_text, 2.)],
             CardState::Rest => raised_shadow(cx),
-            CardState::Open => vec![ring(roles.accent_text, 1.)],
+            CardState::Open | CardState::Chosen => vec![ring(roles.accent_text, 1.)],
             CardState::Lifted => lifted_shadow(cx),
         };
         let background = match state {
-            CardState::Open => roles.selected,
+            CardState::Open | CardState::Chosen => roles.selected,
             _ => roles.raised,
         };
         let who = assignee.clone().unwrap_or("Unassigned".into());
@@ -555,7 +602,7 @@ impl RenderOnce for Card {
             .role(Role::ListItem)
             .aria_label(label)
             .aria_description(description.join(", "))
-            .aria_selected(state == CardState::Open)
+            .aria_selected(matches!(state, CardState::Open | CardState::Chosen))
             // For screen readers the keyboard is on this card, while it is on the board.
             .when(state == CardState::Open, |card| {
                 card.aria_active_descendant()
@@ -593,10 +640,12 @@ impl RenderOnce for Card {
             .when(!all_subtasks.is_empty(), |card| {
                 let (expand, open) = (self.on_expand, self.on_subtask);
                 let (is_expanded, selected) = (self.is_expanded, self.selected_subtask);
+                let chosen = self.chosen_subtasks;
                 card.child(subtasks(
                     all_subtasks,
                     is_expanded,
                     selected,
+                    chosen,
                     (
                         has_selected || state == CardState::Open,
                         self.is_focused && is_on_subtask,
@@ -666,7 +715,7 @@ impl RenderOnce for Card {
                     .right_1()
                     .rounded(cx.theme().radius_tokens().sm)
                     .bg(match state {
-                        CardState::Open => roles.selected,
+                        CardState::Open | CardState::Chosen => roles.selected,
                         _ => roles.raised_hover,
                     })
                     // The card would take this click too.

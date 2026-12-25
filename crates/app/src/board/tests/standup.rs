@@ -268,11 +268,9 @@ fn done(cx: &mut TestAppContext) {
     area.update(app.cx, |area, cx| area.select(Some(1), cx));
     app.window(|window, cx| area.read(cx).focus.clone().focus(window, cx));
     press(&mut app, "n");
-    app.cx
-        .read(|cx| assert_eq!(area.read(cx).selected(), Some(2)));
+    app.cx.read(|cx| assert_eq!(area.read(cx).selected(), [2]));
     press(&mut app, "p");
-    app.cx
-        .read(|cx| assert_eq!(area.read(cx).selected(), Some(1)));
+    app.cx.read(|cx| assert_eq!(area.read(cx).selected(), [1]));
     assert_eq!(names(&mut app), ["Ann", "Bo*", "Cy*", "Unassigned*"]);
 }
 
@@ -460,5 +458,5 @@ fn full_screen(cx: &mut TestAppContext) {
 
 fn area_selected(app: &mut TestApp) -> Option<u64> {
     let area = area(app);
-    app.cx.read(|cx| area.read(cx).selected())
+    app.cx.read(|cx| area.read(cx).selected().last().copied())
 }

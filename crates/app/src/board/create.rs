@@ -366,7 +366,7 @@ impl BoardArea {
         let muted = cx.roles().text_muted;
         let lane = self.board().and_then(|it| it.lanes.get(lane));
         // With the keyboard, the lane of the selected card shows them all.
-        let selected = self.open.as_ref().and_then(|open| open.selected);
+        let selected = self.open.as_ref().and_then(|open| open.selection.last());
         let is_here = |card: &Card| {
             let mut below = card.subtasks.iter();
             Some(card.id) == selected || below.any(|it| Some(*it) == selected)
@@ -790,7 +790,7 @@ impl Shell {
             fields.insert("summary".into(), json!(summary));
         }
         let place = spot.before.and_then(|next| {
-            let change = area.rank_change(0, edits::Place::Before(next))?;
+            let (_, change) = area.rank_changes(&[0], edits::Place::Before(next)).pop()?;
             Some(Step {
                 item: 0,
                 change,

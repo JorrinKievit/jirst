@@ -1,6 +1,6 @@
 //! Moving over the board with the keyboard.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, iter};
 
 use gpui_kit::{Context, ListOffset, ListState, Pixels, Window, px};
 use jirst_core::board::{self, Board, Swimlanes};
@@ -99,10 +99,56 @@ fn knows_place(list: &ListState, row: usize) -> bool {
 }
 
 impl Open {
-    /// What stays selected when this board comes.
-    pub(super) fn selected_on(&self, board: &Board) -> Option<u64> {
+    /// What stays selected when this board comes. `cards` is everything on it.
+    pub(super) fn follow_selection(&mut self, board: &Board, cards: &[u64]) {
+        if self.selection.is_several() {
+            let cards: HashSet<u64> = cards.iter().copied().collect();
+            let last = self.selection.last();
+            self.selection.keep(|id| cards.contains(&id));
+            if !self.selection.ids().is_empty() {
+                return;
+            }
+            self.selection.only(last);
+        }
+        let now = self.selection.last();
         let shows = |it: &Place| self.shows(board, *it);
-        selected_after(self.board.as_ref(), board, self.selected?, shows)
+        let next = now.and_then(|id| selected_after(self.board.as_ref(), board, id, shows));
+        if next != now {
+            self.selection.only(next);
+        }
+    }
+
+    /// The cards of the column that this one is in, from top to bottom. A sub-task that shows in
+    /// a card is among its siblings.
+    pub(super) fn order_around(&self, card: u64) -> Vec<u64> {
+        let Some(board) = &self.board else {
+            return Vec::new();
+        };
+        let Some(place) = place_of(board, card) else {
+            return Vec::new();
+        };
+        let own = &cell(board, place.lane, place.column)[place.at];
+        if own.id != card {
+            return own.subtasks.clone();
+        }
+        let places = self.places(board, place.column);
+        let id = |it: Place| cell(board, it.lane, it.column)[it.at].id;
+        places.map(id).collect()
+    }
+
+    /// Everything that is selected, as it is on the board: by column, and from top to bottom.
+    pub(super) fn selected_in_order(&self) -> Vec<u64> {
+        let selected: HashSet<u64> = self.selection.ids().iter().copied().collect();
+        let Some(board) = &self.board else {
+            return Vec::new();
+        };
+        let places = (0..board.columns.len()).flat_map(|column| column_places(board, column));
+        let cards = places.map(|it| &cell(board, it.lane, it.column)[it.at]);
+        let all = cards.flat_map(|card| iter::once(card.id).chain(card.subtasks.iter().copied()));
+        // A work item can be in two swimlanes.
+        let mut seen = HashSet::new();
+        all.filter(|id| selected.contains(id) && seen.insert(*id))
+            .collect()
     }
 
     fn is_collapsed(&self, board: &Board, column: usize) -> bool {
@@ -123,14 +169,14 @@ impl Open {
     /// The selected card, unless its column or lane is collapsed.
     fn selected_place(&self) -> Option<Place> {
         let board = self.board.as_ref()?;
-        let place = place_of(board, self.selected?)?;
+        let place = place_of(board, self.selection.last()?)?;
         self.shows(board, place).then_some(place)
     }
 
     /// The card that a key goes to. `None` when there is none in that direction.
     fn target(&self, step: Step) -> Option<Place> {
         let board = self.board.as_ref()?;
-        let was = self.selected.and_then(|id| place_of(board, id));
+        let was = self.selection.last().and_then(|id| place_of(board, id));
         let Some(was) = was else {
             return (0..board.columns.len()).find_map(|column| self.places(board, column).next());
         };
@@ -299,6 +345,12 @@ impl Open {
 }
 
 impl BoardArea {
+    /// Everything that is selected, as it is on the board.
+    pub fn selected_in_order(&self) -> Vec<u64> {
+        let open = self.open.as_ref();
+        open.map(Open::selected_in_order).unwrap_or_default()
+    }
+
     /// Whether the selected card is somewhere on screen or a scroll away.
     pub(super) fn shows_selected(&self) -> bool {
         let open = self.open.as_ref();
@@ -316,7 +368,24 @@ impl BoardArea {
         }
         // At the end it stays where it is, but someone may have scrolled away.
         if let Some(place) = open.target(step) {
-            open.selected = Some(cell(board, place.lane, place.column)[place.at].id);
+            let id = cell(board, place.lane, place.column)[place.at].id;
+            open.selection.only(Some(id));
+        }
+        self.focus.focus(window, cx);
+        self.reveal_selected(cx);
+    }
+
+    /// Selects the next card too, or takes the last one out again on the way back.
+    pub fn step_more(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if open.selection.last().is_none() {
+            return self.step(step, window, cx);
+        }
+        if let Some(board) = &open.board
+            && let Some(place) = open.target(step)
+        {
+            let id = cell(board, place.lane, place.column)[place.at].id;
+            self.select_more(id, true, cx);
         }
         self.focus.focus(window, cx);
         self.reveal_selected(cx);
@@ -382,6 +451,15 @@ impl BoardArea {
     /// Whether "View settings" is open.
     pub fn has_panel(&self) -> bool {
         self.panel.is_some()
+    }
+
+    /// Back to one work item, the one that the panel shows. Or to none.
+    pub fn select_less(&mut self, keeps_last: bool, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open {
+            let last = open.selection.last().filter(|_| keeps_last);
+            open.selection.only(last);
+            cx.notify();
+        }
     }
 
     /// Closes the panel, or takes the selection away.

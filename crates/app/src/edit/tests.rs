@@ -1,6 +1,7 @@
 mod comment;
 mod drag;
 mod link;
+mod many;
 
 use std::{collections::VecDeque, sync::Mutex};
 
@@ -40,6 +41,7 @@ type Creatable = (Named, Vec<FormField>, Vec<StatusRef>);
 pub(crate) struct Fake {
     pub moves: Mutex<Option<Vec<Transition>>>,
     pub form: Mutex<Option<Vec<FormField>>>,
+    pub edit_form: Mutex<Option<Vec<FormField>>>,
     pub people: Mutex<Vec<Person>>,
     /// The texts that people were looked for with.
     pub asked: Mutex<Vec<String>>,
@@ -65,7 +67,9 @@ impl Questions for Fake {
         self.form.lock().unwrap().clone().ok_or(ApiError::Offline)
     }
     fn edit_form(&self, _: u64) -> Answer<Vec<FormField>> {
-        self.form.lock().unwrap().clone().ok_or(ApiError::Offline)
+        let form = self.edit_form.lock().unwrap().clone();
+        let form = form.or_else(|| self.form.lock().unwrap().clone());
+        form.ok_or(ApiError::Offline)
     }
     fn web_links(&self, _: u64) -> Answer<Vec<WebLink>> {
         self.web_links
@@ -673,9 +677,9 @@ fn keys_for_the_selected_card(cx: &mut TestAppContext) {
     // The selection follows the card, and the keyboard is on the board again.
     assert_eq!(cards(&mut app)[DOING], [1, 3]);
     let area = area(&mut app);
-    assert_eq!(app.cx.read(|cx| area.read(cx).selected()), Some(1));
+    assert_eq!(app.cx.read(|cx| area.read(cx).current()), Some(1));
     press(&mut app, "j");
-    assert_eq!(app.cx.read(|cx| area.read(cx).selected()), Some(3));
+    assert_eq!(app.cx.read(|cx| area.read(cx).current()), Some(3));
 }
 
 #[gpui_kit::test]
@@ -754,7 +758,7 @@ fn refused(cx: &mut TestAppContext) {
     app.wait(std::time::Duration::from_secs(60));
     app.click("open-item");
     let area = area(&mut app);
-    assert_eq!(app.cx.read(|cx| area.read(cx).selected()), Some(1));
+    assert_eq!(app.cx.read(|cx| area.read(cx).current()), Some(1));
     assert!(has_label(&mut app, "Work item AB-1"));
     app.wait(std::time::Duration::from_secs(1));
     assert!(!is_on_screen(&mut app, "open-item"));

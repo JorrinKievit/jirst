@@ -28,10 +28,10 @@ use jirst_core::{
 };
 use serde_json::Value;
 
-use super::{What, older_change};
+use super::{What, many, older_change};
 use crate::{
     board::card::{link_to, shown_key},
-    shell::{Shell, Status, ago},
+    shell::{Shell, Status, ago, thousands},
     theme::ActiveRoles,
     ui::{clamped, name},
 };
@@ -241,15 +241,19 @@ pub(super) fn acts(edit: &Edit, now: DateTime<Utc>) -> Vec<Act> {
 }
 
 /// Such as "3 edits pending, 1 needs you". `None` when there is nothing to say.
-fn summary(edits: &[Edit], now: DateTime<Utc>) -> Option<String> {
+/// `saving` takes the place of the number, while several are on their way together.
+fn summary(edits: &[Edit], saving: Option<String>, now: DateTime<Utc>) -> Option<String> {
     let need = edits.iter().filter(|it| trouble(it).is_some()).count();
     // Also when the clock went back.
     let is_late = |edit: &&Edit| trouble(edit).is_some() || (now - edit.made).abs() >= SOON;
     let mut text = match edits.iter().filter(is_late).count() {
         0 => return None,
         1 => "1 edit pending".to_string(),
-        count => format!("{count} edits pending"),
+        count => format!("{} edits pending", thousands(count as u64)),
     };
+    if let Some(saving) = saving {
+        text = saving;
+    }
     match need {
         0 => {}
         1 => text += ", 1 needs you",
@@ -337,10 +341,12 @@ impl Shell {
             .filter(|it| !were.contains(&it.id))
         {
             // The one it waited for has a message of its own.
-            if !edit.after.iter().any(|id| are.contains(id)) {
+            if !self.is_in_batch(edit) && !edit.after.iter().any(|id| are.contains(id)) {
                 self.say_refused(edit, cx);
             }
         }
+        self.close_some_refused(cx);
+        self.follow_batches(is_first, cx);
         let marks = self.marks();
         self.board_area
             .update(cx, |area, cx| area.set_marks(marks, cx));
@@ -348,7 +354,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn say_refused(&self, edit: &Edit, cx: &Context<Self>) {
+    pub(super) fn say_refused(&self, edit: &Edit, cx: &Context<Self>) {
         let EditState::Refused { reason } = &edit.state else {
             return;
         };
@@ -396,7 +402,10 @@ impl Shell {
 
     /// Whether the status bar has to be drawn again.
     pub(crate) fn refresh_pending(&mut self) -> bool {
-        let text = summary(&self.editing.edits, Utc::now());
+        let is_connected = !matches!(self.status, Status::Offline | Status::SignInNeeded);
+        let edits = &self.editing.edits;
+        let saving = is_connected.then(|| many::saving(edits, &self.editing.batches));
+        let text = summary(edits, saving.flatten(), Utc::now());
         let changed = text != self.editing.pending_text;
         self.editing.pending_text = text;
         // The times in the list move on.
@@ -438,15 +447,10 @@ impl Shell {
     }
 
     pub(super) fn pending_list(&self, _: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let edits = &self.editing.edits;
-        if edits.is_empty() {
+        if self.editing.edits.is_empty() {
             return super::note("Everything is saved in Jira", cx);
         }
-        let rows: Vec<_> = edits
-            .iter()
-            .enumerate()
-            .map(|(at, edit)| self.pending_row(at, edit, false, cx))
-            .collect();
+        let rows = self.pending_rows(cx);
         let list = v_flex()
             .id("pending-list")
             .role(Role::List)
@@ -481,7 +485,7 @@ impl Shell {
     }
 
     /// `in_panel` when it is clear which work item it is about.
-    fn pending_row(
+    pub(super) fn pending_row(
         &self,
         at: usize,
         edit: &Edit,
@@ -662,7 +666,7 @@ impl Shell {
     }
 
     /// The button that was pressed goes away, and the keyboard would go with it.
-    fn keep_in_list(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn keep_in_list(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = &self.editing.floating {
             open.what.focus(window, cx);
         }

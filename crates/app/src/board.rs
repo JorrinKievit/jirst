@@ -6,6 +6,7 @@ mod drag;
 mod filters;
 mod lanes;
 mod moves;
+pub mod selection;
 mod standup;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -25,9 +26,10 @@ use std::{
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, IntoElement, ListAlignment, ListOffset, ListState, MouseButton, Pixels,
-    Render, Role, ScrollHandle, SharedString, Stateful, Subscription, Task, Window,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, IntoElement, ListAlignment, ListOffset, ListState,
+    Modifiers, MouseButton, Pixels, Render, Role, ScrollHandle, SharedString, Stateful,
+    Subscription, Task, Window,
     assets::IconName,
     base::TestSupportExt,
     canvas,
@@ -67,9 +69,10 @@ use crate::{
 };
 use card::{Card, CardState, InHand};
 pub use create::NewCard;
-pub use drag::{End, FASTEST, pull};
+pub use drag::{End, FASTEST, cannot_go, pull};
 pub use filters::full_screen_label;
 pub use moves::Step;
+use selection::Selection;
 pub use standup::{WIDTH as STANDUP, standup_label};
 
 /// Changes come in bursts, and a large board takes a while to work out.
@@ -88,6 +91,8 @@ const NARROWEST: f32 = 240.;
 pub enum BoardEvent {
     /// Someone chose this work item, which can be a sub-task in a card.
     Selected(u64),
+    /// More or fewer cards are selected now, and the last one can be another.
+    Extended,
     /// What sync has to keep fresh from now on.
     Watch(Option<OpenBoard>),
     /// The work items on the board, in its order. Sync keeps their moves.
@@ -96,6 +101,8 @@ pub enum BoardEvent {
     Menu(u64),
     /// Where can this work item go? [`BoardArea::know_moves`] takes the answer.
     AskMoves(u64),
+    /// The same for the other cards in the hand.
+    AskAllMoves(Vec<u64>),
     /// Someone gave a work item another status, another place or both.
     Dropped {
         item: u64,
@@ -104,6 +111,14 @@ pub enum BoardEvent {
     },
     /// Someone makes a work item in a column.
     Create(NewCard),
+    /// The same for several, in their order on the board. The place is for the first one, and the
+    /// others that can have it come after that.
+    DroppedSeveral {
+        moves: Vec<(u64, Option<Transition>)>,
+        /// Those that get a place.
+        ranked: Vec<u64>,
+        place: Option<edits::Place>,
+    },
     /// Something to know about a drop.
     Say(String),
     /// The same, and the card can't stay in the hand.
@@ -286,7 +301,7 @@ struct Open {
     cards: Option<Vec<u64>>,
     /// Why the last refresh failed.
     failed: Option<String>,
-    selected: Option<u64>,
+    selection: Selection,
     /// Cards that show their sub-tasks.
     expanded: HashSet<u64>,
     /// Until it is drawn for the first time.
@@ -519,7 +534,7 @@ impl BoardArea {
                 watched: None,
                 cards: None,
                 failed: None,
-                selected: None,
+                selection: Selection::default(),
                 expanded: HashSet::new(),
                 opened: Some(Instant::now()),
                 adding: None,
@@ -601,15 +616,61 @@ impl BoardArea {
     /// Marks a card, or a sub-task in one.
     pub fn select(&mut self, card: Option<u64>, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
-        open.selected = card;
+        open.selection.only(card);
         if let Some(id) = card {
             cx.emit(BoardEvent::Selected(id));
         }
         cx.notify();
     }
 
-    pub fn selected(&self) -> Option<u64> {
-        self.open.as_ref()?.selected
+    /// Adds a card to what is selected or takes it out, or selects everything up to it.
+    pub(crate) fn select_more(&mut self, card: u64, up_to: bool, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let fits = match up_to {
+            true => {
+                let order = open.order_around(card);
+                open.selection.extend(&order, card)
+            }
+            false => open.selection.flip(card),
+        };
+        if !fits {
+            cx.emit(BoardEvent::Say(selection::TOO_MANY.into()));
+        }
+        cx.emit(BoardEvent::Extended);
+        cx.notify();
+    }
+
+    /// A click on a card, or on a sub-task in one.
+    fn click_card(&mut self, card: u64, with: Modifiers, cx: &mut Context<Self>) {
+        match with.shift || with.secondary(cx) {
+            true => self.select_more(card, with.shift, cx),
+            false => self.select(Some(card), cx),
+        }
+    }
+
+    /// With `JIRST_TIMING=1`, prints how long after this moment the board is drawn.
+    pub fn time_since(&mut self, start: Instant) {
+        if let Some(open) = &mut self.open {
+            open.opened = Some(start);
+        }
+    }
+
+    /// Everything that is selected. The last one is where someone is.
+    pub fn selected(&self) -> &[u64] {
+        self.open.as_ref().map_or(&[], |open| open.selection.ids())
+    }
+
+    /// Where someone is: the last one that they selected.
+    pub fn current(&self) -> Option<u64> {
+        self.open.as_ref()?.selection.last()
+    }
+
+    /// Whether this work item has the flag that everyone sees.
+    pub fn is_flagged(&self, item: u64) -> bool {
+        let field = self.names.as_ref().and_then(Names::flag_field);
+        let item = self.index.as_ref().and_then(|index| index.item(item));
+        let flag = item.zip(field).and_then(|(item, field)| item.get(field));
+        matches!(flag, Some(Fact::Items(_)))
     }
 
     /// Where the selected card is. `None` when it isn't on the screen.
@@ -633,17 +694,29 @@ impl BoardArea {
         change: Option<&Change>,
         cx: &mut Context<Self>,
     ) {
-        match change {
-            Some(Change::Status { .. }) => _ = self.moved(item),
-            Some(Change::Rank { .. }) => self.ranked(item),
-            Some(Change::OnBoard { board, .. }) => {
-                if let Some(open) = self.open.as_mut().filter(|open| open.id == *board) {
-                    open.is_stale = true;
+        self.show_all_changes(change.map(|change| (item, change)), key, cx);
+    }
+
+    /// The same for several, with the keys of all of them.
+    pub fn show_all_changes<'a>(
+        &mut self,
+        changes: impl IntoIterator<Item = (u64, &'a Change)>,
+        keys: impl IntoIterator<Item = String>,
+        cx: &mut Context<Self>,
+    ) {
+        for (item, change) in changes {
+            match change {
+                Change::Status { .. } => _ = self.moved(item),
+                Change::Rank { .. } => self.ranked(item),
+                Change::OnBoard { board, .. } => {
+                    if let Some(open) = self.open.as_mut().filter(|open| open.id == *board) {
+                        open.is_stale = true;
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
-        self.changed.extend(key);
+        self.changed.extend(keys);
         self.refresh(cx);
     }
 
@@ -669,9 +742,7 @@ impl BoardArea {
     /// Jira gave a new work item its real id and key, and what someone does with it goes on.
     pub fn is_real(&mut self, was: u64, id: u64, key: &str, cx: &mut Context<Self>) {
         for open in self.open.iter_mut().chain(&mut self.kept) {
-            if open.selected == Some(was) {
-                open.selected = Some(id);
-            }
+            open.selection.is_real(was, id);
             if open.expanded.remove(&was) {
                 open.expanded.insert(id);
             }
@@ -718,30 +789,45 @@ impl BoardArea {
         is_here.then(|| (open.id.clone(), field))
     }
 
-    /// The change that gives a work item a place in the order of the board.
-    pub fn rank_change(&self, item: u64, place: edits::Place) -> Option<Change> {
-        let field = self.open.as_ref()?.settings.as_ref()?.rank_field.clone();
+    /// The changes that give work items a place in the order of the board, one after the other.
+    pub fn rank_changes(&self, items: &[u64], place: edits::Place) -> Vec<(u64, Change)> {
+        self.ranks_at(items, place).unwrap_or_default()
+    }
+
+    fn ranks_at(&self, items: &[u64], place: edits::Place) -> Option<Vec<(u64, Change)>> {
+        let field = &self.open.as_ref()?.settings.as_ref()?.rank_field;
         let index = self.index.as_ref()?;
-        let rank = |it: &Facts| match it.get(&field) {
+        let rank = |it: &Facts| match it.get(field) {
             Some(Fact::Text(rank)) => Some(rank.to_string()),
             _ => None,
         };
         let (edits::Place::Before(next) | edits::Place::After(next)) = place;
         let next = rank(index.item(next)?)?;
-        let others = index.iter().filter(|it| it.id != item).filter_map(rank);
-        let shown = match place {
-            edits::Place::Before(_) => {
-                rank::between(others.filter(|it| *it < next).max().as_deref(), Some(&next))
-            }
+        let moving: HashSet<u64> = items.iter().copied().collect();
+        let others = index.iter().filter(|it| !moving.contains(&it.id));
+        let others = others.filter_map(rank);
+        let (mut above, below) = match place {
+            edits::Place::Before(_) => (others.filter(|it| *it < next).max(), Some(next)),
             edits::Place::After(_) => {
-                rank::between(Some(&next), others.filter(|it| *it > next).min().as_deref())
+                let below = others.filter(|it| *it > next).min();
+                (Some(next), below)
             }
         };
-        Some(Change::Rank {
-            field,
-            place,
-            shown,
-        })
+        let mut place = place;
+        let changes = items.iter().map(|item| {
+            let shown = rank::between(above.as_deref(), below.as_deref());
+            above = Some(shown.clone());
+            let field = field.clone();
+            let change = Change::Rank {
+                field,
+                place,
+                shown,
+            };
+            // That way they go to Jira in one request.
+            place = edits::Place::After(*item);
+            (*item, change)
+        });
+        Some(changes.collect())
     }
 
     pub fn on_sync(&mut self, event: &SyncEvent, cx: &mut Context<Self>) {
@@ -889,13 +975,13 @@ impl BoardArea {
                 column.show(cards);
             }
             open.lanes.show(open.board.as_ref(), &board, &open.view);
-            open.selected = open.selected_on(&board);
             let cells = board
                 .lanes
                 .iter()
                 .flat_map(|lane| lane.cells.iter().flatten());
             let subtasks = cells.clone().flat_map(|card| card.subtasks.iter().copied());
             let cards: Vec<u64> = cells.clone().map(|card| card.id).chain(subtasks).collect();
+            open.follow_selection(&board, &cards);
             if open.cards.as_ref() != Some(&cards) {
                 cx.emit(BoardEvent::Cards(cards.clone()));
                 open.cards = Some(cards);
@@ -1504,12 +1590,16 @@ impl BoardArea {
             return div().into_any_element();
         };
         let id = card.id;
-        let is_selected = open.selected == Some(id)
-            || open.selected.is_some_and(|it| card.subtasks.contains(&it));
-        let state = match open.selected == Some(id) {
-            true => CardState::Open,
+        let current = open.selection.last();
+        let is_selected =
+            current == Some(id) || current.is_some_and(|it| card.subtasks.contains(&it));
+        let state = match open.selection.has(id) {
+            _ if current == Some(id) => CardState::Open,
+            true => CardState::Chosen,
             false => CardState::Rest,
         };
+        let chosen = card.subtasks.iter().filter(|it| open.selection.has(**it));
+        let chosen: Vec<u64> = chosen.copied().collect();
         let mut in_card = iter::once(&id).chain(&card.subtasks);
         let mark = in_card.find_map(|it| Some((*it, self.marks.get(it)?.clone())));
         // One of a sub-task shows here too, and says whose it is.
@@ -1525,12 +1615,15 @@ impl BoardArea {
             .on_menu(cx.listener(move |_, subtask: &Option<u64>, _, cx| {
                 cx.emit(BoardEvent::Menu(subtask.unwrap_or(id)));
             }))
-            .grip(self.grip(id, cx))
+            .grip(self.grip(id, cx), id)
             .focused(is_selected && self.has_ring)
             .colour(card.colour)
             .expanded(open.expanded.contains(&id))
-            .selected_subtask(open.selected)
-            .on_click(cx.listener(move |this, _, _, cx| this.select(Some(id), cx)))
+            .selected_subtask(current)
+            .chosen_subtasks(chosen)
+            .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                this.click_card(id, click.modifiers(), cx);
+            }))
             .on_expand(cx.listener(move |this, _, _, cx| {
                 if let Some(open) = &mut this.open
                     && !open.expanded.remove(&id)
@@ -1540,7 +1633,7 @@ impl BoardArea {
                 cx.notify();
             }))
             .on_subtask(cx.listener(|this, id, window, cx| {
-                this.select(Some(*id), cx);
+                this.click_card(*id, window.modifiers(), cx);
                 this.focus.focus(window, cx);
             }));
         let bounds = is_selected.then(|| self.selected_bounds.clone());

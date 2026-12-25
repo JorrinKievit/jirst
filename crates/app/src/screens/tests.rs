@@ -188,7 +188,7 @@ fn tabs_by_keyboard(cx: &mut TestAppContext) {
     press(&mut app, "right");
     assert!(is_focused(&mut app, "tab-made up"));
     let area = area(&mut app);
-    assert_eq!(app.cx.read(|cx| area.read(cx).selected()), None);
+    assert_eq!(app.cx.read(|cx| area.read(cx).current()), None);
     assert_eq!(here(&mut app), on_board("10"));
     press(&mut app, "enter");
     assert_eq!(here(&mut app), made_up("10 in 1"));
@@ -267,7 +267,7 @@ fn back_and_forward(cx: &mut TestAppContext) {
     assert_eq!(top(&mut app), was);
     let selected = |app: &mut TestApp| {
         let area = area(app);
-        app.cx.read(|cx| area.read(cx).selected())
+        app.cx.read(|cx| area.read(cx).current())
     };
     assert_eq!(selected(&mut app), Some(20));
     press(&mut app, "alt-right");

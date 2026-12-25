@@ -19,6 +19,8 @@ actions!(
     [
         NextCard,
         PreviousCard,
+        SelectNext,
+        SelectPrevious,
         NextColumn,
         PreviousColumn,
         ToggleSidebar,
@@ -213,6 +215,20 @@ pub fn shortcuts() -> &'static [Shortcut] {
             action: || Box::new(PreviousCard),
         },
         Shortcut {
+            name: "Select the next card too",
+            group: Board,
+            place: Place::Main,
+            keys: &["shift-j", "shift-down"],
+            action: || Box::new(SelectNext),
+        },
+        Shortcut {
+            name: "Select the previous card too",
+            group: Board,
+            place: Place::Main,
+            keys: &["shift-k", "shift-up"],
+            action: || Box::new(SelectPrevious),
+        },
+        Shortcut {
             name: "Open the selected work item",
             group: Board,
             place: Place::Main,
@@ -296,6 +312,7 @@ pub fn shortcuts() -> &'static [Shortcut] {
 /// Whether these keys start with a character that people also type. Those can be turned off.
 fn is_typed(keys: &str) -> bool {
     let first = keys.split(' ').next().unwrap_or_default();
+    let first = first.strip_prefix("shift-").unwrap_or(first);
     first.chars().count() == 1
 }
 

@@ -37,11 +37,11 @@ fn way_to(all: Vec<Transition>, to: &StatusRef) -> Option<Transition> {
     ends.min_by_key(|it| (it.to.id != to.id, it.has_form))
 }
 
-/// Waits until no card is in the hand, or only this one.
-async fn let_go(shell: &WeakEntity<Shell>, except: Option<u64>, cx: &mut AsyncApp) {
+/// Waits until no card is in the hand, or only one of these.
+pub(super) async fn let_go(shell: &WeakEntity<Shell>, except: &[u64], cx: &mut AsyncApp) {
     let is_other = |shell: &mut Shell, cx: &mut Context<Shell>| {
-        let held = shell.board_area.read(cx).in_hand();
-        held.is_some() && held != except
+        let area = shell.board_area.read(cx);
+        area.in_hand().is_some() && !except.iter().any(|item| area.is_held(*item))
     };
     while let Ok(true) = shell.update(cx, is_other) {
         let timer = cx.background_executor().timer(Duration::from_millis(100));
@@ -59,13 +59,13 @@ impl Shell {
         if let Some(known) = self.known_moves(item) {
             let known = self.with_way_back(item, known);
             let area = self.board_area.clone();
-            return area.update(cx, |area, cx| area.know_moves(item, Ok(known), cx));
+            return area.update(cx, |area, cx| area.know_moves(vec![(item, Ok(known))], cx));
         }
         let asking = self.ask_transitions(item, cx);
         cx.spawn(async move |this, cx| {
             let answer = asking.await;
             // The answer can open a form.
-            let_go(&this, Some(item), cx).await;
+            let_go(&this, &[item], cx).await;
             let answer = answer.map_err(|error| match error {
                 ApiError::Offline => UNKNOWN_OFFLINE.into(),
                 error => why(&error),
@@ -74,7 +74,7 @@ impl Shell {
                 // Its status can have changed since the question.
                 let answer = answer.map(|all| shell.with_way_back(item, all));
                 let area = shell.board_area.clone();
-                area.update(cx, |area, cx| area.know_moves(item, answer, cx));
+                area.update(cx, |area, cx| area.know_moves(vec![(item, answer)], cx));
             });
         })
         .detach();
@@ -82,7 +82,7 @@ impl Shell {
 
     /// With a move that takes an edit back, when the work item shows another status than Jira has.
     /// It has no id.
-    fn with_way_back(&self, item: u64, mut all: Vec<Transition>) -> Vec<Transition> {
+    pub(super) fn with_way_back(&self, item: u64, mut all: Vec<Transition>) -> Vec<Transition> {
         let shown = self.item(item).as_ref().and_then(status_of);
         if let Some((to, shown)) = self.status_in_jira(item).zip(shown)
             && to.id != shown.id
@@ -136,7 +136,7 @@ impl Shell {
         let questions = self.editing.questions.clone();
         cx.spawn(async move |this, cx| {
             // During a drag the board doesn't show this change yet.
-            let_go(&this, None, cx).await;
+            let_go(&this, &[], cx).await;
             let found = this.update(cx, |shell, cx| {
                 let parent = shell.board_area.read(cx).parent_to_finish(item)?;
                 Some((parent, shell.known_moves(parent)))
@@ -155,7 +155,7 @@ impl Shell {
                 }
             };
             let Some(way) = way_to(all, &to) else { return };
-            let_go(&this, None, cx).await;
+            let_go(&this, &[], cx).await;
             let _ = this.update(cx, |shell, cx| {
                 // It can have changed again by now.
                 if shell.board_area.read(cx).parent_to_finish(item) == Some(parent) {

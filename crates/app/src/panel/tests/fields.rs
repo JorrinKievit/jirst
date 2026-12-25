@@ -442,7 +442,7 @@ fn actions_go_by_permissions(cx: &mut TestAppContext) {
         .filter(|it| (it.shown)(&item, &nothing))
         .collect();
     let left: Vec<_> = left.iter().map(|it| it.name).collect();
-    assert_eq!(left, ["Copy link", "Copy key", "Open in browser"]);
+    assert_eq!(left, ["Watch", "Copy link", "Copy key", "Open in browser"]);
     // It is mine already.
     app.window(|_, cx| shell.update(cx, |shell, cx| shell.assign_to_me(1, cx)));
     let has_it = app.window(|_, cx| {

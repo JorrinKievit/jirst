@@ -7,12 +7,18 @@ pub(crate) mod comment;
 mod drop;
 mod form;
 mod link;
+pub(crate) mod many;
 mod pending;
 pub(crate) mod status;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+    sync::Arc,
+};
 
 use chrono::Utc;
 use gpui_kit::{
@@ -45,6 +51,7 @@ use crate::{
     board::card::{browse_url, shown_key},
     item_picker::ItemPicker,
     palette::Palette,
+    panel::menu::Entry,
     shell::Shell,
     shortcuts,
     theme::ActiveRoles,
@@ -52,6 +59,9 @@ use crate::{
 pub(crate) use assignee::{People, REST};
 pub(crate) use link::levels;
 pub(crate) use status::Moves;
+
+/// Something in a menu.
+type Act = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
 
 /// How wide the lists of statuses and people are.
 const LIST: Pixels = px(300.);
@@ -70,6 +80,16 @@ pub struct Editing {
     floating: Option<Floating>,
     /// Where the next thing opens, when that isn't at the pointer or a card.
     at: Option<Point<Pixels>>,
+    /// That place is a button at the bottom of the window.
+    is_above: bool,
+    /// Forms of moves that open after the one that is open now.
+    forms: VecDeque<form::Asked>,
+    /// One of those is open.
+    has_form: bool,
+    /// Changes of several work items at once, by the time at which they were made.
+    batches: HashMap<i64, many::Batch>,
+    /// The one in the list of pending edits that is open.
+    open_batch: Option<i64>,
     /// What the status bar says about them now.
     pending_text: Option<String>,
     /// The button in the status bar. The list opens above it.
@@ -80,6 +100,8 @@ pub struct Editing {
 struct Floating {
     what: What,
     at: Point<Pixels>,
+    /// It stands above that place, and not below it.
+    is_above: bool,
     /// Had the keyboard before, and gets it back.
     back: Option<FocusHandle>,
     _closing: Option<Subscription>,
@@ -123,6 +145,11 @@ impl Editing {
             is_read: false,
             floating: None,
             at: None,
+            is_above: false,
+            forms: VecDeque::new(),
+            has_form: false,
+            batches: HashMap::new(),
+            open_batch: None,
             pending_text: None,
             pending_button: Rc::default(),
         }
@@ -300,7 +327,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if transition.has_form {
-            return self.ask_form(item, transition, then, window, cx);
+            // One can be open for others, when Jira's answer about this one came late.
+            self.ask_later(item, transition, then);
+            return self.next_form(window, cx);
         }
         if let Some(change) = self.move_change(item, &transition, None)
             && self.edit(item, change, cx)
@@ -311,7 +340,8 @@ impl Shell {
 
     fn place(&mut self, item: u64, place: Option<Place>, cx: &mut Context<Self>) {
         let area = self.board_area.read(cx);
-        if let Some(change) = place.and_then(|place| area.rank_change(item, place)) {
+        let changes = place.map(|place| area.rank_changes(&[item], place));
+        for (item, change) in changes.into_iter().flatten() {
             self.edit(item, change, cx);
         }
     }
@@ -473,6 +503,22 @@ impl Shell {
         self.editing.at = None;
     }
 
+    /// The same above a button, for all of these work items.
+    fn choose_above(
+        &mut self,
+        button: Bounds<Pixels>,
+        choose: many::ActOnAll,
+        items: Vec<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing.at = Some(button.origin - point(px(0.), px(4.)));
+        self.editing.is_above = true;
+        choose(self, items, window, cx);
+        self.editing.at = None;
+        self.editing.is_above = false;
+    }
+
     /// For what has no window at hand, such as news from sync.
     fn in_window(&self, act: impl FnOnce(&mut Window, &mut App) + 'static, cx: &mut Context<Self>) {
         let window = self.window;
@@ -510,6 +556,9 @@ impl Shell {
 
     fn float(&mut self, what: What, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.spot(window, cx);
+        // What a menu opens comes in its place.
+        let was_above = self.editing.floating.as_ref().is_some_and(|it| it.is_above);
+        let is_above = self.editing.is_above || (was_above && self.editing.at.is_none());
         // What was open is replaced, so the keyboard goes back to where it was before that.
         let back = match self.editing.floating.take() {
             Some(open) => open.back,
@@ -536,6 +585,7 @@ impl Shell {
         self.editing.floating = Some(Floating {
             what,
             at,
+            is_above,
             back,
             _closing: closing,
         });
@@ -553,17 +603,68 @@ impl Shell {
         cx.notify();
     }
 
-    /// What someone can do with a card.
+    /// What someone can do with a card, or with everything that is selected when it is one of those.
     pub fn open_card_menu(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.board_area.read(cx).selected();
+        // The panel is about one work item.
+        let in_panel = self.panel.read(cx).focus.contains_focused(window, cx);
+        if selected.len() > 1 && selected.contains(&item) && self.editing.at.is_none() && !in_panel
+        {
+            let items = self.board_area.read(cx).selected_in_order();
+            return self.open_menu_of_several(items, window, cx);
+        }
         let Some(key) = self.item(item).map(|item| item.key) else {
             return;
         };
-        let shell = cx.weak_entity();
+        let actions = self.actions(item, cx).into_iter().map(|action| {
+            let run = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                (action.run)(shell, item, window, cx)
+            };
+            (action, Rc::new(run) as Act)
+        });
+        let actions = actions.collect();
         let needs_you = self.marks().contains_key(&item);
-        let (actions, has_shortcuts) = (self.actions(item, cx), self.has_shortcuts);
-        let key = shown_key(&key);
+        self.open_actions(
+            format!("Actions for {}", shown_key(&key)),
+            actions,
+            needs_you,
+            window,
+            cx,
+        );
+    }
+
+    fn open_menu_of_several(
+        &mut self,
+        items: Vec<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = format!("Actions for {}", many::work_items(items.len()));
+        let marks = self.marks();
+        let needs_you = items.iter().any(|item| marks.contains_key(item));
+        let actions = self.actions_of_several(&items, cx);
+        let actions = actions.into_iter().filter_map(|action| {
+            let (act, items) = (action.several?, items.clone());
+            let run = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                act(shell, items.clone(), window, cx)
+            };
+            Some((action, Rc::new(run) as Act))
+        });
+        let actions = actions.collect();
+        self.open_actions(label, actions, needs_you, window, cx);
+    }
+
+    fn open_actions(
+        &mut self,
+        label: String,
+        actions: Vec<(Entry, Act)>,
+        needs_you: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shell = cx.weak_entity();
+        let has_shortcuts = self.has_shortcuts;
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
-            type Act = fn(&mut Shell, u64, &mut Window, &mut Context<Shell>);
             let entry = |name: &'static str, keys: Option<&'static str>, act: Act| {
                 let shell = shell.clone();
                 let line = match keys {
@@ -579,26 +680,26 @@ impl Shell {
                     .accessibility_label(name),
                 };
                 line.on_click(move |_, window, cx| {
-                    let _ = shell.update(cx, |shell, cx| act(shell, item, window, cx));
+                    let _ = shell.update(cx, |shell, cx| act(shell, window, cx));
                 })
             };
-            let pending: Act = |shell, _, window, cx| shell.show_pending(window, cx);
-            let mut menu = menu
-                .accessibility_label(format!("Actions for {key}"))
-                .min_w(px(200.))
-                .when(needs_you, |menu| {
-                    menu.item(entry("Show pending edit", None, pending))
-                        .separator()
-                });
-            for (at, action) in actions.iter().enumerate() {
-                let is_next = at > 0 && actions[at - 1].group != action.group;
+            let pending: Act = Rc::new(|shell, window, cx| shell.show_pending(window, cx));
+            let mut menu =
+                menu.accessibility_label(label)
+                    .min_w(px(200.))
+                    .when(needs_you, |menu| {
+                        menu.item(entry("Show pending edit", None, pending))
+                            .separator()
+                    });
+            let mut before = None;
+            for (action, act) in actions {
+                let is_next = before
+                    .replace(action.group)
+                    .is_some_and(|it| it != action.group);
                 let keys = action.key.map(|key| key());
                 let keys = keys.and_then(|key| shortcuts::keys_of(&*key, has_shortcuts));
-                menu = menu.when(is_next, |menu| menu.separator()).item(entry(
-                    action.name,
-                    keys,
-                    action.run,
-                ));
+                let menu_so_far = menu.when(is_next, |menu| menu.separator());
+                menu = menu_so_far.item(entry(action.name, keys, act));
             }
             menu
         });
@@ -615,7 +716,10 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let mut corner = Anchor::TopLeft;
+        let mut corner = match open.is_above {
+            true => Anchor::BottomLeft,
+            false => Anchor::TopLeft,
+        };
         let mut at = open.at;
         let wide = |menu: AnyElement| div().w(LIST).child(menu).into_any_element();
         let (label, content) = match &open.what {
@@ -623,7 +727,10 @@ impl Shell {
             What::Card(menu) => ("", menu.clone().into_any_element()),
             What::Palette(palette) => ("", palette.clone().into_any_element()),
             What::Status(list) => ("Change status", wide(status::menu(list, None, cx))),
-            What::Assignee(list) => ("Assign", wide(assignee::menu(list, None, cx))),
+            What::Assignee(list) => (
+                "Assign",
+                wide(assignee::menu(list, None, open.is_above, cx)),
+            ),
             What::Items {
                 list,
                 label,

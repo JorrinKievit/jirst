@@ -25,12 +25,15 @@ use jirst_core::{
     ask::{FieldKind, FormField},
     edits::{Change, Edit, EditState, Place, Transition},
     facts::Named,
+    jql::Names,
+    model::WorkItem,
 };
 use serde_json::{Value, json};
 
 use super::{
     ask,
     comment::{About, CommentEditor, CommentEvent, Purpose},
+    many::work_items,
     older_change, status, why,
 };
 use crate::{
@@ -49,6 +52,8 @@ struct Row {
     editor: Entity<FieldEditor>,
     /// Filled in before, for a move that Jira refused.
     was_typed: bool,
+    /// The work items have different values.
+    is_mixed: bool,
 }
 
 enum State {
@@ -58,6 +63,9 @@ enum State {
     Ready,
 }
 
+/// Below a field that starts empty because of that.
+const MIXED: &str = "These work items have different values now. What you fill in replaces them.";
+
 /// What someone filled in before, for a move that Jira refused.
 #[derive(Clone, Default)]
 struct Typed {
@@ -65,9 +73,18 @@ struct Typed {
     comment: Option<Value>,
 }
 
+/// A form that several work items need for the same move.
+pub(super) struct Asked {
+    pub items: Vec<u64>,
+    pub transition: Transition,
+    /// Where they go after it.
+    pub then: Option<Place>,
+}
+
 pub struct MoveForm {
     shell: WeakEntity<Shell>,
-    item: u64,
+    /// It asks Jira about the first one. The others have the same transition.
+    items: Vec<u64>,
     key: String,
     summary: String,
     transition: Transition,
@@ -142,7 +159,7 @@ impl Shell {
             comment: self.comment_with(edit.id),
         });
         self.open_form(
-            item,
+            vec![item],
             transition,
             then,
             None,
@@ -178,7 +195,7 @@ impl Shell {
         };
         let item = edit.item;
         self.open_form(
-            item,
+            vec![item],
             transition,
             None,
             Some(edit.clone()),
@@ -186,6 +203,48 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// Opens the next form that some of several work items need, when no other one is open.
+    pub(super) fn next_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.has_form && window.has_active_dialog(cx) {
+            return;
+        }
+        while let Some(asked) = self.editing.forms.pop_front() {
+            let Asked {
+                items,
+                transition,
+                then,
+            } = asked;
+            // Someone can have deleted one while another form was open.
+            let (items, gone): (Vec<u64>, Vec<u64>) = items
+                .into_iter()
+                .partition(|item| self.move_change(*item, &transition, None).is_some());
+            self.board_area
+                .update(cx, |area, cx| area.put_all_back(&gone, cx));
+            match items[..] {
+                [] => {}
+                [item] => return self.ask_form(item, transition, then, window, cx),
+                _ => {
+                    let typed = Typed::default();
+                    return self.open_form(items, transition, then, None, typed, window, cx);
+                }
+            }
+        }
+    }
+
+    /// A form is closed, saved or not. What isn't saved goes back to where it was.
+    fn form_closed(&mut self, items: &[u64], window: &mut Window, cx: &mut Context<Self>) {
+        self.editing.has_form = false;
+        // A new one can have its real id by now.
+        let items: Vec<u64> = items.iter().map(|item| self.id_now(*item)).collect();
+        self.board_area
+            .update(cx, |area, cx| area.put_all_back(&items, cx));
+        // After the dialog gave the keyboard back.
+        let shell = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.next_form(window, cx));
+        });
     }
 
     /// The comment that goes with a move.
@@ -205,11 +264,11 @@ impl Shell {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "only the two functions above call it"
+        reason = "only the functions above call it"
     )]
     fn open_form(
         &mut self,
-        item: u64,
+        items: Vec<u64>,
         transition: Transition,
         then: Option<Place>,
         edit: Option<Edit>,
@@ -217,7 +276,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(now) = self.item(item) else { return };
+        let found = items
+            .iter()
+            .find_map(|item| Some((*item, self.item(*item)?)));
+        let Some((item, now)) = found else { return };
         // The comment of an edit that waits is an edit of its own already.
         let has_comment = edit.is_some() && typed.comment.is_some();
         let takes_comment = !has_comment && !self.is_service_space(&now.space_key);
@@ -232,7 +294,9 @@ impl Shell {
             item,
             pictures: Rc::default(),
         };
+        self.editing.has_form = true;
         let title: SharedString = transition.name.clone().into();
+        let all: Rc<[u64]> = items.clone().into();
         let view = cx.new(|cx| {
             let comment = takes_comment.then(|| {
                 let body = typed.comment.clone();
@@ -240,7 +304,7 @@ impl Shell {
             });
             let mut form = MoveForm {
                 shell,
-                item,
+                items,
                 key: now.key,
                 summary: now.fields["summary"].as_str().unwrap_or_default().into(),
                 transition,
@@ -277,10 +341,11 @@ impl Shell {
         view.update(cx, |form, cx| {
             form.ask(self.editing.questions.clone(), window, cx);
         });
-        let area = self.board_area.downgrade();
+        let shell = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let (form, closing) = (view.clone(), view.clone());
-            let (area, leaving) = (area.clone(), area.clone());
+            let (shell, leaving) = (shell.clone(), shell.clone());
+            let (all, left) = (all.clone(), all.clone());
             dialog
                 .bg(cx.roles().menu)
                 .title(title.clone())
@@ -291,7 +356,7 @@ impl Shell {
                 .on_cancel(move |_, window, cx| {
                     let is_changed = closing.read(cx).is_changed(cx);
                     if is_changed {
-                        ask_close(item, leaving.clone(), window, cx);
+                        ask_close(left.clone(), leaving.clone(), window, cx);
                     }
                     !is_changed
                 })
@@ -300,8 +365,8 @@ impl Shell {
                     // It closes itself when it is saved.
                     false
                 })
-                .on_close(move |_, _, cx| {
-                    let _ = area.update(cx, |area, cx| area.put_back(item, cx));
+                .on_close(move |_, window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.form_closed(&all, window, cx));
                 })
                 .child(view.clone())
         });
@@ -309,9 +374,9 @@ impl Shell {
 }
 
 /// Before a form goes that someone filled in.
-fn ask_close(item: u64, area: WeakEntity<BoardArea>, window: &mut Window, cx: &mut App) {
+fn ask_close(items: Rc<[u64]>, shell: WeakEntity<Shell>, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |dialog, _, cx| {
-        let area = area.clone();
+        let (shell, items) = (shell.clone(), items.clone());
         let buttons = DialogButtonProps::default()
             .ok_text("Discard")
             .ok_variant(ButtonVariant::Danger);
@@ -323,7 +388,7 @@ fn ask_close(item: u64, area: WeakEntity<BoardArea>, window: &mut Window, cx: &m
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
                 window.close_all_dialogs(cx);
-                let _ = area.update(cx, |area, cx| area.put_back(item, cx));
+                let _ = shell.update(cx, |shell, cx| shell.form_closed(&items, window, cx));
                 false
             })
     });
@@ -344,7 +409,7 @@ impl MoveForm {
         cx: &mut Context<Self>,
     ) {
         self.state = State::Asking;
-        let (item, id) = (self.item, self.transition.id.clone());
+        let (item, id) = (self.first(), self.transition.id.clone());
         let asking = ask(questions, move |jira| jira.form(item, &id), cx);
         self._asking = cx.spawn_in(window, async move |this, cx| {
             let answer = asking.await;
@@ -369,11 +434,15 @@ impl MoveForm {
         cx.notify();
     }
 
+    fn first(&self) -> u64 {
+        self.items.first().copied().unwrap_or_default()
+    }
+
     /// Where its fields are, with what the local copy knows about them.
     fn place(&self, cx: &App) -> Option<FieldPlace> {
         let shell = self.shell.upgrade()?;
         let shell = shell.read(cx);
-        let form = FormOf::of(&shell.item(self.item)?)?;
+        let form = FormOf::of(&shell.item(self.first())?)?;
         let known = Known {
             copy: &shell.copy,
             board_area: &shell.board_area,
@@ -391,13 +460,11 @@ impl MoveForm {
         })
     }
 
-    /// What the work item has now.
-    fn value(&self, field: &FormField, cx: &App) -> Value {
-        let shell = self.shell.upgrade();
-        let shell = shell.as_ref().map(|shell| shell.read(cx));
-        let item = shell.and_then(|shell| shell.item(self.item));
-        let names = shell.and_then(|shell| shell.board_area.read(cx).names());
-        item.map_or(Value::Null, |item| value_of(&item, field, names))
+    /// What the work items have now. `None` when that isn't the same for all of them.
+    fn value(items: &[WorkItem], field: &FormField, names: Option<&Names>) -> Option<Value> {
+        let mut values = items.iter().map(|item| value_of(item, field, names));
+        let first = values.next().unwrap_or_default();
+        values.all(|value| value == first).then_some(first)
     }
 
     fn show(&mut self, fields: Vec<FormField>, window: &mut Window, cx: &mut Context<Self>) {
@@ -405,6 +472,11 @@ impl MoveForm {
             return self.state = State::Failed("Jirst can't read this work item".into());
         };
         self.state = State::Ready;
+        let items = self.shell.read_with(cx, |shell, _| {
+            let items = self.items.iter().filter_map(|item| shell.item(*item));
+            items.collect::<Vec<_>>()
+        });
+        let items = items.unwrap_or_default();
         for field in fields {
             if !can_edit(&field.kind, place.is_subtask) {
                 match field.required {
@@ -416,7 +488,15 @@ impl MoveForm {
             let typed = self.typed.form.as_ref().and_then(|it| it.get(&field.id));
             let typed = typed.and_then(|it| still_there(&field.kind, it));
             let was_typed = typed.is_some();
-            let mut start = typed.unwrap_or_else(|| self.value(&field, cx));
+            let start = typed.or_else(|| {
+                let shell = self.shell.upgrade();
+                let area = shell
+                    .as_ref()
+                    .map(|shell| shell.read(cx).board_area.read(cx));
+                MoveForm::value(&items, &field, area.and_then(BoardArea::names))
+            });
+            let is_mixed = start.is_none();
+            let mut start = start.unwrap_or_default();
             // Someone has to choose again.
             if field.required && still_there(&field.kind, &start).is_none() {
                 start = Value::Null;
@@ -435,6 +515,7 @@ impl MoveForm {
                 field,
                 editor,
                 was_typed,
+                is_mixed,
             });
         }
         // The keyboard starts in the first field, unless someone is in the comment already.
@@ -495,9 +576,13 @@ impl MoveForm {
         }
         let comment = self.comment.as_ref().and_then(|it| it.read(cx).body(cx));
         let shell = self.shell.clone();
-        let (item, then) = (self.item, self.then);
+        let (item, then) = (self.first(), self.then);
         let saved = shell.update(cx, |shell, cx| match &self.edit {
             Some(edit) => shell.answer(edit, answers, comment, cx),
+            None if self.items.len() > 1 => {
+                let (items, transition) = (&self.items, &self.transition);
+                shell.save_moves(items, transition, answers, comment, then, cx)
+            }
             None => {
                 let change = shell.move_change(item, &self.transition, Some(answers));
                 let change =
@@ -511,7 +596,10 @@ impl MoveForm {
             }
         });
         match saved {
-            Ok(Ok(())) => window.close_dialog(cx),
+            Ok(Ok(())) => {
+                window.close_dialog(cx);
+                let _ = shell.update(cx, |shell, cx| shell.form_closed(&self.items, window, cx));
+            }
             Ok(Err(reason)) => self.problem = Some(format!("This isn't saved. {reason}").into()),
             // The main window is closed.
             Err(_) => {}
@@ -557,7 +645,10 @@ fn quoted(names: &[String]) -> String {
 impl Render for MoveForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.roles().text_muted;
-        let about = format!("{} {}", shown_key(&self.key), self.summary);
+        let about = match self.items.len() {
+            1 => format!("{} {}", shown_key(&self.key), self.summary),
+            count => format!("For {}", work_items(count)),
+        };
         let highest = window.viewport_size().height * 0.55;
         let shell = self.shell.upgrade();
         let url = shell.map(|shell| {
@@ -576,6 +667,13 @@ impl Render for MoveForm {
                     form::field()
                         .label(row.field.name.clone())
                         .required(row.field.required)
+                        .when(row.is_mixed, |field| {
+                            let id = SharedString::from(format!("mixed-{}", row.field.id));
+                            field.description_fn(move |_, _| {
+                                let line = div().id(id.clone()).role(gpui_kit::Role::Note);
+                                line.aria_label(MIXED).test_support().child(MIXED)
+                            })
+                        })
                         .child(row.editor.clone())
                 });
                 let rows: Vec<_> = rows.collect();
@@ -619,8 +717,7 @@ impl Render for MoveForm {
             .on_click(cx.listener(|this, _, window, cx| {
                 window.close_dialog(cx);
                 let _ = this.shell.update(cx, |shell, cx| {
-                    let area = &shell.board_area;
-                    area.update(cx, |area, cx| area.put_back(this.item, cx));
+                    shell.form_closed(&this.items, window, cx);
                 });
             }));
         let again = Button::new("ask-again")
@@ -644,7 +741,14 @@ impl Render for MoveForm {
             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));
         v_flex()
             .gap_4()
-            .child(clamped("about", about, 2).text_sm().text_color(muted))
+            .child(
+                clamped("about", about.clone(), 2)
+                    .role(gpui_kit::Role::Note)
+                    .aria_label(about)
+                    .test_support()
+                    .text_sm()
+                    .text_color(muted),
+            )
             .child(body)
             .children(self.problem.clone().map(|text| problem(text, cx)))
             .child(

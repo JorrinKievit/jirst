@@ -51,7 +51,7 @@ use crate::{
         full_screen_label, standup_label,
     },
     create::Start,
-    edit::{Moves, People, ask, assignee, note, status, why},
+    edit::{Moves, People, ask, assignee, many::work_items, note, status, why},
     panel::menu::{self, Entry},
     screens::Screen,
     shell::{Board, LocalCopy, Places, Shell},
@@ -290,6 +290,8 @@ pub struct Palette {
     /// The work item that actions are about, with its key.
     item: Option<(u64, String)>,
     entries: Vec<Entry>,
+    /// What is selected on the board, when that is more than one. Then the entries are about these.
+    several: Vec<u64>,
     command: Entity<CommandState>,
     page: Page,
     before: Vec<Before>,
@@ -325,7 +327,14 @@ impl Palette {
         let item = item.or_else(|| shell.panel.read(cx).item());
         let item = item.and_then(|id| Some((id, shell.item(id)?.key)));
         let entries = item.as_ref().map(|(id, _)| shell.actions(*id, cx));
-        let entries = entries.unwrap_or_default();
+        let mut several = shell.selected_items(window, cx);
+        if several.len() < 2 {
+            several.clear();
+        }
+        let entries = match several.is_empty() {
+            true => entries.unwrap_or_default(),
+            false => shell.actions_of_several(&several, cx),
+        };
         let (copy, board_area) = (shell.copy.clone(), shell.board_area.clone());
         let (site, places) = (shell.session().credentials.site.clone(), shell.places(cx));
         let questions = shell.editing.questions.clone();
@@ -343,6 +352,7 @@ impl Palette {
                 places,
                 item,
                 entries,
+                several,
                 command: cx.new(|cx| CommandState::new(window, cx)),
                 page: Page::Everything,
                 before: Vec::new(),
@@ -610,10 +620,14 @@ impl Palette {
                 continue;
             };
             let mut line = plain(Row::Entry(entry.name), entry.name, Some(entry.icon), fit);
-            if let Some((_, key)) = &self.item {
-                line.about(shown_key(key));
+            let about = match self.several.len() {
+                0 => self.item.as_ref().map(|(_, key)| shown_key(key)),
+                count => Some(work_items(count).into()),
+            };
+            if let Some(about) = about {
+                line.about(about);
             }
-            if [menu::STATUS, menu::ASSIGN].contains(&entry.name) {
+            if self.several.is_empty() && [menu::STATUS, menu::ASSIGN].contains(&entry.name) {
                 line.asks_more();
             }
             let key = entry.key.map(|key| key());
@@ -1100,6 +1114,15 @@ impl Palette {
     /// Does something with the work item.
     fn enter(&mut self, name: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let entry = self.entries.iter().find(|entry| entry.name == name);
+        if !self.several.is_empty() {
+            let several = std::mem::take(&mut self.several);
+            if let Some(run) = entry.and_then(|entry| entry.several) {
+                self.close_and(window, cx, |shell, window, cx| {
+                    run(shell, several, window, cx)
+                });
+            }
+            return;
+        }
         let (Some(run), Some((id, _))) = (entry.map(|entry| entry.run), self.item.clone()) else {
             return;
         };
@@ -1463,7 +1486,7 @@ impl Render for Palette {
         let room = Some((size.height * 0.6).min(px(360.)));
         let content = match &self.page {
             Page::Status(list) => status::menu(&list.clone(), room, cx),
-            Page::Assignee(list) => assignee::menu(&list.clone(), room, cx),
+            Page::Assignee(list) => assignee::menu(&list.clone(), room, false, cx),
             _ => self.command(window, cx),
         };
         let line = cx.roles().line;

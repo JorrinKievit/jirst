@@ -835,7 +835,7 @@ fn clicks_on_a_card(cx: &mut TestAppContext) {
     let selected = |app: &mut TestApp| {
         let area = area(app);
         app.cx
-            .read(|cx| area.read(cx).open.as_ref().unwrap().selected)
+            .read(|cx| area.read(cx).open.as_ref().unwrap().selection.last())
     };
     let subtasks =
         |app: &mut TestApp| app.window(|window, _| window.try_find("subtask-AB-3").is_some());
