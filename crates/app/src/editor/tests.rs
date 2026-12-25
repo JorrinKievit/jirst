@@ -1051,3 +1051,36 @@ fn for_a_screen_reader(cx: &mut TestAppContext) {
         assert!(tree.contains(part), "{part}");
     }
 }
+
+/// The rows of such text go back through its letters. Only a real text system does that.
+#[test]
+fn from_right_to_left() {
+    let text_system = gpui_kit::platform::current_platform(true).text_system();
+    let dispatcher = gpui_kit::TestDispatcher::new(0);
+    let mut cx = TestAppContext::build_with_text_system(dispatcher, None, text_system);
+    let words = format!("abc {}", "שלום עולם זה טקסט ארוך ".repeat(12));
+    let mut page = Page::new(&mut cx, json!([paragraph(&words)]));
+    let all = page.read(|it| length(&it.editor.nodes()[0]));
+    let goes_back = |it: &RichText| {
+        it.places
+            .borrow()
+            .leaves
+            .values()
+            .any(element::Leaf::has_row_back)
+    };
+    assert!(page.read(goes_back), "or this tests nothing");
+    for (at, _) in words.char_indices().step_by(29) {
+        page.put((0, at), (0, at));
+    }
+    for y in [120., 140., 160.] {
+        page.window(|window, cx| {
+            window.pointer_down(point(px(400.), px(y)), MouseButton::Left, cx);
+            window.pointer_up(point(px(400.), px(y)), MouseButton::Left, cx);
+        });
+    }
+    page.put((0, 0), (0, all));
+    page.press("home end down up shift-up shift-down pageup pagedown");
+    page.press("secondary-a");
+    page.write("x");
+    assert_eq!(page.shown(), "x");
+}

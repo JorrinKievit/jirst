@@ -50,7 +50,11 @@ pub struct Leaf {
 
 /// One row of letters. A long line has several.
 struct Row {
-    /// On screen, see [`Shown`].
+    /// On screen, see [`Shown`]. In text from right to left it can end before it starts. Such a row
+    /// is never the one of a caret, because the row above it has its letters too.
+    // ponytail: when such text wraps, the caret can be drawn off to the side, and a click or a
+    // selection in such a row is wrong. Typing works. GPUI has no places for those letters either:
+    // work them out from its glyphs when somebody writes Hebrew or Arabic.
     letters: Range<usize>,
     top: Pixels,
     line: Arc<WrappedLineLayout>,
@@ -132,6 +136,13 @@ impl Leaf {
         };
         let found = rows.iter().position(is_in);
         found.unwrap_or(rows.len().saturating_sub(1))
+    }
+
+    #[cfg(test)]
+    pub fn has_row_back(&self) -> bool {
+        let rows = self.text.iter().flat_map(|(_, rows)| rows);
+        rows.into_iter()
+            .any(|row| row.letters.start > row.letters.end)
     }
 
     /// Where the caret is drawn. At the place where a line wraps there are two:

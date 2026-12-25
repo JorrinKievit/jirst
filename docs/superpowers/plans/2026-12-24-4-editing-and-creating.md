@@ -441,6 +441,7 @@ B27 adds the work item and space to `About` for mentions and pictures, and the e
   - Choosing the language of a code block. The document keeps the one it has.
   - Remembering the emoji you used last after Jirst closes. That needs a place in the store.
   - Scrolling on while you hold the mouse still below the text. It scrolls while the mouse moves.
+  - The caret and selection in Hebrew or Arabic text that wraps. They are drawn in the wrong place, but typing works.
   - Copying with formatting on Linux. Without a clipboard manager, `arboard` loses the plain text there too.
 
   Extra: `/` in a table also offers its rows and columns, Enter opens a date, status or link that is selected, and Ctrl+Alt+Enter ticks a task. Lists and boxes that are nested more than 23 deep are one grey block, and stay in the document as they are.
