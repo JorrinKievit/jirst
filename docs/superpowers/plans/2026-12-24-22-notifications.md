@@ -45,6 +45,9 @@ From the test site and Jira's help, on 2026-12-24.
 - **Read here isn't read there**, and the other way round.
 - **Nothing comes while Jirst is closed.** What happened then is in the list at the next start.
 - **A mention of yourself that you write in a description** is told, unless you wrote it in Jirst, because Jirst doesn't know who did it. Such a notice says "You were mentioned in the description" without a name.
+- **A space that is new in Jira** starts to count once it is in the list of spaces and a comparison is done, which can take an hour. Jirst can't tell it from an old space that someone may see from now on, and that one has to be quiet.
+- **Work that goes away and comes back** has lost its notices, read or not. Only what is newer than the version that went is told, without a mention that someone added to an older comment meanwhile.
+- **A change to an estimate in a field that only some boards use** can go untold, because that field comes after the others.
 - **Changes in a service space** are told, without saying whether a comment is internal until block B37 can tell.
 
 ---
@@ -61,20 +64,23 @@ From the test site and Jira's help, on 2026-12-24.
 pub enum NoticeKind { Assigned, Mentioned { comment: Option<String> }, Commented { comment: String }, Status, Changed /* any other field */, Attached, Unassigned }
 pub struct Notice { pub id: String, pub item: u64, pub kind: NoticeKind, pub by: Option<Person>, pub at: DateTime<Utc>, pub words: String, pub direct: bool, pub read: bool }
 pub struct Group { pub item: u64, pub notices: Vec<Notice>, pub unread: usize }  // newest first
-/// What changed for `me` between two versions of a work item. `before` is None when it wasn't in the copy.
-pub fn notices(before: Option<&WorkItem>, after: &WorkItem, new: &[Entry], me: &str, since: DateTime<Utc>) -> Vec<Notice>;
+// Notices are worked out inside the core: `on_version` when a version is saved, `on_history` when a history is.
 
 impl Store {
+    pub fn notices(&self, ids: &[String]) -> Result<Vec<Notice>, StoreError>;                    // for the desktop, newest first
     pub fn notice_groups(&self, which: Which, max: usize) -> Result<Vec<Group>, StoreError>;     // Which { direct: Option<bool>, unread_only: bool }
     pub fn unread(&self) -> Result<(usize /* direct */, usize /* watching */), StoreError>;
     pub fn mark_read(&mut self, items: Option<&[u64]>, read: bool) -> Result<(), StoreError>;     // None: all
     pub fn mute(&mut self, item: u64, on: bool) -> Result<(), StoreError>;
+    pub fn muted(&self) -> Result<Vec<u64>, StoreError>;
+    pub fn wishes(&self) -> Result<Wishes, StoreError>;                                           // and set_wishes
     pub fn told(&mut self, notices: &[String], tag: Option<&str>) -> Result<(), StoreError>;     // the tag of the message on the desktop, if there is one
     pub fn desktop_tags(&self) -> Result<Vec<(String, Vec<u64>)>, StoreError>;                    // with the work items each is about
     pub fn forget_tag(&mut self, tag: &str) -> Result<(), StoreError>;            // after it was dismissed
 }
 pub struct Wishes { /* per kind: List and desktop, List, Nothing */ pub details: bool }          // setting `app.notifications`
-pub enum SyncEvent { /* as before */ Notices { new: Vec<String> } }               // ids, for the desktop
+impl Wishes { pub fn on_desktop(&self, notice: &Notice) -> bool; }                               // direct, unread and wished for
+pub enum SyncEvent { /* as before */ Notices { new: Vec<String> } }               // the ids of all new ones. Call `told` for each, and show those that `on_desktop` accepts
 ```
 
 - [ ] **Step 1: Write the failing tests**
@@ -94,16 +100,17 @@ pub enum SyncEvent { /* as before */ Notices { new: Vec<String> } }             
 | `newly_involved` | you are assigned to a work item with months of history that Jirst didn't have: you are told about the assignment and not about the rest, also when it was yours before, and then not for months. An entry counts only when it is later than `updated` of the version for which notices were made last, or for work that wasn't in the copy, only the assignment, mentions and comments since `since` |
 | `after_two_weeks` | everything since the last time is in the list, newest first, with one `Notices` event per round |
 | `history_comes_later` | the version is saved and its history follows in two requests: notices from the history are made once both sets for that version are in, also after a restart in between. A change with a status and an assignment gives both `Status` and `Assigned`, and what comes from a comment doesn't wait |
+| `history_newer_than_the_version` | an entry later than `updated` of the version waits for the next version. On the test site, no entry that gives a notice was ever later |
 | `gone` | a work item that is deleted, or that you can't see any more, takes its notices along; a moved one keeps them under its new key |
 | `muted` | gives only mentions; muting doesn't mark as read |
 | `by_wish` | "Nothing" stores nothing from then on; turning it on again doesn't bring back what was missed |
 | `kept_for_90_days` | older ones go, unread or not, and at most 5,000 are kept |
 
-- [ ] **Step 2: Implement.** A new layout adds `notice(id PRIMARY KEY, item, kind, by, at, words, direct, read, told)`, `desktop(tag, item, PRIMARY KEY(tag, item))`, `muted(item PRIMARY KEY)` and `notice_since(space PRIMARY KEY, at)`. `notice_state(item PRIMARY KEY, updated)` has the version for which notices were made last. Saving a version of work you are involved in writes the row when there is none, with the `updated` from before, or empty for work that wasn't in the copy. Saving a version of work you aren't involved in removes the row. Involved means the same as for the second set of fields in plan 20, so also work that was assigned to you until this change. Notices are written in the transaction that saves the version or the history, so a power cut can't lose or repeat one. `desktop` has the messages that may still be on the desktop. Removing a notice leaves its row there until the message is dismissed, so signing out can still remove it. `told` is called before the message is shown: after a crash in between, one message is missing on the desktop, which is better than one that comes twice, and it is still unread in the list. What isn't told at the next start goes in one event. Opening a work item calls `mark_read` for it. The comments that `Store` keeps for For you (plan 8 task 8) stay as they are: that list is about what you still have to answer.
+- [ ] **Step 2: Implement.** A new layout adds `notice(id PRIMARY KEY, item, kind, by, at, words, direct, read, told)`, `desktop(tag, item, PRIMARY KEY(tag, item))`, `muted(item PRIMARY KEY)`, `notice_gone(item PRIMARY KEY, at)` with when a work item that went was last updated, so what is older isn't told again when it comes back, and `notice_since(space PRIMARY KEY, at)`. `notice_state(item PRIMARY KEY, updated)` has the version for which notices were made last. Saving a version of work you are involved in writes the row when there is none, with the `updated` from before, or empty for work that wasn't in the copy. Saving a version of work you aren't involved in removes the row. Involved means the same as for the second set of fields in plan 20, so also work that was assigned to you until this change. Notices are written in the transaction that saves the version or the history, so a power cut can't lose or repeat one. `desktop` has the messages that may still be on the desktop. Removing a notice leaves its row there until the message is dismissed, so signing out can still remove it. `told` is called before the message is shown: after a crash in between, one message is missing on the desktop, which is better than one that comes twice, and it is still unread in the list. What isn't told at the next start goes in one event. `Store::view` marks the notices of a work item as read, so opening it anywhere does. The event waits for history that is on its way, at most 10 seconds, so everything after a start is one event. Which work items need the second set of history is written down in that same transaction, which takes the place of `Syncer::follow`. The comments that `Store` keeps for For you (plan 8 task 8) stay as they are: that list is about what you still have to answer.
 
 - [ ] **Step 3: Give `make_site.rs` notices** of every kind, by several people, over two weeks.
 
-- [ ] **Step 4: Try it on the test site** in BRPA with `JIRST_OWN_CHANGES=1`: assign, mention yourself, comment, change a status, and read what was stored. **Run all tests. Commit:** `feat: work out notifications`.
+- [ ] **Step 4: Try it on the test site** in BRPA with `JIRST_OWN_CHANGES=1`: assign, mention yourself, comment, change a status, and read what was stored, with `cargo run -p jirst-core --example try_notices`. **Run all tests. Commit:** `feat: work out notifications`.
 
 ---
 

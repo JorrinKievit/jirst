@@ -23,6 +23,7 @@ use crate::{
     forms::Forms,
     log::{Histories, HistoryState},
     model::{Account, RefKind, Reference, WorkItem},
+    notices::start_notices,
     site_changes::{FeaturesLater, Home},
     store::{
         JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, TRACKS_TIME, WEEK_START, WORK_TIME,
@@ -49,14 +50,16 @@ const WEEK_START_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const LISTS_PER_ROUND: usize = 40;
 /// How long edits go before changes from Jira come in. Hundreds of edits take minutes.
 const SEND_AT_MOST: Duration = Duration::from_secs(20);
+/// How long notices wait at most for history.
+const NOTICES_WAIT: Duration = Duration::from_secs(10);
 const RETRY_AFTER: [u64; 4] = [5, 10, 20, 60];
 
 // Settings that sync keeps in the local copy.
 /// Ids of the chosen spaces as a JSON list. Missing means all spaces.
-const SPACES: &str = "sync.spaces";
+pub(crate) const SPACES: &str = "sync.spaces";
 /// The oldest change the first copy has reached.
 const FIRST_COPY_OLDEST: &str = "sync.first_copy_oldest";
-const FIRST_COPY_DONE: &str = "sync.first_copy_done";
+pub(crate) const FIRST_COPY_DONE: &str = "sync.first_copy_done";
 /// Work items that an older Jirst didn't copy completely, as a JSON list of ids.
 const INCOMPLETE: &str = "sync.incomplete";
 /// When the words of JQL came in.
@@ -70,6 +73,11 @@ pub enum SyncEvent {
     ReferencesChanged,
     WorkItemsChanged {
         keys: Vec<String>,
+    },
+    /// Others did something that this person wants to know, with the ids of all notices that nobody
+    /// called [`Store::told`] for and that no event had. At most one per round.
+    Notices {
+        new: Vec<String>,
     },
     /// What changed on these work items is here now. It comes after `WorkItemsChanged`.
     HistoryChanged {
@@ -172,6 +180,10 @@ pub struct Syncer {
     /// Wakes sync when an upload is over. Weak, because sync ends when nobody else has it.
     pub(crate) wake: Weak<mpsc::Sender<Command>>,
     pub(crate) histories: Histories,
+    /// The notices that were in an event already. `None` before the first one.
+    announced: Option<HashSet<String>>,
+    /// Since when notices wait for history that is on its way.
+    notices_wait: Option<Instant>,
     /// How long it sent edits since it last looked at what changed in Jira.
     pub(crate) sending: Duration,
     pub(crate) send_at_most: Duration,
@@ -192,7 +204,13 @@ pub fn choose_spaces(store: &mut Store, keys: &[String]) -> Result<(), StoreErro
         key.is_some_and(|key| keys.iter().any(|chosen| chosen == key))
     });
     let ids: Vec<&str> = chosen.map(|space| &*space.id).collect();
-    store.set_setting(SPACES, &serde_json::json!(ids).to_string())
+    store.set_setting(SPACES, &serde_json::json!(ids).to_string())?;
+    // One that is added later is copied first.
+    let sql = "DELETE FROM notice_since WHERE space NOT IN (SELECT value FROM json_each(?1))";
+    store
+        .db
+        .execute(sql, [serde_json::json!(ids).to_string()])?;
+    Ok(())
 }
 
 /// Ids of the spaces the local copy is limited to. `None` means it holds all of them.
@@ -268,6 +286,8 @@ impl Syncer {
             upload: None,
             wake: Weak::new(),
             histories: Histories::default(),
+            announced: None,
+            notices_wait: None,
             sending: Duration::ZERO,
             send_at_most: SEND_AT_MOST,
             saw_changes: false,
@@ -284,7 +304,37 @@ impl Syncer {
         if !self.saw_changes {
             self.sending = Duration::ZERO;
         }
-        result
+        result.and(self.tell_notices())
+    }
+
+    /// Sends the event for the new notices. While history that can give more of them is on its way,
+    /// it waits, so what happened while Jirst was closed is one event.
+    fn tell_notices(&mut self) -> Result<(), SyncError> {
+        let is_known = |id: &String| self.announced.as_ref().is_some_and(|it| it.contains(id));
+        let is_first = self.announced.is_none();
+        if !is_first && self.store.untold_notices()?.iter().all(is_known) {
+            return Ok(());
+        }
+        let is_coming = self.history_due() == Some(Duration::ZERO)
+            && self.histories.can_come(&self.store.notices_waiting()?);
+        let since = *self.notices_wait.get_or_insert_with(Instant::now);
+        if is_coming && since.elapsed() < NOTICES_WAIT {
+            return Ok(());
+        }
+        self.notices_wait = None;
+        self.store.drop_old_notices(Utc::now())?;
+        let all = self.store.untold_notices()?;
+        let known = self.announced.take().unwrap_or_default();
+        let new: Vec<String> = all
+            .iter()
+            .filter(|it| !known.contains(*it))
+            .cloned()
+            .collect();
+        self.announced = Some(all.into_iter().collect());
+        if !new.is_empty() {
+            self.send(SyncEvent::Notices { new });
+        }
+        Ok(())
     }
 
     fn do_round(&mut self) -> Result<(), SyncError> {
@@ -397,7 +447,8 @@ impl Syncer {
         // Its version can be on all work items now.
         self.go_through_unfinished()?;
         self.fetch_transitions()?;
-        self.fetch_history()
+        self.fetch_history()?;
+        self.tell_notices()
     }
 
     /// Sends the edits that can go now, for as long as a round may take for that.
@@ -710,6 +761,7 @@ impl Syncer {
         // Without this, a token that stopped working halfway looks like a small site.
         self.check_sign_in()?;
         self.store.set_setting(FIRST_COPY_DONE, "yes")?;
+        start_notices(&self.store.db, now())?;
         self.lists_left = self.space_lists()?;
         self.send(SyncEvent::Synced { at: now() });
         Ok(())
@@ -787,6 +839,7 @@ impl Syncer {
         if !incomplete.is_empty() {
             self.store.set_setting(INCOMPLETE, "[]")?;
         }
+        start_notices(&self.store.db, Utc::now())?;
         Ok(())
     }
 
@@ -821,7 +874,7 @@ impl Syncer {
 
     /// Saves work items and names only the ones that really changed.
     pub(crate) fn save(&mut self, items: Vec<WorkItem>) -> Result<(), SyncError> {
-        let (mut changed, mut was) = (Vec::new(), Vec::new());
+        let mut changed = Vec::new();
         for item in self.meet_new(items)? {
             let stored = match self.store.work_item_in_jira(item.id) {
                 // This version takes the place of one that can't be read.
@@ -831,17 +884,14 @@ impl Syncer {
             let same = stored.as_ref();
             let same = same.is_some_and(|old| *old == item || old.updated > item.updated);
             if !same {
-                was.extend(stored);
                 changed.push(item);
             }
         }
         let subtasks = self.moved_along(&changed)?;
         changed.retain(|item| subtasks.iter().all(|it| it.id != item.id));
-        was.extend(self.versions_here(&subtasks)?);
         changed.extend(subtasks);
         if !changed.is_empty() {
             self.check_lists(&changed)?;
-            self.follow(&changed, &was)?;
             if self.store.save_work_items(&changed)? {
                 self.send(SyncEvent::ReferencesChanged);
             }
@@ -869,18 +919,6 @@ impl Syncer {
         let ids: Vec<u64> = ids.into_iter().collect();
         let subtasks = self.client.work_items(&ids)?;
         self.meet_new(subtasks)
-    }
-
-    /// The versions of these work items that are in the local copy.
-    pub(crate) fn versions_here(&self, items: &[WorkItem]) -> Result<Vec<WorkItem>, SyncError> {
-        let mut found = Vec::new();
-        for item in items {
-            match self.store.work_item_in_jira(item.id) {
-                Err(StoreError::Damaged) => {}
-                version => found.extend(version?),
-            }
-        }
-        Ok(found)
     }
 
     /// Remembers whether the lists of the site miss something that these work items have.

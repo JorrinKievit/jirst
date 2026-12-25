@@ -394,6 +394,8 @@ fn moved_by_someone(s: &mut Setup) {
 #[test]
 fn another_edit_brings_the_sub_tasks_too() {
     let mut s = with_subtask();
+    let since = "INSERT OR REPLACE INTO notice_since VALUES ('1', 0)";
+    s.syncer.store.db.execute(since, []).unwrap();
     moved_by_someone(&mut s);
     let me = json!({"accountId": ACCOUNT_ID, "displayName": "Sam Sample"});
     s.fake.set_field(2, "assignee", me);

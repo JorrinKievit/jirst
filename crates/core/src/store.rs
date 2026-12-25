@@ -18,16 +18,17 @@ use serde_json::Value;
 use crate::{
     board::{Answer, Answers, BoardSettings, BoardView, Cover},
     duration::WorkTime,
-    edits::{NOT_IN_JIRA, board_with_edits, is_deleted, is_hidden, is_new, with_edits},
+    edits::{Edit, NOT_IN_JIRA, board_with_edits, is_deleted, is_hidden, is_new, with_edits},
     facts::{self, Fact, Facts},
     log::{CLOSED_SPRINTS, mark_old},
     model::{RefKind, Reference, WorkItem},
+    notices,
     query::{AnsweredBy, JqlWords, Results},
     search::save_words,
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 15;
+const LAYOUT: i64 = 16;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -174,6 +175,23 @@ const LAYOUT_13: &str = "
 
 /// Whether someone filled in something else since an earlier try to make a sprint or a version.
 const LAYOUT_14: &str = "ALTER TABLE unfinished ADD COLUMN refill INTEGER NOT NULL DEFAULT 0;";
+
+/// What others did to the work of this person. `notice_since` says per space, by its id, from when
+/// changes count. `notice_state` has when a work item was updated in the version for which its
+/// history was looked at last, empty when it wasn't in the copy. `desktop` are the messages that can
+/// still be on the desktop. A notice that is gone leaves its row there until that is dismissed.
+/// `notice_gone` has when a work item that went was last updated, for when it comes back.
+const LAYOUT_16: &str = "
+    CREATE TABLE notice (id TEXT PRIMARY KEY, item INTEGER NOT NULL, kind TEXT NOT NULL,
+        person TEXT, at INTEGER NOT NULL, words TEXT NOT NULL, direct INTEGER NOT NULL,
+        read INTEGER NOT NULL, told INTEGER NOT NULL);
+    CREATE INDEX notice_item ON notice (item);
+    CREATE TABLE notice_state (item INTEGER PRIMARY KEY, updated INTEGER);
+    CREATE TABLE notice_since (space TEXT PRIMARY KEY, at INTEGER NOT NULL);
+    CREATE TABLE desktop (tag TEXT NOT NULL, item INTEGER NOT NULL,
+        PRIMARY KEY (tag, item)) WITHOUT ROWID;
+    CREATE TABLE muted (item INTEGER PRIMARY KEY);
+    CREATE TABLE notice_gone (item INTEGER PRIMARY KEY, at INTEGER NOT NULL);";
 
 /// The parent of a sub-task, and nothing for any other work item. The index has the same words.
 const PARENT_OF_SUBTASK: &str = "iif(json_valid(fields),
@@ -372,6 +390,20 @@ impl Store {
                     &format!("CREATE INDEX work_item_parent ON work_item ({PARENT_OF_SUBTASK})"),
                     [],
                 )?;
+            }
+            if found < 16 {
+                change.execute_batch(LAYOUT_16)?;
+                // A new work item only has a temporary id, which nothing remembers.
+                change.execute_batch(&format!(
+                    "CREATE TRIGGER notice_deleted AFTER DELETE ON work_item BEGIN
+                        DELETE FROM notice WHERE item = old.id;
+                        DELETE FROM notice_state WHERE item = old.id;
+                        DELETE FROM muted WHERE item = old.id;
+                        INSERT OR REPLACE INTO notice_gone
+                            SELECT old.id, old.updated WHERE old.id < {NOT_IN_JIRA};
+                    END;"
+                ))?;
+                notices::start_notices(&change, Utc::now())?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -935,7 +967,7 @@ impl Store {
         .collect()
     }
 
-    /// Remembers that someone opened this.
+    /// Remembers that someone opened this. The notices about a work item are read then.
     pub fn view(&mut self, what: &Viewed, now: DateTime<Utc>) -> Result<(), StoreError> {
         let (kind, id) = match what {
             Viewed::Item(id) => ("item", id.to_string()),
@@ -946,6 +978,10 @@ impl Store {
         let change = self.change()?;
         let sql = "INSERT OR REPLACE INTO viewed (kind, id, at) VALUES (?1, ?2, ?3)";
         change.execute(sql, params![kind, id, now.timestamp_millis()])?;
+        if let Viewed::Item(id) = what {
+            let sql = "UPDATE notice SET read = 1 WHERE item = ?1 AND NOT read";
+            change.execute(sql, [*id as i64])?;
+        }
         let sql = "DELETE FROM viewed WHERE rowid NOT IN
                    (SELECT rowid FROM viewed ORDER BY at DESC, rowid DESC LIMIT ?1)";
         change.execute(sql, [VIEWED])?;
@@ -994,7 +1030,7 @@ impl Store {
 }
 
 impl RefKind {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             RefKind::Space => "space",
             RefKind::Board => "board",
@@ -1013,6 +1049,15 @@ impl RefKind {
 
 /// Tells whether that changed the lists of sprints, versions or components.
 pub(crate) fn save_work_item(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
+    save_version(change, item, &[])
+}
+
+/// The same, for a version that has these edits in it. They are gone from the copy already.
+pub(crate) fn save_version(
+    change: &Transaction,
+    item: &WorkItem,
+    sent: &[Edit],
+) -> Result<bool, StoreError> {
     let (id, updated) = (item.id as i64, item.updated.timestamp_millis());
     let sql = "SELECT updated > ?2,
             iif(json_valid(fields), json_extract(fields, '$.parent.id'), NULL)
@@ -1024,6 +1069,7 @@ pub(crate) fn save_work_item(change: &Transaction, item: &WorkItem) -> Result<bo
     if old.as_ref().is_some_and(|(is_newer, _)| *is_newer) {
         return Ok(false);
     }
+    notices::on_version(change, item, sent)?;
     // A parent has in its history which children came and went, without being updated for it.
     // Jira doesn't know a new work item yet.
     let was = old.and_then(|(_, parent)| parent);
@@ -1516,7 +1562,7 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 20] = [
+        const NEW: [&str; 26] = [
             "mark",
             "web_link",
             "history",
@@ -1538,6 +1584,12 @@ mod tests {
             "permission",
             "unfinished",
             "features",
+            "notice",
+            "notice_state",
+            "notice_since",
+            "desktop",
+            "muted",
+            "notice_gone",
         ];
         // FTS5 has a few tables of its own for `words`.
         after.retain(|(name, _)| !NEW.contains(&&**name) && !name.starts_with("words"));

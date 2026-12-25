@@ -22,7 +22,7 @@ use crate::{
     search::save_words,
     store::{
         Draft, MY_ID, MY_NAME, OTHER_END, Store, StoreError, read_board, read_setting,
-        read_work_time, save_facts, save_work_item, subtasks_of, write_facts,
+        read_work_time, save_facts, save_version, save_work_item, subtasks_of, write_facts,
     },
 };
 
@@ -780,7 +780,7 @@ fn finish_edit(
             family.push(edit.item);
             lifecycle::forget(saving, &family)?;
         }
-        Some(item) => lists_changed = save_work_item(saving, item)?,
+        Some(item) => lists_changed = save_version(saving, item, &arrived)?,
         None => {
             let id = edit.item as i64;
             saving.execute("DELETE FROM work_item WHERE id = ?1", [id])?;

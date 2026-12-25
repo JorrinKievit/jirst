@@ -9,7 +9,7 @@ pub(crate) mod tests;
 use std::{collections::HashMap, fmt, panic::resume_unwind, sync::Arc};
 
 use chrono::{DateTime, Utc};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::json;
 
 use crate::{
@@ -20,6 +20,7 @@ use crate::{
         fields::{ORIGINAL, REMAINING},
     },
     model::{RefKind, Reference},
+    notices::on_history,
     store::{Store, StoreError, save_references, set_setting},
 };
 
@@ -233,43 +234,7 @@ impl Store {
     /// What changed on each of these work items, the oldest first. Empty for one whose history
     /// isn't here.
     pub fn history_of(&self, items: &[u64]) -> Result<Vec<(u64, Vec<Entry>)>, StoreError> {
-        let fields = Fields::load(self)?;
-        let mut query = self
-            .db
-            .prepare_cached("SELECT number, id, name FROM person")?;
-        let people = query.query_map([], |row| {
-            let person = Person {
-                id: row.get(1)?,
-                name: row.get(2)?,
-                email: None,
-            };
-            Ok((row.get(0)?, Arc::new(person)))
-        })?;
-        let people: HashMap<i64, Arc<Person>> = people.collect::<Result<_, _>>()?;
-        let sql = "SELECT item, field, list FROM log
-                   WHERE item IN (SELECT value FROM json_each(?1)) ORDER BY item, field";
-        let mut query = self.db.prepare_cached(sql)?;
-        let rows = query.query_map([json!(items).to_string()], |row| {
-            Ok((row.get::<_, i64>(0)? as u64, row.get(1)?, row.get(2)?))
-        })?;
-        let rows: Vec<(u64, String, String)> = rows.collect::<Result<_, _>>()?;
-        let lists: Vec<&[_]> = rows.chunk_by(|a, b| a.0 == b.0).collect();
-        let read = |own: &[(u64, String, String)]| {
-            let mut entries = Vec::new();
-            for (_, field, list) in own {
-                read_entries(list, &fields.logged(field), &people, &mut entries)?;
-            }
-            // Two in the same millisecond stay in the order of their ids, and one change with a
-            // field twice in the order of Jira.
-            entries.sort_by_key(|entry| (entry.at, entry.id));
-            Ok((own[0].0, entries))
-        };
-        let mut all: HashMap<_, _> = side_by_side(lists, read)?.into_iter().collect();
-        let all = items.iter().map(|item| {
-            let entries = all.remove(item).unwrap_or_default();
-            (*item, entries)
-        });
-        Ok(all.collect())
+        entries_of(&self.db, &Fields::load(self)?, items)
     }
 
     /// Replaces the entries of these fields. `fetched` are the field ids that were asked for.
@@ -336,6 +301,7 @@ impl Store {
                 change.prepare_cached(sql)?.execute(values)?;
             }
         }
+        on_history(&change, &fields, all.iter().map(|(item, ..)| *item))?;
         Ok(change.commit()?)
     }
 
@@ -393,14 +359,7 @@ impl Store {
         })
     }
 
-    /// Has sync fetch the second set of history of these work items too.
-    pub(crate) fn want_more_history(&mut self, items: &[u64]) -> Result<(), StoreError> {
-        let sql = "INSERT OR IGNORE INTO log_wanted SELECT value FROM json_each(?1)";
-        self.db.execute(sql, [json!(items).to_string()])?;
-        Ok(())
-    }
-
-    /// Those of them that aren't fetched yet, with when each was updated.
+    /// The work items whose second set of history isn't fetched yet, with when each was updated.
     pub(crate) fn more_history_wanted(
         &self,
         max: usize,
@@ -562,6 +521,48 @@ impl Store {
         }
         Ok(all)
     }
+}
+
+/// What [`Store::history_of`] gives.
+pub(crate) fn entries_of(
+    db: &Connection,
+    fields: &Fields,
+    items: &[u64],
+) -> Result<Vec<(u64, Vec<Entry>)>, StoreError> {
+    let mut query = db.prepare_cached("SELECT number, id, name FROM person")?;
+    let people = query.query_map([], |row| {
+        let person = Person {
+            id: row.get(1)?,
+            name: row.get(2)?,
+            email: None,
+        };
+        Ok((row.get(0)?, Arc::new(person)))
+    })?;
+    let people: HashMap<i64, Arc<Person>> = people.collect::<Result<_, _>>()?;
+    let sql = "SELECT item, field, list FROM log
+               WHERE item IN (SELECT value FROM json_each(?1)) ORDER BY item, field";
+    let mut query = db.prepare_cached(sql)?;
+    let rows = query.query_map([json!(items).to_string()], |row| {
+        Ok((row.get::<_, i64>(0)? as u64, row.get(1)?, row.get(2)?))
+    })?;
+    let rows: Vec<(u64, String, String)> = rows.collect::<Result<_, _>>()?;
+    let lists: Vec<&[_]> = rows.chunk_by(|a, b| a.0 == b.0).collect();
+    let read = |own: &[(u64, String, String)]| {
+        let mut entries = Vec::new();
+        for (_, field, list) in own {
+            read_entries(list, &fields.logged(field), &people, &mut entries)?;
+        }
+        // Two in the same millisecond stay in the order of their ids, and one change with a
+        // field twice in the order of Jira.
+        entries.sort_by_key(|entry| (entry.at, entry.id));
+        Ok((own[0].0, entries))
+    };
+    let mut all: HashMap<_, _> = side_by_side(lists, read)?.into_iter().collect();
+    let all = items.iter().map(|item| {
+        let entries = all.remove(item).unwrap_or_default();
+        (*item, entries)
+    });
+    Ok(all.collect())
 }
 
 /// Does this for every one on four threads, and keeps the order. A big board has 100,000 entries,

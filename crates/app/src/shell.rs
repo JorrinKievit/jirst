@@ -1211,8 +1211,10 @@ impl Shell {
             // It has no event of its own when an edit goes on.
             SyncEvent::WorkItemsChanged { .. } => return self.read_edits(cx),
             SyncEvent::Created { was, id, key } => return self.is_real(was, id, key, cx),
-            // Only the board area shows these.
-            SyncEvent::HistoryChanged { .. } | SyncEvent::BoardFailed { .. } => return,
+            // Nothing shows notices yet. The board area shows the others.
+            SyncEvent::Notices { .. }
+            | SyncEvent::HistoryChanged { .. }
+            | SyncEvent::BoardFailed { .. } => return,
             // A tab can depend on the settings.
             SyncEvent::BoardChanged { .. } => {
                 self.read_tabs();

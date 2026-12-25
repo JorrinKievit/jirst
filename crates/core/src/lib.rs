@@ -19,6 +19,7 @@ pub mod jql;
 pub mod log;
 pub mod model;
 pub mod month;
+pub mod notices;
 pub mod plan;
 pub mod query;
 pub mod rank;

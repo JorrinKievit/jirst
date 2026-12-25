@@ -14,7 +14,6 @@ use super::{Entry, Fetched, Fields, Logged, Wanted};
 use crate::{
     api::{ApiError, CHANGES_BATCH, Client},
     edits::Person,
-    model::WorkItem,
     sync::{RETRY_PART, SyncError, SyncEvent, Syncer, is_copied, or_stop},
 };
 
@@ -54,6 +53,13 @@ impl Default for Histories {
             refusals: 0,
             refused: HashMap::new(),
         }
+    }
+}
+
+impl Histories {
+    /// Whether Jira didn't refuse all of these.
+    pub fn can_come(&self, items: &[u64]) -> bool {
+        items.iter().any(|item| !self.refused.contains_key(item))
     }
 }
 
@@ -159,34 +165,7 @@ impl Client {
     }
 }
 
-/// Whether someone wants to know what others do to it.
-fn is_followed(item: &WorkItem, me: &str) -> bool {
-    let is_me = |field: &str| item.fields[field]["accountId"] == *me;
-    is_me("assignee") || is_me("reporter") || item.fields["watches"]["isWatching"] == true
-}
-
 impl Syncer {
-    /// Remembers which of these changed work items need their second set of history. `was` are
-    /// the versions before, of those that were here.
-    pub(crate) fn follow(
-        &mut self,
-        changed: &[WorkItem],
-        was: &[WorkItem],
-    ) -> Result<(), SyncError> {
-        let me = &self.account.account_id;
-        let was_mine = |id: u64| {
-            let mut was = was.iter();
-            was.any(|item| item.id == id && item.fields["assignee"]["accountId"] == **me)
-        };
-        let ids = changed.iter();
-        let ids = ids.filter(|item| is_followed(item, me) || was_mine(item.id));
-        let ids: Vec<u64> = ids.map(|item| item.id).collect();
-        if !ids.is_empty() {
-            self.store.want_more_history(&ids)?;
-        }
-        Ok(())
-    }
-
     /// How long until there is history to fetch. `None` when all of it is here.
     pub(crate) fn history_due(&self) -> Option<Duration> {
         let left = |at: Instant| at.saturating_duration_since(Instant::now());

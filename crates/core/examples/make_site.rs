@@ -5,6 +5,7 @@
 //!
 //! Epics and most of their children have a start and due date. So have the sprints, three
 //! of which are still to come, and four versions. 300 pairs of work items have a "blocks" link.
+//! There are 60 notices of every kind over the last two weeks.
 //!
 //! The plan "Made-up plan" has the first and fifth space, each with a team. One goes by the sprints
 //! of board 1 and the other by those of board 4.
@@ -19,6 +20,7 @@ use jirst_core::{
     edits::Person,
     log::{Entry, Fetched, Logged},
     model::{Account, Credentials, RefKind, Reference, Token, WorkItem},
+    notices::{Notice, NoticeKind},
     plan::{Plan, PlanTeam, Source, Style},
     session::{self, Keychain},
     site::SiteUrl,
@@ -519,6 +521,55 @@ fn plan() -> Plan {
     }
 }
 
+/// Of every kind, by several people, over two weeks. The newer half isn't read yet.
+fn notices(now: DateTime<Utc>) -> Vec<Notice> {
+    let text = "Can you have a look at this before Friday? The customer asked again. ";
+    let one = |at: u64| {
+        let comment = (at * 1000).to_string();
+        let (kind, words, direct) = match at % 8 {
+            0 => (NoticeKind::Assigned, "assigned this to you".into(), true),
+            1 => {
+                let comment = Some(comment);
+                (NoticeKind::Mentioned { comment }, text.repeat(3), true)
+            }
+            2 => (NoticeKind::Commented { comment }, text.into(), true),
+            3 => (
+                NoticeKind::Status,
+                "changed the status to Done".into(),
+                false,
+            ),
+            4 => {
+                let words = "changed priority to High and due date to 3 Jan";
+                (NoticeKind::Changed, words.into(), false)
+            }
+            5 => (NoticeKind::Attached, "attached Offer.pdf".into(), false),
+            6 => (NoticeKind::Unassigned, "assigned this to Kim".into(), false),
+            _ => {
+                let words = "You were mentioned in the description";
+                (NoticeKind::Mentioned { comment: None }, words.into(), true)
+            }
+        };
+        let person = (at % 5) as usize;
+        let by = Person {
+            id: format!("made-up-{person}"),
+            name: PEOPLE[person].into(),
+            email: None,
+        };
+        Notice {
+            id: format!("made-up:{at}"),
+            // Some work items have several.
+            item: at * at % 23 + 1,
+            by: (kind != NoticeKind::Mentioned { comment: None }).then_some(by),
+            kind,
+            at: now - Duration::minutes(5 + at as i64 * 335),
+            words,
+            direct,
+            read: at >= 30,
+        }
+    };
+    (0..60).map(one).collect()
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     // Asked for by name, so this never touches the folder of a real sign-in.
     let dir = PathBuf::from(env::var_os("JIRST_DIR").ok_or("set JIRST_DIR to an empty folder")?);
@@ -623,6 +674,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let changes: usize = histories.iter().map(|(.., entries)| entries.len()).sum();
     store.save_log(&histories, &LOGGED.map(String::from))?;
     store.add_plan(&plan())?;
+    store.add_notices(&notices(now))?;
     println!(
         "{WORK_ITEMS} work items with {changes} changes, {SPACES} spaces and {BOARDS} boards are ready"
     );

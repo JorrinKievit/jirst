@@ -26,7 +26,7 @@ fn points() -> Logged {
 }
 
 /// The fields and work types of the test site.
-pub(super) fn add_lists(store: &mut Store) {
+pub(crate) fn add_lists(store: &mut Store) {
     let float = "com.atlassian.jira.plugin.system.customfieldtypes:float";
     let checks = "com.atlassian.jira.plugin.system.customfieldtypes:multicheckboxes";
     let field = |id: &str, name: &str, english: &str, custom: &str| Reference {
@@ -592,7 +592,10 @@ fn removed_with_the_work_item() {
     for id in [1, 2] {
         s.log(id, vec![entry(1, NOW, Logged::Status, "2", "1")]);
     }
-    s.store.want_more_history(&[1, 2]).unwrap();
+    s.store
+        .db
+        .execute("INSERT INTO log_wanted VALUES (1), (2)", [])
+        .unwrap();
     s.store.remove_work_items(&[1]).unwrap();
     // Another one takes over the key of the second.
     let mut other = item(3, json!({}));

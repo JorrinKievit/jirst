@@ -58,6 +58,10 @@ fn setup(count: u64) -> Setup {
     let lists = store.references_in_order(RefKind::Field).unwrap();
     let fields = lists.into_iter().map(|field| field.json);
     fake.set_references(RefKind::Field, fields.collect());
+    fake.set_references(
+        RefKind::Space,
+        vec![json!({"id": "1", "key": "AB", "name": "One"})],
+    );
     let (mut syncer, events) = syncer(&fake, store);
     syncer.first_copy(Utc::now).unwrap();
     let mut s = Setup {

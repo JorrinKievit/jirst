@@ -883,11 +883,6 @@ impl Syncer {
         let subtasks = self.moved_along(&items)?;
         items.retain(|item| subtasks.iter().all(|it| it.id != item.id));
         items.extend(subtasks);
-        // Sync finds nothing new in these afterwards.
-        let was = self.versions_here(&items)?;
-        let changed = items.iter().filter(|item| !was.contains(item));
-        let changed: Vec<_> = changed.cloned().collect();
-        self.follow(&changed, &was)?;
         let (own, others): (Vec<_>, Vec<_>) = items
             .into_iter()
             .partition(|item| edits.iter().any(|edit| edit.item == item.id));
