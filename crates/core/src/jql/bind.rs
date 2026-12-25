@@ -43,6 +43,7 @@ pub struct Names {
     filters: List,
     boards: List,
     link_types: List,
+    dashboards: List,
     account_id: Arc<str>,
     zone: Option<Tz>,
     week_start: Option<Weekday>,
@@ -170,6 +171,7 @@ impl Names {
             filters: list(RefKind::Filter)?,
             boards: list(RefKind::Board)?,
             link_types: list(RefKind::LinkType)?,
+            dashboards: list(RefKind::Dashboard)?,
             account_id: account_id.into(),
             zone: store.time_zone()?,
             week_start: store.week_start()?,
@@ -202,6 +204,7 @@ impl Names {
             RefKind::Component => &self.components,
             RefKind::Sprint => &self.sprints,
             RefKind::LinkType => &self.link_types,
+            RefKind::Dashboard => &self.dashboards,
         }
     }
 

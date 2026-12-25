@@ -1,5 +1,6 @@
 //! A small Jira on 127.0.0.1 for tests. It only knows the JQL that sync sends.
 
+mod dashboards;
 mod files;
 mod lifecycle;
 mod lists;
@@ -92,6 +93,7 @@ struct State {
     reading_broken: bool,
     after_references: Option<(RefKind, Hook)>,
     files: files::FakeFiles,
+    dashboards: dashboards::FakeDashboards,
     moves: lifecycle::Moves,
     time_zone: Option<String>,
     /// The first day of the week. Sunday when not set.
@@ -135,6 +137,24 @@ impl FakeJira {
                     // The real one answers others while a file comes in.
                     let fake = answering.clone();
                     std::thread::spawn(move || fake.answer(request));
+                    continue;
+                }
+                if request.url().contains("/properties/") && request.url().contains("/items/") {
+                    // To see how many come at once.
+                    let fake = answering.clone();
+                    let count = move |by: isize| {
+                        let mut state = fake.state.lock().unwrap();
+                        let (now, most) = &mut state.dashboards.asking;
+                        *now = now.checked_add_signed(by).unwrap();
+                        *most = (*most).max(*now);
+                    };
+                    let fake = answering.clone();
+                    count(1);
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        count(-1);
+                        fake.answer(request);
+                    });
                     continue;
                 }
                 answering.answer(request);
@@ -494,6 +514,15 @@ impl State {
                     let sprint = all.find(|one| one["id"] == id(5));
                     sprint.map_or(not_found, |sprint| (200, sprint.clone()))
                 }
+                RefKind::Dashboard => {
+                    let mut all = all.clone();
+                    if query.get("filter").is_some_and(|it| it == "my") {
+                        all.retain(|one| one["owner"]["accountId"] == ACCOUNT_ID);
+                    }
+                    let mut answer = page(&all, query, 100);
+                    answer["dashboards"] = answer["values"].take();
+                    (200, answer)
+                }
                 RefKind::LinkType => (200, json!({"issueLinkTypes": all})),
                 _ => (200, json!(all)),
             };
@@ -706,6 +735,7 @@ fn kind(path: &str) -> Option<RefKind> {
         "/rest/api/3/field" => Some(RefKind::Field),
         "/rest/api/3/issuetype" => Some(RefKind::WorkType),
         "/rest/api/3/priority" => Some(RefKind::Priority),
+        "/rest/api/3/dashboard" => Some(RefKind::Dashboard),
         "/rest/api/3/issueLinkType" => Some(RefKind::LinkType),
         path if path.starts_with("/rest/agile/1.0/sprint/") => Some(RefKind::Sprint),
         path if !path.starts_with("/rest/api/3/project/") => None,

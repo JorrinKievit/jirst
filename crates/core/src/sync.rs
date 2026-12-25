@@ -17,6 +17,7 @@ use crate::{
     api::{ApiError, Client, Seen},
     ask::{Ask, Cards, CardsSlot},
     board::refresh::Boards,
+    dashboards::{DashboardSlot, Dashboards},
     duration::WorkTime,
     edits::{UPLOAD_LIMIT, Upload, moved_sprint},
     files::Files,
@@ -116,6 +117,10 @@ pub enum SyncEvent {
     BoardChanged {
         id: String,
     },
+    /// The gadgets of this dashboard, or the list of them all without an id.
+    DashboardChanged {
+        id: Option<String>,
+    },
     /// Jira doesn't give this board, or not all of it. Sync tries again later.
     BoardFailed {
         id: String,
@@ -172,6 +177,7 @@ pub struct Syncer {
     /// What the last refresh of the lists still has to fetch.
     lists_left: Vec<(RefKind, String)>,
     pub(crate) boards: Boards,
+    pub(crate) dashboards: Dashboards,
     pub(crate) cards: Cards,
     pub(crate) forms: Forms,
     pub(crate) features_later: FeaturesLater,
@@ -279,6 +285,7 @@ impl Syncer {
             jql_words_due: Instant::now(),
             lists_left: Vec::new(),
             boards: Boards::default(),
+            dashboards: Dashboards::default(),
             cards: Cards::default(),
             forms: Forms::default(),
             features_later: FeaturesLater::default(),
@@ -341,6 +348,7 @@ impl Syncer {
         // First, because it doesn't need Jira.
         self.prepare_search()?;
         self.boards.start_round();
+        self.dashboards.start_round();
         self.send_some_edits(Utc::now())?;
         let unfinished = or_stop(self.go_through_unfinished())?;
         if self.store.setting(FIRST_COPY_DONE)?.is_none() {
@@ -349,6 +357,7 @@ impl Syncer {
             self.references_due = Instant::now() + REFERENCES_EVERY;
         }
         self.visit_board()?;
+        self.visit_dashboard()?;
         // A part that keeps failing must not keep the others from running.
         let mut failed = or_stop(self.fetch_changes(Utc::now()))?;
         if !matches!(failed, Some(SyncError::Api(ApiError::Offline))) {
@@ -404,6 +413,9 @@ impl Syncer {
         if std::mem::take(&mut self.boards.last) {
             self.visit_board()?;
         }
+        if std::mem::take(&mut self.dashboards.last) {
+            self.visit_dashboard()?;
+        }
         failed.or(unfinished).map_or(Ok(()), Err)
     }
 
@@ -436,7 +448,8 @@ impl Syncer {
     pub(crate) fn do_what_someone_waits_for(&mut self) -> Result<(), SyncError> {
         self.keep_learned()?;
         self.send_some_edits(Utc::now())?;
-        self.visit_board()
+        self.visit_board()?;
+        self.visit_dashboard()
     }
 
     /// What the screen asks for between two rounds. A card that just got another status needs
@@ -556,11 +569,11 @@ impl Syncer {
         (seen, all): (Seen, Vec<Reference>),
     ) -> Result<bool, SyncError> {
         let store = || self.store.replace_references(kind, &all);
-        Ok(self
-            .client
-            .unless_changed(&seen, store)
-            .transpose()?
-            .is_some())
+        let stored = self.client.unless_changed(&seen, store).transpose()?;
+        if kind == RefKind::Dashboard && stored.is_some() {
+            self.send(SyncEvent::DashboardChanged { id: None });
+        }
+        Ok(stored.is_some())
     }
 
     /// Fetches versions, components and sprints. Jira doesn't mark work items as changed when
@@ -604,7 +617,10 @@ impl Syncer {
         let mut done = 0;
         for (kind, id) in self.lists_left.iter().take(LISTS_PER_ROUND) {
             self.check_stop()?;
-            if done > 0 && (self.boards.someone_waits() || self.new_edit.load(Ordering::Relaxed)) {
+            let someone_waits = self.boards.someone_waits()
+                || self.dashboards.someone_waits()
+                || self.new_edit.load(Ordering::Relaxed);
+            if done > 0 && someone_waits {
                 break;
             }
             let seen = self.client.seen(&[*kind]);
@@ -1020,6 +1036,7 @@ pub struct SyncHandle {
     stop: Arc<AtomicBool>,
     new_edit: Arc<AtomicBool>,
     open: OpenSlot,
+    dashboard: DashboardSlot,
     cards: CardsSlot,
     ask: Ask,
     thread: JoinHandle<()>,
@@ -1032,6 +1049,7 @@ impl SyncHandle {
         syncer.wake = Arc::downgrade(&commands);
         let (stop, new_edit) = (syncer.stop.clone(), syncer.new_edit.clone());
         let (open, cards) = (syncer.boards.slot.clone(), syncer.cards.slot.clone());
+        let dashboard = syncer.dashboards.slot.clone();
         let mut ask = Ask::new(syncer.client.clone(), &syncer.account).leaving(
             syncer.forms.learned.clone(),
             syncer.store.levels().ok().flatten(),
@@ -1047,6 +1065,7 @@ impl SyncHandle {
             stop,
             new_edit,
             open,
+            dashboard,
             cards,
             ask,
             thread,
@@ -1063,6 +1082,7 @@ impl SyncHandle {
             stop: Arc::default(),
             new_edit: Arc::default(),
             open: OpenSlot::default(),
+            dashboard: DashboardSlot::default(),
             cards: CardsSlot::default(),
             ask: Ask::nobody(),
             thread: std::thread::spawn(move || run(receiver)),
@@ -1083,6 +1103,14 @@ impl SyncHandle {
     /// spaces tells what changed about it, and exactly the same one is a new try.
     pub fn open_board(&self, board: Option<OpenBoard>) {
         *self.open.lock().unwrap_or_else(PoisonError::into_inner) = Some(board);
+        self.send(Command::Now);
+    }
+
+    /// Keeps the gadgets of this dashboard fresh from now on, and those of no other. The same one
+    /// again is a new try.
+    pub fn open_dashboard(&self, id: Option<String>) {
+        let slot = self.dashboard.lock();
+        *slot.unwrap_or_else(PoisonError::into_inner) = Some(id);
         self.send(Command::Now);
     }
 

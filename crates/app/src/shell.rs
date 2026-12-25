@@ -1213,6 +1213,7 @@ impl Shell {
             SyncEvent::Created { was, id, key } => return self.is_real(was, id, key, cx),
             // Nothing shows notices yet. The board area shows the others.
             SyncEvent::Notices { .. }
+            | SyncEvent::DashboardChanged { .. }
             | SyncEvent::HistoryChanged { .. }
             | SyncEvent::BoardFailed { .. } => return,
             // A tab can depend on the settings.

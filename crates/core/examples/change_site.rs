@@ -1,4 +1,4 @@
-//! Makes each change to sprints, versions, components, filters, columns and boards once on the
+//! Makes each change to sprints, versions, components, filters, columns, boards and dashboards once on the
 //! test site, and undoes it. Prints no Jira content. Run it from the root of the repo:
 //!
 //! JIRST_SITE=example JIRST_EMAIL=me@example.com JIRST_TOKEN_FILE=token.txt \
@@ -14,12 +14,14 @@ use chrono::{TimeDelta, Utc};
 use jirst_core::{
     api::Client,
     ask::{Ask, Questions},
+    dashboards::{GadgetColour, Setup},
     edits::Person,
     model::{Credentials, RefKind, Token},
+    reports::Source,
     site::SiteUrl,
     site_changes::{
-        BoardForm, BoardFrom, ChangeError, ComponentForm, DefaultAssignee, FilterForm, RelatedWork,
-        Share, SiteChange, SprintForm, VersionForm,
+        BoardForm, BoardFrom, ChangeError, ComponentForm, DashboardForm, DefaultAssignee,
+        FilterForm, RelatedWork, Share, SiteChange, SprintForm, VersionForm,
     },
     store::{DbKey, Store},
     sync::{SyncHandle, Syncer},
@@ -104,7 +106,105 @@ impl Run {
         self.sprints(label, board)?;
         self.versions(label, space, &me)?;
         self.components(label, space, &me)?;
-        self.filters_and_boards(label, space, me)
+        self.filters_and_boards(label, space, me)?;
+        self.dashboards(label, space)
+    }
+
+    fn dashboards(&mut self, label: &str, space: &str) -> Result<(), Any> {
+        let kind = RefKind::Dashboard;
+        let form = |name: &str| DashboardForm {
+            name: format!("{label} {name}"),
+            description: "Made by an example".into(),
+            viewers: vec![Share::Everyone, Share::Space { id: space.into() }],
+            editors: Vec::new(),
+        };
+        let made = self.change(
+            "create dashboard",
+            &SiteChange::CreateDashboard(form("one")),
+        );
+        let id = made.ok_or("no dashboard")?;
+        let result = self.dashboard(&id, &form);
+        self.change("delete dashboard", &SiteChange::DeleteDashboard { id });
+        let left = self.app.references(kind)?;
+        let left = left.iter().any(|it| it.name.starts_with(label));
+        self.check("nothing left", !left);
+        result
+    }
+
+    fn dashboard(&mut self, id: &str, form: &dyn Fn(&str) -> DashboardForm) -> Result<(), Any> {
+        let kind = RefKind::Dashboard;
+        let from = DashboardForm::of(&self.json(kind, id)?);
+        self.check("shared with everyone", from.viewers == [Share::Everyone]);
+        let mut to = from.clone();
+        to.description = "Other".into();
+        to.viewers = form("one").viewers.split_off(1);
+        let edit = SiteChange::EditDashboard {
+            id: id.into(),
+            from,
+            to: to.clone(),
+        };
+        self.change("edit dashboard", &edit);
+        let now = DashboardForm::of(&self.json(kind, id)?);
+        self.check("the new shares and text", now == to);
+
+        let mut gadgets = Vec::new();
+        for (gadget, at) in [
+            ("pie-chart-gadget", (0, 0)),
+            ("bubble-chart-dashboard-item", (0, 0)),
+        ] {
+            let add = SiteChange::AddGadget {
+                dashboard: id.into(),
+                kind: gadget.into(),
+                at,
+            };
+            let made = self.change("add gadget", &add).ok_or("no gadget")?;
+            gadgets.push(made.parse::<u64>()?);
+        }
+        let dashboard = || id.to_string();
+        let gadget = gadgets[0];
+        let moved = SiteChange::MoveGadget {
+            dashboard: dashboard(),
+            gadget,
+            to: (0, 1),
+        };
+        self.change("move gadget", &moved);
+        let dress = SiteChange::EditGadget {
+            dashboard: dashboard(),
+            gadget,
+            title: "By status".into(),
+            colour: GadgetColour::Purple,
+        };
+        self.change("edit gadget", &dress);
+        let setup = Setup {
+            source: Some(Source::Jql("created >= -30d".into())),
+            field: Some("status".into()),
+            ..Setup::default()
+        };
+        let set_up = SiteChange::SetUpGadget {
+            dashboard: dashboard(),
+            gadget,
+            setup,
+        };
+        self.change("set up gadget", &set_up);
+        let to = form("two");
+        let copy = SiteChange::CopyDashboard { id: id.into(), to };
+        if let Some(id) = self.change("copy dashboard", &copy) {
+            self.change("delete the copy", &SiteChange::DeleteDashboard { id });
+        }
+        let far = SiteChange::MoveGadget {
+            dashboard: dashboard(),
+            gadget,
+            to: (40, 0),
+        };
+        let refused = matches!(self.ask.change(&far), Err(ChangeError::Refused { .. }));
+        self.check("a row that isn't there is refused", refused);
+        for gadget in gadgets {
+            for what in ["remove gadget", "remove it again"] {
+                let dashboard = dashboard();
+                self.change(what, &SiteChange::RemoveGadget { dashboard, gadget });
+            }
+        }
+        Ok(())
     }
 
     fn sprints(&mut self, label: &str, board: &str) -> Result<(), Any> {

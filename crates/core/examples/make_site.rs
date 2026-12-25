@@ -10,6 +10,8 @@
 //! The plan "Made-up plan" has the first and fifth space, each with a team. One goes by the sprints
 //! of board 1 and the other by those of board 4.
 //!
+//! Dashboard 1 has twelve gadgets, 2 has every kind, and 3 has what can go wrong.
+//!
 //! JIRST_DIR=/some/empty/folder cargo run -p jirst-core --example make_site
 
 use std::{collections::BTreeMap, env, error::Error, path::PathBuf, sync::Arc};
@@ -17,11 +19,13 @@ use std::{collections::BTreeMap, env, error::Error, path::PathBuf, sync::Arc};
 use chrono::{DateTime, Duration, Utc};
 use jirst_core::{
     board::{Backlog, BoardKind, BoardSettings, Column, LimitCounts, Sprint},
+    dashboards::{GadgetKind, KINDS, RawGadget, Setup, Text, stored_setup},
     edits::Person,
     log::{Entry, Fetched, Logged},
     model::{Account, Credentials, RefKind, Reference, Token, WorkItem},
     notices::{Notice, NoticeKind},
     plan::{Plan, PlanTeam, Source, Style},
+    reports,
     session::{self, Keychain},
     site::SiteUrl,
     store::Store,
@@ -86,10 +90,11 @@ const LABELS: [&str; 6] = [
     "tiny",
 ];
 /// Id, name in JQL and type of the fields that the work items have.
-const FIELDS: [(&str, &str, &str); 19] = [
+const FIELDS: [(&str, &str, &str); 20] = [
     ("summary", "summary", "string"),
     ("project", "project", "project"),
     ("status", "status", "status"),
+    ("statusCategory", "statusCategory", "statusCategory"),
     ("issuetype", "issuetype", "issuetype"),
     ("priority", "priority", "priority"),
     ("assignee", "assignee", "user"),
@@ -570,6 +575,96 @@ fn notices(now: DateTime<Utc>) -> Vec<Notice> {
     (0..60).map(one).collect()
 }
 
+/// A setup that is enough for every kind, about this filter.
+fn setup_for(kind: &GadgetKind, filter: &str) -> Setup {
+    Setup {
+        source: Some(reports::Source::Filter(filter.into())),
+        board: Some("1".into()),
+        spaces: vec!["1".into()],
+        field: (kind.id != "labels-gadget").then(|| "status".into()),
+        second_field: Some("priority".into()),
+        text: Some(Text::Html(
+            "<h2>Welcome</h2><p>This dashboard is <b>made up</b>.</p>".into(),
+        )),
+        ..Setup::default()
+    }
+}
+
+/// In two columns, from left to right.
+fn gadget(id: u64, address: &str, title: &str, setup: Option<&Setup>) -> RawGadget {
+    let at = id % 100;
+    let colours = [
+        "blue", "red", "yellow", "green", "cyan", "purple", "gray", "white",
+    ];
+    RawGadget {
+        json: json!({"id": id, "uri": format!("rest/gadgets/1.0/g/{address}/gadgets/x.xml"),
+            "title": title, "color": colours[at as usize % 8],
+            "position": {"row": at / 2, "column": at % 2}}),
+        ours: setup.map(|setup| stored_setup(setup, None)),
+        jiras: None,
+        failed: false,
+    }
+}
+
+fn add_dashboards(store: &mut Store) -> Result<(), Box<dyn Error>> {
+    let names = ["Team", "Every gadget", "What can go wrong"];
+    let all = names.iter().zip(1..).map(|(name, id)| {
+        let me = json!({"accountId": "made-up", "displayName": "Aleksandra"});
+        let json = json!({"id": id.to_string(), "name": name, "description": "", "owner": me,
+            "isFavourite": id == 1, "isWritable": true, "systemDashboard": false,
+            "self": format!("https://jirst-made-up-site.atlassian.net/rest/api/3/dashboard/{id}"),
+            "view": format!("/jira/dashboards/{id}"), "editPermissions": [],
+            "sharePermissions": [{"type": "loggedin"}]});
+        Reference {
+            kind: RefKind::Dashboard,
+            id: id.to_string(),
+            name: name.to_string(),
+            json,
+        }
+    });
+    store.replace_references(RefKind::Dashboard, &all.collect::<Vec<_>>())?;
+    let every = |dashboard: u64, kinds: &[&GadgetKind]| {
+        let each = kinds.iter().zip(dashboard * 100..).map(|(kind, id)| {
+            let address = format!("{}:{}", kind.plugin, kind.id);
+            gadget(id, &address, kind.name, Some(&setup_for(kind, "1")))
+        });
+        each.collect::<Vec<_>>()
+    };
+    let twelve = [
+        "assigned-to-me-gadget",
+        "pie-chart-gadget",
+        "filter-results-gadget",
+        "created-vs-resolved-issues-chart-gadget",
+        "greenhopper-gadget-sprint-health",
+        "greenhopper-gadget-sprint-burndown",
+        "two-dimensional-stats-gadget",
+        "stats-gadget",
+        "activitystream-gadget",
+        "issuescalendar-gadget",
+        "introduction-dashboard-item",
+        "bubble-chart-dashboard-item",
+    ];
+    let twelve = twelve.map(|id| KINDS.iter().find(|kind| kind.id == id));
+    let twelve: Vec<_> = twelve.into_iter().flatten().collect();
+    store.save_gadgets("1", &every(1, &twelve))?;
+    store.save_gadgets("2", &every(2, &KINDS.iter().collect::<Vec<_>>()))?;
+    let pie = KINDS.iter().find(|kind| kind.id == "pie-chart-gadget");
+    let pie = pie.ok_or("no pie chart")?;
+    let address = format!("{}:{}", pie.plugin, pie.id);
+    let wrong = [
+        gadget(
+            300,
+            "com.example.addon:roadmap",
+            "Roadmap of an add-on",
+            None,
+        ),
+        gadget(301, &address, "Not set up", None),
+        gadget(302, &address, "Not shared", Some(&setup_for(pie, "999"))),
+    ];
+    store.save_gadgets("3", &wrong)?;
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     // Asked for by name, so this never touches the folder of a real sign-in.
     let dir = PathBuf::from(env::var_os("JIRST_DIR").ok_or("set JIRST_DIR to an empty folder")?);
@@ -609,7 +704,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     store.replace_references(RefKind::Board, &boards.collect::<Vec<_>>())?;
 
-    let everything = json!({"id": "1", "name": "Everything", "jql": "ORDER BY Rank ASC"});
+    let everything =
+        json!({"id": "1", "name": "Everything", "jql": "ORDER BY Rank ASC", "favourite": true});
     let fields = FIELDS.map(|(id, name, kind)| {
         let custom = match name {
             "Rank" => "com.pyxis.greenhopper.jira:gh-lexo-rank",
@@ -661,6 +757,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let open = open.map(sprint);
     store.save_references(&open.collect::<Vec<_>>())?;
     store.save_closed_sprints("1", &(1..SPRINTS).map(sprint).collect::<Vec<_>>())?;
+    add_dashboards(&mut store)?;
     // What sync writes down after the first copy. Without it every board says it's incomplete.
     store.set_setting("sync.first_copy_done", "yes")?;
 

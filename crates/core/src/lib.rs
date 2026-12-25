@@ -5,6 +5,7 @@ pub mod api;
 pub mod ask;
 pub mod backlog;
 pub mod board;
+pub mod dashboards;
 pub mod details;
 pub mod development;
 pub mod duration;

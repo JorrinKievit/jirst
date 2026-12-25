@@ -29,6 +29,7 @@ use crate::query::JqlWords;
 /// What to ask for next to what Jira always gives.
 const FILTER_PARTS: &str =
     "description,owner,jql,favourite,favouritedCount,sharePermissions,editPermissions,isWritable";
+pub(crate) const DASHBOARDS: &str = "/rest/api/3/dashboard";
 const VERSION_PARTS: &str = "driver,approvers";
 /// How long to wait when Jira says to slow down without saying how long.
 const DEFAULT_WAIT: Duration = Duration::from_secs(30);
@@ -354,7 +355,10 @@ impl Client {
     /// A list of the whole site, one of [`RefKind::OF_SITE`].
     pub fn references(&self, kind: RefKind) -> Result<Vec<Reference>, ApiError> {
         let all = match kind {
-            RefKind::Space => self.pages("/rest/api/3/project/search", "values", 50, &[])?,
+            RefKind::Space => {
+                let query = [("expand", "lead")];
+                self.pages("/rest/api/3/project/search", "values", 50, &query)?
+            }
             RefKind::Board => self.pages("/rest/agile/1.0/board", "values", 50, &[])?,
             RefKind::Filter => {
                 let query = [("expand", FILTER_PARTS)];
@@ -368,6 +372,8 @@ impl Client {
                 let mut answer = self.get("/rest/api/3/issueLinkType", &[])?;
                 list(&mut answer, "issueLinkTypes")?
             }
+            // The only list that says which one is the default.
+            RefKind::Dashboard => self.pages(DASHBOARDS, "dashboards", 100, &[])?,
             RefKind::Version | RefKind::Component | RefKind::Sprint => {
                 return Err(ApiError::Unexpected("not a list of the whole site".into()));
             }
@@ -401,6 +407,7 @@ impl Client {
             RefKind::Version => ("/rest/api/3/version", VERSION_PARTS),
             RefKind::Component => ("/rest/api/3/component", ""),
             RefKind::Filter => ("/rest/api/3/filter", FILTER_PARTS),
+            RefKind::Dashboard => (DASHBOARDS, ""),
             _ => {
                 return Err(ApiError::Unexpected(
                     "not something that changes here".into(),
@@ -429,6 +436,35 @@ impl Client {
             }
         };
         Ok(all.iter().filter_map(name).collect())
+    }
+
+    /// Every gadget that someone can add on this site.
+    pub(crate) fn gadget_kinds(&self) -> Result<Vec<Value>, ApiError> {
+        list(
+            &mut self.get(&format!("{DASHBOARDS}/gadgets"), &[])?,
+            "gadgets",
+        )
+    }
+
+    /// The gadgets of a dashboard, as Jira gives them.
+    pub(crate) fn gadgets(&self, dashboard: &str) -> Result<Vec<Value>, ApiError> {
+        let path = format!("{DASHBOARDS}/{dashboard}/gadget");
+        list(&mut self.get(&path, &[])?, "gadgets")
+    }
+
+    /// What is stored with a gadget under this name. `None` when nothing is.
+    pub(crate) fn gadget_property(
+        &self,
+        dashboard: &str,
+        gadget: u64,
+        name: &str,
+    ) -> Result<Option<Value>, ApiError> {
+        let path = format!("{DASHBOARDS}/{dashboard}/items/{gadget}/properties/{name}");
+        match self.get(&path, &[]) {
+            Ok(mut property) => Ok(Some(property["value"].take())),
+            Err(ApiError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Ask for this before fetching lists, so [`unless_changed`](Client::unless_changed) can

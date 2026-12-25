@@ -12,30 +12,30 @@ use crate::{
     store::{DbKey, Store, WEEK_START},
 };
 
-pub(super) const TODO: &str = "1";
-pub(super) const DONE: &str = "2";
-pub(super) const CHOICE: &str = "customfield_1";
-pub(super) const PERSON: &str = "customfield_2";
-pub(super) const DATE: &str = "customfield_3";
-pub(super) const SPRINT: &str = "customfield_4";
+pub(crate) const TODO: &str = "1";
+pub(crate) const DONE: &str = "2";
+pub(crate) const CHOICE: &str = "customfield_1";
+pub(crate) const PERSON: &str = "customfield_2";
+pub(crate) const DATE: &str = "customfield_3";
+pub(crate) const SPRINT: &str = "customfield_4";
 /// Labels too. The large site has 3,000 different ones.
-pub(super) const TAGS: &str = "customfield_5";
-pub(super) const POINTS: &str = "customfield_6";
-pub(super) const FLAG: &str = "customfield_7";
+pub(crate) const TAGS: &str = "customfield_5";
+pub(crate) const POINTS: &str = "customfield_6";
+pub(crate) const FLAG: &str = "customfield_7";
 const SUBTASK: &str = "12";
 
 /// Such as `12-24T10:30`, in 2026 unless it says another year. In UTC.
-pub(super) fn at(text: &str) -> DateTime<Utc> {
+pub(crate) fn at(text: &str) -> DateTime<Utc> {
     let year = if text.len() > 11 { "" } else { "2026-" };
     let minutes = if text.contains(':') { "" } else { ":00" };
     format!("{year}{text}{minutes}:00Z").parse().unwrap()
 }
 
-pub(super) fn date(text: &str) -> NaiveDate {
+pub(crate) fn date(text: &str) -> NaiveDate {
     text.parse().unwrap()
 }
 
-pub(super) struct Made {
+pub(crate) struct Made {
     pub store: Store,
     pub index: Index,
     pub names: Names,
@@ -155,12 +155,12 @@ fn made(id: u64, moves: &str, more: &Value) -> (WorkItem, Vec<Entry>) {
 }
 
 /// A child of this epic.
-pub(super) fn child(of: u64) -> Value {
+pub(crate) fn child(of: u64) -> Value {
     json!({"parent": {"id": of.to_string(), "key": format!("AB-{of}")}})
 }
 
 /// A closed sprint, or an active one without `completed`.
-pub(super) fn a_sprint(id: u64, start: &str, end: &str, completed: Option<&str>) -> Sprint {
+pub(crate) fn a_sprint(id: u64, start: &str, end: &str, completed: Option<&str>) -> Sprint {
     Sprint {
         id,
         name: format!("Sprint {id}"),
@@ -173,7 +173,7 @@ pub(super) fn a_sprint(id: u64, start: &str, end: &str, completed: Option<&str>)
     }
 }
 
-pub(super) fn subtask(of: u64) -> Value {
+pub(crate) fn subtask(of: u64) -> Value {
     json!({"issuetype": {"id": SUBTASK, "name": "x"},
         "parent": {"id": of.to_string(), "key": format!("AB-{of}")}})
 }
@@ -431,7 +431,7 @@ impl Made {
 }
 
 /// Such as `12-01:5`, for numbers per day in Amsterdam.
-pub(super) fn per_day<T: std::fmt::Display>(
+pub(crate) fn per_day<T: std::fmt::Display>(
     all: impl IntoIterator<Item = (DateTime<Utc>, T)>,
 ) -> String {
     let zone = chrono_tz::Europe::Amsterdam;

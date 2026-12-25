@@ -1,3 +1,4 @@
+mod dashboards;
 mod steps;
 
 use std::sync::mpsc;

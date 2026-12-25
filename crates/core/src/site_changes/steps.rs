@@ -584,7 +584,7 @@ impl Run<'_> {
         self.begin(job)?;
         job.row.stuck = Some(why);
         self.save_row(&job.row)?;
-        self.home.tell();
+        self.home.tell(RefKind::Sprint);
         Ok(None)
     }
 

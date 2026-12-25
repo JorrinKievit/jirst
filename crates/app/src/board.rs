@@ -918,6 +918,7 @@ impl BoardArea {
             | SyncEvent::Created { .. }
             | SyncEvent::BoardChanged { .. }
             | SyncEvent::BoardFailed { .. }
+            | SyncEvent::DashboardChanged { .. }
             | SyncEvent::ChooseSpaces => {}
             SyncEvent::Offline => self.connection = Connection::Offline,
             SyncEvent::SignInNeeded => self.connection = Connection::SignInNeeded,

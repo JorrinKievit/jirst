@@ -100,12 +100,12 @@ fn put(one: &mut Value, body: &Value) {
 }
 
 impl State {
-    fn at(&self, kind: RefKind, id: &str) -> Option<usize> {
+    pub(super) fn at(&self, kind: RefKind, id: &str) -> Option<usize> {
         let all = self.references.get(&kind)?;
         all.iter().position(|one| is(one, id))
     }
 
-    fn add(&mut self, kind: RefKind, mut one: Value) -> Value {
+    pub(super) fn add(&mut self, kind: RefKind, mut one: Value) -> Value {
         self.last_id += 1;
         let id = 500 + self.last_id;
         one["id"] = match kind {
@@ -153,6 +153,9 @@ impl State {
                 Some(_) => (200, self.in_sprint(id, query)),
                 None => gone(),
             });
+        }
+        if *what == "dashboard" {
+            return self.dashboard(method, rest, body, known);
         }
         let kind = match *what {
             "sprint" => RefKind::Sprint,

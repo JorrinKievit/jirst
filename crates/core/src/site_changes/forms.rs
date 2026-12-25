@@ -72,11 +72,21 @@ pub struct FilterForm {
     pub editors: Vec<Share>,
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct DashboardForm {
+    pub name: String,
+    pub description: String,
+    pub viewers: Vec<Share>,
+    pub editors: Vec<Share>,
+}
+
 /// Who can see or change something. All by id.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Share {
     /// Everyone who can sign in to this site.
     Everyone,
+    /// Anyone, also without signing in.
+    Public,
     Space {
         id: String,
     },
@@ -287,22 +297,12 @@ impl Form for ComponentForm {
 impl FilterForm {
     /// From a filter in the lists.
     pub fn of(json: &Value) -> FilterForm {
-        let shares = |name: &str| {
-            let all = json[name].as_array().into_iter().flatten();
-            all.map(Share::of).collect::<Vec<_>>()
-        };
-        let mut editors = shares("editPermissions");
-        for share in &mut editors {
-            // Jira can only add a role to those who see it.
-            if matches!(share, Share::Role { .. }) {
-                *share = Share::Hidden;
-            }
-        }
+        let (viewers, editors) = shares(json);
         FilterForm {
             name: text(json, "name"),
             description: text(json, "description"),
             jql: text(json, "jql"),
-            viewers: shares("sharePermissions"),
+            viewers,
             editors,
         }
     }
@@ -323,6 +323,48 @@ impl Form for FilterForm {
     }
 
     fn sent(name: &str, value: &Value) -> (&'static str, Value) {
+        match name {
+            "jql" => ("jql", value.clone()),
+            name => DashboardForm::sent(name, value),
+        }
+    }
+}
+
+impl DashboardForm {
+    /// From a dashboard in the lists.
+    pub fn of(json: &Value) -> DashboardForm {
+        let (viewers, editors) = shares(json);
+        DashboardForm {
+            name: text(json, "name"),
+            description: text(json, "description"),
+            viewers,
+            editors,
+        }
+    }
+}
+
+impl Form for DashboardForm {
+    fn tidy(&self) -> DashboardForm {
+        let mut viewers = self.viewers.clone();
+        // Then Jira drops the others. What Jirst can't send back stays, so saving can say so.
+        if viewers.contains(&Share::Everyone) {
+            viewers.retain(|share| {
+                matches!(share, Share::Everyone | Share::Public) || share.json().is_none()
+            });
+        }
+        DashboardForm {
+            name: self.name.trim().into(),
+            description: self.description.trim().into(),
+            viewers,
+            editors: self.editors.clone(),
+        }
+    }
+
+    fn of(json: &Value) -> DashboardForm {
+        DashboardForm::of(json)
+    }
+
+    fn sent(name: &str, value: &Value) -> (&'static str, Value) {
         let shares = || {
             let shares: Vec<Share> = serde_json::from_value(value.clone()).unwrap_or_default();
             json!(shares.iter().filter_map(Share::json).collect::<Vec<_>>())
@@ -330,11 +372,26 @@ impl Form for FilterForm {
         match name {
             "name" => ("name", value.clone()),
             "description" => ("description", value.clone()),
-            "jql" => ("jql", value.clone()),
             "viewers" => ("sharePermissions", shares()),
             _ => ("editPermissions", shares()),
         }
     }
+}
+
+/// Who can see a filter or dashboard, and who can change it.
+fn shares(json: &Value) -> (Vec<Share>, Vec<Share>) {
+    let shares = |name: &str| {
+        let all = json[name].as_array().into_iter().flatten();
+        all.map(Share::of).collect::<Vec<_>>()
+    };
+    let mut editors = shares("editPermissions");
+    for share in &mut editors {
+        // Jira can only add a role to those who see it.
+        if matches!(share, Share::Role { .. }) {
+            *share = Share::Hidden;
+        }
+    }
+    (shares("sharePermissions"), editors)
 }
 
 impl Share {
@@ -342,6 +399,7 @@ impl Share {
         let id = |value: &Value| value.as_str().map(String::from);
         let share = match json["type"].as_str() {
             Some("authenticated" | "loggedin") => Some(Share::Everyone),
+            Some("global") => Some(Share::Public),
             Some("project") => id(&json["project"]["id"]).and_then(|space| {
                 Some(match &json["role"] {
                     Value::Null => Share::Space { id: space },
@@ -365,6 +423,7 @@ impl Share {
     pub(super) fn json(&self) -> Option<Value> {
         Some(match self {
             Share::Everyone => json!({"type": "authenticated"}),
+            Share::Public => json!({"type": "global"}),
             Share::Space { id } => json!({"type": "project", "project": {"id": id}}),
             Share::Group { id } => json!({"type": "group", "group": {"groupId": id}}),
             Share::Person { id } => json!({"type": "user", "user": {"accountId": id}}),

@@ -45,8 +45,8 @@ pub(crate) struct Boards {
     pub changed: bool,
     /// The boards without settings that failed, and when to try them again.
     later: HashMap<String, Instant>,
-    /// What Jira answered about the open board before it asked us to slow down.
-    finished: Vec<(String, Answer)>,
+    /// What Jira answered before it asked us to slow down, by the id of the board.
+    pub finished: HashMap<String, Vec<(String, Answer)>>,
     /// Jira asked us to slow down because of the open board.
     refused: bool,
     /// So in this round that board comes after the rest of sync.
@@ -133,7 +133,7 @@ fn is_offline(error: &Option<SyncError>) -> bool {
     matches!(error, Some(SyncError::Api(ApiError::Offline)))
 }
 
-fn is_slow_down(result: &Result<(), SyncError>) -> bool {
+pub(crate) fn is_slow_down(result: &Result<(), SyncError>) -> bool {
     matches!(result, Err(SyncError::Api(ApiError::SlowDown { .. })))
 }
 
@@ -214,7 +214,7 @@ impl Syncer {
             let new_filter = stored.map(|settings| settings.filter);
             if error.is_none() && (new_filter != filter || new_filter == Some(None)) {
                 (visit.answers_due, visit.ask_refused) = (Some(now), true);
-                self.boards.finished.clear();
+                self.boards.finished.remove(id);
             }
         }
         if is_offline(&error) {
@@ -228,7 +228,7 @@ impl Syncer {
                 let known = self.store.board_answers(id)?;
                 due.retain(|jql| !matches!(known.get(jql), Some(Answer::Refused { .. })));
             }
-            let resumed = !self.boards.finished.is_empty();
+            let resumed = self.boards.finished.contains_key(id);
             match or_stop(self.ask_jira(id, &due)) {
                 Err(error) => stop = Err(error),
                 Ok(None) => {
@@ -299,7 +299,7 @@ impl Syncer {
     /// Fetches the closed sprints of a board, unless none was closed since the last time. A site
     /// can have thousands, so only a board that someone opens gets them. Once a day anyway, because
     /// one can start and close without this seeing it.
-    fn fetch_closed_sprints(&mut self, id: &str) -> Result<(), SyncError> {
+    pub(crate) fn fetch_closed_sprints(&mut self, id: &str) -> Result<(), SyncError> {
         let settings = self.store.board_settings(id)?;
         let has_sprints = settings.is_some_and(|settings| settings.kind.has_sprints());
         let known = self.store.setting(&format!("{CLOSED_SPRINTS}{id}"))?;
@@ -323,7 +323,7 @@ impl Syncer {
 
     /// A server error looks like a lost connection, but Jira can also give one for a single
     /// board or query. This tells them apart, and fails without a connection.
-    fn server_error(&mut self, error: ApiError) -> Result<ApiError, SyncError> {
+    pub(crate) fn server_error(&mut self, error: ApiError) -> Result<ApiError, SyncError> {
         if !matches!(error, ApiError::Offline) {
             return Ok(error);
         }
@@ -461,10 +461,10 @@ impl Syncer {
 
     /// Asks Jira each of these queries about the work items of a board. "" is all of them.
     pub(crate) fn ask_jira(&mut self, id: &str, asks: &[String]) -> Result<(), SyncError> {
-        let mut answers = std::mem::take(&mut self.boards.finished);
+        let mut answers = self.boards.finished.remove(id).unwrap_or_default();
         let result = self.ask_the_rest(id, asks, &mut answers);
-        if is_slow_down(&result) {
-            self.boards.finished = answers;
+        if is_slow_down(&result) && !answers.is_empty() {
+            self.boards.finished.insert(id.into(), answers);
         }
         result
     }
@@ -1261,6 +1261,24 @@ mod tests {
         // The first answer is from before the change.
         let visit = s.syncer.boards.open.as_ref().unwrap();
         assert!(visit.answers_due.is_some());
+    }
+
+    #[test]
+    fn answers_stay_with_their_board() {
+        let mut s = setup(1);
+        s.fake.set_answer(&issues(2, "a"), 200, found(&[1]));
+        s.fake.set_answer(&issues(2, "b"), 429, json!({}));
+        s.fake.set_answer(&issues(3, "a"), 200, found(&[]));
+        let asks = ["a".to_string(), "b".into()];
+        assert!(s.syncer.ask_jira("2", &asks).is_err());
+        s.syncer.client.forget_wait();
+        // A dashboard with a gadget about another board.
+        s.syncer.ask_jira("3", &asks[..1]).unwrap();
+        assert_eq!(s.ids(3, "a"), [0; 0]);
+        s.fake.set_answer(&issues(2, "b"), 200, found(&[1]));
+        s.syncer.ask_jira("2", &asks).unwrap();
+        // Once for each board.
+        assert_eq!((s.ids(2, "a"), s.count("jql=a")), (vec![1], 2));
     }
 
     #[test]

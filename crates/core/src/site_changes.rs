@@ -3,6 +3,7 @@
 
 mod features;
 mod forms;
+mod gadgets;
 mod steps;
 #[cfg(test)]
 mod tests;
@@ -25,8 +26,9 @@ use serde_json::{Map, Value, json};
 use ureq::http::Method;
 
 use crate::{
-    api::{ApiError, Client, Failed, reference, text},
+    api::{ApiError, Client, DASHBOARDS, Failed, reference, text},
     ask::Ask,
+    dashboards::{GadgetColour, Setup},
     forms::{from_json, to_json},
     model::{RefKind, Reference},
     store::{Store, StoreError},
@@ -36,10 +38,11 @@ use crate::{
 pub use features::Features;
 pub(crate) use features::FeaturesLater;
 pub use forms::{
-    BoardForm, BoardFrom, ComponentForm, DefaultAssignee, FilterForm, OpenWork, RelatedWork, Share,
-    SprintForm, VersionForm,
+    BoardForm, BoardFrom, ComponentForm, DashboardForm, DefaultAssignee, FilterForm, OpenWork,
+    RelatedWork, Share, SprintForm, VersionForm,
 };
 use forms::{Form, body, same};
+use gadgets::position;
 use steps::Affected;
 
 /// How long after a request without an answer Jira can still be doing it.
@@ -179,6 +182,49 @@ pub enum SiteChange {
     CreateBoard(BoardForm),
     DeleteBoard {
         id: String,
+    },
+    CreateDashboard(DashboardForm),
+    EditDashboard {
+        id: String,
+        from: DashboardForm,
+        to: DashboardForm,
+    },
+    /// With its gadgets and how they are set up.
+    CopyDashboard {
+        id: String,
+        to: DashboardForm,
+    },
+    DeleteDashboard {
+        id: String,
+    },
+    /// Gives the id of the new gadget. Places are a row and a column, both from 0.
+    AddGadget {
+        dashboard: String,
+        /// The `id` of a [`GadgetKind`](crate::dashboards::GadgetKind).
+        kind: String,
+        at: (u16, u16),
+    },
+    MoveGadget {
+        dashboard: String,
+        gadget: u64,
+        to: (u16, u16),
+    },
+    EditGadget {
+        dashboard: String,
+        gadget: u64,
+        /// Jira keeps the old one when this is empty.
+        title: String,
+        colour: GadgetColour,
+    },
+    RemoveGadget {
+        dashboard: String,
+        gadget: u64,
+    },
+    /// For everyone who uses Jirst.
+    SetUpGadget {
+        dashboard: String,
+        gadget: u64,
+        setup: Setup,
     },
 }
 
@@ -344,6 +390,7 @@ type Last = Option<(SiteChange, Instant, Option<String>)>;
 struct Memory {
     creating: Vec<SiteChange>,
     moving: Vec<Moving>,
+    adding: Vec<Adding>,
 }
 
 /// A move of a sprint without an answer. After a while the same swaps mean moving it back.
@@ -352,6 +399,13 @@ struct Moving {
     swaps: Vec<u64>,
     /// The order that it should give.
     goal: Vec<String>,
+    at: DateTime<Utc>,
+}
+
+/// A new gadget without an answer. One that wasn't there before is ours.
+struct Adding {
+    change: SiteChange,
+    before: Vec<u64>,
     at: DateTime<Utc>,
 }
 
@@ -411,7 +465,11 @@ impl Home {
     }
 
     /// Has the screen show it, and sync look at the open board again.
-    fn tell(&self) {
+    fn tell(&self, kind: RefKind) {
+        if kind == RefKind::Dashboard {
+            // Nothing else goes by those.
+            return self.event(SyncEvent::DashboardChanged { id: None });
+        }
         self.event(SyncEvent::ReferencesChanged);
         self.command(Command::Now);
     }
@@ -531,13 +589,22 @@ impl SiteChange {
             | SiteChange::GiveFilter { id, .. }
             | SiteChange::FilterColumns { id, .. } => (RefKind::Filter, id.clone()),
             SiteChange::DeleteBoard { id } => (RefKind::Board, id.clone()),
+            SiteChange::EditDashboard { id, .. }
+            | SiteChange::CopyDashboard { id, .. }
+            | SiteChange::DeleteDashboard { id }
+            | SiteChange::AddGadget { dashboard: id, .. }
+            | SiteChange::MoveGadget { dashboard: id, .. }
+            | SiteChange::EditGadget { dashboard: id, .. }
+            | SiteChange::RemoveGadget { dashboard: id, .. }
+            | SiteChange::SetUpGadget { dashboard: id, .. } => (RefKind::Dashboard, id.clone()),
             SiteChange::CreateSprint { .. }
             | SiteChange::CreateVersion { .. }
             | SiteChange::ReleaseFinished { .. }
             | SiteChange::CreateComponent { .. }
             | SiteChange::CreateFilter(_)
             | SiteChange::MyColumns(_)
-            | SiteChange::CreateBoard(_) => return None,
+            | SiteChange::CreateBoard(_)
+            | SiteChange::CreateDashboard(_) => return None,
         })
     }
 
@@ -571,6 +638,7 @@ impl SiteChange {
                 | SiteChange::DeleteComponent { .. }
                 | SiteChange::DeleteFilter { .. }
                 | SiteChange::DeleteBoard { .. }
+                | SiteChange::DeleteDashboard { .. }
         )
     }
 
@@ -668,7 +736,12 @@ impl Run<'_> {
     fn once(&self, change: &SiteChange) -> Done {
         let slot = if change.is_in_steps() {
             &self.ask.changing.steps
-        } else if change.only_creates() || matches!(change, SiteChange::AddRelatedWork { .. }) {
+        } else if change.only_creates()
+            || matches!(
+                change,
+                SiteChange::AddRelatedWork { .. } | SiteChange::AddGadget { .. }
+            )
+        {
             &self.ask.changing.making
         } else {
             return self.change(change);
@@ -857,6 +930,46 @@ impl Run<'_> {
                 self.send(Method::DELETE, &path, None)?;
                 self.forget(RefKind::Board, id)?;
             }
+
+            SiteChange::CreateDashboard(form) => return self.create_dashboard(change, None, form),
+            SiteChange::CopyDashboard { id, to } => {
+                return self.create_dashboard(change, Some(id), to);
+            }
+            SiteChange::EditDashboard { id, from, to } => self.edit_dashboard(id, from, to)?,
+            SiteChange::DeleteDashboard { id } => {
+                self.send(Method::DELETE, &format!("{DASHBOARDS}/{id}"), None)?;
+                self.forget(RefKind::Dashboard, id)?;
+            }
+            SiteChange::AddGadget {
+                dashboard,
+                kind,
+                at,
+            } => return self.add_gadget(change, dashboard, kind, *at),
+            SiteChange::MoveGadget {
+                dashboard,
+                gadget,
+                to,
+            } => self.change_gadget(dashboard, *gadget, &json!({"position": position(*to)}))?,
+            SiteChange::EditGadget {
+                dashboard,
+                gadget,
+                title,
+                colour,
+            } => {
+                let mut body = json!({"color": colour});
+                if !title.trim().is_empty() {
+                    body["title"] = json!(title.trim());
+                }
+                self.change_gadget(dashboard, *gadget, &body)?;
+            }
+            SiteChange::RemoveGadget { dashboard, gadget } => {
+                self.remove_gadget(dashboard, *gadget)?;
+            }
+            SiteChange::SetUpGadget {
+                dashboard,
+                gadget,
+                setup,
+            } => self.set_up_gadget(dashboard, *gadget, setup)?,
         }
         Ok(None)
     }
@@ -902,7 +1015,7 @@ impl Run<'_> {
                 .change_unless_changed(&seen, kind, || self.home.store(|it| store(it, now)));
             if let Some(stored) = stored {
                 stored?;
-                self.home.tell();
+                self.home.tell(kind);
                 return Ok(());
             }
         }
@@ -920,7 +1033,7 @@ impl Run<'_> {
         store: impl FnOnce(&mut Store) -> Result<(), StoreError>,
     ) -> Result<(), Stop> {
         self.client.after_change(kind, || self.home.store(store))?;
-        self.home.tell();
+        self.home.tell(kind);
         Ok(())
     }
 

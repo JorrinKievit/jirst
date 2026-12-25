@@ -19,7 +19,6 @@ use std::{ops::Range, time::Instant};
 
 use serde_json::{Value, json};
 
-pub(crate) use self::html::attachments;
 pub use self::{
     act::web_address,
     line::{ATOM, Atom, Line, Span},
@@ -32,6 +31,7 @@ use self::{
     line::MarkList,
     tree::{Path, Place, Shell},
 };
+pub(crate) use self::{html::attachments, paste::from_html};
 use crate::adf::{self, Inline, Marks, PanelKind};
 
 pub struct Editor {

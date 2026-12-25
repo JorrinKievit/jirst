@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 16;
+const LAYOUT: i64 = 17;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -192,6 +192,12 @@ const LAYOUT_16: &str = "
         PRIMARY KEY (tag, item)) WITHOUT ROWID;
     CREATE TABLE muted (item INTEGER PRIMARY KEY);
     CREATE TABLE notice_gone (item INTEGER PRIMARY KEY, at INTEGER NOT NULL);";
+
+/// The gadgets of the dashboards that someone opened, and how this person set some of them up. Those
+/// go by the id of the gadget, which is never used twice on a site.
+const LAYOUT_17: &str = "
+    CREATE TABLE dashboard (id TEXT PRIMARY KEY, gadgets TEXT NOT NULL);
+    CREATE TABLE my_setup (gadget INTEGER PRIMARY KEY, setup TEXT NOT NULL);";
 
 /// The parent of a sub-task, and nothing for any other work item. The index has the same words.
 const PARENT_OF_SUBTASK: &str = "iif(json_valid(fields),
@@ -404,6 +410,9 @@ impl Store {
                     END;"
                 ))?;
                 notices::start_notices(&change, Utc::now())?;
+            }
+            if found < 17 {
+                change.execute_batch(LAYOUT_17)?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -660,6 +669,11 @@ impl Store {
         let change = self.change()?;
         change.execute("DELETE FROM reference WHERE kind = ?1", [kind.name()])?;
         insert_references(&change, all)?;
+        if kind == RefKind::Dashboard {
+            let sql = "DELETE FROM dashboard WHERE id NOT IN
+                       (SELECT id FROM reference WHERE kind = 'dashboard')";
+            change.execute(sql, [])?;
+        }
         Ok(change.commit()?)
     }
 
@@ -693,6 +707,9 @@ impl Store {
         if kind == RefKind::Board {
             change.execute("DELETE FROM board WHERE id = ?1", [id])?;
             change.execute("DELETE FROM answer WHERE board_id = ?1", [id])?;
+        }
+        if kind == RefKind::Dashboard {
+            change.execute("DELETE FROM dashboard WHERE id = ?1", [id])?;
         }
         Ok(change.commit()?)
     }
@@ -1043,6 +1060,7 @@ impl RefKind {
             RefKind::Component => "component",
             RefKind::Sprint => "sprint",
             RefKind::LinkType => "link_type",
+            RefKind::Dashboard => "dashboard",
         }
     }
 }
@@ -1562,7 +1580,7 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 26] = [
+        const NEW: [&str; 28] = [
             "mark",
             "web_link",
             "history",
@@ -1590,6 +1608,8 @@ mod tests {
             "desktop",
             "muted",
             "notice_gone",
+            "dashboard",
+            "my_setup",
         ];
         // FTS5 has a few tables of its own for `words`.
         after.retain(|(name, _)| !NEW.contains(&&**name) && !name.starts_with("words"));

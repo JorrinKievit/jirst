@@ -192,25 +192,30 @@ pub fn by_two(items: &[u64], x: &str, y: &str, about: &Lookup) -> Grid {
 pub fn countable(names: &Names, index: &Index) -> Vec<Reference> {
     let mut fields = filterable(&names.fields());
     fields.retain(|field| {
-        let is_right = matches!(
-            names.kind_of(&field.id),
-            Some(
-                Kind::Status
-                    | Kind::WorkType
-                    | Kind::Priority
-                    | Kind::Resolution
-                    | Kind::Space
-                    | Kind::Person
-                    | Kind::Version { .. }
-                    | Kind::Component
-                    | Kind::Label
-                    | Kind::Option
-                    | Kind::Sprint
-            )
-        );
-        is_right && index.named_in(&field.id).next().is_some()
+        let is_used = index.named_in(&field.id).next().is_some();
+        is_used && can_count(names, &field.id)
     });
     fields
+}
+
+/// Whether a field has values that work items can share.
+pub(crate) fn can_count(names: &Names, field: &str) -> bool {
+    matches!(
+        names.kind_of(field),
+        Some(
+            Kind::Status
+                | Kind::WorkType
+                | Kind::Priority
+                | Kind::Resolution
+                | Kind::Space
+                | Kind::Person
+                | Kind::Version { .. }
+                | Kind::Component
+                | Kind::Label
+                | Kind::Option
+                | Kind::Sprint
+        )
+    )
 }
 
 #[cfg(test)]

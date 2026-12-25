@@ -8,7 +8,7 @@ pub mod flow;
 pub mod forecast;
 pub mod insights;
 #[cfg(test)]
-mod made;
+pub(crate) mod made;
 pub mod over_time;
 pub mod sprint;
 pub mod time;
@@ -184,7 +184,7 @@ impl Window {
 /// What a report about any list of work items is about. It can be stored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
-    /// The key of a space.
+    /// The id of a space.
     Space(String),
     /// The id of a filter.
     Filter(String),

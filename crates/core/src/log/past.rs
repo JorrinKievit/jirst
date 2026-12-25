@@ -229,6 +229,16 @@ impl Past {
     /// How many work items have a history that isn't here, is old, or lacks one of these fields.
     /// Counts the parents of sub-tasks too.
     pub fn incomplete(&self, needs: &[Logged]) -> usize {
+        self.lacking(self.items.values(), needs)
+    }
+
+    /// The same for some of them.
+    pub(crate) fn incomplete_among(&self, items: &[u64], needs: &[Logged]) -> usize {
+        let items = items.iter().filter_map(|id| self.items.get(id));
+        self.lacking(items, needs)
+    }
+
+    fn lacking<'a>(&self, items: impl Iterator<Item = &'a One>, needs: &[Logged]) -> usize {
         let needs = needs.iter().filter(|field| !self.absent.contains(field));
         let needs: Vec<&Logged> = needs.collect();
         let lacks = |one: &&One| {
@@ -236,7 +246,7 @@ impl Past {
             !one.is_fresh
                 || known.is_some_and(|known| needs.iter().any(|field| !known.contains(field)))
         };
-        self.items.values().filter(lacks).count()
+        items.filter(lacks).count()
     }
 }
 
