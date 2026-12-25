@@ -206,12 +206,14 @@ pub struct Bar {
     pub value: f64,
 }
 
+#[derive(PartialEq)]
 pub struct CreatedResolved {
     pub periods: Vec<CreatedResolvedIn>,
     /// Versions of the spaces of these work items that came out in this time: the day and name.
     pub versions: Vec<(NaiveDate, String)>,
 }
 
+#[derive(PartialEq)]
 pub struct CreatedResolvedIn {
     pub at: DateTime<Utc>,
     pub created: Vec<u64>,

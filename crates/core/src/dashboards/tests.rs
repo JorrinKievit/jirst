@@ -839,7 +839,8 @@ fn fills_like_the_reports() {
     let (items, versions) = shown!(content, Filled::Calendar { items, versions }
         => (items, versions));
     assert_eq!(items, [(date("2026-12-20"), 1), (date("2026-12-28"), 2)]);
-    assert!(versions.contains(&(date("2026-12-10"), "1.0".into())));
+    let first = versions.iter().find(|it| it.name == "1.0").unwrap();
+    assert_eq!(first.day, date("2026-12-10"));
     let quiet = from(&|it| it.versions = Some(MarkedVersions::None));
     let content = show(made, "issuescalendar-gadget", &quiet);
     assert!(shown!(content, Filled::Calendar { versions, .. } => versions.is_empty()));
@@ -1088,6 +1089,35 @@ fn problems() {
     made.settings.sprints = vec![one(21)];
     made.store.save_board(&made.settings, &[]).unwrap();
     assert!(burndown(&made, None) == Problem::BoardComing);
+}
+
+#[test]
+fn damaged_and_viewed() {
+    let mut made = site(&[("1@12-15T09", json!({})), ("1@12-15T09", json!({}))], &[]);
+    let viewed = Setup {
+        source: Some(Source::Jql(
+            "issuekey in issueHistory() ORDER BY lastViewed DESC".into(),
+        )),
+        ..Setup::default()
+    };
+    made.store
+        .view(&crate::store::Viewed::Item(2), made.now)
+        .unwrap();
+    let content = show(&made, "filter-results-gadget", &viewed);
+    assert_eq!(
+        shown!(content, Filled::Table { results, .. } => results.ids),
+        [2]
+    );
+
+    // Only the gadget that needs it says so.
+    let sql = "UPDATE work_item SET fields = json_set(fields, '$.comment.comments', json('{}'))";
+    made.store.db.execute(sql, []).unwrap();
+    let stream = show(&made, "activitystream-gadget", &Setup::default());
+    assert!(problem(stream) == Problem::Unreadable);
+    let sql = "UPDATE work_item SET fields = '{'";
+    made.store.db.execute(sql, []).unwrap();
+    let stream = show(&made, "activitystream-gadget", &Setup::default());
+    assert!(problem(stream) == Problem::Unreadable);
 }
 
 #[test]

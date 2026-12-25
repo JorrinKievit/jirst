@@ -212,6 +212,7 @@ fn groups(cx: &mut TestAppContext) {
     let others = [
         "Star board",
         "Keyboard shortcuts",
+        "Go to Dashboards",
         "Alpha board, Alpha",
         "Beta board, Alpha",
     ];

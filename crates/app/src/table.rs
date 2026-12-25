@@ -7,6 +7,7 @@ use std::{
     cell::RefCell,
     cmp::Ordering,
     collections::{HashMap, HashSet},
+    ops::Range,
     rc::Rc,
 };
 
@@ -269,7 +270,7 @@ pub enum ItemTableEvent {
 /// By row and column.
 type Places = HashMap<(usize, usize), Bounds<Pixels>>;
 
-struct Rows {
+pub struct Rows {
     owner: WeakEntity<ItemTable>,
     /// The columns, and what they are called.
     setup: Setup,
@@ -279,6 +280,8 @@ struct Rows {
     /// As they are sorted now.
     order: Vec<usize>,
     shows_all: bool,
+    /// The only rows that show, for a screen that has its own way to the others.
+    page: Option<Range<usize>>,
     has_remove: bool,
     width: Pixels,
     /// Where the cells are.
@@ -287,7 +290,8 @@ struct Rows {
 
 impl Rows {
     fn row(&self, at: usize) -> Option<&ItemRow> {
-        self.all.get(*self.order.get(at)?)
+        let first = self.page.as_ref().map_or(0, |page| page.start);
+        self.all.get(*self.order.get(first + at)?)
     }
 
     fn sort(&mut self) {
@@ -377,9 +381,10 @@ impl TableDelegate for Rows {
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        match self.shows_all {
-            true => self.order.len(),
-            false => self.order.len().min(FEW),
+        match (&self.page, self.shows_all) {
+            (Some(page), _) => self.order.len().min(page.end).saturating_sub(page.start),
+            (None, true) => self.order.len(),
+            (None, false) => self.order.len().min(FEW),
         }
     }
 
@@ -592,7 +597,7 @@ impl TableDelegate for Rows {
 /// The table itself. The screen draws the heading.
 pub struct ItemTable {
     name: SharedString,
-    state: Entity<TableState<Rows>>,
+    pub state: Entity<TableState<Rows>>,
     /// The work item and column where the keyboard is, or was last.
     mark: Option<(SharedString, String)>,
     _listening: [Subscription; 3],
@@ -620,6 +625,7 @@ impl ItemTable {
             all: Vec::new(),
             order: Vec::new(),
             shows_all: false,
+            page: None,
             has_remove: false,
             width: px(360.),
             places: Rc::default(),
@@ -675,6 +681,14 @@ impl ItemTable {
             mark: None,
             _listening: [listening, focused, left],
         }
+    }
+
+    /// The row that the keyboard is on, and where it was drawn.
+    pub fn cursor(&self, cx: &App) -> Option<(usize, Bounds<Pixels>)> {
+        let state = self.state.read(cx);
+        let cell = state.selected_cell()?;
+        let places = state.delegate().places.borrow();
+        Some((cell.0, *places.get(&cell)?))
     }
 
     /// Shows these rows, in this order until someone sorts them.
@@ -759,6 +773,15 @@ impl ItemTable {
             .update(cx, |state, _| state.delegate_mut().shows_all = true);
     }
 
+    /// Only these rows of the sorted ones, without a button for the rest.
+    pub fn show_page(&mut self, page: Range<usize>, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.delegate_mut().page = Some(page);
+            state.refresh(cx);
+        });
+        cx.notify();
+    }
+
     fn fits(&mut self, width: Pixels, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             if state.delegate().width != width {
@@ -793,7 +816,8 @@ impl Render for ItemTable {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.state.read(cx).delegate();
         let (total, shows_all) = (rows.all.len(), rows.shows_all);
-        let shown = rows.rows_count(cx).min(MOST_IN_VIEW);
+        let (count, has_page) = (rows.rows_count(cx), rows.page.is_some());
+        let shown = count.min(MOST_IN_VIEW);
         let columns = rows.setup.columns.iter();
         let mut wide: Pixels = columns.fold(px(0.), |sum, it| sum + rows.width_of(it));
         if rows.has_remove {
@@ -802,7 +826,7 @@ impl Render for ItemTable {
         // The scrollbar gets a place of its own, below the last row.
         let is_wide = wide > rows.width + px(1.);
         let bar = if is_wide { px(12.) } else { px(0.) };
-        let more = (total > FEW).then(|| {
+        let more = (total > FEW && !has_page).then(|| {
             let label = match shows_all {
                 true => "Show fewer".to_string(),
                 false => format!("Show all {total}"),
@@ -822,7 +846,7 @@ impl Render for ItemTable {
             .bordered(false)
             .header_row_height(HEADER)
             .scrollbar_mode(ScrollbarMode::Always)
-            .scrollbar_visible(total > MOST_IN_VIEW && shows_all, is_wide);
+            .scrollbar_visible(count > MOST_IN_VIEW, is_wide);
         let (this, name) = (cx.weak_entity(), self.name.clone());
         v_flex()
             .id(name)

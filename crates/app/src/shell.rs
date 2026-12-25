@@ -339,6 +339,8 @@ pub struct Shell {
     /// The section and id of the board that the keyboard is on in that list.
     cursor: Option<(&'static str, String)>,
     is_sidebar_hidden: bool,
+    /// Where the keyboard was when the panel opened.
+    before_panel: Option<FocusHandle>,
     /// The screen fills the window. Only for this session.
     is_full: bool,
     pub(crate) has_shortcuts: bool,
@@ -520,6 +522,7 @@ impl Shell {
             toggle_focus: cx.focus_handle(),
             cursor: None,
             is_sidebar_hidden,
+            before_panel: None,
             is_full: false,
             has_shortcuts: !shortcuts_off,
             releasing: Vec::new(),
@@ -1093,6 +1096,9 @@ impl Shell {
     /// Shows a work item in the panel. The keyboard stays on the board while that is there.
     pub fn open_item(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.id_now(item);
+        if self.panel.read(cx).item().is_none() {
+            self.before_panel = window.focused(cx);
+        }
         self.panel.update(cx, |panel, cx| panel.open(item, cx));
         if self.panel_covers(window, cx) {
             self.panel.read(cx).focus.clone().focus(window, cx);
@@ -1117,7 +1123,13 @@ impl Shell {
         let focus = match (self.work_table(cx), self.calendar()) {
             (Some(table), _) => table.focus_handle(cx),
             (_, Some(calendar)) => calendar.focus_handle(cx),
-            _ => self.board_area.read(cx).focus.clone(),
+            _ if self.screens.is_board() => self.board_area.read(cx).focus.clone(),
+            // Only when it is still there.
+            _ => {
+                let before = self.before_panel.take();
+                let before = before.filter(|it| self.focus.contains(it, window));
+                before.unwrap_or_else(|| self.focus.clone())
+            }
         };
         focus.focus(window, cx);
     }
@@ -1128,7 +1140,7 @@ impl Shell {
         panel.item().is_some() && (panel.is_full() || self.widest_panel(window, cx).is_none())
     }
 
-    fn sidebar_width(&self, cx: &App) -> Pixels {
+    pub(crate) fn sidebar_width(&self, cx: &App) -> Pixels {
         match self.widths.read(cx).sizes().first() {
             _ if !self.shows_sidebar() => px(0.),
             Some(width) => *width,
@@ -1256,7 +1268,7 @@ impl Shell {
     fn open_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let row = self.cursor_row(cx).and_then(|row| self.rows.get(row));
         match row {
-            Some(Row::Entry(at)) => self.go((self.screens.entries[*at].screen)(), window, cx),
+            Some(Row::Entry(at)) => self.go(self.screen_of(&self.screens.entries[*at]), window, cx),
             Some(Row::Filter(at)) => self.open_filter(&self.filters[*at].id.clone(), window, cx),
             Some(Row::Space {
                 opens: Some(space), ..
@@ -1431,6 +1443,7 @@ impl Shell {
         self.board_area
             .update(cx, |area, cx| area.on_sync(&event, cx));
         self.panel.update(cx, |panel, cx| panel.on_sync(&event, cx));
+        self.tell_dashboards(&event, cx);
         self.status = match event {
             SyncEvent::ReferencesChanged => {
                 self.load();
@@ -1499,7 +1512,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let entry = &this.screens.entries[at];
                         this.point_at(ENTRY, entry.name, window, cx);
-                        this.go((entry.screen)(), window, cx);
+                        this.go(this.screen_of(entry), window, cx);
                     }));
                 line.id(SharedString::from(format!("row-{ENTRY}-{}", entry.name)))
                     .role(Role::ListBoxOption)
@@ -1934,7 +1947,9 @@ impl Shell {
         let entry = self.screens.entry().map(|it| it.name.into());
         let space = self.current_space().and_then(|id| self.space(id));
         let space = space.map(|it| it.name.clone().into());
-        let title = board.map(|it| it.name.clone()).or(entry).or(space);
+        let title = board.map(|it| it.name.clone());
+        let title = title.or_else(|| self.dashboard_name(cx));
+        let title = title.or(entry).or(space);
         let area = area.when(!self.is_full, |area| {
             area.child(self.header(title, cx)).children(self.tabs(cx))
         });
@@ -2485,6 +2500,8 @@ mod tests {
         press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Filters", false));
         press(&mut app, "down");
+        assert_eq!(cursor(&mut app), row("Dashboards", false));
+        press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Alpha board", false));
         press(&mut app, "down");
         press(&mut app, "down");
@@ -2494,6 +2511,7 @@ mod tests {
         press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Zoo 98", false));
         press(&mut app, "home");
+        press(&mut app, "down");
         press(&mut app, "down");
         press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Alpha board", false));
@@ -2507,6 +2525,7 @@ mod tests {
         assert_eq!(cursor(&mut app), row("Bugs, starred", false));
         assert_eq!(sidebar(&mut app)[..2], ["STARRED", "  Bugs"]);
         press(&mut app, "home");
+        press(&mut app, "down");
         press(&mut app, "down");
         press(&mut app, "down");
         press(&mut app, "space");

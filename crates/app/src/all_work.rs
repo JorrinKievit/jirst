@@ -43,7 +43,7 @@ use jirst_core::{
     ask::Questions,
     jql::{Order, Query, parse, write},
     model::{RefKind, Reference},
-    query::{AnsweredBy, Results, SYSTEM_FILTERS, ask_jira, for_jira, run},
+    query::{AnsweredBy, Results, SYSTEM_FILTERS, ask_jira, for_jira, is_history, run},
     session::Session,
     store::Viewed,
 };
@@ -68,8 +68,6 @@ const ROOMY: Pixels = px(640.);
 const TYPING: Duration = Duration::from_millis(100);
 /// After the last bit of scrolling, before the place is saved.
 const SCROLLED: Duration = Duration::from_millis(500);
-/// Jira's own filter for what was opened. Its API finds nothing with it.
-const HISTORY: &str = "issuekey in issueHistory()";
 
 /// The filter that a search started from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,7 +169,7 @@ pub struct AllWork {
     is_basic: bool,
     basic: basic::Controls,
     /// Its query has the order of the table.
-    search: Search,
+    pub search: Search,
     /// What a third click on a header goes back to.
     own_order: Vec<Order>,
     /// The query that its filter had when it was opened. Another one is an edit.
@@ -952,11 +950,6 @@ impl AllWork {
             .test_support();
         Some(nothing.into_any_element())
     }
-}
-
-/// Whether it is about what someone opened.
-fn is_history(query: &Query) -> bool {
-    parse(HISTORY).is_ok_and(|history| history.clause == query.clause)
 }
 
 fn order_of(jql: &str) -> Vec<Order> {

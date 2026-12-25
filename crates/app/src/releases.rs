@@ -135,7 +135,7 @@ impl Version {
     }
 }
 
-fn date(date: NaiveDate) -> String {
+pub fn date(date: NaiveDate) -> String {
     date.format("%-d %b %Y").to_string()
 }
 
@@ -149,8 +149,17 @@ pub fn progress_text([to_do, in_progress, done]: [usize; 3]) -> String {
 
 /// Done, in progress and the rest, as one bar.
 pub fn progress(id: impl Into<SharedString>, counts: [usize; 3], cx: &App) -> impl IntoElement {
+    bar(id.into(), progress_text(counts).into(), counts, cx)
+}
+
+/// The same with other words for the numbers.
+pub fn bar(
+    id: SharedString,
+    text: SharedString,
+    counts: [usize; 3],
+    cx: &App,
+) -> impl IntoElement + use<> {
     let roles = cx.roles();
-    let text = SharedString::from(progress_text(counts));
     let total = counts.iter().sum::<usize>().max(1) as f32;
     // The bar cuts off what is outside it, but not in the shape of its round ends.
     let part = |count: usize, colour, is_first: bool, is_last: bool| {
@@ -162,7 +171,7 @@ pub fn progress(id: impl Into<SharedString>, counts: [usize; 3], cx: &App) -> im
     let [to_do, busy, done] = counts;
     let hint = text.clone();
     h_flex()
-        .id(id.into())
+        .id(id)
         .role(Role::Image)
         .aria_label(text)
         .test_support()
@@ -236,9 +245,13 @@ impl Shell {
 
     /// The name of someone Jira gives only the id of.
     fn person_name(&self, id: &str, cx: &App) -> SharedString {
+        self.known_person(id, cx).unwrap_or(SOMEONE.into())
+    }
+
+    pub(crate) fn known_person(&self, id: &str, cx: &App) -> Option<SharedString> {
         let me = self.me();
         if me.id == id {
-            return me.name.into();
+            return Some(me.name.into());
         }
         let index = self.board_area.read(cx).index();
         let fields = ["assignee", "reporter", "creator"];
@@ -246,7 +259,7 @@ impl Shell {
             .iter()
             .flat_map(|field| index.into_iter().flat_map(|index| index.named_in(field)));
         let found = all.find(|it| *it.id == *id);
-        found.map_or(SOMEONE.into(), |it| it.name.to_string().into())
+        found.map(|it| it.name.to_string().into())
     }
 
     /// The space whose releases the open board can make: where it belongs to, when that uses them
@@ -404,7 +417,7 @@ impl Releases {
         .detach();
     }
 
-    fn bar(&self, can_create: bool, is_offline: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn tools(&self, can_create: bool, is_offline: bool, cx: &mut Context<Self>) -> AnyElement {
         let is_narrow = !Columns::at(self.width.get()).state;
         let search = Input::new(&self.search)
             .id("search-versions")
@@ -820,7 +833,7 @@ impl Render for Releases {
                 }
             })
             .when(!all.is_empty(), |list| {
-                list.child(self.bar(may, is_offline, cx))
+                list.child(self.tools(may, is_offline, cx))
             })
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()

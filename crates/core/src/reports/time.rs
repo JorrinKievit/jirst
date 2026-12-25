@@ -160,6 +160,7 @@ pub fn tracking(
 }
 
 /// What work with the same value in a field comes to.
+#[derive(PartialEq)]
 pub struct Load {
     pub slice: Slice,
     pub time: Time,

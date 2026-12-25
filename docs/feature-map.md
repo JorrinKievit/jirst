@@ -180,7 +180,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F098 | Epic report and burndown | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-epic-report/) |
 | F099 | Version report and release burndown | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-version-report/) |
 | F100 | Deployment frequency report | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-your-deployment-frequency-report/) |
-| F101 | View dashboards | 4 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-classic-jira-dashboard/) |
+| F101 | View dashboards | 4 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-classic-jira-dashboard/) |
 | F102 | Create and edit dashboards | 4 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-edit-dashboards/) |
 | F103 | Built-in gadgets | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/add-edit-and-manage-widgets-and-gadgets/) |
 | F104 | New dashboards | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-new-dashboard/) |
@@ -189,7 +189,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F173 | Time tracking and workload reports | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/generate-a-report/) |
 | F171 | Space insights | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-space-insights/) |
 | F174 | Change the columns of a dashboard, restore a deleted one | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-edit-dashboards/) |
-| F175 | Starred dashboards | 4 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-classic-jira-dashboard/) |
+| F175 | Starred dashboards | 4 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-classic-jira-dashboard/) |
 
 ## Notifications
 

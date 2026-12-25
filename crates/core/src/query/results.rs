@@ -100,6 +100,13 @@ pub fn for_jira(query: &Query) -> String {
     })
 }
 
+/// Whether it is about what someone opened. Jira finds nothing for that through the API, and
+/// [`Store::viewed`](crate::store::Store::viewed) has it.
+pub fn is_history(query: &Query) -> bool {
+    let history = crate::jql::parse("issuekey in issueHistory()");
+    history.is_ok_and(|history| history.clause == query.clause)
+}
+
 /// Asks Jira for everything a query finds. `each` gets what there is after every page, and stops
 /// it with `false`. Blocking, so call it on a background thread.
 ///

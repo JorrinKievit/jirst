@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// The fields of a new site.
-fn fields(store: &mut Store) {
+pub(crate) fn fields(store: &mut Store) {
     let all = [
         ("issuetype", "Work type", "type"),
         ("issuekey", "Key", "issuekey"),

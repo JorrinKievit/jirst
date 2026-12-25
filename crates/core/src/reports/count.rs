@@ -138,6 +138,7 @@ pub fn on_chart(slices: &[Slice]) -> (Vec<&Slice>, Vec<&Slice>) {
 }
 
 /// Two fields against each other.
+#[derive(PartialEq)]
 pub struct Grid {
     /// Their counts are the totals of the columns.
     pub xs: Vec<Slice>,

@@ -61,6 +61,7 @@ icon_assets!(
         Image,
         ImageOff,
         Italic,
+        LayoutDashboard,
         Lightbulb,
         Link,
         List,

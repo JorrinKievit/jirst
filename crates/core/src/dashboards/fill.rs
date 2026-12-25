@@ -19,7 +19,7 @@ use crate::{
     jql::{Clause, Names, Query, parse, quote, write},
     log::{Entry, Logged, Past},
     model::RefKind,
-    query::{AnsweredBy, Results, SYSTEM_FILTERS, for_jira, run},
+    query::{AnsweredBy, Results, SYSTEM_FILTERS, for_jira, is_history, run},
     reports::{
         About, Days, Lookup, Measure, Missing, Source,
         count::{Grid, Slice, by_field, by_two},
@@ -29,7 +29,7 @@ use crate::{
         sprint::{SprintReport, sprint},
         time::{Load, workload},
     },
-    store::{Store, StoreError},
+    store::{Store, StoreError, Viewed},
 };
 
 /// Jira's own order, for as long as nobody chose one.
@@ -58,6 +58,7 @@ pub struct Here<'a> {
 }
 
 /// What a gadget shows, with what someone should know about it.
+#[derive(PartialEq)]
 pub struct Content {
     pub filled: Filled,
     /// The query that it is about, together with that of a slice.
@@ -72,6 +73,7 @@ pub struct Content {
 }
 
 /// One for each shape. Which one belongs to a kind doesn't change.
+#[derive(PartialEq)]
 pub enum Filled {
     Table {
         results: Results,
@@ -101,7 +103,7 @@ pub enum Filled {
     /// Of every month.
     Calendar {
         items: Vec<(NaiveDate, u64)>,
-        versions: Vec<(NaiveDate, String)>,
+        versions: Vec<VersionOn>,
     },
     Grid {
         grid: Grid,
@@ -171,8 +173,20 @@ pub enum Problem {
     WhichSprint(Vec<u64>),
     /// Someone still has to choose.
     NotSetUp,
+    /// Something in the local copy that it needs is damaged.
+    Unreadable,
 }
 
+/// The first day comes first.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct VersionOn {
+    pub day: NaiveDate,
+    pub name: String,
+    pub id: String,
+    pub space: String,
+}
+
+#[derive(PartialEq)]
 pub struct StarredFilter {
     pub id: String,
     pub name: String,
@@ -190,6 +204,7 @@ pub struct Count {
     pub only_copied_spaces: bool,
 }
 
+#[derive(PartialEq)]
 pub struct SpaceRow {
     pub id: String,
     pub key: String,
@@ -201,6 +216,7 @@ pub struct SpaceRow {
 }
 
 /// What one person did to one work item at one moment.
+#[derive(PartialEq)]
 pub struct Activity {
     pub item: u64,
     pub who: Option<Arc<Person>>,
@@ -208,6 +224,7 @@ pub struct Activity {
     pub did: Did,
 }
 
+#[derive(PartialEq)]
 pub enum Did {
     Created,
     /// With the start of the text.
@@ -215,6 +232,7 @@ pub enum Did {
     Changed(Vec<Entry>),
 }
 
+#[derive(PartialEq)]
 pub struct VersionDue {
     pub id: String,
     pub name: String,
@@ -245,6 +263,7 @@ pub enum Left {
     Ended(usize),
 }
 
+#[derive(PartialEq)]
 pub struct Health {
     /// The part of its working days that is over, from 0 to 1.
     pub time_gone: Option<f64>,
@@ -302,6 +321,10 @@ pub fn fill(kind: &GadgetKind, setup: &Setup, here: Here) -> Result<Content, Sto
     content.filled = match filled {
         Ok(filled) => filled,
         Err(Stop::Problem(problem)) => Filled::Problem(problem),
+        // SQLite also says it about one record, such as one with broken JSON.
+        Err(Stop::Store(StoreError::Damaged | StoreError::Sqlite(_))) => {
+            Filled::Problem(Problem::Unreadable)
+        }
         Err(Stop::Store(error)) => return Err(error),
     };
     Ok(content)
@@ -719,10 +742,16 @@ impl Filler<'_> {
         if self.setup.versions != Some(MarkedVersions::None) {
             let spaces = found().filter_map(|item| item.first("project"));
             let spaces: HashSet<&str> = spaces.map(|space| &*space.id).collect();
-            for (id, json) in spaces.iter().flat_map(|space| names.versions_of(space)) {
-                let name = json["name"].as_str().unwrap_or_default();
-                let day = names.version_dates(id).1;
-                versions.extend(day.map(|day| (day, name.into())));
+            for space in spaces {
+                for (id, json) in names.versions_of(space) {
+                    let day = names.version_dates(id).1;
+                    versions.extend(day.map(|day| VersionOn {
+                        day,
+                        name: json["name"].as_str().unwrap_or_default().into(),
+                        id: id.into(),
+                        space: space.into(),
+                    }));
+                }
             }
             versions.sort();
         }
@@ -965,6 +994,23 @@ impl Filler<'_> {
 }
 
 fn look(query: &Query, here: &Here) -> Result<Results, Problem> {
+    if is_history(query) {
+        // ponytail: always the last first. Another order only counts in "All work".
+        let viewed = here.store.viewed().map_err(|_| Problem::Unreadable)?;
+        let viewed = viewed.into_iter();
+        let ids = viewed.filter_map(|(it, _)| match it {
+            Viewed::Item(id) => Some(id),
+            _ => None,
+        });
+        return Ok(Results {
+            ids: ids.collect(),
+            by: AnsweredBy::Jirst,
+            missing: 0,
+            complete: true,
+            failed: false,
+            only_copied_spaces: false,
+        });
+    }
     run(query, here.names, here.index, here.now).or_else(|_| {
         let jql = for_jira(query);
         if let Some(message) = here.refused.get(&jql) {

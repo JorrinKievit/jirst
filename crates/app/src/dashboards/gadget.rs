@@ -1,0 +1,632 @@
+//! One gadget: its frame, and in it the content or why there is none. The frame keeps its size
+//! while it is open, so nothing moves when content comes.
+
+use std::{cell::Cell, rc::Rc, sync::Arc};
+
+use chrono::{DateTime, Utc};
+use gpui_kit::{
+    Anchor, AnyElement, App, Bounds, Context, FocusHandle, FontWeight, Hsla, IntoElement, Pixels,
+    Render, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{
+        ActiveTheme, ElementExt, Icon, Sizable,
+        button::{Button, ButtonVariants},
+        h_flex,
+        menu::{DropdownMenu, PopupMenuItem},
+        scroll::{Scrollbar, ScrollbarMode},
+        v_flex,
+    },
+    div, point,
+    prelude::*,
+    px,
+};
+use jirst_core::{
+    dashboards::{Content, Filled, Gadget, GadgetColour, Kind, Problem, SetupState},
+    model::RefKind,
+    query::AnsweredBy,
+};
+
+use super::{
+    Known,
+    gadgets::{self, Around, GadgetSize, GadgetView, shown_items},
+    page::DashboardPage,
+};
+use crate::{
+    all_work::Search,
+    shell::{Shell, ago, thousands},
+    theme::{ActiveRoles, raised_shadow},
+    ui::{Note, name, notes_below},
+};
+
+/// The title with the line below it.
+pub const HEAD: Pixels = px(42.);
+/// Narrower than this, a gadget leaves something out.
+const NARROW: Pixels = px(440.);
+/// Room around the content.
+const EDGE: Pixels = px(12.);
+/// A gadget without content is never lower, so a sentence with a button always fits.
+const LOWEST: Pixels = px(144.);
+/// The same with content, which is one line at least.
+const ONE_LINE: Pixels = px(96.);
+/// What doesn't fit scrolls.
+const HIGHEST: Pixels = px(480.);
+
+/// How a gadget looks, from Jira's name for the colour.
+pub fn colour(colour: GadgetColour, cx: &App) -> (&'static str, Hsla) {
+    let roles = cx.roles();
+    match colour {
+        GadgetColour::Blue => ("Blue", roles.card_blue),
+        GadgetColour::Red => ("Red", roles.card_red),
+        GadgetColour::Yellow => ("Yellow", roles.card_yellow),
+        GadgetColour::Green => ("Green", roles.card_green),
+        GadgetColour::Cyan => ("Cyan", roles.card_teal),
+        GadgetColour::Purple => ("Purple", roles.card_purple),
+        GadgetColour::Gray => ("Grey", roles.card_grey),
+        GadgetColour::White => ("White", roles.line),
+    }
+}
+
+/// Scrolls until this is in view, and says how far it went.
+pub fn scroll_to(scroll: &ScrollHandle, at: Bounds<Pixels>) -> Pixels {
+    let (view, offset) = (scroll.bounds(), scroll.offset());
+    let by = if at.top() < view.top() + EDGE {
+        view.top() + EDGE - at.top()
+    } else if at.bottom() > view.bottom() - EDGE {
+        view.bottom() - EDGE - at.bottom()
+    } else {
+        return px(0.);
+    };
+    let to = (offset.y + by).clamp(-scroll.max_offset().y, px(0.));
+    scroll.set_offset(point(offset.x, to));
+    to - offset.y
+}
+
+/// What to do about a gadget that shows nothing.
+enum Way {
+    Nothing,
+    Browser,
+}
+
+pub struct GadgetFrame {
+    page: WeakEntity<DashboardPage>,
+    shell: WeakEntity<Shell>,
+    pub gadget: Gadget,
+    /// Of the dashboard.
+    url: SharedString,
+    /// `None` when Jirst can't draw it.
+    view: Option<Box<dyn GadgetView>>,
+    known: Option<Arc<Known>>,
+    content: Option<Rc<Content>>,
+    /// Goes up when there is something else to show.
+    version: u64,
+    width: Pixels,
+    pub is_folded: bool,
+    is_offline: bool,
+    /// It takes so long that someone wonders.
+    is_slow: bool,
+    /// Its height while it isn't folded.
+    pub height: Pixels,
+    /// What the content turned out to need.
+    needs: Rc<Cell<Pixels>>,
+    pub focus: FocusHandle,
+    scroll: ScrollHandle,
+    _focused: Subscription,
+    #[cfg(test)]
+    pub drawn: usize,
+}
+
+impl GadgetFrame {
+    pub fn new(
+        page: WeakEntity<DashboardPage>,
+        shell: WeakEntity<Shell>,
+        gadget: Gadget,
+        url: SharedString,
+        height: Option<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> GadgetFrame {
+        let focus = cx.focus_handle();
+        let focused = cx.on_focus_in(&focus, window, |this, window, cx| {
+            if window.last_input_was_keyboard() {
+                let (page, id) = (this.page.clone(), this.gadget.id);
+                cx.defer(move |cx| drop(page.update(cx, |page, cx| page.reveal(id, cx))));
+            }
+        });
+        let view = match &gadget.kind {
+            Kind::Known(kind) => gadgets::view(kind),
+            Kind::Browser { .. } => None,
+        };
+        let mut frame = GadgetFrame {
+            page,
+            shell,
+            url,
+            view,
+            known: None,
+            content: None,
+            version: 0,
+            width: px(0.),
+            is_folded: false,
+            is_offline: false,
+            is_slow: false,
+            height: LOWEST,
+            needs: Rc::default(),
+            focus,
+            scroll: ScrollHandle::new(),
+            _focused: focused,
+            #[cfg(test)]
+            drawn: 0,
+            gadget,
+        };
+        frame.height = height.unwrap_or_else(|| frame.usual_height());
+        frame
+    }
+
+    /// Until someone saw its content once.
+    fn usual_height(&self) -> Pixels {
+        match (&self.view, &self.gadget.setup) {
+            (Some(view), SetupState::Ready { setup, .. }) => {
+                view.usual_height(setup) + HEAD + EDGE * 2.
+            }
+            _ => LOWEST,
+        }
+        .clamp(LOWEST, HIGHEST)
+    }
+
+    /// The setup, when there is something to work out.
+    pub fn asks(&self) -> Option<&jirst_core::dashboards::Setup> {
+        match (&self.view, &self.gadget.setup, self.is_folded) {
+            (Some(_), SetupState::Ready { setup, .. }, false) => Some(setup),
+            _ => None,
+        }
+    }
+
+    /// Someone moved it, or gave it another title or setup.
+    pub fn set_gadget(&mut self, gadget: Gadget, cx: &mut Context<Self>) {
+        if self.gadget == gadget {
+            return;
+        }
+        if self.gadget.setup != gadget.setup {
+            self.content = None;
+            self.version += 1;
+        }
+        self.gadget = gadget;
+        cx.notify();
+    }
+
+    pub fn fits(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        if self.width != width {
+            self.width = width;
+            cx.notify();
+        }
+    }
+
+    /// Of the dashboard, which can move.
+    pub fn set_url(&mut self, url: SharedString, cx: &mut Context<Self>) {
+        if self.url != url {
+            self.url = url;
+            cx.notify();
+        }
+    }
+
+    /// Scrolls to something in here, and the dashboard too.
+    pub fn reveal(&mut self, at: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let by = scroll_to(&self.scroll, at);
+        let at = Bounds::new(point(at.left(), at.top() + by), at.size);
+        if let Some(page) = self.page.upgrade() {
+            // It can scroll to this gadget first, and then this is somewhere else.
+            let was = page.read(cx).scrolled();
+            cx.defer(move |cx| page.update(cx, |page, cx| page.show_place(at, was, cx)));
+        }
+        cx.notify();
+    }
+
+    pub fn set_offline(&mut self, is_offline: bool, cx: &mut Context<Self>) {
+        if self.is_offline != is_offline {
+            self.is_offline = is_offline;
+            cx.notify();
+        }
+    }
+
+    pub fn is_slow(&mut self, cx: &mut Context<Self>) {
+        self.is_slow = true;
+        if self.content.is_none() {
+            cx.notify();
+        }
+    }
+
+    /// Takes the newest content. When that looks the same, nothing is drawn.
+    pub fn show(&mut self, content: Content, known: Arc<Known>, cx: &mut Context<Self>) {
+        let is_same = self.content.as_ref().is_some_and(|old| **old == content)
+            && self.known.as_ref().is_some_and(|old| {
+                let mut items = shown_items(&content.filled).into_iter();
+                items.all(|id| old.index.item(id) == known.index.item(id))
+            });
+        self.known = Some(known);
+        if !is_same {
+            self.content = Some(Rc::new(content));
+            self.version += 1;
+            cx.notify();
+        }
+    }
+
+    /// Something that content doesn't tell can be different, such as a name or how long ago
+    /// something was.
+    pub fn draw_again(&mut self, cx: &mut Context<Self>) {
+        self.version += 1;
+        cx.notify();
+    }
+
+    /// Does something with what is in the frame.
+    pub fn with_view(&mut self, act: impl FnOnce(&mut dyn GadgetView), cx: &mut Context<Self>) {
+        if let Some(view) = &mut self.view {
+            act(&mut **view);
+            cx.notify();
+        }
+    }
+
+    /// How high it wants to be, once its content is there.
+    pub fn wanted(&self) -> Option<Pixels> {
+        let has_all = self.content.is_some() && !self.is_folded;
+        let needs = Some(self.needs.get()).filter(|it| has_all && *it > px(0.))?;
+        let lowest = match self.trouble() {
+            Some(_) => LOWEST,
+            None => ONE_LINE,
+        };
+        Some((needs + HEAD + EDGE * 2.).clamp(lowest, HIGHEST))
+    }
+
+    pub fn title(&self) -> SharedString {
+        let title = self.gadget.title.clone();
+        let own = || match &self.gadget.kind {
+            Kind::Known(kind) => kind.name.to_string(),
+            Kind::Browser { name } if name.is_empty() => "Gadget".into(),
+            Kind::Browser { name } => name.clone(),
+        };
+        title.unwrap_or_else(own).into()
+    }
+
+    #[cfg(test)]
+    pub fn filled(&self) -> Option<&Filled> {
+        self.content.as_ref().map(|it| &it.filled)
+    }
+
+    fn head(&self, title: SharedString, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let id = self.gadget.id;
+        let (icon, label) = match self.is_folded {
+            true => (IconName::ChevronRight, "Unfold"),
+            false => (IconName::ChevronDown, "Fold"),
+        };
+        let fold = Button::new(("fold", id))
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(icon).text_color(cx.roles().text_muted))
+            .tooltip(label)
+            .accessibility_label(format!("{label} {title}"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let page = this.page.clone();
+                // It looks at this frame, which is busy now.
+                cx.defer(move |cx| drop(page.update(cx, |page, cx| page.fold(id, cx))));
+            }));
+        let jql = self.content.as_ref().and_then(|it| it.jql.clone());
+        let (shell, url) = (self.shell.clone(), self.url.clone());
+        let more = Button::new(("more-gadget", id))
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Ellipsis).text_color(cx.roles().text_muted))
+            .tooltip("More actions")
+            .accessibility_label(format!("More actions for {title}"))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let all = jql.clone().map(|jql| {
+                    let shell = shell.clone();
+                    PopupMenuItem::new("Show in All work").on_click(move |_, window, cx| {
+                        let search = Search {
+                            jql: jql.clone(),
+                            base: None,
+                        };
+                        let _ = shell.update(cx, |shell, cx| shell.search_for(search, window, cx));
+                    })
+                });
+                let url = url.clone();
+                let browser = PopupMenuItem::new("Open in browser");
+                let browser = browser.on_click(move |_, _, cx| cx.open_url(&url));
+                menu.when_some(all, |menu, all| menu.item(all))
+                    .item(browser)
+            });
+        let (_, colour) = colour(self.gadget.colour, cx);
+        v_flex()
+            .flex_shrink_0()
+            .h(HEAD)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .pl_1p5()
+                    .pr_2()
+                    .gap_1()
+                    .child(fold)
+                    .child(
+                        div()
+                            .id(("gadget-title", id))
+                            .role(Role::Heading)
+                            .aria_label(title.clone())
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name("title", title)),
+                    )
+                    .child(more),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .mx_3()
+                    .h(px(2.))
+                    .rounded_full()
+                    .bg(colour),
+            )
+    }
+
+    /// Why there is no content.
+    fn trouble(&self) -> Option<(SharedString, SharedString, Way)> {
+        let said = |title: &str, text: &str, way: Way| {
+            Some((title.to_string().into(), text.to_string().into(), way))
+        };
+        let kind = match &self.gadget.kind {
+            Kind::Browser { .. } => {
+                let title = format!("{} only works in Jira", self.title());
+                return said(
+                    &title,
+                    "It belongs to an add-on, or to Jira itself.",
+                    Way::Browser,
+                );
+            }
+            Kind::Known(kind) => kind,
+        };
+        if self.view.is_none() {
+            return said("This gadget comes later", kind.about, Way::Browser);
+        }
+        if let SetupState::Asks { .. } = self.gadget.setup {
+            let title = "Jirst can't read what this shows in Jira";
+            return said(title, kind.about, Way::Browser);
+        }
+        let Some(content) = &self.content else {
+            return match self.is_slow {
+                true => said("Working this out", "", Way::Nothing),
+                false => None,
+            };
+        };
+        let Filled::Problem(problem) = &content.filled else {
+            return None;
+        };
+        let needs_jira = |busy: &str| match self.is_offline {
+            true => said(
+                "Waiting for a connection",
+                "Only Jira can answer this.",
+                Way::Nothing,
+            ),
+            false => said(busy, "", Way::Nothing),
+        };
+        match problem {
+            Problem::FilterNotShared => said(
+                "This filter isn't shared with you",
+                "Ask its owner to share it. It may also have been deleted.",
+                Way::Browser,
+            ),
+            Problem::Gone(kind) => {
+                let title = match kind {
+                    RefKind::Space => "The space of this gadget is gone",
+                    RefKind::Board => "The board of this gadget is gone",
+                    RefKind::Sprint => "The sprint of this gadget is gone",
+                    _ => "What this gadget shows is gone",
+                };
+                said(title, "It was deleted, or you can't see it.", Way::Browser)
+            }
+            Problem::NeedsJira { .. } => needs_jira("Jira is answering this"),
+            Problem::BoardComing => needs_jira("Getting this board from Jira"),
+            Problem::Refused(why) => said("Jira doesn't accept this query", why, Way::Browser),
+            Problem::HistoryComing(count) => {
+                let text = format!("Of {} work items.", thousands(*count as u64));
+                said("The history is still coming in", &text, Way::Nothing)
+            }
+            Problem::NoSprint => said(
+                "No active sprint",
+                "This shows something when a sprint starts.",
+                Way::Nothing,
+            ),
+            Problem::WhichSprint(_) => said(
+                "More than one sprint is active",
+                "Open it in the browser to see which one it shows.",
+                Way::Browser,
+            ),
+            Problem::Unreadable => said(
+                "The local copy can't be read",
+                "Something that this gadget needs is damaged. The others go on.",
+                Way::Browser,
+            ),
+            Problem::NotSetUp => said(
+                "Jirst can't read what this shows in Jira",
+                kind.about,
+                Way::Browser,
+            ),
+        }
+    }
+
+    fn say(&self, cx: &App) -> Option<AnyElement> {
+        let (title, text, way) = self.trouble()?;
+        let url = self.url.clone();
+        let browser = matches!(way, Way::Browser).then(|| {
+            Button::new(("gadget-in-browser", self.gadget.id))
+                .link()
+                .small()
+                .icon(IconName::ExternalLink)
+                .label("Open in browser")
+                .on_click(move |_, _, cx| cx.open_url(&url))
+        });
+        let said = v_flex()
+            .id(("gadget-says", self.gadget.id))
+            .role(Role::Status)
+            .aria_label(title.clone())
+            .aria_description(text.clone())
+            .test_support()
+            .gap_0p5()
+            .text_sm()
+            .child(div().child(title))
+            .when(!text.is_empty(), |it| {
+                it.child(div().text_color(cx.roles().text_muted).child(text))
+            });
+        let all = v_flex().items_start().gap_1().child(said);
+        Some(all.children(browser).into_any_element())
+    }
+
+    /// What someone should know about the content.
+    fn notes(&self, now: DateTime<Utc>) -> Vec<Note> {
+        let Some(content) = &self.content else {
+            return Vec::new();
+        };
+        if matches!(content.filled, Filled::Problem(_)) {
+            return Vec::new();
+        }
+        let mut notes = Vec::new();
+        let mut add = |text: String, detail: &str| {
+            notes.push(Note {
+                text: text.into(),
+                detail: detail.to_string().into(),
+                is_problem: false,
+                button: None,
+            });
+        };
+        if let Some(AnsweredBy::Jira { part, at }) = &content.by {
+            add(format!("Jira answered this {}", ago(*at, now)), part);
+        }
+        if !content.complete {
+            add("Jira has more than these".into(), "");
+        }
+        if content.only_copied_spaces {
+            add("Only the spaces you copied are here".into(), "");
+        }
+        match content.missing.not_copied {
+            0 => {}
+            1 => add("1 work item isn't copied yet".into(), ""),
+            count => {
+                let count = thousands(count as u64);
+                add(format!("{count} work items aren't copied yet"), "");
+            }
+        }
+        match content.missing.history {
+            0 => {}
+            1 => add("The history of 1 work item is still coming in".into(), ""),
+            count => {
+                let count = thousands(count as u64);
+                let text = format!("The history of {count} work items is still coming in");
+                add(text, "");
+            }
+        }
+        notes
+    }
+
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(said) = self.say(cx) {
+            return Some(said);
+        }
+        let now = Utc::now();
+        let (content, known) = self.content.clone().zip(self.known.clone())?;
+        let notes = notes_below(self.notes(now), cx);
+        let SetupState::Ready { setup, .. } = &self.gadget.setup else {
+            return None;
+        };
+        let around = Around {
+            shell: self.shell.clone(),
+            known,
+            jql: content.jql.clone(),
+            setup: setup.clone(),
+            title: self.title(),
+            size: match self.width < NARROW {
+                true => GadgetSize::Narrow,
+                false => GadgetSize::Wide,
+            },
+            width: self.width,
+            frame: cx.weak_entity(),
+            version: self.version,
+            now,
+        };
+        // It gets this frame too.
+        let mut view = self.view.take()?;
+        let drawn = view.draw(&content.filled, &around, window, cx);
+        self.view = Some(view);
+        let notes = notes.map(|notes| div().mx(px(-16.)).pt_2().child(notes));
+        Some(v_flex().child(drawn).children(notes).into_any_element())
+    }
+}
+
+impl Render for GadgetFrame {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.drawn += 1;
+        }
+        let title = self.title();
+        let body = match self.is_folded {
+            true => None,
+            false => self.body(window, cx),
+        };
+        let has_content = self.content.is_some();
+        let needs = self.needs.clone();
+        let (page, id) = (self.page.clone(), self.gadget.id);
+        let inside = body.map(|body| {
+            let inside = div().w_full().on_prepaint(move |bounds, _, cx| {
+                let height = bounds.size.height;
+                if has_content && (needs.replace(height) - height).abs() > px(1.) {
+                    let page = page.clone();
+                    cx.defer(move |cx| drop(page.update(cx, |page, cx| page.measured(id, cx))));
+                }
+            });
+            inside.child(body)
+        });
+        let (colour, _) = colour(self.gadget.colour, cx);
+        let head = self.head(title.clone(), cx);
+        v_flex()
+            .id(("gadget", self.gadget.id))
+            .role(Role::Group)
+            .aria_label(title)
+            .aria_description(format!("Colour: {colour}"))
+            .test_support()
+            .track_focus(&self.focus)
+            .size_full()
+            .rounded(cx.theme().radius_lg)
+            .bg(cx.roles().raised)
+            .shadow(raised_shadow(cx))
+            .child(head)
+            .when(!self.is_folded, |it| {
+                let content = div()
+                    .id("content")
+                    .test_support()
+                    .size_full()
+                    .p(EDGE)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(inside);
+                // It always shows, or content that is cut off looks complete.
+                let scrollbar = Scrollbar::vertical(&self.scroll).mode(ScrollbarMode::Always);
+                let scroll = self.scroll.clone();
+                let content = div().relative().flex_1().min_h_0().child(content);
+                // The dashboard goes on where this ends, and not at the same time.
+                let content = content.on_scroll(move |event, window, cx| {
+                    let by = event.delta.pixel_delta(window.line_height()).y;
+                    let (now, end) = (scroll.offset().y, -scroll.max_offset().y);
+                    // The content went there already. Less than a pixel is only rounding.
+                    let was = now - by;
+                    let has_room = match by < px(0.) {
+                        true => was > end + px(0.5),
+                        false => was < px(-0.5),
+                    };
+                    if by != px(0.) && has_room {
+                        cx.stop_propagation();
+                    }
+                });
+                it.child(content.child(scrollbar))
+            })
+    }
+}

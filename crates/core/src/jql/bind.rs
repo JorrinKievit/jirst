@@ -181,13 +181,13 @@ impl Names {
     }
 
     /// What the screen calls something in one of the lists of the site, and what Jira says about it.
-    pub(crate) fn thing(&self, kind: RefKind, id: &str) -> Option<(&str, &Json)> {
+    pub fn thing(&self, kind: RefKind, id: &str) -> Option<(&str, &Json)> {
         let it = self.list(kind).by_id(id)?;
         Some((&it.shown, &it.json))
     }
 
     /// The ids of everything in such a list, in Jira's order, with what Jira says about each.
-    pub(crate) fn things(&self, kind: RefKind) -> impl Iterator<Item = (&str, &Json)> {
+    pub fn things(&self, kind: RefKind) -> impl Iterator<Item = (&str, &Json)> {
         self.list(kind).all.iter().map(|it| (&*it.id, &it.json))
     }
 
@@ -467,7 +467,7 @@ impl Names {
     }
 
     /// How long a day and a week of work are on this site.
-    pub(crate) fn work_time(&self) -> WorkTime {
+    pub fn work_time(&self) -> WorkTime {
         self.work_time
     }
 

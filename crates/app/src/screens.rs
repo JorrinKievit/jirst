@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     all_work::AllWork,
+    dashboards::{list::Dashboards, page::DashboardPage},
     filters::FiltersPage,
     releases::{self, Releases, page::Page},
     reports::{self, Report, Subject},
@@ -65,6 +66,10 @@ pub enum Screen {
     Filters,
     /// The backlog of this board.
     Backlog(String),
+    /// The list of them.
+    Dashboards,
+    /// One of them, by its id.
+    Dashboard(String),
     // Without a board they are about a business space, and otherwise a tab of that board.
     Summary {
         space: String,
@@ -112,7 +117,9 @@ impl Screen {
             | Screen::Backlog(_)
             | Screen::AllWork
             | Screen::Filters
-            | Screen::Reports { .. } => None,
+            | Screen::Reports { .. }
+            | Screen::Dashboards
+            | Screen::Dashboard(_) => None,
             #[cfg(test)]
             Screen::MadeUp(_) => None,
         }
@@ -184,6 +191,11 @@ const ENTRIES: &[TopEntry] = &[
         name: "Filters",
         icon: IconName::Funnel,
         screen: || Screen::Filters,
+    },
+    TopEntry {
+        name: "Dashboards",
+        icon: IconName::LayoutDashboard,
+        screen: || Screen::Dashboards,
     },
 ];
 
@@ -277,9 +289,33 @@ impl Screens {
         self.view()?.downcast().ok()
     }
 
-    /// The entry of the sidebar that is open.
+    /// The id of the dashboard that is open.
+    pub fn dashboard(&self) -> Option<&str> {
+        match &self.here.as_ref()?.screen {
+            Screen::Dashboard(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The pages of dashboards that were opened. The one that was open last is at the end.
+    pub fn dashboard_pages(&self) -> impl Iterator<Item = Entity<DashboardPage>> {
+        let pages = self.views.iter();
+        pages.filter_map(|(_, view)| view.clone().downcast().ok())
+    }
+
+    /// The list of dashboards, also when another screen is open.
+    pub fn dashboard_list(&self) -> Option<Entity<Dashboards>> {
+        let mut views = self.views.iter();
+        let (_, view) = views.find(|(it, _)| *it == Screen::Dashboards)?;
+        view.clone().downcast().ok()
+    }
+
+    /// The entry of the sidebar that is open. A dashboard is in "Dashboards".
     pub fn entry(&self) -> Option<&'static TopEntry> {
-        let here = &self.here.as_ref()?.screen;
+        let here = match &self.here.as_ref()?.screen {
+            Screen::Dashboard(_) => &Screen::Dashboards,
+            here => here,
+        };
         self.entries.iter().find(|it| (it.screen)() == *here)
     }
 
@@ -328,6 +364,8 @@ fn make(
             let view = cx.new(|cx| FiltersPage::new(this, copy, &site, window, cx));
             Some(view.into())
         }
+        Screen::Dashboards => Some(Dashboards::new(shell, window, cx).into()),
+        Screen::Dashboard(id) => Some(DashboardPage::new(shell, id.clone(), window, cx).into()),
         Screen::Summary { space, board } => {
             let of = (&**space, board.as_deref());
             Some(space::summary::Summary::new(shell, of, window, cx).into())
@@ -431,7 +469,7 @@ impl Shell {
             Screen::Board(id) | Screen::Backlog(id) | Screen::Reports { board: id, .. } => {
                 Some(id.clone())
             }
-            Screen::AllWork | Screen::Filters => None,
+            Screen::AllWork | Screen::Filters | Screen::Dashboards | Screen::Dashboard(_) => None,
             Screen::Summary { board, .. }
             | Screen::Timeline { board, .. }
             | Screen::Calendar { board, .. }
@@ -593,6 +631,7 @@ impl Shell {
                 views.push((screen, view));
             }
         }
+        self.dashboard_opened(cx);
         self.show_board(cx);
         if let Some(sync) = &self.sync {
             let space = self

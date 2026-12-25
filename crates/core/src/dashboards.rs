@@ -14,7 +14,7 @@ use serde_json::Value;
 
 pub use fill::{
     Activity, Bubble, Content, Count, Did, Filled, Health, Here, Left, Problem, SpaceRow,
-    StarredFilter, VersionDue, fill,
+    StarredFilter, VersionDue, VersionOn, fill,
 };
 pub use kinds::{Asks, GadgetKind, KINDS};
 pub(crate) use setup::LONGEST_SETUP;

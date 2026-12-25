@@ -6,6 +6,7 @@ mod assets;
 mod board;
 mod charts;
 mod create;
+mod dashboards;
 mod edit;
 mod editor;
 mod fields;
