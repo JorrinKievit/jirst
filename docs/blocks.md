@@ -79,7 +79,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B65 | 3 | Polish all part 3 screens, and the end of part 3: task 9 of the same plan. Skills are listed there | none | B46-B64, B73 | todo | From B49: in a dialog that waits for Jira, opening a work item from the list "These changes aren't in Jira yet" closes the dialog and loses what was filled in. Keep it |
 | B100 | 4 | History in the local copy: task 1 of [reports](superpowers/plans/2026-12-24-20-reports.md). It has no screen, so it is only tested in WSL and against the test site. `Past` for 10,000 work items took 120 to 180 ms with other builds running, over its 100 ms. Measure it again at the end of the part | part of F087, F091-F099, F106 | B45, B71 | done | base B71 (merged). Other blocks change the same files of the core: keep both sides when you merge |
 | B101 | 4 | Sprints, epics and versions in numbers: task 2 of the same plan | part of F087, F091-F094, F098, F099, F170 | B100 | todo | |
-| B102 | 4 | Flow and counts in numbers: task 3 of the same plan | part of F095-F097, F172, F173 | B57, B100 | busy |  |
+| B102 | 4 | Flow and counts in numbers: task 3 of the same plan | part of F095-F097, F172, F173 | B57, B100 | review |  |
 | B74 | 4 | Charts, in the gallery: steps 1 to 3 of task 4 of the same plan. Skills are listed there | part of F091-F099 | B09 | done |  |
 | B103 | 4 | The Reports tab, with the sprint reports: the rest of task 4 of the same plan. Skills are listed there | F091-F094 | B50, B58, B74, B101 | todo | |
 | B104 | 4 | Cumulative flow, control chart and cycle time: task 5 of the same plan. Skills are listed there | F095-F097 | B102, B103 | todo | |
