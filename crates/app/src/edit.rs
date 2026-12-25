@@ -248,6 +248,9 @@ impl Shell {
             let table = all_work.read(cx).table().clone();
             table.update(cx, |table, cx| table.is_real(was, id, cx));
         }
+        for list in self.screens.lists() {
+            list.update(cx, |list, cx| list.is_real(was, id, cx));
+        }
         if let Some(palette) = self.palette().cloned() {
             palette.update(cx, |palette, cx| palette.is_real(was, id, &key, cx));
         }

@@ -43,7 +43,7 @@ use jirst_core::{
 };
 
 use crate::{
-    all_work::table::WorkTable,
+    all_work::table::{WorkTable, WorkTableEvent},
     board::{BoardArea, BoardEvent, End, STANDUP, Step, board_url},
     create::{CreateForm, Start, dock},
     edit::Editing,
@@ -71,6 +71,8 @@ const RECENT_COUNT: usize = 5;
 const ENTRY: &str = "entry";
 /// The section of the starred filters.
 const FILTER: &str = "filters";
+/// That of the rows for spaces without a board.
+const SPACE: &str = "space";
 /// These two are "true" or "false".
 const SIDEBAR_HIDDEN: &str = "app.sidebar_hidden";
 const SHORTCUTS_OFF: &str = "app.shortcuts_off";
@@ -151,8 +153,16 @@ pub(crate) struct Board {
     pub(crate) id: String,
     pub(crate) name: SharedString,
     pub(crate) space_id: Option<String>,
-    /// Boards of other spaces open in the browser.
     pub(crate) is_software: bool,
+    /// It has no screen of its own here, and shows the list of its space.
+    pub(crate) is_business: bool,
+}
+
+impl Board {
+    /// Jirst can't show the other ones.
+    pub(crate) fn is_in_browser(&self) -> bool {
+        !self.is_software && !self.is_business
+    }
 }
 
 /// What the palette can go to and do.
@@ -181,7 +191,11 @@ pub(crate) enum Row {
     /// Its place in `Screens::entries`.
     Entry(usize),
     Section(&'static str),
-    Space(SharedString),
+    Space {
+        name: SharedString,
+        /// The id, when it opens. Other spaces have boards for that.
+        opens: Option<String>,
+    },
     Board {
         /// Keeps ids apart when a board is listed twice.
         section: &'static str,
@@ -197,7 +211,7 @@ impl Row {
     fn height(&self) -> Pixels {
         match self {
             Row::Section(_) => px(40.),
-            Row::Space(_) => px(38.),
+            Row::Space { .. } => px(38.),
             Row::Entry(_) | Row::Board { .. } | Row::Filter(_) => px(28.),
         }
     }
@@ -520,14 +534,16 @@ impl Shell {
             let _ = store.add_edit(self.id_now(item), change, Utc::now());
         }
         let all_work = self.screens.hidden_all_work();
-        let change = all_work.and_then(|it| {
-            let table = it.read(cx).table().clone();
-            table.update(cx, |table, cx| table.take_change(cx))
-        });
-        if let Some((item, change)) = change
-            && let Some(store) = self.copy.store.borrow_mut().as_mut()
-        {
-            let _ = store.add_edit(self.id_now(item), change, Utc::now());
+        let all_work = all_work.map(|it| it.read(cx).table().clone());
+        let lists = self.screens.lists().into_iter();
+        let lists: Vec<_> = lists.map(|it| it.read(cx).table().clone()).collect();
+        for table in all_work.into_iter().chain(lists) {
+            let change = table.update(cx, |table, cx| table.take_change(cx));
+            if let Some((item, change)) = change
+                && let Some(store) = self.copy.store.borrow_mut().as_mut()
+            {
+                let _ = store.add_edit(self.id_now(item), change, Utc::now());
+            }
         }
         self.save_create(cx);
         self.board_area
@@ -596,6 +612,9 @@ impl Shell {
         let Some(board) = self.board(board_id) else {
             return;
         };
+        if let Some(space) = board.space_id.clone().filter(|_| board.is_business) {
+            return self.open_space(&space, window, cx);
+        }
         if !board.is_software {
             cx.open_url(&board_url(&self.session.credentials.site, board_id));
             return;
@@ -843,7 +862,29 @@ impl Shell {
 
     /// The table of the open screen, if it has one.
     pub(crate) fn work_table(&self, cx: &App) -> Option<Entity<WorkTable>> {
+        if let Some(list) = self.screens.list() {
+            return Some(list.read(cx).table().clone());
+        }
         Some(self.screens.all_work()?.read(cx).table().clone())
+    }
+
+    /// What someone did in a table that is the same on every screen.
+    pub(crate) fn on_work_table(
+        &mut self,
+        event: &WorkTableEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            WorkTableEvent::Opened(id) => self.open_item(*id, window, cx),
+            // The panel goes along.
+            WorkTableEvent::Moved(id) => {
+                if self.panel.read(cx).item().is_some_and(|open| open != *id) {
+                    self.open_item(*id, window, cx);
+                }
+            }
+            _ => cx.notify(),
+        }
     }
 
     /// The work item that a key is about: the one in the panel when the keyboard is there.
@@ -900,6 +941,9 @@ impl Shell {
 
     /// Moves the selected card to one end of its column.
     fn rank(&mut self, to: End, cx: &mut Context<Self>) {
+        if let Some(table) = self.work_table(cx) {
+            return table.update(cx, |table, cx| table.rank(to, cx));
+        }
         self.board_area.update(cx, |area, cx| {
             if area.selected().len() > 1 {
                 let text = "Select one card to move it to the top or bottom";
@@ -1020,7 +1064,8 @@ impl Shell {
     /// The places in `rows` that the keyboard goes to.
     fn board_rows(&self) -> Vec<usize> {
         let rows = self.rows.iter().enumerate();
-        let boards = rows.filter(|(_, row)| !matches!(row, Row::Section(_) | Row::Space(_)));
+        let boards = rows
+            .filter(|(_, row)| !matches!(row, Row::Section(_) | Row::Space { opens: None, .. }));
         boards.map(|(at, _)| at).collect()
     }
 
@@ -1031,7 +1076,8 @@ impl Shell {
             Row::Entry(at) => Some((ENTRY, self.screens.entries[*at].name.into())),
             Row::Board { section, index } => Some((section, self.boards[*index].id.clone())),
             Row::Filter(index) => Some((FILTER, self.filters[*index].id.clone())),
-            Row::Section(_) | Row::Space(_) => None,
+            Row::Space { opens, .. } => Some((SPACE, opens.clone()?)),
+            Row::Section(_) => None,
         }
     }
 
@@ -1042,6 +1088,12 @@ impl Shell {
             _ => false,
         };
         self.rows.iter().any(is_open)
+    }
+
+    /// The space whose own screens are open, and not those of one of its boards.
+    fn open_space_id(&self) -> Option<&str> {
+        let is_alone = self.current_board().is_none();
+        self.current_space().filter(|_| is_alone)
     }
 
     /// The row that the keyboard is on. At first that is the open board.
@@ -1061,6 +1113,7 @@ impl Shell {
             find(&|section, id| match section {
                 ENTRY => entry == Some(id) && !self.has_open_filter(cx),
                 FILTER => self.is_filter_open(id, cx),
+                SPACE => self.open_space_id() == Some(id),
                 _ => self.current_board() == Some(id),
             })
         };
@@ -1121,6 +1174,12 @@ impl Shell {
         match row {
             Some(Row::Entry(at)) => self.go((self.screens.entries[*at].screen)(), window, cx),
             Some(Row::Filter(at)) => self.open_filter(&self.filters[*at].id.clone(), window, cx),
+            Some(Row::Space {
+                opens: Some(space), ..
+            }) => {
+                let space = space.clone();
+                self.open_space(&space, window, cx);
+            }
             _ => self.with_cursor(|this, (_, id), cx| this.open_board(id, window, cx), cx),
         }
     }
@@ -1167,7 +1226,10 @@ impl Shell {
                     let space_id = space_id.as_deref()?;
                     types.get(space_id).copied()
                 });
+                let here = space_id.as_deref();
+                let is_here = here.is_some_and(|id| types.contains_key(id) && self.is_copied(id));
                 Board {
+                    is_business: is_here && space_type == Some("business"),
                     // Boards outside a space are always software boards.
                     is_software: space_type.is_none_or(|kind| kind == "software"),
                     id: board.id,
@@ -1235,11 +1297,18 @@ impl Shell {
         }
         rows.push(Row::Section("Spaces"));
         for space in self.spaces.iter().filter(|it| self.is_copied(&it.id)) {
-            rows.push(Row::Space(space.name.clone().into()));
+            let is_business = space.json["projectTypeKey"] == "business";
+            rows.push(Row::Space {
+                name: space.name.clone().into(),
+                opens: is_business.then(|| space.id.clone()),
+            });
             rows.extend(per_space.remove(&Some(&*space.id)).unwrap_or_default());
         }
         if let Some(others) = per_space.remove(&None) {
-            rows.push(Row::Space("Other boards".into()));
+            rows.push(Row::Space {
+                name: "Other boards".into(),
+                opens: None,
+            });
             rows.extend(others);
         }
         rows
@@ -1415,7 +1484,51 @@ impl Shell {
                 .px_4()
                 .child(section(name, cx))
                 .into_any_element(),
-            Row::Space(name) => line
+            Row::Space {
+                name,
+                opens: Some(space),
+            } => {
+                let is_open = self.open_space_id() == Some(&space);
+                let to_open = space.clone();
+                let open = Button::new(SharedString::from(format!("space-{space}")))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .justify_start()
+                    .tab_stop(false)
+                    .accessibility_label(name.clone())
+                    .when(name.len() >= LONG_NAME, |open| open.tooltip(name.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.point_at(SPACE, &to_open, window, cx);
+                        this.open_space(&to_open, window, cx);
+                    }));
+                line.id(SharedString::from(format!("row-{SPACE}-{space}")))
+                    .role(Role::ListBoxOption)
+                    .aria_label(name)
+                    .aria_selected(is_open)
+                    .when(has_cursor, |line| line.aria_active_descendant())
+                    .items_end()
+                    .child(
+                        div()
+                            .w_full()
+                            .rounded(cx.theme().radius)
+                            .when(has_cursor, |row| {
+                                row.shadow(vec![ring(roles.accent_text, 2.)])
+                                    .bg(roles.chrome)
+                            })
+                            .child(chosen(open, is_open, cx)),
+                    )
+                    .test_support()
+                    .into_any_element()
+            }
+            Row::Space { name, opens: None } => line
                 .items_end()
                 .pb_0p5()
                 .px_4()
@@ -1455,14 +1568,14 @@ impl Shell {
                                     .line_height(px(20.))
                                     .child(board.name.clone()),
                             )
-                            .when(!board.is_software, |name| {
+                            .when(board.is_in_browser(), |name| {
                                 name.child(Icon::new(IconName::ExternalLink).xsmall())
                             }),
                     )
-                    .map(|open| match board.is_software {
-                        true if board.name.len() < LONG_NAME => open,
-                        true => open.tooltip(board.name.clone()),
-                        false => open.tooltip(format!("{}, opens in the browser", board.name)),
+                    .map(|open| match board.is_in_browser() {
+                        false if board.name.len() < LONG_NAME => open,
+                        false => open.tooltip(board.name.clone()),
+                        true => open.tooltip(format!("{}, opens in the browser", board.name)),
                     })
                     .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                         this.point_at(section, &to_open, window, cx);
@@ -1500,7 +1613,7 @@ impl Shell {
                 if starred {
                     label += ", starred";
                 }
-                if !board.is_software {
+                if board.is_in_browser() {
                     label += ", opens in the browser";
                 }
                 line.id(row_id)
@@ -1995,7 +2108,7 @@ mod tests {
             board("11", "Bugs", Some(1), "software"),
             board("20", "Beta board", Some(2), "software"),
             board("30", "Someone's board", None, ""),
-            board("40", "Marketing", Some(2), "business"),
+            board("40", "Help desk", Some(2), "service_desk"),
         ]
     }
 
@@ -2009,7 +2122,7 @@ mod tests {
             let rows = rows.map(|row| match row {
                 Row::Entry(_) | Row::Filter(_) => unreachable!(),
                 Row::Section(name) => name.to_uppercase(),
-                Row::Space(name) => name.to_string(),
+                Row::Space { name, .. } => name.to_string(),
                 Row::Board { index, .. } => format!("  {}", shell.read(cx).boards[*index].name),
             });
             rows.collect()
@@ -2042,7 +2155,7 @@ mod tests {
             "  Bugs",
             "Beta",
             "  Beta board",
-            "  Marketing",
+            "  Help desk",
             "Other boards",
             "  Someone's board",
         ];
@@ -2169,7 +2282,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn business_board_opens_the_browser(cx: &mut TestAppContext) {
+    fn other_board_opens_the_browser(cx: &mut TestAppContext) {
         let mut app = TestApp::signed_in(cx, site());
         app.click("board-spaces-40");
         let expected = "https://example.atlassian.net/secure/RapidView.jspa?rapidView=40";
@@ -2262,8 +2375,8 @@ mod tests {
         press(&mut app, "home");
         app.click("board-spaces-20");
         press(&mut app, "down");
-        let marketing = row("Marketing, opens in the browser", false);
-        assert_eq!(cursor(&mut app), marketing);
+        let help_desk = row("Help desk, opens in the browser", false);
+        assert_eq!(cursor(&mut app), help_desk);
         press(&mut app, "enter");
         assert!(app.cx.opened_url().unwrap().ends_with("rapidView=40"));
         assert_eq!(current(&mut app).as_deref(), Some("20"));

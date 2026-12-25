@@ -212,13 +212,13 @@ fn sync(app: &mut TestApp, ids: &[u64]) {
 }
 
 /// Clicks on a cell: the row, and the place of the column. The boxes are 0.
-fn click_cell(app: &mut TestApp, row: usize, column: usize, with: Modifiers) {
+pub(crate) fn click_cell(app: &mut TestApp, row: usize, column: usize, with: Modifiers) {
     app.window(|window, cx| window.click_with_modifiers(cell_id(row, column), with, cx));
     frames(app);
 }
 
 /// As the kit makes it.
-fn cell_id(row: usize, column: usize) -> gpui_kit::ElementId {
+pub(crate) fn cell_id(row: usize, column: usize) -> gpui_kit::ElementId {
     ("table-cell", ((row as u64) << 32) | column as u64).into()
 }
 

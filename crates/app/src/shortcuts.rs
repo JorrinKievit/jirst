@@ -48,6 +48,8 @@ actions!(
         Create,
         ShowFilters,
         EditCell,
+        OpenTreeRow,
+        CloseRow,
         TickRow,
         TickAll,
         ColumnMenu,
@@ -71,6 +73,8 @@ pub const SIDEBAR: &str = "Sidebar";
 
 /// Where GPUI Kit puts the keyboard of a table.
 const TABLE: &str = "DataTable";
+/// Next to it, around a table with rows that open and close.
+pub const TREE: &str = "WorkTree";
 
 /// Where a shortcut works.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,6 +90,8 @@ pub enum Place {
     Sidebar,
     /// In a table of work items, but not in a cell that someone changes.
     Table,
+    /// There, when it has rows that open and close.
+    Tree,
 }
 
 /// The headings in the list on screen.
@@ -110,7 +116,7 @@ impl Group {
             Group::Everywhere => "Everywhere",
             Group::Sidebar => "Sidebar",
             Group::Board => "Board",
-            Group::Table => "All work",
+            Group::Table => "Lists of work items",
         }
     }
 }
@@ -354,6 +360,20 @@ pub fn shortcuts() -> &'static [Shortcut] {
             action: || Box::new(TickRow),
         },
         Shortcut {
+            name: "Open the row",
+            group: Table,
+            place: Place::Tree,
+            keys: &["right"],
+            action: || Box::new(OpenTreeRow),
+        },
+        Shortcut {
+            name: "Close the row",
+            group: Table,
+            place: Place::Tree,
+            keys: &["left"],
+            action: || Box::new(CloseRow),
+        },
+        Shortcut {
             name: "Select everything",
             group: Table,
             place: Place::Table,
@@ -404,6 +424,7 @@ fn context(place: Place, keys: &str) -> String {
         Place::AlsoWhileTyping => format!("{window} && !({in_menu})"),
         Place::Sidebar => format!("{window} > {SIDEBAR}"),
         Place::Table => format!("{TABLE} && !({typing} || {in_menu})"),
+        Place::Tree => format!("{TREE} > {TABLE} && !({typing} || {in_menu})"),
     }
 }
 
@@ -575,7 +596,7 @@ mod tests {
         for shortcut in shortcuts() {
             for keys in shortcut.keys {
                 let place = match shortcut.place {
-                    Place::Sidebar | Place::Table => Some(shortcut.group),
+                    Place::Sidebar | Place::Table | Place::Tree => Some(shortcut.group),
                     _ => None,
                 };
                 let one = (*keys, place);

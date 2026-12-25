@@ -2,7 +2,13 @@
 //! knows nothing about queries, so other screens with a list can use it.
 
 use std::{
-    cell::Cell, collections::HashMap, env, ops::Range, path::PathBuf, rc::Rc, sync::Arc,
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    env,
+    ops::Range,
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
     time::Instant,
 };
 
@@ -14,7 +20,7 @@ use gpui_kit::{
     base::TestSupportExt,
     canvas,
     component::{
-        ElementExt, Icon, Sizable, Size,
+        ElementExt, FocusableExt, Icon, Sizable, Size,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         h_flex,
@@ -35,10 +41,13 @@ use jirst_core::{
     store::{DbKey, Store},
 };
 
-use super::cell;
+use super::{
+    cell,
+    tree::{BOXES, Line, NewAt, Tree, WORK, Where},
+};
 use crate::{
     board::{
-        BoardArea,
+        BoardArea, End,
         card::{shown_key, summary},
         selection::{Selection, TOO_MANY},
     },
@@ -46,7 +55,7 @@ use crate::{
     fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, Left, can_edit, value_of},
     panel::rich_text::Around,
     shell::{LocalCopy, Shell, thousands},
-    shortcuts::{ColumnMenu, EditCell, TickAll, TickRow},
+    shortcuts::{CloseRow, ColumnMenu, EditCell, OpenTreeRow, TREE, TickAll, TickRow},
     theme::ActiveRoles,
 };
 
@@ -71,7 +80,7 @@ const NARROWEST: Pixels = px(48.);
 /// What "Wider" and "Narrower" do at once.
 const STEP: f32 = 40.;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkTableEvent {
     /// Someone wants to see this one.
     Opened(u64),
@@ -87,11 +96,30 @@ pub enum WorkTableEvent {
     Scrolled,
     /// What is ticked changed.
     Ticked,
+    // These only come from a table with children and groups.
+    /// Someone opened or closed a row. The text is what
+    /// [`closing`](jirst_core::rows::closing) gives for it.
+    Toggled(String, bool),
+    /// Someone wants to make a work item there.
+    Create(NewAt),
+    /// Someone dropped `items` on or next to `target`.
+    Dropped {
+        items: Vec<u64>,
+        target: u64,
+        place: Where,
+        /// The work item that `target` is below on screen. Its parent can also be in another
+        /// group, or not in the list.
+        under: Option<u64>,
+    },
+    /// This one has to go to one end of its siblings.
+    Ranked(u64, End),
 }
 
 /// The cell that is being changed.
-struct InCell {
+pub(super) struct InCell {
     item: u64,
+    /// A work item can be in several groups.
+    group: Option<Rc<str>>,
     field: String,
     editor: Entity<FieldEditor>,
     _listening: Subscription,
@@ -113,10 +141,14 @@ enum Place {
 }
 
 /// Everything the kit's table asks for.
-struct Rows {
-    table: WeakEntity<WorkTable>,
-    area: Entity<BoardArea>,
-    ids: Vec<u64>,
+pub(super) struct Rows {
+    pub(super) table: WeakEntity<WorkTable>,
+    pub(super) area: Entity<BoardArea>,
+    pub(super) lines: Vec<Line>,
+    /// The work items in those, each once.
+    pub(super) ids: Vec<u64>,
+    /// `None` for a plain list.
+    pub(super) tree: Option<Tree>,
     kept: HashMap<u64, Kept>,
     /// Goes up when the local copy changed. What was read before that is shown until it is read
     /// again.
@@ -132,12 +164,12 @@ struct Rows {
     sortable: Vec<String>,
     /// Whether the columns can be put in another order, or why not.
     fixed: Option<SharedString>,
-    ticked: Selection,
-    editing: Option<InCell>,
-    is_old: bool,
+    pub(super) ticked: Selection,
+    pub(super) editing: Option<InCell>,
+    pub(super) is_old: bool,
     help: Rc<Help>,
     /// The row and column that the keyboard is at.
-    chosen: Option<(usize, usize)>,
+    pub(super) chosen: Option<(usize, usize)>,
     /// Where that cell was drawn.
     chosen_at: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -146,7 +178,7 @@ pub struct WorkTable {
     name: SharedString,
     shell: WeakEntity<Shell>,
     area: Entity<BoardArea>,
-    state: Entity<TableState<Rows>>,
+    pub(super) state: Entity<TableState<Rows>>,
     path: PathBuf,
     key: DbKey,
     copy: LocalCopy,
@@ -169,10 +201,19 @@ impl Focusable for WorkTable {
 fn usual_width(field: &str) -> f32 {
     match field {
         "summary" => 380.,
+        WORK => 460.,
         "issuekey" => 110.,
         "issuetype" | "priority" | "created" | "updated" | "resolutiondate" | "duedate" => 130.,
         "description" | "parent" => 260.,
         _ => 160.,
+    }
+}
+
+/// The field that someone changes in a column.
+fn edited(column: &Reference) -> &str {
+    match &*column.id {
+        WORK => "summary",
+        id => id,
     }
 }
 
@@ -188,10 +229,16 @@ impl Rows {
 
     /// The text of a cell, for a screen reader.
     fn words(&self, row: usize, column: usize, cx: &App) -> Option<String> {
-        let id = *self.ids.get(row)?;
-        let area = self.area.read(cx);
-        let facts = area.index().and_then(|index| index.item(id));
         let field = self.field(column)?;
+        let id = self.id_at(row);
+        let area = self.area.read(cx);
+        let facts = area.index().and_then(|index| index.item(id?));
+        if field.id == WORK {
+            return self.tree_words(row, facts);
+        }
+        let Some(id) = id else {
+            return Some(String::new());
+        };
         match self.item(id) {
             Some(item) if facts.is_some() => Some(cell::words(item, field, &self.help)),
             _ => match (&*field.id, facts) {
@@ -204,18 +251,35 @@ impl Rows {
     }
 
     fn all_ticked(&self) -> bool {
-        !self.ids.is_empty() && self.ticked.ids().len() >= self.ids.len()
+        if self.ticked.ids().is_empty() {
+            return false;
+        }
+        let ids = self.matching();
+        !ids.is_empty() && ids.iter().all(|id| self.ticked.has(*id))
+    }
+
+    /// The work items without the ones that are only there for something below them.
+    fn matching(&self) -> Vec<u64> {
+        let muted = self.lines.iter().filter(|it| it.is_muted());
+        let muted: HashSet<u64> = muted.filter_map(Line::item).collect();
+        let ids = self.ids.iter().filter(|id| !muted.contains(id));
+        ids.copied().collect()
     }
 
     fn sort(&self, field: &str) -> Option<bool> {
         let mut sorts = self.sorts.iter();
         sorts.find(|(it, _)| it == field).map(|(_, down)| *down)
     }
+
+    /// How many columns at the start stay where they are.
+    fn fixed_columns(&self) -> usize {
+        usize::from(self.tree.is_some())
+    }
 }
 
 /// Something that the kit's table asks its delegate to do with the table around it. That one can be
 /// busy, so it waits.
-fn later(
+pub(super) fn later(
     table: &WeakEntity<WorkTable>,
     act: impl FnOnce(&mut WorkTable, &mut Window, &mut Context<WorkTable>) + 'static,
     window: &mut Window,
@@ -233,13 +297,13 @@ impl TableDelegate for Rows {
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        self.ids.len()
+        self.lines.len()
     }
 
     fn column(&self, column: usize, _: &App) -> Column {
         let Some(field) = self.field(column) else {
             return Column::new("ticked", "Selected")
-                .width(px(40.))
+                .width(px(BOXES))
                 .p_0()
                 .fixed(ColumnFixed::Left)
                 .resizable(false)
@@ -250,7 +314,7 @@ impl TableDelegate for Rows {
         let width = width.unwrap_or_else(|| usual_width(&field.id));
         Column::new(field.id.clone(), field.name.clone())
             .p_0()
-            .movable(self.fixed.is_none())
+            .movable(self.fixed.is_none() && field.id != WORK)
             .min_width(NARROWEST)
             .width(px(width).max(NARROWEST))
             // It stays in view, so every row says what it is about.
@@ -266,7 +330,7 @@ impl TableDelegate for Rows {
         let table = self.table.clone();
         let Some(field) = self.field(column) else {
             let (some, all) = (!self.ticked.ids().is_empty(), self.all_ticked());
-            let count = thousands(self.ids.len() as u64);
+            let count = thousands(self.matching().len() as u64);
             let label = match some {
                 true => "Clear selection".to_string(),
                 false => format!("Select all {count}"),
@@ -351,8 +415,10 @@ impl TableDelegate for Rows {
         if let (Some(from), Some(to)) = (from.checked_sub(1), to.checked_sub(1))
             && from < self.fields.len()
         {
+            let first = self.fixed_columns();
             let field = self.fields.remove(from);
-            self.fields.insert(to.min(self.fields.len()), field);
+            self.fields
+                .insert(to.clamp(first, self.fields.len()), field);
         }
     }
 
@@ -362,10 +428,11 @@ impl TableDelegate for Rows {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<gpui_kit::Div> {
-        let is_ticked = self.ids.get(row).is_some_and(|id| self.ticked.has(*id));
-        div()
+        let is_ticked = self.id_at(row).is_some_and(|id| self.ticked.has(id));
+        let line = div()
             .id(("row", row))
-            .when(is_ticked, |it| it.bg(cx.roles().selected))
+            .when(is_ticked, |it| it.bg(cx.roles().selected));
+        self.draggable(row, line, cx)
     }
 
     fn render_td(
@@ -375,8 +442,12 @@ impl TableDelegate for Rows {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let Some(id) = self.ids.get(row).copied() else {
-            return Empty.into_any_element();
+        let is_work = self.field(column).is_some_and(|it| it.id == WORK);
+        let Some(id) = self.id_at(row) else {
+            return match is_work {
+                true => self.head(row, cx),
+                false => Empty.into_any_element(),
+            };
         };
         let table = self.table.clone();
         let Some(field) = self.field(column) else {
@@ -384,7 +455,8 @@ impl TableDelegate for Rows {
         };
         if let Some(editing) = &self.editing
             && editing.item == id
-            && editing.field == field.id
+            && editing.group == self.group_at(row)
+            && editing.field == edited(field)
         {
             // Nothing in it is for the table.
             let cell = h_flex().id("editing").size_full().px_0p5().occlude();
@@ -395,6 +467,7 @@ impl TableDelegate for Rows {
         let area = self.area.read(cx);
         let facts = area.index().and_then(|index| index.item(id));
         let content = match (self.item(id), facts) {
+            _ if is_work => self.work_cell(row, cx),
             // It was deleted, or moved to a space that isn't copied.
             (kept, None) => {
                 let text = match &*field.id {
@@ -414,6 +487,7 @@ impl TableDelegate for Rows {
             },
         };
         let is_key = field.id == "issuekey";
+        let is_muted = self.is_old || self.lines[row].is_muted();
         let chosen_at = self.chosen_at.clone();
         let is_chosen = self.chosen == Some((row, column));
         div()
@@ -422,13 +496,16 @@ impl TableDelegate for Rows {
             .items_center()
             .size_full()
             .min_w_0()
-            .px_2()
+            .when(!is_work, |it| it.px_2())
             .text_sm()
-            .when(!NEVER.contains(&&*field.id), |it| {
+            .when(!is_work && !NEVER.contains(&&*field.id), |it| {
                 it.hover(|it| it.bg(cx.roles().hover))
             })
-            .when(self.is_old, |it| it.text_color(cx.roles().text_muted))
-            .child(div().min_w_0().max_w_full().child(content))
+            .when(is_muted, |it| it.text_color(cx.roles().text_muted))
+            .map(|it| match is_work {
+                true => it.child(content),
+                false => it.child(div().min_w_0().max_w_full().child(content)),
+            })
             .when(is_chosen, |it| {
                 it.on_prepaint(move |bounds, _, _| chosen_at.set(bounds))
             })
@@ -474,6 +551,25 @@ impl TableDelegate for Rows {
 }
 
 impl Rows {
+    /// A row that isn't a work item. A click anywhere on it opens or closes it.
+    fn head(&self, row: usize, cx: &App) -> AnyElement {
+        let table = self.table.clone();
+        div()
+            .id("head")
+            .size_full()
+            .text_sm()
+            .child(self.work_cell(row, cx))
+            .on_click(move |_, window, cx| {
+                later(
+                    &table,
+                    move |table, _, cx| table.toggle(row, cx),
+                    window,
+                    cx,
+                );
+            })
+            .into_any_element()
+    }
+
     fn tick(&self, row: usize, id: u64, cx: &App) -> AnyElement {
         let table = self.table.clone();
         let area = self.area.read(cx);
@@ -516,6 +612,7 @@ impl Rows {
     fn column_items(&self, column: usize) -> impl Fn(PopupMenu) -> PopupMenu + use<> {
         let table = self.table.clone();
         let (at, last) = (column - 1, self.fields.len() - 1);
+        let first = self.fixed_columns();
         let field = self.fields[at].id.clone();
         let can_sort = self.sortable.contains(&field);
         let why_not = self.fixed.clone();
@@ -531,8 +628,8 @@ impl Rows {
                             let _ = table.update(cx, |table, cx| act(table, &field, cx));
                         })
                 };
-            let can = why_not.is_none();
-            let (left, right) = (can && at > 0, can && at < last);
+            let can = why_not.is_none() && at >= first;
+            let (left, right) = (can && at > first, can && at < last);
             let menu = menu
                 .item(line("Sort up", can_sort, |table, field, cx| {
                     table.sort_only(field, false, cx)
@@ -586,7 +683,9 @@ impl WorkTable {
         let rows = Rows {
             table: cx.weak_entity(),
             area: area.clone(),
+            lines: Vec::new(),
             ids: Vec::new(),
+            tree: None,
             kept: HashMap::new(),
             version: 0,
             visible: 0..0,
@@ -627,12 +726,12 @@ impl WorkTable {
         }
     }
 
-    fn rows<'a>(&self, cx: &'a App) -> &'a Rows {
+    pub(super) fn rows<'a>(&self, cx: &'a App) -> &'a Rows {
         self.state.read(cx).delegate()
     }
 
     /// Changes the rows without asking the kit to look at the columns again.
-    fn change<R>(&self, act: impl FnOnce(&mut Rows) -> R, cx: &mut Context<Self>) -> R {
+    pub(super) fn change<R>(&self, act: impl FnOnce(&mut Rows) -> R, cx: &mut Context<Self>) -> R {
         self.state.update(cx, |state, cx| {
             cx.notify();
             act(state.delegate_mut())
@@ -695,7 +794,7 @@ impl WorkTable {
                 self.state.update(cx, |state, cx| {
                     state.set_selected_cell(row, column.max(1), cx)
                 });
-                let id = self.rows(cx).ids.get(row).copied();
+                let id = self.rows(cx).id_at(row);
                 let shell = self.shell.clone();
                 window.defer(cx, move |window, cx| {
                     let _ = shell.update(cx, |shell, cx| {
@@ -712,9 +811,18 @@ impl WorkTable {
     /// Shows other work items, in this order. The cursor stays on its work item when that is one
     /// of them.
     pub fn show(&mut self, ids: Vec<u64>, cx: &mut Context<Self>) {
+        self.show_lines(ids.into_iter().map(Line::flat).collect(), None, cx);
+    }
+
+    pub(super) fn show_lines(
+        &mut self,
+        lines: Vec<Line>,
+        tree: Option<Tree>,
+        cx: &mut Context<Self>,
+    ) {
         let rows = self.rows(cx);
         // Someone can go on typing in a row that stays.
-        let stays = |it: &InCell| ids.contains(&it.item);
+        let stays = |it: &InCell| lines.iter().any(|line| line.item() == Some(it.item));
         if !rows.editing.as_ref().is_some_and(stays) && !self.finish(cx) {
             // What it says can't be saved, and there is no row left to show it in.
             self.change(|rows| rows.editing = None, cx);
@@ -724,11 +832,27 @@ impl WorkTable {
             .chosen
             .is_some_and(|(row, _)| rows.visible.contains(&row));
         let current = self.current(cx);
+        let is_tree = tree.is_some();
         let set = |rows: &mut Rows| {
-            let here: std::collections::HashSet<u64> = ids.iter().copied().collect();
+            let group = rows.chosen.and_then(|(row, _)| rows.group_at(row));
+            let mut here = HashSet::with_capacity(lines.len());
+            let ids = lines.iter().filter_map(Line::item);
+            rows.ids = ids.filter(|id| here.insert(*id)).collect();
             rows.ticked.keep(|id| here.contains(&id));
-            rows.ids = ids;
-            let row = current.and_then(|id| rows.ids.iter().position(|it| *it == id));
+            let held = rows.tree.take().map(|it| it.held);
+            (rows.lines, rows.tree) = (lines, tree);
+            // They stay in the hand. What they are over can be another row now.
+            if let Some((tree, held)) = rows.tree.as_mut().zip(held) {
+                tree.held = held;
+            }
+            let row = match current {
+                Some(id) => rows.row_of(id, group.as_deref()),
+                // On a group, which can be somewhere else now.
+                None => rows
+                    .chosen
+                    .map(|it| it.0)
+                    .filter(|it| *it < rows.lines.len()),
+            };
             rows.chosen = rows.chosen.and_then(|(_, column)| Some((row?, column)));
         };
         self.change_all(set, cx);
@@ -737,7 +861,12 @@ impl WorkTable {
                 state.set_selected_cell(row, column, cx);
                 if in_view {
                     let scroll = &state.vertical_scroll_handle;
-                    scroll.scroll_to_item(row, ScrollStrategy::Center);
+                    let strategy = match is_tree {
+                        // Opening a row doesn't move it.
+                        true => ScrollStrategy::Nearest,
+                        false => ScrollStrategy::Center,
+                    };
+                    scroll.scroll_to_item(row, strategy);
                 }
             }),
             None if self.state.read(cx).selected_cell().is_some() => {
@@ -824,7 +953,12 @@ impl WorkTable {
     /// The work item that the keyboard is at.
     pub fn current(&self, cx: &App) -> Option<u64> {
         let rows = self.rows(cx);
-        rows.ids.get(rows.chosen?.0).copied()
+        rows.id_at(rows.chosen?.0)
+    }
+
+    #[cfg(test)]
+    pub fn column(&self, cx: &App) -> Option<usize> {
+        Some(self.rows(cx).chosen?.1)
     }
 
     /// Those with a tick, in the order of the rows.
@@ -833,7 +967,7 @@ impl WorkTable {
         if rows.ticked.ids().is_empty() {
             return Vec::new();
         }
-        let ticked: std::collections::HashSet<u64> = rows.ticked.ids().iter().copied().collect();
+        let ticked: HashSet<u64> = rows.ticked.ids().iter().copied().collect();
         let ids = rows.ids.iter().filter(|id| ticked.contains(id));
         ids.copied().collect()
     }
@@ -864,12 +998,12 @@ impl WorkTable {
                 rows.ticked.only(None);
                 return true;
             }
-            let Some((first, last)) = rows.ids.first().copied().zip(rows.ids.last().copied())
-            else {
+            let ids = rows.matching();
+            let Some((first, last)) = ids.first().copied().zip(ids.last().copied()) else {
                 return true;
             };
             rows.ticked.only(Some(first));
-            rows.ticked.extend(&rows.ids, last)
+            rows.ticked.extend(&ids, last)
         };
         let fits = self.change(act, cx);
         self.ticked(fits, cx);
@@ -893,7 +1027,7 @@ impl WorkTable {
 
     /// Goes to the next or previous row, and takes the keyboard there.
     pub fn step(&mut self, down: bool, more: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (count, chosen) = (self.rows(cx).ids.len(), self.rows(cx).chosen);
+        let (count, chosen) = (self.rows(cx).lines.len(), self.rows(cx).chosen);
         if count == 0 {
             return;
         }
@@ -906,14 +1040,15 @@ impl WorkTable {
             if !self.rows(cx).ticked.has(id) {
                 self.tick(id, false, cx);
             }
-            let next = self.rows(cx).ids[row];
-            self.tick(next, true, cx);
+            if let Some(next) = self.rows(cx).id_at(row) {
+                self.tick(next, true, cx);
+            }
         }
         self.state.focus_handle(cx).focus(window, cx);
         self.go(row, column, cx);
     }
 
-    fn go(&mut self, row: usize, column: usize, cx: &mut Context<Self>) {
+    pub(super) fn go(&mut self, row: usize, column: usize, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             state.set_selected_cell(row, column, cx);
             let scroll = &state.vertical_scroll_handle;
@@ -974,10 +1109,11 @@ impl WorkTable {
             let Some(at) = rows.fields.iter().position(|it| it.id == field) else {
                 return;
             };
+            let first = rows.fixed_columns();
             let moved = rows.fields.remove(at);
             let to = match place {
-                Place::First => 0,
-                Place::Left => at.saturating_sub(1),
+                Place::First => first,
+                Place::Left => at.saturating_sub(1).max(first),
                 Place::Right => (at + 1).min(rows.fields.len()),
                 Place::Last => rows.fields.len(),
             };
@@ -1026,6 +1162,9 @@ impl WorkTable {
             for it in rows.ids.iter_mut().filter(|it| **it == was) {
                 *it = id;
             }
+            for line in &mut rows.lines {
+                line.is_real(was, id);
+            }
             rows.ticked.is_real(was, id);
             if let Some(kept) = rows.kept.remove(&was) {
                 rows.kept.insert(id, kept);
@@ -1044,8 +1183,9 @@ impl WorkTable {
         let version = rows.version;
         // Before the first frame nobody knows how many fit.
         let end = rows.visible.end.max(rows.visible.start + AHEAD) + AHEAD;
-        let range = rows.visible.start.saturating_sub(AHEAD)..end.min(rows.ids.len());
-        let wanted = rows.ids.get(range).unwrap_or_default().to_vec();
+        let range = rows.visible.start.saturating_sub(AHEAD)..end.min(rows.lines.len());
+        let lines = rows.lines.get(range).unwrap_or_default().iter();
+        let wanted: Vec<u64> = lines.filter_map(Line::item).collect();
         let area = self.area.read(cx);
         let Some(index) = area.index() else { return };
         let is_missing = |id: &&u64| {
@@ -1088,15 +1228,29 @@ impl WorkTable {
         self.shell.upgrade()
     }
 
+    /// Enter on a row that isn't a work item.
+    fn act_on_head(&mut self, row: usize, cx: &mut Context<Self>) {
+        match self.rows(cx).lines.get(row) {
+            Some(Line::New(at, _)) => {
+                let at = at.clone();
+                cx.emit(WorkTableEvent::Create(at));
+            }
+            _ => self.toggle(row, cx),
+        }
+    }
+
     /// Opens what changes a cell: an editor in its place, or the list of statuses or people below
     /// it. Nothing happens in one that can't be changed.
     fn edit(&mut self, row: usize, column: usize, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
-        let (Some(id), Some(field)) = (rows.ids.get(row).copied(), rows.field(column).cloned())
-        else {
+        let Some(id) = rows.id_at(row) else {
+            return self.act_on_head(row, cx);
+        };
+        let Some(field) = rows.field(column).map(|it| edited(it).to_string()) else {
             return;
         };
-        let is_open = |it: &InCell| it.item == id && it.field == field.id;
+        let group = rows.group_at(row);
+        let is_open = |it: &InCell| it.item == id && it.field == field && it.group == group;
         if rows.editing.as_ref().is_some_and(is_open) {
             return;
         }
@@ -1110,7 +1264,7 @@ impl WorkTable {
         };
         let may = shell.read(cx).may_with(&item);
         type Choose = fn(&mut Shell, u64, &mut Window, &mut Context<Shell>);
-        let list: Option<(bool, Choose)> = match &*field.id {
+        let list: Option<(bool, Choose)> = match &*field {
             "issuekey" => return cx.emit(WorkTableEvent::Opened(id)),
             "status" => Some((may.transition, Shell::choose_status)),
             "assignee" => Some((may.assign, Shell::choose_assignee)),
@@ -1134,7 +1288,7 @@ impl WorkTable {
             return self.ask_form(about, (row, column), window, cx);
         };
         let is_subtask = about.is_subtask(self.area.read(cx));
-        let form = form.iter().find(|it| it.id == field.id);
+        let form = form.iter().find(|it| it.id == field);
         let Some(form) = form.filter(|it| can_edit(&it.kind, is_subtask)).cloned() else {
             return;
         };
@@ -1164,6 +1318,7 @@ impl WorkTable {
         };
         let editor = cx.new(|cx| FieldEditor::new(&form, &value, place, window, cx));
         let listening = cx.subscribe_in(&editor, window, move |this, editor, event, window, cx| {
+            let is_saved = matches!(event, FieldEvent::Save(_));
             let left = match event {
                 FieldEvent::Changed => return,
                 FieldEvent::Cancel => Left::Here,
@@ -1174,11 +1329,12 @@ impl WorkTable {
                     *left
                 }
             };
-            this.left(editor, left, window, cx);
+            this.left(editor, left, is_saved, window, cx);
         });
         let editing = InCell {
             item: id,
-            field: field.id,
+            group,
+            field,
             editor,
             _listening: listening,
         };
@@ -1198,6 +1354,7 @@ impl WorkTable {
         &mut self,
         editor: &Entity<FieldEditor>,
         left: Left,
+        is_saved: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1217,6 +1374,14 @@ impl WorkTable {
         match left {
             Left::Next if column < last => self.go(row, column + 1, cx),
             Left::Previous if column > 1 => self.go(row, column - 1, cx),
+            // As in Jira's list.
+            Left::Here if is_saved && self.rows(cx).tree.is_some() => {
+                let below = self.rows(cx).lines[row + 1..].iter();
+                let next = below.zip(row + 1..).find(|(line, _)| line.item().is_some());
+                if let Some((_, next)) = next {
+                    self.go(next, column, cx);
+                }
+            }
             _ => {}
         }
     }
@@ -1271,7 +1436,7 @@ impl WorkTable {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(shell), Some(id)) = (self.shell(), self.rows(cx).ids.get(cell.0).copied()) else {
+        let (Some(shell), Some(id)) = (self.shell(), self.rows(cx).id_at(cell.0)) else {
             return;
         };
         let questions = shell.read(cx).editing.questions.clone();
@@ -1284,7 +1449,7 @@ impl WorkTable {
                         this.forms
                             .insert((about.space, about.work_type), form.into());
                         let is_same = this.rows(cx).chosen == Some(cell)
-                            && this.rows(cx).ids.get(cell.0) == Some(&id);
+                            && this.rows(cx).id_at(cell.0) == Some(id);
                         if is_same {
                             this.edit(cell.0, cell.1, window, cx);
                         }
@@ -1307,6 +1472,7 @@ impl WorkTable {
 
 impl Render for WorkTable {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_drag(window, cx);
         let focus = self.state.focus_handle(cx);
         let has_ring = focus.is_focused(window)
             && window.last_input_was_keyboard()
@@ -1314,7 +1480,9 @@ impl Render for WorkTable {
         let table = DataTable::new(&self.state)
             .with_size(Size::Size(ROW))
             .accessibility_label(self.name.clone())
-            .bordered(false);
+            .bordered(false)
+            // Its own ring falls outside the table. The one below doesn't.
+            .focus_ring(false);
         // With `JIRST_TIMING=1`, prints how long each frame of the table took.
         let started = env::var_os("JIRST_TIMING").map(|_| Instant::now());
         let timing = started.map(|started| {
@@ -1327,6 +1495,17 @@ impl Render for WorkTable {
             .id("work-table")
             .size_full()
             .relative()
+            .when(self.rows(cx).tree.is_some(), |it| it.key_context(TREE))
+            .on_action(cx.listener(|this, _: &OpenTreeRow, _, cx| {
+                if !this.open_with_key(true, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseRow, _, cx| {
+                if !this.open_with_key(false, cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &EditCell, window, cx| {
                 if let Some((row, column)) = this.state.read(cx).selected_cell() {
                     this.edit(row, column, window, cx);

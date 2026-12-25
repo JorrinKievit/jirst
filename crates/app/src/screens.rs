@@ -35,7 +35,8 @@ use crate::{
     filters::FiltersPage,
     releases::{self, Releases, page::Page},
     shell::Shell,
-    shortcuts, space,
+    shortcuts,
+    space::{self, list::List},
     theme::{ActiveRoles, ring},
 };
 
@@ -49,6 +50,9 @@ const STEPS: usize = 50;
 ///
 /// [`BoardArea`]: crate::board::BoardArea
 const KEPT: usize = 10;
+
+/// Work items to show alone, with what to call them.
+pub type Only = (String, Vec<u64>);
 
 /// Spaces and boards go by their id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,8 +77,7 @@ pub enum Screen {
     SpaceList {
         space: String,
         board: Option<String>,
-        /// Only these work items, with what to call them.
-        only: Option<(String, Vec<u64>)>,
+        only: Option<Only>,
     },
     /// The versions of a space, or the page of one.
     Releases {
@@ -230,6 +233,19 @@ impl Screens {
         view.clone().downcast().ok()
     }
 
+    /// Every list that has a view, also those that aren't open.
+    pub fn lists(&self) -> Vec<Entity<List>> {
+        let views = self.views.iter();
+        views
+            .filter_map(|(_, it)| it.clone().downcast().ok())
+            .collect()
+    }
+
+    /// The list of a space, when that is open.
+    pub fn list(&self) -> Option<Entity<List>> {
+        self.view()?.downcast().ok()
+    }
+
     /// The entry of the sidebar that is open.
     pub fn entry(&self) -> Option<&'static TopEntry> {
         let here = &self.here.as_ref()?.screen;
@@ -284,7 +300,14 @@ fn make(
         Screen::Summary { .. } => Some(cx.new(|_| space::summary::Summary).into()),
         Screen::Timeline { .. } => Some(cx.new(|_| space::timeline::Timeline).into()),
         Screen::Calendar { .. } => Some(cx.new(|_| space::calendar::Calendar).into()),
-        Screen::SpaceList { .. } => Some(cx.new(|_| space::list::List).into()),
+        Screen::SpaceList { space, board, only } => {
+            let (this, of) = (
+                cx.weak_entity(),
+                (&**space, board.as_deref(), only.as_ref()),
+            );
+            let list = cx.new(|cx| List::new(of, shell, window, cx, this));
+            Some(list.into())
+        }
         Screen::Releases {
             space,
             board,
@@ -399,15 +422,28 @@ impl Shell {
 
     /// The tab of a board that someone used last in its space, or the board itself.
     pub(crate) fn last_tab(&self, board: &str) -> Screen {
-        let find = || {
-            let space = self.board(board)?.space_id.as_deref()?;
-            let store = self.copy.store.borrow();
-            let store = store.as_ref()?;
-            let last = store.setting(&format!("{TAB}{space}")).ok()??;
-            let tabs = shown(store, self.screens.tabs, Some(board), Some(space)).ok()?;
-            tabs.into_iter().find(|(name, _)| *name == last)
-        };
-        find().map_or_else(|| Screen::Board(board.into()), |(_, screen)| screen)
+        let space = self.board(board).and_then(|it| it.space_id.as_deref());
+        let last = space.and_then(|space| self.last_tab_in(Some(board), space));
+        last.unwrap_or_else(|| Screen::Board(board.into()))
+    }
+
+    fn last_tab_in(&self, board: Option<&str>, space: &str) -> Option<Screen> {
+        let store = self.copy.store.borrow();
+        let store = store.as_ref()?;
+        let last = store.setting(&format!("{TAB}{space}")).ok()??;
+        let tabs = shown(store, self.screens.tabs, board, Some(space)).ok()?;
+        let last = tabs.into_iter().find(|(name, _)| *name == last);
+        last.map(|(_, screen)| screen)
+    }
+
+    /// Opens a space without a board, on the tab that was used last in it.
+    pub(crate) fn open_space(&mut self, space: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let last = self.last_tab_in(None, space);
+        self.go(
+            last.unwrap_or_else(|| (space::LIST.screen)(None, space)),
+            window,
+            cx,
+        );
     }
 
     /// The space of the open screen.
@@ -470,7 +506,12 @@ impl Shell {
             let views = &mut self.screens.views;
             let old = views.iter().position(|(it, _)| *it == screen);
             let view = match old.map(|at| views.remove(at)) {
-                Some((_, view)) => Some(view),
+                Some((_, view)) => {
+                    if let Ok(list) = view.clone().downcast::<List>() {
+                        list.update(cx, |list, cx| list.read_again(cx));
+                    }
+                    Some(view)
+                }
                 None => make(&screen, self, window, cx),
             };
             if let Some(view) = view {
@@ -482,6 +523,12 @@ impl Shell {
             }
         }
         self.show_board(cx);
+        if let Some(sync) = &self.sync {
+            let space = self
+                .current_space()
+                .filter(|_| self.current_board().is_none());
+            sync.open_space(space.map(String::from));
+        }
         if !self.can_be_full() {
             self.full_screen(false, window, cx);
         }

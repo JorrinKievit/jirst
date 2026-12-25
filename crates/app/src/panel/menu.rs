@@ -61,6 +61,7 @@ const REMOVE_FLAG: &str = "Remove flag";
 const TO_TOP: &str = "Move to top";
 const TO_BOTTOM: &str = "Move to bottom";
 const REMOVE_COVER: &str = "Remove cover";
+const CREATE_CHILD: &str = "Create child item";
 pub const LOG_TIME: &str = "Log time";
 const TO_SUBTASK: &str = "Convert to sub-task";
 const RESTORE: &str = "Restore";
@@ -187,6 +188,20 @@ pub fn entries() -> Vec<Entry> {
             key: None,
             shown: |_, may| may.link,
             run: Shell::choose_link,
+            several: None,
+        },
+        // The panel has its own way.
+        Entry {
+            name: CREATE_CHILD,
+            group: Group::Change,
+            icon: IconName::Plus,
+            key: None,
+            shown: |_, may| may.create,
+            run: |shell, item, _, cx| {
+                if let Some(table) = shell.work_table(cx) {
+                    table.update(cx, |table, cx| table.create_below(item, cx));
+                }
+            },
             several: None,
         },
         Entry {
@@ -425,6 +440,10 @@ impl Shell {
                     LOG_TIME => self.has_time(&item),
                     RESTORE => is_archived,
                     TO_SUBTASK => is_plain,
+                    CREATE_CHILD => {
+                        let table = self.work_table(cx);
+                        table.is_some_and(|it| it.read(cx).can_create_below(id, cx))
+                    }
                     TO_TOP => area.place_at(id, End::Top).is_some(),
                     TO_BOTTOM => area.place_at(id, End::Bottom).is_some(),
                     _ => true,

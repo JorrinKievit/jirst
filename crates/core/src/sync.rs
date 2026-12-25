@@ -70,7 +70,7 @@ const CHANGES_SINCE: &str = "sync.changes_since";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SyncEvent {
-    /// A list, the time zone or the first day of the week changed.
+    /// A list, the time zone, the first day of the week or the forms of a space changed.
     ReferencesChanged,
     WorkItemsChanged {
         keys: Vec<String>,
@@ -152,12 +152,13 @@ pub struct OpenBoard {
 
 /// Where the screen leaves the board it opened. The inner `None` means it closed the board.
 pub(crate) type OpenSlot = Arc<Mutex<Option<Option<OpenBoard>>>>;
+pub(crate) type SpaceSlot = Arc<Mutex<Option<String>>>;
 
 pub struct Syncer {
     pub(crate) client: Client,
     pub(crate) store: Store,
     pub(crate) account: Account,
-    events: async_channel::Sender<SyncEvent>,
+    pub(crate) events: async_channel::Sender<SyncEvent>,
     stop: Arc<AtomicBool>,
     /// There is an edit that sync hasn't looked at.
     pub(crate) new_edit: Arc<AtomicBool>,
@@ -1037,6 +1038,7 @@ pub struct SyncHandle {
     new_edit: Arc<AtomicBool>,
     open: OpenSlot,
     dashboard: DashboardSlot,
+    space: SpaceSlot,
     cards: CardsSlot,
     ask: Ask,
     thread: JoinHandle<()>,
@@ -1050,6 +1052,7 @@ impl SyncHandle {
         let (stop, new_edit) = (syncer.stop.clone(), syncer.new_edit.clone());
         let (open, cards) = (syncer.boards.slot.clone(), syncer.cards.slot.clone());
         let dashboard = syncer.dashboards.slot.clone();
+        let space = syncer.boards.space.clone();
         let mut ask = Ask::new(syncer.client.clone(), &syncer.account).leaving(
             syncer.forms.learned.clone(),
             syncer.store.levels().ok().flatten(),
@@ -1066,6 +1069,7 @@ impl SyncHandle {
             new_edit,
             open,
             dashboard,
+            space,
             cards,
             ask,
             thread,
@@ -1083,6 +1087,7 @@ impl SyncHandle {
             new_edit: Arc::default(),
             open: OpenSlot::default(),
             dashboard: DashboardSlot::default(),
+            space: SpaceSlot::default(),
             cards: CardsSlot::default(),
             ask: Ask::nobody(),
             thread: std::thread::spawn(move || run(receiver)),
@@ -1112,6 +1117,17 @@ impl SyncHandle {
         let slot = self.dashboard.lock();
         *slot.unwrap_or_else(PoisonError::into_inner) = Some(id);
         self.send(Command::Now);
+    }
+
+    /// Fetches what someone can create and do in this space, as for the spaces of the open board.
+    pub fn open_space(&self, space: Option<String>) {
+        let mut open = self.space.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_new = space.is_some() && *open != space;
+        *open = space;
+        drop(open);
+        if is_new {
+            self.send(Command::Now);
+        }
     }
 
     /// Questions to the same site, with the same waiting when Jira asks for that.

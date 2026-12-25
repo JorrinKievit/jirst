@@ -900,12 +900,13 @@ impl BoardArea {
     /// The changes that give work items a place in the order of the board, one after the other.
     pub fn rank_changes(&self, items: &[u64], place: edits::Place) -> Vec<(u64, Change)> {
         let settings = self.open.as_ref().and_then(|open| open.settings.as_ref());
-        match (settings, &self.index) {
-            (Some(settings), Some(index)) => {
-                rank::changes(&settings.rank_field, items, place, index).unwrap_or_default()
-            }
-            _ => Vec::new(),
-        }
+        let field = settings.map(|it| &*it.rank_field);
+        // A list can be open without a board.
+        let field = field.or_else(|| self.names.as_ref()?.rank_field());
+        let changes = field
+            .zip(self.index.as_ref())
+            .and_then(|(field, index)| rank::changes(field, items, place, index));
+        changes.unwrap_or_default()
     }
 
     pub fn on_sync(&mut self, event: &SyncEvent, cx: &mut Context<Self>) {

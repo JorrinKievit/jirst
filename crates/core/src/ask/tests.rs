@@ -1020,9 +1020,9 @@ fn labels_and_groups() {
     assert_eq!(&*ask.groups("d").unwrap()[0].id, "g-1");
 }
 
-/// What Jira answers about space 1, with work types 5 and 6.
-fn forms_of_a_space(fake: &FakeJira) {
-    let base = "/rest/api/3/issue/createmeta/1/issuetypes";
+/// What Jira answers about a space, with work types 5 and 6.
+fn forms_of_a_space(fake: &FakeJira, space: &str) {
+    let base = &format!("/rest/api/3/issue/createmeta/{space}/issuetypes");
     let types = json!([{"id": "5", "name": "Task"}, {"id": "6", "name": "Bug"}]);
     fake.set_answer(base, 200, json!({"issueTypes": types, "total": 2}));
     for id in ["5", "6"] {
@@ -1035,7 +1035,8 @@ fn forms_of_a_space(fake: &FakeJira) {
         fake.set_answer(&format!("{base}/{id}"), 200, answer);
     }
     let statuses = json!([{"id": "5", "name": "Task", "statuses": [status("1"), status("2")]}]);
-    fake.set_answer("/rest/api/3/project/1/statuses", 200, statuses);
+    let url = format!("/rest/api/3/project/{space}/statuses");
+    fake.set_answer(&url, 200, statuses);
     let may = json!({"permissions": {"EDIT_ISSUES": {"havePermission": true},
         "DELETE_ISSUES": {"havePermission": false}}});
     fake.set_answer("/rest/api/3/mypermissions", 200, may);
@@ -1044,7 +1045,7 @@ fn forms_of_a_space(fake: &FakeJira) {
 #[test]
 fn forms_of_the_open_board() {
     let mut s = setup(1);
-    forms_of_a_space(&s.fake);
+    forms_of_a_space(&s.fake, "1");
     let open = |s: &Setup| {
         let board = OpenBoard {
             id: "9".into(),
@@ -1077,6 +1078,13 @@ fn forms_of_the_open_board() {
     let may = s.app.may("1").unwrap().unwrap();
     assert!(may.edit && !may.delete && !may.create);
     assert!(s.app.may("2").unwrap().is_none());
+    // A business space has a list, and no board.
+    forms_of_a_space(&s.fake, "2");
+    *s.syncer.boards.space.lock().unwrap() = Some("2".into());
+    s.syncer.fetch_forms(Utc::now()).unwrap();
+    assert!(s.app.may("2").unwrap().is_some());
+    *s.syncer.boards.space.lock().unwrap() = None;
+    s.fake.forget_requests();
 
     // Once a day.
     s.syncer.fetch_forms(Utc::now()).unwrap();

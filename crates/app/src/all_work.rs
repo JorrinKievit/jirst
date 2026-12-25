@@ -1,6 +1,6 @@
 //! "All work": every work item that a query finds, as a table, with the filters next to it.
 
-mod basic;
+pub(crate) mod basic;
 pub mod cell;
 mod columns;
 mod saved;
@@ -8,6 +8,7 @@ mod side;
 pub mod table;
 #[cfg(test)]
 pub(crate) mod tests;
+pub mod tree;
 
 use std::{
     cell::Cell,
@@ -144,9 +145,15 @@ struct Found {
 }
 
 /// Jira is answering. It stops after the page it is at when this goes away.
-struct Asking {
+pub(crate) struct Asking {
     stop: Arc<AtomicBool>,
     _task: Task<()>,
+}
+
+impl Asking {
+    pub fn new(stop: Arc<AtomicBool>, task: Task<()>) -> Asking {
+        Asking { stop, _task: task }
+    }
 }
 
 impl Drop for Asking {
@@ -407,18 +414,9 @@ impl AllWork {
         cx: &mut Context<Self>,
     ) {
         match event {
-            WorkTableEvent::Opened(id) => {
-                let _ = self
-                    .shell
-                    .update(cx, |shell, cx| shell.open_item(*id, window, cx));
-            }
-            // The panel goes along.
-            WorkTableEvent::Moved(id) => {
-                let _ = self.shell.update(cx, |shell, cx| {
-                    if shell.panel.read(cx).item().is_some_and(|open| open != *id) {
-                        shell.open_item(*id, window, cx);
-                    }
-                });
+            WorkTableEvent::Opened(_) | WorkTableEvent::Moved(_) | WorkTableEvent::Ticked => {
+                let shell = self.shell.clone();
+                let _ = shell.update(cx, |shell, cx| shell.on_work_table(event, window, cx));
             }
             WorkTableEvent::Sorted => {
                 // Also what someone typed and didn't run yet.
@@ -450,9 +448,11 @@ impl AllWork {
                     let _ = this.update(cx, |this, cx| this.save(cx));
                 });
             }
-            WorkTableEvent::Ticked => {
-                let _ = self.shell.update(cx, |_, cx| cx.notify());
-            }
+            // It has no children or groups.
+            WorkTableEvent::Toggled(..)
+            | WorkTableEvent::Create(_)
+            | WorkTableEvent::Dropped { .. }
+            | WorkTableEvent::Ranked(..) => {}
         }
     }
 
@@ -586,7 +586,7 @@ impl AllWork {
             });
         });
         self.trouble = None;
-        self.asking = Some(Asking { stop, _task: task });
+        self.asking = Some(Asking::new(stop, task));
     }
 
     /// The rows on screen in another order, when only that is different.

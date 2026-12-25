@@ -405,6 +405,8 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "More actions for a card: Shift+F10",
         "Change the cell: Enter",
         "Select the row: Space",
+        "Open the row: Right",
+        "Close the row: Left",
         "Select everything: Ctrl+A",
         "Menu of the column: Alt+Down",
     ];
@@ -417,7 +419,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 22 + editor);
+    assert_eq!(labels(&mut app).len(), 24 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {
@@ -598,6 +600,8 @@ fn sub_tasks_come_into_view(cx: &mut TestAppContext) {
         items.extend(ids.map(|id| who(subtask(id, parent, TO_DO))));
     }
     let mut app = start(cx, settings("10"), items);
+    app.cx
+        .simulate_window_resize(app.handle, size(px(1280.), px(850.)));
     for (lanes, card) in [(Swimlanes::None, 12), (Swimlanes::Assignee, 20)] {
         change_view(&mut app, |view| view.swimlanes = lanes);
         area(&mut app).update(app.cx, |area, _| {

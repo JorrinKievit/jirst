@@ -3,7 +3,7 @@
 use std::{rc::Rc, time::Instant};
 
 use gpui_kit::{
-    AnyElement, App, Context, CursorStyle, Entity, EventEmitter, FocusHandle, FontWeight,
+    AnyElement, App, Context, CursorStyle, Div, Entity, EventEmitter, FocusHandle, FontWeight,
     IntoElement, Pixels, Render, Role, ScrollHandle, SharedString, Subscription, Window,
     assets::IconName,
     base::TestSupportExt,
@@ -142,16 +142,20 @@ struct Carried(SharedString);
 
 impl Render for Carried {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_4()
-            .py_1()
-            .rounded(cx.theme().radius)
-            .bg(cx.roles().raised)
-            .shadow(lifted_shadow(cx))
-            .text_sm()
-            .text_color(cx.roles().text)
-            .child(self.0.clone())
+        carried(self.0.clone(), cx)
     }
+}
+
+pub(crate) fn carried(name: SharedString, cx: &App) -> Div {
+    div()
+        .px_4()
+        .py_1()
+        .rounded(cx.theme().radius)
+        .bg(cx.roles().raised)
+        .shadow(lifted_shadow(cx))
+        .text_sm()
+        .text_color(cx.roles().text)
+        .child(name)
 }
 
 struct Row {

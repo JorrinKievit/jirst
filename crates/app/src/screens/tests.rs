@@ -129,6 +129,7 @@ fn is_focused(app: &mut TestApp, id: &'static str) -> bool {
 fn tabs_follow_the_space(cx: &mut TestAppContext) {
     let mut app = two_boards(cx);
     // With only "Board" there is no row.
+    add(&mut app, &TABS[1..2], &[]);
     assert!(!is_on_screen(&mut app, "tab-row"));
     add(&mut app, WITH_ESTIMATE, &[]);
     assert!(is_on_screen(&mut app, "tab-made up"));

@@ -35,6 +35,7 @@ use crate::{
     ui::chosen,
 };
 pub use field::{FilterField, summary};
+pub(crate) use panel::carried;
 pub use panel::{FilterPanel, PanelEvent, Setup};
 
 /// What a screen knows about the work items that it filters.

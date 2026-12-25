@@ -13,6 +13,7 @@ icon_assets!(
     [
         Archive,
         ArchiveRestore,
+        ArrowUpToLine,
         AtSign,
         Baseline,
         Bold,
@@ -61,6 +62,7 @@ icon_assets!(
         List,
         ListChecks,
         ListOrdered,
+        ListTree,
         Lock,
         LockOpen,
         Maximize2,
@@ -133,6 +135,8 @@ mod tests {
             format!("{src}/edit"),
             format!("{src}/fields"),
             format!("{src}/filters"),
+            format!("{src}/space"),
+            format!("{src}/space/list"),
         ]
         .map(|dir| {
             let files = std::fs::read_dir(dir).unwrap();

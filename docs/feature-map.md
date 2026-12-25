@@ -203,7 +203,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 
 | ID | Feature | Part | Source | Status | Jira help |
 |---|---|---|---|---|---|
-| F109 | List | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-list-view/) |
+| F109 | List | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-list-view/) |
 | F200 | Saved views of a list, timeline or plan | 5 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/save-and-share-views-from-your-list/) |
 | F110 | Format rules | 5 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-format-rules/) |
 | F111 | Calendar | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-calendar/) |

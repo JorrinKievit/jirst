@@ -38,10 +38,10 @@ const ALWAYS: [&str; 4] = ["project", "issuetype", "status", "assignee"];
 const WORDS: Duration = Duration::from_millis(500);
 
 /// What there is to choose from: what the work items of the chosen spaces have.
-struct InSpaces {
-    area: WeakEntity<BoardArea>,
+pub(crate) struct InSpaces {
+    pub area: WeakEntity<BoardArea>,
     /// The filter on the space.
-    spaces: Rc<RefCell<Option<FieldFilter>>>,
+    pub spaces: Rc<RefCell<Option<FieldFilter>>>,
 }
 
 impl Offers for InSpaces {

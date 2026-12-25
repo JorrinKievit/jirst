@@ -5,6 +5,7 @@ pub mod calendar;
 pub mod list;
 pub mod summary;
 pub mod timeline;
+pub mod views;
 
 use jirst_core::site_changes::Features;
 

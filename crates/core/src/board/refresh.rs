@@ -14,7 +14,7 @@ use crate::{
     api::{ApiError, Seen},
     log::CLOSED_SPRINTS,
     model::{RefKind, Reference},
-    sync::{OpenBoard, OpenSlot, RETRY_PART, SyncError, SyncEvent, Syncer, or_stop},
+    sync::{OpenBoard, OpenSlot, RETRY_PART, SpaceSlot, SyncError, SyncEvent, Syncer, or_stop},
 };
 
 /// What can be changed from here. The first three are in the settings of a board.
@@ -40,6 +40,8 @@ const RETRY_OFFLINE: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub(crate) struct Boards {
     pub slot: OpenSlot,
+    /// The space on the screen, when that isn't a board.
+    pub space: SpaceSlot,
     open: Option<Visit>,
     /// Work items or lists changed, so Jira's answers can be old.
     pub changed: bool,
@@ -116,11 +118,14 @@ impl Boards {
         self.last = std::mem::take(&mut self.refused);
     }
 
-    /// Ids of the spaces of the open board.
+    /// Ids of the spaces on the screen.
     pub fn spaces(&self) -> Vec<String> {
         let open = self.open.as_ref();
-        open.map(|visit| visit.board.spaces.clone())
-            .unwrap_or_default()
+        let of_board = open.map(|visit| visit.board.spaces.clone());
+        let mut all = of_board.unwrap_or_default();
+        let space = self.space.lock().unwrap_or_else(PoisonError::into_inner);
+        all.extend(space.clone().filter(|it| !all.contains(it)));
+        all
     }
 
     pub fn someone_waits(&self) -> bool {

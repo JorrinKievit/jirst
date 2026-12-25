@@ -272,7 +272,7 @@ impl Names {
     }
 
     /// Whether a sprint is over. `None` for one that isn't in the list.
-    pub(crate) fn is_closed(&self, sprint: &str) -> Option<bool> {
+    pub fn is_closed(&self, sprint: &str) -> Option<bool> {
         Some(self.sprints.by_id(sprint)?.json["state"] == "closed")
     }
 
@@ -418,6 +418,16 @@ impl Names {
     /// Whether only Jira reads what is in this field, such as the rank.
     pub fn is_code(&self, id: &str) -> bool {
         crate::details::LEFT_OUT_TYPES.contains(&type_of(self.field_schema(id)))
+    }
+
+    /// The field with the order that everyone shares.
+    pub fn rank_field(&self) -> Option<&str> {
+        self.field_of_type("gh-lexo-rank")
+    }
+
+    /// "Category", which only business spaces have.
+    pub fn category_field(&self) -> Option<&str> {
+        self.field_of_type("jwm-category")
     }
 
     /// The id of the field that flags a work item. Many fields have its type, so it goes by the
@@ -674,7 +684,10 @@ fn custom_kind(custom: &str) -> Option<Kind> {
         (Some("userpicker"), _) => Kind::Person,
         (Some("version" | "multiversion"), _) => Kind::Version { custom: true },
         (Some("labels"), _) => Kind::Label,
-        (Some("select" | "radiobuttons" | "multiselect" | "multicheckboxes"), _) => Kind::Option,
+        (
+            Some("select" | "radiobuttons" | "multiselect" | "multicheckboxes" | "jwm-category"),
+            _,
+        ) => Kind::Option,
         (Some("float"), _) => Kind::Number,
         (Some("datepicker"), _) => Kind::Day,
         (Some("datetime"), _) => Kind::Time,

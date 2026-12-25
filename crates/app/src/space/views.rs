@@ -1,0 +1,452 @@
+//! Saved views: how someone wants to see a list, timeline or plan, under a name. Jira keeps its own
+//! to itself, so these are only here.
+
+use gpui_kit::{
+    AnyElement, App, Context, Entity, EventEmitter, Focusable, IntoElement, Render, Role,
+    SharedString, Subscription, Window,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{
+        Disableable, Sizable,
+        button::{Button, ButtonVariants},
+        h_flex,
+        input::{Escape, Input, InputEvent, InputState},
+        popover::Popover,
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::{
+    shell::LocalCopy,
+    theme::ActiveRoles,
+    ui::{chosen, name},
+};
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedView<T> {
+    pub name: String,
+    pub view: T,
+    /// Tells it apart while the list is open, also after it moved.
+    #[serde(skip)]
+    key: usize,
+}
+
+/// Someone wants to see this.
+pub struct Chosen<T>(pub T);
+
+/// A name that someone is typing.
+struct Naming {
+    /// The place of the view that gets it. `None` for a new one.
+    of: Option<usize>,
+    input: Entity<InputState>,
+    _typing: Subscription,
+}
+
+/// The button with the saved views of one screen.
+pub struct Views<T> {
+    copy: LocalCopy,
+    /// Where they are kept.
+    setting: String,
+    all: Vec<SavedView<T>>,
+    /// What is on screen.
+    now: Option<T>,
+    /// The place of the one that was opened last.
+    open: Option<usize>,
+    naming: Option<Naming>,
+    /// What was deleted while the list is open, and its place.
+    deleted: Option<(usize, SavedView<T>)>,
+    is_shown: bool,
+}
+
+/// Puts the real id of a work item in place of the temporary one, as the store does in settings.
+/// Nothing else looks like that number.
+pub(super) fn with_real_id<T: Serialize + DeserializeOwned>(it: &mut T, was: u64, id: u64) {
+    let now = serde_json::to_string(it).map(|it| it.replace(&was.to_string(), &id.to_string()));
+    if let Some(now) = now.ok().and_then(|now| serde_json::from_str(&now).ok()) {
+        *it = now;
+    }
+}
+
+impl<T: 'static> EventEmitter<Chosen<T>> for Views<T> {}
+
+impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
+    /// `kind` is "list", "timeline" or "plan", and `id` that of the space, board or plan.
+    pub fn new(kind: &'static str, id: &str, copy: LocalCopy) -> Views<T> {
+        let setting = format!("app.views.{kind}.{id}");
+        let mut views = Views {
+            copy,
+            setting,
+            all: Vec::new(),
+            now: None,
+            open: None,
+            naming: None,
+            deleted: None,
+            is_shown: false,
+        };
+        views.read();
+        views
+    }
+
+    /// Another screen of the same space can have changed them.
+    fn read(&mut self) {
+        let open = self.open.and_then(|at| self.all.get(at)).cloned();
+        self.all = {
+            let store = self.copy.store.borrow();
+            let all = store
+                .as_ref()
+                .and_then(|it| it.setting(&self.setting).ok()?);
+            all.and_then(|all| serde_json::from_str(&all).ok())
+                .unwrap_or_default()
+        };
+        self.number();
+        self.open = open.and_then(|open| self.all.iter().position(|it| it.name == open.name));
+    }
+
+    /// Something else is on screen, and [`Views::set_now`] tells what.
+    pub fn read_again(&mut self) {
+        self.read();
+        (self.now, self.open) = (None, None);
+    }
+
+    fn number(&mut self) {
+        for (at, it) in self.all.iter_mut().enumerate() {
+            it.key = at;
+        }
+    }
+
+    /// Says what is on screen now.
+    pub fn set_now(&mut self, now: T, cx: &mut Context<Self>) {
+        if self.now.is_none() {
+            self.open = self.all.iter().position(|it| it.view == now);
+        }
+        if self.now.as_ref() != Some(&now) {
+            self.now = Some(now);
+            cx.notify();
+        }
+    }
+
+    /// Jira gave a new work item its real id.
+    pub fn is_real(&mut self, was: u64, id: u64, cx: &mut Context<Self>) {
+        with_real_id(&mut self.all, was, id);
+        self.number();
+        with_real_id(&mut self.now, was, id);
+        cx.notify();
+    }
+
+    fn save(&self, cx: &mut Context<Self>) {
+        if let Ok(all) = serde_json::to_string(&self.all)
+            && let Some(store) = self.copy.store.borrow_mut().as_mut()
+        {
+            // Without it, only the next start is different.
+            let _ = store.set_setting(&self.setting, &all);
+        }
+        cx.notify();
+    }
+
+    fn show(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(it) = self.all.get(at) else { return };
+        self.open = Some(at);
+        self.is_shown = false;
+        cx.emit(Chosen(it.view.clone()));
+        cx.notify();
+    }
+
+    /// Whether what is on screen isn't as the open view was saved.
+    fn is_changed(&self) -> bool {
+        let open = self.open.and_then(|at| self.all.get(at));
+        open.is_some_and(|open| self.now.as_ref() != Some(&open.view))
+    }
+
+    fn save_changes(&mut self, cx: &mut Context<Self>) {
+        if let Some((at, now)) = self.open.zip(self.now.clone())
+            && let Some(open) = self.all.get_mut(at)
+        {
+            open.view = now;
+            self.save(cx);
+        }
+    }
+
+    fn start_name(&mut self, of: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let was = of.and_then(|at| Some(self.all.get(at)?.name.clone()));
+        let input = cx.new(|cx| {
+            let input = InputState::new(window, cx).placeholder("Name of this view");
+            input.default_value(was.unwrap_or_default())
+        });
+        let typing = cx.subscribe(&input, |this, _, event, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.take_name(cx);
+            }
+        });
+        input.focus_handle(cx).focus(window, cx);
+        self.naming = Some(Naming {
+            of,
+            input,
+            _typing: typing,
+        });
+        cx.notify();
+    }
+
+    fn take_name(&mut self, cx: &mut Context<Self>) {
+        let Some(naming) = &self.naming else { return };
+        let name = naming.input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        match (naming.of, self.now.clone()) {
+            (Some(at), _) => {
+                if let Some(it) = self.all.get_mut(at) {
+                    it.name = name;
+                }
+            }
+            (None, Some(view)) => {
+                // The deleted one can come back.
+                let deleted = self.deleted.iter().map(|it| &it.1);
+                let keys = self.all.iter().chain(deleted).map(|it| it.key + 1);
+                let key = keys.max().unwrap_or(0);
+                self.all.push(SavedView { name, view, key });
+                self.open = Some(self.all.len() - 1);
+            }
+            (None, None) => return,
+        }
+        self.naming = None;
+        self.save(cx);
+    }
+
+    fn put(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from.max(to) >= self.all.len() {
+            return;
+        }
+        self.naming = None;
+        let it = self.all.remove(from);
+        self.all.insert(to, it);
+        self.open = self.open.map(|open| match open {
+            open if open == from => to,
+            open if from < open && open <= to => open - 1,
+            open if to <= open && open < from => open + 1,
+            open => open,
+        });
+        self.save(cx);
+    }
+
+    fn delete(&mut self, at: usize, cx: &mut Context<Self>) {
+        if at >= self.all.len() {
+            return;
+        }
+        self.deleted = Some((at, self.all.remove(at)));
+        self.open = self.open.filter(|open| *open != at);
+        self.open = self.open.map(|open| open - usize::from(open > at));
+        self.naming = None;
+        self.save(cx);
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        if let Some((at, it)) = self.deleted.take() {
+            let at = at.min(self.all.len());
+            self.naming = None;
+            self.open = self.open.map(|open| open + usize::from(open >= at));
+            self.all.insert(at, it);
+            self.save(cx);
+        }
+    }
+
+    fn name_field(&self, naming: &Naming, cx: &mut Context<Self>) -> AnyElement {
+        let input = Input::new(&naming.input)
+            .id("view-name")
+            .small()
+            .aria_label("Name of this view");
+        let save = Button::new("save-name").small().label("Save");
+        h_flex()
+            .gap_1()
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                cx.stop_propagation();
+                this.naming = None;
+                cx.notify();
+            }))
+            .child(div().flex_1().min_w_0().child(input))
+            .child(save.on_click(cx.listener(|this, _, _, cx| this.take_name(cx))))
+            .into_any_element()
+    }
+
+    fn row(&self, at: usize, it: &SavedView<T>, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(naming) = self.naming.as_ref().filter(|naming| naming.of == Some(at)) {
+            return self.name_field(naming, cx);
+        }
+        let is_open = self.open == Some(at);
+        let title = SharedString::from(it.name.clone());
+        let open = Button::new(("open-view", it.key))
+            .ghost()
+            .small()
+            .flex_1()
+            .min_w_0()
+            .justify_start()
+            .aria_selected(is_open)
+            .accessibility_label(title.clone())
+            .child(div().min_w_0().child(name("view", title.clone())))
+            .on_click(cx.listener(move |this, _, _, cx| this.show(at, cx)));
+        let key = it.key;
+        type Act<T> = fn(&mut Views<T>, usize, &mut Window, &mut Context<Views<T>>);
+        let tool = |id: &'static str,
+                    icon: IconName,
+                    label: &'static str,
+                    can: bool,
+                    act: Act<T>,
+                    cx: &mut Context<Self>| {
+            Button::new((id, key))
+                .ghost()
+                .xsmall()
+                .icon(icon)
+                .disabled(!can)
+                .tooltip(label)
+                .accessibility_label(format!("{label}: {title}"))
+                .on_click(cx.listener(move |this, _, window, cx| act(this, at, window, cx)))
+        };
+        let last = self.all.len() - 1;
+        h_flex()
+            .id(("view-row", key))
+            .gap_0p5()
+            .child(chosen(open, is_open, cx))
+            .child(tool(
+                "first-view",
+                IconName::ArrowUpToLine,
+                "Make it the first",
+                at > 0,
+                |this, at, _, cx| this.put(at, 0, cx),
+                cx,
+            ))
+            .child(tool(
+                "view-up",
+                IconName::ArrowUp,
+                "Move up",
+                at > 0,
+                |this, at, _, cx| this.put(at, at - 1, cx),
+                cx,
+            ))
+            .child(tool(
+                "view-down",
+                IconName::ArrowDown,
+                "Move down",
+                at < last,
+                |this, at, _, cx| this.put(at, at + 1, cx),
+                cx,
+            ))
+            .child(tool(
+                "rename-view",
+                IconName::Pencil,
+                "Rename",
+                true,
+                |this, at, window, cx| this.start_name(Some(at), window, cx),
+                cx,
+            ))
+            .child(tool(
+                "delete-view",
+                IconName::Trash,
+                "Delete",
+                true,
+                |this, at, _, cx| this.delete(at, cx),
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.all.iter().enumerate();
+        let rows: Vec<_> = rows.map(|(at, it)| self.row(at, it, cx)).collect();
+        let is_new = |naming: &&Naming| naming.of.is_none();
+        let new = match self.naming.as_ref().filter(is_new) {
+            Some(naming) => self.name_field(naming, cx),
+            None => {
+                let new = Button::new("new-view")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Plus)
+                    .label("Save as new view")
+                    .on_click(cx.listener(|this, _, window, cx| this.start_name(None, window, cx)));
+                let changes = self.is_changed().then(|| {
+                    let changes = Button::new("save-changes").small().label("Save changes");
+                    changes.on_click(cx.listener(|this, _, _, cx| this.save_changes(cx)))
+                });
+                h_flex()
+                    .gap_1()
+                    .child(new)
+                    .children(changes)
+                    .into_any_element()
+            }
+        };
+        let undo = self.deleted.as_ref().map(|(_, it)| {
+            let undo = Button::new("undo-delete").link().xsmall().label("Undo");
+            h_flex()
+                .gap_2()
+                .px_2()
+                .text_xs()
+                .child(name("deleted", format!("Deleted {}", it.name)))
+                .child(undo.on_click(cx.listener(|this, _, _, cx| this.undo(cx))))
+        });
+        let mine = "Only you see these. Jira doesn't share its own views.";
+        let mine = div()
+            .id("only-mine")
+            .role(Role::Note)
+            .aria_label(mine)
+            .px_2()
+            .text_xs()
+            .text_color(cx.roles().text_muted)
+            .child(mine)
+            .test_support();
+        v_flex()
+            .w(px(360.))
+            .gap_1()
+            .child(
+                v_flex()
+                    .id("view-rows")
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .gap_1()
+                    .children(rows),
+            )
+            .children(undo)
+            .child(new)
+            .child(mine)
+            .into_any_element()
+    }
+}
+
+impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Render for Views<T> {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.open.and_then(|at| self.all.get(at));
+        let title = open.map_or("Views".into(), |it| it.name.clone());
+        let changed = self.is_changed().then_some(", changed");
+        let label = format!("{title}{}", changed.unwrap_or_default());
+        let button = Button::new("views")
+            .ghost()
+            .small()
+            .max_w(px(200.))
+            .icon(IconName::Bookmark)
+            .dropdown_caret(true)
+            .accessibility_label(format!("Saved views: {label}"))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .child(name("open-name", title))
+                    .children(changed.map(|it| div().flex_shrink_0().child(it))),
+            );
+        let this = cx.weak_entity();
+        Popover::new("saved-views")
+            .p_2()
+            .open(self.is_shown)
+            .on_open_change(cx.listener(|this, is_open: &bool, _, cx| {
+                this.is_shown = *is_open;
+                this.read();
+                (this.naming, this.deleted) = (None, None);
+                cx.notify();
+            }))
+            .trigger(button)
+            .content(move |_, _, cx: &mut Context<_>| {
+                let app: &mut App = cx;
+                let list = this.update(app, |this, cx| this.list(cx));
+                list.unwrap_or_else(|_| div().into_any_element())
+            })
+    }
+}

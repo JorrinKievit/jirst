@@ -47,9 +47,16 @@ fn open<'a>(cx: &'a mut TestAppContext, items: Vec<WorkItem>) -> TestApp<'a> {
     let mut app = start(cx, settings("10"), items);
     store(&mut app, |store| store.save_references(&fields()).unwrap());
     news(&mut app, SyncEvent::ReferencesChanged);
-    app.click("show-filters");
+    show_filters(&mut app);
     assert!(is_on_screen(&mut app, "filter-panel"));
     app
+}
+
+/// In a window with room for all fields, as the tests don't scroll.
+fn show_filters(app: &mut TestApp) {
+    let tall = size(px(1280.), px(1000.));
+    app.cx.simulate_window_resize(app.handle, tall);
+    app.click("show-filters");
 }
 
 /// Presses something in the row of one field.
@@ -150,7 +157,7 @@ fn board_panel(cx: &mut TestAppContext) {
     // It stays after a restart.
     app.restart();
     assert!(is_on_screen(&mut app, format!("by-{SQUAD}")));
-    app.click("show-filters");
+    show_filters(&mut app);
     assert_eq!(rows(&mut app), now);
     act(&mut app, SQUAD, "Remove field");
     assert_eq!(setup(&mut app), Setup::default());

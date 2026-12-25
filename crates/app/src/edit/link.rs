@@ -26,7 +26,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     ask::{FieldKind, FormField},
-    edits::{Change, LinkEnd, NewItem, Step, WebLink, new_id},
+    edits::{Change, LinkEnd, NewItem, Place, StatusRef, Step, WebLink, new_id},
     facts::{Facts, Named},
     forms::Purpose,
     model::{RefKind, Reference, WorkItem},
@@ -127,7 +127,7 @@ impl Shell {
     }
 
     /// A work item as the end of a link.
-    pub(super) fn end_of(&self, item: &WorkItem) -> LinkEnd {
+    pub(crate) fn end_of(&self, item: &WorkItem) -> LinkEnd {
         let mut fields = Map::new();
         for field in ["summary", "status", "priority", "issuetype"] {
             if let Some(value) = item.fields.get(field) {
@@ -423,6 +423,20 @@ impl Shell {
             fields.insert("summary".into(), json!(summary));
         }
         fields.insert("parent".into(), self.end_of(&above).shown);
+        self.make(space, kind, fields, None, window, cx)
+    }
+
+    /// Makes a work item, or opens the dialog when it needs more than these fields. Without a
+    /// status it gets the first one. `true` when it is made, or in that dialog.
+    pub(crate) fn make(
+        &mut self,
+        space: String,
+        kind: Option<Named>,
+        mut fields: Map<String, Value>,
+        status: Option<StatusRef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let form = {
             let store = self.copy.store.borrow();
             let form = |kind: &Named| {
@@ -437,15 +451,17 @@ impl Shell {
                 || is_apart(field)
                 || fields.contains_key(&field.id)
         };
-        let status = form.as_ref().and_then(|it| first_status(&it.statuses));
+        let first = form.as_ref().and_then(|it| first_status(&it.statuses));
+        let first = status.clone().or_else(|| first.cloned());
         let known = self.spaces().iter().find(|it| it.id == space);
-        let ready = form.as_ref().zip(status).zip(kind.as_ref()).zip(known);
+        let ready = form.as_ref().zip(first).zip(kind.as_ref()).zip(known);
         let ready = ready.filter(|(((form, _), _), _)| form.fields.iter().all(is_filled));
-        let Some((((_, status), kind), known)) = ready else {
+        let Some((((form, first), kind), known)) = ready else {
             let start = Start {
                 space: Some(space),
                 work_type: kind.map(|it| it.id.to_string()),
                 fields,
+                status,
                 ..Start::default()
             };
             let is_open = self.create(start, window, cx);
@@ -454,20 +470,58 @@ impl Shell {
             }
             return is_open;
         };
+        let then: Vec<Step> = self.sprint_after(&fields, form, cx).into_iter().collect();
+        for step in &then {
+            // Jira takes it only after that.
+            if let Change::Field { field, .. } = &step.change {
+                fields.remove(field);
+            }
+        }
         let new = NewItem {
             space: json!({"id": known.id, "key": known.json["key"], "name": known.name}),
             work_type: self.work_type_json(kind, cx),
             fields,
-            status: status.clone(),
-            chosen: false,
+            status: first,
+            chosen: status.is_some(),
         };
         let last = kind.id.to_string();
-        if let Err(reason) = self.add_new(new_id(), new, Vec::new(), cx) {
+        if let Err(reason) = self.add_new(new_id(), new, then, cx) {
             self.say(format!("Jirst couldn't save this: {reason}"), cx);
             return false;
         }
         self.set(&last_type(&space), &last, cx);
         true
+    }
+
+    /// Gives rows of a list another parent, and other ones a place among the rest.
+    pub(crate) fn put_rows(
+        &mut self,
+        moves: &[(u64, Option<u64>)],
+        ranks: Option<(Vec<u64>, Place)>,
+        cx: &mut Context<Self>,
+    ) {
+        let step = |item: u64, change: Change| Step {
+            item,
+            change,
+            after: Vec::new(),
+        };
+        let parents = moves.iter().filter_map(|(item, to)| {
+            let now = self.item(*item)?;
+            let to = to.and_then(|to| self.item(to));
+            let change = Change::Field {
+                field: "parent".into(),
+                name: "Parent".into(),
+                from: now.fields["parent"].clone(),
+                to: to.map_or(Value::Null, |it| self.end_of(&it).shown),
+            };
+            Some(step(*item, change))
+        });
+        let mut steps: Vec<Step> = parents.collect();
+        if let Some((items, place)) = ranks {
+            let ranks = self.board_area.read(cx).rank_changes(&items, place);
+            steps.extend(ranks.into_iter().map(|(item, change)| step(item, change)));
+        }
+        self.save_all(steps, cx);
     }
 }
 

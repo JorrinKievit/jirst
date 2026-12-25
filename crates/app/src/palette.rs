@@ -443,6 +443,17 @@ impl Palette {
                 let mut lines = self.boards(text, MANY, Some(id));
                 let space = self.places.spaces.iter().find(|it| it.id == *id);
                 let key = space.and_then(|it| it.json["key"].as_str());
+                // Its boards are in there. Others open from a board.
+                let is_business = space.is_some_and(|it| it.json["projectTypeKey"] == "business");
+                let label = "Open list";
+                if let Some(fit) = fit_any(text, &[label]).filter(|_| is_business) {
+                    let list = Screen::SpaceList {
+                        space: id.clone(),
+                        board: None,
+                        only: None,
+                    };
+                    lines.insert(0, plain(Row::Go(list), label, Some(IconName::List), fit));
+                }
                 let label = "Open space in browser";
                 if let Some(key) = key.filter(|_| fit_any(text, &[label]).is_some()) {
                     let url = browse_url(&self.site, key).to_string();
@@ -513,9 +524,9 @@ impl Palette {
         let boards = boards.filter(is_shown);
         let lines = boards.filter_map(|board| {
             let fit = fit_any(text, &[&board.name])?;
-            let icon = match board.is_software {
-                true => IconName::Columns2,
-                false => IconName::ExternalLink,
+            let icon = match board.is_in_browser() {
+                false => IconName::Columns2,
+                true => IconName::ExternalLink,
             };
             let row = Row::Board(board.id.clone());
             let mut line = plain(row, board.name.clone(), Some(icon), fit);
@@ -527,7 +538,7 @@ impl Palette {
             if let Some(of) = of.filter(|_| space.is_none()) {
                 line.about(of.name.clone());
             }
-            if !board.is_software {
+            if board.is_in_browser() {
                 line.label = format!("{}, opens in the browser", board.name).into();
             }
             Some(line)

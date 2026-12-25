@@ -553,7 +553,7 @@ impl Syncer {
         Ok(())
     }
 
-    /// Fetches what someone can create and do in the spaces of the open board, once a day. An
+    /// Fetches what someone can create and do in the spaces on the screen, once a day. An
     /// error of Jira is none here, because without them Jirst asks when someone needs them.
     pub(crate) fn fetch_forms(&mut self, now: DateTime<Utc>) -> Result<(), SyncError> {
         for space in self.boards.spaces() {
@@ -593,6 +593,8 @@ impl Syncer {
         self.check_sign_in()?;
         self.store.save_space(space, &forms, &statuses, &may, now)?;
         self.forms.not_before.remove(space);
+        // Not with `send`, because Jira's answers about the open board are still right.
+        let _ = self.events.try_send(SyncEvent::ReferencesChanged);
         Ok(())
     }
 

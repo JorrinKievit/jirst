@@ -220,7 +220,7 @@ impl Shell {
     }
 
     /// The same, with a message when it doesn't work.
-    fn save_all(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) {
+    pub(super) fn save_all(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) {
         if let Err(reason) = self.save_steps(steps, cx) {
             self.say_not_saved(reason, cx);
         }
