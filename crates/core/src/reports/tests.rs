@@ -129,3 +129,95 @@ fn items_outside_the_columns_too() {
     };
     assert_eq!(Missing::of(&about, &[Logged::Status]), missing);
 }
+
+#[test]
+#[ignore = "run in release"]
+fn reports_in_time() {
+    use super::over_time::{InStatus, Period};
+    let made = made::Made::large();
+    let (about, look, items) = (made.about(), made.lookup(), &*made.items);
+    let year = || Window::Year.range(&about);
+    let statuses = ["1", "3", "4", "2"].map(String::from);
+    let time = |name: &str, act: &dyn Fn()| {
+        let took = crate::rows::tests::best_of_ten(act);
+        println!("{name}: {took:?}");
+        (took, name.to_string())
+    };
+    let (day, days) = (Period::Day, 300);
+    let dots = control::control(&about, &[1], year()).dots;
+    // About 800 by 400 pixels.
+    let close = |a: &control::Dot, b: &control::Dot| {
+        let x = (a.at - b.at).num_minutes() as f64 / 525_600. * 800.;
+        x.hypot((a.days - b.days) * 10.) < 6.
+    };
+    let all = [
+        time("flow", &|| drop(flow::flow(&about, &[0, 1, 2], year()))),
+        time("control", &|| drop(control::control(&about, &[1], year()))),
+        time("cluster", &|| drop(control::cluster(&dots, close))),
+        time("cycle", &|| {
+            drop(cycle::cycle(&about, made.days.day(made.now)))
+        }),
+        time("by_field", &|| {
+            drop(count::by_field(items, "labels", &look))
+        }),
+        time("by_two", &|| {
+            drop(count::by_two(items, "labels", "assignee", &look))
+        }),
+        time("tracking", &|| {
+            drop(time::tracking(
+                items,
+                &look,
+                time::SubTasks::All,
+                true,
+                time::Order::MostLeft,
+            ))
+        }),
+        time("workload", &|| {
+            drop(time::workload(items, &look, "assignee", true))
+        }),
+        time("created", &|| {
+            drop(over_time::created_resolved(items, &look, day, days, true))
+        }),
+        time("age", &|| {
+            drop(over_time::average_age(items, &look, day, days))
+        }),
+        time("recent", &|| {
+            drop(over_time::recently_created(items, &look, day, days))
+        }),
+        time("since", &|| {
+            drop(over_time::time_since(
+                items, "created", &look, day, days, true,
+            ))
+        }),
+        time("narrow", &|| {
+            let (index, names, now) = (&made.index, &made.names, made.now);
+            let found = narrow(
+                items,
+                &["labels = \"label 1\""],
+                index,
+                names,
+                &Answers::default(),
+                now,
+            );
+            assert!(!found.unwrap().is_empty());
+        }),
+        time("different labels", &|| {
+            assert_eq!(count::by_field(items, made::TAGS, &look).len(), 3_000)
+        }),
+        time("resolution", &|| {
+            drop(over_time::resolution_time(items, &look, day, days))
+        }),
+        time("status", &|| {
+            drop(over_time::in_status(
+                items,
+                &look,
+                day,
+                days,
+                InStatus::Time,
+                &statuses,
+            ))
+        }),
+    ];
+    let slowest = all.iter().max().unwrap();
+    assert!(slowest.0.as_millis() < 50, "{slowest:?}");
+}

@@ -21,7 +21,7 @@ use crate::{
     details::type_of,
     duration::WorkTime,
     facts::{Facts, Index, date},
-    model::RefKind,
+    model::{RefKind, Reference},
     store::{Store, StoreError},
     sync::chosen_spaces,
 };
@@ -250,6 +250,32 @@ impl Names {
         let mut all: Vec<_> = all.collect();
         all.sort_by_key(|(it, is_closed)| (!is_closed, !it.active, it.start.is_none(), it.start));
         all
+    }
+
+    /// The released versions with a date: their name, day and the id of their space.
+    pub(crate) fn released(&self) -> impl Iterator<Item = (&str, NaiveDate, String)> {
+        let all = self.versions.all.iter();
+        all.filter(|it| it.json["released"] == true)
+            .filter_map(|it| {
+                let day = date(it.json["releaseDate"].as_str()?)?;
+                Some((&*it.shown, day, id_in(&it.json["projectId"])?))
+            })
+    }
+
+    /// The first day of a week on this site. Monday while it isn't known.
+    pub(crate) fn week_start(&self) -> Weekday {
+        self.week_start.unwrap_or(Weekday::Mon)
+    }
+
+    /// Every field of this site, in Jira's order.
+    pub(crate) fn fields(&self) -> Vec<Reference> {
+        let all = self.fields.all.iter().map(|it| Reference {
+            kind: RefKind::Field,
+            id: it.id.to_string(),
+            name: it.shown.clone(),
+            json: it.json.clone(),
+        });
+        all.collect()
     }
 
     /// The start and release date of a version.

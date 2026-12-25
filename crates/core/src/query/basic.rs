@@ -372,15 +372,8 @@ impl Reader<'_> {
                     ids: same.iter().map(|id| id.to_string()).collect(),
                 }
             } else {
-                // Without a space, only its id tells it from the others.
-                let same = |it: &&Entry| it.name == entry.name && it.space == entry.space;
-                let which = match entry.space {
-                    Some(space) if entries.iter().filter(same).count() == 1 => space.into(),
-                    Some(space) => format!("{space}, {}", entry.id),
-                    None => entry.id.to_string(),
-                };
                 Choice {
-                    name: format!("{} ({which})", entry.name),
+                    name: told_apart(entry, &entries),
                     ids: vec![id.to_string()],
                 }
             }));
@@ -429,6 +422,18 @@ impl Reader<'_> {
         let named = named.find(|it| &*it.id == id);
         named.map_or(id, |it| &it.name).into()
     }
+}
+
+/// The name of something that isn't the only one with that name.
+pub(crate) fn told_apart(entry: &Entry, entries: &[Entry]) -> String {
+    // Without a space, only its id tells it from the others.
+    let same = |it: &&Entry| it.name == entry.name && it.space == entry.space;
+    let which = match entry.space {
+        Some(space) if entries.iter().filter(same).count() == 1 => space.into(),
+        Some(space) => format!("{space}, {}", entry.id),
+        None => entry.id.to_string(),
+    };
+    format!("{} ({which})", entry.name)
 }
 
 fn choice_test(not: bool, choices: Vec<Option<Choice>>) -> Test {

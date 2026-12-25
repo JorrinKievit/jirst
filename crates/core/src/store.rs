@@ -507,6 +507,42 @@ impl Store {
             .collect()
     }
 
+    /// When someone other than the reporter first commented on each of these work items. Has only
+    /// the ones where that happened. A comment that Jira doesn't have yet doesn't count.
+    pub fn first_responses(
+        &self,
+        items: &[u64],
+    ) -> Result<HashMap<u64, DateTime<Utc>>, StoreError> {
+        #[derive(serde::Deserialize)]
+        struct Comment {
+            created: Option<String>,
+            author: Option<Value>,
+        }
+        let first = |reporter: Option<&str>, comments: Vec<Comment>| {
+            let theirs = comments.into_iter().filter(|it| {
+                let author = it.author.as_ref().and_then(|it| it["accountId"].as_str());
+                author.is_none() || author != reporter
+            });
+            theirs.filter_map(|it| facts::time(&it.created?)).min()
+        };
+        let sql = "SELECT id, coalesce(json_extract(fields, '$.reporter.accountId'),
+                json_extract(fields, '$.creator.accountId')),
+                json_extract(fields, '$.comment.comments') FROM work_item
+            WHERE id IN (SELECT value FROM json_each(?1))
+                AND json_array_length(fields, '$.comment.comments') > 0";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query([serde_json::json!(items).to_string()])?;
+        let mut all = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let reporter: Option<String> = row.get(1)?;
+            let comments = row.get_ref(2)?.as_str().map_err(|_| StoreError::Damaged)?;
+            let comments = serde_json::from_str(comments).map_err(|_| StoreError::Damaged)?;
+            let at = first(reporter.as_deref(), comments);
+            all.extend(at.map(|at| (row.get::<_, i64>(0).unwrap_or_default() as u64, at)));
+        }
+        Ok(all)
+    }
+
     /// The facts of one work item.
     pub(crate) fn facts(&self, key: &str) -> Result<Option<Facts>, StoreError> {
         let sql = "SELECT id, data FROM facts WHERE id = (SELECT id FROM work_item WHERE key = ?1)";

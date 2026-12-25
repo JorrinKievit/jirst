@@ -852,6 +852,35 @@ pub fn items_of(
     })
 }
 
+/// The ones of `items` that each of these queries finds, such as custom filters. `answers` has what
+/// Jira said about the ones that Jirst can't answer. Keeps a work item that isn't in the local copy
+/// unless Jira left it out, so a report can say that it misses some.
+pub fn narrow(
+    items: &[u64],
+    queries: &[&str],
+    index: &Index,
+    names: &Names,
+    answers: &Answers,
+    now: DateTime<Utc>,
+) -> Result<Vec<u64>, NotLocal> {
+    let mut runner = Queries::new(index, names, answers, now);
+    let mut found = Vec::new();
+    for jql in queries {
+        let part = || NotLocal {
+            part: jql.to_string(),
+        };
+        found.push(runner.run(jql, Some(jql)).ok_or_else(part)?);
+    }
+    let fits = |id: &&u64| {
+        found.iter().all(|one| match (one, index.item(**id)) {
+            (Found::AtJira(_, ids), _) => ids.contains(id),
+            (Found::Here(bound), Some(item)) => bound.matches(item),
+            (Found::Here(_), None) => true,
+        })
+    };
+    Ok(items.iter().filter(fits).copied().collect())
+}
+
 /// Works out what is on a board. Only looks at what it is given, and never asks Jira.
 pub fn build(
     settings: &BoardSettings,
