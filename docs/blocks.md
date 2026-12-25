@@ -71,7 +71,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B57 | 3 | Queries, choices and columns: task 1 of [search and filters](superpowers/plans/2026-12-24-8-search-and-filters.md) | part of F014, F070-F074, F076, F128 | B17, B66 | done |  |
 | B58 | 3 | All work: task 2 of the same plan. Skills are listed there | F070, F073 | B28, B40, B49, B57 | todo | |
 | B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B14, B57 | done | base B57 (merged) |
-| B60 | 3 | Choose filters: task 4 of the same plan. Skills are listed there | F072, F128 | B14, B57, B72 | todo | |
+| B60 | 3 | Choose filters: task 4 of the same plan. Skills are listed there | F072, F128 | B14, B57, B72 | busy |  |
 | B61 | 3 | Filters: task 5 of the same plan. Skills are listed there | F074, F075 | B58, B59 | todo | |
 | B62 | 3 | Export to CSV: task 6 of the same plan. Skills are listed there | F076 | B58 | todo | |
 | B63 | 3 | Make and delete boards: task 7 of the same plan. Skills are listed there | F032, F139 | B49, B73 | todo | |
