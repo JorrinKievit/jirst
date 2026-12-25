@@ -9,22 +9,23 @@ use super::{
 
 /// Where a cell is.
 #[derive(Clone, Debug)]
-struct Area {
+pub struct Area {
     /// In its row, not counting cells of other rows that reach into it.
     index: usize,
-    rows: Range<usize>,
-    columns: Range<usize>,
-    header: bool,
+    pub rows: Range<usize>,
+    pub columns: Range<usize>,
+    pub header: bool,
 }
 
-struct Grid {
-    areas: Vec<Area>,
-    rows: usize,
-    columns: usize,
+/// Where the cells of a table are, in the order of the document.
+pub struct Grid {
+    pub areas: Vec<Area>,
+    pub rows: usize,
+    pub columns: usize,
 }
 
 impl Grid {
-    fn of(table: &HolderNode) -> Grid {
+    pub fn of(table: &HolderNode) -> Grid {
         let rows = table.children.len();
         // How many rows a cell above still reaches down, per column.
         let mut reach: Vec<usize> = Vec::new();

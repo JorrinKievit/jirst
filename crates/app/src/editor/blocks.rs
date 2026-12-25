@@ -1,0 +1,478 @@
+//! Draws the blocks of a document. The boxes are those of the panel.
+
+use gpui_kit::{
+    AnyElement, App, Bounds, Context, Div, ElementId, Entity, FontWeight, IntoElement, MouseButton,
+    Pixels, Role, SharedString, Window,
+    assets::IconName,
+    base::TestSupportExt,
+    canvas,
+    component::{
+        ActiveTheme, Icon, Sizable,
+        button::{Button, ButtonVariants},
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        scroll::Scrollbar,
+        v_flex,
+    },
+    div, fill,
+    prelude::*,
+    px,
+};
+use jirst_core::editor::{Act, Holder, HolderNode, Node, TextKind, TextNode, WholeNode};
+use serde_json::Value;
+
+use super::{
+    RichText,
+    element::{Leaf, LeafText, Marked, Places},
+    look::{gap, marker_top, text_style},
+};
+use crate::{
+    panel::rich_text::{DEEPEST, ITEM_GAP, code, indent, marker, panel, quote},
+    theme::{ActiveRoles, selection},
+    ui::READING,
+};
+
+/// The height of a line of text.
+const LINE: Pixels = px(14. * READING);
+
+/// Where in the document the blocks are that are drawn now.
+#[derive(Clone, Copy, Default)]
+pub struct Inside {
+    pub cell: Option<u64>,
+    /// How many lists it is in.
+    pub lists: usize,
+}
+
+impl RichText {
+    /// One of the outermost blocks.
+    pub fn item(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(node) = self.listed.get(index).cloned() else {
+            return div().into_any_element();
+        };
+        let above = index
+            .checked_sub(1)
+            .and_then(|above| self.listed.get(above));
+        let gap = gap(above, &node);
+        let block = self.block(&node, Inside::default(), window, cx);
+        div()
+            .id(("block", node.key()))
+            .w_full()
+            .pt(gap)
+            .child(block)
+            .into_any_element()
+    }
+
+    pub fn blocks(
+        &mut self,
+        nodes: &[Node],
+        inside: Inside,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut all = v_flex().w_full().min_w_0();
+        let mut above = None;
+        for node in nodes {
+            let block = self.block(node, inside, window, cx);
+            all = all.child(div().w_full().pt(gap(above, node)).child(block));
+            above = Some(node);
+        }
+        all
+    }
+
+    fn block(
+        &mut self,
+        node: &Node,
+        inside: Inside,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let marked = self.marked(node, window);
+        match node {
+            Node::Text(it) => self.text_block(it, marked, inside, cx),
+            Node::Holder(it) => self.holder(it, inside, window, cx),
+            Node::Whole(it) => self.whole(it, marked, inside, cx),
+        }
+    }
+
+    fn text_block(
+        &mut self,
+        node: &TextNode,
+        marked: Marked,
+        inside: Inside,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let roles = cx.roles();
+        let line = LeafText::new(node, inside.cell, marked, self.places.clone(), cx);
+        let text = text_style(&node.kind, div(), cx);
+        match &node.kind {
+            TextKind::Paragraph | TextKind::Heading(_) => text.child(line).into_any_element(),
+            TextKind::Code { .. } => {
+                // The box is only as wide as the text, so a click next to it has to find it too.
+                let line = div().flex_none().min_w_full().px_3().py_2().child(line);
+                let line = self.scroll_sideways(node.key, div().flex().child(line));
+                text_style(&node.kind, code(cx).p_0(), cx)
+                    .child(line)
+                    .into_any_element()
+            }
+            TextKind::Task { done } => {
+                let (icon, color) = match done {
+                    true => (IconName::SquareCheck, roles.accent_text),
+                    false => (IconName::Square, roles.line_input),
+                };
+                let key = node.key;
+                let check = h_flex()
+                    .id(("check", key))
+                    .role(Role::CheckBox)
+                    .aria_label(node.line.text.clone())
+                    .aria_toggled(match done {
+                        true => gpui_kit::accesskit::Toggled::True,
+                        false => gpui_kit::accesskit::Toggled::False,
+                    })
+                    .h(LINE)
+                    // Easier to hit, and in the same place.
+                    .px_1()
+                    .mx(px(-4.))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .child(Icon::new(icon).size_4().text_color(color))
+                    // Ticking a task doesn't move the caret.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.act(Act::Check(key), window, cx);
+                        this.reveal = false;
+                    }))
+                    .test_support();
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .pl_1()
+                    .child(check)
+                    .child(text.flex_1().min_w_0().child(line))
+                    .into_any_element()
+            }
+            TextKind::Decision => {
+                let icon = Icon::new(IconName::Milestone).size_4();
+                let icon = icon.text_color(roles.success);
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius)
+                    .bg(roles.sunken)
+                    .child(h_flex().h(LINE).flex_shrink_0().child(icon))
+                    .child(text.flex_1().min_w_0().child(line))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn holder(
+        &mut self,
+        node: &HolderNode,
+        inside: Inside,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let nodes = &node.children;
+        match &node.kind {
+            Holder::Bullets => self.list(node, None, inside, window, cx),
+            Holder::Numbers { first } => self.list(node, Some(*first), inside, window, cx),
+            Holder::Tasks => {
+                let blocks = nodes.iter().map(|child| {
+                    let is_nested = matches!(child, Node::Holder(_));
+                    let block = self.block(child, inside, window, cx);
+                    div().w_full().when(is_nested, |it| it.pl_6()).child(block)
+                });
+                let blocks: Vec<_> = blocks.collect();
+                v_flex().gap(ITEM_GAP).children(blocks).into_any_element()
+            }
+            Holder::Quote => {
+                let blocks = self.blocks(nodes, inside, window, cx);
+                quote(cx).child(blocks).into_any_element()
+            }
+            Holder::Panel(kind) => {
+                let blocks = self.blocks(nodes, inside, window, cx);
+                panel(kind, cx)
+                    .id(("panel", node.key))
+                    .child(blocks.flex_1())
+                    .into_any_element()
+            }
+            Holder::Expand { title } => self.expand(node, title, inside, window, cx),
+            Holder::Table => self.table(node, inside, window, cx),
+            Holder::Item | Holder::Decisions | Holder::Row | Holder::Cell { .. } => {
+                self.blocks(nodes, inside, window, cx).into_any_element()
+            }
+        }
+    }
+
+    fn list(
+        &mut self,
+        node: &HolderNode,
+        first: Option<u64>,
+        inside: Inside,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.roles().text_muted;
+        let depth = inside.lists;
+        let deeper = Inside {
+            lists: depth + 1,
+            ..inside
+        };
+        let width = indent(first, node.children.len());
+        let items = node.children.iter().enumerate().map(|(index, item)| {
+            let marker = text_style(&TextKind::Paragraph, h_flex(), cx)
+                .w(width)
+                .pr_2()
+                .flex_shrink_0()
+                .justify_end()
+                .pt(marker_top(item.children().first()))
+                .text_color(muted)
+                .child(marker(first, index, depth));
+            let item = self.blocks(item.children(), deeper, window, cx).flex_1();
+            h_flex().items_start().child(marker).child(item)
+        });
+        let items: Vec<_> = items.collect();
+        v_flex()
+            .gap(ITEM_GAP)
+            .when(depth >= DEEPEST, |list| list.ml(-width))
+            .children(items)
+            .into_any_element()
+    }
+
+    fn expand(
+        &mut self,
+        node: &HolderNode,
+        title: &str,
+        inside: Inside,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = node.key;
+        let input = self.title(key, title, window, cx);
+        let is_open = !self.folded.contains(&key);
+        let (icon, name) = match is_open {
+            true => (IconName::ChevronDown, "Fold"),
+            false => (IconName::ChevronRight, "Unfold"),
+        };
+        let fold = Button::new(("fold", key))
+            .ghost()
+            .xsmall()
+            .icon(icon)
+            .tooltip(name)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.folded.remove(&key) {
+                    this.folded.insert(key);
+                }
+                cx.notify();
+            }));
+        let head = h_flex()
+            .w_full()
+            .gap_1()
+            .py_0p5()
+            // The input has the mouse to itself.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(fold)
+            .child(
+                div()
+                    .flex_1()
+                    .h(LINE)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(
+                        Input::new(&input)
+                            .aria_label("Title")
+                            .appearance(false)
+                            .small()
+                            .p_0()
+                            .h(LINE),
+                    ),
+            );
+        let body = is_open.then(|| {
+            let blocks = self.blocks(&node.children, inside, window, cx);
+            div().pl_7().pt_1().child(blocks)
+        });
+        v_flex().child(head).children(body).into_any_element()
+    }
+
+    /// The input for the title of an expand.
+    fn title(
+        &mut self,
+        key: u64,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some((input, was, _)) = self.titles.get_mut(&key) {
+            let input = input.clone();
+            // After an undo.
+            if was != title {
+                *was = title.into();
+                let title = SharedString::from(title.to_string());
+                input.update(cx, |input, cx| input.set_value(title, window, cx));
+            }
+            return input;
+        }
+        let first = SharedString::from(title.to_string());
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Give this expand a title")
+                .default_value(first)
+        });
+        let changed =
+            cx.subscribe_in(
+                &input,
+                window,
+                move |this, input, event, window, cx| match event {
+                    InputEvent::Change => {
+                        let title = input.read(cx).value().to_string();
+                        if let Some((_, was, _)) = this.titles.get_mut(&key) {
+                            was.clone_from(&title);
+                        }
+                        this.act(Act::Title(key, title), window, cx);
+                        this.reveal = false;
+                    }
+                    InputEvent::PressEnter { .. } => this.focus.focus(window, cx),
+                    _ => {}
+                },
+            );
+        self.titles
+            .insert(key, (input.clone(), title.into(), changed));
+        input
+    }
+
+    /// A rule, a picture, or something Jirst doesn't know.
+    fn whole(
+        &mut self,
+        node: &WholeNode,
+        marked: Marked,
+        inside: Inside,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let roles = cx.roles();
+        let is_rule = node.name == "rule";
+        let content = if is_rule {
+            let line = div().h_px().w_full().bg(roles.line);
+            div().py_2().child(line)
+        } else {
+            let (icon, name) = whole_name(node);
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .text_color(roles.text_muted)
+                .child(Icon::new(icon).size_4().flex_shrink_0())
+                .child(div().min_w_0().truncate().child(name))
+        };
+        let name = if is_rule {
+            "Divider".into()
+        } else {
+            whole_name(node).1
+        };
+        let over = mark_whole(node.key, inside.cell, marked, self.places.clone());
+        text_style(&TextKind::Paragraph, div(), cx)
+            .id(("whole", node.key))
+            .role(Role::Figure)
+            .aria_label(name)
+            .relative()
+            .cursor_default()
+            // Behind the selection, or that wouldn't show.
+            .when(!is_rule, |it| {
+                it.rounded(cx.theme().radius).bg(roles.sunken)
+            })
+            .child(over)
+            .child(content)
+            .test_support()
+            .into_any_element()
+    }
+
+    /// A box that scrolls sideways by itself when its content is wider.
+    pub fn scroll_sideways(&mut self, key: u64, content: Div) -> Div {
+        let handle = self.sideways.entry(key).or_default();
+        let area = content
+            .id(("sideways", key))
+            .w_full()
+            .overflow_x_scroll()
+            // The wheel is for the whole text. Shift turns it sideways.
+            .restrict_scroll_to_axis()
+            .track_scroll(handle)
+            .test_support();
+        let scrollbar = Scrollbar::horizontal(handle).id(ElementId::from(("scrollbar", key)));
+        div()
+            .relative()
+            .w_full()
+            .child(area)
+            .child(div().absolute().inset_0().child(scrollbar))
+    }
+}
+
+/// Remembers where a block is, and draws the selection and caret on it.
+fn mark_whole(
+    key: u64,
+    cell: Option<u64>,
+    marked: Marked,
+    places: Places,
+) -> impl IntoElement + use<> {
+    let caret = marked.caret;
+    canvas(
+        move |bounds, window, _| {
+            let leaf = Leaf::whole(bounds, cell);
+            if marked.reveal.is_some() {
+                window.request_autoscroll(bounds);
+            }
+            let caret = caret.map(|(at, _)| leaf.caret(at, false));
+            places.borrow_mut().leaves.insert(key, leaf);
+            caret
+        },
+        move |bounds: Bounds<Pixels>, caret, window, cx: &mut App| {
+            if marked.selected.is_some_and(|selected| !selected.is_empty()) {
+                let corner = cx.theme().radius;
+                window.paint_quad(fill(bounds, selection(cx)).corner_radii(corner));
+            }
+            if let Some(caret) = caret {
+                window.paint_quad(fill(caret, cx.roles().text));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// What a grey block is, in words.
+fn whole_name(node: &WholeNode) -> (IconName, SharedString) {
+    let attrs = &node.raw["attrs"];
+    let words = |value: &Value| {
+        let text = value.as_str().map(str::trim);
+        text.filter(|text| !text.is_empty()).map(String::from)
+    };
+    let with = |what: &str, name: Option<String>| match name {
+        Some(name) => format!("{what}: {name}"),
+        None => what.into(),
+    };
+    let (icon, name) = match node.name.as_str() {
+        "mediaSingle" => {
+            let media = &node.raw["content"][0]["attrs"];
+            let name = words(&media["alt"]).or_else(|| words(&media["url"]));
+            (IconName::Image, with("Picture", name))
+        }
+        "mediaGroup" => (IconName::File, "Files".into()),
+        "layoutSection" => (IconName::Columns2, "Columns".into()),
+        "blockCard" | "embedCard" => (IconName::Link, with("Link", words(&attrs["url"]))),
+        "taskList" => (IconName::SquareCheck, "Action items".into()),
+        "extension" | "bodiedExtension" | "multiBodiedExtension" => {
+            let title = words(&attrs["parameters"]["macroMetadata"]["title"]);
+            let name = title
+                .or_else(|| words(&attrs["text"]))
+                .or_else(|| words(&attrs["extensionKey"]));
+            (IconName::Puzzle, with("Add-on", name))
+        }
+        "syncBlock" | "bodiedSyncBlock" => (IconName::Puzzle, "Synced block".into()),
+        _ => (IconName::Puzzle, "Jirst can't edit this yet".into()),
+    };
+    (icon, name.into())
+}

@@ -1,5 +1,7 @@
 //! Where the caret can go.
 
+use std::ops::Range;
+
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
@@ -36,6 +38,23 @@ impl Editor {
                 ..from
             },
         }
+    }
+
+    /// The word at a place, or the spaces or sign there. For a double click.
+    pub fn word(&self, spot: Spot) -> Range<usize> {
+        let spot = self.fix(spot);
+        let Some(text) = self.text_with(spot.text) else {
+            return 0..1;
+        };
+        let text = &text.line.text;
+        let mut last = 0..0;
+        for (at, word) in text.split_word_bound_indices() {
+            last = at..at + word.len();
+            if spot.at < last.end {
+                break;
+            }
+        }
+        last
     }
 
     /// The nearest place that exists.

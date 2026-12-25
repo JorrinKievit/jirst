@@ -20,15 +20,17 @@ use std::{ops::Range, time::Instant};
 use serde_json::{Value, json};
 
 pub(crate) use self::html::attachments;
+pub use self::{
+    act::web_address,
+    line::{ATOM, Atom, Line, Span},
+    paste::{Copied, read_paste},
+    table::{Area, Grid},
+    tree::{Holder, HolderNode, Node, TextKind, TextNode, WholeNode},
+};
 use self::{
     history::History,
     line::MarkList,
     tree::{Path, Place, Shell},
-};
-pub use self::{
-    line::{ATOM, Atom, Line, Span},
-    paste::{Copied, read_paste},
-    tree::{Holder, HolderNode, Node, TextKind, TextNode, WholeNode},
 };
 use crate::adf::{self, Inline, Marks, PanelKind};
 
@@ -90,6 +92,8 @@ pub enum Act {
     Outdent,
     ClearFormatting,
     Insert(Inline),
+    /// Changes the date, status or link at a place. What else Jira wrote on it stays.
+    Change(Spot, Inline),
     InsertBlock(NewBlock),
     Paste(Vec<Node>),
     PastePlain(String),

@@ -84,7 +84,7 @@ Measured on the test site on 2026-12-24.
 | `crates/core/src/edits/fields.rs` | How each kind of field is applied, compared and sent |
 | `crates/core/src/edits/create.rs` | New work items, their temporary ids, and edits that wait for others |
 | `crates/core/src/duration.rs` | `2d 4h 30m` to seconds and back |
-| `crates/app/src/editor.rs`, `editor/{element,toolbar,insert,table}.rs` | The editor on screen |
+| `crates/app/src/editor.rs`, `editor/{element,look,blocks,table,toolbar,insert,popup,clipboard}.rs` | The editor on screen |
 | `crates/app/src/panel/{top,parent,links,children,people,development,activity}.rs`, `panel/menu.rs` | One file per part of the panel, and its "..." menu |
 | `crates/app/src/fields.rs`, `fields/{choice,people,date,text,time}.rs` | One editor per kind of field |
 | `crates/app/src/create.rs`, `create/dock.rs` | The create dialog and the bar it goes to |
@@ -115,6 +115,7 @@ pub enum TextKind { Paragraph, Heading(u8), Code { language: Option<String> }, T
 pub enum Holder { Bullets, Numbers { first: u64 }, Item, Tasks, Decisions, Quote, Panel(PanelKind), Expand { title: String }, Table, Row, Cell { header: bool, columns: u16, rows: u16 } }
 pub enum Act { Type(String), Compose { text: String, replaces: Option<Range<usize>> }, Enter, LineBreak, Back(By), Forward(By),
     Mark(Mark), Link(Option<String>), Kind(TextKind), Wrap(Option<Holder>), Indent, Outdent, ClearFormatting,
+    Change(Spot, Inline),                                            // the date, status or link there becomes this one, and keeps its marks and other attributes
     Insert(Inline), InsertBlock(NewBlock), Paste(Vec<Node>), PastePlain(String), Check(u64), Title(u64, String), Table(TableAct), Remove(u64),
     Leave { below: bool } }                                          // to a paragraph below or above the outermost block, such as with Down in a table at the end
 pub enum Mark { Bold, Italic, Underline, Strike, Code, Sub, Sup, Colour(Option<String>), Background(Option<String>) }
@@ -393,29 +394,33 @@ These places hold the id of a work item, and `real_id_takes_over` covers each: `
 
 ### Task 4: The editor on screen (B27)
 
-**Files:** Create `crates/app/src/editor.rs`, `crates/app/src/editor/{element,toolbar,insert,table}.rs`. Modify `crates/app/src/gallery.rs`
+**Files:** Create `crates/app/src/editor.rs`, `crates/app/src/editor/{element,look,blocks,table,toolbar,insert,popup,clipboard}.rs`. Modify `crates/app/src/gallery.rs`
 
 **With B26:** mentions in a work item that isn't made yet, with `Among::Space`.
 
-**With B23:** the shortcuts of the editor are in `shortcuts.rs`, so the dialog lists them.
+**With B23:** the shortcuts of the editor are in `shortcuts.rs`, so the dialog lists them. B27 does this, because before it the editor is only in the gallery. The keys of the main window already leave the editor alone.
 
 **Interfaces:**
-- Consumes: `Editor` and `read_paste` of task 1, `gpui_kit::base::text::editor_host`, `Questions::mentionable`, `Files`.
+- Consumes: `Editor`, `Grid` and `read_paste` of task 1, the text styles and boxes of `panel/rich_text.rs`, `Questions::mentionable`, `Files`.
 - Produces:
 
 ```rust
+pub fn init(cx: &mut App);   // binds the keys, once, when the app starts
+pub const SHORTCUTS: [(&str, &str, Command); 16];   // what it does, the keys
 pub struct RichText { /* an Entity: Editor, scroll position, menus */ }
 impl RichText { pub fn new(document: Option<&Value>, about: About, window: &mut Window, cx: &mut Context<Self>) -> Self;
     pub fn document(&self) -> Option<Value>; pub fn changed(&self) -> bool; pub fn clear(&mut self, cx: &mut Context<Self>); }
-pub struct About { pub item: Option<u64>, pub space: String, pub pictures: bool, pub plain: bool }   // for mentions and pictures. `plain`: no formatting
-pub enum RichTextEvent { Changed, Save, Leave, Files(Vec<PathBuf>), Picture(Image) }
+pub struct About { pub name: SharedString, pub hint: SharedString, pub plain: bool }   // `name` for screen readers, `plain`: one line without formatting
+pub enum RichTextEvent { Changed, Save, Leave }
 ```
 
 Skills: `emil-ui-research` for editors, `emil-forms-and-inputs`, `emil-typography`, `emil-interaction-details`, `emil-touch-and-accessibility`, `emil-performance`.
 
-- [ ] **Step 1: Prove the hard part first.** An editor in the gallery that shows BTHR-4's document, places the caret with a click and the arrows, and takes text from an input method. `render_with_id` with the keys of `Editor` as leaf keys, `collect_leaf_geometry` for the caret, and GPUI's `EntityInputHandler` for typing. The `Table` of `editor_host` takes one paragraph per cell and no merged cells, so draw the grid of a table ourselves and use its blocks for what is inside each cell. If this doesn't work out after three real attempts, write down why and set the block to `blocked`.
+B27 adds the work item and space to `About` for mentions and pictures, and the events `Files(Vec<PathBuf>)` and `Picture(Image)`.
 
-- [ ] **Step 2: Write the failing screen tests**, all on the page in the gallery
+- [x] **Step 1: Prove the hard part first.** An editor in the gallery that shows a document with one of everything, places the caret with a click and the arrows, and takes text from an input method. It doesn't use `editor_host`, because the panel draws its text with `StyledText` and the heights have to be the same. `LeafText` in `element.rs` draws one block of text the same way and notes where its rows are. `Geometry` holds those rows for one frame, and clicks, the arrows, the input method and screen readers all look places up there. The blocks are in a `list`, so only what is near the visible part is drawn.
+
+- [x] **Step 2: Write the failing screen tests**, all on the page in the gallery
 
 | Test | Asserts |
 |---|---|
@@ -425,20 +430,26 @@ Skills: `emil-ui-research` for editors, `emil-forms-and-inputs`, `emil-typograph
 | `toolbar` | shows what is on for the selection; each button has a name and its shortcut; it stays in view while a long text scrolls |
 | `slash_menu` | opens after `/` at the start or after a space, filters while typing, Enter inserts, Escape leaves the `/`; not in code, and not in `and/or` |
 | `mention_and_emoji` | the `mention` test of plan 3; `:smi` offers emoji by name, with the twenty you used last first; `10:30` offers nothing |
-| `tables` | cells over two rows and columns, with a list or two paragraphs in one; Tab goes to the next cell and makes a row at the end; a menu per row and column has every `TableAct`; a wide table scrolls by itself |
+| `tables` | cells over two rows and columns, with a list or two paragraphs in one; Tab goes to the next cell and makes a row at the end; the menu in the cell you are in has every `TableAct`, as in Jira; a wide table scrolls by itself |
 | `date_and_status` | a click on one opens a calendar, or a text with a colour |
 | `links` | Ctrl+Shift+K on a selection asks for the address; a click shows the address with "Open", "Change" and "Remove"; an address that isn't safe is refused with the reason |
 | `whole_blocks` | a grey block with the name of what it is; selected as one, Delete removes it |
 | `input_method` | text that is being composed is underlined, shows once, and doesn't trigger Markdown |
 | `for_a_screen_reader` | role, name, text, selection and heading levels are there |
 
-- [ ] **Step 3: Build it.** Only blocks near the visible part are drawn.
+- [x] **Step 3: Build it.** Only blocks near the visible part are drawn. GPUI's clipboard has no HTML, so `arboard` reads and writes that. Left out:
+  - Choosing the language of a code block. The document keeps the one it has.
+  - Remembering the emoji you used last after Jirst closes. That needs a place in the store.
+  - Scrolling on while you hold the mouse still below the text. It scrolls while the mouse moves.
+  - Copying with formatting on Linux. Without a clipboard manager, `arboard` loses the plain text there too.
 
-- [ ] **Step 4: Try it on Windows** in light and dark: write a text with one of everything, and type with a Dutch dead key and the Japanese input method if Windows has it.
+  Extra: `/` in a table also offers its rows and columns, Enter opens a date, status or link that is selected, and Ctrl+Alt+Enter ticks a task. Lists and boxes that are nested more than 23 deep are one grey block, and stay in the document as they are.
 
-- [ ] **Step 5: Measure** with `JIRST_TIMING=1`: the time from a keypress to its frame in 30,000 characters. Write the debug number here.
+- [x] **Step 4: Try it on Windows** in light and dark: write a text with one of everything, and type with a Dutch dead key and the Japanese input method if Windows has it. The first part is done. A dead key and the Japanese input method are not tried on Windows, because that takes the focus from whoever uses the computer. The test `input_method` goes through the same interface.
 
-- [ ] **Step 6: Commit:** `feat: rich text editor`.
+- [x] **Step 5: Measure** with `JIRST_TIMING=1`: the time from a keypress to its frame in 30,000 characters. Write the debug number here. On Windows with 30,000 characters in 95 blocks: 12 to 32 ms, 24 ms on average, and once 73 ms, on a busy computer. GPUI shapes a paragraph as a whole, so one paragraph of 30,000 characters takes 190 to 350 ms (in WSL). A code block of that size takes 12 to 80 ms.
+
+- [x] **Step 6: Commit:** `feat: rich text editor`.
 
 ---
 

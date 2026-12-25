@@ -99,6 +99,10 @@ pub enum Holder {
     },
 }
 
+/// How many blocks can be in each other: 11 lists, each with an item. What is nested deeper stays in
+/// one piece. Every level takes room on the stack, and Windows gives a program 1 MB of it.
+pub(super) const DEEPEST: usize = 23;
+
 /// Where blocks can be. Each takes other ones.
 #[derive(Clone, Copy, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
@@ -197,24 +201,31 @@ impl Node {
 
     /// The blocks of a document, or of anything else that takes all kinds of them.
     pub(super) fn read_all(content: &[Value]) -> Vec<Node> {
+        Node::read_inside(content, 0)
+    }
+
+    fn read_inside(content: &[Value], depth: usize) -> Vec<Node> {
         let read = |node| match adf::kind(node) {
             // Only part of a list or table, so it's damaged.
             "listItem" | "taskItem" | "decisionItem" | "tableRow" | "tableCell" | "tableHeader" => {
                 Node::whole(node.clone())
             }
-            _ => Node::read(node),
+            _ => Node::read(node, depth),
         };
         content.iter().map(read).collect()
     }
 
     /// Whatever isn't as it should be stays in one piece, so it can't get damaged further.
-    fn read(node: &Value) -> Node {
+    fn read(node: &Value, depth: usize) -> Node {
         let text = TextNode::read(node).map(|it| Node::Text(Arc::new(it)));
-        text.or_else(|| Node::read_holder(node))
+        text.or_else(|| Node::read_holder(node, depth))
             .unwrap_or_else(|| Node::whole(node.clone()))
     }
 
-    fn read_holder(node: &Value) -> Option<Node> {
+    fn read_holder(node: &Value, depth: usize) -> Option<Node> {
+        if depth >= DEEPEST {
+            return None;
+        }
         let attrs = &node["attrs"];
         let kind = match adf::kind(node) {
             "bulletList" => Holder::Bullets,
@@ -248,7 +259,7 @@ impl Node {
         let strict = |names: &[&str]| {
             let known = |child| names.contains(&adf::kind(child));
             let children = content.iter().map(|child| {
-                let child = known(child).then(|| Node::read(child))?;
+                let child = known(child).then(|| Node::read(child, depth + 1))?;
                 // A child that turned out to be damaged.
                 (!matches!(child, Node::Whole(_))).then_some(child)
             });
@@ -260,7 +271,7 @@ impl Node {
             Holder::Decisions => strict(&["decisionItem"])?,
             Holder::Table => strict(&["tableRow"])?,
             Holder::Row => strict(&["tableCell", "tableHeader"])?,
-            _ => Node::read_all(content),
+            _ => Node::read_inside(content, depth + 1),
         };
         let filled = !children.is_empty() || kind == Holder::Row;
         let node = HolderNode {
@@ -476,7 +487,7 @@ impl TextNode {
         self.key == other.key && self.line == other.line && self.shell == other.shell
     }
 
-    pub(super) fn is_code(&self) -> bool {
+    pub fn is_code(&self) -> bool {
         matches!(self.kind, TextKind::Code { .. })
     }
 
@@ -530,6 +541,12 @@ impl TextNode {
 }
 
 impl HolderNode {
+    /// Whether Jira shows a column with row numbers in front of this table.
+    pub fn is_numbered(&self) -> bool {
+        let attrs = self.shell.get("attrs");
+        attrs.is_some_and(|attrs| attrs["isNumberColumnEnabled"] == true)
+    }
+
     pub(super) fn new(kind: Holder, children: Vec<Node>) -> HolderNode {
         let mut node = HolderNode {
             key: new_key(),

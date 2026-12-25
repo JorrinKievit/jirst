@@ -1,0 +1,1486 @@
+//! The rich text editor on screen. What typing does to the document is up to
+//! [`jirst_core::editor`], this draws it and says where the caret is.
+
+mod blocks;
+mod clipboard;
+mod element;
+mod insert;
+mod look;
+mod popup;
+mod table;
+#[cfg(test)]
+mod tests;
+mod toolbar;
+
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    env,
+    ops::Range,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use gpui_kit::{
+    App, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
+    KeyBindingContextPredicate, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, ScrollHandle, SharedString,
+    Subscription, Task, UTF16Selection, Window,
+    base::TestSupportExt,
+    canvas,
+    component::{ActiveTheme, input::InputState, scroll::ScrollableElement, v_flex},
+    div, list, point,
+    prelude::*,
+    px, size,
+};
+use jirst_core::{
+    adf,
+    editor::{
+        Act, By, Editor, Holder, Mark, NewBlock, Node, Selection, Spot, TableAct, TextKind,
+        TextNode,
+    },
+};
+use serde_json::Value;
+
+use self::{
+    element::{Geometry, Marked, Places},
+    insert::Suggest,
+    popup::{LinkTo, Popup},
+};
+use crate::{
+    theme::{ActiveRoles, focus_ring},
+    ui::READING,
+};
+
+pub const CONTEXT: &str = "RichText";
+/// How long the caret shows, and how long it doesn't.
+const BLINK: Duration = Duration::from_millis(530);
+/// The height of a line of text.
+const LINE: Pixels = px(14. * READING);
+/// Drawn above and below what can be seen, so scrolling has something to show at once.
+const AROUND: Pixels = px(300.);
+
+/// What a key or button does.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Command {
+    Move {
+        to: Step,
+        select: bool,
+    },
+    SelectAll,
+    Back(By),
+    Forward(By),
+    Enter,
+    LineBreak,
+    Tab {
+        back: bool,
+    },
+    Escape,
+    Save,
+    Undo,
+    Redo,
+    Copy,
+    Cut,
+    Paste,
+    PastePlain,
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Code,
+    Sub,
+    Sup,
+    Color(Option<&'static str>),
+    Background(Option<&'static str>),
+    Clear,
+    Text,
+    Heading(u8),
+    Bullets,
+    Numbers,
+    Tasks,
+    Quote,
+    Rule,
+    Link,
+    /// Ticks the task that the caret is in.
+    Check,
+    Table(TableAct),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Step {
+    Letter { forward: bool },
+    Word { forward: bool },
+    Row { down: bool },
+    RowEnd { forward: bool },
+    Page { down: bool },
+    End { forward: bool },
+}
+
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = rich_text, no_json)]
+pub struct Do(pub Command);
+
+/// The shortcuts of Jira's help page, as people read them there. "View changes" belongs to editing
+/// together, which Jirst doesn't have. `/`, `:` and `@` are typed.
+pub const SHORTCUTS: [(&str, &str, Command); 16] = [
+    ("Bold", "secondary-b", Command::Bold),
+    ("Italic", "secondary-i", Command::Italic),
+    ("Underline", "secondary-u", Command::Underline),
+    ("Indent list items", "tab", Command::Tab { back: false }),
+    (
+        "Outdent list items",
+        "shift-tab",
+        Command::Tab { back: true },
+    ),
+    ("Strikethrough", "secondary-shift-s", Command::Strike),
+    ("Numbered list", "secondary-shift-7", Command::Numbers),
+    ("Bullet list", "secondary-shift-8", Command::Bullets),
+    ("Quote", "secondary-shift-9", Command::Quote),
+    ("Divider", "secondary-shift--", Command::Rule),
+    ("Link", "secondary-shift-k", Command::Link),
+    ("Code", "secondary-shift-m", Command::Code),
+    ("Clear formatting", "secondary-\\", Command::Clear),
+    ("Undo", "secondary-z", Command::Undo),
+    ("Redo", "secondary-shift-z", Command::Redo),
+    ("Paste plain text", "secondary-shift-v", Command::PastePlain),
+];
+
+/// Call it once, when the app starts.
+pub fn init(cx: &mut App) {
+    let mut all: Vec<(String, Command)> = SHORTCUTS
+        .iter()
+        .map(|(_, keys, command)| (keys.to_string(), command.clone()))
+        .collect();
+    let mac = cfg!(target_os = "macos");
+    let forward = true;
+    let steps = [
+        ("left", Step::Letter { forward: false }),
+        ("right", Step::Letter { forward }),
+        ("up", Step::Row { down: false }),
+        ("down", Step::Row { down: true }),
+        ("home", Step::RowEnd { forward: false }),
+        ("end", Step::RowEnd { forward }),
+        ("pageup", Step::Page { down: false }),
+        ("pagedown", Step::Page { down: true }),
+    ];
+    let more = if mac {
+        [
+            ("alt-left", Step::Word { forward: false }),
+            ("alt-right", Step::Word { forward }),
+            ("cmd-up", Step::End { forward: false }),
+            ("cmd-down", Step::End { forward }),
+        ]
+    } else {
+        [
+            ("ctrl-left", Step::Word { forward: false }),
+            ("ctrl-right", Step::Word { forward }),
+            ("ctrl-home", Step::End { forward: false }),
+            ("ctrl-end", Step::End { forward }),
+        ]
+    };
+    for (keys, to) in steps.into_iter().chain(more) {
+        let with_shift = match keys.rsplit_once('-') {
+            Some((held, key)) => format!("{held}-shift-{key}"),
+            None => format!("shift-{keys}"),
+        };
+        let to_here = |select| Command::Move { to, select };
+        all.push((with_shift, to_here(true)));
+        all.push((keys.into(), to_here(false)));
+    }
+    let word = if mac { "alt" } else { "ctrl" };
+    all.extend([
+        (format!("{word}-backspace"), Command::Back(By::Word)),
+        (format!("{word}-delete"), Command::Forward(By::Word)),
+    ]);
+    let mut others = vec![
+        ("secondary-a", Command::SelectAll),
+        ("backspace", Command::Back(By::Letter)),
+        ("shift-backspace", Command::Back(By::Letter)),
+        ("delete", Command::Forward(By::Letter)),
+        ("enter", Command::Enter),
+        ("shift-enter", Command::LineBreak),
+        ("secondary-enter", Command::Save),
+        // As in Jira, which leaves it out of its help page.
+        ("secondary-alt-enter", Command::Check),
+        ("escape", Command::Escape),
+        ("secondary-c", Command::Copy),
+        ("secondary-x", Command::Cut),
+        ("secondary-v", Command::Paste),
+    ];
+    if mac {
+        others.push(("cmd-backspace", Command::Back(By::Line)));
+    } else {
+        // As in other Windows programs.
+        others.push(("ctrl-y", Command::Redo));
+    }
+    all.extend(others.into_iter().map(|(keys, it)| (keys.into(), it)));
+    let context = KeyBindingContextPredicate::parse(CONTEXT).ok().map(Rc::new);
+    // The mapper finds the key for Ctrl+Shift+7 on every keyboard.
+    let all = all.into_iter().filter_map(|(keys, command)| {
+        let action = Box::new(Do(command));
+        KeyBinding::load(&keys, action, context.clone(), false, None, cx).ok()
+    });
+    let all: Vec<_> = all.collect();
+    cx.bind_keys(all);
+}
+
+/// What the editor is for.
+#[derive(Clone, Default)]
+pub struct About {
+    /// For screen readers, such as "Description".
+    pub name: SharedString,
+    /// Shows when there is nothing in it.
+    pub hint: SharedString,
+    /// One line without formatting, such as a summary.
+    pub plain: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum RichTextEvent {
+    Changed,
+    /// Ctrl+Enter.
+    Save,
+    /// Escape.
+    Leave,
+}
+
+/// How much a drag selects at a time: once, double or triple clicked.
+#[derive(Clone, Copy, PartialEq)]
+enum Grain {
+    Letter,
+    Word,
+    Block,
+}
+
+/// What waits until an input method has handed over its text.
+enum After {
+    Click(MouseDownEvent),
+    Run(Command),
+}
+
+struct Drag {
+    grain: Grain,
+    /// What the first click selected.
+    first: (Spot, Spot),
+}
+
+/// Up, down, Page Up and Page Down can go to something that isn't drawn yet.
+struct Lands {
+    /// In the same place on screen, or in the first or last row of the text that the caret is in.
+    at: Option<Point<Pixels>>,
+    x: Pixels,
+    down: bool,
+    select: bool,
+}
+
+pub struct RichText {
+    editor: Editor,
+    about: About,
+    focus: FocusHandle,
+    list: ListState,
+    /// The blocks that the list knows about.
+    listed: Vec<Node>,
+    places: Places,
+    /// The caret is at the end of a row that wraps, and not at the start of the next one.
+    upstream: bool,
+    /// Up and down stay at this x, also over a short line.
+    column: Option<Pixels>,
+    drag: Option<Drag>,
+    /// The part of each text that is selected, and whether the next one is too.
+    selected: HashMap<u64, (Range<usize>, bool)>,
+    /// Scroll to the caret in the next frame.
+    reveal: bool,
+    blink: bool,
+    _blinking: Option<Task<()>>,
+    suggest: Option<Suggest>,
+    /// Where Escape closed the suggestions, so they stay closed there.
+    dismissed: Option<Spot>,
+    popup: Option<Popup>,
+    popup_focus: FocusHandle,
+    /// Of the first button in the popup of a link.
+    open_focus: FocusHandle,
+    /// The colon that the emoji button typed.
+    asked_emoji: Option<Spot>,
+    /// Where the caret was drawn last, for what opens under it.
+    last_caret: Option<Bounds<Pixels>>,
+    after: Vec<After>,
+    /// On Windows the input method goes on after a click. Without waiting for it, its text would
+    /// come in twice.
+    waits: bool,
+    /// The last change was typed. The button of a table cell would be in the way of the letters.
+    is_typing: bool,
+    folded: HashSet<u64>,
+    /// The input, and what it was last set to.
+    titles: HashMap<u64, (Entity<InputState>, String, Subscription)>,
+    /// Where the caret goes when the next frame has drawn what is there.
+    lands: Option<Lands>,
+    /// Tables and code can scroll sideways.
+    sideways: HashMap<u64, ScrollHandle>,
+    /// With `JIRST_TIMING=1`, when the last change came in. It prints how long the frame took.
+    since: Option<Instant>,
+    _focus: [Subscription; 2],
+}
+
+impl EventEmitter<RichTextEvent> for RichText {}
+
+impl Focusable for RichText {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl RichText {
+    pub fn new(
+        document: Option<&Value>,
+        about: About,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> RichText {
+        let editor = if about.plain {
+            Editor::plain(&document.map(adf::plain).unwrap_or_default())
+        } else {
+            Editor::new(document)
+        };
+        let focus = cx.focus_handle().tab_stop(true);
+        let subscriptions = [
+            cx.on_focus(&focus, window, |this, window, cx| {
+                this.start_blink(window, cx);
+            }),
+            cx.on_blur(&focus, window, |this, window, cx| {
+                // On to the next field, while the address of a link is shown.
+                if !this.popup_focus.contains_focused(window, cx) {
+                    this.popup = None;
+                }
+                this._blinking = None;
+                this.suggest = None;
+                this.editor.stop_composing();
+                cx.notify();
+            }),
+        ];
+        let listed = editor.nodes().to_vec();
+        RichText {
+            list: ListState::new(listed.len(), ListAlignment::Top, AROUND),
+            editor,
+            about,
+            focus,
+            listed,
+            places: Rc::new(RefCell::new(Geometry::default())),
+            upstream: false,
+            column: None,
+            drag: None,
+            selected: HashMap::new(),
+            reveal: false,
+            blink: true,
+            _blinking: None,
+            suggest: None,
+            dismissed: None,
+            popup: None,
+            popup_focus: cx.focus_handle(),
+            open_focus: cx.focus_handle().tab_stop(true),
+            asked_emoji: None,
+            last_caret: None,
+            after: Vec::new(),
+            waits: cfg!(windows),
+            is_typing: false,
+            folded: HashSet::new(),
+            titles: HashMap::new(),
+            lands: None,
+            sideways: HashMap::new(),
+            since: None,
+            _focus: subscriptions,
+        }
+    }
+
+    /// `None` when there is nothing in it.
+    #[allow(dead_code, reason = "B42 saves it")]
+    pub fn document(&self) -> Option<Value> {
+        self.editor.document()
+    }
+
+    #[allow(dead_code, reason = "B42 asks before it throws something away")]
+    pub fn changed(&self) -> bool {
+        self.editor.changed()
+    }
+
+    /// Starts again with nothing in it.
+    #[allow(dead_code, reason = "B42 empties the box for a comment")]
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.editor = if self.about.plain {
+            Editor::plain("")
+        } else {
+            Editor::new(None)
+        };
+        self.suggest = None;
+        self.popup = None;
+        self.follow(cx);
+    }
+
+    // Changing the document.
+
+    /// Everything that changes the document goes through here.
+    pub fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_typing = matches!(
+            act,
+            Act::Type(_) | Act::Compose { .. } | Act::Back(_) | Act::Forward(_)
+        );
+        self.change(window, cx, |editor| editor.act(act, Instant::now()));
+    }
+
+    fn change(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Editor),
+    ) {
+        self.since = env::var_os("JIRST_TIMING").map(|_| Instant::now());
+        change(&mut self.editor);
+        // It belongs to a place in the text that can be somewhere else now.
+        self.popup = None;
+        self.follow(cx);
+        self.find_suggestions(cx);
+        self.start_blink(window, cx);
+        window.invalidate_character_coordinates();
+    }
+
+    /// Brings everything on screen in line with the document.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        self.upstream = false;
+        self.column = None;
+        self.reveal = true;
+        self.unfold_caret();
+        let new = self.editor.nodes();
+        let old = &self.listed;
+        let same = |(a, b): &(&Node, &Node)| a.is(b);
+        let before = old.iter().zip(new).take_while(same).count();
+        let most = old.len().min(new.len()) - before;
+        let ends = old.iter().rev().zip(new.iter().rev());
+        let after = ends.take(most).take_while(same).count();
+        let (was, is) = (before..old.len() - after, before..new.len() - after);
+        if was.is_empty() && is.is_empty() {
+            return cx.notify();
+        }
+        if was.len() == is.len() {
+            self.list.remeasure_items(was);
+        } else {
+            // The list goes to the top of a block that changed, but the text shouldn't move.
+            let top = self.list.logical_scroll_top();
+            let stays = was.contains(&top.item_ix) && is.contains(&top.item_ix);
+            self.list.splice(was, is.len());
+            if stays {
+                self.list.scroll_to(ListOffset { ..top });
+            }
+        }
+        self.listed = new.to_vec();
+        cx.emit(RichTextEvent::Changed);
+        cx.notify();
+    }
+
+    pub fn run(&mut self, command: &Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.suggest.is_some() && self.run_in_suggestions(command, window, cx) {
+            return;
+        }
+        if self.finish_composing(After::Run(command.clone()), window, cx) {
+            return;
+        }
+        let act = match command {
+            Command::Move { to, select } => return self.step(*to, *select, window, cx),
+            Command::SelectAll => {
+                let (Some(first), Some(last)) = (self.end(false), self.end(true)) else {
+                    return;
+                };
+                self.select(first, last, false, window, cx);
+                self.reveal = false;
+                return;
+            }
+            Command::Tab { back } => return self.tab(*back, window, cx),
+            Command::Escape if self.popup.is_some() => return self.close_popup(window, cx),
+            Command::Escape => return cx.emit(RichTextEvent::Leave),
+            Command::Save => return cx.emit(RichTextEvent::Save),
+            Command::Undo => return self.change(window, cx, |editor| _ = editor.undo()),
+            Command::Redo => return self.change(window, cx, |editor| _ = editor.redo()),
+            Command::Copy => return self.copy(cx),
+            Command::Cut => {
+                let Selection { anchor, head } = self.editor.selection();
+                if anchor == head {
+                    return;
+                }
+                self.copy(cx);
+                Act::Back(By::Letter)
+            }
+            Command::Paste => return self.paste(window, cx),
+            Command::PastePlain => match cx.read_from_clipboard().and_then(|it| it.text()) {
+                Some(text) => Act::PastePlain(text),
+                None => return,
+            },
+            Command::Link => return self.open_link(window, cx),
+            Command::Enter if self.about.plain => return cx.emit(RichTextEvent::Save),
+            Command::Enter => match self.selected_atom() {
+                Some(at) => {
+                    self.press_atom(at, window, cx);
+                    if let Some(Popup::Link { .. }) = self.popup {
+                        self.open_focus.focus(window, cx);
+                    }
+                    return;
+                }
+                None => Act::Enter,
+            },
+            Command::Check => match self.around().last() {
+                Some(Node::Text(it)) if matches!(it.kind, TextKind::Task { .. }) => {
+                    Act::Check(it.key)
+                }
+                _ => return,
+            },
+            Command::LineBreak => Act::LineBreak,
+            Command::Back(by) => Act::Back(*by),
+            Command::Forward(by) => Act::Forward(*by),
+            Command::Bold => Act::Mark(Mark::Bold),
+            Command::Italic => Act::Mark(Mark::Italic),
+            Command::Underline => Act::Mark(Mark::Underline),
+            Command::Strike => Act::Mark(Mark::Strike),
+            Command::Code => Act::Mark(Mark::Code),
+            Command::Sub => Act::Mark(Mark::Sub),
+            Command::Sup => Act::Mark(Mark::Sup),
+            Command::Color(color) => Act::Mark(Mark::Colour(color.map(Into::into))),
+            Command::Background(color) => Act::Mark(Mark::Background(color.map(Into::into))),
+            Command::Clear => Act::ClearFormatting,
+            Command::Text => Act::Kind(TextKind::Paragraph),
+            Command::Heading(level) => Act::Kind(TextKind::Heading(*level)),
+            Command::Bullets => Act::Wrap(Some(Holder::Bullets)),
+            Command::Numbers => Act::Wrap(Some(Holder::Numbers { first: 1 })),
+            Command::Tasks => Act::Wrap(Some(Holder::Tasks)),
+            Command::Quote => Act::Wrap(Some(Holder::Quote)),
+            Command::Rule => Act::InsertBlock(NewBlock::Rule),
+            Command::Table(act) => Act::Table(*act),
+        };
+        self.act(act, window, cx);
+    }
+
+    /// Runs what a button or menu says, and goes on typing after it.
+    fn press(&mut self, command: &Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        self.suggest = None;
+        self.run(command, window, cx);
+    }
+
+    /// Has the input method hand over its text before something else happens. Says whether that
+    /// has to wait.
+    fn finish_composing(
+        &mut self,
+        after: After,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.after.is_empty() {
+            self.after.push(after);
+            return true;
+        }
+        if !self.waits || self.editor.composing().is_none() {
+            return false;
+        }
+        // `accepts_text_input` says no for one frame. GPUI then ends the composition, and the
+        // text comes in through `replace_text_in_range`.
+        self.after.push(after);
+        cx.on_next_frame(window, |_, window, cx| {
+            cx.on_next_frame(window, |this, window, cx| this.go_on(window, cx));
+            cx.notify();
+        });
+        cx.notify();
+        true
+    }
+
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.after.is_empty() {
+            return;
+        }
+        self.editor.stop_composing();
+        for after in std::mem::take(&mut self.after) {
+            match after {
+                After::Click(event) => {
+                    self.mouse_down(&event, window, cx);
+                    // The button can be up again by now.
+                    self.drag = None;
+                }
+                After::Run(command) => self.run(&command, window, cx),
+            }
+        }
+    }
+
+    fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let around = self.around();
+        let in_table = around.iter().any(|node| is_table(node));
+        let inner = around.iter().rev().find_map(|node| match node {
+            Node::Holder(it) => match it.kind {
+                Holder::Item | Holder::Tasks => Some(false),
+                Holder::Cell { .. } => Some(true),
+                _ => None,
+            },
+            _ => None,
+        });
+        let is_code = matches!(around.last(), Some(Node::Text(it)) if it.is_code());
+        match inner {
+            _ if is_code => {}
+            Some(true) => return self.next_cell(back, window, cx),
+            Some(false) => {}
+            // To the next field. Otherwise nobody could leave with the keyboard.
+            None => return cx.propagate(),
+        }
+        let before = self.editor.nodes().to_vec();
+        let act = if back { Act::Outdent } else { Act::Indent };
+        self.act(act, window, cx);
+        // The first item can't go deeper, and has to let you out of its cell.
+        let same = |(a, b): (&Node, &Node)| a.is(b);
+        if in_table && before.iter().zip(self.editor.nodes()).all(same) {
+            self.next_cell(back, window, cx);
+        }
+    }
+
+    // The clipboard.
+
+    fn copy(&self, cx: &mut Context<Self>) {
+        let Selection { anchor, head } = self.editor.selection();
+        if anchor == head {
+            return;
+        }
+        let copied = self.editor.copy();
+        clipboard::write(&copied.plain, &copied.html, cx);
+        cx.set_global(clipboard::LastCopied(copied));
+    }
+
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (plain, html) = clipboard::read(cx);
+        if plain.is_empty() && html.is_none() {
+            return;
+        }
+        let own = cx.try_global::<clipboard::LastCopied>();
+        let own = own.filter(|own| clipboard::same_text(&own.0.plain, &plain));
+        let nodes = match own {
+            Some(own) => own.0.nodes.clone(),
+            None => jirst_core::editor::read_paste(&plain, html.as_deref()),
+        };
+        self.act(Act::Paste(nodes), window, cx);
+    }
+
+    // The caret.
+
+    fn end(&self, last: bool) -> Option<Spot> {
+        let mut leaves = Vec::new();
+        add_leaves(self.editor.nodes(), &mut leaves);
+        let node = if last { leaves.last() } else { leaves.first() }?;
+        Some(Spot {
+            text: node.key(),
+            at: if last { length(node) } else { 0 },
+        })
+    }
+
+    fn select(
+        &mut self,
+        anchor: Spot,
+        head: Spot,
+        upstream: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.select(Selection { anchor, head });
+        self.upstream = upstream;
+        self.suggest = None;
+        self.dismissed = None;
+        self.is_typing = false;
+        // The other ones have the focus, so the caret doesn't move under them.
+        if matches!(self.popup, Some(Popup::Link { .. })) {
+            self.popup = None;
+        }
+        self.reveal = true;
+        self.unfold_caret();
+        self.start_blink(window, cx);
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
+
+    fn step(&mut self, to: Step, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Selection { anchor, head } = self.editor.selection();
+        let mut column = None;
+        let mut lands = None;
+        let mut upstream = false;
+        let to = match to {
+            // The arrows first go to the side of what is selected.
+            Step::Letter { forward } if !select && anchor != head => {
+                let (first, last) = self.in_order(anchor, head);
+                if forward { last } else { first }
+            }
+            Step::Letter { forward } => self.editor.step(head, By::Letter, forward),
+            Step::Word { forward } => self.editor.step(head, By::Word, forward),
+            Step::End { forward } => match self.end(forward) {
+                Some(end) => end,
+                None => return,
+            },
+            Step::RowEnd { forward } => {
+                let places = self.places.borrow();
+                match places.leaves.get(&head.text) {
+                    Some(leaf) => {
+                        let (start, end, wraps) = leaf.row_ends(head.at, self.upstream);
+                        upstream = forward && wraps;
+                        Spot {
+                            at: if forward { end } else { start },
+                            ..head
+                        }
+                    }
+                    None => self.editor.step(head, By::Line, forward),
+                }
+            }
+            Step::Page { down } => {
+                let view = self.list.viewport_bounds();
+                // Out of sight after scrolling: go on from what is in sight.
+                let caret = self.caret_bounds(head, self.upstream);
+                let caret = caret.unwrap_or(Bounds::centered_at(view.center(), size(px(0.), LINE)));
+                let page = view.size.height - LINE;
+                self.list.scroll_by(if down { page } else { -page });
+                let x = self.column.unwrap_or(caret.left());
+                let y = caret.center().y.clamp(view.top(), view.bottom());
+                self.lands = Some(Lands {
+                    at: Some(point(x, y)),
+                    x,
+                    down,
+                    select,
+                });
+                return cx.notify();
+            }
+            Step::Row { down } => {
+                let caret = self.caret_bounds(head, self.upstream);
+                let x = self.column.or(caret.map(|caret| caret.left()));
+                column = x;
+                let next = x.and_then(|x| {
+                    let places = self.places.borrow();
+                    places.next_row(head, self.upstream, x, down)
+                });
+                match next {
+                    Some((spot, at_end)) => {
+                        upstream = at_end;
+                        spot
+                    }
+                    None => match self.beyond(head, down) {
+                        Some(spot) => {
+                            // The right column is only known when that row is there.
+                            lands = x.filter(|_| spot.text != head.text).map(|x| Lands {
+                                at: None,
+                                x,
+                                down,
+                                select,
+                            });
+                            spot
+                        }
+                        None if select => return,
+                        // Out of a table or panel at the end of the text.
+                        None => return self.act(Act::Leave { below: down }, window, cx),
+                    },
+                }
+            }
+        };
+        self.select(if select { anchor } else { to }, to, upstream, window, cx);
+        self.column = column;
+        self.lands = lands;
+    }
+
+    /// Ends a step that had to wait for this frame.
+    fn land(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Lands {
+            at,
+            x,
+            down,
+            select,
+        }) = self.lands.take()
+        else {
+            return;
+        };
+        let Selection { anchor, head } = self.editor.selection();
+        let view = self.list.viewport_bounds();
+        let is_at_end = if down {
+            let last = self.list.bounds_for_item(self.listed.len() - 1);
+            last.is_some_and(|last| last.bottom() <= view.bottom())
+        } else {
+            let top = self.list.logical_scroll_top();
+            top.item_ix == 0 && top.offset_in_item <= px(0.)
+        };
+        let to = match at {
+            // There is no page left, so to the first or last row.
+            Some(_) if is_at_end => point(x, if down { view.bottom() } else { view.top() }),
+            Some(at) => at,
+            None => {
+                let places = self.places.borrow();
+                let Some(leaf) = places.leaves.get(&head.text) else {
+                    return;
+                };
+                let (top, bottom) = (leaf.bounds.top(), leaf.bounds.bottom());
+                point(x, if down { top + px(1.) } else { bottom - px(1.) })
+            }
+        };
+        let Some((spot, upstream)) = self.places.borrow().nearest(to) else {
+            return;
+        };
+        let anchor = if select { anchor } else { spot };
+        self.select(anchor, spot, upstream, window, cx);
+        self.column = Some(x);
+    }
+
+    /// Where up and down go when nothing was drawn there. `None` when the text ends in something
+    /// that you can't type after.
+    fn beyond(&self, head: Spot, down: bool) -> Option<Spot> {
+        let mut leaves = Vec::new();
+        add_leaves(self.editor.nodes(), &mut leaves);
+        let at = leaves.iter().position(|node| node.key() == head.text)?;
+        let next = if down {
+            leaves.get(at + 1)
+        } else {
+            at.checked_sub(1).map(|at| &leaves[at])
+        };
+        if let Some(next) = next {
+            let at = if down { 0 } else { length(next) };
+            // Out of sight, or beside this one in the last row of a table.
+            let is_hidden = !self.places.borrow().leaves.contains_key(&next.key());
+            if is_hidden {
+                return Some(Spot {
+                    text: next.key(),
+                    at,
+                });
+            }
+        }
+        let around = self.around();
+        let here = around.last()?;
+        let closed = around.iter().any(|node| match node {
+            Node::Text(it) => it.is_code(),
+            Node::Holder(it) => matches!(
+                it.kind,
+                Holder::Table | Holder::Panel(_) | Holder::Expand { .. } | Holder::Quote
+            ),
+            Node::Whole(_) => true,
+        });
+        (!closed).then(|| Spot {
+            at: if down { length(here) } else { 0 },
+            ..head
+        })
+    }
+
+    /// Two places in the order of the document.
+    fn in_order(&self, a: Spot, b: Spot) -> (Spot, Spot) {
+        let mut leaves = Vec::new();
+        add_leaves(self.editor.nodes(), &mut leaves);
+        let place = |spot: Spot| {
+            let leaf = leaves.iter().position(|node| node.key() == spot.text);
+            (leaf, spot.at)
+        };
+        if place(a) <= place(b) { (a, b) } else { (b, a) }
+    }
+
+    /// Everything the caret is in, from the outside in. The last one is the text itself.
+    fn around(&self) -> Vec<&Node> {
+        fn find<'a>(nodes: &'a [Node], key: u64, path: &mut Vec<&'a Node>) -> bool {
+            for node in nodes {
+                path.push(node);
+                if node.key() == key || find(node.children(), key, path) {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+        let mut path = Vec::new();
+        find(
+            self.editor.nodes(),
+            self.editor.selection().head.text,
+            &mut path,
+        );
+        path
+    }
+
+    fn text(&self, key: u64) -> Option<&TextNode> {
+        let mut leaves = Vec::new();
+        add_leaves(self.editor.nodes(), &mut leaves);
+        leaves.into_iter().find_map(|node| match node {
+            Node::Text(it) if it.key == key => Some(&**it),
+            _ => None,
+        })
+    }
+
+    fn unfold_caret(&mut self) {
+        if self.folded.is_empty() {
+            return;
+        }
+        let around: Vec<u64> = self.around().iter().map(|node| node.key()).collect();
+        self.folded.retain(|key| !around.contains(key));
+    }
+
+    /// Where the caret was drawn in the last frame.
+    fn caret_bounds(&self, spot: Spot, upstream: bool) -> Option<Bounds<Pixels>> {
+        let places = self.places.borrow();
+        Some(places.leaves.get(&spot.text)?.caret(spot.at, upstream))
+    }
+
+    fn start_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.blink = true;
+        let blinking = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BLINK).await;
+                let changed = this.update(cx, |this, cx| {
+                    this.blink = !this.blink;
+                    cx.notify();
+                });
+                if changed.is_err() {
+                    break;
+                }
+            }
+        });
+        // Somebody who wants less motion gets a caret that stays.
+        let still = cx.reduce_motion();
+        self._blinking = (!still && self.focus.is_focused(window)).then_some(blinking);
+    }
+
+    // The mouse.
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        // Or the text would get the focus back from what opens at a date or status.
+        window.prevent_default();
+        self.popup = None;
+        if self.finish_composing(After::Click(event.clone()), window, cx) {
+            return;
+        }
+        let nearest = self.places.borrow().nearest(event.position);
+        let Some((spot, upstream)) = nearest else {
+            return;
+        };
+        let atom = {
+            let places = self.places.borrow();
+            let leaf = places.leaves.get(&spot.text);
+            leaf.and_then(|leaf| leaf.atom_at(event.position))
+        };
+        if let Some(at) = atom
+            && event.click_count == 1
+            && !event.modifiers.shift
+        {
+            return self.press_atom(Spot { at, ..spot }, window, cx);
+        }
+        let is_whole = matches!(self.leaf(spot.text), Some(Node::Whole(_)));
+        let grain = match event.click_count {
+            _ if is_whole => Grain::Block,
+            1 => Grain::Letter,
+            2 => Grain::Word,
+            _ => Grain::Block,
+        };
+        if event.modifiers.shift {
+            let anchor = self.editor.selection().anchor;
+            self.drag = Some(Drag {
+                grain: Grain::Letter,
+                first: (anchor, anchor),
+            });
+            return self.select(anchor, spot, upstream, window, cx);
+        }
+        let first = self.grain_at(spot, grain);
+        self.drag = Some(Drag { grain, first });
+        self.select(first.0, first.1, upstream, window, cx);
+        self.column = None;
+    }
+
+    /// The letter, word or block at a place.
+    fn grain_at(&self, spot: Spot, grain: Grain) -> (Spot, Spot) {
+        let range = match grain {
+            Grain::Letter => spot.at..spot.at,
+            Grain::Word => self.editor.word(spot),
+            Grain::Block => 0..self.leaf(spot.text).map_or(0, length),
+        };
+        let place = |at| Spot { at, ..spot };
+        (place(range.start), place(range.end))
+    }
+
+    fn leaf(&self, key: u64) -> Option<&Node> {
+        let mut leaves = Vec::new();
+        add_leaves(self.editor.nodes(), &mut leaves);
+        leaves.into_iter().find(|node| node.key() == key)
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Drag { grain, first }) = &self.drag else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.drag = None;
+            return;
+        }
+        let (grain, first) = (*grain, *first);
+        // Past the edge the text scrolls along.
+        // ponytail: only while the mouse moves, add a timer when holding still has to scroll too.
+        let view = self.list.viewport_bounds();
+        if event.position.y < view.top() {
+            self.list.scroll_by(event.position.y - view.top());
+        } else if event.position.y > view.bottom() {
+            self.list.scroll_by(event.position.y - view.bottom());
+        }
+        let nearest = self.places.borrow().nearest(event.position);
+        let Some((spot, upstream)) = nearest else {
+            return;
+        };
+        let here = self.grain_at(spot, grain);
+        let (start, _) = self.in_order(first.0, here.0);
+        let (anchor, head) = if start == first.0 {
+            (first.0, here.1)
+        } else {
+            (first.1, here.0)
+        };
+        if self.editor.selection() == (Selection { anchor, head }) {
+            return;
+        }
+        self.select(anchor, head, upstream, window, cx);
+        // The mouse decides where to scroll.
+        self.reveal = false;
+    }
+
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.take().is_none() {
+            return;
+        }
+        let Selection { anchor, head } = self.editor.selection();
+        if anchor != head || event.click_count != 1 {
+            return;
+        }
+        if let Some((url, on)) = self.link_at(event.position) {
+            if event.modifiers.secondary(cx) {
+                return cx.open_url(&url);
+            }
+            self.popup = Some(Popup::Link {
+                url,
+                link: LinkTo { on, card: None },
+            });
+            cx.notify();
+        }
+    }
+
+    /// The link under the mouse. Next to a link is not on it, also when the caret touches it.
+    fn link_at(&self, at: Point<Pixels>) -> Option<(String, Selection)> {
+        let places = self.places.borrow();
+        let (spot, _) = places.nearest(at)?;
+        let text = self.text(spot.text)?;
+        let leaf = places.leaves.get(&spot.text)?;
+        let links = links(text);
+        let (url, range) = links.into_iter().find(|(_, it)| leaf.is_on(it, at))?;
+        let on = whole(spot.text, range);
+        adf::is_safe_link(url).then(|| (url.into(), on))
+    }
+
+    // Drawing.
+
+    fn marked(&self, node: &Node, window: &Window) -> Marked {
+        let Selection { anchor, head } = self.editor.selection();
+        let key = node.key();
+        let mut marked = Marked::default();
+        if head.text == key {
+            let focused = self.focus.is_focused(window);
+            let shows = focused && self.blink && anchor == head;
+            marked.caret = shows.then_some((head.at, self.upstream));
+            marked.reveal = self.reveal.then_some((head.at, self.upstream));
+            let composing = self.editor.composing();
+            marked.composing = composing
+                .filter(|(text, _)| *text == key)
+                .map(|(_, range)| range);
+        }
+        if let Some((range, goes_on)) = self.selected.get(&key) {
+            marked.selected = Some(range.clone());
+            marked.goes_on = *goes_on;
+        }
+        marked
+    }
+}
+
+impl RichText {
+    fn find_selected(&mut self) {
+        self.selected.clear();
+        let Selection { anchor, head } = self.editor.selection();
+        if anchor == head {
+            return;
+        }
+        let (first, last) = self.in_order(anchor, head);
+        let mut leaves = Vec::new();
+        add_leaves(self.editor.nodes(), &mut leaves);
+        let mut selected = HashMap::new();
+        let from = leaves.iter().skip_while(|node| node.key() != first.text);
+        for node in from {
+            let key = node.key();
+            let start = if key == first.text { first.at } else { 0 };
+            let is_last = key == last.text;
+            let end = if is_last { last.at } else { length(node) };
+            selected.insert(key, (start..end, !is_last));
+            if is_last {
+                break;
+            }
+        }
+        self.selected = selected;
+    }
+
+    /// Everything that listens to the keyboard and the mouse outside of one element.
+    fn listen(this: &Entity<Self>, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let RichText { focus, drag, .. } = this.read(cx);
+        let (focus, is_dragging) = (focus.clone(), drag.is_some());
+        let handler = ElementInputHandler::new(bounds, this.clone());
+        window.handle_input(&focus, handler, cx);
+        if !is_dragging {
+            return;
+        }
+        let view = this.downgrade();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                let _ = view.update(cx, |this, cx| this.mouse_move(event, window, cx));
+            }
+        });
+        let view = this.downgrade();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                let _ = view.update(cx, |this, cx| this.mouse_up(event, window, cx));
+            }
+        });
+    }
+
+    /// A table that is wider than the text scrolls to the caret by itself.
+    fn reveal_sideways(&mut self, window: &mut Window) {
+        let head = self.editor.selection().head;
+        let Some(caret) = self.caret_bounds(head, self.upstream) else {
+            return;
+        };
+        let around: Vec<u64> = self.around().iter().map(|node| node.key()).collect();
+        for handle in around.iter().filter_map(|key| self.sideways.get(key)) {
+            const ROOM: Pixels = px(16.);
+            let (view, mut offset) = (handle.bounds(), handle.offset());
+            if caret.left() - ROOM < view.left() {
+                offset.x += view.left() - caret.left() + ROOM;
+            } else if caret.right() + ROOM > view.right() {
+                offset.x -= caret.right() + ROOM - view.right();
+            }
+            offset.x = offset.x.clamp(-handle.max_offset().x, px(0.));
+            if offset != handle.offset() {
+                handle.set_offset(offset);
+                window.refresh();
+            }
+        }
+    }
+
+    /// Whether the list draws this block now. Then it scrolls into view by itself.
+    fn is_near(&self, index: usize) -> bool {
+        let top = self.list.logical_scroll_top().item_ix;
+        let mut above = (top..index).rev();
+        // A block that was just made has no bounds yet.
+        let above = above.find_map(|above| self.list.bounds_for_item(above));
+        let bottom = self.list.viewport_bounds().bottom();
+        index >= top && above.is_none_or(|above| above.top() <= bottom)
+    }
+
+    fn is_blank(&self) -> bool {
+        matches!(self.editor.nodes(), [Node::Text(it)]
+            if it.kind == TextKind::Paragraph && it.line.is_empty())
+    }
+}
+
+impl Render for RichText {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let roles = cx.roles();
+        self.find_selected();
+        // They stand where the caret was in the last frame.
+        let head = self.editor.selection().head;
+        self.last_caret = self.caret_bounds(head, self.upstream).or(self.last_caret);
+        let popup = self.draw_popup(window, cx);
+        let suggest = self.draw_suggestions(window, cx);
+        *self.places.borrow_mut() = Geometry::default();
+        if self.reveal
+            && let Some(item_ix) = self.listed.iter().position(|node| holds(node, head.text))
+            && !self.is_near(item_ix)
+        {
+            let offset_in_item = px(0.);
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item,
+            });
+        }
+        let this = cx.entity();
+        let after = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                this.update(cx, |this, cx| {
+                    this.land(window, cx);
+                    if let Some(since) = this.since.take() {
+                        println!("typing: {:?}", since.elapsed());
+                    }
+                    if std::mem::take(&mut this.reveal) {
+                        this.reveal_sideways(window);
+                    }
+                });
+                RichText::listen(&this, bounds, window, cx);
+            },
+        );
+        let places = self.places.clone();
+        let selection = self.editor.selection();
+        let blocks = list(
+            self.list.clone(),
+            cx.processor(|this, index, window, cx| this.item(index, window, cx)),
+        );
+        let hint = self.is_blank().then(|| {
+            div()
+                .absolute()
+                .top_3()
+                .left_4()
+                .text_sm()
+                .line_height(gpui_kit::relative(READING))
+                .text_color(roles.text_muted)
+                .child(self.about.hint.clone())
+        });
+        let focused = self.focus.is_focused(window);
+        let toolbar = (!self.about.plain).then(|| self.toolbar(window, cx));
+        let text = div()
+            .id("editor")
+            .key_context(CONTEXT)
+            .test_support()
+            .track_focus(&self.focus)
+            .role(Role::MultilineTextInput)
+            .aria_label(self.about.name.clone())
+            .a11y_synthetic_children(move |builder| {
+                let places = places.borrow();
+                let anchor = places.a11y_position(selection.anchor);
+                let focus = places.a11y_position(selection.head);
+                if let Some((anchor, focus)) = anchor.zip(focus) {
+                    let selection = gpui_kit::accesskit::TextSelection { anchor, focus };
+                    builder.parent_node().set_text_selection(selection);
+                }
+            })
+            .on_action(cx.listener(|this, Do(command), window, cx| {
+                // The title of an expand is an input of its own, in the text.
+                if this.focus.is_focused(window) {
+                    this.run(command, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .cursor(CursorStyle::IBeam)
+            .child(blocks.size_full().px_4().py_3())
+            .children(hint)
+            .child(after.absolute().inset_0())
+            .children(suggest)
+            .vertical_scrollbar(&self.list);
+        v_flex()
+            .relative()
+            .size_full()
+            .min_h_0()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(roles.line_input)
+            .bg(roles.raised)
+            .text_color(roles.text)
+            .children(toolbar)
+            .child(text)
+            .children(popup)
+            .when(focused, |editor| {
+                editor.child(focus_ring(roles.accent_text, cx))
+            })
+    }
+}
+
+/// The links in a text. One that is partly bold is still one link.
+fn links(text: &TextNode) -> Vec<(&str, Range<usize>)> {
+    let mut links: Vec<(&str, Range<usize>)> = Vec::new();
+    for span in &text.line.spans {
+        let Some(url) = &span.marks.link else {
+            continue;
+        };
+        match links.last_mut() {
+            Some((last, range)) if last == url && range.end == span.range.start => {
+                range.end = span.range.end;
+            }
+            _ => links.push((url, span.range.clone())),
+        }
+    }
+    links
+}
+
+fn whole(text: u64, range: Range<usize>) -> Selection {
+    let place = |at| Spot { text, at };
+    Selection {
+        anchor: place(range.start),
+        head: place(range.end),
+    }
+}
+
+fn is_table(node: &Node) -> bool {
+    matches!(node, Node::Holder(it) if it.kind == Holder::Table)
+}
+
+fn holds(node: &Node, key: u64) -> bool {
+    node.key() == key || node.children().iter().any(|node| holds(node, key))
+}
+
+/// Input methods count in UTF-16, and only see the text that the caret is in.
+fn to_utf16(text: &str, at: usize) -> usize {
+    text[..text.floor_char_boundary(at)].encode_utf16().count()
+}
+
+fn from_utf16(text: &str, at: usize) -> usize {
+    let mut count = 0;
+    for (index, letter) in text.char_indices() {
+        if count >= at {
+            return index;
+        }
+        count += letter.len_utf16();
+    }
+    text.len()
+}
+
+impl RichText {
+    fn caret_text(&self) -> (u64, String) {
+        let key = self.editor.selection().head.text;
+        let text = self.text(key).map(|it| it.line.text.clone());
+        (key, text.unwrap_or_default())
+    }
+}
+
+impl EntityInputHandler for RichText {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let (_, text) = self.caret_text();
+        let range = from_utf16(&text, range.start)..from_utf16(&text, range.end);
+        *adjusted = Some(to_utf16(&text, range.start)..to_utf16(&text, range.end));
+        text.get(range).map(Into::into)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let Selection { anchor, head } = self.editor.selection();
+        let (key, text) = self.caret_text();
+        // A selection over several blocks can't be told, but typing goes over it all the same.
+        let anchor = if anchor.text == key {
+            anchor.at
+        } else {
+            head.at
+        };
+        let (anchor, head) = (to_utf16(&text, anchor), to_utf16(&text, head.at));
+        Some(UTF16Selection {
+            range: anchor.min(head)..anchor.max(head),
+            reversed: head < anchor,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let (key, range) = self.editor.composing()?;
+        let text = &self.text(key)?.line.text;
+        Some(to_utf16(text, range.start)..to_utf16(text, range.end))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.editor.stop_composing();
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // What was being composed goes away by itself.
+        if let Some(range) = range
+            && self.editor.composing().is_none()
+        {
+            let (key, text) = self.caret_text();
+            let place = |at| Spot {
+                text: key,
+                at: from_utf16(&text, at),
+            };
+            self.editor.select(Selection {
+                anchor: place(range.start),
+                head: place(range.end),
+            });
+        }
+        self.act(Act::Type(new.into()), window, cx);
+        self.go_on(window, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new: &str,
+        selected: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (_, text) = self.caret_text();
+        let replaces =
+            range.map(|range| from_utf16(&text, range.start)..from_utf16(&text, range.end));
+        let replaces = replaces.filter(|_| self.editor.composing().is_none());
+        let act = Act::Compose {
+            text: new.into(),
+            replaces,
+        };
+        self.act(act, window, cx);
+        if let (Some((key, whole)), Some(selected)) = (self.editor.composing(), selected) {
+            let place = |at| Spot {
+                text: key,
+                at: whole.start + from_utf16(new, at),
+            };
+            self.editor.select(Selection {
+                anchor: place(selected.start),
+                head: place(selected.end),
+            });
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let (key, text) = self.caret_text();
+        let at = from_utf16(&text, range.start);
+        self.caret_bounds(Spot { text: key, at }, false)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        to: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        let (key, text) = self.caret_text();
+        let (spot, _) = self.places.borrow().nearest(to)?;
+        (spot.text == key).then(|| to_utf16(&text, spot.at))
+    }
+
+    fn accepts_text_input(&self, window: &mut Window, _: &mut Context<Self>) -> bool {
+        self.focus.is_focused(window) && self.after.is_empty()
+    }
+}
+
+fn add_leaves<'a>(nodes: &'a [Node], leaves: &mut Vec<&'a Node>) {
+    for node in nodes {
+        match node {
+            Node::Holder(it) => add_leaves(&it.children, leaves),
+            node => leaves.push(node),
+        }
+    }
+}
+
+/// How many places a text or block has, minus one.
+fn length(node: &Node) -> usize {
+    match node {
+        Node::Text(it) => it.line.text.len(),
+        _ => 1,
+    }
+}

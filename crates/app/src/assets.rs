@@ -11,6 +11,8 @@ use gpui_kit::{
 icon_assets!(
     ExtraIcons,
     [
+        Baseline,
+        Bold,
         Bookmark,
         Bug,
         ChevronsDown,
@@ -19,16 +21,33 @@ icon_assets!(
         ChevronsRightLeft,
         ChevronsUp,
         ChevronsUpDown,
+        Code,
+        Columns2,
         CornerDownRight,
         Equal,
+        FaceSlightlySmiling,
+        Heading1,
+        Heading2,
+        Heading3,
+        Heading4,
+        Heading5,
+        Heading6,
         Image,
         ImageOff,
+        Italic,
         Lightbulb,
+        Link,
+        List,
+        ListOrdered,
         Milestone,
+        Pilcrow,
         Puzzle,
         SlidersHorizontal,
         SquareCheck,
         StickyNote,
+        Table,
+        Tag,
+        TextQuote,
         X,
         Zap
     ]
@@ -69,6 +88,7 @@ mod tests {
         let files = [
             src.to_string(),
             format!("{src}/board"),
+            format!("{src}/editor"),
             format!("{src}/panel"),
         ]
         .map(|dir| {

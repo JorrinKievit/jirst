@@ -1274,6 +1274,58 @@ fn letters_as_people_see_them() {
 }
 
 #[test]
+fn change_keeps_the_rest() {
+    let status = json!({"type": "status", "attrs": {"text": "Ready", "color": "green",
+        "localId": "s", "style": "bold"}, "marks": [{"type": "strong"}]});
+    let document = json!({"type": "doc", "version": 1, "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "a"}, status]}]});
+    let mut editor = Editor::new(Some(&document));
+    let text = editor.nodes()[0].key();
+    let at = |at| Spot { text, at };
+    let late = Inline::Status {
+        text: "Late".into(),
+        colour: "red".into(),
+    };
+    let before = editor.document();
+    // Nothing is there, or something else is.
+    editor.act(Act::Change(at(0), late.clone()), Instant::now());
+    let link = Inline::Link {
+        url: "https://example.com".into(),
+    };
+    editor.act(Act::Change(at(1), link), Instant::now());
+    assert_eq!(editor.document(), before);
+    editor.act(Act::Change(at(1), late), Instant::now());
+    let after = editor.document().unwrap();
+    let status = &after["content"][0]["content"][1];
+    assert_eq!(
+        status["attrs"],
+        json!({"text": "Late", "color": "red", "localId": "s", "style": "bold"})
+    );
+    assert_eq!(status["marks"][0]["type"], "strong");
+
+    // A card with data instead of an address can't have both.
+    let card = json!({"type": "inlineCard", "attrs": {"localId": "c",
+        "data": {"url": "https://example.com/a"}}});
+    let mut editor = Editor::new(Some(&doc(
+        json!([{"type": "paragraph", "content": [card]}]),
+    )));
+    let at = Spot {
+        text: editor.nodes()[0].key(),
+        at: 0,
+    };
+    let link = Inline::Link {
+        url: "https://example.com/b".into(),
+    };
+    editor.act(Act::Change(at, link), Instant::now());
+    let after = editor.document().unwrap();
+    schema::check(&after);
+    assert_eq!(
+        after["content"][0]["content"][0]["attrs"],
+        json!({"url": "https://example.com/b", "localId": "c"})
+    );
+}
+
+#[test]
 fn steps() {
     let editor = editor("p(one, two//x|) rule() p(y)");
     let start = editor.selection().head.text;
@@ -1286,6 +1338,10 @@ fn steps() {
     if !cfg!(target_os = "macos") {
         assert_eq!(words, [3, 5, 9, 10]);
     }
+    // For a double click: "one", the comma, "two", and "x" at its end.
+    let word = |at| editor.word(Spot { text: start, at });
+    assert_eq!([word(1), word(3), word(5)], [0..3, 3..4, 5..8]);
+    assert_eq!(word(10), 9..10);
     let end = editor.selection().head;
     assert_eq!(editor.step(end, By::Line, false).at, 9);
     let rule = editor.step(end, By::Letter, true);
@@ -1754,6 +1810,11 @@ fn never_too_deep() {
     let deep = format!("{}{}", "<ul><li>a".repeat(200), "</li></ul>".repeat(200));
     let mut editor = editor("p(|)");
     editor.act(Act::Paste(read_paste("", Some(&deep))), Instant::now());
+    fn depth(nodes: &[Node]) -> usize {
+        let inside = nodes.iter().map(|node| depth(node.children()));
+        inside.max().map_or(0, |inside| inside + 1)
+    }
+    assert!(depth(&editor.nodes) <= 24);
     let six = "- a\n  - b\n    - c\n      - d\n        - e\n          - f";
     for _ in 0..20 {
         editor.act(Act::Paste(read_paste(six, None)), Instant::now());
@@ -1761,6 +1822,19 @@ fn never_too_deep() {
     let document = editor.document().unwrap();
     schema::check(&document);
     assert!(serde_json::from_str::<Value>(&document.to_string()).is_ok());
+    assert!(depth(&editor.nodes) <= 24);
+
+    // What Jira has stays, and the text around it can be changed.
+    let mut deep = json!({"type": "paragraph", "content": [{"type": "text", "text": "x"}]});
+    for _ in 0..40 {
+        deep = json!({"type": "bulletList", "content": [{"type": "listItem", "content": [deep]}]});
+    }
+    let deep = doc(json!([{"type": "paragraph"}, deep]));
+    let mut editor = Editor::new(Some(&deep));
+    assert_eq!(depth(&editor.nodes), 23);
+    editor.act(typed("x"), Instant::now());
+    let changed = editor.document().unwrap();
+    assert_eq!(adf::content(&changed)[1..], adf::content(&deep)[1..]);
 }
 
 #[test]

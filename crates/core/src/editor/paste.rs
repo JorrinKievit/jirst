@@ -12,10 +12,6 @@ use super::{
 };
 use crate::adf;
 
-/// JSON can only be read back when it's nested up to 128 levels, and a block takes two of them.
-/// Lists that are pasted in each other could get there.
-const DEEPEST: usize = 50;
-
 /// Html that is larger than this isn't read. Its text still is.
 const LARGEST: usize = 8 << 20;
 
@@ -140,7 +136,8 @@ impl Editor {
         if text.is_code() {
             return self.put_line(Line::plain(plain(&nodes)));
         }
-        if path.len() + nodes.iter().map(depth).max().unwrap_or(0) > DEEPEST {
+        // Lists can be pasted in each other again and again.
+        if path.len() + nodes.iter().map(depth).max().unwrap_or(0) > tree::DEEPEST {
             return self.put_line(Line::plain(plain(&nodes)));
         }
         let (key, blank, end) = (text.key, text.line.is_empty(), text.line.text.len());

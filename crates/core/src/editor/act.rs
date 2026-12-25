@@ -31,6 +31,7 @@ impl Editor {
             Act::Outdent => self.outdent(),
             Act::ClearFormatting => self.clear_formatting(),
             Act::Insert(inline) => self.insert(inline),
+            Act::Change(at, inline) => self.change_inline(at, &inline),
             Act::InsertBlock(block) => self.insert_block(block),
             Act::Paste(nodes) => self.paste(nodes),
             Act::PastePlain(text) => self.paste_plain(&text),
@@ -896,17 +897,6 @@ impl Editor {
                 Some(emoji) => emoji_json(emoji),
                 None => return self.put_line(Line::plain(clean(&text))),
             },
-            Inline::Date(date) => {
-                let time = date.and_time(chrono::NaiveTime::MIN).and_utc();
-                let time = time.timestamp_millis().to_string();
-                json!({"type": "date", "attrs": {"timestamp": time}})
-            }
-            Inline::Status { text, colour } if !text.trim().is_empty() => {
-                json!({"type": "status", "attrs": {"text": text, "color": colour}})
-            }
-            Inline::Link { url } if adf::is_safe_link(&url) => {
-                json!({"type": "inlineCard", "attrs": {"url": url}})
-            }
             Inline::Media(media) => match media.media_id {
                 Some(id) => json!({"type": "mediaInline", "attrs": {
                     "type": "file", "id": id, "collection": "",
@@ -914,9 +904,21 @@ impl Editor {
                 }}),
                 None => return,
             },
-            _ => return,
+            inline => match changeable(&inline) {
+                Some(raw) => raw,
+                None => return,
+            },
         };
         self.put_line(Line::atom(raw));
+    }
+
+    fn change_inline(&mut self, at: Spot, inline: &Inline) {
+        if let Some(new) = changeable(inline)
+            && let Some(path) = self.path(at.text)
+            && let Some(text) = self.text_mut(&path)
+        {
+            text.line.change_atom(at.at, &new);
+        }
     }
 
     fn insert_block(&mut self, block: NewBlock) {
@@ -1172,6 +1174,24 @@ pub(super) fn in_one_line(act: Act) -> Option<Act> {
     })
 }
 
+/// The JSON of what a small window can change later.
+fn changeable(inline: &Inline) -> Option<Value> {
+    Some(match inline {
+        Inline::Date(date) => {
+            let time = date.and_time(chrono::NaiveTime::MIN).and_utc();
+            let time = time.timestamp_millis().to_string();
+            json!({"type": "date", "attrs": {"timestamp": time}})
+        }
+        Inline::Status { text, colour } if !text.trim().is_empty() => {
+            json!({"type": "status", "attrs": {"text": text, "color": colour}})
+        }
+        Inline::Link { url } if adf::is_safe_link(url) => {
+            json!({"type": "inlineCard", "attrs": {"url": url}})
+        }
+        _ => return None,
+    })
+}
+
 /// Text that someone typed, without what can't be in a document.
 pub(super) fn clean(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -1194,7 +1214,7 @@ pub(super) fn emoji_json(emoji: &emojis::Emoji) -> Value {
 }
 
 /// The address of a link that may be opened. `www.` at the start is enough.
-pub(super) fn web_address(url: &str) -> Option<String> {
+pub fn web_address(url: &str) -> Option<String> {
     let url = url.trim();
     let url = if url
         .get(..4)

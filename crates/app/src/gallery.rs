@@ -32,6 +32,7 @@ use jirst_core::board::CardColour;
 use crate::{
     assets::LOGO,
     board::card::{Card, CardContent, CardState, Subtask},
+    editor,
     panel::rich_text::{Around, Open, Picture, RichText},
     sample::{PEOPLE, SampleBoard},
     sign_in::title,
@@ -49,17 +50,22 @@ enum Page {
     Shape,
     Components,
     RichText,
+    Editor,
     Board,
 }
 
-const PAGES: [(Page, &str); 6] = [
+const PAGES: [(Page, &str); 7] = [
     (Page::Colors, "Colours"),
     (Page::Type, "Type"),
     (Page::Shape, "Shape, motion and icons"),
     (Page::Components, "Components"),
     (Page::RichText, "Rich text"),
+    (Page::Editor, "Editor"),
     (Page::Board, "Board"),
 ];
+
+/// One of everything that Jira has.
+const DOCUMENT: &str = include_str!("../../core/src/adf/everything.json");
 
 const LONG: &str = "Passengers who booked for a group want to send each ticket to the right \
                     person, also when that person has no account";
@@ -67,6 +73,7 @@ const LONG: &str = "Passengers who booked for a group want to send each ticket t
 pub struct Gallery {
     page: Page,
     board: Entity<SampleBoard>,
+    pub editor: Entity<editor::RichText>,
     /// Usual rich text, and the worst there can be.
     documents: [Rc<[Block]>; 2],
     around: Rc<Around>,
@@ -83,6 +90,11 @@ pub struct Gallery {
 }
 
 impl Gallery {
+    #[cfg(test)]
+    pub fn show_editor(&mut self) {
+        self.page = Page::Editor;
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Gallery {
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
@@ -114,6 +126,15 @@ impl Gallery {
             filled_input: input("ferry.atlassian.net"),
             wrong_input: input("ferry.example.com"),
             board: cx.new(|cx| SampleBoard::new(window, cx)),
+            editor: cx.new(|cx| {
+                let document = serde_json::from_str(DOCUMENT).ok();
+                let about = editor::About {
+                    name: "Description".into(),
+                    hint: "Type / to insert something".into(),
+                    plain: false,
+                };
+                editor::RichText::new(document.as_ref(), about, window, cx)
+            }),
             checked: true,
             played: [0; 3],
         }
@@ -737,6 +758,11 @@ impl Render for Gallery {
             .on_click(move |_, window, cx| Theme::change(other, Some(window), cx));
         let content: AnyElement = match self.page {
             Page::Board => self.board.clone().into_any_element(),
+            Page::Editor => {
+                let editor = div().w(px(760.)).max_w_full().h_full();
+                let editor = editor.child(self.editor.clone());
+                div().size_full().p_6().child(editor).into_any_element()
+            }
             page => {
                 let content = match page {
                     Page::Colors => self.colors(cx),

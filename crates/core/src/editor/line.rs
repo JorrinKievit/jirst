@@ -129,6 +129,29 @@ impl Line {
         Some(&self.atoms[i])
     }
 
+    /// Gives an atom other attributes. The ones that `new` doesn't have stay.
+    pub(super) fn change_atom(&mut self, at: usize, new: &Value) {
+        let Ok(i) = self.atoms.binary_search_by_key(&at, |atom| atom.at) else {
+            return;
+        };
+        let atom = &mut self.atoms[i];
+        if adf::kind(&atom.raw) != adf::kind(new) {
+            return;
+        }
+        let mut raw = Value::clone(&atom.raw);
+        for (name, value) in new["attrs"].as_object().into_iter().flatten() {
+            raw["attrs"][name] = value.clone();
+        }
+        // A card has its address, or data with the address in it. Jira doesn't take both.
+        if !new["attrs"]["url"].is_null()
+            && let Some(attrs) = raw["attrs"].as_object_mut()
+        {
+            attrs.remove("data");
+        }
+        atom.inline = adf::inline(&raw);
+        atom.raw = Arc::new(raw);
+    }
+
     /// The parts of a range that have the same marks. An atom is a part of its own.
     pub(super) fn segments(&self, within: Range<usize>) -> Vec<(Range<usize>, MarkList)> {
         let none = MarkList::default();

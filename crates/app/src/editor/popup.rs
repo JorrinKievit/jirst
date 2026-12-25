@@ -1,0 +1,495 @@
+//! What opens at a link, date or status in the text.
+
+use std::ops::Range;
+
+use chrono::{Datelike, NaiveDate};
+use gpui_kit::{
+    Context, Entity, Focusable, IntoElement, MouseButton, Role, SharedString, Subscription, Window,
+    anchored,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{
+        FocusTrapElement, Sizable, ThemeStyled,
+        button::{Button, ButtonVariants},
+        calendar::{Calendar, CalendarEvent, CalendarState, Date},
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        tooltip::Tooltip,
+        v_flex,
+    },
+    deferred, div, point,
+    prelude::*,
+    px,
+};
+use jirst_core::{
+    adf::Inline,
+    editor::{ATOM, Act, By, Node, Selection, Spot, web_address},
+};
+
+use super::{RichText, links, toolbar::swatch, whole};
+use crate::{panel::rich_text::special, theme::ActiveRoles, ui::wrong};
+
+/// Jira's names for the colours of a status in a text, in its order.
+const STATUS_COLORS: [(&str, &str); 6] = [
+    ("neutral", "Grey"),
+    ("purple", "Purple"),
+    ("blue", "Blue"),
+    ("red", "Red"),
+    ("yellow", "Yellow"),
+    ("green", "Green"),
+];
+
+/// Which link a popup is about, or what becomes one.
+#[derive(Clone, Copy)]
+pub struct LinkTo {
+    pub on: Selection,
+    /// The link shows as one piece, and is here.
+    pub card: Option<Spot>,
+}
+
+pub enum Popup {
+    /// The address of a link, with what can be done with it.
+    Link { url: String, link: LinkTo },
+    /// Asks for the address.
+    Address {
+        input: Entity<InputState>,
+        wrong: bool,
+        link: LinkTo,
+        _enter: Subscription,
+    },
+    Date {
+        calendar: Entity<CalendarState>,
+        at: Spot,
+        _chosen: Subscription,
+    },
+    Status {
+        input: Entity<InputState>,
+        color: String,
+        at: Spot,
+        _enter: Subscription,
+    },
+}
+
+impl Popup {
+    fn at(&self) -> Spot {
+        match self {
+            Popup::Link { link, .. } | Popup::Address { link, .. } => link.on.anchor,
+            Popup::Date { at, .. } | Popup::Status { at, .. } => *at,
+        }
+    }
+}
+
+impl RichText {
+    fn atom(&self, at: Spot) -> Option<&Inline> {
+        let line = &self.text(at.text)?.line;
+        let atom = line.atoms.iter().find(|atom| atom.at == at.at)?;
+        Some(&atom.inline)
+    }
+
+    /// The date, status or link that is selected, and nothing else.
+    pub fn selected_atom(&self) -> Option<Spot> {
+        let Selection { anchor, head } = self.editor.selection();
+        let first = if anchor.at < head.at { anchor } else { head };
+        let only = anchor.text == head.text && anchor.at.abs_diff(head.at) == ATOM.len_utf8();
+        let atom = self.atom(first).filter(|_| only)?;
+        let opens = matches!(
+            atom,
+            Inline::Date(_) | Inline::Status { .. } | Inline::Link { .. }
+        );
+        opens.then_some(first)
+    }
+
+    /// A click on a date, status or link that is one piece.
+    pub fn press_atom(&mut self, at: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let after = Spot {
+            at: at.at + ATOM.len_utf8(),
+            ..at
+        };
+        let Some(atom) = self.atom(at).cloned() else {
+            return;
+        };
+        self.select(after, after, false, window, cx);
+        self.popup = match atom {
+            Inline::Date(date) => {
+                let calendar = cx.new(|cx| {
+                    let mut calendar = CalendarState::new(window, cx);
+                    if let Some(date) = to_jiff(date) {
+                        calendar.set_date(Date::Single(Some(date)), window, cx);
+                    }
+                    calendar
+                });
+                let chosen =
+                    cx.subscribe_in(&calendar, window, move |this, _, event, window, cx| {
+                        let CalendarEvent::Selected(date) = event;
+                        if let Some(date) = date.start().and_then(from_jiff) {
+                            this.replace_atom(at, Inline::Date(date), window, cx);
+                        }
+                    });
+                calendar.read(cx).focus_handle.clone().focus(window, cx);
+                Some(Popup::Date {
+                    calendar,
+                    at,
+                    _chosen: chosen,
+                })
+            }
+            Inline::Status { text, colour } => {
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder("Name of the status")
+                        .default_value(SharedString::from(text))
+                });
+                input.update(cx, |input, cx| {
+                    input.focus(window, cx);
+                    input.select_all(window, cx);
+                });
+                let enter = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.finish_status(window, cx);
+                    }
+                });
+                Some(Popup::Status {
+                    input,
+                    color: colour,
+                    at,
+                    _enter: enter,
+                })
+            }
+            Inline::Link { url } => Some(Popup::Link {
+                url,
+                link: LinkTo {
+                    on: whole(at.text, at.at..after.at),
+                    card: Some(at),
+                },
+            }),
+            _ => {
+                // The other ones are selected as one.
+                self.select(at, after, false, window, cx);
+                None
+            }
+        };
+        cx.notify();
+    }
+
+    fn replace_atom(&mut self, at: Spot, new: Inline, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup = None;
+        self.focus.focus(window, cx);
+        if self.atom(at) == Some(&new) {
+            return cx.notify();
+        }
+        self.act(Act::Change(at, new), window, cx);
+    }
+
+    fn finish_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Popup::Status {
+            input, color, at, ..
+        }) = &self.popup
+        else {
+            return;
+        };
+        let (text, colour, at) = (
+            input.read(cx).value().trim().to_string(),
+            color.clone(),
+            *at,
+        );
+        if text.is_empty() {
+            return self.close_popup(window, cx);
+        }
+        self.replace_atom(at, Inline::Status { text, colour }, window, cx);
+    }
+
+    pub fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Something else gets the focus. What was typed as the name of a status counts.
+    pub fn leave_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.popup, Some(Popup::Status { .. })) {
+            self.finish_status(window, cx);
+        }
+        self.popup = None;
+        cx.notify();
+    }
+
+    /// Asks for the address of a link on the selection, or of the one that the caret is in.
+    pub fn open_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_code = matches!(self.around().last(), Some(Node::Text(it)) if it.is_code());
+        if is_code || self.about.plain {
+            return;
+        }
+        let mut on = self.editor.selection();
+        let mut url = self.editor.marks().link.unwrap_or_default();
+        let card = self.selected_atom().filter(|at| {
+            let link = self.atom(*at);
+            matches!(link, Some(Inline::Link { .. }))
+        });
+        if let Some(Inline::Link { url: of_card }) = card.and_then(|at| self.atom(at)) {
+            url.clone_from(of_card);
+        } else if on.anchor == on.head
+            && let Some(text) = self.text(on.head.text)
+        {
+            let here = |(of, it): &(&str, Range<usize>)| {
+                *of == url && it.start <= on.head.at && on.head.at <= it.end
+            };
+            if let Some((_, range)) = links(text).into_iter().find(here) {
+                on = whole(on.head.text, range);
+            }
+        }
+        self.ask_address(url, LinkTo { on, card }, window, cx);
+    }
+
+    fn ask_address(
+        &mut self,
+        url: String,
+        link: LinkTo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://example.com")
+                .default_value(SharedString::from(url))
+        });
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        let enter = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.finish_link(window, cx),
+            InputEvent::Change => {
+                if let Some(Popup::Address { wrong, .. }) = &mut this.popup {
+                    *wrong = false;
+                    cx.notify();
+                }
+            }
+            _ => {}
+        });
+        self.popup = Some(Popup::Address {
+            input,
+            wrong: false,
+            link,
+            _enter: enter,
+        });
+        cx.notify();
+    }
+
+    fn finish_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Popup::Address {
+            input, wrong, link, ..
+        }) = &mut self.popup
+        else {
+            return;
+        };
+        let Some(url) = address(&input.read(cx).value()) else {
+            *wrong = true;
+            return cx.notify();
+        };
+        let link = *link;
+        match link.card {
+            Some(at) => self.replace_atom(at, Inline::Link { url }, window, cx),
+            None => self.act_on(link, Act::Link(Some(url)), window, cx),
+        }
+    }
+
+    fn remove_link(&mut self, link: LinkTo, window: &mut Window, cx: &mut Context<Self>) {
+        let act = match link.card {
+            Some(_) => Act::Back(By::Letter),
+            None => Act::Link(None),
+        };
+        self.act_on(link, act, window, cx);
+    }
+
+    /// Changes a link, and goes on after it.
+    fn act_on(&mut self, link: LinkTo, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup = None;
+        self.focus.focus(window, cx);
+        self.editor.select(link.on);
+        self.act(act, window, cx);
+        let Selection { anchor, head } = self.editor.selection();
+        let (_, end) = self.in_order(anchor, head);
+        self.select(end, end, false, window, cx);
+    }
+
+    pub fn draw_popup(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let roles = cx.roles();
+        let popup = self.popup.as_ref()?;
+        let (name, content) = match popup {
+            Popup::Link { url, link } => {
+                let link = *link;
+                let (open, change) = (url.clone(), url.clone());
+                let address = SharedString::from(url.clone());
+                let shown = address.clone();
+                let address = div()
+                    .id("address")
+                    .max_w(px(280.))
+                    .truncate()
+                    .px_1()
+                    .text_sm()
+                    .text_color(roles.text_muted)
+                    .child(address.clone())
+                    .tooltip(move |window, cx| Tooltip::new(shown.clone()).build(window, cx))
+                    .aria_label(address)
+                    .test_support();
+                let row = h_flex()
+                    .gap_1()
+                    .p_1()
+                    .child(address)
+                    .child(
+                        Button::new("open-link")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ExternalLink)
+                            .label("Open")
+                            .track_focus(&self.open_focus)
+                            .on_click(move |_, _, cx| cx.open_url(&open)),
+                    )
+                    .child(
+                        Button::new("change-link")
+                            .ghost()
+                            .small()
+                            .label("Change")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.ask_address(change.clone(), link, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("remove-link")
+                            .ghost()
+                            .small()
+                            .label("Remove")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_link(link, window, cx)
+                            })),
+                    );
+                ("Link", row.into_any_element())
+            }
+            Popup::Address {
+                input,
+                wrong: is_wrong,
+                ..
+            } => {
+                let field = Input::new(input).aria_label("Address of the link");
+                let focused = input.read(cx).focus_handle(cx).is_focused(window);
+                let field = match is_wrong {
+                    true => wrong(field, focused, cx).into_any_element(),
+                    false => field.into_any_element(),
+                };
+                let error = is_wrong.then(|| {
+                    div()
+                        .id("link-error")
+                        .role(Role::Alert)
+                        .aria_label("Use a web address, like https://example.com")
+                        .text_sm()
+                        .text_color(roles.danger)
+                        .child("Use a web address, like https://example.com")
+                        .test_support()
+                });
+                let row = h_flex().gap_2().child(div().flex_1().child(field)).child(
+                    Button::new("save-link")
+                        .primary()
+                        .label("Save")
+                        .on_click(cx.listener(|this, _, window, cx| this.finish_link(window, cx))),
+                );
+                let label = div()
+                    .text_xs()
+                    .text_color(roles.text_muted)
+                    .child("Address");
+                let form = v_flex().w(px(360.)).p_2().gap_2();
+                let form = form.child(label).child(row).children(error);
+                ("Link", form.into_any_element())
+            }
+            Popup::Date { calendar, .. } => {
+                let calendar = Calendar::new(calendar)
+                    .first_day_of_week(jiff::civil::Weekday::Monday)
+                    .border_0()
+                    .into_any_element();
+                ("Date", calendar)
+            }
+            Popup::Status { input, color, .. } => {
+                let colors = STATUS_COLORS.map(|(id, name)| {
+                    let look = special(
+                        &Inline::Status {
+                            text: name.into(),
+                            colour: id.into(),
+                        },
+                        cx,
+                    );
+                    let (_, look) = look.unwrap_or_default();
+                    let is_on = color == id;
+                    swatch(name, is_on, look.background, cx)
+                        .text_color(look.style.color.unwrap_or(roles.text))
+                        .when(!is_on, |it| it.child("A"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(Popup::Status { color, .. }) = &mut this.popup {
+                                *color = id.into();
+                            }
+                            this.finish_status(window, cx);
+                        }))
+                        .test_support()
+                });
+                let form = v_flex()
+                    .p_2()
+                    .gap_2()
+                    .w(px(224.))
+                    .child(div().text_xs().text_color(roles.text_muted).child("Status"))
+                    .child(Input::new(input).aria_label("Name of the status"))
+                    .child(h_flex().gap_2().children(colors));
+                ("Status", form.into_any_element())
+            }
+        };
+        let anchor = self.caret_bounds(popup.at(), false).or(self.last_caret)?;
+        let popup = div()
+            .id("popup")
+            .role(Role::Dialog)
+            .aria_label(name)
+            .occlude()
+            .popover_style(cx)
+            .child(content)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.leave_popup(window, cx);
+            }))
+            .capture_key_down(
+                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.close_popup(window, cx);
+                    }
+                }),
+            )
+            // Tab stays in it. Escape, a choice and a click go back to the text.
+            .focus_trap("popup", &self.popup_focus)
+            .test_support();
+        let popup = anchored()
+            .attach(anchor, gpui_kit::Anchor::BottomLeft)
+            .offset(point(px(0.), px(4.)))
+            .child(popup);
+        Some(deferred(popup).with_priority(1))
+    }
+}
+
+/// An address as people type it, which is often without the first part.
+fn address(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    let site = typed.split(['/', ':', '?']).next().unwrap_or_default();
+    let is_site = site.contains('.') && !site.starts_with('.') && !site.ends_with('.');
+    let with_start = || format!("https://{typed}");
+    if is_site && !site.contains('@') {
+        return web_address(&with_start());
+    }
+    web_address(typed)
+}
+
+fn to_jiff(date: NaiveDate) -> Option<jiff::civil::Date> {
+    let year = i16::try_from(date.year()).ok()?;
+    jiff::civil::Date::new(year, date.month() as i8, date.day() as i8).ok()
+}
+
+fn from_jiff(date: jiff::civil::Date) -> Option<NaiveDate> {
+    NaiveDate::from_ymd_opt(date.year().into(), date.month() as u32, date.day() as u32)
+}

@@ -197,8 +197,9 @@ pub fn main_context(is_on: bool) -> &'static str {
 fn context(place: Place, keys: &str) -> String {
     let window = if is_typed(keys) { ON } else { MAIN };
     let in_menu = "PopoverContent || PopupMenu";
+    let typing = format!("Input || {}", crate::editor::CONTEXT);
     match place {
-        Place::Main => format!("{window} && !(Input || {in_menu})"),
+        Place::Main => format!("{window} && !({typing} || {in_menu})"),
         Place::AlsoWhileTyping => format!("{window} && !({in_menu})"),
         Place::Sidebar => format!("{window} > {SIDEBAR}"),
     }

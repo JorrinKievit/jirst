@@ -44,11 +44,11 @@ use crate::{
 /// A picture with more pixels isn't decoded: this many already take 200 MB of memory.
 const MOST_PIXELS: usize = 50_000_000;
 /// The narrowest a column gets. A table that needs more room than there is scrolls sideways.
-const COLUMN: f32 = 100.;
+pub const COLUMN: f32 = 100.;
 /// The column with row numbers takes one part of the width, every other column this many.
-const PARTS: usize = 3;
+pub const PARTS: usize = 3;
 /// Deeper lists stay below each other, or there would be no room left for their text.
-const DEEPEST: usize = 6;
+pub const DEEPEST: usize = 6;
 /// What is nested deeper isn't drawn. Every level takes room on the stack, and Windows gives a
 /// program 1 MB of it.
 const MOST_LEVELS: usize = 12;
