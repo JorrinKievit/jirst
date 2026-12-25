@@ -55,6 +55,9 @@ actions!(
         ColumnMenu,
         ToggleEpics,
         ToggleVersions,
+        Today,
+        NextPage,
+        PreviousPage,
     ]
 );
 
@@ -113,15 +116,17 @@ pub enum Group {
     Board,
     Backlog,
     Table,
+    Calendar,
 }
 
 impl Group {
-    const ALL: [Group; 5] = [
+    const ALL: [Group; 6] = [
         Group::Everywhere,
         Group::Sidebar,
         Group::Board,
         Group::Backlog,
         Group::Table,
+        Group::Calendar,
     ];
 
     fn name(self) -> &'static str {
@@ -131,6 +136,7 @@ impl Group {
             Group::Board => "Board",
             Group::Backlog => "Backlog",
             Group::Table => "Lists of work items",
+            Group::Calendar => "Calendar",
         }
     }
 }
@@ -147,7 +153,7 @@ pub struct Shortcut {
 
 /// All of them, in the order of the list on screen.
 pub fn shortcuts() -> &'static [Shortcut] {
-    use Group::{Backlog, Board, Everywhere, Sidebar, Table};
+    use Group::{Backlog, Board, Calendar, Everywhere, Sidebar, Table};
     const ALL: &[Shortcut] = &[
         Shortcut {
             name: "Search and commands",
@@ -415,6 +421,27 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Table,
             keys: &["alt-down"],
             action: || Box::new(ColumnMenu),
+        },
+        Shortcut {
+            name: "Go to today",
+            group: Calendar,
+            place: Place::Main,
+            keys: &["t"],
+            action: || Box::new(Today),
+        },
+        Shortcut {
+            name: "Next month",
+            group: Calendar,
+            place: Place::Main,
+            keys: &["pagedown"],
+            action: || Box::new(NextPage),
+        },
+        Shortcut {
+            name: "Previous month",
+            group: Calendar,
+            place: Place::Main,
+            keys: &["pageup"],
+            action: || Box::new(PreviousPage),
         },
     ];
     ALL

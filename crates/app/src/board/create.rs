@@ -941,7 +941,46 @@ impl BoardArea {
     }
 }
 
+/// Whether something is required that these fields don't have, so only the dialog will do.
+pub(crate) fn needs_more(form: &[FormField], fields: &Map<String, Value>) -> bool {
+    form.iter().any(|field| {
+        field.required
+            && field.default.is_none()
+            && !is_apart(field)
+            && field.kind != FieldKind::Sprint
+            && fields.get(&field.id).is_none_or(Value::is_null)
+    })
+}
+
 impl Shell {
+    /// Makes a work item with these fields, and what follows it. `None` when it can't be saved,
+    /// and then a message says why.
+    pub(crate) fn make_new(
+        &mut self,
+        space: &str,
+        kind: &Named,
+        fields: Map<String, Value>,
+        (status, chosen): (StatusRef, bool),
+        then: Vec<Step>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let known = self.spaces().iter().find(|it| it.id == space)?;
+        let item = NewItem {
+            space: json!({"id": known.id, "key": known.json["key"], "name": known.name}),
+            work_type: self.work_type_json(kind, cx),
+            fields,
+            status,
+            chosen,
+        };
+        let id = new_id();
+        if let Err(reason) = self.add_new(id, item, then, cx) {
+            self.say(format!("Jirst couldn't save this: {reason}"), cx);
+            return None;
+        }
+        self.set(&last_type(space), &kind.id, cx);
+        Some(id)
+    }
+
     /// Makes what someone typed on the board, or opens the dialog when it needs more than that.
     pub(crate) fn create_on_board(
         &mut self,
@@ -1003,14 +1042,7 @@ impl Shell {
             status_in(column, form, &seen)
         });
         let on_board = area.on_board(&spot);
-        let is_filled = |field: &FormField| {
-            !field.required
-                || field.default.is_some()
-                || is_apart(field)
-                || field.kind == FieldKind::Sprint
-                || fields.get(&field.id).is_some_and(|it| !it.is_null())
-        };
-        let needs_more = on_form.iter().any(|it| !is_filled(it));
+        let needs_more = needs_more(on_form, &fields);
         let (Some(form), Some(kind), false) = (&form, &work_type, needs_more) else {
             // The dialog leaves it out when the form doesn't have this status.
             let in_column = column.statuses.iter().find_map(|id| {
@@ -1049,20 +1081,9 @@ impl Shell {
         let Some((status, chosen)) = status.or_else(first) else {
             return;
         };
-        let known = self.spaces().iter().find(|it| it.id == space);
-        let Some(known) = known else { return };
-        let item = NewItem {
-            space: json!({"id": known.id, "key": known.json["key"], "name": known.name}),
-            work_type: self.work_type_json(kind, cx),
-            fields,
-            status,
-            chosen,
+        let Some(id) = self.make_new(&space, kind, fields, (status, chosen), then, cx) else {
+            return;
         };
-        let id = new_id();
-        if let Err(reason) = self.add_new(id, item, then, cx) {
-            return self.say(format!("Jirst couldn't save this: {reason}"), cx);
-        }
-        self.set(&last_type(&space), &kind.id, cx);
         let area = self.board_area.clone();
         area.update(cx, |area, cx| area.new_is_made(window, cx));
         // A card where someone expects it says enough.

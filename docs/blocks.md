@@ -98,7 +98,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B201 | 5 | Space summary: task 2 of the same plan. Skills are listed there | F015 | B74, B100, B202 | done | base B202 (merged) |
 | B202 | 5 | List: task 3 of the same plan. Skills are listed there | F109, part of F200 | B29, B58, B60, B200 | done |  |
 | B203 | 5 | Format rules: task 4 of the same plan. Skills are listed there | F110 | B202 | todo | |
-| B204 | 5 | Calendar: task 5 of the same plan. Skills are listed there | F111 | B29, B49, B60, B200 | review |  |
+| B204 | 5 | Calendar: task 5 of the same plan. Skills are listed there | F111 | B29, B49, B60, B200 | done |  |
 | B205 | 5 | Synced blocks and templates: task 6 of the same plan. Skills are listed there. The test site has no synced block made by Jira, so the design says how to test this | F065 | B42 | todo | |
 | B206 | 5 | Goals and Atlassian projects: task 7 of the same plan. Skills are listed there | F064, F204 | B28, B202 | todo | Goals and Projects are on since 2026-12-25, with "B206 goal" (NTJBTROF-2) and "B206 project" (NTJBTROF-1) |
 | B207 | 5 | Bars, dependencies and drags: task 1 of [timeline](superpowers/plans/2026-12-24-31-timeline.md) | part of F112, F113 | B30, B57, B200 | done |  |

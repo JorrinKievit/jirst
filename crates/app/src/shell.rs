@@ -56,9 +56,9 @@ use crate::{
     shortcuts::{
         self, Assign, AssignToMe, Back, CardMenu, Close, Comment, Create, EditDescription,
         EditLabels, FirstRow, Forward, LastRow, LogTime, MoveToBottom, MoveToTop, NextCard,
-        NextColumn, OpenCard, OpenRow, PreviousCard, PreviousColumn, RowDown, RowUp, SIDEBAR,
-        SelectNext, SelectPrevious, ShowFilters, ShowPalette, ShowShortcuts, StarBoard,
-        ToggleEpics, ToggleSidebar, ToggleVersions,
+        NextColumn, NextPage, OpenCard, OpenRow, PreviousCard, PreviousColumn, PreviousPage,
+        RowDown, RowUp, SIDEBAR, SelectNext, SelectPrevious, ShowFilters, ShowPalette,
+        ShowShortcuts, StarBoard, Today, ToggleEpics, ToggleSidebar, ToggleVersions,
     },
     theme::{ActiveRoles, Appearance, ring},
     ui::{LONG_NAME, chosen, person, section},
@@ -388,7 +388,13 @@ impl Shell {
         focus.focus(window, cx);
         let lost = cx.on_focus_lost(window, |this, window, cx| {
             let nearest = window.focus_lost_restore_target(cx);
-            nearest.as_ref().unwrap_or(&this.focus).focus(window, cx);
+            let nearest = nearest.filter(|it| *it != this.focus);
+            // Enter does something on the days.
+            let days = this.calendar().map(|it| it.read(cx));
+            let days = days.filter(|it| !it.is_covered());
+            let days = days.map(|it| it.focus_handle(cx));
+            let to = nearest.or(days);
+            to.as_ref().unwrap_or(&this.focus).focus(window, cx);
         });
         let entering = cx.on_focus(&list_focus, window, |this, window, cx| {
             if window.last_input_was_keyboard() {
@@ -919,7 +925,10 @@ impl Shell {
         }
         match self.work_table(cx) {
             Some(table) => table.read(cx).current(cx),
-            None => self.board_area.read(cx).current(),
+            None => match self.calendar() {
+                Some(calendar) => calendar.read(cx).current(),
+                None => self.board_area.read(cx).current(),
+            },
         }
     }
 
@@ -943,7 +952,9 @@ impl Shell {
         let area = self.board_area.read(cx);
         match self.work_table(cx) {
             Some(table) => table.read(cx).selected(cx),
-            None if area.selected().len() > 1 => area.selected_in_order(),
+            None if self.calendar().is_none() && area.selected().len() > 1 => {
+                area.selected_in_order()
+            }
             None => Vec::new(),
         }
     }
@@ -968,6 +979,9 @@ impl Shell {
         if let Some(table) = self.work_table(cx) {
             return table.update(cx, |table, cx| table.rank(to, cx));
         }
+        if self.calendar().is_some() {
+            return;
+        }
         self.board_area.update(cx, |area, cx| {
             if area.selected().len() > 1 && area.page().is_some() {
                 return area.rank_selected(to, cx);
@@ -985,6 +999,9 @@ impl Shell {
     fn step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         if self.step_row(step, false, window, cx) {
             return;
+        }
+        if let Some(calendar) = self.calendar() {
+            return calendar.update(cx, |calendar, cx| calendar.step(step, window, cx));
         }
         self.board_area
             .update(cx, |area, cx| area.step(step, window, cx));
@@ -1012,8 +1029,18 @@ impl Shell {
         true
     }
 
+    fn turn_page(&mut self, forward: bool, cx: &mut Context<Self>) {
+        match self.calendar() {
+            Some(calendar) => {
+                calendar.update(cx, |calendar, cx| calendar.turn_page(forward, cx));
+            }
+            // Elsewhere these keys scroll.
+            None => cx.propagate(),
+        }
+    }
+
     fn step_more(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        if self.step_row(step, true, window, cx) {
+        if self.step_row(step, true, window, cx) || self.calendar().is_some() {
             return;
         }
         self.board_area
@@ -1022,6 +1049,9 @@ impl Shell {
 
     /// Shows the selected card in the panel.
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_on_calendar(window, cx) {
+            return;
+        }
         let current = match self.work_table(cx) {
             Some(table) => table.read(cx).current(cx),
             None => self.board_area.read(cx).current(),
@@ -1055,9 +1085,10 @@ impl Shell {
 
     pub(crate) fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel.update(cx, |panel, cx| panel.close(cx));
-        let focus = match self.work_table(cx) {
-            Some(table) => table.focus_handle(cx),
-            None => self.board_area.read(cx).focus.clone(),
+        let focus = match (self.work_table(cx), self.calendar()) {
+            (Some(table), _) => table.focus_handle(cx),
+            (_, Some(calendar)) => calendar.focus_handle(cx),
+            _ => self.board_area.read(cx).focus.clone(),
         };
         focus.focus(window, cx);
     }
@@ -2099,9 +2130,15 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CardMenu, window, cx| {
                 if let Some(item) = this.selected_item(window, cx) {
                     this.open_card_menu(item, window, cx);
+                } else if let Some(calendar) = this.calendar() {
+                    calendar.update(cx, |it, cx| it.open_about(window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowFilters, window, cx| {
+                // Its filters are always in view.
+                if this.calendar().is_some() {
+                    return;
+                }
                 this.board_area
                     .update(cx, |area, cx| area.toggle_filters(window, cx));
             }))
@@ -2112,12 +2149,23 @@ impl Render for Shell {
                     // It is open, and "Back" has to keep where it goes.
                     return;
                 }
+                // It can open more than work items, and moves the keyboard itself.
+                if this.open_on_calendar(window, cx) {
+                    return;
+                }
                 this.open_selected(window, cx);
                 // Someone who opens it with a key wants to read it.
                 if this.panel.read(cx).item().is_some() {
                     this.panel.read(cx).focus.clone().focus(window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &Today, _, cx| {
+                if let Some(calendar) = this.calendar() {
+                    calendar.update(cx, |calendar, cx| calendar.go_to_today(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextPage, _, cx| this.turn_page(true, cx)))
+            .on_action(cx.listener(|this, _: &PreviousPage, _, cx| this.turn_page(false, cx)))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.back(window, cx)))
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.forward(window, cx)))
             .on_mouse_down(

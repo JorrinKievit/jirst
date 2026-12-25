@@ -333,7 +333,10 @@ fn make(
             Some(space::summary::Summary::new(shell, of, window, cx).into())
         }
         Screen::Timeline { .. } => Some(cx.new(|_| space::timeline::Timeline).into()),
-        Screen::Calendar { .. } => Some(cx.new(|_| space::calendar::Calendar).into()),
+        Screen::Calendar { space, board } => {
+            let place = (space.clone(), board.clone());
+            Some(space::calendar::Calendar::new(shell, place, window, cx).into())
+        }
         Screen::SpaceList { space, board, only } => {
             let (this, of) = (
                 cx.weak_entity(),

@@ -327,7 +327,7 @@ impl Names {
     }
 
     /// The first day of a week on this site. Monday while it isn't known.
-    pub(crate) fn week_start(&self) -> Weekday {
+    pub fn week_start(&self) -> Weekday {
         self.week_start.unwrap_or(Weekday::Mon)
     }
 

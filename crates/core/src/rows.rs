@@ -779,7 +779,10 @@ pub(crate) mod tests {
                     vec![
                         field(RANK, "com.pyxis.greenhopper.jira:gh-lexo-rank"),
                         field(SPRINT, "com.pyxis.greenhopper.jira:gh-sprint"),
-                        field(START, &format!("{system}:datepicker")),
+                        and(
+                            field(START, &format!("{system}:datepicker")),
+                            json!({"untranslatedName": "Start date"}),
+                        ),
                         field(SQUAD, &format!("{system}:select")),
                         field(POINTS, &format!("{system}:float")),
                     ],

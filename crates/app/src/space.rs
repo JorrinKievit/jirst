@@ -162,10 +162,10 @@ pub(crate) mod tests {
         app.sync_says(SyncEvent::ReferencesChanged);
         assert_eq!(tabs(&mut app), ["Summary", "Board", "Calendar", "Reports"]);
 
-        // A tab that isn't built yet.
+        // Tabs that aren't built yet.
         ALL_READY.set(false);
         app.sync_says(SyncEvent::ReferencesChanged);
-        assert_eq!(tabs(&mut app), ["Summary", "Board", "Reports"]);
+        assert_eq!(tabs(&mut app), ["Summary", "Board", "Calendar", "Reports"]);
     }
 
     #[gpui_kit::test]

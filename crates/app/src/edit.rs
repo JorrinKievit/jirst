@@ -71,7 +71,7 @@ pub(crate) use link::levels;
 pub(crate) use status::Moves;
 
 /// Something in a menu.
-type Act = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
+pub(crate) type Act = Rc<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
 
 /// How wide the lists of statuses and people are.
 const LIST: Pixels = px(300.);
@@ -109,6 +109,13 @@ pub struct Editing {
     pending_text: Option<String>,
     /// The button in the status bar. The list opens above it.
     pending_button: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl Editing {
+    /// A menu or a list of choices is open.
+    pub(crate) fn is_floating(&self) -> bool {
+        self.floating.is_some()
+    }
 }
 
 /// What floats above the window. There is one at a time.
@@ -260,6 +267,9 @@ impl Shell {
         }
         for list in self.screens.lists() {
             list.update(cx, |list, cx| list.is_real(was, id, cx));
+        }
+        if let Some(calendar) = self.calendar() {
+            calendar.update(cx, |calendar, cx| calendar.is_real(was, id, cx));
         }
         if let Some(palette) = self.palette().cloned() {
             palette.update(cx, |palette, cx| palette.is_real(was, id, &key, cx));
@@ -701,7 +711,8 @@ impl Shell {
             };
             (action, Rc::new(run) as Act)
         });
-        let actions = actions.collect();
+        let own = self.calendar().map(|it| it.read(cx).actions(item, cx));
+        let actions = own.into_iter().flatten().chain(actions).collect();
         let needs_you = self.marks().contains_key(&item);
         self.open_actions(
             format!("Actions for {}", shown_key(&key)),

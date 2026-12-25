@@ -3,7 +3,7 @@
 mod backlog;
 pub mod card;
 mod cover;
-mod create;
+pub(crate) mod create;
 mod drag;
 mod face;
 mod filters;
@@ -950,6 +950,10 @@ impl BoardArea {
     /// Where the selected card is. `None` when it isn't on the screen.
     pub fn selected_bounds(&self) -> Option<Bounds<Pixels>> {
         self.shows_selected().then(|| self.selected_bounds.get())?
+    }
+
+    pub fn mark(&self, item: u64) -> Option<&SharedString> {
+        self.marks.get(&item)
     }
 
     pub fn set_marks(&mut self, marks: HashMap<u64, SharedString>, cx: &mut Context<Self>) {
