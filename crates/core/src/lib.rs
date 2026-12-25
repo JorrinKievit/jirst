@@ -12,6 +12,7 @@ pub mod files;
 pub mod jql;
 pub mod model;
 pub mod rank;
+pub mod search;
 pub mod session;
 pub mod site;
 pub mod store;

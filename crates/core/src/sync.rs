@@ -60,6 +60,9 @@ pub enum SyncEvent {
         done: u64,
         total: u64,
     },
+    /// Search doesn't find everything yet in a local copy from an older Jirst.
+    PreparingSearch,
+    SearchReady,
     Synced {
         at: DateTime<Utc>,
     },
@@ -120,6 +123,7 @@ pub struct Syncer {
     new_edit: Arc<AtomicBool>,
     /// The edits that an earlier sync left halfway wait again.
     edits_released: bool,
+    search_ready: bool,
     pub(crate) ids_due: Instant,
     pub(crate) references_due: Instant,
     /// When we last asked for the lists of the site.
@@ -201,6 +205,7 @@ impl Syncer {
             stop: Arc::default(),
             new_edit: Arc::default(),
             edits_released: false,
+            search_ready: false,
             ids_due: Instant::now(),
             references_due: Instant::now(),
             lists_asked: None,
@@ -214,6 +219,8 @@ impl Syncer {
 
     /// Does whatever is due.
     pub(crate) fn round(&mut self) -> Result<(), SyncError> {
+        // First, because it doesn't need Jira.
+        self.prepare_search()?;
         self.boards.start_round();
         self.send_edits(Utc::now())?;
         if self.store.setting(FIRST_COPY_DONE)?.is_none() {
@@ -270,6 +277,24 @@ impl Syncer {
             self.visit_board()?;
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Has search find what an older Jirst stored. In parts, so others can write in between.
+    fn prepare_search(&mut self) -> Result<(), SyncError> {
+        if self.search_ready {
+            return Ok(());
+        }
+        let ids = self.store.without_words()?;
+        if !ids.is_empty() {
+            self.send(SyncEvent::PreparingSearch);
+            for part in ids.chunks(PAGE as usize) {
+                self.check_stop()?;
+                self.store.add_words(part)?;
+            }
+            self.send(SyncEvent::SearchReady);
+        }
+        self.search_ready = true;
+        Ok(())
     }
 
     /// The round after the time that Jira asked us to wait.
@@ -610,7 +635,11 @@ impl Syncer {
     pub(crate) fn save(&mut self, items: Vec<WorkItem>) -> Result<(), SyncError> {
         let mut changed = Vec::new();
         for item in items {
-            let stored = self.store.work_item_in_jira(item.id)?;
+            let stored = match self.store.work_item_in_jira(item.id) {
+                // This version takes the place of one that can't be read.
+                Err(StoreError::Damaged) => None,
+                stored => stored?,
+            };
             let same = stored.is_some_and(|old| old == item || old.updated > item.updated);
             if !same {
                 changed.push(item);
@@ -991,6 +1020,63 @@ mod tests {
             total: 250
         }));
         assert!(matches!(events.last(), Some(SyncEvent::Synced { .. })));
+    }
+
+    #[test]
+    fn prepares_search_without_a_connection() {
+        let mut s = setup(vec![]);
+        let words = |s: &Setup| s.syncer.store.without_words().unwrap().len();
+        let here = (1..=250).map(|id| WorkItem {
+            id,
+            key: format!("AB-{id}"),
+            space_key: "AB".into(),
+            updated: Utc::now(),
+            fields: json!({"summary": "x"}),
+        });
+        let store = &mut s.syncer.store;
+        store.save_work_items(&here.collect::<Vec<_>>()).unwrap();
+        store.db.execute("DELETE FROM words", []).unwrap();
+        assert_eq!(words(&s), 250);
+        // One that can't be read holds up nothing else.
+        let sql = "UPDATE work_item SET fields = '{' WHERE id = 7";
+        s.syncer.store.db.execute(sql, []).unwrap();
+        for expected in [
+            &[SyncEvent::PreparingSearch, SyncEvent::SearchReady][..],
+            &[],
+        ] {
+            s.fake.fail_next(503, &[]);
+            assert!(is_offline(s.syncer.round()));
+            assert_eq!(words(&s), 1);
+            assert_eq!(drain(&s.events), expected);
+        }
+    }
+
+    #[test]
+    fn repairs_a_work_item_that_cant_be_read() {
+        let mut s = setup(hourly(3));
+        s.syncer.round().unwrap();
+        let comment = |text: &str| crate::edits::Change::AddComment {
+            body: crate::adf::from_markdown(text),
+            after: None,
+        };
+        let store = &mut s.syncer.store;
+        store.add_edit(1, comment("One"), Utc::now()).unwrap();
+        store.add_edit(2, comment("Two"), Utc::now()).unwrap();
+        for sql in [
+            "UPDATE work_item SET fields = '{' WHERE id = 1",
+            "DELETE FROM words",
+        ] {
+            store.db.execute(sql, []).unwrap();
+        }
+        assert_eq!(store.edits().unwrap().len(), 2);
+        s.syncer.search_ready = false;
+        s.fake.put_item(item(1, Age::zero()));
+        s.syncer.round().unwrap();
+        s.syncer.round().unwrap();
+        let store = &s.syncer.store;
+        assert_eq!(store.edits().unwrap(), []);
+        assert!(store.work_item("AB-1").unwrap().is_some());
+        assert_eq!(store.without_words().unwrap(), Vec::<u64>::new());
     }
 
     #[test]

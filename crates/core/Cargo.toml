@@ -13,6 +13,7 @@ chrono-tz = "0.10"
 dirs = "7"
 emojis = "0.9"
 getrandom = { version = "0.4", features = ["std"] }
+icu_normalizer = "2.2"
 keyring = "4.2"
 markdown = "1.0"
 serde = { version = "1", features = ["derive", "rc"] }

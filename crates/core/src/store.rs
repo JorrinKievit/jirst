@@ -20,10 +20,11 @@ use crate::{
     edits::with_edits,
     facts::{self, Fact, Facts},
     model::{RefKind, Reference, WorkItem},
+    search::save_words,
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 4;
+const LAYOUT: i64 = 5;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -54,6 +55,14 @@ const LAYOUT_4: &str = "
     CREATE TABLE transitions (item INTEGER PRIMARY KEY, status TEXT NOT NULL,
         list TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE draft (item INTEGER PRIMARY KEY, text TEXT NOT NULL);";
+
+/// The words that search finds, without the texts themselves. They go with the facts.
+const LAYOUT_5: &str = "
+    CREATE VIRTUAL TABLE words USING fts5(summary, description, comments, content='',
+        contentless_delete=1, tokenize='unicode61 remove_diacritics 2', prefix='2 3');
+    CREATE TRIGGER facts_deleted AFTER DELETE ON facts BEGIN
+        DELETE FROM words WHERE rowid = old.id;
+    END;";
 
 /// Jira's order of references.
 const IN_ORDER: &str = "position, id";
@@ -172,6 +181,10 @@ impl Store {
             }
             if found < 4 {
                 change.execute_batch(LAYOUT_4)?;
+            }
+            // Sync adds the words, because that takes a while.
+            if found < 5 {
+                change.execute_batch(LAYOUT_5)?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -564,16 +577,18 @@ pub(crate) fn work_item_in_jira(db: &Connection, id: u64) -> Result<Option<WorkI
     row.transpose()
 }
 
-/// Stores what follows from a work item as Jira gave it: its facts, with its pending edits, and
-/// the sprints, versions and components it names. The lists win when they already have one,
+/// Stores what follows from a work item as Jira gave it: its facts and words, with its pending
+/// edits, and the sprints, versions and components it names. The lists win when they already have one,
 /// unless it is a sprint that was reopened.
 pub(crate) fn derive(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
-    let Facts { id, key, fields } = Facts::of(&with_edits(change, item.clone())?);
+    let with_edits = with_edits(change, item.clone())?;
+    let Facts { id, key, fields } = Facts::of(&with_edits);
     let data = serde_json::to_string(&(key, fields)).map_err(|_| StoreError::Damaged)?;
     let sql = "INSERT OR REPLACE INTO facts (id, data) VALUES (?1, ?2)";
     change
         .prepare_cached(sql)?
         .execute(params![id as i64, data])?;
+    save_words(change, &with_edits)?;
     let mut added = false;
     for reference in facts::references_in(item) {
         added |= add_reference(change, &reference)?;
@@ -946,7 +961,10 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        after.retain(|(name, _)| !["edit", "transitions", "draft"].contains(&&**name));
+        // FTS5 has a few tables of its own for `words`.
+        after.retain(|(name, _)| {
+            !["edit", "transitions", "draft"].contains(&&**name) && !name.starts_with("words")
+        });
         assert_eq!(after, before);
         assert_eq!(store.edits().unwrap(), []);
         let layout = store
@@ -1035,6 +1053,67 @@ mod tests {
             let versions = store.references(RefKind::Version).unwrap();
             assert_eq!(versions[0].json["projectId"], 7);
         }
+    }
+
+    #[test]
+    fn old_copy_gets_an_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.db");
+        let key = DbKey::random().unwrap();
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))
+            .unwrap();
+        for layout in [LAYOUT_1, LAYOUT_2, LAYOUT_3, LAYOUT_4] {
+            old.execute_batch(layout).unwrap();
+        }
+        old.pragma_update(None, "user_version", 4).unwrap();
+        for id in 1..=3 {
+            let text = crate::adf::from_markdown("Printer on fire");
+            let item = with_fields(id, TEN, json!({"summary": "Help", "description": text}));
+            let facts = Facts::of(&item);
+            let facts = serde_json::to_string(&(&facts.key, &facts.fields)).unwrap();
+            let fields = item.fields.to_string();
+            let values = params![id as i64, item.key, item.updated.timestamp_millis(), fields];
+            old.execute(
+                "INSERT INTO work_item VALUES (?1, ?2, 'AB', ?3, ?4)",
+                values,
+            )
+            .unwrap();
+            old.execute(
+                "INSERT INTO facts VALUES (?1, ?2)",
+                params![id as i64, facts],
+            )
+            .unwrap();
+        }
+        drop(old);
+
+        let mut store = Store::open(&path, &key).unwrap();
+        let index = facts::Index::load(&store).unwrap();
+        let count = |store: &Store, words: &str| {
+            let hits = crate::search::find(words, &index, store, 9).unwrap();
+            hits.len()
+        };
+        assert_eq!((count(&store, "help"), count(&store, "fire")), (3, 0));
+        assert_eq!(store.without_words().unwrap(), [1, 2, 3]);
+        // One changes and one goes before their turn comes.
+        store
+            .save_work_items(&[with_fields(2, ELEVEN, json!({"summary": "Fire is out"}))])
+            .unwrap();
+        store.remove_work_items(&[3]).unwrap();
+        store.add_words(&[1, 2, 3]).unwrap();
+        assert_eq!(count(&store, "fire"), 2);
+        assert_eq!(count(&store, "printer"), 1);
+        // As in an old copy with a comment that still waits.
+        let body = crate::adf::from_markdown("Extinguisher");
+        let comment = crate::edits::Change::AddComment { body, after: None };
+        store.add_edit(1, comment, Utc::now()).unwrap();
+        store.db.execute("DELETE FROM words", []).unwrap();
+        store.add_words(&[1, 2]).unwrap();
+        assert_eq!(count(&store, "extinguisher"), 1);
+        drop(store);
+        let store = Store::open(&path, &key).unwrap();
+        assert_eq!(store.without_words().unwrap(), Vec::<u64>::new());
+        assert_eq!(count(&store, "printer"), 1);
     }
 
     #[test]

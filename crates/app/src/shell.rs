@@ -135,6 +135,8 @@ pub(crate) enum Status {
         done: u64,
         total: u64,
     },
+    /// After an update of Jirst.
+    PreparingSearch,
     /// Someone asked for it, and there is no answer yet.
     Syncing,
     Synced {
@@ -158,6 +160,7 @@ impl Status {
                 let (done, total) = (thousands(*done), thousands(*total));
                 format!("Copying {done} of {total} work items")
             }
+            Status::PreparingSearch => "Preparing search".into(),
             Status::Syncing => "Syncing…".into(),
             Status::Synced { at } => format!("Synced {}", ago(*at, now)),
             Status::Offline => "Offline. Showing what's stored.".into(),
@@ -557,6 +560,9 @@ impl Shell {
             | SyncEvent::BoardFailed { .. } => return,
             SyncEvent::ChooseSpaces => return cx.emit(ShellEvent::ChooseSpaces),
             SyncEvent::Progress { done, total } => Status::Copying { done, total },
+            SyncEvent::PreparingSearch => Status::PreparingSearch,
+            // Sync does it before it connects.
+            SyncEvent::SearchReady => Status::Starting,
             SyncEvent::Synced { at } => Status::Synced { at },
             SyncEvent::Waiting { until } => Status::Waiting { until },
             SyncEvent::Offline => Status::Offline,
@@ -776,7 +782,10 @@ impl Shell {
             );
         }
         match self.status {
-            Status::Starting | Status::Copying { .. } | Status::Syncing => (
+            Status::Starting
+            | Status::Copying { .. }
+            | Status::PreparingSearch
+            | Status::Syncing => (
                 "Getting your boards from Jira",
                 "They show up on the left in a moment.",
             ),
@@ -808,7 +817,11 @@ impl Shell {
         });
         let problem = !matches!(
             self.status,
-            Status::Starting | Status::Copying { .. } | Status::Syncing | Status::Synced { .. }
+            Status::Starting
+                | Status::Copying { .. }
+                | Status::PreparingSearch
+                | Status::Syncing
+                | Status::Synced { .. }
         );
         let warning = Icon::new(IconName::TriangleAlert)
             .xsmall()
@@ -1063,6 +1076,7 @@ mod tests {
                 },
                 "Copying 1,200 of 8,393 work items",
             ),
+            (Status::PreparingSearch, "Preparing search"),
             (ago(0), "Synced just now"),
             (ago(4), "Synced 4 min ago"),
             (ago(180), "Synced 3 h ago"),
@@ -1106,6 +1120,14 @@ mod tests {
     #[gpui_kit::test]
     fn sync_events_show_in_the_status_bar(cx: &mut TestAppContext) {
         let mut app = TestApp::signed_in(cx, site());
+        for (event, status) in [
+            (SyncEvent::PreparingSearch, Status::PreparingSearch),
+            (SyncEvent::SearchReady, Status::Starting),
+        ] {
+            app.sync_says(event);
+            let shell = app.shell();
+            app.cx.read(|cx| assert_eq!(shell.read(cx).status, status));
+        }
         app.sync_says(SyncEvent::Progress { done: 5, total: 10 });
         let shell = app.shell();
         app.cx.read(|cx| {

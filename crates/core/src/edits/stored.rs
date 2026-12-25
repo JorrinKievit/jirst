@@ -26,7 +26,7 @@ const MOVE_FAILED: &str = "The move didn't go through";
 
 /// The key and summary follow the work item for as long as it is here.
 const SELECT: &str = "SELECT edit.id, item, ifnull(work_item.key, edit.key),
-        ifnull(json_extract(fields, '$.summary'), summary), change, state, made, may_have_arrived,
+        ifnull(iif(json_valid(fields), json_extract(fields, '$.summary'), NULL), summary), change, state, made, may_have_arrived,
         tries, first_try, last_try, next_try, marker
     FROM edit LEFT JOIN work_item ON work_item.id = item";
 

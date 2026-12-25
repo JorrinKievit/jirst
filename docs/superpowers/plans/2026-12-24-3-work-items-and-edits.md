@@ -622,7 +622,7 @@ pub fn find(words: &str, index: &Index, store: &Store, max: usize) -> Result<Vec
 
 Skills: `emil-ui-research` for command palettes, `emil-forms-and-inputs`, `emil-performance`, `emil-unslop-design`.
 
-- [ ] **Step 1: Write the failing core tests**
+- [x] **Step 1: Write the failing core tests**
 
 | Test | Asserts |
 |---|---|
@@ -634,7 +634,14 @@ Skills: `emil-ui-research` for command palettes, `emil-forms-and-inputs`, `emil-
 | `old_copy_gets_an_index` | layout 4 opens as layout 5 with all work items findable |
 | `ten_thousand_in_time` | ignored test in release: each keypress of "customer invoice" under 50 ms with 10,000 work items |
 
-- [ ] **Step 2: Implement search.** Layout 5 adds `CREATE VIRTUAL TABLE words USING fts5(summary, description, comments, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2', prefix='2 3')`, written in the transaction that writes `facts`. Filling it for an old copy happens in parts on a background thread, with "Preparing search" in the status bar, because 10,000 work items took 0.9 s in a release build. Searching them took 3 to 5 ms. Quote every word for FTS5 and add `*` to the last one. A single letter searches only keys and summaries. Parts of words and Japanese are matched on the summaries in `Index`, because FTS5 finds only the start of words.
+- [x] **Step 2: Implement search.** Layout 5 adds `CREATE VIRTUAL TABLE words USING fts5(summary, description, comments, content='', contentless_delete=1, tokenize='unicode61 remove_diacritics 2', prefix='2 3')`, written in the transaction that writes `facts`. Filling it for an old copy happens in parts on a background thread, with "Preparing search" in the status bar, because 10,000 work items took 0.9 s in a release build. Searching them took 3 to 5 ms. Quote every word for FTS5 and add `*` to the last one. A single letter searches only keys and summaries. Parts of words and Japanese are matched on the summaries in `Index`, because FTS5 finds only the start of words.
+
+  How it turned out:
+  - Sync fills an old copy before it asks Jira anything, so it also works offline. It sends `SyncEvent::PreparingSearch` and then `SearchReady`. Descriptions and comments that aren't filled in yet are missing from the results until then, so the palette searches again after `SearchReady`.
+  - The texts and what someone types go through the same `fold`: small letters, no accents, and one way of writing each letter.
+  - A key is found by its number, or by its start with the hyphen. "ab" alone doesn't give all of space AB.
+  - A text such as "covid-19" is `Typed::Key`, so the palette also searches for it as words.
+  - Japanese in a description or comment is only found at the start of a run without spaces.
 
 - [ ] **Step 3: Write the failing screen tests**
 
