@@ -84,6 +84,8 @@ struct State {
     /// Search doesn't find the work items that were made here.
     search_is_behind: bool,
     last_id: u64,
+    /// A work item that the next list of a sprint leaves out.
+    left_out: Option<String>,
     /// Of all versions together.
     related_work: Vec<Value>,
     reading_broken: bool,

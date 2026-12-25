@@ -576,7 +576,10 @@ impl State {
                 let mut sprints = old;
                 sprints.retain(|sprint| sprint["state"] == "closed");
                 if let Some(id) = value.as_u64() {
-                    sprints.push(sprint(id, "active"));
+                    let all = self.references.get(&RefKind::Sprint).into_iter().flatten();
+                    let known = all.into_iter().find(|it| it["id"] == id);
+                    let state = known.and_then(|it| it["state"].as_str());
+                    sprints.push(sprint(id, state.unwrap_or("active")));
                 }
                 fields[SPRINT] = json!(sprints);
             }

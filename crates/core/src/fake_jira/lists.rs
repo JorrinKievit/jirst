@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use tiny_http::Method;
 
-use super::{ACCOUNT_ID, FakeJira, State, page};
+use super::{ACCOUNT_ID, FakeJira, SPRINT, State, page};
 use crate::model::RefKind;
 
 impl FakeJira {
@@ -43,12 +43,32 @@ impl FakeJira {
         state.after_references = Some((kind, Box::new(f)));
     }
 
+    /// The next list of a sprint doesn't have this work item yet.
+    pub fn leave_out_once(&self, id: u64) {
+        self.state.lock().unwrap().left_out = Some(id.to_string());
+    }
+
     pub fn related_work(&self) -> Vec<Value> {
         self.state.lock().unwrap().related_work.clone()
     }
 }
 
 type Answer = (u16, Value);
+
+/// Changes one of the values of a field that holds several, and removes it when there is no new
+/// one.
+fn swap_value(field: &mut Value, id: &str, new: Option<&Value>) -> bool {
+    let Some(all) = field.as_array_mut() else {
+        return false;
+    };
+    let before = all.len();
+    all.retain(|it| !is(it, id));
+    let found = all.len() < before;
+    if found && let Some(new) = new {
+        all.push(new.clone());
+    }
+    found
+}
 
 fn wrong(field: &str, message: &str) -> Answer {
     (
@@ -117,7 +137,7 @@ impl State {
             return None;
         }
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-        let ["rest", "agile" | "api", _, what, rest @ ..] = &parts[..] else {
+        let ["rest", "agile" | "api" | "software", _, what, rest @ ..] = &parts[..] else {
             return None;
         };
         if let (Method::Get, "project", [id]) = (method, *what, rest)
@@ -127,6 +147,12 @@ impl State {
             return Some(at.map_or_else(gone, |at| {
                 (200, self.references[&RefKind::Space][at].clone())
             }));
+        }
+        if let (Method::Get, "board", [_, "sprint", id, "issue"]) = (method, *what, rest) {
+            return Some(match self.at(RefKind::Sprint, id).filter(|_| known) {
+                Some(_) => (200, self.in_sprint(id, query)),
+                None => gone(),
+            });
         }
         let kind = match *what {
             "sprint" => RefKind::Sprint,
@@ -167,9 +193,41 @@ impl State {
                 (400, json!({"errorMessages": ["The filter isn't there"]}))
             }
             _ if at.is_none() => gone(),
-            (method, [id, rest @ ..]) => self.one(method, kind, at.unwrap(), id, rest, body),
+            (method, [id, rest @ ..]) => {
+                self.one(method, kind, at.unwrap(), (id, rest), query, body)
+            }
             (method, _) => panic!("the fake doesn't know {method} {path}"),
         })
+    }
+
+    fn in_sprint(&mut self, id: &str, query: &HashMap<String, String>) -> Value {
+        let left_out = self.left_out.take();
+        let mut all = self.items.clone();
+        all.retain(|item| {
+            let sprints = item["fields"][SPRINT].as_array().into_iter().flatten();
+            sprints.into_iter().any(|it| is(it, id))
+                && left_out.as_ref().is_none_or(|out| item["id"] != **out)
+        });
+        let start: usize = query
+            .get("nextPageToken")
+            .map_or(0, |it| it.parse().unwrap());
+        let end = (start + query["maxResults"].parse::<usize>().unwrap()).min(all.len());
+        let mut answer = json!({"issues": all[start..end], "isLast": end == all.len()});
+        if end < all.len() {
+            answer["nextPageToken"] = json!(end.to_string());
+        }
+        answer
+    }
+
+    /// Changes one of the values of a field in all work items, as part of a change to a list.
+    fn swap_in_items(&mut self, field: &str, id: &str, new: Option<&Value>, only_open: bool) {
+        for at in 0..self.items.len() {
+            let fields = &mut self.items[at]["fields"];
+            let is_done = fields["status"]["statusCategory"]["key"] == "done";
+            if !(only_open && is_done) && swap_value(&mut fields[field], id, new) {
+                self.touch(at);
+            }
+        }
     }
 
     fn make_in_list(&mut self, kind: RefKind, body: &Value) -> Answer {
@@ -221,8 +279,8 @@ impl State {
         method: &Method,
         kind: RefKind,
         at: usize,
-        id: &str,
-        rest: &[&str],
+        (id, rest): (&str, &[&str]),
+        query: &HashMap<String, String>,
         body: &Value,
     ) -> Answer {
         if matches!((method, rest), (Method::Put, []))
@@ -230,6 +288,55 @@ impl State {
             && self.name_taken(kind, body, Some(id))
         {
             return wrong("name", "This name is taken");
+        }
+        let other = |state: &State, id: &Value| {
+            let id = id.to_string();
+            let at = state.at(kind, &id).unwrap();
+            state.references[&kind][at].clone()
+        };
+        // What work items have of it changes too.
+        match (method, rest) {
+            (Method::Post, []) if kind == RefKind::Sprint && body["state"] == "closed" => {
+                let one = &mut self.references.get_mut(&kind).unwrap()[at];
+                if one["state"] == "future" {
+                    return wrong("state", "Start it first");
+                }
+                (one["state"], one["completeDate"]) = (json!("closed"), json!("2027-01-18"));
+                let one = one.clone();
+                // This leaves no trace on the work items.
+                let shown = super::sprint(id.parse().unwrap(), "closed");
+                for item in &mut self.items {
+                    swap_value(&mut item["fields"][SPRINT], id, Some(&shown));
+                }
+                return (200, one);
+            }
+            (Method::Delete, []) if kind == RefKind::Sprint => {
+                self.swap_in_items(SPRINT, id, None, false);
+            }
+            (Method::Delete, []) if kind == RefKind::Component => {
+                let to = query.get("moveIssuesTo");
+                let to = to.map(|to| other(self, &json!(to.parse::<u64>().unwrap())));
+                self.swap_in_items("components", id, to.as_ref(), false);
+            }
+            (Method::Put, []) if body["moveUnfixedIssuesTo"].is_string() => {
+                let to = body["moveUnfixedIssuesTo"].as_str().unwrap();
+                let to = to.rsplit('/').next().unwrap().parse::<u64>().unwrap();
+                let to = other(self, &json!(to));
+                self.swap_in_items("fixVersions", id, Some(&to), true);
+            }
+            (Method::Post, ["removeAndSwap"]) => {
+                for (field, name) in [
+                    ("fixVersions", "moveFixIssuesTo"),
+                    ("versions", "moveAffectedIssuesTo"),
+                ] {
+                    let to = Some(&body[name]).filter(|to| !to.is_null());
+                    let to = to.map(|to| other(self, to));
+                    self.swap_in_items(field, id, to.as_ref(), false);
+                }
+                self.references.get_mut(&kind).unwrap().remove(at);
+                return (204, Value::Null);
+            }
+            _ => {}
         }
         let all = self.references.get_mut(&kind).unwrap();
         match (method, rest) {
@@ -254,10 +361,15 @@ impl State {
             }
             (Method::Put, []) => {
                 if kind == RefKind::Sprint {
+                    if body["state"] == "active" && body["startDate"].is_null() {
+                        return wrong("startDate", "Give it a start date");
+                    }
                     // Everything that isn't sent goes away.
                     all[at] = json!({"id": all[at]["id"]});
                 }
-                put(&mut all[at], body);
+                let mut body = body.clone();
+                body.as_object_mut().unwrap().remove("moveUnfixedIssuesTo");
+                put(&mut all[at], &body);
                 if kind == RefKind::Component {
                     lead(&mut all[at]);
                 }

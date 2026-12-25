@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 13;
+const LAYOUT: i64 = 14;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -171,6 +171,9 @@ const LAYOUT_13: &str = "
         DELETE FROM log_state WHERE item = old.id;
         DELETE FROM log_wanted WHERE item = old.id;
     END;";
+
+/// Whether someone filled in something else since an earlier try to make a sprint or a version.
+const LAYOUT_14: &str = "ALTER TABLE unfinished ADD COLUMN refill INTEGER NOT NULL DEFAULT 0;";
 
 /// Jira's order of references.
 const IN_ORDER: &str = "position, id";
@@ -353,6 +356,9 @@ impl Store {
             }
             if found < 13 {
                 change.execute_batch(LAYOUT_13)?;
+            }
+            if found < 14 {
+                change.execute_batch(LAYOUT_14)?;
             }
             // Last, because it needs all tables.
             if found < 2 {

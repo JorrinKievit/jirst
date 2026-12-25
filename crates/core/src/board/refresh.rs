@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::PoisonError,
+    sync::{PoisonError, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -549,7 +549,7 @@ impl Syncer {
                 && open != Some(id)
         });
         for board in all.into_iter().take(BOARDS_PER_ROUND) {
-            if self.boards.someone_waits() {
+            if self.boards.someone_waits() || self.new_edit.load(Ordering::Relaxed) {
                 break;
             }
             let error = or_stop(self.refresh_board(&board.id))?;

@@ -626,6 +626,7 @@ impl Store {
             ("edit", &["key", "change", "state"][..]),
             ("draft", &["body"]),
             ("setting", &["name", "value"]),
+            ("unfinished", &["change", "open", "stuck"]),
         ] {
             let set = columns.iter().map(|it| format!("{it} = {}", real_one(it)));
             let set: Vec<String> = set.collect();

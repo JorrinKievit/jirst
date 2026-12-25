@@ -145,7 +145,9 @@ pub struct Syncer {
     events: async_channel::Sender<SyncEvent>,
     stop: Arc<AtomicBool>,
     /// There is an edit that sync hasn't looked at.
-    new_edit: Arc<AtomicBool>,
+    pub(crate) new_edit: Arc<AtomicBool>,
+    /// For the changes to a site that stopped halfway. `None` in tests that don't have any.
+    pub(crate) changes: Option<Ask>,
     /// The edits that an earlier sync left halfway wait again.
     edits_released: bool,
     search_ready: bool,
@@ -244,6 +246,7 @@ impl Syncer {
             events,
             stop: Arc::default(),
             new_edit: Arc::default(),
+            changes: None,
             edits_released: false,
             search_ready: false,
             ids_due: Instant::now(),
@@ -284,6 +287,7 @@ impl Syncer {
         self.prepare_search()?;
         self.boards.start_round();
         self.send_some_edits(Utc::now())?;
+        let unfinished = or_stop(self.go_through_unfinished())?;
         if self.store.setting(FIRST_COPY_DONE)?.is_none() {
             self.first_copy(Utc::now)?;
             self.ids_due = Instant::now() + IDS_EVERY;
@@ -345,7 +349,7 @@ impl Syncer {
         if std::mem::take(&mut self.boards.last) {
             self.visit_board()?;
         }
-        failed.map_or(Ok(()), Err)
+        failed.or(unfinished).map_or(Ok(()), Err)
     }
 
     /// Has search find what an older Jirst stored. In parts, so others can write in between.
@@ -385,6 +389,8 @@ impl Syncer {
     pub(crate) fn between_rounds(&mut self) -> Result<(), SyncError> {
         self.keep_learned()?;
         self.send_some_edits(Utc::now())?;
+        // Its version can be on all work items now.
+        self.go_through_unfinished()?;
         self.fetch_transitions()?;
         self.fetch_history()
     }
@@ -942,8 +948,9 @@ impl SyncHandle {
         );
         // Without it nothing but work items can be changed, and everything else works.
         if let Ok(store) = syncer.store.again() {
-            ask.changing.home = Some(Home::new(store, &syncer.events, &commands));
+            ask.changing.home = Some(Home::new(store, &syncer.events, &commands, &new_edit));
         }
+        syncer.changes = Some(ask.for_sync(&stop));
         let thread = std::thread::spawn(move || run(syncer, receiver));
         SyncHandle {
             commands,

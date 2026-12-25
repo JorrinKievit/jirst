@@ -124,6 +124,12 @@ pub trait Questions: Send + Sync {
         Err(ChangeError::Offline)
     }
 
+    /// Takes a row of [`Store::unfinished`](crate::store::Store::unfinished) further that waits for
+    /// the person: "Try again" and "Release anyway".
+    fn go_on(&self, _unfinished: i64) -> Result<Option<String>, ChangeError> {
+        Err(ChangeError::Offline)
+    }
+
     /// The web links that Jira has. The store has the waiting ones too.
     fn web_links(&self, _item: u64) -> Result<Vec<WebLink>, ApiError> {
         Err(ApiError::Offline)
@@ -823,6 +829,10 @@ impl Questions for Ask {
 
     fn change(&self, change: &SiteChange) -> Result<Option<String>, ChangeError> {
         self.change_site(change)
+    }
+
+    fn go_on(&self, unfinished: i64) -> Result<Option<String>, ChangeError> {
+        self.go_on_with(unfinished)
     }
 
     fn web_links(&self, item: u64) -> Result<Vec<WebLink>, ApiError> {

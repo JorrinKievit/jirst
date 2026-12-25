@@ -1,3 +1,5 @@
+mod steps;
+
 use std::sync::mpsc;
 
 use async_channel::Receiver;
@@ -68,7 +70,8 @@ fn setup() -> Setup {
     let mut syncer = Syncer::new(fake.client(), store(), account.clone(), sender.clone());
     // All share one client, as in the app.
     let mut ask = Ask::new(syncer.client.clone(), &account);
-    ask.changing.home = Some(Home::new(store(), &sender, &commands));
+    ask.changing.home = Some(Home::new(store(), &sender, &commands, &syncer.new_edit));
+    syncer.changes = Some(ask.for_sync(&Arc::default()));
     syncer.refresh_references().unwrap();
     let mut app = store();
     app.save_references(&syncer.client.sprints_of("3", "active,future").unwrap())
@@ -767,7 +770,7 @@ fn what_was_maybe_made_goes_away() {
     // Sync leaves it alone.
     let rows = s.app.unfinished().unwrap();
     assert!(rows.len() == 1 && rows[0].change == new_sprint("Sprint 16"));
-    assert_eq!(rows[0].before, ["11", "12", "13", "14", "15"]);
+    assert_eq!(rows[0].before, ["", "11", "12", "13", "14", "15"]);
     s.time_goes_by(TimeDelta::minutes(61));
     s.change(new_board("Second")).unwrap();
     assert!(s.app.unfinished().unwrap().is_empty());

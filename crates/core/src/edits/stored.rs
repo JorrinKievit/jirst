@@ -100,7 +100,9 @@ impl Store {
     /// Several changes, all or none, also of many work items. A step that waits for one with
     /// nothing left to do doesn't wait.
     pub fn add_chain(&mut self, steps: Vec<Step>, now: DateTime<Utc>) -> Result<(), EditError> {
-        self.add_steps(steps, &[], now)
+        let saving = self.change()?;
+        add_steps(&saving, steps, now)?;
+        Ok(saving.commit()?)
     }
 
     /// The change that someone wrote in these places, which are empty after it. Both or neither.
@@ -117,44 +119,11 @@ impl Store {
             change,
             after,
         };
-        self.add_steps(vec![step], places, now)
-    }
-
-    fn add_steps(
-        &mut self,
-        steps: Vec<Step>,
-        places: &[&str],
-        now: DateTime<Utc>,
-    ) -> Result<(), EditError> {
         let saving = self.change()?;
-        let mut ids: Vec<Option<i64>> = Vec::with_capacity(steps.len());
-        let mut items = Vec::new();
-        let mut rich = HashSet::new();
-        for step in steps {
-            let mut after = Vec::new();
-            for at in step.after {
-                after.extend(*ids.get(at).ok_or(StoreError::Damaged)?);
-            }
-            if !items.contains(&step.item) {
-                items.push(step.item);
-            }
-            if step.change.is_rich() {
-                rich.insert(step.item);
-            }
-            ids.push(add(&saving, step.item, step.change, now, &after)?);
-        }
-        for item in &items {
-            files::follow_pictures(&saving, *item, rich.contains(item))?;
-            refresh_facts(&saving, *item)?;
-            for place in places {
-                let sql = "DELETE FROM draft WHERE item = ?1 AND place = ?2";
-                saving.execute(sql, params![*item as i64, place])?;
-            }
-        }
-        for item in items {
-            if is_in_circle(&saving, item)? {
-                return Err(EditError::Circle);
-            }
+        add_steps(&saving, vec![step], now)?;
+        for place in places {
+            let sql = "DELETE FROM draft WHERE item = ?1 AND place = ?2";
+            saving.execute(sql, params![item as i64, place])?;
         }
         Ok(saving.commit()?)
     }
@@ -627,6 +596,40 @@ impl Store {
         saving.commit()?;
         Ok(Some(result))
     }
+}
+
+/// Several changes, as part of something larger that is saved.
+pub(crate) fn add_steps(
+    saving: &Transaction,
+    steps: Vec<Step>,
+    now: DateTime<Utc>,
+) -> Result<(), EditError> {
+    let mut ids: Vec<Option<i64>> = Vec::with_capacity(steps.len());
+    let mut items = Vec::new();
+    let mut rich = HashSet::new();
+    for step in steps {
+        let mut after = Vec::new();
+        for at in step.after {
+            after.extend(*ids.get(at).ok_or(StoreError::Damaged)?);
+        }
+        if !items.contains(&step.item) {
+            items.push(step.item);
+        }
+        if step.change.is_rich() {
+            rich.insert(step.item);
+        }
+        ids.push(add(saving, step.item, step.change, now, &after)?);
+    }
+    for item in &items {
+        files::follow_pictures(saving, *item, rich.contains(item))?;
+        refresh_facts(saving, *item)?;
+    }
+    for item in items {
+        if is_in_circle(saving, item)? {
+            return Err(EditError::Circle);
+        }
+    }
+    Ok(())
 }
 
 /// A work item from Jira with its pending edits.

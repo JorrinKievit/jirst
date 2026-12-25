@@ -24,7 +24,7 @@ pub use create::{NOT_IN_JIRA, NewItem, is_new, new_id, new_key};
 pub use fields::open_sprint;
 pub use files::{FileFrom, bring_along, new_mark, without_waiting};
 pub(crate) use files::{UPLOAD_LIMIT, Upload};
-pub(crate) use stored::{all_edits, edits_of, with_edits};
+pub(crate) use stored::{add_steps, all_edits, edits_of, with_edits};
 pub use time::entry_words;
 
 /// What the id of a comment, a link, a file or logged time starts with while Jira doesn't have it.

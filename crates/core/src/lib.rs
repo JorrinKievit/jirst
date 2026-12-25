@@ -27,6 +27,7 @@ pub mod session;
 pub mod site;
 pub mod site_changes;
 pub mod spans;
+pub mod sprints;
 pub mod store;
 pub mod summary;
 pub mod sync;

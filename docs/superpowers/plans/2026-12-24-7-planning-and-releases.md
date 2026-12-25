@@ -53,6 +53,8 @@ Measured on the test site on 2026-12-24.
 - An empty name, a start after the end, and starting without dates come back under `errors`, by the name of the field. A date that can't be read comes under `errorMessages`. Jira takes spaces around a name away.
 - `PUT` for an active sprint needs both dates.
 - A sprint shows on every board whose filter finds one of its work items.
+- With a sprint on two boards, `/board/{id}/sprint/{sprint}/issue` gives only the work items that the filter of that board finds, and `/rest/agile/1.0/sprint/{id}/issue` gives all of them. Closing it closes it on both. So completing moves work from outside the board's filter only when it is in `open`, and the dialog has to say how much there is (B51).
+- A closed sprint is `closed` in `bulkfetch` right after the answer to closing.
 - The work items of a sprint come from `/rest/software/1.0/board/{id}/sprint/{sprint}/issue`. A work item that was just made in a sprint can be missing there for one to two seconds. One that moved to the sprint, or got another status, is right at once, and so is `bulkfetch`. The same address under `/rest/agile/1.0` stops on 30 January 2027, and so do the lists of a board, its backlog and its epics there.
 
 **Moving work items**
@@ -87,7 +89,7 @@ Measured on the test site on 2026-12-24.
 - Components: create, change and delete worked in company-managed and team-managed spaces, also with only `ADMINISTER`. Deleting with `moveIssuesTo` changes `updated` of the work items.
 - Making a component needs `project` with the key of the space. The id gives 404, and only `projectId` 400.
 - `leadAccountId: null` does nothing, and an empty one removes the lead of a component.
-- `GET /rest/api/3/project/{key}/features` says which tabs a space has, such as `jsw.classic.releases`, `jsw.agility.releases` and `jsw.classic.components`. `PUT /project/{key}/features/{feature}` turns one on. In BFIB the releases are off.
+- `GET /rest/api/3/project/{key}/features` says which tabs a space has, such as `jsw.classic.releases`, `jsw.agility.releases` and `jsw.classic.components`. `PUT /project/{key}/features/{feature}` turns one on. In BFIB the releases are off, and there the form of a work item has no `fixVersions` and no `components`.
 
 ## Different from Jira
 
@@ -199,7 +201,7 @@ pub enum ChangeError { Refused { reason: String, fields: Vec<(String, String)> }
     EditsFirst { items: Vec<u64> } /* their edits were refused, are in conflict, or haven't gone after 30 seconds */,
     Unsure { again_at: DateTime<Utc> }, Offline, SlowDown { until: DateTime<Utc> }, SignIn, Store(StoreError) }
 trait Questions { fn change(&self, change: &SiteChange) -> Result<Option<String>, ChangeError>; }      // the id of what was made. In the trait, so tests of the app can answer it
-impl Ask { pub fn go_on(&self, unfinished: i64) -> Result<Option<String>, ChangeError>; }                // "Try again" and "Release anyway"
+trait Questions { fn go_on(&self, unfinished: i64) -> Result<Option<String>, ChangeError>; }             // "Try again" and "Release anyway"
 impl Store { pub fn remove_reference(&mut self, kind: RefKind, id: &str) -> Result<(), StoreError>;
     pub fn unfinished(&self) -> Result<Vec<Unfinished>, StoreError>; pub fn drop_unfinished(&mut self, id: i64) -> Result<(), StoreError>;
     pub fn features(&self, space: &str) -> Result<Features, StoreError>;
@@ -213,9 +215,10 @@ pub struct Features(BTreeSet<String>);  impl Features { pub fn on(&self, name: &
 pub struct May { /* as before */ pub sprints: bool, pub versions: bool, pub delete_versions: bool, pub components: bool, pub share: bool }
 
 // sprints.rs
-pub fn next_name(last: Option<&str>, space: &str) -> String;                     // "Quotes 12" gives "Quotes 13", "Quotes" gives "Quotes 2", none gives "ABC Sprint 1"
-pub fn suggest(last: Option<&SprintForm>, now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>);     // now, and the length of the last one or two weeks
+pub fn next_name(last: Option<&str>, taken: &[&str], space: &str) -> String;     // "Quotes 12" gives "Quotes 13", "Quotes" gives "Quotes 2", none gives "ABC Sprint 1". Skips the taken ones
+pub fn suggest(last: Option<&SprintForm>, now: DateTime<Utc>, zone: Tz) -> (DateTime<Utc>, DateTime<Utc>);     // now, and the length of the last one or two weeks
 pub fn length(weeks: u8, start: DateTime<Utc>, zone: Tz) -> DateTime<Utc>;       // the same time of day, also over a clock change
+pub fn last_column(columns: &[Column]) -> &[String];                             // the statuses that count as done, for `last`
 ```
 
 **Edits first.** `CompleteSprint`, `Release`, `ReleaseFinished`, `DeleteSprint`, `DeleteVersion` and `DeleteComponent` depend on work items that can still have edits waiting here. So `change` first asks sync to send, and waits until no edit is left on work items that are in that sprint, version or component, or on their way in or out. For `ReleaseFinished` those are its `items`. A new work item gets its real id while `change` waits, so `CompleteSprint` and `ReleaseFinished` write their row before the wait, and `unfinished` takes part in `real_id_takes_over`. An edit that Jira refused or that is in conflict doesn't go by itself: then nothing is sent and `EditsFirst` names the work items. A new row goes away. One that was already there goes back to what it was, with real ids where those came in, because the sprint can be closed or the version made by then.
@@ -250,7 +253,7 @@ pub fn length(weeks: u8, start: DateTime<Utc>, zone: Tz) -> DateTime<Utc>;      
 
   What B47 and B61 have to know: `SiteChange` doesn't have the six changes and `OpenWork` of B47 yet. A list with a role or `Hidden` in it is never sent, and changing one gives a reason, until B61 builds roles. `Client::after_change` stores a change and raises the count, and `Client::unless_changed` stores a list that was fetched. After a change sync looks at the open board at once. A row of `create_written_down` goes away only when everything after it worked too. For B50 and B51: sync doesn't store the order of future sprints, so a colleague's new order comes only with the sprints in the settings of a board.
 
-- [ ] **Step 4: Write the failing tests for changes that wait for edits** (B47)
+- [x] **Step 4: Write the failing tests for changes that wait for edits** (B47)
 
 | Test | Asserts |
 |---|---|
@@ -264,13 +267,13 @@ pub fn length(weeks: u8, start: DateTime<Utc>, zone: Tz) -> DateTime<Utc>;      
 | `release_finished` | written down, then the version, then one edit per work item, and `change` gives the version's id. Sync releases it in the round in which the last edit arrived, also after a restart. A refused edit gives `EditsRefused`: "Release anyway" is `go_on`, "Leave unreleased" is `drop_unfinished` |
 | `open_sub_tasks` | a finished work item of this sprint with a sub-task that isn't in the last column refuses with its key, before anything is changed |
 
-- [ ] **Step 5: Write the failing tests for names and dates:** `next_names` with `Sprint 9`, `Sprint 09`, `2026-W52`, a name without a number and one that is taken; `suggested_dates` after a sprint of 14 days, of 10 days, and none; `two_weeks_over_a_clock_change`.
+- [x] **Step 5: Write the failing tests for names and dates:** `next_names` with `Sprint 9`, `Sprint 09`, `2026-W52`, a name without a number and one that is taken; `suggested_dates` after a sprint of 14 days, of 10 days, and none; `two_weeks_over_a_clock_change`.
 
-- [ ] **Step 6: Implement.** `CompleteSprint` and `ReleaseFinished` use the table `unfinished` too, and it goes into `real_id_takes_over`.
+- [x] **Step 6: Implement.** `CompleteSprint` and `ReleaseFinished` use the table `unfinished` too, and it goes into `real_id_takes_over`. They are in `site_changes/steps.rs`. Sync has a copy of `Ask` for this. One lock covers all changes in steps, so while a dialog waits for one, sync leaves the other rows for its next round. `made` and `before` in a row are empty until the first try to make something, so nobody waits two minutes for something that was never asked. When sync finds a sprint or version that an earlier try made, it leaves it as it is, because a colleague can have changed it. Only when someone filled in something else the second time does it get that, and never an empty field. The column `refill` of `unfinished` remembers that until Jira has it.
 
-- [ ] **Step 7: Try it on the test site** with an example `change_site.rs`: every change once in BFIA and BFIB, completing with the process killed after closing and once with only the connection gone, and a sprint made while the connection drops. Write what is new under "What Jira really does".
+- [x] **Step 7: Try it on the test site** with the example `complete_sprints.rs`: completing in BFIA and BFIB with Jirst stopped right after closing, and with the connection cut after closing and after making a sprint, by a proxy in the example. Releasing, deleting and moving open work in BFIA. Stopping is done by closing sync and the store in the same process. The real kill is in task 6, step 3.
 
-- [ ] **Step 8: Run all tests. Commit:** `feat: complete sprints and release versions`.
+- [x] **Step 8: Run all tests. Commit:** `feat: complete sprints and release versions`.
 
 ---
 

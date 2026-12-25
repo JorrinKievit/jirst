@@ -15,6 +15,14 @@ pub struct SprintForm {
     pub end: Option<DateTime<Utc>>,
 }
 
+/// Where the open work of a completed sprint goes.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub enum OpenWork {
+    Backlog,
+    Sprint(u64),
+    New(SprintForm),
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct VersionForm {
     pub name: String,
