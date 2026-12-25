@@ -93,9 +93,9 @@ This block does the core first: steps 1 and 2.
 
 ```rust
 // board.rs
-/// What the board's filter finds, before the sub-filter, the backlog and hiding, in its own order. Err: Jira has to answer first.
-/// The same as `items_of` of plan 20, except that it says when Jira has to answer. Keep one: this form, under the name that is there first.
-pub fn found(settings: &BoardSettings, index: &Index, names: &Names, answers: &Answers, now: DateTime<Utc>) -> Result<Vec<u64>, NotLocal>;
+/// What the board's filter finds, before the sub-filter, the backlog and hiding, in its own order, with the ones that aren't copied last. Err: Jira has to answer first, or refused: look in `answers`.
+/// Plan 20 uses it too, as `reports::items_of`.
+pub fn items_of(settings: &BoardSettings, index: &Index, names: &Names, answers: &Answers, now: DateTime<Utc>) -> Result<Vec<u64>, NotLocal>;
 
 // rows.rs
 #[derive(Serialize, Deserialize, Clone)] #[serde(default)]                       // its Default has `nested` on
@@ -107,7 +107,8 @@ pub enum Row { Group { id: String, name: Arc<str>, value: Option<Named>, count: 
 pub struct Rows { pub rows: Vec<Row>, pub total: usize /* each work item once, without muted ones */, pub done_hidden: usize }
 /// `items` is everything in scope, `matches` what the filter leaves. None: no filter.
 pub fn rows(items: &[u64], matches: Option<&HashSet<u64>>, view: &RowsView, lone_last: bool, index: &Index, names: &Names) -> Rows;
-pub fn closing(row: &Row, under: Option<&str>) -> String;                        // what goes in `closed` for this row
+pub fn closing(row: &Row, under: Option<&str>) -> String;                        // what goes in `closed` for this row. `under`: the id of the group it is in
+pub struct Column { pub field: String, pub width: Option<f32> }
 
 // spans.rs
 pub enum From { Own, Sprint, Version, Children }
@@ -119,8 +120,6 @@ pub fn sprint_days(sprints: &[Sprint], zone: Tz) -> HashMap<u64, (NaiveDate, Nai
 pub fn start_field(fields: &[Reference]) -> Option<String>;                      // by type and English name. Two of them: the one with the lowest id
 pub enum Grip { Whole, Start, End }                                              // where a bar or an entry is held
 
-pub struct Column { pub field: String, pub width: Option<f32> }
-
 // where plan 7 keeps `Features`
 impl Features { pub fn off(&self, names: &[&str]) -> bool; }                     // Jira said DISABLED for one of these. So it also keeps those names. A tab of this part shows unless it is off
 // app screens.rs
@@ -131,7 +130,7 @@ pub struct Tab { /* as before, but both functions take `Option<&BoardSettings>`:
 pub const READY: bool = false;                                                   // its tab is there once this is true
 ```
 
-- [ ] **Step 1: Write the failing core tests**
+- [x] **Step 1: Write the failing core tests**
 
 | Test | Asserts |
 |---|---|
@@ -153,18 +152,29 @@ pub const READY: bool = false;                                                  
 | `start_date_field` | found as "Startdatum" with `untranslatedName` "Start date"; `Target start` isn't it; two of them give the lowest id; missing gives `None` |
 | `tabs_from_jira` | each name under "What Jira really does"; `DISABLED` hides; a missing name, 400, 403 and 404 show; asked for when plan 7 asks for them |
 
-- [ ] **Step 2: Implement.** `found` is the part that `build` starts with now; `build` calls it. `make_site` gives epics start and due dates, two in three children too, six sprints and four versions with dates, and 300 "blocks" links.
+- [x] **Step 2: Implement.** `items_of` is the part that `build` starts with now; `build` calls it. `make_site` gives epics start and due dates, two in three children too, six sprints and four versions with dates, and 300 "blocks" links.
 
-- [ ] **Step 3: Write the failing screen tests**
+- [x] **Step 3: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
 | `tabs_of_a_board` | with `READY` overridden in the test: Summary, Board, Backlog, Timeline, Calendar, List, Reports, Releases, Components, without the ones that are off or not built; Alt+left goes back to the last one |
 | `opens_where_you_were` | per space the tab you used last, also after a restart |
 
-- [ ] **Step 4: Build the tabs.** This task adds all four to the list of tabs, with an empty view behind each and `READY` false. Later blocks fill in their own file and turn it on, so they don't touch each other's. Until the list is there, a business space keeps opening the browser.
+- [x] **Step 4: Build the tabs.** This task adds all four to the list of tabs, with an empty view behind each and `READY` false. Later blocks fill in their own file and turn it on, so they don't touch each other's. Until the list is there, a business space keeps opening the browser.
+
+  What later blocks have to know:
+  - Set `READY` in your own file of `crates/app/src/space/`, give its view what it needs in `make` of `screens.rs`, and the tab, the palette and "Back" follow. Tests turn all of them on with `space::tests::ALL_READY`.
+  - `Shell::go` with a screen without a `board` shows the tabs of the space itself. On the test site, a business space has no board in Jira's list, so it has no row in the sidebar that can be clicked, only its name. B202 makes that name open the list, in `shell.rs` and `palette.rs`.
+  - A board outside a space has only the timeline, because the others show a space.
+  - Clicking a board opens the tab that was used last in its space, also when that was above another board.
+  - In a flat list, `hide_done` also hides a finished parent of open work, because nothing is below it there.
+  - `Rest` holds everything without a parent that is below the highest level in scope. So without epics there is no `Rest`.
+  - Grouped or sorted by sprint, a work item counts for the sprint it is in now, as `spans` does, and not for the closed ones before it.
 
 - [ ] **Step 5: Run all tests. Commit:** `feat: rows, dates and tabs of a space`.
+
+  Measured on 2026-12-25 with 10,000 work items in a release build, while other blocks were building: `spans` 11 ms, `rows` 29 ms grouped by label and sorted by date. That doesn't show the 20 ms for `rows`. In the same run `big_board_in_time`, which has the same target, took 95 ms. Run `ten_thousand_rows_in_time` again at the end of the part, when the computer is quiet.
 
 ---
 
@@ -219,7 +229,7 @@ Skills: `emil-design-foundations`, `emil-typography`, `emil-color`, `emil-unslop
 
 ### Task 3: List (B202)
 
-**Files:** Create `crates/app/src/space/{list,views}.rs`. Modify `crates/app/src/all_work/{table,cell}.rs`, `crates/app/src/{all_work,create}.rs`
+**Files:** Create `crates/app/src/space/views.rs`. Fill in `crates/app/src/space/list.rs`. Modify `crates/app/src/all_work/{table,cell}.rs`, `crates/app/src/{all_work,create,shell,palette}.rs`
 
 **Interfaces:**
 - Consumes: `WorkTable`, `FilterPanel` and `Basic` of [plan 8](2026-12-24-8-search-and-filters.md), `rows`, `Shell::create`, `Start`, `Shell::edit`, `Change::{Field, Rank}`, `entries()`.

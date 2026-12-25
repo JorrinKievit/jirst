@@ -48,18 +48,13 @@ impl Render for MadeUp {
     }
 }
 
-const BOARD: Tab = Tab {
-    name: "Board",
-    shown: |_, _| true,
-    screen: |board, _| Screen::Board(board.id.clone()),
-};
 /// Only for a board that counts an estimate.
 const WITH_ESTIMATE: &[Tab] = &[
     BOARD,
     Tab {
         name: "Made Up",
-        shown: |board, _| board.estimate.is_some(),
-        screen: |board, space| Screen::MadeUp(format!("{} in {space}", board.id)),
+        shown: |board, _| board.is_some_and(|board| board.estimate.is_some()),
+        screen: |board, space| Screen::MadeUp(format!("{} in {space}", board.unwrap().id)),
     },
 ];
 /// Only when the space has turned it on.
@@ -170,7 +165,7 @@ fn features_decide() {
     store.save_board(&settings("10"), &[]).unwrap();
     let mut names = |on: &[&str], space| {
         store.set_features("1", on).unwrap();
-        let tabs = shown(&store, WITH_FEATURE, "10", space).unwrap();
+        let tabs = shown(&store, WITH_FEATURE, Some("10"), space).unwrap();
         tabs.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
     };
     let on: &[&str] = &["jsw.classic.releases"];

@@ -502,7 +502,8 @@ impl Shell {
         self.chosen_spaces.as_deref()
     }
 
-    /// Opens a board here, or in the browser when Jirst can't show it.
+    /// Opens a board here on the tab that was used last in its space, or in the browser when Jirst
+    /// can't show it.
     pub fn open_board(&mut self, board_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(board) = self.board(board_id) else {
             return;
@@ -511,7 +512,7 @@ impl Shell {
             cx.open_url(&board_url(&self.session.credentials.site, board_id));
             return;
         }
-        self.go(Screen::Board(board_id.into()), window, cx);
+        self.go(self.last_tab(board_id), window, cx);
     }
 
     /// Puts a board in front of the recent ones.
@@ -841,6 +842,12 @@ impl Shell {
         self.boards.iter().find(|board| board.id == id)
     }
 
+    /// A space that is in the local copy.
+    pub(crate) fn space(&self, id: &str) -> Option<&Reference> {
+        let mut spaces = self.spaces.iter();
+        spaces.find(|space| space.id == id && self.is_copied(id))
+    }
+
     /// Reads spaces and boards from the local copy.
     fn load(&mut self) {
         if let Err(error) = self.try_load() {
@@ -882,10 +889,8 @@ impl Shell {
                 }
             })
             .collect();
-        if self
-            .current_board()
-            .is_some_and(|id| self.board(id).is_none())
-        {
+        let here = self.screens.here.as_ref();
+        if here.is_some_and(|here| !self.is_there(here)) {
             self.screens.here = None;
         }
         self.rows = self.make_rows();
@@ -1324,7 +1329,9 @@ impl Shell {
         let board = self.current_board().and_then(|id| self.board(id));
         let area = v_flex().size_full().bg(roles.page);
         let entry = self.screens.entry().map(|it| it.name.into());
-        let title = board.map(|it| it.name.clone()).or(entry);
+        let space = self.current_space().and_then(|id| self.space(id));
+        let space = space.map(|it| it.name.clone().into());
+        let title = board.map(|it| it.name.clone()).or(entry).or(space);
         let area = area.child(self.header(title, cx)).children(self.tabs(cx));
         let view = self.screens.view();
         let view = view.or_else(|| board.map(|_| self.board_area.clone().into()));

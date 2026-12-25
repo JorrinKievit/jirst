@@ -465,9 +465,11 @@ fn real_id_takes_over() {
     store.set_board_view("7", &view).unwrap();
     // Of a later part, which keeps ids in settings of its own.
     let widths = json!({"open": id, "key": new_key(id)});
-    store
-        .set_setting(&format!("app.list.{id}"), &widths.to_string())
-        .unwrap();
+    for name in ["app.list", "app.timeline", "app.views.list"] {
+        store
+            .set_setting(&format!("{name}.{id}"), &widths.to_string())
+            .unwrap();
+    }
     let moves = [Transition::of(&transition("12", "2", true)).unwrap()];
     store.save_transitions(id, "1", &moves).unwrap();
     let web = json!({"id": 5, "object": {"url": "https://example.com", "title": "A"}});
@@ -523,6 +525,11 @@ fn real_id_takes_over() {
     assert_eq!(store.viewed().unwrap()[0].0, Viewed::Item(real));
     let view = store.board_view("7").unwrap();
     assert!(view.collapsed_lanes.contains(&format!("epic:{real}")));
+    for name in ["app.list", "app.timeline", "app.views.list"] {
+        let widths = json!({"open": real, "key": key}).to_string();
+        let setting = store.setting(&format!("{name}.{real}")).unwrap();
+        assert_eq!(setting, Some(widths));
+    }
     assert_eq!(s.new_shown(story).fields["parent"]["id"], real.to_string());
     assert_eq!(s.new_shown(story).fields["parent"]["key"], *key);
     assert_eq!(s.shown(3).fields["parent"]["id"], real.to_string());

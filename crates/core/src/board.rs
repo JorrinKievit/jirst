@@ -12,11 +12,12 @@ use std::{
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
 use crate::{
     edits::Transition,
-    facts::{Basics, Fact, Facts, Index, Named},
-    jql::{Bound, Names, WorkType, parse},
+    facts::{Basics, Fact, Facts, Index, Named, time},
+    jql::{Bound, Names, NotLocal, WorkType, parse},
 };
 
 use face::Faces;
@@ -84,6 +85,27 @@ pub struct Sprint {
     /// When someone closed it.
     #[serde(default)]
     pub completed: Option<DateTime<Utc>>,
+}
+
+impl Sprint {
+    /// `json` is from the list of a board or from a work item.
+    pub(crate) fn of(id: &str, name: &str, json: &Value) -> Option<Sprint> {
+        let at = |name: &str| time(json[name].as_str()?);
+        let board = json["originBoardId"].as_u64();
+        Some(Sprint {
+            id: id.parse().ok()?,
+            name: name.into(),
+            goal: json["goal"]
+                .as_str()
+                .filter(|goal| !goal.trim().is_empty())
+                .map(String::from),
+            end: at("endDate"),
+            active: json["state"] == "active",
+            start: at("startDate"),
+            board: board.or(json["boardId"].as_u64()).unwrap_or_default(),
+            completed: at("completeDate"),
+        })
+    }
 }
 
 fn yes() -> bool {
@@ -583,6 +605,44 @@ struct Queries<'a> {
 }
 
 impl<'a> Queries<'a> {
+    fn new(
+        index: &'a Index,
+        names: &'a Names,
+        answers: &'a Answers,
+        now: DateTime<Utc>,
+    ) -> Queries<'a> {
+        Queries {
+            index,
+            names,
+            answers,
+            now,
+            notes: Vec::new(),
+            asks: Vec::new(),
+            not_copied: HashSet::new(),
+            custom_fields: HashSet::new(),
+        }
+    }
+
+    /// What the filter of the board finds, in its order. `None` while there is no answer.
+    fn filter(&mut self, settings: &BoardSettings, is_ranked: bool) -> Option<Vec<&'a Facts>> {
+        let index = self.index;
+        Some(match self.run("", settings.filter.as_deref())? {
+            Found::Here(bound) => {
+                let mut found = index.iter().filter(|item| bound.matches(item)).collect();
+                bound.sort(&mut found, index);
+                found
+            }
+            Found::AtJira(ids, _) => {
+                let mut found = ids.iter().filter_map(|id| index.item(*id)).collect();
+                if is_ranked {
+                    // Someone can have moved cards since Jira answered.
+                    Bound::by_rank(&settings.rank_field, self.names).sort(&mut found, index);
+                }
+                found
+            }
+        })
+    }
+
     /// `None` while there is no answer. `ask` is what Jira's answer is stored under.
     fn run(&mut self, ask: &str, jql: Option<&str>) -> Option<Found<'a>> {
         let bound = jql.and_then(|jql| parse(jql).ok());
@@ -753,6 +813,33 @@ pub fn targets(
     statuses.map(|it| (it.clone(), target(it))).collect()
 }
 
+/// What the board's filter finds, before the sub-filter, the backlog and hiding, in its own order.
+/// The ones that aren't in the local copy come last.
+/// `Err` when Jira has to answer first, or refused to: then its reason is in `answers`, under "".
+pub fn items_of(
+    settings: &BoardSettings,
+    index: &Index,
+    names: &Names,
+    answers: &Answers,
+    now: DateTime<Utc>,
+) -> Result<Vec<u64>, NotLocal> {
+    let is_ranked = is_ranked(settings, answers, index, names, now);
+    let mut queries = Queries::new(index, names, answers, now);
+    if let Some(found) = queries.filter(settings, is_ranked) {
+        let mut not_copied: Vec<u64> = queries.not_copied.into_iter().collect();
+        not_copied.sort_unstable();
+        let found = found.iter().map(|item| item.id);
+        return Ok(found.chain(not_copied).collect());
+    }
+    let part = queries.notes.into_iter().find_map(|note| match note {
+        Note::NeedsJira { part, .. } => Some(part),
+        _ => None,
+    });
+    Err(NotLocal {
+        part: part.unwrap_or_default(),
+    })
+}
+
 /// Works out what is on a board. Only looks at what it is given, and never asks Jira.
 pub fn build(
     settings: &BoardSettings,
@@ -762,33 +849,9 @@ pub fn build(
     answers: &Answers,
     now: DateTime<Utc>,
 ) -> Board {
-    let mut queries = Queries {
-        index,
-        names,
-        answers,
-        now,
-        notes: Vec::new(),
-        asks: Vec::new(),
-        not_copied: HashSet::new(),
-        custom_fields: HashSet::new(),
-    };
+    let mut queries = Queries::new(index, names, answers, now);
     let is_ranked = is_ranked(settings, answers, index, names, now);
-    let found = match queries.run("", settings.filter.as_deref()) {
-        Some(Found::Here(bound)) => {
-            let mut found = index.iter().filter(|item| bound.matches(item)).collect();
-            bound.sort(&mut found, index);
-            found
-        }
-        Some(Found::AtJira(ids, _)) => {
-            let mut found = ids.iter().filter_map(|id| index.item(*id)).collect();
-            if is_ranked {
-                // Someone can have moved cards since Jira answered.
-                Bound::by_rank(&settings.rank_field, names).sort(&mut found, index);
-            }
-            found
-        }
-        None => Vec::new(),
-    };
+    let found = queries.filter(settings, is_ranked).unwrap_or_default();
     let mut reader = Reader::new(settings, view, index, names, &mut queries);
     let seen: Vec<Seen> = found.iter().filter_map(|item| reader.read(item)).collect();
     let mut spaces: Vec<String> = reader.spaces.iter().map(|id| id.to_string()).collect();

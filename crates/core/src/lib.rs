@@ -11,20 +11,26 @@ pub mod editor;
 pub mod edits;
 pub mod facts;
 pub mod files;
+pub mod format;
 pub mod forms;
 pub mod history;
 pub mod jql;
 pub mod log;
 pub mod model;
+pub mod month;
 pub mod query;
 pub mod rank;
 pub mod reports;
+pub mod rows;
 pub mod search;
 pub mod session;
 pub mod site;
 pub mod site_changes;
+pub mod spans;
 pub mod store;
+pub mod summary;
 pub mod sync;
+pub mod timeline;
 
 #[cfg(test)]
 mod fake_jira;

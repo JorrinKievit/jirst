@@ -416,14 +416,19 @@ impl Client {
         }
     }
 
-    /// The names of what a space has turned on.
+    /// The names of what a space has turned on, and with a `-` in front of what it turned off.
     pub(crate) fn features(&self, space: &str) -> Result<Vec<String>, ApiError> {
         let path = format!("/rest/api/3/project/{space}/features");
         let all = list(&mut self.get(&path, &[])?, "features")?;
-        let on = all.iter().filter(|it| it["state"] == "ENABLED");
-        Ok(on
-            .filter_map(|it| it["feature"].as_str().map(String::from))
-            .collect())
+        let name = |it: &Value| {
+            let name = it["feature"].as_str()?;
+            match it["state"].as_str()? {
+                "ENABLED" => Some(name.to_string()),
+                "DISABLED" => Some(format!("-{name}")),
+                _ => None,
+            }
+        };
+        Ok(all.iter().filter_map(name).collect())
     }
 
     /// Ask for this before fetching lists, so [`unless_changed`](Client::unless_changed) can

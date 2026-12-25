@@ -1,13 +1,15 @@
 //! What all reports share. A report is a function that takes [`About`] and gives numbers.
 
+pub use crate::board::items_of;
+
 use chrono::{DateTime, Utc, Weekday};
 use chrono_tz::Tz;
 
 use crate::{
-    board::{Answer, Answers, BoardSettings},
+    board::BoardSettings,
     edits::fields::{ORIGINAL, REMAINING},
     facts::Index,
-    jql::{Names, parse},
+    jql::Names,
     log::{Logged, Past},
 };
 
@@ -85,29 +87,6 @@ impl Missing {
             not_copied: items.filter(|id| about.index.item(**id).is_none()).count(),
         }
     }
-}
-
-/// The work items in the filter of a board, also those outside its columns, by id. Some may not
-/// be in the local copy. Empty while only Jira can tell and hasn't yet.
-pub fn items_of(
-    settings: &BoardSettings,
-    index: &Index,
-    names: &Names,
-    answers: &Answers,
-    now: DateTime<Utc>,
-) -> Vec<u64> {
-    let query = settings.filter.as_deref().and_then(|jql| parse(jql).ok());
-    let bound = query.and_then(|query| query.bind(names, index, now).ok());
-    let mut ids: Vec<u64> = match (bound, answers.get("")) {
-        (Some(bound), _) => {
-            let found = index.iter().filter(|item| bound.matches(item));
-            found.map(|item| item.id).collect()
-        }
-        (None, Some(Answer::Ids { ids, .. })) => ids.clone(),
-        (None, _) => Vec::new(),
-    };
-    ids.sort_unstable();
-    ids
 }
 
 #[cfg(test)]

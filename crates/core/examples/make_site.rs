@@ -3,6 +3,9 @@
 //! and the others those of one space. Board 1 has 20 closed sprints and an active one. Open it with
 //! the same `JIRST_DIR`.
 //!
+//! Epics and most of their children have a start and due date. So have the sprints, three
+//! of which are still to come, and four versions. 300 pairs of work items have a "blocks" link.
+//!
 //! JIRST_DIR=/some/empty/folder cargo run -p jirst-core --example make_site
 
 use std::{env, error::Error, path::PathBuf, sync::Arc};
@@ -22,6 +25,10 @@ use serde_json::{Value, json};
 const SPACES: u64 = 40;
 const BOARDS: u64 = 200;
 const WORK_ITEMS: u64 = 10_000;
+const LINKS: u64 = 300;
+const VERSIONS: u64 = 4;
+
+const START: &str = "customfield_10015";
 
 /// Names that real sites have and that break layouts. The first spaces and boards get them.
 const HARD_NAMES: [&str; 6] = [
@@ -73,7 +80,7 @@ const LABELS: [&str; 6] = [
     "tiny",
 ];
 /// Id, name in JQL and type of the fields that the work items have.
-const FIELDS: [(&str, &str, &str); 16] = [
+const FIELDS: [(&str, &str, &str); 18] = [
     ("summary", "summary", "string"),
     ("project", "project", "project"),
     ("status", "status", "status"),
@@ -90,6 +97,8 @@ const FIELDS: [(&str, &str, &str); 16] = [
     ("customfield_10019", "Rank", "any"),
     (SPRINT, "Sprint", "array"),
     (POINTS, "Story Points", "number"),
+    ("fixVersions", "fixVersion", "array"),
+    (START, "Start date", "date"),
 ];
 const SPRINT: &str = "customfield_10020";
 const POINTS: &str = "customfield_10041";
@@ -107,6 +116,8 @@ const LOGGED: [&str; 9] = [
 ];
 /// The last one is active, and they are all of board 1.
 const SPRINTS: u64 = 21;
+/// After those. No work item is in them yet.
+const FUTURE_SPRINTS: u64 = 3;
 const SPRINT_DAYS: i64 = 10;
 
 fn status(at: usize) -> Value {
@@ -125,9 +136,17 @@ fn priority(at: usize) -> Value {
     json!({"id": (at + 1).to_string(), "name": PRIORITIES[at]})
 }
 
+fn time(time: DateTime<Utc>) -> String {
+    time.format("%Y-%m-%dT%H:%M:%S%.3f+0000").to_string()
+}
+
+fn day(time: DateTime<Utc>) -> String {
+    time.format("%Y-%m-%d").to_string()
+}
+
 /// When a sprint starts. The active one is halfway.
 fn sprint_start(id: u64, now: DateTime<Utc>) -> DateTime<Utc> {
-    now - Duration::days((SPRINTS - id) as i64 * SPRINT_DAYS + SPRINT_DAYS / 2)
+    now - Duration::days((SPRINTS as i64 - id as i64) * SPRINT_DAYS + SPRINT_DAYS / 2)
 }
 
 fn sprint(id: u64, now: DateTime<Utc>) -> Value {
@@ -136,6 +155,9 @@ fn sprint(id: u64, now: DateTime<Utc>) -> Value {
     let mut json = json!({"id": id, "name": format!("Sprint {id}"), "boardId": 1,
         "originBoardId": 1, "state": "active", "startDate": start.to_rfc3339(),
         "endDate": end.to_rfc3339()});
+    if id > SPRINTS {
+        json["state"] = json!("future");
+    }
     if id < SPRINTS {
         json["state"] = json!("closed");
         json["completeDate"] = json!(end.to_rfc3339());
@@ -225,6 +247,14 @@ fn history(
     (entries, sprints, points)
 }
 
+/// The first is out already. They all belong to the first space.
+fn version(id: u64, now: DateTime<Utc>) -> Value {
+    let release = now + Duration::days(id as i64 * 30 - 45);
+    json!({"id": id.to_string(), "name": format!("1.{id}"), "projectId": 1, "archived": false,
+        "released": id == 1, "startDate": day(release - Duration::days(30)),
+        "releaseDate": day(release)})
+}
+
 /// The same work item every time, except that the times count back from now.
 fn work_item(id: u64, now: DateTime<Utc>) -> (WorkItem, Vec<Entry>) {
     // Each space gets its work items in groups of 10: an epic, 4 children of it, a sub-task
@@ -241,7 +271,6 @@ fn work_item(id: u64, now: DateTime<Utc>) -> (WorkItem, Vec<Entry>) {
     let mix = id * 7919 % 10_007;
     let updated = now - Duration::minutes(id as i64 * 9);
     let created = updated - Duration::days(20 + (mix % 180) as i64);
-    let time = |time: DateTime<Utc>| time.format("%Y-%m-%dT%H:%M:%S%.3f+0000").to_string();
     let at = (mix % 5) as usize;
     let (entries, sprints, points) = history(id, (created, updated), at, now);
     let text = format!("Made-up text of work item {id}. ").repeat(40);
@@ -279,6 +308,33 @@ fn work_item(id: u64, now: DateTime<Utc>) -> (WorkItem, Vec<Entry>) {
     if points > 0 {
         fields[POINTS] = json!(points);
     }
+    // Of three children in a row, two have both dates and one has none, unless it's due anyway.
+    if kind == 0 || (parent.is_some() && !id.is_multiple_of(3)) {
+        let start = now + Duration::days((mix % 90) as i64 - 45);
+        let length = if kind == 0 { 42 } else { 3 + (mix % 9) as i64 };
+        fields[START] = json!(day(start));
+        fields["duedate"] = json!(day(start + Duration::days(length)));
+    }
+    if space == 1 && mix.is_multiple_of(2) {
+        fields["fixVersions"] = json!([version(mix / 2 % VERSIONS + 1, now)]);
+    }
+    // Both ends have the link, as in Jira. The first ten get others below.
+    let blocks = |end: &str, link: u64, other: u64| {
+        let key = format!("S{}-{other}", (other - 1) % SPACES + 1);
+        json!([{"id": link.to_string(), end: {"id": other.to_string(), "key": key, "fields": {}},
+            "type": {"id": "1", "name": "Blocks", "inward": "is blocked by", "outward": "blocks"}}])
+    };
+    // Between two neighbours in the same space.
+    match id.checked_sub(11).map(|at| (at / SPACES, at % SPACES)) {
+        Some((row, at)) if row / 2 * SPACES + at < LINKS => {
+            let link = row / 2 * SPACES + at + 1;
+            fields["issuelinks"] = match row % 2 {
+                0 => blocks("outwardIssue", link, id + SPACES),
+                _ => blocks("inwardIssue", link, id - SPACES),
+            };
+        }
+        _ => {}
+    }
     if id <= 10 {
         add_a_lot(&mut fields, id, now);
     }
@@ -311,7 +367,6 @@ fn add_a_lot(fields: &mut Value, id: u64, now: DateTime<Utc>) {
     });
     fields["description"] =
         json!({"type": "doc", "version": 1, "content": parts.collect::<Vec<_>>()});
-    let time = |time: DateTime<Utc>| time.format("%Y-%m-%dT%H:%M:%S%.3f+0000").to_string();
     let comments = (0..300).map(|at| {
         let person = at % PEOPLE.len();
         let created = time(now - Duration::hours(300 - at as i64));
@@ -449,12 +504,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             "Rank" => "com.pyxis.greenhopper.jira:gh-lexo-rank",
             "Sprint" => "com.pyxis.greenhopper.jira:gh-sprint",
             "Story Points" => "com.atlassian.jira.plugin.system.customfieldtypes:float",
+            "Start date" => "com.atlassian.jira.plugin.system.customfieldtypes:datepicker",
             _ => "",
         };
         json!({"id": id, "name": name, "clauseNames": [name],
             "schema": {"type": kind, "custom": custom}})
     });
-    let lists: [(RefKind, Vec<Value>); 5] = [
+    let now = Utc::now();
+    let lists: [(RefKind, Vec<Value>); 6] = [
+        (
+            RefKind::Version,
+            (1..=VERSIONS).map(|id| version(id, now)).collect(),
+        ),
         (RefKind::Filter, vec![everything]),
         (RefKind::Field, fields.to_vec()),
         (RefKind::Status, (0..STATUSES.len()).map(status).collect()),
@@ -477,7 +538,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         store.replace_references(kind, &all.collect::<Vec<_>>())?;
     }
 
-    let now = Utc::now();
     for id in 1..=BOARDS {
         store.save_board(&board_settings(id, now), &[])?;
     }
@@ -485,7 +545,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         let json = sprint(id, now);
         reference(RefKind::Sprint, id, format!("Sprint {id}"), json)
     };
-    store.save_references(&[sprint(SPRINTS)])?;
+    let open = (SPRINTS..=SPRINTS + FUTURE_SPRINTS).map(sprint);
+    store.save_references(&open.collect::<Vec<_>>())?;
     store.save_closed_sprints("1", &(1..SPRINTS).map(sprint).collect::<Vec<_>>())?;
     // What sync writes down after the first copy. Without it every board says it's incomplete.
     store.set_setting("sync.first_copy_done", "yes")?;

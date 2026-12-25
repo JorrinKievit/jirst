@@ -30,12 +30,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     shell::Shell,
-    shortcuts,
+    shortcuts, space,
     theme::{ActiveRoles, ring},
 };
 
 /// The setting with the [`Spot`] that was open last.
 const LAST: &str = "app.screen";
+/// The setting with the name of the tab that was open last, per space.
+const TAB: &str = "app.tab.";
 /// How many screens "Back" remembers.
 const STEPS: usize = 50;
 /// How many screens keep their view, next to the boards, which [`BoardArea`] keeps.
@@ -47,8 +49,48 @@ const KEPT: usize = 10;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Screen {
     Board(String),
+    // Without a board they are about a business space, and otherwise a tab of that board.
+    Summary {
+        space: String,
+        board: Option<String>,
+    },
+    Timeline {
+        space: String,
+        board: Option<String>,
+    },
+    Calendar {
+        space: String,
+        board: Option<String>,
+    },
+    SpaceList {
+        space: String,
+        board: Option<String>,
+        /// Only these work items, with what to call them.
+        only: Option<(String, Vec<u64>)>,
+    },
     #[cfg(test)]
     MadeUp(String),
+}
+
+impl Screen {
+    /// The space and board of a screen that a space can have without a board.
+    fn of_space(&self) -> Option<(&str, Option<&str>)> {
+        match self {
+            Screen::Summary { space, board }
+            | Screen::Timeline { space, board }
+            | Screen::Calendar { space, board }
+            | Screen::SpaceList { space, board, .. } => Some((space, board.as_deref())),
+            Screen::Board(_) => None,
+            #[cfg(test)]
+            Screen::MadeUp(_) => None,
+        }
+    }
+
+    /// A board outside a space has no summary, calendar or list, because those show a space.
+    fn is_about_nothing(&self) -> bool {
+        let space = self.of_space().map(|(space, _)| space);
+        space == Some("") && !matches!(self, Screen::Timeline { .. })
+    }
 }
 
 /// A screen, and the board whose tabs are above it.
@@ -58,21 +100,31 @@ pub struct Spot {
     pub board: Option<String>,
 }
 
-/// A screen that belongs to a board.
+/// A screen that belongs to a board or a space.
 pub struct Tab {
     pub name: &'static str,
-    /// Whether this board has it, by what is turned on in its space.
-    pub shown: fn(&BoardSettings, &Features) -> bool,
+    /// Whether this board has it, by what is turned on in its space. A business space has no
+    /// board.
+    pub shown: fn(Option<&BoardSettings>, &Features) -> bool,
     /// Gets the id of the space too. That is empty for a board outside a space.
-    pub screen: fn(&BoardSettings, &str) -> Screen,
+    pub screen: fn(Option<&BoardSettings>, &str) -> Screen,
 }
 
-/// In the order on screen. A later screen adds its line here.
-const TABS: &[Tab] = &[Tab {
+/// In the order on screen. A later screen adds its line here: Backlog comes after Board, and
+/// Reports, Releases and Components after List.
+const TABS: &[Tab] = &[
+    space::SUMMARY,
+    BOARD,
+    space::TIMELINE,
+    space::CALENDAR,
+    space::LIST,
+];
+
+const BOARD: Tab = Tab {
     name: "Board",
-    shown: |_, _| true,
-    screen: |board, _| Screen::Board(board.id.clone()),
-}];
+    shown: |board, _| board.is_some(),
+    screen: |board, _| Screen::Board(board.map(|board| board.id.clone()).unwrap_or_default()),
+};
 
 /// A screen that belongs to no board. It is at the top of the sidebar.
 pub struct TopEntry {
@@ -93,7 +145,7 @@ pub struct Screens {
     views: Vec<(Screen, AnyView)>,
     pub tabs: &'static [Tab],
     pub entries: &'static [TopEntry],
-    /// The tabs of the open board. None when it has only one.
+    /// The tabs of the open board or space. None when it has only one.
     pub shown: Vec<(&'static str, Screen)>,
     /// Of the row of tabs, which can be wider than the board.
     scroll: ScrollHandle,
@@ -163,11 +215,15 @@ impl Screens {
 }
 
 /// `None` for a board, because [`BoardArea`](crate::board::BoardArea) shows those.
-fn make(screen: &Screen, _window: &mut Window, _cx: &mut Context<Shell>) -> Option<AnyView> {
+fn make(screen: &Screen, _window: &mut Window, cx: &mut Context<Shell>) -> Option<AnyView> {
     match screen {
         Screen::Board(_) => None,
+        Screen::Summary { .. } => Some(cx.new(|_| space::summary::Summary).into()),
+        Screen::Timeline { .. } => Some(cx.new(|_| space::timeline::Timeline).into()),
+        Screen::Calendar { .. } => Some(cx.new(|_| space::calendar::Calendar).into()),
+        Screen::SpaceList { .. } => Some(cx.new(|_| space::list::List).into()),
         #[cfg(test)]
-        Screen::MadeUp(name) => Some(_cx.new(|_| tests::MadeUp::new(name)).into()),
+        Screen::MadeUp(name) => Some(cx.new(|_| tests::MadeUp::new(name)).into()),
     }
 }
 
@@ -175,19 +231,25 @@ fn make(screen: &Screen, _window: &mut Window, _cx: &mut Context<Shell>) -> Opti
 fn shown(
     store: &Store,
     tabs: &[Tab],
-    board: &str,
+    board: Option<&str>,
     space: Option<&str>,
 ) -> Result<Vec<(&'static str, Screen)>, StoreError> {
-    let Some(settings) = store.board_settings(board)? else {
-        return Ok(Vec::new());
+    let settings = match board {
+        Some(board) => match store.board_settings(board)? {
+            Some(settings) => Some(settings),
+            None => return Ok(Vec::new()),
+        },
+        None => None,
     };
+    let settings = settings.as_ref();
     let features = match space {
         Some(space) => store.features(space)?,
         None => Features::default(),
     };
-    let tabs = tabs.iter().filter(|tab| (tab.shown)(&settings, &features));
-    let screen = |tab: &Tab| (tab.screen)(&settings, space.unwrap_or_default());
-    let tabs: Vec<_> = tabs.map(|tab| (tab.name, screen(tab))).collect();
+    let tabs = tabs.iter().filter(|tab| (tab.shown)(settings, &features));
+    let screen = |tab: &Tab| (tab.screen)(settings, space.unwrap_or_default());
+    let tabs = tabs.map(|tab| (tab.name, screen(tab)));
+    let tabs: Vec<_> = tabs.filter(|(_, it)| !it.is_about_nothing()).collect();
     Ok(if tabs.len() > 1 { tabs } else { Vec::new() })
 }
 
@@ -212,6 +274,10 @@ impl Shell {
     fn board_of(&self, screen: &Screen) -> Option<String> {
         match screen {
             Screen::Board(id) => Some(id.clone()),
+            Screen::Summary { board, .. }
+            | Screen::Timeline { board, .. }
+            | Screen::Calendar { board, .. }
+            | Screen::SpaceList { board, .. } => board.clone(),
             #[cfg(test)]
             Screen::MadeUp(name) if name == "Alone" => None,
             #[cfg(test)]
@@ -247,9 +313,40 @@ impl Shell {
         None
     }
 
-    fn is_there(&self, spot: &Spot) -> bool {
-        let board = spot.board.as_deref();
-        board.is_none_or(|id| self.board(id).is_some_and(|board| board.is_software))
+    pub(crate) fn is_there(&self, spot: &Spot) -> bool {
+        match (&spot.board, spot.screen.of_space()) {
+            (Some(id), _) => self.board(id).is_some_and(|board| board.is_software),
+            (None, Some((space, _))) => self.space(space).is_some(),
+            (None, None) => true,
+        }
+    }
+
+    /// The tab of a board that someone used last in its space, or the board itself.
+    pub(crate) fn last_tab(&self, board: &str) -> Screen {
+        let find = || {
+            let space = self.board(board)?.space_id.as_deref()?;
+            let store = self.copy.store.borrow();
+            let store = store.as_ref()?;
+            let last = store.setting(&format!("{TAB}{space}")).ok()??;
+            let tabs = shown(store, self.screens.tabs, Some(board), Some(space)).ok()?;
+            tabs.into_iter().find(|(name, _)| *name == last)
+        };
+        find().map_or_else(|| Screen::Board(board.into()), |(_, screen)| screen)
+    }
+
+    /// The space of the open screen.
+    pub(crate) fn current_space(&self) -> Option<&str> {
+        match self.current_board() {
+            Some(board) => self.board(board)?.space_id.as_deref(),
+            None => Some(self.screens.here.as_ref()?.screen.of_space()?.0),
+        }
+    }
+
+    fn remember_tab(&mut self, cx: &mut Context<Self>) {
+        let on = self.screens.on().map(|at| self.screens.shown[at].0);
+        if let Some((tab, space)) = on.zip(self.current_space()) {
+            self.set(&format!("{TAB}{space}"), tab, cx);
+        }
     }
 
     fn show(&mut self, to: Spot, window: &mut Window, cx: &mut Context<Self>) {
@@ -261,7 +358,6 @@ impl Shell {
             if had_keyboard {
                 let focus = match to.screen {
                     Screen::Board(_) => self.board_area.read(cx).focus.clone(),
-                    #[cfg(test)]
                     _ => self.focus.clone(),
                 };
                 focus.focus(window, cx);
@@ -276,6 +372,7 @@ impl Shell {
         }
         self.screens.here = Some(to);
         self.show_screen(window, cx);
+        self.remember_tab(cx);
     }
 
     /// Makes the view of the open screen when it has none yet.
@@ -321,18 +418,17 @@ impl Shell {
         }
     }
 
-    /// Reads which tabs the open board has.
+    /// Reads which tabs the open board or space has.
     pub(crate) fn read_tabs(&mut self) {
-        let tabs = self.current_board().and_then(|id| {
-            let store = self.copy.store.borrow();
-            let space = self.board(id)?.space_id.as_deref();
-            // An unreadable copy says so on the board.
-            shown(store.as_ref()?, self.screens.tabs, id, space).ok()
-        });
+        let (board, space) = (self.current_board(), self.current_space());
+        let store = self.copy.store.borrow();
+        let store = store.as_ref().filter(|_| board.or(space).is_some());
+        // An unreadable copy says so on the board.
+        let tabs = store.and_then(|it| shown(it, self.screens.tabs, board, space).ok());
         self.screens.shown = tabs.unwrap_or_default();
     }
 
-    /// The tabs of the open board. `None` when there is nothing to choose.
+    /// The tabs of the open board or space. `None` when there is nothing to choose.
     pub(crate) fn tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.screens.shown.is_empty() {
             return None;
@@ -396,7 +492,7 @@ pub fn tab_row(
             .when(is_on, |tab| tab.child(line.bg(roles.accent_text)))
     });
     let row = base::Tabs::new("tabs")
-        .aria_label("Screens of this board")
+        .aria_label("Screens")
         .flex()
         .gap_1()
         // Room for the ring, which would be cut off.

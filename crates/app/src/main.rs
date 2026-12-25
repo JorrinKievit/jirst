@@ -18,6 +18,7 @@ mod screens;
 mod shell;
 mod shortcuts;
 mod sign_in;
+mod space;
 #[cfg(test)]
 mod testing;
 mod theme;

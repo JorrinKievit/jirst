@@ -20,13 +20,21 @@ const KEEP: TimeDelta = TimeDelta::days(1);
 const PER_ROUND: usize = 5;
 const RETRY: Duration = Duration::from_secs(60 * 60);
 
-/// By the names that Jira gives them, such as `jsw.classic.releases`.
+/// By the names that Jira gives them, such as `jsw.classic.releases`. What a space turned off is
+/// here with a `-` in front, as in `-jsw.classic.releases`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Features(BTreeSet<String>);
 
 impl Features {
     pub fn on(&self, name: &str) -> bool {
         self.0.contains(name)
+    }
+
+    /// Whether Jira said that one of these is off. It doesn't list everything for every space.
+    pub fn off(&self, names: &[&str]) -> bool {
+        names
+            .iter()
+            .any(|name| self.0.contains(&format!("-{name}")))
     }
 }
 

@@ -223,7 +223,7 @@ impl SortBy {
 }
 
 /// `AB-12` as `AB` and 12, so 9 comes before 12.
-pub(super) fn split_key(key: &str) -> (&str, u64) {
+pub(crate) fn split_key(key: &str) -> (&str, u64) {
     let (space, number) = key.rsplit_once('-').unwrap_or((key, ""));
     (space, number.parse().unwrap_or(0))
 }

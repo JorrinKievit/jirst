@@ -1612,3 +1612,31 @@ fn finished_card_stays() {
     s.index.reload(&s.store, &["AB-1".into()]).unwrap();
     assert_eq!(s.cards(), "|  | 1");
 }
+
+#[test]
+fn found_before_anything_is_left_out() {
+    let sub = and(parent(2), json!({}));
+    let mut s = setup(vec![
+        item(3, NOWHERE, TASK, json!({})),
+        item(
+            2,
+            DONE,
+            TASK,
+            json!({"updated": "2020-01-01T10:00:00.000+0000"}),
+        ),
+        item(5, TO_DO, SUBTASK, sub),
+        item(1, TO_DO, EPIC, json!({})),
+        item(4, TO_DO, BUG, json!({"labels": ["x"]})),
+    ]);
+    s.settings.sub_filter = Some("labels = x".into());
+    s.settings.backlog = Backlog::Statuses(vec![NOWHERE.to_string()]);
+    let ids = |s: &Setup| items_of(&s.settings, &s.index, &s.names, &s.answers, now());
+    assert_eq!(ids(&s).unwrap(), [1, 2, 5, 3, 4]);
+    s.settings.filter = Some("key >= AB-3 ORDER BY key DESC".into());
+    assert_eq!(ids(&s).unwrap(), [5, 4, 3]);
+
+    s.settings.filter = Some("assignee in membersOf(x) ORDER BY key".into());
+    assert_eq!(ids(&s).unwrap_err().part, "membersOf()");
+    s.answer("", &[4, 77, 2]);
+    assert_eq!(ids(&s).unwrap(), [4, 2, 77]);
+}

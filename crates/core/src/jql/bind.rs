@@ -17,9 +17,10 @@ use super::{
     parse,
 };
 use crate::{
+    board::Sprint,
     details::type_of,
     duration::WorkTime,
-    facts::{Facts, Index},
+    facts::{Facts, Index, date},
     model::RefKind,
     store::{Store, StoreError},
     sync::chosen_spaces,
@@ -238,6 +239,33 @@ impl Names {
         Some(self.sprints.by_id(sprint)?.json["state"] == "closed")
     }
 
+    /// All that Jirst knows, with whether they are over: first the closed ones, then the active and
+    /// the future ones, each by their start. The list itself is in the order in which sync found
+    /// them.
+    pub(crate) fn sprints(&self) -> Vec<(Sprint, bool)> {
+        let all = self.sprints.all.iter().filter_map(|it| {
+            let sprint = Sprint::of(&it.id, &it.shown, &it.json)?;
+            Some((sprint, it.json["state"] == "closed"))
+        });
+        let mut all: Vec<_> = all.collect();
+        all.sort_by_key(|(it, is_closed)| (!is_closed, !it.active, it.start.is_none(), it.start));
+        all
+    }
+
+    /// The start and release date of a version.
+    pub(crate) fn version_dates(&self, id: &str) -> (Option<NaiveDate>, Option<NaiveDate>) {
+        let version = self.versions.by_id(id);
+        let day = |name: &str| date(version?.json[name].as_str()?);
+        (day("startDate"), day("releaseDate"))
+    }
+
+    /// The level of each work type: 1 for an epic, 0 for a story and -1 for a sub-task.
+    pub(crate) fn levels(&self) -> HashMap<&str, i64> {
+        let level = |it: &Thing| it.json["hierarchyLevel"].as_i64().unwrap_or_default();
+        let all = self.work_types.all.iter();
+        all.map(|it| (&*it.id, level(it))).collect()
+    }
+
     /// The place in Jira's list, which starts with the highest.
     pub(crate) fn priority_place(&self, id: &str) -> Option<usize> {
         self.priorities.by_id.get(id).copied()
@@ -320,6 +348,12 @@ impl Names {
             return Some((name.into(), kind));
         };
         Some((field.id.clone(), Kind::of(&field.id, &field.json)?))
+    }
+
+    /// How to compare a field, by its id. `None` when Jirst can't.
+    pub(crate) fn kind_of(&self, id: &str) -> Option<Kind> {
+        let field = self.fields.by_id(id);
+        Kind::of(id, field.map_or(&Json::Null, |it| &it.json))
     }
 
     /// The id of the only field with this name, also of a field that Jirst can't compare.

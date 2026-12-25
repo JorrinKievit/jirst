@@ -599,17 +599,7 @@ fn custom_filter(json: &Value) -> Option<CustomFilter> {
 }
 
 pub(crate) fn sprint(reference: &Reference) -> Option<Sprint> {
-    let time = |name: &str| reference.json[name].as_str()?.parse().ok();
-    Some(Sprint {
-        id: reference.id.parse().ok()?,
-        name: reference.name.clone(),
-        goal: text(&reference.json["goal"]),
-        end: time("endDate"),
-        active: reference.json["state"] == "active",
-        start: time("startDate"),
-        board: reference.json["originBoardId"].as_u64().unwrap_or_default(),
-        completed: time("completeDate"),
-    })
+    Sprint::of(&reference.id, &reference.name, &reference.json)
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::{
-    board::{Backlog, BoardKind, Column, LimitCounts},
+    board::{Answer, Answers, Backlog, BoardKind, Column, LimitCounts},
     model::{RefKind, Reference, WorkItem},
     store::{DbKey, Store},
 };
@@ -98,16 +98,16 @@ fn items_outside_the_columns_too() {
     };
     let none = Answers::default();
     // The third isn't in a column.
-    assert_eq!(look(Some("labels = a"), &none), [1, 3]);
+    assert_eq!(look(Some("labels = a"), &none).unwrap(), [3, 1]);
     // Jirst can't answer this one.
     let hard = Some("labels in membersOf(x)");
-    assert_eq!(look(hard, &none), Vec::<u64>::new());
+    assert!(look(hard, &none).is_err());
     let (ids, at) = (vec![9, 2], now());
     let answers: Answers = [(String::new(), Answer::Ids { ids, at })]
         .into_iter()
         .collect();
-    assert_eq!(look(hard, &answers), [2, 9]);
-    assert_eq!(look(None, &answers), [2, 9]);
+    assert_eq!(look(hard, &answers).unwrap(), [2, 9]);
+    assert_eq!(look(None, &answers).unwrap(), [2, 9]);
 
     let settings = settings(None, None);
     let items = [2, 9];

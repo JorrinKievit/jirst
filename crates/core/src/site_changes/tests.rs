@@ -952,6 +952,50 @@ fn features_come_once_a_day() {
     assert!(s.app.features("2").unwrap() == Features::default());
 }
 
+/// The names and states of a company-managed and a team-managed space, as Jira gave them.
+#[test]
+fn tabs_from_jira() {
+    let mut s = setup();
+    let classic = ["summary", "list_view", "calendar", "roadmap"];
+    let agility = ["summary", "list_view", "calendar"];
+    let mut days = 0;
+    let mut answer = |s: &mut Setup, kind: &str, names: &[&str], state: &str| {
+        let all = names
+            .iter()
+            .map(|name| json!({"feature": format!("jsw.{kind}.{name}"), "state": state}));
+        let answer = json!({"features": all.collect::<Vec<_>>()});
+        s.fake
+            .set_answer("/rest/api/3/project/1/features", 200, answer);
+        days += 2;
+        let later = Utc::now() + TimeDelta::days(days);
+        s.syncer.fetch_some_features(later).unwrap();
+        s.app.features("1").unwrap()
+    };
+    for (kind, names) in [("classic", &classic[..]), ("agility", &agility[..])] {
+        for name in names {
+            let full = format!("jsw.{kind}.{name}");
+            let features = answer(&mut s, kind, names, "DISABLED");
+            assert!(features.off(&[&full]) && !features.on(&full), "{full}");
+            assert!(features.off(&["jsw.other", &full]));
+            let features = answer(&mut s, kind, names, "ENABLED");
+            assert!(!features.off(&[&full]) && features.on(&full), "{full}");
+        }
+    }
+    // Jira doesn't list this one for a team-managed space, so it isn't off.
+    let features = answer(&mut s, "agility", &agility, "DISABLED");
+    assert!(!features.off(&["jsw.classic.roadmap"]));
+
+    // Without an answer nothing is off.
+    for status in [400, 403, 404] {
+        let mut s = setup();
+        s.fake
+            .set_answer("/rest/api/3/project/1/features", status, json!({}));
+        s.syncer.fetch_some_features(Utc::now()).unwrap();
+        let features = s.app.features("1").unwrap();
+        assert!(!features.off(&["jsw.classic.summary", "jsw.agility.summary"]));
+    }
+}
+
 #[test]
 fn deleted_by_someone_else() {
     let s = setup();
