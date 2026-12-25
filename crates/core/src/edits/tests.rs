@@ -1,3 +1,5 @@
+mod fields;
+
 use std::{
     collections::HashSet,
     path::PathBuf,
@@ -19,7 +21,7 @@ use crate::{
     fake_jira::{ACCOUNT_ID, FakeJira, Trouble, comment, item},
     model::{Account, Credentials, Token},
     site::SiteUrl,
-    store::{DbKey, Store},
+    store::{DbKey, Draft, Store},
     sync::{Command, SyncError, SyncEvent, SyncHandle, Syncer},
 };
 
@@ -468,7 +470,8 @@ fn refused_edit_is_undone() {
         let mut item = s.syncer.store.work_item_in_jira(1).unwrap().unwrap();
         let mut edits = s.edits();
         edits[0].state = state;
-        apply(&mut item, &edits, &person("me").unwrap());
+        let (db, me) = (&s.syncer.store.db, person("me").unwrap());
+        apply(db, &mut item, &edits, &me, &WorkTime::default()).unwrap();
         assert_eq!(item.fields["status"]["id"], "2");
     }
 }
@@ -529,15 +532,16 @@ fn edits_survive() {
     let moves = [Transition::of(&transition("12", "2", true)).unwrap()];
     let store = &mut s.syncer.store;
     store.save_transitions(1, "1", &moves).unwrap();
-    store.set_draft(1, "Still wri").unwrap();
+    let draft = Draft::Markdown("Still wri".into());
+    store.set_draft(1, "comment", Some(&draft)).unwrap();
     let before = s.edits();
     s.restart();
     let store = &mut s.syncer.store;
     assert_eq!(store.edits().unwrap(), before);
     assert_eq!(store.transitions(1).unwrap().as_deref(), Some(&moves[..]));
-    assert_eq!(store.draft(1).unwrap().as_deref(), Some("Still wri"));
-    store.set_draft(1, "").unwrap();
-    assert_eq!(store.draft(1).unwrap(), None);
+    assert_eq!(store.draft(1, "comment").unwrap(), Some(draft));
+    store.set_draft(1, "comment", None).unwrap();
+    assert_eq!(store.draft(1, "comment").unwrap(), None);
 
     store.remove_work_items(&[1, 2]).unwrap();
     assert_eq!(store.edits().unwrap(), before);

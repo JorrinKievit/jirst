@@ -1,5 +1,6 @@
 //! Changes that Jira doesn't have yet, and how a work item looks with them.
 
+pub(crate) mod fields;
 mod send;
 mod stored;
 #[cfg(test)]
@@ -8,11 +9,13 @@ mod tests;
 use std::fmt;
 
 use chrono::{DateTime, Utc};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{adf, model::WorkItem, store::StoreError};
+use crate::{adf, duration::WorkTime, model::WorkItem, store::StoreError};
 
+pub use fields::open_sprint;
 pub(crate) use stored::with_edits;
 
 /// What the id of a comment starts with while Jira doesn't have it.
@@ -91,6 +94,30 @@ pub enum Change {
         id: String,
         from: Value,
     },
+    /// The values are as Jira gives them, with their names, and null is empty. A sprint is one of
+    /// a work item, or [`crate::ask::SprintChoice::json`]. Only the open one counts, so the
+    /// closed ones stay. Time is `timeoriginalestimate` or `timeestimate`, in seconds.
+    Field {
+        field: String,
+        name: String,
+        from: Value,
+        to: Value,
+    },
+    /// What someone added to a list and took out of it, so what others do to it stays.
+    Items {
+        field: String,
+        name: String,
+        add: Vec<Value>,
+        remove: Vec<Value>,
+    },
+    /// The estimate of a board, which can also be changed when it isn't on the screen of the
+    /// work item. `field` is the one in the settings of the board.
+    Estimate {
+        board: String,
+        field: String,
+        from: Option<f64>,
+        to: Option<f64>,
+    },
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -139,6 +166,10 @@ pub enum EditError {
     BeingSent,
     #[error("This work item is gone, or you can't see it any more")]
     Gone,
+    #[error(
+        "Jirst can't write comments in a service space yet, because the customer would see them"
+    )]
+    ServiceSpace,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -218,6 +249,7 @@ enum Subject {
     Ranks,
     Comment(String),
     NewComment(i64),
+    Field(u64, String),
 }
 
 impl Change {
@@ -230,7 +262,67 @@ impl Change {
             Change::AddComment { .. } => "AddComment",
             Change::EditComment { .. } => "EditComment",
             Change::DeleteComment { .. } => "DeleteComment",
+            Change::Field { .. } => "Field",
+            Change::Items { .. } => "Items",
+            Change::Estimate { .. } => "Estimate",
         }
+    }
+
+    /// What it changes, in one line such as "Priority: Low to High".
+    pub fn words(&self) -> String {
+        let person = |person: &Option<Person>| match person {
+            Some(person) => person.name.clone(),
+            None => "Unassigned".into(),
+        };
+        match self {
+            Change::Status { from, to, .. } => format!("Status: {} to {}", from.name, to.name),
+            Change::Action { name, .. } => name.clone(),
+            Change::Assignee { from, to } => {
+                format!("Assignee: {} to {}", person(from), person(to))
+            }
+            Change::Rank { .. } => "New place in the order".into(),
+            Change::AddComment { body, .. } => format!("New comment: {}", adf::plain(body)),
+            Change::EditComment { to, .. } => format!("Changed comment: {}", adf::plain(to)),
+            Change::DeleteComment { from, .. } => {
+                format!("Deleted comment: {}", adf::plain(from))
+            }
+            Change::Field {
+                field,
+                name,
+                from,
+                to,
+            } => fields::words(field, name, from, to),
+            Change::Items {
+                field,
+                name,
+                add,
+                remove,
+            } => {
+                let some = |verb: &str, all: &[Value]| {
+                    let names = all.iter().filter_map(|it| fields::one_line(field, it));
+                    let names: Vec<String> = names.collect();
+                    (!names.is_empty()).then(|| format!("{verb} {}", names.join(", ")))
+                };
+                let parts = [some("add", add), some("remove", remove)];
+                let parts: Vec<String> = parts.into_iter().flatten().collect();
+                format!("{name}: {}", parts.join("; "))
+            }
+            Change::Estimate {
+                field, from, to, ..
+            } => fields::words(field, "Estimate", &json!(from), &json!(to)),
+        }
+    }
+
+    /// The new value of a field and the one that Jira has, in words. `None` for any other change.
+    pub fn both(&self, theirs: &Value) -> Option<(String, String)> {
+        let (Change::Field { field, .. } | Change::Estimate { field, .. }) = self else {
+            return None;
+        };
+        let (_, ours) = self.values()?;
+        Some((
+            fields::in_full(field, &ours),
+            fields::in_full(field, theirs),
+        ))
     }
 
     /// The value before and after, as Jira gives them. `None` for a change that isn't a value:
@@ -242,7 +334,12 @@ impl Change {
             Change::Assignee { from, to } => Some((person(from), person(to))),
             Change::EditComment { from, to, .. } => Some((from.clone(), to.clone())),
             Change::DeleteComment { from, .. } => Some((from.clone(), Value::Null)),
-            Change::Action { .. } | Change::Rank { .. } | Change::AddComment { .. } => None,
+            Change::Field { from, to, .. } => Some((from.clone(), to.clone())),
+            Change::Estimate { from, to, .. } => Some((json!(from), json!(to))),
+            Change::Action { .. }
+            | Change::Rank { .. }
+            | Change::AddComment { .. }
+            | Change::Items { .. } => None,
         }
     }
 
@@ -258,7 +355,12 @@ impl Change {
             Change::EditComment { from, .. } | Change::DeleteComment { from, .. } => {
                 *from = value.clone();
             }
-            Change::Action { .. } | Change::Rank { .. } | Change::AddComment { .. } => {}
+            Change::Field { from, .. } => *from = value.clone(),
+            Change::Estimate { from, .. } => *from = value.as_f64(),
+            Change::Action { .. }
+            | Change::Rank { .. }
+            | Change::AddComment { .. }
+            | Change::Items { .. } => {}
         }
     }
 
@@ -267,6 +369,9 @@ impl Change {
         match self {
             Change::Status { .. } => a["id"] == b["id"],
             Change::Assignee { .. } => a["accountId"] == b["accountId"],
+            Change::Field { field, .. } | Change::Estimate { field, .. } => {
+                fields::same(field, a, b)
+            }
             _ => adf::same(a, b),
         }
     }
@@ -286,6 +391,24 @@ impl Change {
         }
     }
 
+    /// Whether it has a text that someone would hate to lose.
+    fn is_text(&self) -> bool {
+        match self {
+            Change::EditComment { .. } => true,
+            Change::Field { field, to, .. } => fields::is_long(field, to),
+            _ => false,
+        }
+    }
+
+    /// Whether it is about something that someone writes, however short, and not chooses.
+    fn is_written(&self) -> bool {
+        match self {
+            Change::EditComment { .. } | Change::DeleteComment { .. } => true,
+            Change::Field { from, to, .. } => fields::is_written(from) || fields::is_written(to),
+            _ => false,
+        }
+    }
+
     /// Whether someone filled in a form for it.
     pub fn is_filled_in(&self) -> bool {
         match self {
@@ -301,6 +424,16 @@ impl Change {
         match self {
             Change::Status { form, .. } | Change::Action { form, .. } => form.is_some(),
             _ => false,
+        }
+    }
+
+    /// The field that it changes, unless that is a status or an assignee.
+    fn field(&self) -> Option<&str> {
+        match self {
+            Change::Field { field, .. }
+            | Change::Items { field, .. }
+            | Change::Estimate { field, .. } => Some(field),
+            _ => None,
         }
     }
 
@@ -339,6 +472,9 @@ impl Edit {
             Change::EditComment { id, .. } | Change::DeleteComment { id, .. } => {
                 Subject::Comment(id.clone())
             }
+            Change::Field { field, .. }
+            | Change::Items { field, .. }
+            | Change::Estimate { field, .. } => Subject::Field(self.item, field.clone()),
         }
     }
 
@@ -353,12 +489,18 @@ impl Edit {
 }
 
 /// Makes a work item look the way it will be when Jira has these edits of it.
-fn apply(item: &mut WorkItem, edits: &[Edit], me: &Person) {
+fn apply(
+    db: &Connection,
+    item: &mut WorkItem,
+    edits: &[Edit],
+    me: &Person,
+    time: &WorkTime,
+) -> Result<(), StoreError> {
     for edit in edits.iter().filter(|edit| !edit.is_refused()) {
-        let time = jira_time(edit.made);
+        let made = jira_time(edit.made);
         if edit.made > item.updated {
             item.updated = edit.made;
-            item.fields["updated"] = json!(time);
+            item.fields["updated"] = json!(made);
         }
         match &edit.change {
             Change::Status { to, .. } => item.fields["status"] = to.json.clone(),
@@ -383,14 +525,14 @@ fn apply(item: &mut WorkItem, edits: &[Edit], me: &Person) {
                     comments.push(json!({
                         "id": format!("{OWN_COMMENT}{}", edit.id), "body": body,
                         "author": me.json(), "updateAuthor": me.json(),
-                        "created": time, "updated": time,
+                        "created": made, "updated": made,
                     }));
                 }
             }),
             Change::EditComment { id, to, .. } => change_comments(item, |comments| {
                 for comment in comments.iter_mut().filter(|comment| comment["id"] == **id) {
                     comment["body"] = to.clone();
-                    comment["updated"] = json!(time);
+                    comment["updated"] = json!(made);
                 }
             }),
             Change::DeleteComment { id, .. } => {
@@ -398,8 +540,21 @@ fn apply(item: &mut WorkItem, edits: &[Edit], me: &Person) {
                     comments.retain(|comment| comment["id"] != **id);
                 });
             }
+            Change::Field {
+                field, from, to, ..
+            } => fields::put(db, &mut item.fields, field, from, to, time)?,
+            Change::Items {
+                field, add, remove, ..
+            } => fields::put_items(&mut item.fields, field, add, remove),
+            Change::Estimate {
+                field, from, to, ..
+            } => {
+                let (from, to) = (json!(from), json!(to));
+                fields::put(db, &mut item.fields, field, &from, &to, time)?;
+            }
         }
     }
+    Ok(())
 }
 
 fn change_comments(item: &mut WorkItem, change: impl FnOnce(&mut Vec<Value>)) {

@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::{
     board::{Answer, Answers, BoardSettings, BoardView},
+    duration::WorkTime,
     edits::with_edits,
     facts::{self, Fact, Facts},
     model::{RefKind, Reference, WorkItem},
@@ -25,7 +26,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 6;
+const LAYOUT: i64 = 7;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -77,6 +78,19 @@ const QUERY_ANSWERS: i64 = 50;
 /// How many viewed things stay.
 const VIEWED: i64 = 100;
 
+/// What Jira lets someone fill in and do, and one draft per place instead of per work item.
+const LAYOUT_7: &str = "
+    CREATE TABLE form (space TEXT NOT NULL, work_type TEXT NOT NULL, purpose TEXT NOT NULL,
+        fields TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (space, work_type, purpose));
+    CREATE TABLE statuses (space TEXT NOT NULL, work_type TEXT NOT NULL, list TEXT NOT NULL,
+        PRIMARY KEY (space, work_type));
+    CREATE TABLE permission (space TEXT PRIMARY KEY, list TEXT NOT NULL, at INTEGER NOT NULL);
+    ALTER TABLE draft RENAME TO old_draft;
+    CREATE TABLE draft (item INTEGER NOT NULL, place TEXT NOT NULL, format TEXT NOT NULL,
+        body TEXT NOT NULL, PRIMARY KEY (item, place));
+    INSERT INTO draft SELECT item, 'comment', 'markdown', text FROM old_draft;
+    DROP TABLE old_draft;";
+
 /// Jira's order of references.
 const IN_ORDER: &str = "position, id";
 
@@ -89,6 +103,8 @@ pub(crate) const JQL_WORDS: &str = "jql.words";
 /// The account that is signed in.
 pub(crate) const MY_ID: &str = "me.id";
 pub(crate) const MY_NAME: &str = "me.name";
+/// How long a day and a week of work are on this site.
+pub(crate) const WORK_TIME: &str = "site.work_time";
 
 /// The key of the local copy. It lives in the keychain and never in debug output.
 #[derive(Clone, PartialEq, Eq)]
@@ -144,6 +160,21 @@ pub enum StoreError {
     Sqlite(rusqlite::Error),
     #[error("The local copy holds something unreadable")]
     Damaged,
+}
+
+/// A text that someone is still writing.
+#[derive(Clone, PartialEq)]
+pub enum Draft {
+    Markdown(String),
+    /// Rich text as Jira has it.
+    Document(Value),
+}
+
+/// Without the text, so it can't end up in a log.
+impl fmt::Debug for Draft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Draft(***)")
+    }
 }
 
 impl From<rusqlite::Error> for StoreError {
@@ -214,9 +245,15 @@ impl Store {
             if found < 6 {
                 change.execute_batch(LAYOUT_6)?;
             }
+            if found < 7 {
+                change.execute_batch(LAYOUT_7)?;
+            }
             // Last, because it needs all tables.
             if found < 2 {
-                add_facts(&change)?;
+                add_facts(&change, "")?;
+            } else if found < 7 {
+                // Facts have groups now. Few work items have one.
+                add_facts(&change, "WHERE instr(fields, '\"groupId\"')")?;
             }
             change.pragma_update(None, "user_version", LAYOUT)?;
             change.commit()?;
@@ -652,6 +689,11 @@ impl Store {
         Ok(self.setting(TIME_ZONE)?.and_then(|zone| zone.parse().ok()))
     }
 
+    /// How long a day and a week of work are on this site. Jira's own default until sync knows it.
+    pub fn work_time(&self) -> Result<WorkTime, StoreError> {
+        read_work_time(&self.db)
+    }
+
     /// The first day of the week on this site, once sync knows it.
     pub fn week_start(&self) -> Result<Option<Weekday>, StoreError> {
         Ok(self.setting(WEEK_START)?.and_then(|day| day.parse().ok()))
@@ -710,18 +752,11 @@ pub(crate) fn work_item_in_jira(db: &Connection, id: u64) -> Result<Option<WorkI
     row.transpose()
 }
 
-/// Stores what follows from a work item as Jira gave it: its facts and words, with its pending
-/// edits, and the sprints, versions and components it names. The lists win when they already have one,
-/// unless it is a sprint that was reopened.
-pub(crate) fn derive(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
-    let with_edits = with_edits(change, item.clone())?;
-    let Facts { id, key, fields } = Facts::of(&with_edits);
-    let data = serde_json::to_string(&(key, fields)).map_err(|_| StoreError::Damaged)?;
-    let sql = "INSERT OR REPLACE INTO facts (id, data) VALUES (?1, ?2)";
-    change
-        .prepare_cached(sql)?
-        .execute(params![id as i64, data])?;
-    save_words(change, &with_edits)?;
+/// Stores what follows from a work item that Jira just gave: its facts and words, and the sprints,
+/// versions and components it names. The lists win when they already have one, unless it is a
+/// sprint that was reopened.
+fn derive(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
+    save_facts(change, item)?;
     let mut added = false;
     for reference in facts::references_in(item) {
         added |= add_reference(change, &reference)?;
@@ -729,9 +764,21 @@ pub(crate) fn derive(change: &Transaction, item: &WorkItem) -> Result<bool, Stor
     Ok(added)
 }
 
-fn add_facts(change: &Transaction) -> Result<(), StoreError> {
-    let sql = "SELECT id, key, space_key, updated, fields FROM work_item";
-    let mut query = change.prepare(sql)?;
+/// Stores the facts and words of a work item with its pending edits. It comes as Jira gave it.
+pub(crate) fn save_facts(change: &Transaction, item: &WorkItem) -> Result<(), StoreError> {
+    let with_edits = with_edits(change, item.clone())?;
+    let Facts { id, key, fields } = Facts::of(&with_edits);
+    let data = serde_json::to_string(&(key, fields)).map_err(|_| StoreError::Damaged)?;
+    let sql = "INSERT OR REPLACE INTO facts (id, data) VALUES (?1, ?2)";
+    change
+        .prepare_cached(sql)?
+        .execute(params![id as i64, data])?;
+    save_words(change, &with_edits)
+}
+
+fn add_facts(change: &Transaction, filter: &str) -> Result<(), StoreError> {
+    let sql = format!("SELECT id, key, space_key, updated, fields FROM work_item {filter}");
+    let mut query = change.prepare(&sql)?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
         derive(change, &read_work_item(row)?)?;
@@ -859,7 +906,13 @@ pub(crate) fn read_setting(db: &Connection, name: &str) -> Result<Option<String>
     Ok(query.query_row([name], |row| row.get(0)).optional()?)
 }
 
-fn set_setting(db: &Connection, name: &str, value: &str) -> Result<(), StoreError> {
+pub(crate) fn read_work_time(db: &Connection) -> Result<WorkTime, StoreError> {
+    let time = read_setting(db, WORK_TIME)?;
+    let time = time.and_then(|json| serde_json::from_str(&json).ok());
+    Ok(time.unwrap_or_default())
+}
+
+pub(crate) fn set_setting(db: &Connection, name: &str, value: &str) -> Result<(), StoreError> {
     let sql = "INSERT OR REPLACE INTO setting (name, value) VALUES (?1, ?2)";
     db.prepare_cached(sql)?.execute([name, value])?;
     Ok(())
@@ -1094,9 +1147,18 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
+        const NEW: [&str; 8] = [
+            "query_answer",
+            "viewed",
+            "edit",
+            "transitions",
+            "draft",
+            "form",
+            "statuses",
+            "permission",
+        ];
         // FTS5 has a few tables of its own for `words`.
-        let new = ["edit", "transitions", "draft", "query_answer", "viewed"];
-        after.retain(|(name, _)| !new.contains(&&**name) && !name.starts_with("words"));
+        after.retain(|(name, _)| !NEW.contains(&&**name) && !name.starts_with("words"));
         assert_eq!(after, before);
         assert_eq!(store.edits().unwrap(), []);
         let layout = store
@@ -1246,6 +1308,44 @@ mod tests {
         let store = Store::open(&path, &key).unwrap();
         assert_eq!(store.without_words().unwrap(), Vec::<u64>::new());
         assert_eq!(count(&store, "printer"), 1);
+    }
+
+    #[test]
+    fn copy_with_layout_6() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.db");
+        let key = DbKey::random().unwrap();
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))
+            .unwrap();
+        for layout in [LAYOUT_1, LAYOUT_2, LAYOUT_3, LAYOUT_4, LAYOUT_5, LAYOUT_6] {
+            old.execute_batch(layout).unwrap();
+        }
+        old.pragma_update(None, "user_version", 6).unwrap();
+        let fields = json!({"customfield_1": {"groupId": "g-1", "name": "Developers"}});
+        old.execute(
+            "INSERT INTO work_item VALUES (1, 'AB-1', 'AB', 0, ?1)",
+            [fields.to_string()],
+        )
+        .unwrap();
+        old.execute_batch(
+            "INSERT INTO facts VALUES (1, '[\"AB-1\",[[\"customfield_1\",\"l\"]]]');
+             INSERT INTO draft VALUES (1, 'Still wri');",
+        )
+        .unwrap();
+        drop(old);
+
+        for _ in 0..2 {
+            let store = Store::open(&path, &key).unwrap();
+            let draft = store.draft(1, "comment").unwrap();
+            assert_eq!(draft, Some(Draft::Markdown("Still wri".into())));
+            let facts = store.facts("AB-1").unwrap().unwrap();
+            assert_eq!(&*facts.first("customfield_1").unwrap().name, "Developers");
+            let layout = store
+                .db
+                .pragma_query_value(None, "user_version", |row| row.get(0));
+            assert_eq!(layout, Ok(7));
+        }
     }
 
     #[test]

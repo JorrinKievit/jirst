@@ -82,6 +82,7 @@ pub(crate) fn settings(id: &str) -> BoardSettings {
         active_sprints: vec![],
         backlog: Backlog::Statuses(vec![]),
         rank_field: RANK.into(),
+        estimate: None,
     }
 }
 

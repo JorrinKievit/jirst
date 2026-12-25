@@ -183,7 +183,7 @@ fn time_text(id: &str) -> Option<&'static str> {
     })
 }
 
-fn is_empty(id: &str, value: &Value) -> bool {
+pub(crate) fn is_empty(id: &str, value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::String(text) => text.trim().is_empty(),
@@ -252,7 +252,7 @@ fn shown(value: &Value, kind: Option<&str>, custom: &str) -> Shown {
 }
 
 /// The name of an option, version, group and so on. An option can have one below it.
-fn name_of(value: &Value) -> Option<String> {
+pub(crate) fn name_of(value: &Value) -> Option<String> {
     let names = [
         value,
         &value["name"],

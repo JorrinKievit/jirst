@@ -9,10 +9,14 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 use ureq::http::Method;
 
-use super::{Change, Edit, EditState, Place, StatusRef, Transition, stored::STILL_WORKING};
+use super::{
+    Change, Edit, EditState, Place, StatusRef, Transition, fields,
+    stored::{SERVICE_SPACE, STILL_WORKING},
+};
 use crate::{
     adf,
     api::{ApiError, messages},
+    board::BoardKind,
     facts,
     sync::{SyncError, SyncEvent, Syncer, or_stop},
 };
@@ -24,6 +28,7 @@ const COMMENTS: usize = 100;
 const GONE: &str = "This work item is gone, or you can't see it any more";
 const COMMENT_GONE: &str = "This comment is gone, or you can't see it any more";
 const NO_LONGER_ALLOWED: &str = "Jira doesn't allow this move any more";
+const FOR_THE_CUSTOMER: &str = "Jira would show this comment to the customer";
 const NOT_NEEDED: &str = "It already has this status, so what you filled in wasn't sent";
 
 /// What to do with an edit after a look at the value in Jira.
@@ -52,13 +57,33 @@ impl Syncer {
         Some((soonest? - now).to_std().unwrap_or_default())
     }
 
-    /// Sends every edit that can go. One that fails by itself waits, and the others go on.
+    /// Sends every edit that can go. One that fails by itself waits, and the others go on. Stops
+    /// when it's time to look at what changed in Jira.
     pub(crate) fn send_all(&mut self, start: DateTime<Utc>) -> Result<(), SyncError> {
         let began = Instant::now();
+        let sent_before = self.sending;
+        let result = self.send_for_a_while(start, began, sent_before);
+        self.sending = sent_before + began.elapsed();
+        result
+    }
+
+    fn send_for_a_while(
+        &mut self,
+        start: DateTime<Utc>,
+        began: Instant,
+        sent_before: Duration,
+    ) -> Result<(), SyncError> {
         let now = || start + TimeDelta::from_std(began.elapsed()).unwrap_or_default();
+        self.more_to_send = false;
         let mut tried = HashSet::new();
         while let (Some(edit), _) = self.store.next_edit(now(), &tried)? {
             self.check_stop()?;
+            // At least one goes each time, however slow this computer is.
+            let is_first = tried.is_empty() && sent_before.is_zero();
+            if !is_first && sent_before + began.elapsed() >= self.send_at_most {
+                self.more_to_send = true;
+                return Ok(());
+            }
             tried.insert(edit.id);
             if edit.state == EditState::Sent {
                 self.fetch_sent(&edit, now())?;
@@ -123,6 +148,13 @@ impl Syncer {
             Some(reason) => {
                 let state = EditState::Refused { reason };
                 self.store.stop_edit(edit, state)?;
+                let not_allowed = matches!(
+                    error,
+                    ApiError::NotAllowed | ApiError::Refused { status: 403, .. }
+                );
+                if not_allowed || edit.change.field().is_some() {
+                    self.ask_forms_again(edit.item)?;
+                }
             }
             None => self.store.put_back_edit(edit.id, Some(now()))?,
         }
@@ -186,6 +218,16 @@ impl Syncer {
             let since = edit.last_try.map(|last| (now - last).abs());
             if since.is_some_and(|since| since < STILL_WORKING) {
                 return Ok(Next::LookAgain);
+            }
+        }
+        if let Change::AddComment { .. } | Change::EditComment { .. } = edit.change {
+            // Someone can have moved it since the comment was written.
+            let item = self.client.get(&path, &[("fields", "project")])?;
+            match item["fields"]["project"]["projectTypeKey"].as_str() {
+                Some(SERVICE_SPACE) => return Ok(refuse(FOR_THE_CUSTOMER)),
+                Some(_) => {}
+                // Rather later than to a customer.
+                None => return Err(ApiError::Unexpected("a space without a type".into()).into()),
             }
         }
         Ok(match &mut edit.change {
@@ -303,7 +345,83 @@ impl Syncer {
                 }
                 Next::Send(Method::DELETE, path, None)
             }
+            Change::Field {
+                field, from, to, ..
+            } => {
+                let theirs = self.field_in_jira(&path, field, from)?;
+                if let Some(next) = compare(field, from, to, theirs) {
+                    return Ok(next);
+                }
+                let body = fields::body(field, to, self.store.is_team(field)?);
+                Next::Send(Method::PUT, path, Some(body))
+            }
+            Change::Items {
+                field, add, remove, ..
+            } => {
+                let item = self.client.get(&path, &[("fields", field)])?;
+                let theirs = &item["fields"][field.as_str()];
+                let (add, remove) = fields::still_to_do(theirs, add, remove);
+                if add.is_empty() && remove.is_empty() {
+                    return Ok(Next::Arrived);
+                }
+                let body = fields::items_body(field, &add, &remove);
+                Next::Send(Method::PUT, path, Some(body))
+            }
+            Change::Estimate {
+                board,
+                field,
+                from,
+                to,
+            } => {
+                let (from, to) = (json!(from), json!(to));
+                let settings = self.store.board_settings(board)?;
+                // Jira has no estimates per board for these.
+                if settings.is_some_and(|board| matches!(board.kind, BoardKind::Team { .. })) {
+                    let theirs = self.field_in_jira(&path, field, &from)?;
+                    if let Some(next) = compare(field, &from, &to, theirs) {
+                        return Ok(next);
+                    }
+                    let body = fields::body(field, &to, false);
+                    return Ok(Next::Send(Method::PUT, path, Some(body)));
+                }
+                let path = format!("/rest/agile/1.0/issue/{}/estimation", edit.item);
+                // Jira leaves an estimate that isn't on the screen out of some work items, but
+                // not out of this.
+                let theirs = match self.client.get(&path, &[("boardId", board)]) {
+                    // Until Jira's search knows a new work item, it isn't on any board.
+                    Err(ApiError::Refused { status: 400, .. })
+                        if self.store.is_new_in_jira(edit.item, now)? =>
+                    {
+                        return Ok(Next::LookAgain);
+                    }
+                    answer => answer?,
+                };
+                if let Some(next) = compare(field, &from, &to, theirs["value"].clone()) {
+                    return Ok(next);
+                }
+                let value = match fields::time_name(field) {
+                    Some(_) => json!(fields::minutes(&to)),
+                    None => json!(to.as_f64().map(|to| to.to_string())),
+                };
+                let path = format!("{path}?boardId={board}");
+                Next::Send(Method::PUT, path, Some(json!({"value": value})))
+            }
         })
+    }
+
+    /// What a field has now, to compare with what an edit starts from.
+    fn field_in_jira(&self, path: &str, field: &str, from: &Value) -> Result<Value, SyncError> {
+        let mut item = self.client.get(path, &[("fields", field)])?;
+        let now = item["fields"][field].take();
+        if !fields::is_sprint(&now) {
+            return Ok(now);
+        }
+        let open = fields::open_in_jira(&now);
+        // Our sprint was closed meanwhile, and nobody chose another one.
+        if open.is_null() && fields::has_closed(&now, from) {
+            return Ok(from.clone());
+        }
+        Ok(open)
     }
 
     /// `None` when the comment is gone and the work item isn't.
@@ -401,6 +519,15 @@ impl Syncer {
         self.send(SyncEvent::WorkItemsChanged { keys });
         Ok(())
     }
+}
+
+/// `None` when Jira still has the value that the edit starts from.
+fn compare(field: &str, from: &Value, to: &Value, theirs: Value) -> Option<Next> {
+    if fields::same(field, &theirs, to) {
+        return Some(Next::Arrived);
+    }
+    let unchanged = fields::same(field, &theirs, from);
+    (!unchanged).then_some(Next::Stop(EditState::Conflict { theirs }))
 }
 
 fn move_with(path: &str, transition: &str, form: &Option<Value>) -> Next {

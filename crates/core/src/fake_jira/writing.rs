@@ -8,6 +8,12 @@ use tiny_http::Method;
 
 use super::{ACCOUNT_ID, FakeJira, State, Trouble, page};
 
+/// The fields that the fake knows as the sprint, and as the estimate of every board.
+pub const SPRINT: &str = "customfield_10020";
+pub const ESTIMATE: &str = "customfield_10041";
+/// The board that estimates in time.
+pub const TIME_BOARD: &str = "70";
+
 impl FakeJira {
     /// The moves that the workflow allows from a status.
     pub fn set_transitions(&self, status: &str, all: Vec<Value>) {
@@ -122,7 +128,36 @@ impl State {
             });
             return Some((200, json!({"values": found.collect::<Vec<_>>()})));
         }
+        if let Some(id) = path.strip_prefix("/rest/agile/1.0/issue/") {
+            let id = id.strip_suffix("/estimation").unwrap();
+            let in_time = query["boardId"] == TIME_BOARD;
+            let Some(at) = self.place(id).filter(|_| known) else {
+                return Some(not_found);
+            };
+            if in_time {
+                if *method == Method::Put {
+                    let value = json!({"originalEstimate": body["value"]});
+                    self.put_field(at, "timetracking", &value);
+                    self.touch(at);
+                }
+                let value = &self.items[at]["fields"]["timeoriginalestimate"];
+                return Some((200, json!({"value": value})));
+            }
+            if *method == Method::Put {
+                let value = body["value"]
+                    .as_str()
+                    .map(|text| text.parse::<f64>().unwrap());
+                self.items[at]["fields"][ESTIMATE] = json!(value);
+                self.touch(at);
+            }
+            let value = self.items[at]["fields"][ESTIMATE].clone();
+            return Some((200, json!({"fieldId": ESTIMATE, "value": value})));
+        }
         let rest = path.strip_prefix("/rest/api/3/issue/")?;
+        // About forms, not about a work item.
+        if rest.starts_with("createmeta/") {
+            return None;
+        }
         if rest == "bulkfetch" {
             return None;
         }
@@ -136,13 +171,37 @@ impl State {
         let answer = match (method, &parts[1..]) {
             (Method::Get, []) => {
                 let item = &self.items[at];
-                let field = &query["fields"];
                 let mut answer = json!({"id": item["id"], "key": item["key"]});
-                answer["fields"][field] = item["fields"][field].clone();
+                for field in query["fields"].split(',') {
+                    answer["fields"][field] = item["fields"][field].clone();
+                }
                 if query.get("expand").is_some_and(|it| it == "transitions") {
                     answer["transitions"] = self.moves(at);
                 }
                 (200, answer)
+            }
+            (Method::Get, ["editmeta"]) => (200, self.items[at]["editmeta"].clone()),
+            (Method::Put, []) => {
+                for (field, value) in body["fields"].as_object().into_iter().flatten() {
+                    self.put_field(at, field, value);
+                }
+                for (field, acts) in body["update"].as_object().into_iter().flatten() {
+                    let list = &mut self.items[at]["fields"][field];
+                    let mut all = list.as_array().cloned().unwrap_or_default();
+                    let is = |a: &Value, b: &Value| {
+                        a == b || (a["id"] == b["id"] && a["id"] != Value::Null)
+                    };
+                    for act in acts.as_array().unwrap() {
+                        let (name, value) = act.as_object().unwrap().iter().next().unwrap();
+                        all.retain(|it| !is(it, value));
+                        if name == "add" {
+                            all.push(value.clone());
+                        }
+                    }
+                    *list = json!(all);
+                }
+                self.touch(at);
+                (204, Value::Null)
             }
             (Method::Get, ["transitions"]) => (200, json!({"transitions": self.moves(at)})),
             (Method::Post, ["transitions"]) => {
@@ -223,6 +282,41 @@ impl State {
         Some(answer)
     }
 
+    /// Does what Jira does besides keeping the value.
+    fn put_field(&mut self, at: usize, field: &str, value: &Value) {
+        let fields = &mut self.items[at]["fields"];
+        match field {
+            SPRINT => {
+                let old = fields[SPRINT].as_array().cloned().unwrap_or_default();
+                let mut sprints = old;
+                sprints.retain(|sprint| sprint["state"] == "closed");
+                if let Some(id) = value.as_u64() {
+                    sprints.push(sprint(id, "active"));
+                }
+                fields[SPRINT] = json!(sprints);
+            }
+            "timetracking" => {
+                let seconds = |name: &str| {
+                    let minutes = value[name].as_str()?.strip_suffix('m').unwrap();
+                    Some(minutes.parse::<i64>().unwrap() * 60)
+                };
+                if let Some(original) = seconds("originalEstimate") {
+                    fields["timeoriginalestimate"] = json!(original);
+                    if fields["timeestimate"].is_null() {
+                        fields["timeestimate"] = json!(original);
+                    }
+                }
+                if let Some(left) = seconds("remainingEstimate") {
+                    fields["timeestimate"] = json!(left);
+                    if fields["timeoriginalestimate"].is_null() {
+                        fields["timeoriginalestimate"] = json!(left);
+                    }
+                }
+            }
+            _ => fields[field] = value.clone(),
+        }
+    }
+
     /// The transitions of a work item in the status it has now.
     pub(super) fn moves(&self, at: usize) -> Value {
         let status = &self.items[at]["fields"]["status"]["id"];
@@ -259,6 +353,11 @@ impl State {
         }
         (204, Value::Null)
     }
+}
+
+/// A sprint as work items have it.
+pub fn sprint(id: u64, state: &str) -> Value {
+    json!({"id": id, "name": format!("Sprint {id}"), "state": state, "boardId": 7})
 }
 
 /// A comment made now.

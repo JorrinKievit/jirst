@@ -210,6 +210,11 @@ impl Names {
         all.filter(|it| is_done(it)).map(|it| &*it.id)
     }
 
+    /// Whether a sprint is over. `None` for one that isn't in the list.
+    pub(crate) fn is_closed(&self, sprint: &str) -> Option<bool> {
+        Some(self.sprints.by_id(sprint)?.json["state"] == "closed")
+    }
+
     /// The place in Jira's list, which starts with the highest.
     pub(crate) fn priority_place(&self, id: &str) -> Option<usize> {
         self.priorities.by_id.get(id).copied()

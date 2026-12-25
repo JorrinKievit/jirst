@@ -190,6 +190,7 @@ fn board_settings(id: u64) -> BoardSettings {
         active_sprints: Vec::new(),
         backlog: Backlog::Statuses(Vec::new()),
         rank_field: "customfield_10019".into(),
+        estimate: None,
     }
 }
 

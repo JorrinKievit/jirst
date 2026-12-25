@@ -14,7 +14,11 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use jirst_core::{api::ApiError, ask::Questions, edits::Person};
+use jirst_core::{
+    api::ApiError,
+    ask::{Among, Questions},
+    edits::Person,
+};
 
 use super::{What, ask, note, why};
 use crate::{
@@ -108,8 +112,13 @@ impl People {
         self.asking = cx.spawn_in(window, async move |list, cx| {
             cx.background_executor().timer(REST).await;
             let text = query.clone();
-            let asking =
-                cx.update(|_, cx| ask(questions, move |it| it.assignable(&key, &text), cx));
+            let asking = cx.update(|_, cx| {
+                ask(
+                    questions,
+                    move |it| it.assignable(Among::Item(&key), &text),
+                    cx,
+                )
+            });
             let Ok(asking) = asking else { return };
             let answer = asking.await;
             let _ = list.update_in(cx, |list, window, cx| {

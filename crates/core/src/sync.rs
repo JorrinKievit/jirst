@@ -17,8 +17,10 @@ use crate::{
     api::{ApiError, Client},
     ask::{Ask, Cards, CardsSlot},
     board::refresh::Boards,
+    duration::WorkTime,
+    forms::Forms,
     model::{Account, RefKind, WorkItem},
-    store::{JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, WEEK_START},
+    store::{JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, WEEK_START, WORK_TIME},
 };
 
 /// Work items per page. Jira gives no more than 100 when asked for all fields.
@@ -39,6 +41,8 @@ const WEEK_START_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How many versions, components and sprints to ask for before checking for changes again.
 /// A site with hundreds of spaces needs a thousand requests.
 const LISTS_PER_ROUND: usize = 40;
+/// How long edits go before changes from Jira come in. Hundreds of edits take minutes.
+const SEND_AT_MOST: Duration = Duration::from_secs(20);
 const RETRY_AFTER: [u64; 4] = [5, 10, 20, 60];
 
 // Settings that sync keeps in the local copy.
@@ -139,6 +143,14 @@ pub struct Syncer {
     lists_left: Vec<(RefKind, String)>,
     pub(crate) boards: Boards,
     pub(crate) cards: Cards,
+    pub(crate) forms: Forms,
+    /// How long it sent edits since it last looked at what changed in Jira.
+    pub(crate) sending: Duration,
+    pub(crate) send_at_most: Duration,
+    /// Changes from Jira came in this round.
+    saw_changes: bool,
+    /// It stopped sending to look at that.
+    pub(crate) more_to_send: bool,
 }
 
 /// Limits the local copy to these spaces. Needs the list of spaces in the store.
@@ -219,15 +231,30 @@ impl Syncer {
             lists_left: Vec::new(),
             boards: Boards::default(),
             cards: Cards::default(),
+            forms: Forms::default(),
+            sending: Duration::ZERO,
+            send_at_most: SEND_AT_MOST,
+            saw_changes: false,
+            more_to_send: false,
         }
     }
 
     /// Does whatever is due.
     pub(crate) fn round(&mut self) -> Result<(), SyncError> {
+        self.saw_changes = false;
+        let result = self.do_round();
+        // Otherwise edits would never go again when Jira can't give the changes.
+        if !self.saw_changes {
+            self.sending = Duration::ZERO;
+        }
+        result
+    }
+
+    fn do_round(&mut self) -> Result<(), SyncError> {
         // First, because it doesn't need Jira.
         self.prepare_search()?;
         self.boards.start_round();
-        self.send_edits(Utc::now())?;
+        self.send_some_edits(Utc::now())?;
         if self.store.setting(FIRST_COPY_DONE)?.is_none() {
             self.first_copy(Utc::now)?;
             self.ids_due = Instant::now() + IDS_EVERY;
@@ -238,6 +265,7 @@ impl Syncer {
         let mut failed = or_stop(self.fetch_changes(Utc::now()))?;
         if !matches!(failed, Some(SyncError::Api(ApiError::Offline))) {
             self.fetch_transitions()?;
+            self.fetch_forms(Utc::now())?;
         }
         // A refresh that is still going on comes first.
         // A new work type or status, for example. Not again and again for something that Jira
@@ -316,19 +344,27 @@ impl Syncer {
 
     /// For between two requests of something that takes long.
     pub(crate) fn do_what_someone_waits_for(&mut self) -> Result<(), SyncError> {
-        self.send_edits(Utc::now())?;
+        self.keep_learned()?;
+        self.send_some_edits(Utc::now())?;
         self.visit_board()
     }
 
     /// What the screen asks for between two rounds. A card that just got another status needs
     /// other transitions too.
     fn between_rounds(&mut self) -> Result<(), SyncError> {
-        self.send_edits(Utc::now())?;
+        self.keep_learned()?;
+        self.send_some_edits(Utc::now())?;
         self.fetch_transitions()
     }
 
-    /// Sends the edits that can go now.
+    /// Sends the edits that can go now, for as long as a round may take for that.
     pub fn send_edits(&mut self, now: DateTime<Utc>) -> Result<(), SyncError> {
+        self.sending = Duration::ZERO;
+        self.send_some_edits(now)
+    }
+
+    /// The same, but stops when it's time for the changes from Jira.
+    fn send_some_edits(&mut self, now: DateTime<Utc>) -> Result<(), SyncError> {
         self.new_edit.store(false, Ordering::Relaxed);
         if !self.edits_released {
             self.store.release_edits()?;
@@ -369,8 +405,20 @@ impl Syncer {
                 Err(error) => return Err(error.into()),
             }
         }
+        self.check_stop()?;
+        // Without it, Jira's own default counts.
+        let configuration = match self.client.get("/rest/api/3/configuration", &[]) {
+            Err(error @ (ApiError::SignIn | ApiError::SlowDown { .. })) => {
+                return Err(error.into());
+            }
+            answer => answer.ok(),
+        };
         // An empty list can also mean that the token stopped working.
         self.check_sign_in()?;
+        if let Some(time) = configuration.as_ref().and_then(WorkTime::of) {
+            let time = serde_json::to_string(&time).map_err(|_| StoreError::Damaged)?;
+            self.remember(WORK_TIME, &time)?;
+        }
         for (kind, all) in fetched {
             self.store.replace_references(kind, &all)?;
         }
@@ -559,6 +607,7 @@ impl Syncer {
                 let keys = items.into_iter().map(|item| item.key).collect();
                 self.send(SyncEvent::WorkItemsChanged { keys });
                 self.send_progress(total)?;
+                (self.sending, self.saw_changes) = (Duration::ZERO, true);
             }
             next = page.next;
             if next.is_none() {
@@ -585,6 +634,7 @@ impl Syncer {
             let page = self.client.search(&jql, "*all", PAGE, next.as_deref())?;
             let items = self.complete(page.items)?;
             self.save(items)?;
+            (self.sending, self.saw_changes) = (Duration::ZERO, true);
             // After weeks offline this can take a while.
             self.do_what_someone_waits_for()?;
             next = page.next;
@@ -786,7 +836,10 @@ impl SyncHandle {
         let (commands, receiver) = mpsc::channel();
         let (stop, new_edit) = (syncer.stop.clone(), syncer.new_edit.clone());
         let (open, cards) = (syncer.boards.slot.clone(), syncer.cards.slot.clone());
-        let ask = Ask::new(syncer.client.clone(), &syncer.account);
+        let ask = Ask::new(syncer.client.clone(), &syncer.account).leaving(
+            syncer.forms.learned.clone(),
+            syncer.store.levels().ok().flatten(),
+        );
         let thread = std::thread::spawn(move || run(syncer, receiver));
         SyncHandle {
             commands,
@@ -875,6 +928,8 @@ fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
         }
         match result {
             // The rest goes on as planned, or at once when Jira is back.
+            // Changes from Jira come first, and then the rest of the edits.
+            Ok(()) if syncer.more_to_send => wait = Some(Duration::ZERO),
             Ok(()) if only_asked => {
                 if had_failed {
                     wait = Some(Duration::ZERO);

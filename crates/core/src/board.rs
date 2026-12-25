@@ -94,6 +94,8 @@ pub struct BoardSettings {
     pub active_sprints: Vec<Sprint>,
     pub backlog: Backlog,
     pub rank_field: String,
+    /// The field with the estimate that this board counts. A team-managed board doesn't tell.
+    pub estimate: Option<String>,
 }
 
 /// So a view of another version of Jirst loses only what this one can't read.

@@ -101,6 +101,13 @@ impl Boards {
         self.last = std::mem::take(&mut self.refused);
     }
 
+    /// Ids of the spaces of the open board.
+    pub fn spaces(&self) -> Vec<String> {
+        let open = self.open.as_ref();
+        open.map(|visit| visit.board.spaces.clone())
+            .unwrap_or_default()
+    }
+
     pub fn someone_waits(&self) -> bool {
         let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         slot.is_some()
@@ -303,7 +310,7 @@ impl Syncer {
         let custom_filters = client.custom_filters(id)?;
         self.check_stop()?;
         let mut sprints = match kind.has_sprints() {
-            true => client.active_sprints(id)?,
+            true => client.sprints_of(id, "active")?,
             false => Vec::new(),
         };
         self.check_stop()?;
@@ -338,6 +345,7 @@ impl Syncer {
                 Some(id) => format!("customfield_{id}"),
                 None => String::new(),
             },
+            estimate: text(&json["estimation"]["field"]["fieldId"]),
         };
         if settings.kind.has_sprints() {
             sprints.extend(self.completed_sprints(&settings)?);
@@ -675,7 +683,9 @@ mod tests {
         }
 
         fn count(&self, path: &str) -> usize {
-            let requests = self.fake.requests();
+            let mut requests = self.fake.requests();
+            // The settings of the site, not of a board.
+            requests.retain(|line| !line.ends_with("/rest/api/3/configuration"));
             requests.iter().filter(|line| line.contains(path)).count()
         }
 
@@ -855,7 +865,7 @@ mod tests {
         let third = pages.nth(2).unwrap().0;
         let asked = requests
             .iter()
-            .position(|line| line.contains("/configuration"));
+            .position(|line| line.contains("/board/2/configuration"));
         assert!(asked.unwrap() < third);
         assert_eq!(s.events(), ["2 changed"]);
     }

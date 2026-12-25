@@ -337,9 +337,14 @@ impl Client {
         list(&mut answer, "features")
     }
 
-    pub(crate) fn active_sprints(&self, board_id: &str) -> Result<Vec<Reference>, ApiError> {
+    /// The sprints of a board in these states, such as `active,future`.
+    pub(crate) fn sprints_of(
+        &self,
+        board_id: &str,
+        states: &str,
+    ) -> Result<Vec<Reference>, ApiError> {
         let path = format!("/rest/agile/1.0/board/{board_id}/sprint");
-        let all = self.pages(&path, "values", 50, &[("state", "active")])?;
+        let all = self.pages(&path, "values", 50, &[("state", states)])?;
         let sprint = |json| reference(RefKind::Sprint, json);
         all.into_iter().map(sprint).collect()
     }
@@ -374,14 +379,14 @@ impl Client {
         Ok((ids, answer["nextPageToken"].as_str().map(String::from)))
     }
 
-    fn whole_list(&self, path: &str) -> Result<Vec<Value>, ApiError> {
+    pub(crate) fn whole_list(&self, path: &str) -> Result<Vec<Value>, ApiError> {
         match self.get(path, &[])? {
             Value::Array(all) => Ok(all),
             _ => Err(ApiError::Unexpected("no list".into())),
         }
     }
 
-    fn pages(
+    pub(crate) fn pages(
         &self,
         path: &str,
         name: &str,

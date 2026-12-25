@@ -2,7 +2,7 @@
 
 mod writing;
 
-pub use writing::comment;
+pub use writing::{ESTIMATE, SPRINT, TIME_BOARD, comment, sprint};
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -639,7 +639,7 @@ pub fn item_in(space: &str, id: u64, age: Duration) -> Value {
         "key": format!("{space}-{id}"),
         "fields": {
             "summary": format!("Made-up work item {id}"),
-            "project": {"id": if space == "AB" { "1" } else { "2" }, "key": space},
+            "project": {"id": if space == "AB" { "1" } else { "2" }, "key": space, "projectTypeKey": "software"},
             "updated": updated.to_string(),
             "comment": {"comments": [], "total": 0},
         },

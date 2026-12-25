@@ -58,6 +58,13 @@ Measured on the test site on 2026-12-24.
 - `timetracking.originalEstimate: "1.5h"` was stored as 15 hours: the account is Dutch, and there the point isn't a decimal. `90` means 90 minutes, from `defaultUnit` in `/rest/api/3/configuration`.
 - The estimate of a scrum board is refused by `PUT /issue` when it isn't on the screen of the work item. `PUT /rest/agile/1.0/issue/{id}/estimation?boardId=` takes it. The board's configuration names the field. A team-managed board has no `estimation` there, and this address gives 400 for it.
 - `issuetype` has no operations in `editmeta`, but its `allowedValues` are right.
+- `expand=editmeta` on a work item gives only the fields that `fields` asks for, so the form needs a request of its own.
+- People are taken by `accountId`, groups by `groupId`, a choice within a choice as `{"id", "child": {"id"}}`, a sprint as its number.
+- The first of the original and remaining estimate also becomes the other one. An empty original estimate becomes the remaining one too, so `0m` is the only way to take it away.
+- On some work types, Jira leaves an estimate that isn't on the screen out of every work item, also after it was changed. On the test site that is so for Task in BFOA and not for Story. `GET` on the `estimation` address does give it, so an edit compares with that. The new estimate then disappears from Jirst once it is saved.
+- The `estimation` address gives 400 for a work item that was made a moment ago, until Jira's search knows it.
+- Adding something that a list has, or removing what it doesn't have, is fine.
+- `jql/autocompletedata/suggestions` gives a label in quotes when it has something special in it.
 
 **Rich text**
 
@@ -181,9 +188,9 @@ pub fn read_paste(plain: &str, html: Option<&str>) -> Vec<Node>;     // Markdown
 
 ### Task 2: Pending edits for fields (B26)
 
-**Files:** Create `crates/core/src/edits/fields.rs`, `crates/core/src/duration.rs`. Modify `crates/core/src/{edits,store,sync,api,ask,facts,search,board,fake_jira,lib}.rs`, `crates/core/src/edits/send.rs`, `crates/core/src/board/refresh.rs`, `crates/app/src/testing.rs`
+**Files:** Create `crates/core/src/edits/fields.rs`, `crates/core/src/{duration,forms}.rs`, `crates/core/examples/send_fields.rs`. Modify `crates/core/src/{edits,store,sync,api,ask,facts,board,fake_jira,lib}.rs`, `crates/core/src/edits/{send,stored}.rs`, `crates/core/src/board/refresh.rs`
 
-**With B19:** `edit/pending.rs` shows `Change::words` instead of a match of its own, and `edit/{form,assignee}.rs` use the new `FieldKind` and `Among`.
+**With B19:** `edit/pending.rs` shows `Change::words` instead of a match of its own, and `edit/{form,assignee}.rs` use the new `FieldKind` and `Among`. Done with B26.
 
 **With B20:** `edit/comment.rs` keeps its draft under the place `comment`.
 
@@ -204,8 +211,9 @@ impl Change { pub fn words(&self) -> String; }                                  
 pub fn open_sprint(item: &WorkItem, names: &Names) -> Option<u64>;
 pub enum EditError { /* as before */ ServiceSpace }                              // its Display is the sentence people see, so a later kind needs nothing in the app
 
-// store.rs
+// forms.rs, except the drafts and `work_time`. `space` and `work_type` are ids, because a space can get another key
 impl Store {
+    pub fn work_time(&self) -> Result<WorkTime, StoreError>;
     pub fn form(&self, space: &str, work_type: &str, purpose: Purpose) -> Result<Option<Form>, StoreError>;
     pub fn may(&self, space: &str) -> Result<Option<May>, StoreError>;
     /// `place`: "comment", "comment:<id>" while changing one, or the id of a field.
@@ -215,7 +223,7 @@ impl Store {
 pub enum Draft { Markdown(String), Document(Value) }
 pub enum Purpose { Create, Edit }
 pub struct Form { pub fields: Vec<FormField>, pub statuses: Vec<StatusRef>, pub at: DateTime<Utc> }   // every status of this work type
-pub struct May { /* one bool per permission below */ }
+pub struct May { pub create: bool, pub edit: bool, /* and so on, one bool per permission below */ }
 pub struct BoardSettings { /* as before */ pub estimate: Option<String> }        // `estimation.field.fieldId`
 
 // ask.rs
@@ -223,9 +231,10 @@ pub struct FormField { /* as before */ pub default: Option<Value>, pub operation
 pub enum FieldKind { /* as before */ People, Cascade(Vec<(Named, Vec<Named>)>), Group, Groups, Versions(Vec<Named>), Components(Vec<Named>), Sprint, Team, Parent, WorkType(Vec<Named>), Time, Url,
     Security(Vec<Named>), Restriction, Classification }
 pub enum Among<'a> { Item(&'a str), Space(&'a str) }                             // keys. A new work item has no key, so its space
-pub struct SprintChoice { pub id: u64, pub name: String, pub active: bool, pub board: String }
+pub struct SprintChoice { pub id: u64, pub name: String, pub active: bool, pub board: String /* its name */, pub board_id: u64 }
+impl SprintChoice { pub fn json(&self) -> Value; }                              // for a `Field`
 pub struct Level { pub id: String, pub name: String, pub colour: Option<String>, pub description: Option<String> }
-pub trait Questions { /* as before, but */
+pub trait Questions { /* as before, but. `space` and `work_type` are ids. Sync stores what the forms, statuses, sprints and levels say, a moment later */
     fn assignable(&self, among: Among, text: &str) -> Result<Vec<Person>, ApiError>;
     fn mentionable(&self, among: Among, text: &str) -> Result<Vec<Person>, ApiError>;
     fn edit_form(&self, item: u64) -> Result<Vec<FormField>, ApiError>;         // also stores it for its space and work type
@@ -246,9 +255,11 @@ pub fn write(seconds: i64, time: &WorkTime) -> String;
 
 A sprint is a `Field`. Its `from`, `to` and the look before sending are about the open sprint only. The closed sprints stay in the field while the edit waits and after it is applied, so `closedSprints()` keeps finding the work item.
 
+Time tracking is one field to Jira and two here: `timeoriginalestimate` and `timeestimate`, both of kind `Time`, with seconds as their value. Every form splits it that way, also the form of a transition. Whoever sends such a form puts them back together as `timetracking` with `originalEstimate` and `remainingEstimate` in minutes. None and 0 are the same, because Jira can't take an original estimate away.
+
 Permissions, from `GET /rest/api/3/mypermissions?projectId=&permissions=`: `CREATE_ISSUES`, `EDIT_ISSUES`, `ASSIGN_ISSUES`, `TRANSITION_ISSUES`, `SCHEDULE_ISSUES`, `DELETE_ISSUES`, `MOVE_ISSUES`, `LINK_ISSUES`, `CREATE_ATTACHMENTS`, `DELETE_OWN_ATTACHMENTS`, `DELETE_ALL_ATTACHMENTS`, `ADD_COMMENTS`, `EDIT_OWN_COMMENTS`, `EDIT_ALL_COMMENTS`, `DELETE_OWN_COMMENTS`, `DELETE_ALL_COMMENTS`, `WORK_ON_ISSUES`, `EDIT_OWN_WORKLOGS`, `EDIT_ALL_WORKLOGS`, `DELETE_OWN_WORKLOGS`, `DELETE_ALL_WORKLOGS`, `MANAGE_WATCHERS`, `VIEW_VOTERS_AND_WATCHERS`, `VIEW_DEV_TOOLS`, `SET_ISSUE_SECURITY`, `ARCHIVE_ISSUES`, `BULK_CHANGE` and `ADMINISTER`.
 
-- [ ] **Step 1: Write the failing store tests**
+- [x] **Step 1: Write the failing store tests**
 
 | Test | Asserts |
 |---|---|
@@ -256,11 +267,11 @@ Permissions, from `GET /rest/api/3/mypermissions?projectId=&permissions=`: `CREA
 | `one_edit_per_field_still` | the rule of plan 3 for `Field`, per field; two `Items` of one field merge while untouched, and adding and removing the same thing leaves none |
 | `no_comment_in_a_service_space` | `AddComment` and `EditComment` on a work item whose space has `projectTypeKey` `service_desk` give `ServiceSpace`, also through `add_move`, and nothing is saved |
 | `drafts_side_by_side` | a comment and a description draft of one work item both stay, also after a restart |
-| `copy_with_layout_5` | opens as layout 6; a draft from before is there under `comment` as `Markdown` |
+| `copy_with_layout_6` | opens as layout 7; a draft from before is there under `comment` as `Markdown` |
 | `words_for_every_kind` | every `Change` gives one line with names and without ids; a long text gives "Description" only |
 | `durations` | `2d 4h 30m`, `1.5h`, `1,5h`, `90`, `1w`, with 8 and 7.5 hours per day; `soon`, `-1h`, `1h 1h` and an empty text give `None`; `write` gives back the same |
 
-- [ ] **Step 2: Write the failing sending tests**
+- [x] **Step 2: Write the failing sending tests**
 
 | Test | Asserts |
 |---|---|
@@ -272,17 +283,17 @@ Permissions, from `GET /rest/api/3/mypermissions?projectId=&permissions=`: `CREA
 | `field_that_is_gone` | 400 for a field that isn't on the screen any more gives `Refused` with Jira's reason, and the stored form is asked again |
 | `moved_to_a_service_space` | a comment waits while someone moves the work item to a service space: the look before sending sees that, nothing is sent, and it is `Refused` with "Jira would show this comment to the customer" |
 | `estimate` | a scrum board uses the `estimation` address, a team-managed board a normal field |
-| `leaves_time_for_changes` | 300 waiting edits: changes from Jira come in at least every 20 seconds |
+| `leaves_time_for_changes` | many more waiting edits than fit in the time for sending: changes from Jira come in between, and all edits arrive once. With 60 edits and 0.2 seconds in place of 20 |
 
-- [ ] **Step 3: Write the failing tests for the questions:** `each_field_kind` per `schema`; `people_for_a_new_one` (`assignable` with `project`, `mentionable` with `projectKey`); `empty_sprints` (a future sprint without work items is offered; `GET /rest/agile/1.0/board/{id}/sprint?state=active,future` for each board of the space, also team-managed ones; a board that has no sprints gives 400 and counts as none, and one sprint on two boards shows once); `levels` (`GET /rest/api/3/classification-levels`, stored for a day, and an error gives no levels).
+- [x] **Step 3: Write the failing tests for the questions:** `each_field_kind` per `schema`; `people_for_a_new_one` (`assignable` with `project`, `mentionable` with `projectKey`); `empty_sprints` (a future sprint without work items is offered; `GET /rest/agile/1.0/board/{id}/sprint?state=active,future` for each board of the space, also team-managed ones; a board that has no sprints gives 400 and counts as none, and one sprint on two boards shows once); `levels` (`GET /rest/api/3/classification-levels`, stored for a day, and an error gives no levels).
 
-- [ ] **Step 4: Implement.** Layout 6 adds tables `form(space, work_type, purpose, fields, statuses, at, PRIMARY KEY(space, work_type, purpose))` and `permission(space PRIMARY KEY, list, at)`, and replaces `draft` with `draft(item, place, format, body, PRIMARY KEY(item, place))`. The look before sending a comment asks for `project` too.
+- [x] **Step 4: Implement.** Layout 6 adds tables `form(space, work_type, purpose, fields, at, PRIMARY KEY(space, work_type, purpose))`, `statuses(space, work_type, list)` and `permission(space PRIMARY KEY, list, at)`, and replaces `draft` with `draft(item, place, format, body, PRIMARY KEY(item, place))`. The look before sending a comment asks for `project` too.
 
-- [ ] **Step 5: Keep forms and permissions fresh** in sync: for the spaces of the open board, `create_form` per work type, `statuses` and `may`, once per day and after a refusal. `edit_form` is asked when a work item opens and the stored one is over an hour old.
+- [x] **Step 5: Keep forms and permissions fresh** in sync: for the spaces of the open board, `create_form` per work type, `statuses` and `may`, once per day and after a refusal. `edit_form` is asked when a work item opens and the stored one is over an hour old. The panel does that, so it is in task 6.
 
-- [ ] **Step 6: Try it on the test site** with `send_edits.rs`: each kind of field that BFOA and BFOB have, an empty future sprint of board 7, and a label that someone else adds in between. Write what is new under "What Jira really does".
+- [x] **Step 6: Try it on the test site** with `send_fields.rs`: each kind of field that BFOA and BFOB have, an empty future sprint of board 7, and a label that someone else adds in between. Write what is new under "What Jira really does".
 
-- [ ] **Step 7: Run all tests. Commit:** `feat: pending edits for fields`.
+- [x] **Step 7: Run all tests. Commit:** `feat: pending edits for fields`.
 
 ---
 
@@ -362,7 +373,7 @@ These places hold the id of a work item, and `real_id_takes_over` covers each: `
 | `chain_is_all_or_none` | when the third step can't be saved, none is; a comment for a service space in a chain gives `ServiceSpace` |
 | `chain_of_two_new_ones` | a new sub-task whose parent is a new work item of the same chain |
 | `thousand_in_one_chain` | 1,000 steps on 1,000 work items are saved in under 200 ms in a release build |
-| `copy_with_layout_6` | opens as layout 7, with what comments waited for in the new table |
+| `copy_with_layout_7` | opens as layout 8, with what comments waited for in the new table |
 
 - [ ] **Step 2: Write the failing sending tests**
 
@@ -384,7 +395,7 @@ These places hold the id of a work item, and `real_id_takes_over` covers each: `
 | `chain_goes_in_order` | an edit is sent only after all it waits for; other work items go on |
 | `new_parent` | the parent of a new work item is new itself: it waits, and gets the real id; the same when the parent is chosen later in the panel or the dialog, and no request holds a temporary id |
 
-- [ ] **Step 3: Implement.** Layout 7 adds `edit_after(edit, waits_for, PRIMARY KEY(edit, waits_for))` and moves the old `after` there. `Create` sends `properties: [{"key": "jirst.edit", "value": {"id": marker}}]`. The search after a lost connection is `creator = currentUser() AND project = <id> AND created >= -<minutes>m`, then `bulkfetch` with `properties`. The minutes are those since the first try plus 5, and at least a day, so a clock that is wrong or was set right in between doesn't matter.
+- [ ] **Step 3: Implement.** Layout 8 adds `edit_after(edit, waits_for, PRIMARY KEY(edit, waits_for))` and moves the old `after` there. `Create` sends `properties: [{"key": "jirst.edit", "value": {"id": marker}}]`. The search after a lost connection is `creator = currentUser() AND project = <id> AND created >= -<minutes>m`, then `bulkfetch` with `properties`. The minutes are those since the first try plus 5, and at least a day, so a clock that is wrong or was set right in between doesn't matter.
 
 - [ ] **Step 4: Try it on the test site** with `send_edits.rs`: a new work item while the network is cut off, one that waits for a new parent, and one with a chosen status that its workflow does and one that it doesn't allow. Write what is new under "What Jira really does".
 
@@ -545,7 +556,7 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 | `empty_fields` | under "Show 6 more fields", which opens in place and stays open for this work item |
 | `forms_use_them` | the form of a transition can now fill in every kind that `can_edit`; "Jirst can't fill in ... yet" is left for the rest |
 
-- [ ] **Step 4: Build it.** A field that opens doesn't move anything around it.
+- [ ] **Step 4: Build it.** A field that opens doesn't move anything around it. When a work item opens and `Store::form` has no edit form for it, or one with an `at` over an hour ago, ask `edit_form`.
 
 - [ ] **Step 5: Try it on Windows** in BFOA and BFOB: every field there is, a text field and a cascade that you add to BFOA's screen through the API, a change from `scripts/test-jira.sh` in between, and offline. Security levels and classification can't be tried on the test site: check their JSON against the API description, and check that both are absent there.
 

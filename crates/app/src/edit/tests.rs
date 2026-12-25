@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use chrono::{DateTime, Local, TimeDelta};
 use gpui_kit::{TestAppContext, test::TestQueryExt};
 use jirst_core::{
-    ask::{FieldKind, FormField},
+    ask::{Among, FieldKind, FormField},
     edits::EditState,
     facts::Named,
     model::{RefKind, Reference},
@@ -41,13 +41,13 @@ impl Questions for Fake {
     fn form(&self, _: u64, _: &str) -> Answer<Vec<FormField>> {
         self.form.lock().unwrap().clone().ok_or(ApiError::Offline)
     }
-    fn assignable(&self, _: &str, text: &str) -> Answer<Vec<Person>> {
+    fn assignable(&self, _: Among, text: &str) -> Answer<Vec<Person>> {
         self.asked.lock().unwrap().push(text.into());
         let people = self.people.lock().unwrap().clone();
         let fits = |it: &Person| it.name.to_lowercase().contains(text);
         Ok(people.into_iter().filter(fits).collect())
     }
-    fn mentionable(&self, _: &str, _: &str) -> Answer<Vec<Person>> {
+    fn mentionable(&self, _: Among, _: &str) -> Answer<Vec<Person>> {
         unreachable!()
     }
     fn query(&self, _: &str, _: u32) -> Answer<Vec<u64>> {
@@ -224,6 +224,8 @@ fn field(id: &str, name: &str, required: bool, kind: FieldKind) -> FormField {
         name: name.into(),
         required,
         kind,
+        default: None,
+        operations: Vec::new(),
     }
 }
 
@@ -775,6 +777,39 @@ fn comment_as_theirs() {
     assert_eq!(both(&Value::Null).1, "Deleted");
 }
 
+#[test]
+fn field_and_theirs() {
+    let both = |field: &str, to: Value, theirs: Value| {
+        let change = Change::Field {
+            field: field.into(),
+            name: field.into(),
+            from: Value::Null,
+            to,
+        };
+        pending::both(&change, &theirs).unwrap()
+    };
+    let words = |ours: &str, theirs: &str| (ours.to_string(), theirs.to_string());
+    let option = |name: &str| json!({"id": "1", "name": name});
+    assert_eq!(
+        both("priority", option("High"), Value::Null),
+        words("High", "None")
+    );
+    let text = jirst_core::adf::from_markdown;
+    assert_eq!(
+        both("description", text("One"), text("Two")),
+        words("One", "Two")
+    );
+    let long = "a".repeat(100);
+    assert_eq!(
+        both("summary", json!(long), json!("Short")),
+        words(&long, "Short")
+    );
+    assert_eq!(
+        both("timeestimate", json!(7200), json!(3600)),
+        words("2h", "1h")
+    );
+}
+
 /// Every kind of field gives what Jira takes, and what nobody touched stays as it was.
 #[gpui_kit::test]
 fn every_kind_of_field(cx: &mut TestAppContext) {
@@ -788,6 +823,8 @@ fn every_kind_of_field(cx: &mut TestAppContext) {
         "text": "Hello",
         "long": long,
         "many": [{"id": "1", "value": "Two"}],
+        "fix": [{"id": "0", "name": "One"}],
+        "url": "https://example.com",
         "who": who("kim", "Kim"),
     });
     store(&mut app, |store| {
@@ -805,6 +842,8 @@ fn every_kind_of_field(cx: &mut TestAppContext) {
             field("text", "Text", true, FieldKind::Text),
             field("long", "Long", true, FieldKind::LongText),
             field("many", "Many", true, FieldKind::Choices(two.clone())),
+            field("fix", "Fix", true, FieldKind::Versions(two.clone())),
+            field("url", "Url", true, FieldKind::Url),
             field("who", "Who", true, FieldKind::Person),
         ]
     };
@@ -824,6 +863,8 @@ fn every_kind_of_field(cx: &mut TestAppContext) {
         "text": "Hello",
         "long": long,
         "many": [{"id": "1"}],
+        "fix": [{"id": "0"}],
+        "url": "https://example.com",
         "who": {"accountId": "kim"},
     });
     assert_eq!(*form, expected);

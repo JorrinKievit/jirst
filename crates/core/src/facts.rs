@@ -114,7 +114,7 @@ impl Named {
                 name: text,
             });
         }
-        let first = |names: [&str; 3]| -> Option<Arc<str>> {
+        let first = |names: &[&str]| -> Option<Arc<str>> {
             names.iter().find_map(|name| match &value[*name] {
                 Value::String(text) => Some((&**text).into()),
                 Value::Number(number) => Some(number.to_string().into()),
@@ -122,10 +122,10 @@ impl Named {
             })
         };
         Some(Named {
-            id: first(["id", "accountId", "key"])?,
+            id: first(&["id", "accountId", "key", "groupId"])?,
             name: match field {
                 "parent" => value["key"].as_str()?.into(),
-                _ => first(["name", "displayName", "value"])?,
+                _ => first(&["name", "displayName", "value"])?,
             },
         })
     }

@@ -10,14 +10,16 @@ use std::{
     time::Instant,
 };
 
-use chrono::Utc;
+use chrono::{TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     api::{ApiError, BATCH, Client, list, text, work_item_id},
     editor::attachments,
-    edits::{Person, Transition},
+    edits::{Person, StatusRef, Transition},
     facts::Named,
+    forms::{Learned, LearnedSlot, Levels, May, Purpose, form_fields},
     model::Account,
     query::{Columns, ColumnsFrom, Suggestion, SuggestionKind, suggest::without_tags},
     sync::{IDS_PAGE, RETRY_PART, SyncError, Syncer, or_stop},
@@ -27,6 +29,7 @@ use crate::{
 const CARDS: usize = 1000;
 /// Jira looks through this many people, and gives only those that fit. It takes no more.
 const PEOPLE: &str = "1000";
+const LEVELS_KEEP: TimeDelta = TimeDelta::days(1);
 
 /// Blocking, so call it on a background thread. A trait, because the screen tests answer the
 /// questions themselves.
@@ -37,9 +40,9 @@ pub trait Questions: Send + Sync {
     /// any more.
     fn form(&self, item: u64, transition: &str) -> Result<Vec<FormField>, ApiError>;
     /// People who can be the assignee. An empty text gives everyone.
-    fn assignable(&self, key: &str, text: &str) -> Result<Vec<Person>, ApiError>;
+    fn assignable(&self, among: Among, text: &str) -> Result<Vec<Person>, ApiError>;
     /// People who can see the work item. An empty text gives nobody.
-    fn mentionable(&self, key: &str, text: &str) -> Result<Vec<Person>, ApiError>;
+    fn mentionable(&self, among: Among, text: &str) -> Result<Vec<Person>, ApiError>;
     /// The first work items that a query finds.
     fn query(&self, jql: &str, max: u32) -> Result<Vec<u64>, ApiError>;
     /// Up to 5,000 work items that a query finds, in its order, and where the next page starts.
@@ -70,15 +73,92 @@ pub trait Questions: Send + Sync {
     fn pictures(&self, item: u64, comment: Option<&str>) -> Result<Vec<String>, ApiError>;
     /// An attachment, or a small picture of it. At most 100 MB.
     fn file(&self, attachment: &str, thumbnail: bool) -> Result<Vec<u8>, ApiError>;
+
+    // From here on, `space` and `work_type` are ids. The answers are stored too, a moment later.
+
+    /// What someone can change on a work item, with what is required first.
+    fn edit_form(&self, _item: u64) -> Result<Vec<FormField>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// What someone can fill in on a new work item, with what is required first.
+    fn create_form(&self, _space: &str, _work_type: &str) -> Result<Vec<FormField>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// The work types that someone can create.
+    fn work_types(&self, _space: &str) -> Result<Vec<Named>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// All statuses, per work type.
+    fn statuses(&self, _space: &str) -> Result<Vec<(Named, Vec<StatusRef>)>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    fn may(&self, _space: &str) -> Result<May, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// Labels of the whole site that start with a text, or the first ones.
+    fn labels(&self, _text: &str) -> Result<Vec<String>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// Groups with this text in their name.
+    fn groups(&self, _text: &str) -> Result<Vec<Named>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// The active and future sprints of the boards of a space, also the ones without work items.
+    fn sprints(&self, _space: &str) -> Result<Vec<SprintChoice>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// The classification levels of the site. None when it doesn't have any.
+    fn levels(&self) -> Result<Vec<Level>, ApiError> {
+        Err(ApiError::Offline)
+    }
 }
 
-/// One field of the form of a transition.
-#[derive(Clone, PartialEq)]
+/// Where to look for people. Both are keys. A new work item has no key, so it goes by its space.
+#[derive(Clone, Copy)]
+pub enum Among<'a> {
+    Item(&'a str),
+    Space(&'a str),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SprintChoice {
+    pub id: u64,
+    pub name: String,
+    pub active: bool,
+    /// The name of its board.
+    pub board: String,
+    pub board_id: u64,
+}
+
+impl SprintChoice {
+    /// As a work item has it, for a [`Change::Field`](crate::edits::Change::Field).
+    pub fn json(&self) -> Value {
+        let state = if self.active { "active" } else { "future" };
+        json!({"id": self.id, "name": self.name, "state": state, "boardId": self.board_id})
+    }
+}
+
+/// How sensitive the work is.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Level {
+    pub id: String,
+    pub name: String,
+    /// Jira's name for it, such as `RED`.
+    pub colour: Option<String>,
+    pub description: Option<String>,
+}
+
+/// One field that someone can fill in, on a transition or on a work item itself.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct FormField {
     pub id: String,
     pub name: String,
     pub required: bool,
     pub kind: FieldKind,
+    /// What Jira fills in when nobody does, as Jira gives it.
+    pub default: Option<Value>,
+    /// `set`, and for a list also `add` and `remove`.
+    pub operations: Vec<String>,
 }
 
 /// Without the name, so Jira content can't end up in a log.
@@ -88,7 +168,7 @@ impl fmt::Debug for FormField {
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum FieldKind {
     /// One of these.
     Choice(Vec<Named>),
@@ -102,17 +182,43 @@ pub enum FieldKind {
     Date,
     DateTime,
     Labels,
+    People,
+    /// One of these, and then one of those below it.
+    Cascade(Vec<(Named, Vec<Named>)>),
+    Group,
+    Groups,
+    Versions(Vec<Named>),
+    Components(Vec<Named>),
+    Sprint,
+    Team,
+    Parent,
+    WorkType(Vec<Named>),
+    /// An amount of time, in seconds.
+    Time,
+    Url,
+    /// Who can see the work item.
+    Security(Vec<Named>),
+    /// The same in a team-managed space, by role.
+    Restriction,
+    Classification,
     /// Jirst can't fill it in yet.
     Unknown,
 }
 
 impl FormField {
-    fn of(id: &str, field: &Value) -> FormField {
+    pub(crate) fn of(id: &str, field: &Value) -> FormField {
+        let operations = field["operations"].as_array().into_iter().flatten();
         FormField {
             id: id.into(),
             name: field["name"].as_str().unwrap_or(id).into(),
             required: field["required"].as_bool().unwrap_or(false),
             kind: FieldKind::of(field).unwrap_or(FieldKind::Unknown),
+            default: Some(&field["defaultValue"])
+                .filter(|default| !default.is_null())
+                .cloned(),
+            operations: operations
+                .filter_map(|it| it.as_str().map(String::from))
+                .collect(),
         }
     }
 }
@@ -120,26 +226,49 @@ impl FormField {
 impl FieldKind {
     fn of(field: &Value) -> Option<FieldKind> {
         let operations = field["operations"].as_array()?;
-        if !operations.iter().any(|it| it == "set") {
-            return None;
-        }
         let schema = &field["schema"];
         let system = schema["system"].as_str().unwrap_or_default();
+        // Jira lists no operations for a work type, and takes it all the same.
+        if system != "issuetype" && !operations.iter().any(|it| it == "set") {
+            return None;
+        }
         // Such as `com.atlassian.jira.plugin.system.customfieldtypes:textarea`.
         let custom = schema["custom"].as_str().unwrap_or_default();
         let custom = custom.rsplit(':').next().unwrap_or_default();
-        Some(match schema["type"].as_str()? {
+        let kind = schema["type"].as_str()?;
+        // Atlassian documents the levels, and not what a field with one looks like.
+        if [kind, system, custom]
+            .iter()
+            .any(|it| it.contains("classification"))
+        {
+            return Some(FieldKind::Classification);
+        }
+        Some(match kind {
             "resolution" | "priority" | "option" | "version" | "component" => {
                 FieldKind::Choice(choices(field)?)
             }
             "array" => match schema["items"].as_str()? {
-                "option" | "version" | "component" => FieldKind::Choices(choices(field)?),
+                "option" => FieldKind::Choices(choices(field)?),
+                "version" => FieldKind::Versions(choices(field)?),
+                "component" => FieldKind::Components(choices(field)?),
+                "user" => FieldKind::People,
+                "group" => FieldKind::Groups,
+                "json" if custom == "gh-sprint" => FieldKind::Sprint,
                 "string" if system == "labels" || custom == "labels" => FieldKind::Labels,
                 _ => return None,
             },
             "user" => FieldKind::Person,
+            "group" => FieldKind::Group,
+            "team" => FieldKind::Team,
+            "option-with-child" => FieldKind::Cascade(cascade(field)?),
+            "issuelink" if system == "parent" => FieldKind::Parent,
+            "issuetype" => FieldKind::WorkType(choices(field)?),
+            "timetracking" => FieldKind::Time,
+            "securitylevel" => FieldKind::Security(choices(field)?),
+            "issuerestriction" => FieldKind::Restriction,
             "string" if matches!(system, "description" | "environment") => FieldKind::LongText,
             "string" if custom == "textarea" => FieldKind::LongText,
+            "string" if custom == "url" => FieldKind::Url,
             "string" => FieldKind::Text,
             "number" => FieldKind::Number,
             "date" => FieldKind::Date,
@@ -151,19 +280,31 @@ impl FieldKind {
 
 /// `None` when there is something in it that isn't a simple choice.
 fn choices(field: &Value) -> Option<Vec<Named>> {
-    let choice = |value: &Value| {
-        let name = value["name"].as_str().or(value["value"].as_str())?;
-        // The second half of the choice would get lost.
-        value["children"].is_null().then_some(Named {
-            id: value["id"].as_str()?.into(),
-            name: name.into(),
-        })
-    };
+    // The second half of the choice would get lost.
+    let simple = |value: &Value| value["children"].is_null().then(|| choice(value))?;
     field["allowedValues"]
         .as_array()?
         .iter()
-        .map(choice)
+        .map(simple)
         .collect()
+}
+
+fn cascade(field: &Value) -> Option<Vec<(Named, Vec<Named>)>> {
+    let with_children = |value: &Value| {
+        let children = value["children"].as_array().into_iter().flatten();
+        let children: Option<_> = children.map(choice).collect();
+        Some((choice(value)?, children?))
+    };
+    let all = field["allowedValues"].as_array()?;
+    all.iter().map(with_children).collect()
+}
+
+fn choice(value: &Value) -> Option<Named> {
+    let name = value["name"].as_str().or(value["value"].as_str())?;
+    Some(Named {
+        id: value["id"].as_str()?.into(),
+        name: name.into(),
+    })
 }
 
 /// Asks the site that sync uses, and waits when Jira asked sync to wait.
@@ -172,6 +313,8 @@ pub struct Ask {
     /// `None` in tests of the app: then nothing can be reached.
     client: Option<Client>,
     account_id: String,
+    learned: LearnedSlot,
+    levels: Arc<Mutex<Option<Levels>>>,
 }
 
 impl Ask {
@@ -179,13 +322,29 @@ impl Ask {
         Ask {
             client: Some(client),
             account_id: account.account_id.clone(),
+            learned: LearnedSlot::default(),
+            levels: Arc::default(),
         }
+    }
+
+    /// Leaves what it learns here, for sync to store. `levels` are the ones stored before.
+    pub(crate) fn leaving(mut self, learned: LearnedSlot, levels: Option<Levels>) -> Ask {
+        self.learned = learned;
+        self.levels = Arc::new(Mutex::new(levels));
+        self
+    }
+
+    fn learn(&self, learned: Learned) {
+        let slot = self.learned.lock();
+        slot.unwrap_or_else(PoisonError::into_inner).push(learned);
     }
 
     pub(crate) fn nobody() -> Ask {
         Ask {
             client: None,
             account_id: String::new(),
+            learned: LearnedSlot::default(),
+            levels: Arc::default(),
         }
     }
 
@@ -231,8 +390,9 @@ impl Ask {
         Ok((ids, next))
     }
 
-    fn people(&self, path: &str, key: &str, text: &str) -> Result<Vec<Value>, ApiError> {
-        let query = [("issueKey", key), ("query", text), ("maxResults", PEOPLE)];
+    /// `place` is the name of the key and the key itself.
+    fn people(&self, path: &str, place: (&str, &str), text: &str) -> Result<Vec<Value>, ApiError> {
+        let query = [place, ("query", text), ("maxResults", PEOPLE)];
         let answer = self.client()?.get(path, &query);
         self.sure(answer.and_then(|answer| match answer {
             Value::Array(all) => Ok(all),
@@ -257,22 +417,27 @@ impl Questions for Ask {
         let wanted = all.iter().find(|it| it["id"] == *transition);
         let fields = wanted.ok_or(ApiError::NotFound)?["fields"].as_object();
         let fields = fields.into_iter().flatten();
-        let mut fields: Vec<_> = fields.map(|(id, field)| FormField::of(id, field)).collect();
-        // Jira doesn't give them in the order of its own form.
-        fields.sort_by_cached_key(|field| (!field.required, field.name.to_lowercase()));
-        Ok(fields)
+        Ok(form_fields(fields.map(|(id, field)| (id.as_str(), field))))
     }
 
-    fn assignable(&self, key: &str, text: &str) -> Result<Vec<Person>, ApiError> {
-        let all = self.people("/rest/api/3/user/assignable/search", key, text)?;
+    fn assignable(&self, among: Among, text: &str) -> Result<Vec<Person>, ApiError> {
+        let place = match among {
+            Among::Item(key) => ("issueKey", key),
+            Among::Space(key) => ("project", key),
+        };
+        let all = self.people("/rest/api/3/user/assignable/search", place, text)?;
         Ok(all.iter().filter_map(Person::of).collect())
     }
 
-    fn mentionable(&self, key: &str, text: &str) -> Result<Vec<Person>, ApiError> {
+    fn mentionable(&self, among: Among, text: &str) -> Result<Vec<Person>, ApiError> {
         if text.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let mut all = self.people("/rest/api/3/user/viewissue/search", key, text)?;
+        let place = match among {
+            Among::Item(key) => ("issueKey", key),
+            Among::Space(key) => ("projectKey", key),
+        };
+        let mut all = self.people("/rest/api/3/user/viewissue/search", place, text)?;
         // Apps such as Automation can see everything, and nobody reads there.
         all.retain(|person| person["accountType"] != "app");
         Ok(all.iter().filter_map(Person::of).collect())
@@ -419,6 +584,142 @@ impl Questions for Ask {
         let size = if thumbnail { "thumbnail" } else { "content" };
         let path = format!("/rest/api/3/attachment/{size}/{attachment}");
         self.sure(self.client()?.file(&path))
+    }
+
+    fn edit_form(&self, item: u64) -> Result<Vec<FormField>, ApiError> {
+        let mut found = None;
+        let fields = self.client()?.edit_form(item).map(|form| {
+            found = Some((form.space, form.work_type));
+            form.fields
+        });
+        let fields = self.sure(fields)?;
+        if let Some((space, work_type)) = found {
+            self.learn(Learned::Form {
+                space,
+                work_type,
+                purpose: Purpose::Edit,
+                fields: fields.clone(),
+            });
+        }
+        Ok(fields)
+    }
+
+    fn create_form(&self, space: &str, work_type: &str) -> Result<Vec<FormField>, ApiError> {
+        let fields = self.sure(self.client()?.create_form(space, work_type))?;
+        self.learn(Learned::Form {
+            space: space.into(),
+            work_type: work_type.into(),
+            purpose: Purpose::Create,
+            fields: fields.clone(),
+        });
+        Ok(fields)
+    }
+
+    fn work_types(&self, space: &str) -> Result<Vec<Named>, ApiError> {
+        self.sure(self.client()?.work_types_of(space))
+    }
+
+    fn statuses(&self, space: &str) -> Result<Vec<(Named, Vec<StatusRef>)>, ApiError> {
+        let all = self.sure(self.client()?.statuses_of(space))?;
+        self.learn(Learned::Statuses {
+            space: space.into(),
+            all: all.clone(),
+        });
+        Ok(all)
+    }
+
+    fn may(&self, space: &str) -> Result<May, ApiError> {
+        let may = self.client()?.permissions(space);
+        // In a public space, a dead token gives what everyone may do.
+        if self.client()?.myself()?.account_id != self.account_id {
+            return Err(ApiError::SignIn);
+        }
+        may
+    }
+
+    fn labels(&self, text: &str) -> Result<Vec<String>, ApiError> {
+        let query = [("fieldName", "labels"), ("fieldValue", text)];
+        let path = "/rest/api/3/jql/autocompletedata/suggestions";
+        let answer = self.client()?.get(path, &query);
+        let all = self.sure(answer.and_then(|mut answer| list(&mut answer, "results")))?;
+        // As JQL takes them: in quotes when there is something special in one.
+        let label = |label: &Value| {
+            let label = label["value"].as_str()?;
+            let inside = label.strip_prefix('"').and_then(|it| it.strip_suffix('"'));
+            Some(match inside {
+                Some(_) => serde_json::from_str(label).ok()?,
+                None => label.to_string(),
+            })
+        };
+        Ok(all.iter().filter_map(label).collect())
+    }
+
+    fn groups(&self, text: &str) -> Result<Vec<Named>, ApiError> {
+        let query = [("query", text), ("maxResults", "50")];
+        let answer = self.client()?.get("/rest/api/3/groups/picker", &query);
+        let all = self.sure(answer.and_then(|mut answer| list(&mut answer, "groups")))?;
+        let group = |group: &Value| {
+            Some(Named {
+                id: group["groupId"].as_str()?.into(),
+                name: group["name"].as_str()?.into(),
+            })
+        };
+        Ok(all.iter().filter_map(group).collect())
+    }
+
+    fn sprints(&self, space: &str) -> Result<Vec<SprintChoice>, ApiError> {
+        let client = self.client()?;
+        let (mut choices, mut found) = (Vec::<SprintChoice>::new(), Vec::new());
+        for (board_id, board) in self.sure(client.boards_of(space))? {
+            let sprints = match client.sprints_of(&board_id.to_string(), "active,future") {
+                Ok(sprints) => sprints,
+                // It has none.
+                Err(ApiError::Refused { status: 400, .. } | ApiError::NotFound) => continue,
+                Err(error) => return self.sure(Err(error)),
+            };
+            for sprint in sprints {
+                let Some(id) = sprint.json["id"].as_u64() else {
+                    continue;
+                };
+                // Several boards can show the same one.
+                if choices.iter().any(|choice| choice.id == id) {
+                    continue;
+                }
+                choices.push(SprintChoice {
+                    id,
+                    name: sprint.name.clone(),
+                    active: sprint.json["state"] == "active",
+                    board: board.clone(),
+                    board_id,
+                });
+                found.push(sprint);
+            }
+        }
+        // So queries know a sprint before a work item has it.
+        self.learn(Learned::Sprints(found));
+        self.sure(Ok(choices))
+    }
+
+    fn levels(&self) -> Result<Vec<Level>, ApiError> {
+        let client = self.client()?;
+        let known = || self.levels.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Utc::now();
+        let old = known().clone();
+        if let Some((at, levels)) = &old
+            && (now - LEVELS_KEEP..=now).contains(at)
+        {
+            return Ok(levels.clone());
+        }
+        // Most sites don't have any, and not every plan can ask.
+        match self.sure(client.levels()) {
+            Ok(levels) => {
+                *known() = Some((now, levels.clone()));
+                self.learn(Learned::Levels(now, levels.clone()));
+                Ok(levels)
+            }
+            Err(ApiError::SignIn) => Err(ApiError::SignIn),
+            Err(_) => Ok(old.map(|(_, levels)| levels).unwrap_or_default()),
+        }
     }
 }
 

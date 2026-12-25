@@ -184,6 +184,7 @@ fn setup(items: Vec<WorkItem>) -> Setup {
         active_sprints: vec![],
         backlog: Backlog::Statuses(vec![]),
         rank_field: RANK.into(),
+        estimate: None,
     };
     Setup {
         settings,

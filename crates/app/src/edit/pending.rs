@@ -60,19 +60,6 @@ fn short(document: &Value) -> String {
     adf::plain(document)
 }
 
-/// One line about what changes.
-pub(super) fn words(change: &Change) -> String {
-    match change {
-        Change::Status { from, to, .. } => format!("Status: {} to {}", from.name, to.name),
-        Change::Action { name, .. } => name.clone(),
-        Change::Assignee { from, to } => format!("Assignee: {} to {}", who(from), who(to)),
-        Change::Rank { .. } => "Place on the board".into(),
-        Change::AddComment { body, .. } => format!("New comment: {}", short(body)),
-        Change::EditComment { to, .. } => format!("Changed comment: {}", short(to)),
-        Change::DeleteComment { from, .. } => format!("Deleted comment: {}", short(from)),
-    }
-}
-
 /// Our value and theirs, by name.
 pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> {
     let comment = |body: &Value| match body.is_null() {
@@ -87,7 +74,12 @@ pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> 
         Change::Assignee { to, .. } => (who(to).into(), who(&Person::of(theirs)).into()),
         Change::EditComment { to, .. } => (comment(to), comment(theirs)),
         Change::DeleteComment { .. } => (comment(&Value::Null), comment(theirs)),
-        Change::Action { .. } | Change::Rank { .. } | Change::AddComment { .. } => return None,
+        Change::Field { .. } | Change::Estimate { .. } => return change.both(theirs),
+        // Nobody can be in the way of these.
+        Change::Action { .. }
+        | Change::Rank { .. }
+        | Change::AddComment { .. }
+        | Change::Items { .. } => return None,
     })
 }
 
@@ -114,6 +106,10 @@ fn refused_title(edit: &Edit) -> String {
         Change::AddComment { .. } => format!("The comment on {key} isn't added"),
         Change::EditComment { .. } => format!("The comment on {key} isn't changed"),
         Change::DeleteComment { .. } => format!("The comment on {key} isn't deleted"),
+        Change::Field { name, .. } | Change::Items { name, .. } => {
+            format!("{key}: {name} isn't changed")
+        }
+        Change::Estimate { .. } => format!("{key}: Estimate isn't changed"),
     }
 }
 
@@ -376,7 +372,7 @@ impl Shell {
             "{} {}, {}. {state}",
             edit.key,
             edit.summary,
-            words(&edit.change)
+            edit.change.words()
         );
         let all = acts(edit, now);
         // Beside a button that would take it back.
@@ -446,7 +442,7 @@ impl Shell {
                     )
                     .child(div().flex_shrink_0().child(ago(edit.made, now))),
             )
-            .child(clamped("change", words(&edit.change), 3))
+            .child(clamped("change", edit.change.words(), 3))
             .children(theirs.map(|(ours, theirs)| {
                 v_flex()
                     .gap_0p5()
@@ -545,7 +541,7 @@ impl Shell {
                     _ => "Discard this comment?",
                 })
                 .entrance(DialogEntrance::None)
-                .description(words(&edit.change))
+                .description(edit.change.words())
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text("Discard")

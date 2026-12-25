@@ -9,9 +9,12 @@ use super::*;
 use crate::{
     edits::{Change, StatusRef},
     fake_jira::{ACCOUNT_ID, FakeJira, item},
+    forms::Purpose,
     jql,
+    model::RefKind,
     query::{AnsweredBy, Results, ask_jira},
     store::{DbKey, Store},
+    sync::OpenBoard,
     sync::{Command, SyncEvent, SyncHandle},
 };
 
@@ -124,6 +127,24 @@ fn describe(fields: &[FormField]) -> Vec<String> {
         FieldKind::Date => "date".into(),
         FieldKind::DateTime => "time".into(),
         FieldKind::Labels => "labels".into(),
+        FieldKind::People => "people".into(),
+        FieldKind::Cascade(all) => {
+            let below: usize = all.iter().map(|(_, below)| below.len()).sum();
+            format!("one of {}, with {below} below", all.len())
+        }
+        FieldKind::Group => "group".into(),
+        FieldKind::Groups => "groups".into(),
+        FieldKind::Versions(all) => format!("versions, {}", all.len()),
+        FieldKind::Components(all) => format!("components, {}", all.len()),
+        FieldKind::Sprint => "sprint".into(),
+        FieldKind::Team => "team".into(),
+        FieldKind::Parent => "parent".into(),
+        FieldKind::WorkType(all) => format!("work type, {}", all.len()),
+        FieldKind::Time => "duration".into(),
+        FieldKind::Url => "link".into(),
+        FieldKind::Security(all) => format!("security, {}", all.len()),
+        FieldKind::Restriction => "restriction".into(),
+        FieldKind::Classification => "classification".into(),
         FieldKind::Unknown => "unknown".into(),
     };
     let describe = |field: &FormField| {
@@ -179,7 +200,7 @@ fn form_of_done_in_bthr() {
         [
             "resolution*: one of 4",
             "assignee: person",
-            "fixVersions: some of 0",
+            "fixVersions: versions, 0",
             "worklog: unknown",
         ]
     );
@@ -192,7 +213,7 @@ fn form_of_done_in_bthr() {
 }
 
 #[test]
-fn every_kind_of_field() {
+fn each_field_kind() {
     let custom =
         |kind: &str, name: &str| json!({"type": kind, "custom": format!("{SELECT}:{name}")});
     let list = |items: &str, name: &str| json!({"type": "array", "items": items, "custom": format!("{SELECT}:{name}")});
@@ -206,7 +227,16 @@ fn every_kind_of_field() {
         (system("priority", "priority"), &options, "one of 2"),
         (custom("version", "version"), &options, "one of 2"),
         (list("option", "multicheckboxes"), &options, "some of 2"),
-        (list("component", "components"), &options, "some of 2"),
+        (
+            json!({"type": "array", "items": "component", "system": "components"}),
+            &options,
+            "components, 2",
+        ),
+        (
+            json!({"type": "array", "items": "version", "system": "fixVersions"}),
+            &options,
+            "versions, 2",
+        ),
         (custom("user", "userpicker"), &none, "person"),
         (custom("string", "textfield"), &none, "text"),
         (system("string", "summary"), &none, "text"),
@@ -222,16 +252,40 @@ fn every_kind_of_field() {
             "labels",
         ),
         (list("string", "labels"), &none, "labels"),
-        // What isn't for us to guess.
+        (list("user", "multiuserpicker"), &none, "people"),
+        (custom("group", "grouppicker"), &none, "group"),
+        (list("group", "multigrouppicker"), &none, "groups"),
         (
             custom("option-with-child", "cascadingselect"),
             &with_child,
+            "one of 1, with 1 below",
+        ),
+        (
+            json!({"type": "array", "items": "json", "custom": "com.pyxis.greenhopper.jira:gh-sprint"}),
+            &none,
+            "sprint",
+        ),
+        (custom("team", "atlassian-team"), &none, "team"),
+        (system("issuelink", "parent"), &none, "parent"),
+        (custom("string", "url"), &none, "link"),
+        (system("securitylevel", "security"), &options, "security, 2"),
+        (
+            system("issuerestriction", "issuerestriction"),
+            &none,
+            "restriction",
+        ),
+        (custom("data-classification", "x"), &none, "classification"),
+        // What isn't for us to guess.
+        (list("json", "something-new"), &none, "unknown"),
+        (system("issuelink", "issuelinks"), &none, "unknown"),
+        (
+            custom("option-with-child", "cascadingselect"),
+            &json!([{"id": "1", "value": "Red", "children": [{"id": "3", "value": 7}]}]),
             "unknown",
         ),
         (custom("option", "select"), &with_child, "unknown"),
         (custom("option", "select"), &none, "unknown"),
         (list("string", "something-new"), &none, "unknown"),
-        (list("user", "multiuserpicker"), &none, "unknown"),
         (custom("made-up", "made-up"), &none, "unknown"),
         (json!({}), &none, "unknown"),
     ];
@@ -254,6 +308,29 @@ fn every_kind_of_field() {
         describe(&form_of(json!({"field": fixed}))),
         ["field: unknown"]
     );
+    // Except for a work type, which Jira does take.
+    let work_type = json!({"name": "Work type", "operations": [],
+        "schema": {"type": "issuetype", "system": "issuetype"}, "allowedValues": options});
+    let fields = form_of(json!({"issuetype": work_type}));
+    assert_eq!(describe(&fields), ["issuetype: work type, 2"]);
+
+    // One field to Jira, and two to people.
+    let time = json!({"name": "Time tracking", "required": true, "operations": ["set", "edit"],
+        "schema": {"type": "timetracking", "system": "timetracking"}});
+    let default = json!({"id": "3", "name": "Medium"});
+    let priority = json!({"name": "Priority", "operations": ["set"], "defaultValue": default,
+        "schema": {"type": "priority", "system": "priority"}, "allowedValues": options});
+    let fields = form_of(json!({"timetracking": time, "priority": priority}));
+    assert_eq!(
+        describe(&fields),
+        [
+            "timeoriginalestimate*: duration",
+            "priority: one of 2",
+            "timeestimate: duration"
+        ]
+    );
+    assert_eq!(fields[1].default, Some(default));
+    assert_eq!(fields[0].operations, ["set", "edit"]);
 }
 
 #[test]
@@ -488,7 +565,7 @@ fn ask_and_dead_token() {
     let ask = ask(&s.fake);
     let people = "/rest/api/3/user/assignable/search";
     s.fake.set_answer(people, 200, json!([]));
-    assert_eq!(ask.assignable("AB-1", "zz").unwrap(), []);
+    assert_eq!(ask.assignable(Among::Item("AB-1"), "zz").unwrap(), []);
     let everything = crate::sync::EVERYTHING;
     assert_eq!(ask.query(everything, 2).unwrap(), [1, 2]);
 
@@ -498,7 +575,10 @@ fn ask_and_dead_token() {
     assert_eq!(ask.find_key("AB-1"), Err(ApiError::SignIn));
     assert_eq!(ask.transitions(1), Err(ApiError::SignIn));
     assert_eq!(ask.form(1, "12"), Err(ApiError::SignIn));
-    assert_eq!(ask.assignable("AB-1", ""), Err(ApiError::SignIn));
+    assert_eq!(
+        ask.assignable(Among::Item("AB-1"), ""),
+        Err(ApiError::SignIn)
+    );
     assert_eq!(ask.pictures(1, None), Err(ApiError::SignIn));
     s.fake.fail_next(403, &[]);
     assert_eq!(ask.file("1", true), Err(ApiError::SignIn));
@@ -517,7 +597,10 @@ fn ask_and_dead_token() {
         display_name: "Other".into(),
     };
     let ask = Ask::new(s.fake.client(), &other);
-    assert_eq!(ask.assignable("AB-1", "zz"), Err(ApiError::SignIn));
+    assert_eq!(
+        ask.assignable(Among::Item("AB-1"), "zz"),
+        Err(ApiError::SignIn)
+    );
 }
 
 #[test]
@@ -550,15 +633,18 @@ fn people() {
     }
     let ids = |all: Vec<Person>| all.into_iter().map(|it| it.id).collect::<Vec<_>>();
     let ask = ask(&fake);
-    let found = ask.assignable("AB-1", "ki m").unwrap();
+    let found = ask.assignable(Among::Item("AB-1"), "ki m").unwrap();
     assert_eq!(found[0].email.as_deref(), Some("kim@example.com"));
     assert_eq!(ids(found), ["a", "b", "c"]);
     let line = "GET /rest/api/3/user/assignable/search issueKey=AB-1 maxResults=1000 query=ki m";
     assert_eq!(fake.requests(), [line]);
 
-    assert_eq!(ids(ask.mentionable("AB-1", "kim").unwrap()), ["a", "b"]);
+    assert_eq!(
+        ids(ask.mentionable(Among::Item("AB-1"), "kim").unwrap()),
+        ["a", "b"]
+    );
     fake.forget_requests();
-    assert_eq!(ask.mentionable("AB-1", " ").unwrap(), []);
+    assert_eq!(ask.mentionable(Among::Item("AB-1"), " ").unwrap(), []);
     assert_eq!(fake.requests(), Vec::<String>::new());
 }
 
@@ -799,4 +885,221 @@ fn stand_in_reaches_nothing() {
     let sync = SyncHandle::stand_in(|_| {});
     assert_eq!(sync.ask().query("anything", 1), Err(ApiError::Offline));
     sync.stop();
+}
+
+#[test]
+fn people_for_a_new_one() {
+    let fake = FakeJira::start();
+    let kim = json!([{"accountId": "kim", "displayName": "Kim", "accountType": "atlassian"}]);
+    for name in ["assignable", "viewissue"] {
+        fake.set_answer(&format!("/rest/api/3/user/{name}/search"), 200, kim.clone());
+    }
+    let ask = ask(&fake);
+    assert_eq!(ask.assignable(Among::Space("AB"), "k").unwrap().len(), 1);
+    assert_eq!(ask.mentionable(Among::Space("AB"), "k").unwrap().len(), 1);
+    assert_eq!(
+        fake.requests(),
+        [
+            "GET /rest/api/3/user/assignable/search maxResults=1000 project=AB query=k",
+            "GET /rest/api/3/user/viewissue/search maxResults=1000 projectKey=AB query=k",
+        ]
+    );
+}
+
+#[test]
+fn empty_sprints() {
+    let mut s = setup(1);
+    let board = |id: u64| json!({"id": id, "name": format!("Board {id}"), "type": "scrum"});
+    let boards = vec![board(1), board(2), board(3), board(4)];
+    s.fake.set_references(RefKind::Board, boards);
+    let sprint = |id: u64, state: &str| json!({"id": id, "name": format!("Sprint {id}"), "state": state, "originBoardId": 1});
+    let sprints = |board: u64, status, all: Value| {
+        let path = format!("/rest/agile/1.0/board/{board}/sprint");
+        s.fake.set_answer(&path, status, all);
+    };
+    let page = |all: Vec<Value>| json!({"values": all, "isLast": true});
+    sprints(1, 200, page(vec![sprint(1, "active"), sprint(2, "future")]));
+    sprints(
+        2,
+        400,
+        json!({"errorMessages": ["This board has no sprints"]}),
+    );
+    // Of a team-managed space, and with one of another board.
+    sprints(3, 200, page(vec![sprint(2, "future"), sprint(3, "future")]));
+    let learned = s.syncer.forms.learned.clone();
+    let ask = ask(&s.fake).leaving(learned, None);
+    let found = ask.sprints("7").unwrap();
+    let found: Vec<_> = found
+        .iter()
+        .map(|it| (it.id, it.active, &*it.board, it.json()["state"].clone()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (1, true, "Board 1", json!("active")),
+            (2, false, "Board 1", json!("future")),
+            (3, false, "Board 3", json!("future")),
+        ]
+    );
+    let requests = s.fake.requests();
+    assert!(requests[0].contains("projectKeyOrId=7"), "{requests:?}");
+    assert!(requests[1].contains("state=active,future"), "{requests:?}");
+    // Queries know them from then on.
+    s.syncer.round().unwrap();
+    assert_eq!(s.app.references(RefKind::Sprint).unwrap().len(), 3);
+    s.fake.break_path(Some(("/board/3/sprint", 503)));
+    assert!(ask.sprints("7").is_err());
+}
+
+#[test]
+fn levels() {
+    let mut s = setup(1);
+    let path = "/rest/api/3/classification-levels";
+    let asked = |s: &Setup| {
+        let requests = s.fake.requests();
+        requests.iter().filter(|line| line.contains(path)).count()
+    };
+    let ask_with = |s: &Setup, levels| ask(&s.fake).leaving(s.syncer.forms.learned.clone(), levels);
+    s.fake.set_answer(path, 403, json!({}));
+    let ask = ask_with(&s, None);
+    assert!(ask.levels().unwrap().is_empty());
+    let level = json!({"id": "ari:1", "name": "Restricted", "color": "RED", "description": ""});
+    let answer = json!({"classifications": [level]});
+    s.fake.set_answer(path, 200, answer);
+    let found = ask.levels().unwrap().remove(0);
+    assert_eq!(
+        (&*found.name, found.colour.as_deref()),
+        ("Restricted", Some("RED"))
+    );
+    assert_eq!(found.description, None);
+    assert_eq!(asked(&s), 2);
+    assert_eq!(ask.levels().unwrap().len(), 1);
+    assert_eq!(asked(&s), 2);
+
+    // The next start has them too, for a day. After that an error leaves the old ones.
+    s.syncer.round().unwrap();
+    let (at, all) = s.app.levels().unwrap().unwrap();
+    assert_eq!(all.len(), 1);
+    s.fake.set_answer(path, 403, json!({}));
+    let ask = ask_with(&s, Some((at, all.clone())));
+    assert_eq!((ask.levels().unwrap().len(), asked(&s)), (1, 2));
+    let ask = ask_with(&s, Some((at - TimeDelta::days(2), all)));
+    assert_eq!((ask.levels().unwrap().len(), asked(&s)), (1, 3));
+}
+
+#[test]
+fn labels_and_groups() {
+    let fake = FakeJira::start();
+    let found = json!({"results": [{"value": "plain"}, {"value": "\"q\\\"r\""}]});
+    fake.set_answer("/rest/api/3/jql/autocompletedata/suggestions", 200, found);
+    let found = json!({"groups": [{"name": "devs", "groupId": "g-1"}]});
+    fake.set_answer("/rest/api/3/groups/picker", 200, found);
+    let ask = ask(&fake);
+    assert_eq!(ask.labels("p").unwrap(), ["plain", "q\"r"]);
+    assert_eq!(&*ask.groups("d").unwrap()[0].id, "g-1");
+}
+
+/// What Jira answers about space 1, with work types 5 and 6.
+fn forms_of_a_space(fake: &FakeJira) {
+    let base = "/rest/api/3/issue/createmeta/1/issuetypes";
+    let types = json!([{"id": "5", "name": "Task"}, {"id": "6", "name": "Bug"}]);
+    fake.set_answer(base, 200, json!({"issueTypes": types, "total": 2}));
+    for id in ["5", "6"] {
+        let summary = json!({"fieldId": "summary", "name": "Summary", "required": true,
+            "schema": {"type": "string", "system": "summary"}, "operations": ["set"]});
+        let answer = json!({"fields": [summary], "total": 1});
+        fake.set_answer(&format!("{base}/{id}"), 200, answer);
+    }
+    let statuses = json!([{"id": "5", "name": "Task", "statuses": [status("1"), status("2")]}]);
+    fake.set_answer("/rest/api/3/project/1/statuses", 200, statuses);
+    let may = json!({"permissions": {"EDIT_ISSUES": {"havePermission": true},
+        "DELETE_ISSUES": {"havePermission": false}}});
+    fake.set_answer("/rest/api/3/mypermissions", 200, may);
+}
+
+#[test]
+fn forms_of_the_open_board() {
+    let mut s = setup(1);
+    forms_of_a_space(&s.fake);
+    let open = |s: &Setup| {
+        let board = OpenBoard {
+            id: "9".into(),
+            asks: Vec::new(),
+            spaces: vec!["1".into()],
+        };
+        *s.syncer.boards.slot.lock().unwrap() = Some(Some(board));
+    };
+    let asked = |s: &Setup| {
+        let requests = s.fake.requests();
+        s.fake.forget_requests();
+        let asked = |line: &&String| line.contains("createmeta") || line.contains("mypermissions");
+        requests.iter().filter(asked).count()
+    };
+    s.syncer.round().unwrap();
+    assert_eq!(asked(&s), 0);
+    open(&s);
+    s.syncer.round().unwrap();
+    assert_eq!(asked(&s), 4);
+    let form = |s: &Setup, work_type| s.app.form("1", work_type, Purpose::Create).unwrap();
+    let task = form(&s, "5").unwrap();
+    assert_eq!(describe(&task.fields), ["summary*: text"]);
+    assert_eq!(task.statuses.len(), 2);
+    assert!(form(&s, "6").unwrap().statuses.is_empty());
+    assert!(form(&s, "7").is_none());
+    assert!(s.app.form("1", "5", Purpose::Edit).unwrap().is_none());
+    let may = s.app.may("1").unwrap().unwrap();
+    assert!(may.edit && !may.delete && !may.create);
+    assert!(s.app.may("2").unwrap().is_none());
+
+    // Once a day.
+    s.syncer.fetch_forms(Utc::now()).unwrap();
+    assert_eq!(asked(&s), 0);
+    s.syncer
+        .fetch_forms(Utc::now() + TimeDelta::hours(25))
+        .unwrap();
+    assert_eq!(asked(&s), 4);
+
+    // A dead token gives empty ones, and they don't replace what is here.
+    s.fake.answer_as_anonymous(true);
+    let later = Utc::now() + TimeDelta::hours(60);
+    assert!(s.syncer.fetch_forms(later).is_err());
+    assert!(s.app.may("1").unwrap().unwrap().edit);
+}
+
+#[test]
+fn a_space_without_forms_doesnt_stop_sync() {
+    let mut s = setup(1);
+    let board = OpenBoard {
+        id: "9".into(),
+        asks: Vec::new(),
+        spaces: vec!["1".into()],
+    };
+    *s.syncer.boards.slot.lock().unwrap() = Some(Some(board));
+    s.syncer.round().unwrap();
+    s.fake.forget_requests();
+    s.syncer.round().unwrap();
+    let requests = s.fake.requests();
+    assert!(!requests.iter().any(|line| line.contains("mypermissions")));
+}
+
+#[test]
+fn edit_form_is_kept() {
+    let mut s = setup(1);
+    let mut item = s.fake.get_item(1);
+    item["fields"]["issuetype"] = json!({"id": "5"});
+    item["editmeta"] = json!({"fields": {
+        "timetracking": {"name": "Time", "schema": {"type": "timetracking"}, "operations": ["set"]},
+    }});
+    s.fake.put_item(item);
+    let field = json!({"id": "timeoriginalestimate", "name": "Oorspronkelijke schatting"});
+    s.fake.set_references(RefKind::Field, vec![field]);
+    s.syncer.refresh_references().unwrap();
+    let ask = ask(&s.fake).leaving(s.syncer.forms.learned.clone(), None);
+    assert_eq!(ask.edit_form(1).unwrap().len(), 2);
+    s.syncer.round().unwrap();
+    let form = s.app.form("1", "5", Purpose::Edit).unwrap().unwrap();
+    // In the language of the site where Jira gives one.
+    let names: Vec<_> = form.fields.iter().map(|field| &*field.name).collect();
+    assert_eq!(names, ["Oorspronkelijke schatting", "Remaining estimate"]);
+    assert!(form.at > Utc::now() - TimeDelta::minutes(1));
 }

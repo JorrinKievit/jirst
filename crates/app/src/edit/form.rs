@@ -171,7 +171,7 @@ fn as_taken(kind: &FieldKind, raw: &Value) -> Value {
     };
     match kind {
         FieldKind::Choice(_) => id(raw),
-        FieldKind::Choices(_) => {
+        FieldKind::Choices(_) | FieldKind::Versions(_) | FieldKind::Components(_) => {
             let all = raw.as_array().into_iter().flatten();
             Value::Array(all.map(id).filter(|it| !it.is_null()).collect())
         }
@@ -180,7 +180,7 @@ fn as_taken(kind: &FieldKind, raw: &Value) -> Value {
             Some(id) => json!({"accountId": id}),
             None => Value::Null,
         },
-        FieldKind::Text => match raw.as_str().unwrap_or_default().trim() {
+        FieldKind::Text | FieldKind::Url => match raw.as_str().unwrap_or_default().trim() {
             "" => Value::Null,
             text => json!(text),
         },
@@ -209,7 +209,7 @@ fn is_same(kind: &FieldKind, a: &Value, b: &Value) -> bool {
     match kind {
         FieldKind::LongText => adf::same(a, b),
         FieldKind::Number => a.as_f64() == b.as_f64(),
-        FieldKind::Choices(_) => {
+        FieldKind::Choices(_) | FieldKind::Versions(_) | FieldKind::Components(_) => {
             let ids = |all: &Value| -> HashSet<String> {
                 let all = all.as_array().into_iter().flatten();
                 all.filter_map(|it| Some(it["id"].as_str()?.to_string()))
@@ -241,7 +241,9 @@ fn place_in(all: &[Named], value: &Value) -> Option<IndexPath> {
 fn keep_chosen(field: &mut FormField, now: &Value) {
     let (all, now) = match &mut field.kind {
         FieldKind::Choice(all) if !field.required => (all, std::slice::from_ref(now)),
-        FieldKind::Choices(all) => (all, now.as_array().map_or(&[][..], |it| it)),
+        FieldKind::Choices(all) | FieldKind::Versions(all) | FieldKind::Components(all) => {
+            (all, now.as_array().map_or(&[][..], |it| it))
+        }
         _ => return,
     };
     for it in now {
@@ -261,7 +263,7 @@ fn still_there(kind: &FieldKind, answer: &Value) -> Option<Value> {
         FieldKind::Choice(all) if !answer.is_null() => {
             place_in(all, answer).map(|_| answer.clone())
         }
-        FieldKind::Choices(all) => {
+        FieldKind::Choices(all) | FieldKind::Versions(all) | FieldKind::Components(all) => {
             let left = answer.as_array().into_iter().flatten();
             let left = left.filter(|it| place_in(all, it).is_some());
             Some(left.cloned().collect())
@@ -654,7 +656,7 @@ impl MoveForm {
                     .push(cx.observe(&select, |this, _, cx| this.check_again(cx)));
                 Control::One(select)
             }
-            FieldKind::Choices(all) => {
+            FieldKind::Choices(all) | FieldKind::Versions(all) | FieldKind::Components(all) => {
                 let chosen = start.as_array().into_iter().flatten();
                 let chosen = chosen.filter_map(|it| place_in(all, it)).collect();
                 let many = all.len() >= MANY;
@@ -693,7 +695,9 @@ impl MoveForm {
                     button: cx.focus_handle(),
                 }
             }
-            FieldKind::Text => Control::Line(line(start.as_str().unwrap_or_default().into(), "")),
+            FieldKind::Text | FieldKind::Url => {
+                Control::Line(line(start.as_str().unwrap_or_default().into(), ""))
+            }
             FieldKind::Number => {
                 let text = start.as_f64().map(|it| it.to_string());
                 Control::Number(line(text.unwrap_or_default(), ""))
@@ -735,7 +739,8 @@ impl MoveForm {
                     was: (time, start),
                 }
             }
-            FieldKind::Unknown => return None,
+            // Nothing to fill these in with yet.
+            _ => return None,
         })
     }
 

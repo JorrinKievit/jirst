@@ -7,11 +7,18 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use super::{Change, Edit, EditError, EditState, Person, Transition, apply};
+use super::{
+    Change, Edit, EditError, EditState, Person, Transition, apply,
+    fields::{self, ORIGINAL, REMAINING},
+};
 use crate::{
     api::Moves,
+    duration::WorkTime,
     model::WorkItem,
-    store::{MY_ID, MY_NAME, Store, StoreError, derive, read_setting, save_work_item},
+    store::{
+        Draft, MY_ID, MY_NAME, Store, StoreError, read_setting, read_work_time, save_facts,
+        save_work_item,
+    },
 };
 
 /// Seconds until the next try of an edit that Jira gives an error on.
@@ -22,6 +29,8 @@ pub(super) const STILL_WORKING: TimeDelta = TimeDelta::minutes(2);
 /// How long the transitions of a work item stay. Someone can change the workflow.
 const TRANSITIONS_KEEP: TimeDelta = TimeDelta::hours(1);
 
+/// What Jira calls the kind of space in which comments go to customers.
+pub(super) const SERVICE_SPACE: &str = "service_desk";
 const MOVE_FAILED: &str = "The move didn't go through";
 
 /// The key and summary follow the work item for as long as it is here.
@@ -178,27 +187,43 @@ impl Store {
         Ok(due)
     }
 
-    /// The comment that someone is still writing.
-    pub fn draft(&self, item: u64) -> Result<Option<String>, StoreError> {
-        let sql = "SELECT text FROM draft WHERE item = ?1";
+    /// What someone is still writing. `place` is `comment`, `comment:<id>` while changing one, or
+    /// the id of a field.
+    pub fn draft(&self, item: u64, place: &str) -> Result<Option<Draft>, StoreError> {
+        let sql = "SELECT format, body FROM draft WHERE item = ?1 AND place = ?2";
         let mut query = self.db.prepare_cached(sql)?;
-        Ok(query
-            .query_row([item as i64], |row| row.get(0))
-            .optional()?)
+        let found: Option<(String, String)> = query
+            .query_row(params![item as i64, place], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        let read = |(format, body): (String, String)| match &*format {
+            "markdown" => Ok(Draft::Markdown(body)),
+            _ => Ok(Draft::Document(from_json(&body)?)),
+        };
+        found.map(read).transpose()
     }
 
-    /// An empty text removes it.
-    pub fn set_draft(&mut self, item: u64, text: &str) -> Result<(), StoreError> {
+    /// `None` removes it.
+    pub fn set_draft(
+        &mut self,
+        item: u64,
+        place: &str,
+        draft: Option<&Draft>,
+    ) -> Result<(), StoreError> {
         let item = item as i64;
-        match text.is_empty() {
-            true => self
-                .db
-                .execute("DELETE FROM draft WHERE item = ?1", [item])?,
-            false => {
-                let sql = "INSERT OR REPLACE INTO draft (item, text) VALUES (?1, ?2)";
-                self.db.execute(sql, params![item, text])?
+        let (format, body) = match draft {
+            Some(Draft::Markdown(text)) => ("markdown", text.clone()),
+            Some(Draft::Document(document)) => ("document", document.to_string()),
+            None => {
+                let sql = "DELETE FROM draft WHERE item = ?1 AND place = ?2";
+                self.db.execute(sql, params![item, place])?;
+                return Ok(());
             }
         };
+        let sql = "INSERT OR REPLACE INTO draft (item, place, format, body)
+                   VALUES (?1, ?2, ?3, ?4)";
+        self.db.execute(sql, params![item, place, format, body])?;
         Ok(())
     }
 
@@ -242,6 +267,13 @@ impl Store {
             }
         }
         Ok((None, soonest))
+    }
+
+    /// Whether Jira made this work item in the last minutes.
+    pub(super) fn is_new_in_jira(&self, id: u64, now: DateTime<Utc>) -> Result<bool, StoreError> {
+        let item = crate::store::work_item_in_jira(&self.db, id)?;
+        let created = item.and_then(|item| crate::facts::time(item.fields["created"].as_str()?));
+        Ok(created.is_some_and(|created| (now - created).abs() < STILL_WORKING))
     }
 
     /// Marks an edit as being sent, so nobody changes it any more. `None` when the person was
@@ -372,10 +404,13 @@ impl Store {
         let saving = self.change()?;
         delete(&saving, edit.id)?;
         // What came in was fetched after these arrived too.
-        for other in edits_of(&saving, edit.item)? {
-            if other.state == EditState::Sent {
-                delete(&saving, other.id)?;
-            }
+        let (mut arrived, waiting): (Vec<_>, Vec<_>) = edits_of(&saving, edit.item)?
+            .into_iter()
+            .partition(|other| other.state == EditState::Sent);
+        arrived.iter().try_for_each(|it| delete(&saving, it.id))?;
+        arrived.push(edit.clone());
+        if let Some(item) = item {
+            start_from_copy(&saving, &arrived, waiting, item)?;
         }
         let mut lists_changed = false;
         match item {
@@ -431,9 +466,42 @@ pub(crate) fn with_edits(db: &Connection, mut item: WorkItem) -> Result<WorkItem
             name: read_setting(db, MY_NAME)?.unwrap_or_default(),
             email: None,
         };
-        apply(&mut item, &edits, &me);
+        apply(db, &mut item, &edits, &me, &read_work_time(db)?)?;
     }
     Ok(item)
+}
+
+/// Jira gives the first of the two estimates to the other one too, without anyone asking. An edit
+/// of that other one starts from this copy, or our own value would be a conflict.
+fn start_from_copy(
+    saving: &Transaction,
+    arrived: &[Edit],
+    waiting: Vec<Edit>,
+    item: &WorkItem,
+) -> Result<(), StoreError> {
+    for mut edit in waiting {
+        let other = match edit.change.field() {
+            Some(REMAINING) => ORIGINAL,
+            Some(ORIGINAL) => REMAINING,
+            _ => continue,
+        };
+        let Some((from, _)) = edit.change.values() else {
+            continue;
+        };
+        let now = &item.fields[edit.change.field().unwrap_or_default()];
+        let is_ours = |it: &Edit| {
+            it.change.field() == Some(other)
+                && (it.change.values()).is_some_and(|(_, to)| fields::same(other, &to, now))
+        };
+        if edit.state == EditState::Waiting
+            && fields::same(other, &from, &Value::Null)
+            && arrived.iter().any(is_ours)
+        {
+            edit.change.set_from(now);
+            write(saving, &edit)?;
+        }
+    }
+    Ok(())
 }
 
 /// Adds a change, and gives the id of the edit it ended up in. `None` when nothing is left to do.
@@ -443,6 +511,13 @@ fn add(
     mut change: Change,
     now: DateTime<Utc>,
 ) -> Result<Option<i64>, EditError> {
+    let is_text = matches!(
+        change,
+        Change::AddComment { .. } | Change::EditComment { .. }
+    );
+    if is_text && is_in_service_space(saving, item)? {
+        return Err(EditError::ServiceSpace);
+    }
     if let Some(id) = change.own_comment() {
         return change_unsent_comment(saving, id, change);
     }
@@ -453,6 +528,24 @@ fn add(
         .query_row([item as i64], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?;
     let (key, summary) = known.ok_or(EditError::Gone)?;
+    if let Change::Field {
+        field, from, to, ..
+    } = &mut change
+    {
+        // So there is one edit for it, wherever it was changed.
+        if field == "assignee" {
+            change = Change::Assignee {
+                from: Person::of(from),
+                to: Person::of(to),
+            };
+        } else {
+            *from = fields::only_open(saving, from)?;
+            // A sprint that someone chose is open, also when our list doesn't know that yet.
+            if to.is_array() {
+                *to = fields::only_open(saving, to)?;
+            }
+        }
+    }
     let mut new = Edit {
         id: 0,
         item,
@@ -480,6 +573,22 @@ fn add(
         let last = earlier.iter().rfind(|edit| !edit.is_refused());
         if let Some((last, (from, last_to))) = last.and_then(|it| Some((it, it.change.values()?))) {
             if last.is_untouched() {
+                // Who goes on writing doesn't choose between the two texts. Who starts from
+                // theirs does.
+                if let EditState::Conflict { theirs } = &last.state
+                    && (change.is_written() || fields::is_written(theirs))
+                    && !change.is_same(theirs, &to)
+                    && !change.is_same(theirs, &change.values().unwrap_or_default().0)
+                {
+                    change.set_from(&from);
+                    if change.is_same(&from, &to) {
+                        return Ok(replace(saving, last, change, now)?);
+                    }
+                    let mut edit = last.clone();
+                    (edit.change, edit.made) = (change, now);
+                    write(saving, &edit)?;
+                    return Ok(Some(edit.id));
+                }
                 change.set_from(match &last.state {
                     EditState::Conflict { theirs } => theirs,
                     _ => &from,
@@ -490,6 +599,27 @@ fn add(
         }
         let (from, _) = change.values().unwrap_or_default();
         if change.is_same(&from, &to) && !change.is_filled_in() {
+            return Ok(None);
+        }
+    }
+    if let Change::Items { add, remove, .. } = &change {
+        for old in edits_of(saving, item)? {
+            if old.is_refused() && old.change == change {
+                delete(saving, old.id)?;
+            }
+        }
+        if let Some(old) = edits_of(saving, item)?
+            .into_iter()
+            // A refused one stays, because something in it can be fine.
+            .rfind(|edit| edit.subject() == new.subject() && !edit.is_refused())
+            && old.is_untouched()
+        {
+            let before = value_before(saving, &old)?.unwrap_or_default();
+            if let Some(merged) = merge_items(&old, &change, &before) {
+                return Ok(replace(saving, &old, merged, now)?);
+            }
+        }
+        if add.is_empty() && remove.is_empty() {
             return Ok(None);
         }
     }
@@ -513,6 +643,33 @@ fn add(
     Ok(Some(saving.last_insert_rowid()))
 }
 
+/// `before` is the list without either of them. `None` when the older one isn't about a list.
+fn merge_items(old: &Edit, new: &Change, before: &Value) -> Option<Change> {
+    let Change::Items { add, remove, .. } = new else {
+        return None;
+    };
+    let mut merged = old.change.clone();
+    let Change::Items {
+        add: all,
+        remove: gone,
+        ..
+    } = &mut merged
+    else {
+        return None;
+    };
+    fields::merge((all, gone), (add, remove), before);
+    Some(merged)
+}
+
+fn is_in_service_space(saving: &Transaction, item: u64) -> Result<bool, StoreError> {
+    let sql = "SELECT 1 FROM work_item LEFT JOIN reference ON kind = 'space'
+                   AND reference.id = json_extract(fields, '$.project.id')
+               WHERE work_item.id = ?1 AND ?2 IN (json_extract(json, '$.projectTypeKey'),
+                   json_extract(fields, '$.project.projectTypeKey'))";
+    let mut query = saving.prepare_cached(sql)?;
+    Ok(query.exists(params![item as i64, SERVICE_SPACE])?)
+}
+
 /// Puts a new choice in the place of one that Jira doesn't have.
 fn replace(
     saving: &Transaction,
@@ -522,7 +679,10 @@ fn replace(
 ) -> Result<Option<i64>, StoreError> {
     let (_, old_to) = old.change.values().unwrap_or_default();
     let (from, to) = change.values().unwrap_or_default();
-    let is_undone = change.is_same(&from, &to) && !change.is_filled_in();
+    let is_undone = match &change {
+        Change::Items { add, remove, .. } => add.is_empty() && remove.is_empty(),
+        _ => change.is_same(&from, &to) && !change.is_filled_in(),
+    };
     if is_undone || !change.is_same(&old_to, &to) {
         // It was written for another move.
         for mut comment in written_with(saving, old.id)? {
@@ -545,9 +705,7 @@ fn replace(
 /// Removes a refused edit when someone makes a new choice. What was typed for it stays, unless
 /// it comes back in the form of the new one.
 fn make_way(saving: &Transaction, refused: &Edit, new: &Change) -> Result<(), StoreError> {
-    if matches!(refused.change, Change::EditComment { .. })
-        || (refused.change.is_filled_in() && !new.has_form())
-    {
+    if refused.change.is_text() || (refused.change.is_filled_in() && !new.has_form()) {
         return Ok(());
     }
     for mut comment in written_with(saving, refused.id)? {
@@ -632,7 +790,7 @@ fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<Value>, Stor
         name: String::new(),
         email: None,
     };
-    apply(&mut item, &earlier, &nobody);
+    apply(saving, &mut item, &earlier, &nobody, &WorkTime::default())?;
     Ok(match &edit.change {
         Change::Status { .. } => Some(item.fields["status"].take()),
         Change::Assignee { .. } => Some(item.fields["assignee"].take()),
@@ -640,6 +798,10 @@ fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<Value>, Stor
             let comments = item.fields["comment"]["comments"].as_array();
             let comment = comments.and_then(|all| all.iter().find(|it| it["id"] == **id));
             comment.map(|comment| comment["body"].clone())
+        }
+        Change::Items { field, .. } => Some(item.fields[field.as_str()].clone()),
+        Change::Field { field, .. } | Change::Estimate { field, .. } => {
+            Some(fields::only_open(saving, &item.fields[field.as_str()])?)
         }
         Change::Action { .. } | Change::Rank { .. } | Change::AddComment { .. } => None,
     })
@@ -686,7 +848,7 @@ fn without_move(change: Change) -> Change {
 
 fn refresh_facts(saving: &Transaction, item: u64) -> Result<(), StoreError> {
     if let Some(item) = crate::store::work_item_in_jira(saving, item)? {
-        derive(saving, &item)?;
+        save_facts(saving, &item)?;
     }
     Ok(())
 }

@@ -15,7 +15,7 @@ use std::{
 
 use jirst_core::{
     api::{ApiError, Client},
-    ask::{FieldKind, Questions},
+    ask::{Among, FieldKind, Questions},
     model::{Credentials, RefKind, Token},
     site::SiteUrl,
     store::{DbKey, Store},
@@ -93,9 +93,13 @@ fn ask(sync: &SyncHandle, app: &Store, with_picture: &str, with_form: &str) -> R
     let _ = timed("form of a move that isn't there", || ask.form(item, "999"));
 
     for text in ["", "j", "zzzz"] {
-        let people = timed("assignable", || ask.assignable(with_form, text))?;
+        let people = timed("assignable", || {
+            ask.assignable(Among::Item(with_form), text)
+        })?;
         println!("  {text:?}: {}", people.len());
-        let people = timed("mentionable", || ask.mentionable(with_form, text))?;
+        let people = timed("mentionable", || {
+            ask.mentionable(Among::Item(with_form), text)
+        })?;
         println!("  {text:?}: {}", people.len());
     }
     let all = timed("query", || ask.query("project in (BTHR, BFOA)", 150))?;
