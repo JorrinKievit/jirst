@@ -82,7 +82,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B102 | 4 | Flow and counts in numbers: task 3 of the same plan. It has no screen, so it is only tested in WSL. | part of F095-F097, F172, F173 | B57, B100 | done |  |
 | B74 | 4 | Charts, in the gallery: steps 1 to 3 of task 4 of the same plan. Skills are listed there | part of F091-F099 | B09 | done |  |
 | B103 | 4 | The Reports tab, with the sprint reports: the rest of task 4 of the same plan. Skills are listed there | F091-F094 | B50, B58, B74, B101 | done | base B50 (merged). "View sprint report" in the sprint menus is left to B51: open `Screen::Reports` with `about`. Not in it: a search in the list of sprints, and a menu that stays open for working days |
-| B104 | 4 | Cumulative flow, control chart and cycle time: task 5 of the same plan. Skills are listed there | F095-F097 | B102, B103 | todo | |
+| B104 | 4 | Cumulative flow, control chart and cycle time: task 5 of the same plan. Skills are listed there | F095-F097 | B102, B103 | busy |  |
 | B105 | 4 | Epics and versions: task 6 of the same plan. Skills are listed there | F098, F099 | B52, B53, B103 | todo | |
 | B106 | 4 | Reports about work items: task 7 of the same plan. Skills are listed there | F172, F173 | B102, B103 | done | base B103 (merged). Not in it: a click on the average age chart opens nothing, because the core only counts there. `SourcePicker` in `reports/source.rs` is made for gadgets too |
 | B107 | 4 | Insights: task 8 of the same plan. Skills are listed there | F087, F170 | B50, B103 | todo | |
