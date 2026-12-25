@@ -55,7 +55,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B42 | 2 | Write descriptions, comments and summaries with the editor: task 5 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Skills are listed there | F041, F060, F205 | B20, B23, B26, B27 | todo | |
 | B43 | 2 | Pending edits for files: task 2 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F043 | B45, B66 | todo | |
 | B44 | 2 | Pending edits for moving, archiving and deleting: task 3 of the same plan | part of F052-F055 | B45 | todo | |
-| B45 | 2 | New work items and edits that wait: task 3 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F030, F040 | B26, B68 | todo | |
+| B45 | 2 | New work items and edits that wait: task 3 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md) | part of F030, F040 | B26, B68 | busy | base B26 |
 | B46 | 3 | Many moves in one request: task 1 of [planning and releases](superpowers/plans/2026-12-24-7-planning-and-releases.md) | part of F084, F145 | B45 | todo | |
 | B73 | 3 | Change sprints, versions, components, filters and boards: steps 1 to 3 of task 2 of the same plan | part of F032, F073-F075, F079, F080, F082, F083, F088-F090, F139, F141 | B26 | todo | |
 | B47 | 3 | Changes that wait for edits, and names and dates of sprints: the rest of task 2 of the same plan | part of F079-F081, F089, F090 | B45, B73 | todo | |
@@ -70,7 +70,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B56 | 3 | Stand-up and full screen: task 11 of the same plan. Skills are listed there | F031, F138 | B14, B22, B23 | todo | |
 | B57 | 3 | Queries, choices and columns: task 1 of [search and filters](superpowers/plans/2026-12-24-8-search-and-filters.md) | part of F014, F070-F074, F076, F128 | B17, B66 | done |  |
 | B58 | 3 | All work: task 2 of the same plan. Skills are listed there | F070, F073 | B28, B40, B49, B57 | todo | |
-| B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B14, B57 | busy | base B57 |
+| B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B14, B57 | busy | base B57 (merged) |
 | B60 | 3 | Choose filters: task 4 of the same plan. Skills are listed there | F072, F128 | B14, B57, B72 | todo | |
 | B61 | 3 | Filters: task 5 of the same plan. Skills are listed there | F074, F075 | B58, B59 | todo | |
 | B62 | 3 | Export to CSV: task 6 of the same plan. Skills are listed there | F076 | B58 | todo | |
