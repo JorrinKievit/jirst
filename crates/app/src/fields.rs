@@ -1321,8 +1321,8 @@ impl FieldEditor {
         let names: Vec<_> = picks.chosen.iter().map(|it| it.name.to_string()).collect();
         let is_empty = names.is_empty();
         let look = match &*picks.chosen {
-            [one] => one.look.draw(Some(&one.name), cx),
-            [] if self.field.kind == FieldKind::Person => Look::Person.draw(None, cx),
+            [one] => one.look.draw(Some(&one.name), Some(&one.id), cx),
+            [] if self.field.kind == FieldKind::Person => Look::Person.draw(None, None, cx),
             _ => None,
         };
         let text = match is_empty {

@@ -182,7 +182,9 @@ impl ListDelegate for Choices {
         let is_on = self.is_on(choice, cx);
         let icon = match (self.field, &choice.id) {
             (Field::Assignee, None) => Some(person(None, cx)),
-            (Field::Assignee, _) => Some(person(Some(choice.name.clone()), cx)),
+            (Field::Assignee, _) => {
+                Some(person(Some(choice.name.clone()), cx).of(choice.id.clone()))
+            }
             _ => None,
         };
         let line = h_flex()
@@ -712,7 +714,7 @@ impl BoardArea {
                     div()
                         .rounded_full()
                         .when(is_on, |it| it.shadow(vec![ring.clone()]))
-                        .child(person(who, cx)),
+                        .child(person(who, cx).of(id.clone())),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let id = id.clone();

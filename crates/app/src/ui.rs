@@ -1,15 +1,15 @@
 //! Components that several screens share. `jirst gallery` shows them all.
 
 use gpui_kit::{
-    AnyElement, App, Bounds, Div, FontWeight, Hsla, IntoElement, Pixels, RenderOnce, Role,
-    ScrollHandle, SharedString, Stateful, Window,
+    AnyElement, App, Bounds, Div, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit, Pixels,
+    RenderOnce, Role, ScrollHandle, SharedString, Stateful, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
         ActiveTheme, Icon, Selectable, Sizable, avatar::Avatar, button::Button, h_flex,
         input::Input, tooltip::Tooltip, v_flex,
     },
-    div,
+    div, img,
     prelude::*,
     px, relative,
 };
@@ -17,6 +17,7 @@ use gpui_kit::{
 use jirst_core::board::CardColour;
 
 use crate::{
+    avatars::Avatars,
     shell::thousands,
     theme::{ActiveRoles, Roles, focus_ring},
 };
@@ -358,23 +359,107 @@ pub fn bar_colour(name: &str, cx: &App) -> Paint {
     Paint { fill, edge, text }
 }
 
-/// Who a work item is assigned to, or an empty person for nobody.
-pub fn person(name: Option<SharedString>, cx: &App) -> AnyElement {
-    let roles = cx.roles();
-    match name {
-        Some(name) => Avatar::new().name(name).small().into_any_element(),
-        None => h_flex()
-            .size_6()
+/// Who a work item is assigned to, or an empty person for nobody. Say with [`PersonIcon::of`]
+/// which account it is: two people can have the same name.
+pub fn person(name: Option<SharedString>, _: &App) -> PersonIcon {
+    PersonIcon {
+        name,
+        account: None,
+        is_tiny: false,
+    }
+}
+
+#[derive(IntoElement)]
+pub struct PersonIcon {
+    name: Option<SharedString>,
+    account: Option<SharedString>,
+    is_tiny: bool,
+}
+
+impl PersonIcon {
+    /// Fits in a bar of the timeline.
+    pub fn tiny(mut self) -> PersonIcon {
+        self.is_tiny = true;
+        self
+    }
+
+    /// Shows the profile picture of this account in place of the initials, once it's there.
+    pub fn of(mut self, account: Option<impl Into<SharedString>>) -> PersonIcon {
+        self.account = account.map(Into::into);
+        self
+    }
+}
+
+impl RenderOnce for PersonIcon {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let account = self.account.filter(|_| self.name.is_some());
+        let picture = account.and_then(|account| Avatars::picture(&account, cx));
+        // The initials stay until it is decoded, and when it can't be.
+        let picture = picture.and_then(|picture| picture.use_render_image(window, cx));
+        let roles = cx.roles();
+        match self.name {
+            Some(name) => Avatar::new()
+                .name(name)
+                .small()
+                .when(self.is_tiny, |avatar| avatar.xsmall())
+                .when_some(picture, |avatar, picture| {
+                    avatar.src(ImageSource::Render(picture))
+                })
+                .into_any_element(),
+            None => h_flex()
+                .size_6()
+                .flex_shrink_0()
+                .justify_center()
+                .rounded_full()
+                .bg(roles.pressed)
+                .child(
+                    Icon::new(IconName::User)
+                        .size_3p5()
+                        .text_color(roles.text_muted),
+                )
+                .into_any_element(),
+        }
+    }
+}
+
+/// The picture of a space, or its first letter. `address` is where Jira says the picture is.
+#[derive(Clone, IntoElement)]
+pub struct SpaceIcon {
+    pub name: SharedString,
+    pub address: Option<SharedString>,
+}
+
+impl RenderOnce for SpaceIcon {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let picture = self.address.and_then(|it| Avatars::at(&it, cx));
+        let picture = picture.and_then(|picture| picture.use_render_image(window, cx));
+        let roles = cx.roles();
+        let radius = cx.theme().radius_tokens().sm;
+        let square = h_flex()
+            .size_5()
             .flex_shrink_0()
             .justify_center()
-            .rounded_full()
-            .bg(roles.pressed)
-            .child(
-                Icon::new(IconName::User)
-                    .size_3p5()
-                    .text_color(roles.text_muted),
-            )
-            .into_any_element(),
+            .rounded(radius)
+            .border_1()
+            .border_color(roles.line)
+            .overflow_hidden();
+        match picture {
+            Some(picture) => square.child(
+                img(ImageSource::Render(picture))
+                    .size_full()
+                    .rounded(radius)
+                    .object_fit(ObjectFit::Cover),
+            ),
+            None => {
+                let letter = self.name.chars().next().map(|it| it.to_uppercase());
+                let letter = letter.map(|it| it.collect::<String>());
+                square
+                    .bg(roles.pressed)
+                    .text_xs()
+                    .text_color(roles.text)
+                    .children(letter)
+            }
+        }
     }
 }
 

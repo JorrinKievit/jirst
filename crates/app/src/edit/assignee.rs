@@ -223,7 +223,7 @@ impl ListDelegate for People {
             .min_w_0()
             .gap_2()
             .text_sm()
-            .child(person(text.clone(), cx))
+            .child(person(text.clone(), cx).of(who.as_ref().map(|it| it.id.clone())))
             .child(
                 div()
                     .min_w_0()

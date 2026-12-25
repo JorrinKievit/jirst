@@ -16,6 +16,7 @@ use rusqlite::{
 use serde_json::Value;
 
 use crate::{
+    avatars,
     board::{Answer, Answers, BoardSettings, BoardView, Cover},
     duration::WorkTime,
     edits::{Edit, NOT_IN_JIRA, board_with_edits, is_deleted, is_hidden, is_new, with_edits},
@@ -28,7 +29,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 17;
+const LAYOUT: i64 = 18;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -198,6 +199,10 @@ const LAYOUT_16: &str = "
 const LAYOUT_17: &str = "
     CREATE TABLE dashboard (id TEXT PRIMARY KEY, gadgets TEXT NOT NULL);
     CREATE TABLE my_setup (gadget INTEGER PRIMARY KEY, setup TEXT NOT NULL);";
+
+/// Where the profile picture of each person is, also of those whose picture isn't asked for.
+const LAYOUT_18: &str = "
+    CREATE TABLE avatar (account TEXT PRIMARY KEY, address TEXT NOT NULL) WITHOUT ROWID;";
 
 /// The parent of a sub-task, and nothing for any other work item. The index has the same words.
 const PARENT_OF_SUBTASK: &str = "iif(json_valid(fields),
@@ -413,6 +418,10 @@ impl Store {
             }
             if found < 17 {
                 change.execute_batch(LAYOUT_17)?;
+            }
+            if found < 18 {
+                change.execute_batch(LAYOUT_18)?;
+                fill_avatars(&change)?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -1017,6 +1026,13 @@ impl Store {
         self.set_setting(&format!("app.board.{id}"), &json)
     }
 
+    /// Where the picture of this person is, by the work item that came in last.
+    pub fn avatar_address(&self, account_id: &str) -> Result<Option<String>, StoreError> {
+        let sql = "SELECT address FROM avatar WHERE account = ?1";
+        let mut query = self.db.prepare_cached(sql)?;
+        Ok(query.query_row([account_id], |row| row.get(0)).optional()?)
+    }
+
     pub fn setting(&self, name: &str) -> Result<Option<String>, StoreError> {
         read_setting(&self.db, name)
     }
@@ -1115,7 +1131,36 @@ pub(crate) fn save_version(
     let fields = item.fields.to_string();
     let values = params![id, item.key, item.space_key, updated, fields];
     change.prepare_cached(sql)?.execute(values)?;
+    save_avatars(change, &item.fields)?;
     derive(change, item)
+}
+
+/// Remembers where the pictures of the people in a work item are.
+fn save_avatars(change: &Transaction, fields: &Value) -> Result<(), StoreError> {
+    let mut people = Vec::new();
+    avatars::people_in(fields, &mut people);
+    people.sort();
+    people.dedup();
+    let sql = "INSERT INTO avatar (account, address) VALUES (?1, ?2)
+               ON CONFLICT (account) DO UPDATE SET address = ?2 WHERE address <> ?2";
+    let mut query = change.prepare_cached(sql)?;
+    for (account, address) in people {
+        query.execute([account, address])?;
+    }
+    Ok(())
+}
+
+/// For a copy from before there were pictures. The newest address of someone wins.
+fn fill_avatars(change: &Transaction) -> Result<(), StoreError> {
+    let mut query = change.prepare("SELECT fields FROM work_item ORDER BY updated")?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        // Sync brings a damaged one back when it changes.
+        if let Ok(fields) = serde_json::from_str(row.get_ref(0)?.as_str().unwrap_or_default()) {
+            save_avatars(change, &fields)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn work_item_in_jira(db: &Connection, id: u64) -> Result<Option<WorkItem>, StoreError> {
@@ -1580,7 +1625,7 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 28] = [
+        const NEW: [&str; 29] = [
             "mark",
             "web_link",
             "history",
@@ -1610,6 +1655,7 @@ mod tests {
             "notice_gone",
             "dashboard",
             "my_setup",
+            "avatar",
         ];
         // FTS5 has a few tables of its own for `words`.
         after.retain(|(name, _)| !NEW.contains(&&**name) && !name.starts_with("words"));
@@ -1877,6 +1923,30 @@ mod tests {
             steps.iter().any(|it| it.contains("edit_other")),
             "{steps:?}"
         );
+    }
+
+    #[test]
+    fn copy_with_layout_17() {
+        let (_dir, path, key, mut store) = new_store();
+        let with = |id, updated: &str, url: &str| {
+            let who = json!({"accountId": "kim", "avatarUrls": {"48x48": url}});
+            with_fields(id, updated, json!({"assignee": who}))
+        };
+        let newest = with(1, "2026-12-02T10:00:00Z", "https://x/new");
+        let oldest = with(2, "2026-12-01T10:00:00Z", "https://x/old");
+        store.save_work_items(&[newest, oldest]).unwrap();
+        store
+            .db
+            .execute_batch("DROP TABLE avatar; PRAGMA user_version = 17;")
+            .unwrap();
+        drop(store);
+        let mut store = Store::open(&path, &key).unwrap();
+        let address = |store: &Store| store.avatar_address("kim").unwrap();
+        assert_eq!(address(&store).as_deref(), Some("https://x/new"));
+        assert_eq!(store.avatar_address("lee").unwrap(), None);
+        let newer = with(1, "2026-12-03T10:00:00Z", "https://x/newer");
+        store.save_work_items(&[newer]).unwrap();
+        assert_eq!(address(&store).as_deref(), Some("https://x/newer"));
     }
 
     #[test]

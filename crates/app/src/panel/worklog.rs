@@ -173,6 +173,7 @@ impl Panel {
         let deed = Deed {
             id: format!("entry-{}", entry.id).into(),
             who: entry.author.clone(),
+            who_id: entry.author_id.clone().map(Into::into),
             label: format!("{} {did}", entry.author).into(),
             did: did.into(),
             at: match self.looking().tab {

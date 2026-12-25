@@ -83,6 +83,11 @@ pub trait Questions: Send + Sync {
     /// An attachment, or a small picture of it. At most 100 MB.
     fn file(&self, attachment: &str, thumbnail: bool) -> Result<Vec<u8>, ApiError>;
 
+    /// The picture at an address that [`allowed`](crate::avatars::allowed) says yes to.
+    fn avatar(&self, _address: &str) -> Result<Vec<u8>, ApiError> {
+        Err(ApiError::Offline)
+    }
+
     // From here on, `space` and `work_type` are ids. The answers are stored too, a moment later.
 
     /// What someone can change on a work item, with what is required first.
@@ -720,6 +725,10 @@ impl Questions for Ask {
         let size = if thumbnail { "thumbnail" } else { "content" };
         let path = format!("/rest/api/3/attachment/{size}/{attachment}");
         self.sure(self.client()?.file(&path))
+    }
+
+    fn avatar(&self, address: &str) -> Result<Vec<u8>, ApiError> {
+        self.client()?.avatar(address)
     }
 
     fn edit_form(&self, item: u64) -> Result<Vec<FormField>, ApiError> {

@@ -237,6 +237,8 @@ pub(super) fn line(id: &'static str, text: impl Into<SharedString>, cx: &App) ->
 pub(super) struct Deed {
     pub id: SharedString,
     pub who: SharedString,
+    /// Their account, for the picture.
+    pub who_id: Option<SharedString>,
     /// Such as "changed the status".
     pub did: SharedString,
     pub at: Option<DateTime<Utc>>,
@@ -270,7 +272,11 @@ impl Deed {
             .test_support()
             .items_start()
             .gap_2()
-            .child(div().flex_shrink_0().child(person(Some(self.who), cx)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(person(Some(self.who), cx).of(self.who_id)),
+            )
             .child(
                 v_flex()
                     .flex_1()

@@ -22,6 +22,7 @@ use ureq::{
     },
 };
 
+use crate::avatars;
 use crate::edits::{Transition, new_mark};
 use crate::model::{Account, Credentials, RefKind, Reference, WorkItem};
 use crate::query::JqlWords;
@@ -644,6 +645,28 @@ impl Client {
             .map_err(reading_error)
     }
 
+    /// A profile picture. Follows no redirect, because that can go to another company.
+    pub(crate) fn avatar(&self, address: &str) -> Result<Vec<u8>, ApiError> {
+        if !avatars::may_ask(address, &self.base) {
+            return Err(ApiError::NotAllowed);
+        }
+        let mut request = self.agent.get(address);
+        let answer = match self.login_for(address) {
+            Some(login) => {
+                request = request.header("Authorization", login);
+                self.ask_up_to(avatars::LARGEST, || request.call())
+            }
+            // Another server, so when it is busy, that says nothing about Jira.
+            None => read(request.call(), avatars::LARGEST),
+        };
+        answer.map_err(reading_error)
+    }
+
+    /// The token, for an address on the site itself.
+    fn login_for(&self, address: &str) -> Option<&str> {
+        avatars::is_on_site(address, &self.base).then_some(&*self.authorization)
+    }
+
     /// Adds a file to a work item, and gives the list with it as Jira has it. `bytes` has to give
     /// exactly `size` of them. Takes as long as it needs, while bytes go out.
     pub(crate) fn upload(
@@ -1139,6 +1162,24 @@ mod tests {
         let text = format!("{item:?} {reference:?} {page:?} {refused:?}");
         assert!(!text.contains("Made-up"), "{text}");
         assert!(text.contains("AB-1") && text.contains("400"), "{text}");
+    }
+
+    #[test]
+    fn no_token_goes_along() {
+        let fake = FakeJira::start();
+        let client = fake.client();
+        let own = format!("{}/avatar/1", fake.address());
+        assert_eq!(client.login_for(&own), Some(&*client.authorization));
+        // The site only answers this with the token.
+        let me = client.avatar(&format!("{}/rest/api/3/myself", fake.address()));
+        assert!(String::from_utf8(me.unwrap()).unwrap().contains(ACCOUNT_ID));
+        for other in [
+            "https://x.atl-paas.net/1".to_string(),
+            format!("{}.example.com/1", fake.address()),
+            format!("{}@example.com/1", fake.address()),
+        ] {
+            assert_eq!(client.login_for(&other), None, "{other}");
+        }
     }
 
     #[test]

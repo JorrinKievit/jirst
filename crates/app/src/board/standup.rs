@@ -680,7 +680,7 @@ impl BoardArea {
                 h_flex()
                     .w_full()
                     .gap_2()
-                    .child(person(who, cx))
+                    .child(person(who, cx).of(it.who.clone()))
                     .child(text)
                     .children(numbers)
                     .child(tick),

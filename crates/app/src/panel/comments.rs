@@ -446,7 +446,7 @@ impl Panel {
             .child(
                 div()
                     .flex_shrink_0()
-                    .child(person(Some(comment.author.clone()), cx)),
+                    .child(person(Some(comment.author.clone()), cx).of(comment.author_id.clone())),
             )
             .child(
                 v_flex()

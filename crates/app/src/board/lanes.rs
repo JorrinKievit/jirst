@@ -373,7 +373,8 @@ impl BoardArea {
         let icon = match by {
             Swimlanes::Assignee => {
                 let who = (!lane.id.is_empty()).then(|| lane.title.clone().into());
-                Some(person(who, cx))
+                let id = Some(lane.id.clone()).filter(|id| !id.is_empty());
+                Some(person(who, cx).of(id).into_any_element())
             }
             Swimlanes::Priority => names.priority_level(&lane.id).map(|level| {
                 let icon = Priority::ALL[level].icon(cx);

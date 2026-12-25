@@ -457,9 +457,10 @@ impl BoardArea {
             let who = facts
                 .first("assignee")
                 .map(|it| SharedString::from(it.name.to_string()));
+            let who_id = facts.first("assignee").map(|it| it.id.to_string());
             let label = format!("Assignee: {}", who.as_deref().unwrap_or("Unassigned"));
             says.push(label.clone());
-            let icon = person(who, cx);
+            let icon = person(who, cx).of(who_id).into_any_element();
             cells.push(self.cell(id, "assignee".into(), label, is_current, icon, cx));
         }
         let mark = self.marks.get(&id).cloned().map(|mark| {

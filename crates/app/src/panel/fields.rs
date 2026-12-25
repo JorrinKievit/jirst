@@ -20,6 +20,7 @@ use jirst_core::{
     adf::{self, Block, Inline, Marks},
     ask::{FieldKind, FormField},
     details::{Shown, details},
+    edits::Person,
     forms::May,
     jql::Names,
     model::{Reference, WorkItem},
@@ -76,7 +77,7 @@ pub(super) enum Value {
         id: String,
         name: SharedString,
     },
-    People(Vec<SharedString>),
+    People(Vec<Person>),
     WorkItem {
         key: String,
         summary: SharedString,
@@ -214,8 +215,8 @@ fn shown(id: &str, value: Shown, item: &WorkItem) -> Value {
         Shown::Date(date) => plain(day_text(date)),
         Shown::Time(time) => plain(time_text(time)),
         Shown::Tags(tags) => plain(tags.join(", ")),
-        Shown::Person(person) => Value::People(vec![person.name.into()]),
-        Shown::People(all) => Value::People(all.into_iter().map(|it| it.name.into()).collect()),
+        Shown::Person(person) => Value::People(vec![person]),
+        Shown::People(all) => Value::People(all),
         Shown::Rich(document) => Value::Text(adf::read(&document).into()),
         Shown::Link(url) => text(Inline::Link { url }),
         Shown::WorkItem { key, summary } => Value::WorkItem {
@@ -282,7 +283,10 @@ impl Field {
         match &self.value {
             None => self.nothing().into(),
             Some(Value::Line(text) | Value::Priority { name: text, .. }) => text.clone(),
-            Some(Value::People(all)) => all.join(", ").into(),
+            Some(Value::People(all)) => {
+                let names: Vec<&str> = all.iter().map(|it| &*it.name).collect();
+                names.join(", ").into()
+            }
             Some(Value::WorkItem { key, summary }) => format!("{key} {summary}").into(),
             Some(Value::Text(_) | Value::Unknown) => "".into(),
         }
@@ -495,15 +499,19 @@ impl Panel {
                 }
             }
             _ if field.id == "assignee" => {
-                let name = match &field.value {
-                    Some(Value::People(all)) => all.first().cloned(),
+                let one = match &field.value {
+                    Some(Value::People(all)) => all.first(),
                     _ => None,
                 };
-                with_icon(person(name, cx), who(field)).into_any_element()
+                let name = one.map(|it| it.name.clone().into());
+                let icon = person(name, cx).of(one.map(|it| it.id.clone()));
+                with_icon(icon, who(field)).into_any_element()
             }
             Some(Value::People(all)) => {
                 let all = all.iter().enumerate().map(|(at, who)| {
-                    let who = with_icon(person(Some(who.clone()), cx), who.clone());
+                    let name = SharedString::from(who.name.clone());
+                    let icon = person(Some(name.clone()), cx).of(Some(who.id.clone()));
+                    let who = with_icon(icon, name);
                     div().id(at).child(who)
                 });
                 v_flex()
@@ -554,7 +562,7 @@ fn value_line(
 /// The assignee, or that there is none.
 fn who(field: &Field) -> SharedString {
     match &field.value {
-        Some(Value::People(all)) => all.first().cloned(),
+        Some(Value::People(all)) => all.first().map(|it| it.name.clone().into()),
         _ => None,
     }
     .unwrap_or("Unassigned".into())

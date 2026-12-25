@@ -36,10 +36,17 @@ pub enum Look {
 }
 
 impl Look {
-    pub fn draw(self, name: Option<&SharedString>, cx: &App) -> Option<AnyElement> {
+    pub fn draw(
+        self,
+        name: Option<&SharedString>,
+        id: Option<&str>,
+        cx: &App,
+    ) -> Option<AnyElement> {
         Some(match self {
             Look::Plain => return None,
-            Look::Person => person(name.cloned(), cx),
+            Look::Person => person(name.cloned(), cx)
+                .of(id.map(String::from))
+                .into_any_element(),
             Look::Priority(it) => it.icon(cx).into_any_element(),
             Look::WorkType(it) => it.icon(cx).into_any_element(),
             Look::Colour(it) => {
@@ -496,14 +503,14 @@ impl ListDelegate for Picks {
             Row::Pick(it) => {
                 // An empty field has no id, and nobody's picture.
                 let who = (!it.id.is_empty()).then_some(&it.name);
-                (it.look.draw(who, cx), self.detail(it))
+                (it.look.draw(who, Some(&it.id), cx), self.detail(it))
             }
             Row::New(_) => {
                 let icon = Icon::new(IconName::Plus).size_3p5();
                 let icon = icon.text_color(cx.roles().text_muted);
                 (Some(icon.into_any_element()), None)
             }
-            Row::Nothing(_) => (self.offer.look.draw(None, cx), None),
+            Row::Nothing(_) => (self.offer.look.draw(None, None, cx), None),
         };
         let count = match row {
             Row::Pick(it) => it.count,

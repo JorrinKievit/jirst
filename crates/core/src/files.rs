@@ -7,9 +7,11 @@ use std::{
     sync::Mutex,
 };
 
+use chrono::DateTime;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use crate::{
+    avatars::Kept,
     session::{Session, delete_copy},
     store::{DbKey, StoreError},
 };
@@ -20,7 +22,7 @@ const LIMIT: u64 = 200 * 1024 * 1024;
 const LARGEST: usize = 50 * 1024 * 1024;
 
 /// The layout this version reads and writes. A file with another one starts again.
-const LAYOUT: i64 = 2;
+const LAYOUT: i64 = 3;
 /// The bytes are on their own, because marking a file as used writes its whole row again.
 const TABLES: &str = "
     CREATE TABLE file (id INTEGER PRIMARY KEY, attachment TEXT NOT NULL,
@@ -32,6 +34,14 @@ const TABLES: &str = "
 /// file database, and then an edit from before that would send the bytes of another file.
 const OUTGOING: &str = "
     CREATE TABLE outgoing (id INTEGER PRIMARY KEY, bytes BLOB NOT NULL);";
+/// Profile pictures by their address, without bytes when there is none to show. `again` is when to
+/// ask for it again.
+const AVATARS: &str = "
+    CREATE TABLE avatar (address TEXT PRIMARY KEY, size INTEGER NOT NULL,
+        again INTEGER NOT NULL, used INTEGER NOT NULL, bytes BLOB);
+    CREATE INDEX avatar_used ON avatar (used, size);";
+/// How many bytes of those are kept together.
+const AVATAR_LIMIT: i64 = 20 * 1024 * 1024;
 
 /// Windows allows 255 characters in a name and Linux 255 bytes, but Office wants a short path.
 const LONGEST_NAME: usize = 150;
@@ -326,6 +336,54 @@ impl Files {
         Ok(())
     }
 
+    /// What is known about the profile picture at an address.
+    pub fn avatar(&mut self, address: &str) -> Result<Option<Kept>, StoreError> {
+        match self.read_avatar(address) {
+            Err(error) if is_damage(&error) => {
+                self.start_again()?;
+                Ok(None)
+            }
+            found => found,
+        }
+    }
+
+    fn read_avatar(&self, address: &str) -> Result<Option<Kept>, StoreError> {
+        let sql = "UPDATE avatar SET used = (SELECT max(used) + 1 FROM avatar) WHERE address = ?1
+                   RETURNING bytes, again";
+        let found = self.db.query_row(sql, [address], |row| {
+            let again = DateTime::from_timestamp_millis(row.get(1)?).unwrap_or_default();
+            Ok(Kept {
+                bytes: row.get(0)?,
+                again,
+            })
+        });
+        Ok(found.optional()?)
+    }
+
+    /// A failure leaves the picture that was there. The ones that were used longest ago make room.
+    pub(crate) fn put_avatar(&mut self, address: &str, new: &Kept) -> Result<(), StoreError> {
+        let bytes = new.bytes.as_deref();
+        // With the address, or those without a picture would never have to go.
+        let size = (bytes.map_or(0, <[u8]>::len) + address.len()) as i64;
+        let change = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let sql = "INSERT INTO avatar (address, bytes, size, again, used)
+                   VALUES (?1, ?2, ?3, ?4, (SELECT coalesce(max(used), 0) + 1 FROM avatar))
+                   ON CONFLICT (address) DO UPDATE SET again = excluded.again,
+                       used = excluded.used, bytes = coalesce(excluded.bytes, bytes),
+                       size = iif(excluded.bytes IS NULL, size, excluded.size)";
+        change.execute(
+            sql,
+            params![address, bytes, size, new.again.timestamp_millis()],
+        )?;
+        let sql = "DELETE FROM avatar WHERE address IN (SELECT address FROM
+                       (SELECT address, sum(size) OVER (ORDER BY used DESC) AS total FROM avatar)
+                       WHERE total > ?1)";
+        change.execute(sql, [AVATAR_LIMIT])?;
+        Ok(change.commit()?)
+    }
+
     fn start_again(&mut self) -> Result<(), StoreError> {
         // Closes the file, because Windows doesn't delete one that is open.
         self.db = Connection::open_in_memory()?;
@@ -419,10 +477,14 @@ fn connect(path: &Path, key: &DbKey) -> Result<Connection, StoreError> {
         0 => {
             change.execute_batch(TABLES)?;
             change.execute_batch(OUTGOING)?;
+            change.execute_batch(AVATARS)?;
             change.pragma_update(None, "user_version", LAYOUT)?;
         }
-        1 => {
-            change.execute_batch(OUTGOING)?;
+        found @ (1 | 2) => {
+            if found == 1 {
+                change.execute_batch(OUTGOING)?;
+            }
+            change.execute_batch(AVATARS)?;
             change.pragma_update(None, "user_version", LAYOUT)?;
         }
         LAYOUT => {}
@@ -619,6 +681,49 @@ mod tests {
         files.start_again().unwrap();
         assert_ne!(files.keep(&[9]).unwrap(), old);
         assert_eq!(files.kept(old).unwrap(), None);
+    }
+
+    #[test]
+    fn avatars_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = session(&dir);
+        let db = session.db_key.connect(&session.files_path()).unwrap();
+        db.execute_batch(TABLES).unwrap();
+        db.execute_batch(OUTGOING).unwrap();
+        db.execute_batch("PRAGMA user_version = 2;").unwrap();
+        drop(db);
+        let day = |day: i64| DateTime::from_timestamp_millis(day * 86_400_000).unwrap();
+        let kept = |bytes: Option<Vec<u8>>, at| Kept {
+            bytes,
+            again: day(at),
+        };
+        let mut files = Files::open(&session).unwrap();
+        assert!(files.avatar("kim").unwrap().is_none());
+        let first = kept(Some(vec![1]), 30);
+        assert!(files.keep_avatar("kim", &first).unwrap() == first);
+        drop(files);
+        let mut files = Files::open(&session).unwrap();
+        assert!(files.avatar("kim").unwrap() == Some(first));
+        // A failure leaves the old one, and a new one replaces it.
+        let failed = files.keep_avatar("kim", &kept(None, 31)).unwrap();
+        assert!(failed == kept(Some(vec![1]), 31));
+        let new = kept(Some(vec![2]), 61);
+        assert!(files.keep_avatar("kim", &new).unwrap() == new);
+        // Without any picture, it stays known that there is none.
+        let none = kept(None, 1);
+        assert!(files.keep_avatar("lee", &none).unwrap() == none);
+        // Of 21 with 1 MB, the ones used longest ago make room.
+        let large = kept(Some(vec![0; 1024 * 1024]), 30);
+        for at in 0..19 {
+            files.put_avatar(&at.to_string(), &large).unwrap();
+        }
+        assert!(files.avatar("0").unwrap().is_some());
+        files.put_avatar("19", &large).unwrap();
+        assert!(files.avatar("0").unwrap().is_some());
+        for gone in ["kim", "lee", "1"] {
+            assert!(files.avatar(gone).unwrap().is_none(), "{gone}");
+        }
+        assert!(files.avatar("2").unwrap().is_some());
     }
 
     #[test]

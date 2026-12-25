@@ -156,7 +156,7 @@ Decided while building:
 
 Skills: `emil-surfaces`, `emil-fix-layout-shift`, `emil-performance`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
@@ -167,11 +167,20 @@ Skills: `emil-surfaces`, `emil-fix-layout-shift`, `emil-performance`.
 | `falls_back` | initials at once, the picture when it is there, without anything moving; an error is tried again after a day |
 | `odd_pictures` | over 1 MB, not a picture, or more than 1024 pixels wide: initials |
 
-- [ ] **Step 2: Build it.** Ask for the 48 pixel version and draw it at the size of the initials. The pictures of spaces in the sidebar work the same way.
+- [x] **Step 2: Build it.** Ask for the 48 pixel version and draw it at the size of the initials. The pictures of spaces in the sidebar work the same way.
 
-- [ ] **Step 3: Try it on Windows.** The test account has only a Gravatar address. Check with the network log of the app that no request leaves for it, and use a made-up copy with a picture on the site itself, such as that of a space, for how it looks.
+Decided while building:
 
-- [ ] **Step 4: Commit:** `feat: profile pictures`. Set F127 to `done`.
+- The core has the addresses, the request and what is kept. The pictures on the screen are in `crates/app/src/avatars.rs`, because the core doesn't know GPUI: `Avatars::picture(account_id, cx)` and `Avatars::at(address, cx)`. `ui::person(name, cx).of(account)` uses the first.
+- A new layout of the local copy has the address per account, from the work items. Someone who is in no copied work item keeps their initials.
+- Jira gives the pictures of spaces as SVG. With `format=png`, which its API documents, they are ordinary pictures.
+- No redirect is followed, also not to a host that is allowed. After no connection, a sign-in that stopped working, a busy server or one with an error, Jirst asks again after five minutes. Any other failure waits a day.
+
+- [x] **Step 3: Try it on Windows.** The test account has only a Gravatar address. Check with the network log of the app that no request leaves for it, and use a made-up copy with a picture on the site itself, such as that of a space, for how it looks.
+
+  Done on 2026-12-25, with a throwaway copy of the test site in which made-up people had the pictures of spaces. The app has no network log. Instead, its connections were listed five times a second while someone with a Gravatar address was in view: they only went to the site.
+
+- [x] **Step 4: Commit:** `feat: profile pictures`. Set F127 to `done`.
 
 ---
 

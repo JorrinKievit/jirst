@@ -46,6 +46,7 @@ pub struct CardContent {
     /// With the name that the site gave it.
     pub priority: Option<(Priority, SharedString)>,
     pub assignee: Option<SharedString>,
+    pub assignee_id: Option<SharedString>,
     /// A Sub-task has another parent than an epic.
     pub parent: Option<(WorkType, SharedString)>,
     /// Of the parent, when that is an epic with one. As Jira calls it.
@@ -171,6 +172,7 @@ pub fn content(
         work_type: work_type(item, names),
         priority,
         assignee: item.first("assignee").map(|it| it.name.clone().into()),
+        assignee_id: item.first("assignee").map(|it| it.id.clone().into()),
         parent,
         parent_colour: above.and_then(|epic| colour_of(epic, names)),
         is_done: is_done(item, names),
@@ -575,6 +577,7 @@ impl RenderOnce for Card {
             work_type,
             priority,
             assignee,
+            assignee_id,
             parent,
             parent_colour,
             is_done,
@@ -765,7 +768,7 @@ impl RenderOnce for Card {
                             .child(
                                 div()
                                     .id("person")
-                                    .child(person(assignee, cx))
+                                    .child(person(assignee, cx).of(assignee_id))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(who.clone()).build(window, cx)
                                     })

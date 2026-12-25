@@ -68,6 +68,7 @@ fn card(
         work_type,
         priority: Some((priority, priority.name().into())),
         assignee: who.map(|index| PEOPLE[index].into()),
+        assignee_id: None,
         parent: parent.map(|(kind, name)| (kind, name.into())),
         parent_colour: parent.map(|(_, name)| match name {
             "Summer timetable" => "dark_teal".into(),
@@ -423,7 +424,10 @@ impl SampleBoard {
                 .into_any_element()
         };
         let who = card.assignee.clone();
-        let assignee = with_icon(person(who.clone(), cx), who.unwrap_or("Unassigned".into()));
+        let assignee = with_icon(
+            person(who.clone(), cx).into_any_element(),
+            who.unwrap_or("Unassigned".into()),
+        );
         let priority = card.priority.clone().map(|(priority, name)| {
             let icon = priority.icon(cx).into_any_element();
             detail("Priority", with_icon(icon, name))

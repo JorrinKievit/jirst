@@ -119,7 +119,7 @@ pub fn draw(
         _ => {}
     }
     match query::cell(item, field) {
-        Shown::Person(who) => with_icon(person(Some(who.name.into()), cx), text),
+        Shown::Person(who) => with_icon(person(Some(who.name.into()), cx).of(Some(who.id)), text),
         Shown::Unknown => div()
             .truncate()
             .text_color(cx.roles().text_muted)

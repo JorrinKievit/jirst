@@ -1185,7 +1185,7 @@ fn for_a_screen_reader(cx: &mut TestAppContext) {
         day.format(format).to_string()
     };
     let text = format!(
-        "AB-1, VAT on quotes, {} to {}, x, 1 of 2 done",
+        "AB-1, VAT on quotes, {} to {}, x, Assignee: Unassigned, 1 of 2 done",
         long(-10),
         long(20)
     );

@@ -3,6 +3,7 @@
 
 mod all_work;
 mod assets;
+mod avatars;
 mod board;
 mod charts;
 mod create;
@@ -399,7 +400,10 @@ impl Jirst {
         self.state = State::SigningOut(cx.spawn_in(window, async move |this, cx| {
             let result = signing_out.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(true) => this.show_sign_in(None, window, cx),
+                Ok(true) => {
+                    avatars::Avatars::stop(cx);
+                    this.show_sign_in(None, window, cx)
+                }
                 Ok(false) => {
                     this.open(session.clone(), window, cx);
                     let shell = match &this.state {

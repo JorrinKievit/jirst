@@ -54,6 +54,7 @@ struct Shown {
     name: SharedString,
     /// The default dashboard has none.
     owner: Option<SharedString>,
+    owner_id: Option<String>,
     viewers: SharedString,
     is_starred: bool,
     /// One of [`GROUPS`]. It stays there after a click on its star, until the list opens again,
@@ -166,6 +167,7 @@ impl Dashboards {
                         _ => GROUPS[2],
                     },
                     owner: owner.map(SharedString::from),
+                    owner_id: it.owner.as_ref().map(|owner| owner.id.clone()),
                     viewers: viewers.into(),
                     name: it.name.into(),
                     id: it.id,
@@ -290,7 +292,7 @@ impl Dashboards {
             }));
         let width = self.width.get();
         let cell = |width: f32, cell: Div| cell.w(px(width)).flex_shrink_0().min_w_0();
-        let owner = it.owner.clone();
+        let (owner, owner_id) = (it.owner.clone(), it.owner_id.clone());
         let owner_name = owner.clone().unwrap_or("Jira".into());
         let label = format!("{}, owner {owner_name}, for {}", it.name, it.viewers);
         line.id(SharedString::from(format!("dashboard-{}", it.id)))
@@ -306,7 +308,7 @@ impl Dashboards {
             .child(h_flex().flex_1().min_w(px(120.)).child(open))
             .when(width >= px(480.), |row| {
                 let who = h_flex().gap_2();
-                let who = who.children(owner.map(|it| person(Some(it), cx)));
+                let who = who.children(owner.map(|it| person(Some(it), cx).of(owner_id)));
                 row.child(cell(180., who.child(name("owner", owner_name))))
             })
             .when(width >= px(640.), |row| {

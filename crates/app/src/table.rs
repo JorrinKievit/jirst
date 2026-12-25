@@ -36,7 +36,7 @@ use gpui_kit::{
 use jirst_core::{
     development::{Development, PullRequestState},
     duration::{self, WorkTime},
-    facts::{Fact, Facts},
+    facts::{Fact, Facts, Named},
     jql::Names,
 };
 use serde::{Deserialize, Serialize};
@@ -98,7 +98,7 @@ enum Cell {
     Status(SharedString, StatusCategory),
     Priority(Option<Priority>, SharedString),
     /// `None` for nobody.
-    Person(Option<SharedString>),
+    Person(Option<Named>),
     Text(SharedString),
 }
 
@@ -150,10 +150,9 @@ fn cell(field: &str, item: &Facts, names: &Names, time: &WorkTime) -> (Cell, Ord
             let order = Some((place, it.name.to_lowercase()));
             (Cell::Priority(priority, it.name.to_string().into()), order)
         }
-        ("assignee" | "reporter" | "creator", Some(it), _) => (
-            Cell::Person(Some(it.name.to_string().into())),
-            words(&it.name),
-        ),
+        ("assignee" | "reporter" | "creator", Some(it), _) => {
+            (Cell::Person(Some(it.clone())), words(&it.name))
+        }
         (_, _, Fact::Number(seconds)) if is_time(field) => {
             let text = duration::write(*seconds as i64, time);
             (Cell::Text(text.into()), Some((*seconds, String::new())))
@@ -223,7 +222,10 @@ impl Cell {
             Cell::Work { summary, .. } => format!("{} {summary}", shown_key(key)).into(),
             Cell::Status(name, _) | Cell::Text(name) => name.clone(),
             Cell::Priority(_, name) => format!("{name} priority").into(),
-            Cell::Person(name) => name.clone().unwrap_or("Unassigned".into()),
+            Cell::Person(who) => match who {
+                Some(it) => it.name.clone().into(),
+                None => "Unassigned".into(),
+            },
         }
     }
 }
@@ -554,8 +556,9 @@ impl TableDelegate for Rows {
                 None => crate::ui::name("name", name),
             },
             Cell::Person(who) => {
-                let icon = person(who.clone(), cx);
-                with_name(icon, who.unwrap_or("Unassigned".into())).into_any_element()
+                let (name, id) = who.map(|it| (it.name.into(), it.id)).unzip();
+                let icon = person(name.clone(), cx).of(id).into_any_element();
+                with_name(icon, name.unwrap_or("Unassigned".into())).into_any_element()
             }
             Cell::Text(text) => name("text", text),
         };

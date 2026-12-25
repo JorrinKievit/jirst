@@ -4187,6 +4187,7 @@ dependencies = [
  "emojis",
  "getrandom 0.4.4",
  "icu_normalizer",
+ "imagesize",
  "keyring",
  "markdown",
  "rusqlite",

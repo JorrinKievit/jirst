@@ -142,7 +142,7 @@ fn space(it: &SpaceRow, around: &Around, cx: &App) -> AnyElement {
             .aria_label(format!("Lead: {who}"))
             .min_w_0()
             .gap_1p5()
-            .child(person(Some(who.clone()), cx))
+            .child(person(Some(who.clone()), cx).of(Some(lead.id.to_string())))
             .when(around.size == GadgetSize::Wide, |it| {
                 it.child(name("lead-name", who))
             })

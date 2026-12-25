@@ -67,6 +67,7 @@ pub(super) struct Happened {
     /// The entry that someone added.
     pub entry: Option<String>,
     who: SharedString,
+    who_id: Option<SharedString>,
     /// Such as "changed the status".
     did: SharedString,
     what: What,
@@ -100,13 +101,13 @@ enum Shown {
     /// There was none.
     Empty(&'static str),
     Status(SharedString, StatusCategory),
-    Person(SharedString),
+    Person(SharedString, Option<SharedString>),
 }
 
 impl Shown {
     fn words(&self) -> &str {
         match self {
-            Shown::Text(text) | Shown::Status(text, _) | Shown::Person(text) => text,
+            Shown::Text(text) | Shown::Status(text, _) | Shown::Person(text, _) => text,
             Shown::Empty(text) => text,
         }
     }
@@ -121,10 +122,10 @@ impl Shown {
             Shown::Status(text, category) => {
                 Lozenge::new(text.clone(), *category).into_any_element()
             }
-            Shown::Person(text) => h_flex()
+            Shown::Person(text, id) => h_flex()
                 .min_w_0()
                 .gap_1p5()
-                .child(person(Some(text.clone()), cx))
+                .child(person(Some(text.clone()), cx).of(id.clone()))
                 .child(name("person", text.clone()))
                 .into_any_element(),
         }
@@ -174,6 +175,8 @@ impl Site<'_> {
         let custom = schema
             .and_then(|it| it["custom"].as_str())
             .unwrap_or_default();
+        let who_id = Some(event.by.id).filter(|id| !id.is_empty());
+        let who_id = who_id.map(Into::into);
         let who = match event.by.name.is_empty() {
             true => "Someone".into(),
             false => event.by.name.into(),
@@ -202,7 +205,9 @@ impl Site<'_> {
                     let key = status.json["statusCategory"]["key"].as_str();
                     Shown::Status(name, StatusCategory::of(key))
                 }
-                ("assignee" | "reporter" | "creator", _) | (_, "user") => Shown::Person(whole()),
+                ("assignee" | "reporter" | "creator", _) | (_, "user") => {
+                    Shown::Person(whole(), id.map(|id| id.clone().into()))
+                }
                 ("timeoriginalestimate" | "timeestimate" | "timespent", _) => {
                     let time = text.parse().map(|it| duration::write(it, self.time));
                     Shown::Text(time.map_or_else(|_| whole(), Into::into))
@@ -255,6 +260,7 @@ impl Site<'_> {
             },
             at: event.at,
             who,
+            who_id,
             did: did.into(),
             what,
         }
@@ -533,6 +539,7 @@ impl Panel {
         let deed = Deed {
             id: format!("event-{at}").into(),
             who: event.who.clone(),
+            who_id: event.who_id.clone(),
             did: event.did.clone(),
             at: Some(event.at),
             label: event.label().into(),
@@ -543,6 +550,7 @@ impl Panel {
 
     /// Jira's history starts after this.
     pub(super) fn created(&self, content: &Content, now: DateTime<Utc>, cx: &App) -> AnyElement {
+        let who_id = content.item.fields["creator"]["accountId"].as_str();
         let who = content.item.fields["creator"]["displayName"].as_str();
         let who = SharedString::from(who.unwrap_or("Someone").to_string());
         let did = "created the work item";
@@ -550,6 +558,7 @@ impl Panel {
             id: "created".into(),
             label: format!("{who} {did}").into(),
             who,
+            who_id: who_id.map(|id| id.to_string().into()),
             did: did.into(),
             at: content.created,
         };

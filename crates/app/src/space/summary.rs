@@ -82,6 +82,8 @@ struct Line {
     key: SharedString,
     title: SharedString,
     who: SharedString,
+    /// Their account.
+    who_id: Option<SharedString>,
     /// Such as "changed the status to Done".
     did: SharedString,
     at: DateTime<Utc>,
@@ -333,6 +335,7 @@ impl Summary {
                         item: id,
                         key: item.key.to_string().into(),
                         title: title_of(item).to_string().into(),
+                        who_id: by.map(|by| by.id.clone().into()),
                         who: by.map_or("Someone".into(), |by| by.name.clone().into()),
                         did: store.words_of(id, change).ok()?.into(),
                         at: change[0].at,
@@ -651,7 +654,8 @@ impl Summary {
                         None => format!("{} without an assignee", open_items(items.len())),
                     };
                     let text = who.clone().unwrap_or("Unassigned".into());
-                    (person(who, cx), text, title)
+                    let id = it.of.as_ref().map(|of| of.id.to_string());
+                    (person(who, cx).of(id).into_any_element(), text, title)
                 }
                 _ => {
                     let of = it.of.as_ref();
@@ -859,6 +863,7 @@ impl Summary {
                 key,
                 title,
                 who,
+                who_id,
                 did,
                 at: moment,
             } = line;
@@ -873,7 +878,11 @@ impl Summary {
                 .py_1p5()
                 .gap_2()
                 .rounded(cx.theme().radius)
-                .child(div().flex_shrink_0().child(person(Some(who.clone()), cx)))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(person(Some(who.clone()), cx).of(who_id.clone())),
+                )
                 .child(
                     v_flex()
                         .flex_1()

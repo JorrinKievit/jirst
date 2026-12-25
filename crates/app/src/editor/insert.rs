@@ -767,7 +767,8 @@ impl RichText {
                             if other.name == it.name && other.id != it.id)
                     });
                     let email = it.email.clone().filter(|_| is_double);
-                    let sign = person(Some(name.clone()), cx);
+                    let sign = person(Some(name.clone()), cx).of(Some(it.id.clone()));
+                    let sign = sign.into_any_element();
                     (sign, name, email.unwrap_or_default().into())
                 }
             };

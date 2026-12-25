@@ -10,7 +10,6 @@ use gpui_kit::{
     base::TestSupportExt,
     component::{
         ActiveTheme, Icon, Sizable,
-        avatar::Avatar,
         button::{Button, ButtonVariants},
         h_flex,
         popover::Popover,
@@ -38,7 +37,7 @@ use crate::{
     all_work::table::ROW,
     board::card::{shown_key, summary},
     theme::{ActiveRoles, faded, lifted_shadow, raised_shadow, runs_out, stripes, tint_of},
-    ui::{Paint, StatusCategory, bar_colour, card_colour},
+    ui::{self, Paint, StatusCategory, bar_colour, card_colour},
 };
 
 type Press = Box<dyn Fn(&MouseDownEvent, &mut gpui_kit::Window, &mut App)>;
@@ -160,6 +159,7 @@ impl Timeline {
             false => dates,
         });
         words.push(status.to_lowercase());
+        words.push(assignee(item.first("assignee")));
         if let (done, all @ 1..) = progress(item.id, index, names) {
             words.push(format!("{done} of {all} done"));
         }
@@ -299,7 +299,7 @@ impl Timeline {
         let words = self.words(facts, &span, index, names, cx);
         let paint = self.paint(facts, index, names, cx);
         let title = SharedString::from(summary(facts).to_string());
-        let person = facts.first("assignee").map(|it| it.name.to_string());
+        let person = facts.first("assignee").cloned();
         let can_change = self.can_change(item, cx);
         let by_sprint = !self.can_stretch(item, cx);
         let is_chosen = self.table.read(cx).chosen_row(cx) == Some(row);
@@ -426,6 +426,7 @@ impl Timeline {
         // The name stays in view when the start of the bar isn't.
         let hidden = (-left).max(0.);
         let room = width - hidden;
+        let who = assignee(person.as_ref());
         let person = person.filter(|_| room > 120.);
         let inside = h_flex()
             .absolute()
@@ -441,7 +442,10 @@ impl Timeline {
             .text_xs()
             .text_color(paint.text)
             .child(div().flex_1().min_w_0().truncate().child(title.clone()))
-            .children(person.map(|name| Avatar::new().name(name).xsmall()));
+            .children(person.map(|it| {
+                let name = it.name.to_string();
+                ui::person(Some(name.into()), cx).of(Some(it.id)).tiny()
+            }));
         let fade = |at_start: bool| {
             let fade = div().absolute().top(px(-1.)).bottom(px(-1.));
             // Never past the other side of a narrow bar.
@@ -475,7 +479,11 @@ impl Timeline {
             .held
             .as_ref()
             .is_some_and(|it| it.item == item && it.is_moving());
-        let about = format!("{title}\n{}", dates(span, self.today(cx)));
+        let dates = dates(span, self.today(cx));
+        let about = [&*title, &*dates, &*who]
+            .into_iter()
+            .filter(|it| !it.is_empty());
+        let about = about.collect::<Vec<_>>().join("\n");
         // It would come up above the menu of this bar.
         let shell = self.shell.upgrade();
         let has_menu = shell.is_some_and(|shell| shell.read(cx).has_floating());
@@ -829,13 +837,18 @@ impl Timeline {
     }
 }
 
+/// The picture in a bar doesn't say who it is.
+fn assignee(who: Option<&Named>) -> String {
+    format!("Assignee: {}", who.map_or("Unassigned", |it| &*it.name))
+}
+
 struct Bar {
     row: usize,
     item: u64,
     left: f32,
     width: f32,
     title: SharedString,
-    person: Option<String>,
+    person: Option<Named>,
     paint: Paint,
     can_change: bool,
 }

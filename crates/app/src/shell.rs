@@ -35,6 +35,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     ask::Questions,
+    avatars::address_of,
     backlog::SidePanel,
     model::{RefKind, Reference},
     session::Session,
@@ -46,11 +47,12 @@ use jirst_core::{
 
 use crate::{
     all_work::table::{WorkTable, WorkTableEvent},
+    avatars::Avatars,
     board::{BoardArea, BoardEvent, End, Step, board_url},
     create::{CreateForm, Start, dock},
     edit::Editing,
     filters,
-    panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST},
+    panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST, pictures},
     reports::Source,
     screens::{Screen, Screens},
     settings,
@@ -64,7 +66,7 @@ use crate::{
     },
     theme::{ActiveRoles, Appearance, ring},
     timeline::Timeline,
-    ui::{LONG_NAME, chosen, person, section},
+    ui::{LONG_NAME, SpaceIcon, chosen, person, section},
 };
 
 // Settings the app keeps in the local copy, as JSON lists of board ids.
@@ -137,8 +139,8 @@ impl LocalCopy {
         self.reader.clone()
     }
 
-    /// Windows can't delete a file that is still open, so this waits for a reader. That only
-    /// happens right after the start.
+    /// Windows can't delete a file that is still open, so this waits for a reader. None of them
+    /// waits for Jira meanwhile, so that is short.
     fn close(&self) {
         *self.reader.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.store.borrow_mut().take();
@@ -200,6 +202,8 @@ pub(crate) enum Row {
         name: SharedString,
         /// The id, when it opens. Other spaces have boards for that.
         opens: Option<String>,
+        /// `None` for what isn't a space.
+        icon: Option<SpaceIcon>,
     },
     Board {
         /// Keeps ids apart when a board is listed twice.
@@ -411,6 +415,12 @@ impl Shell {
             let questions: Arc<dyn Questions> = Arc::new(sync.ask());
             questions
         });
+        let pictures = pictures::Source {
+            reader: copy.reader(),
+            session: session.clone(),
+            questions: questions.clone(),
+        };
+        Avatars::start(copy.clone(), pictures, cx);
         let board_area =
             cx.new(|cx| BoardArea::new(&session, copy.clone(), questions.clone(), window, cx));
         let watching = cx.subscribe_in(
@@ -1404,6 +1414,10 @@ impl Shell {
             rows.push(Row::Space {
                 name: space.name.clone().into(),
                 opens: is_business.then(|| space.id.clone()),
+                icon: Some(SpaceIcon {
+                    name: space.name.clone().into(),
+                    address: address_of(&space.json).map(Into::into),
+                }),
             });
             rows.extend(per_space.remove(&Some(&*space.id)).unwrap_or_default());
         }
@@ -1411,6 +1425,7 @@ impl Shell {
             rows.push(Row::Space {
                 name: "Other boards".into(),
                 opens: None,
+                icon: None,
             });
             rows.extend(others);
         }
@@ -1453,7 +1468,10 @@ impl Shell {
                 return self.refresh_status(cx);
             }
             // It has no event of its own when an edit goes on.
-            SyncEvent::WorkItemsChanged { .. } => return self.read_edits(cx),
+            SyncEvent::WorkItemsChanged { .. } => {
+                Avatars::news(cx);
+                return self.read_edits(cx);
+            }
             SyncEvent::Created { was, id, key } => return self.is_real(was, id, key, cx),
             // Nothing shows notices yet. The board area shows the others.
             SyncEvent::Notices { .. }
@@ -1601,6 +1619,7 @@ impl Shell {
             Row::Space {
                 name,
                 opens: Some(space),
+                icon,
             } => {
                 let is_open = self.open_space_id() == Some(&space);
                 let to_open = space.clone();
@@ -1613,11 +1632,13 @@ impl Shell {
                     .accessibility_label(name.clone())
                     .when(name.len() >= LONG_NAME, |open| open.tooltip(name.clone()))
                     .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name.clone()),
+                        h_flex().w_full().gap_2().children(icon).child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name.clone()),
+                        ),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.point_at(SPACE, &to_open, window, cx);
@@ -1642,8 +1663,13 @@ impl Shell {
                     .test_support()
                     .into_any_element()
             }
-            Row::Space { name, opens: None } => line
+            Row::Space {
+                name,
+                opens: None,
+                icon,
+            } => line
                 .items_end()
+                .gap_2()
                 .pb_0p5()
                 .px_4()
                 .text_sm()
@@ -1653,11 +1679,14 @@ impl Shell {
                     let name = name.clone();
                     line.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                 })
-                .child(div().truncate().child(name))
+                .children(icon)
+                .child(div().min_w_0().truncate().line_height(px(20.)).child(name))
                 .into_any_element(),
             Row::Board { section, index } => {
                 let board = &self.boards[index];
                 let id = &board.id;
+                let has_space = board.space_id.as_ref();
+                let has_space = has_space.is_some_and(|id| self.space(id).is_some());
                 let starred = self.starred.contains(id);
                 let (to_open, to_star) = (id.clone(), id.clone());
                 let row_id = SharedString::from(format!("row-{section}-{id}"));
@@ -1735,7 +1764,11 @@ impl Shell {
                     .aria_label(label)
                     .aria_selected(is_open)
                     .when(has_cursor, |line| line.aria_active_descendant())
-                    .when(section == "spaces", |line| line.pl_4())
+                    // Below the name of the space, which has a picture. "Other boards" has none.
+                    .when(section == "spaces", |line| match has_space {
+                        true => line.pl_9(),
+                        false => line.pl_4(),
+                    })
                     .child(
                         h_flex()
                             .w_full()
@@ -1770,6 +1803,7 @@ impl Shell {
         let roles = cx.roles();
         let shell = cx.weak_entity();
         let name = SharedString::from(self.session.account.display_name.clone());
+        let me = self.session.account.account_id.clone();
         let can_sync = self.can_sync();
         let account = Button::new("account")
             .track_focus(&self.account_focus)
@@ -1781,7 +1815,7 @@ impl Shell {
                 h_flex()
                     .w_full()
                     .gap_2()
-                    .child(person(Some(name.clone()), cx))
+                    .child(person(Some(name.clone()), cx).of(Some(me)))
                     .child(
                         div()
                             .min_w_0()

@@ -342,10 +342,11 @@ impl Page {
             Some(_) => release_date(version, cx),
             None => none("None"),
         };
+        let driver_id = version.form.driver.as_ref().map(|it| it.id.clone());
         let driver = match driver {
             Some(it) => h_flex()
                 .gap_2()
-                .child(person(Some(it.clone()), cx))
+                .child(person(Some(it.clone()), cx).of(driver_id))
                 .child(name("driver", it)),
             None => none("Nobody"),
         };
@@ -594,7 +595,7 @@ impl Page {
                 .h_8()
                 .gap_2()
                 .text_sm()
-                .child(person(Some(who.clone()), cx))
+                .child(person(Some(who.clone()), cx).of(Some(it.person.clone())))
                 .child(div().min_w_0().child(name("name", who)))
                 .child(Icon::new(icon).small().text_color(colour))
                 .child(div().flex_shrink_0().child(it.said))

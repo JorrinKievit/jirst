@@ -61,8 +61,8 @@ use crate::{
     table::{ItemRow, ItemTable, RELATION, Setup, WORK},
     theme::{ActiveRoles, contrast, lifted_shadow, raised_shadow},
     ui::{
-        ColumnHeader, EPIC_COLOURS, Limit, Lozenge, Priority, READING, StatusCategory, TIGHT,
-        WorkType, bar_colour, chosen, column, epic_colour, person, problem, section, wrong,
+        ColumnHeader, EPIC_COLOURS, Limit, Lozenge, Priority, READING, SpaceIcon, StatusCategory,
+        TIGHT, WorkType, bar_colour, chosen, column, epic_colour, person, problem, section, wrong,
     },
     waiting_dialog::WaitingDialog,
 };
@@ -540,7 +540,12 @@ impl Gallery {
         let people = h_flex()
             .gap_1()
             .children(PEOPLE.map(|name| person(Some(name.into()), cx)))
-            .child(person(None, cx));
+            .child(person(None, cx))
+            .child(person(Some(PEOPLE[0].into()), cx).tiny())
+            .child(SpaceIcon {
+                name: "Harbour".into(),
+                address: None,
+            });
         let menu = Button::new("menu")
             .label("Open a menu")
             .dropdown_caret(true)
@@ -619,6 +624,7 @@ impl Gallery {
             work_type: WorkType::Story,
             priority: Some((Priority::Medium, "Medium".into())),
             assignee: Some(PEOPLE[0].into()),
+            assignee_id: None,
             parent: Some((WorkType::Epic, "Tickets on your phone".into())),
             parent_colour: Some("orange".into()),
             is_done: false,
@@ -637,6 +643,7 @@ impl Gallery {
             work_type: WorkType::Other,
             priority: None,
             assignee: None,
+            assignee_id: None,
             parent: None,
             ..short("FERRY-6")
         };

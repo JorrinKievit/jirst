@@ -63,6 +63,7 @@ fn row(at: usize, it: &Activity, did: String, around: &Around, cx: &App) -> AnyE
     let roles = cx.roles();
     let who = it.who.as_ref().map_or("Someone", |who| &who.name);
     let who = SharedString::from(who.to_string());
+    let who_id = it.who.as_ref().map(|who| who.id.to_string());
     let item = around.known.index.item(it.item);
     let about = item.map(|item| format!("{} {}", shown_key(&item.key), summary(item)));
     let about = about.unwrap_or_else(|| "A work item that is gone".into());
@@ -87,7 +88,11 @@ fn row(at: usize, it: &Activity, did: String, around: &Around, cx: &App) -> AnyE
         .items_start()
         .gap_2()
         .text_sm()
-        .child(div().flex_shrink_0().child(person(Some(who.clone()), cx)))
+        .child(
+            div()
+                .flex_shrink_0()
+                .child(person(Some(who.clone()), cx).of(who_id)),
+        )
         .child(
             v_flex()
                 .flex_1()

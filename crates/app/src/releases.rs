@@ -677,6 +677,7 @@ impl Releases {
                 row.child(div().flex_1().min_w_0().child(text))
             })
             .when(columns.driver, |row| {
+                let driver_id = version.form.driver.as_ref().map(|it| it.id.clone());
                 let driver = driver.map(|it| {
                     let hint = it.clone();
                     div()
@@ -685,7 +686,7 @@ impl Releases {
                         .role(Role::Image)
                         .test_support()
                         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                        .child(person(Some(it), cx))
+                        .child(person(Some(it), cx).of(driver_id))
                 });
                 row.child(columns.cell(40., div().children(driver)))
             })
