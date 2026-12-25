@@ -532,7 +532,7 @@ pub(crate) fn sprint(id: u64, state: &str, first: i64, last: i64) -> Reference {
     }
 }
 
-fn scrum() -> BoardSettings {
+pub(crate) fn scrum() -> BoardSettings {
     let at = |by: i64| Some(Utc::now() + TimeDelta::days(by));
     let one = |id: u64, active: bool, first: i64, last: i64| Sprint {
         id,

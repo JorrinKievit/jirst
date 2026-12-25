@@ -107,14 +107,6 @@ struct Settings {
 }
 
 impl PlanScreen {
-    pub(super) fn settings_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("plan-settings")
-            .ghost()
-            .small()
-            .label("Plan settings")
-            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
-    }
-
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(plan) = &self.plan else { return };
         let sources = sources::picker(&plan.sources, &self.copy, window, cx);

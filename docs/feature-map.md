@@ -204,12 +204,12 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | ID | Feature | Part | Source | Status | Jira help |
 |---|---|---|---|---|---|
 | F109 | List | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-list-view/) |
-| F200 | Saved views of a list, timeline or plan | 5 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/save-and-share-views-from-your-list/) |
+| F200 | Saved views of a list, timeline or plan | 5 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/save-and-share-views-from-your-list/) |
 | F110 | Format rules | 5 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-format-rules/) |
 | F111 | Calendar | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-calendar/) |
 | F112 | Timeline | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-the-timeline-and-how-do-i-use-it/) |
 | F113 | Dependencies on the timeline | 5 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-or-remove-dependencies-on-your-timeline/) |
-| F201 | Picture of a timeline or plan | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-static-image-of-your-plan/) |
+| F201 | Picture of a timeline or plan | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-static-image-of-your-plan/) |
 | F114 | Plans | 5 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-advanced-roadmaps/). Copying a plan from Jira was only tried against the fake Jira |
 | F115 | Plan scenarios, capacity and auto-schedule | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-scenarios-in-advanced-roadmaps/) |
 | F116 | Program board | 5 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-does-the-program-board-show/) |

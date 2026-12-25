@@ -100,6 +100,7 @@ pub fn empty_name(field: &str) -> &'static str {
         "assignee" => "Unassigned",
         "parent" => "No parent",
         "labels" => "No label",
+        jirst_core::plan::TEAM => "No team",
         _ => "Empty",
     }
 }

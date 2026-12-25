@@ -267,7 +267,7 @@ impl Shell {
     }
 
     /// The same, with a message when it doesn't work.
-    pub(super) fn save_all(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) {
+    pub(crate) fn save_all(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) {
         if let Err(reason) = self.save_steps(steps, cx) {
             self.say_not_saved(reason, cx);
         }
@@ -382,7 +382,7 @@ impl Shell {
         self.next_form(window, cx);
     }
 
-    fn rank_steps(&self, items: &[u64], place: Place, cx: &App) -> Vec<Step> {
+    pub(crate) fn rank_steps(&self, items: &[u64], place: Place, cx: &App) -> Vec<Step> {
         let changes = self.board_area.read(cx).rank_changes(items, place);
         let step = |(item, change)| Step {
             item,

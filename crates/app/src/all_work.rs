@@ -3,7 +3,7 @@
 pub(crate) mod basic;
 pub mod cell;
 mod columns;
-pub mod export;
+pub(crate) mod export;
 mod saved;
 mod side;
 pub mod table;

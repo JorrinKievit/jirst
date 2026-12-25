@@ -459,7 +459,14 @@ fn board_from_a_file() {
     let mut plan = teams();
     plan.boards = vec![endless, linked()];
     let file = to_file(&plan, &url);
-    let taken = from_file(&file, &url, &site.store, &site.index, &site.names).unwrap();
+    let taken = from_file(
+        read_file(&file).unwrap(),
+        &url,
+        &site.store,
+        &site.index,
+        &site.names,
+    )
+    .unwrap();
     assert!(taken.plan.boards == [linked()]);
     assert_eq!(taken.left_out, ["Endless"]);
 }

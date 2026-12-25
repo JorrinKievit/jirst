@@ -172,7 +172,7 @@ impl PlanScreen {
         Some(groups)
     }
 
-    pub(super) fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What changed in Jira since is in it too.
         self.read(cx);
         let Some(plan) = &self.plan else { return };

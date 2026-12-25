@@ -13,7 +13,13 @@ fn url() -> SiteUrl {
 }
 
 fn read(bytes: &[u8], site: &Site) -> Result<Taken, PlanError> {
-    from_file(bytes, &url(), &site.store, &site.index, &site.names)
+    from_file(
+        read_file(bytes)?,
+        &url(),
+        &site.store,
+        &site.index,
+        &site.names,
+    )
 }
 
 /// A file with something else in it.

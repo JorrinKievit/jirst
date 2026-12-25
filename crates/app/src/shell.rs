@@ -68,11 +68,11 @@ use crate::{
     shortcuts::{
         self, Assign, AssignToMe, Back, CardMenu, Close, Comment, Create, EditDescription,
         EditLabels, FirstRow, Forward, LastRow, LogTime, MoveToBottom, MoveToTop, NextCard,
-        NextColumn, NextPage, OpenCard, OpenRow, PasteFiles, PreviousCard, PreviousColumn,
-        PreviousPage, RowDown, RowUp, SIDEBAR, SelectNext, SelectPrevious, ShowFilters,
-        ShowPalette, ShowShortcuts, ShowToday, StarBoard, Today, ToggleEpics, ToggleRead,
-        ToggleSidebar, ToggleVersions, ToggleWatch, UndoPlan, ZoomMonths, ZoomPeriod, ZoomQuarters,
-        ZoomWeeks, ZoomYears,
+        NextColumn, NextPage, OpenCard, OpenRow, PasteFiles, PlanColumns, PreviousCard,
+        PreviousColumn, PreviousPage, ReviewPlan, RowDown, RowUp, SIDEBAR, SearchPlan, SelectNext,
+        SelectPrevious, ShowFilters, ShowPalette, ShowShortcuts, ShowToday, StarBoard, Today,
+        ToggleEpics, ToggleRead, ToggleSidebar, ToggleVersions, ToggleWatch, UndoPlan, ZoomMonths,
+        ZoomPeriod, ZoomQuarters, ZoomWeeks, ZoomYears,
     },
     theme::{ActiveRoles, Appearance, ring, seen, unseen},
     timeline::Timeline,
@@ -1110,7 +1110,8 @@ impl Shell {
         act: impl FnOnce(&mut Timeline, &mut Context<Timeline>),
         cx: &mut Context<Self>,
     ) {
-        if let Some(chart) = self.chart(cx) {
+        // The rows alone have no days.
+        if let Some(chart) = self.chart(cx).filter(|it| !it.read(cx).is_hidden) {
             chart.update(cx, act);
         }
     }
@@ -2596,7 +2597,8 @@ impl Render for Shell {
             .key_context({
                 let is_backlog = self.board_area.read(cx).page().is_some();
                 let on_timeline = self.chart(cx).is_some();
-                shortcuts::main_context(self.has_shortcuts, is_backlog, on_timeline)
+                let on_plan = self.screens.plan().is_some();
+                shortcuts::main_context(self.has_shortcuts, is_backlog, on_timeline, on_plan)
             })
             .track_focus(&self.focus)
             .on_action(
@@ -2618,6 +2620,22 @@ impl Render for Shell {
                 this.step(Step::PreviousColumn, window, cx)
             }))
             .on_action(cx.listener(|this, _: &UndoPlan, _, cx| this.undo_in_plan(cx)))
+            .on_action(cx.listener(|this, _: &PlanColumns, window, cx| {
+                if this.chart(cx).is_none() {
+                    // Another part of the plan has no columns, so `A` is something else there.
+                    return cx.propagate();
+                }
+                this.on_plan(|plan, window, cx| plan.add_a_column(window, cx), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReviewPlan, window, cx| {
+                this.on_plan(|plan, window, cx| plan.review(window, cx), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SearchPlan, window, cx| {
+                if this.chart(cx).is_none() {
+                    return cx.propagate();
+                }
+                this.on_plan(|plan, window, cx| plan.search(window, cx), window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ShowToday, _, cx| {
                 this.on_chart(|chart, cx| chart.go_to_today(cx), cx);
             }))
@@ -2721,7 +2739,7 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowFilters, window, cx| {
-                // Its filters are always in view.
+                // Their filters are always in view.
                 if this.calendar(cx).is_some() || this.screens.plan().is_some() {
                     return;
                 }

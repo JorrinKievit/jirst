@@ -3,6 +3,7 @@ mod pages;
 mod program;
 mod saving;
 mod schedule;
+mod view;
 
 use chrono::NaiveDate;
 use chrono_tz::Europe::Amsterdam;

@@ -59,6 +59,8 @@ struct Relation {
     outward: bool,
 }
 
+const ONE_LEVEL: &str = "Choose work items of the same level to give them one parent";
+
 /// A work item in a link, by its id.
 fn other_of(link: &Value) -> Option<u64> {
     let end = [&link["outwardIssue"], &link["inwardIssue"]];
@@ -285,8 +287,22 @@ impl Shell {
 
     /// Opens the list of work items that can be the parent.
     pub(crate) fn choose_parent(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(now) = self.item(item) else { return };
-        let (levels, level) = (self.levels(), self.level_of(&now));
+        self.choose_parent_of(vec![item], window, cx);
+    }
+
+    /// The same parent for several. They have to be at one level, or it can't be above them all.
+    pub(crate) fn choose_parent_of(
+        &mut self,
+        items: Vec<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let all: Vec<WorkItem> = items.iter().filter_map(|id| self.item(*id)).collect();
+        let Some(now) = all.first() else { return };
+        let (levels, level) = (self.levels(), self.level_of(now));
+        if all.iter().any(|it| self.level_of(it) != level) {
+            return self.say(ONE_LEVEL.into(), cx);
+        }
         let space = now.fields["project"]["id"].as_str().unwrap_or_default();
         let space = space.to_string();
         let current = now.fields["parent"]["id"].as_str().map(String::from);
@@ -303,16 +319,22 @@ impl Shell {
         let choose: Choose = Rc::new(move |end, window, cx| {
             let _ = shell.update(cx, |shell, cx| {
                 shell.close_floating(window, cx);
-                shell.set_parent(item, Some(end), cx);
+                match items[..] {
+                    [item] => _ = shell.set_parent(item, Some(end), cx),
+                    _ => {
+                        let moves: Vec<_> = items.iter().map(|it| (*it, Some(end.id))).collect();
+                        shell.put_rows(&moves, None, cx);
+                    }
+                }
             });
         });
         let list = ItemPicker::list(self, look, None, choose, window, cx);
         // Jira doesn't let a sub-task lose its parent.
-        let can_remove = has_parent && level >= 0;
+        let can_remove = has_parent && level >= 0 && all.len() == 1;
         self.float_items(
             list,
             "Choose parent",
-            can_remove.then_some(item),
+            can_remove.then_some(all[0].id),
             window,
             cx,
         );

@@ -189,7 +189,8 @@ impl List {
             let width = store.as_ref().and_then(|it| it.setting(WIDTH).ok()?);
             width.and_then(|it| it.parse().ok()).unwrap_or(SPLIT)
         };
-        self.table.update(cx, |table, _| table.hide_scrollbar());
+        self.table
+            .update(cx, |table, _| table.show_scrollbar(false));
         let (shell, area) = (self.shell.clone(), self.area.clone());
         let (table, view) = (self.table.clone(), self.time_view());
         let chart = cx.new(|cx| Timeline::new(shell, area, table, view, split, window, cx));

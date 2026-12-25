@@ -22,7 +22,7 @@ use jirst_core::{
     plan::{Plan, PlanError, PlanState, fresh},
 };
 
-use super::{changes, count_of, file, name, name::Ask, new};
+use super::{PlanScreen, changes, count_of, file, name, name::Ask, new};
 use crate::{
     edit::{ask, comment::confirm},
     screens::Screen,
@@ -100,6 +100,15 @@ impl PlansPage {
             .label("Create plan")
             .on_click(cx.listener(move |_, _, window, cx| {
                 with_shell(&shell, new::create, window, cx);
+            }))
+    }
+
+    fn file_button(&self, cx: &mut Context<Self>) -> Button {
+        let shell = self.shell.clone();
+        Button::new("open-plan-file")
+            .label("Open a file")
+            .on_click(cx.listener(move |_, _, window, cx| {
+                with_shell(&shell, Shell::open_plan_file, window, cx);
             }))
     }
 
@@ -199,7 +208,7 @@ impl PlansPage {
             }
             _ => cut_off("name", title),
         };
-        let menu = more_button(plan, self.shell.clone(), cx);
+        let menu = more_button(plan, self.shell.clone(), None);
         row.aria_label(label)
             .child(div().flex_1().min_w_0().child(h_flex().child(open)))
             .child(muted(about))
@@ -223,7 +232,8 @@ impl PlansPage {
             .description(EmptyDescription::new().child(text));
         let buttons = h_flex().justify_center().gap_2();
         let buttons = buttons.child(self.create_button(cx));
-        let content = EmptyContent::new().child(buttons.children(self.copy_button(cx)));
+        let buttons = buttons.children(self.copy_button(cx));
+        let content = EmptyContent::new().child(buttons.child(self.file_button(cx)));
         div()
             .id("no-plans")
             .role(Role::Status)
@@ -284,6 +294,7 @@ impl Render for PlansPage {
             .child(only_you)
             .child(div().flex_1())
             .children(self.copy_button(cx))
+            .child(self.file_button(cx))
             .child(self.create_button(cx));
         page.child(
             v_flex()
@@ -301,7 +312,8 @@ impl Render for PlansPage {
 pub(super) fn more_button(
     plan: &Plan,
     shell: WeakEntity<Shell>,
-    _: &App,
+    // The plan that is open, which has its settings here too.
+    screen: Option<WeakEntity<PlanScreen>>,
 ) -> impl IntoElement + use<> {
     let (id, title, state) = (plan.id.clone(), plan.name.clone(), plan.state);
     Button::new(SharedString::from(format!("more-plan-{id}")))
@@ -334,6 +346,17 @@ pub(super) fn more_button(
                 shell.set_plan_state(id, PlanState::Active, window, cx);
             };
             let file: Act = |shell, id, window, cx| shell.save_plan_file(id, window, cx);
+            let menu = match screen.clone() {
+                Some(screen) => {
+                    let line = PopupMenuItem::new("Plan settings");
+                    menu.item(line.on_click(move |_, window, cx| {
+                        let _ = screen.update(cx, |_, cx| {
+                            cx.defer_in(window, |this, window, cx| this.open_settings(window, cx));
+                        });
+                    }))
+                }
+                None => menu,
+            };
             match state {
                 PlanState::Active => {
                     let menu = entry(menu, "Rename", Shell::rename_plan);

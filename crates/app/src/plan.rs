@@ -22,6 +22,7 @@ mod review;
 mod scenarios;
 mod schedule;
 mod settings;
+mod several;
 mod sources;
 mod teams;
 #[cfg(test)]
@@ -46,6 +47,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
+        input::{InputEvent, InputState},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         v_flex,
     },
@@ -60,9 +62,12 @@ use jirst_core::{
     jql::parse,
     model::{RefKind, Reference},
     month::CalendarView,
-    plan::{self, Opened, Plan, PlanChange, PlanError, PlanState, Scenario, Source, review},
-    query::{Choice, ask_jira},
-    rows::{self, Column, Row, RowsView, Sort},
+    plan::{
+        self, Opened, Plan, PlanChange, PlanError, PlanFilter, PlanState, Scenario, Source, TEAM,
+        review,
+    },
+    query::{Choice, FieldFilter, Test, ask_jira},
+    rows::{self, Column, More, Row, RowsView, Sort},
     spans::{Span, sprint_days},
     store::Store,
     sync::OpenBoard,
@@ -72,12 +77,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, json};
 
 use self::{
-    capacity::Capacity, card::Card, dependencies::DependenciesPage, overview::Overview,
-    releases::ReleasesPage, schedule::Scheduling,
+    capacity::Capacity,
+    card::Card,
+    dependencies::DependenciesPage,
+    overview::Overview,
+    releases::ReleasesPage,
+    schedule::Scheduling,
+    views::{Choosing, INCOMING, OUTGOING, built_in, cells, own_column, team_field},
 };
 pub use self::{
     file::{Kept, kept, lost},
-    marks::Marks,
+    marks::{Marks, is_own},
     page::PlansPage,
     program::ProgramView,
     warnings::WarningKind,
@@ -92,7 +102,7 @@ use crate::{
     create::{Start, last_type},
     edit::levels,
     fields::Help,
-    filter_bar::{Adding, add_button},
+    filter_bar::{Adding, FilterBar, FilterChanged},
     panel::menu::{Entry, Group},
     screens::{Screen, tab_row},
     shell::{LocalCopy, Over, Shell, thousands},
@@ -100,9 +110,11 @@ use crate::{
         calendar::{Calendar, InPlan, ViewChanged},
         list::{
             change::{Order, end_of, landed, why_not},
+            name_groups,
             new_row::{NewRow, NewRowEvent},
             timeline::{SPLIT, WIDTH, refused_spaces, versions_on_top},
         },
+        views::{Chosen, Views},
     },
     theme::ActiveRoles,
     timeline::{OnTop, State, Timeline, TimelineData, TimelineEvent},
@@ -123,9 +135,6 @@ const TEAMS: &str = "Teams";
 const CALENDAR: &str = "Calendar";
 const DEPENDENCIES: &str = "Dependencies";
 const RELEASES: &str = "Releases";
-/// Why some work has no row.
-const HIDDEN: &str = "on the timeline now, because of its filters or levels";
-
 /// The tabs of a plan, and whether they are there yet. The timeline is the plan itself.
 const TABS: [(&str, bool); 7] = [
     (OVERVIEW, overview::READY),
@@ -143,13 +152,15 @@ const TABS: [(&str, bool); 7] = [
 pub struct PlanView {
     /// Without bars.
     pub list: bool,
+    /// The list has the same rows and filter.
     pub timeline: TimelineView,
     pub list_columns: Vec<Column>,
     /// The highest and lowest level that shows. Without a highest one that is all above it.
     pub levels: (Option<i8>, i8),
-    /// A name for several labels or components.
+    /// A name for several labels or components, which are written as `labels:urgent`.
     pub groups: BTreeMap<String, Vec<String>>,
     pub narrow: PlanFilter,
+    /// What is below a work item that matches shows too.
     pub full_hierarchy: bool,
     pub capacity: bool,
     pub warnings_off: Vec<WarningKind>,
@@ -170,7 +181,12 @@ impl Default for PlanView {
         PlanView {
             list: false,
             timeline,
-            list_columns: vec![column("status", 130.), column("assignee", 160.)],
+            list_columns: vec![
+                column("status", 130.),
+                column("assignee", 160.),
+                column(INCOMING, 200.),
+                column(OUTGOING, 200.),
+            ],
             levels: (None, -1),
             groups: BTreeMap::new(),
             narrow: PlanFilter::default(),
@@ -181,25 +197,6 @@ impl Default for PlanView {
             program: ProgramView::default(),
         }
     }
-}
-
-/// On top of the filter of the timeline.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PlanFilter {
-    pub levels: Vec<i8>,
-    pub versions: Vec<String>,
-    pub teams: Vec<String>,
-    pub dependencies: Option<ByDependency>,
-    pub warnings: bool,
-    pub dates: Option<(NaiveDate, NaiveDate)>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ByDependency {
-    Any,
-    Late,
-    Of(u64),
 }
 
 /// Such as "3 changes".
@@ -308,7 +305,19 @@ pub struct PlanScreen {
     /// Every field of the site.
     fields: Vec<Reference>,
     offers: Rc<InSpaces>,
-    adding_column: Option<Adding>,
+    choosing: Option<(Choosing, Adding)>,
+    views: Entity<Views<PlanView>>,
+    words: Entity<InputState>,
+    bar: Entity<FilterBar>,
+    typing: Task<()>,
+    /// The search and the buttons don't say yet what the view does.
+    is_old_filter: bool,
+    /// How many work items match, and how many there are.
+    counts: (usize, usize),
+    /// The part of the filter that only Jira can answer.
+    unanswered: Option<String>,
+    /// A file that is being written.
+    exporting: Option<Task<()>>,
     adding: Option<(NewAt, Entity<NewRow>)>,
     card: Option<(Entity<Card>, Subscription)>,
     /// How full the teams are. `None` while that doesn't show.
@@ -328,7 +337,7 @@ pub struct PlanScreen {
     /// Filters that Jira is asked about, or was since this opened.
     asked: HashSet<String>,
     asking: Vec<Task<()>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 6],
 }
 
 impl PlanScreen {
@@ -346,7 +355,6 @@ impl PlanScreen {
         };
         table.update(cx, |table, _| {
             table.plan = Some(id.into());
-            table.hide_scrollbar();
         });
         let (view, split) = {
             let store = copy.store.borrow();
@@ -366,11 +374,27 @@ impl PlanScreen {
             ids: Vec::new(),
         };
         let offers = Rc::new(InSpaces::one(area.downgrade(), everywhere));
+        let views = cx.new(|_| Views::<PlanView>::new("plan", id, copy.clone()));
+        let bar = cx.new(|cx| FilterBar::new(offers.clone(), true, cx.focus_handle()));
+        let words = cx.new(|cx| InputState::new(window, cx).placeholder("Search this plan"));
         let subscriptions = [
             cx.subscribe_in(&table, window, Self::on_table),
             cx.subscribe_in(&chart, window, Self::on_chart),
             // It is worked out again when it is drawn, so a hidden one does nothing.
             cx.observe(&area, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&views, window, |this, _, event, window, cx| {
+                let Chosen(view) = event;
+                this.show_view(view.clone(), window, cx);
+            }),
+            cx.subscribe_in(&bar, window, |this, _, event, window, cx| {
+                let FilterChanged(filter) = event;
+                this.set_filter(filter.clone(), window, cx);
+            }),
+            cx.subscribe_in(&words, window, |this, _, event, window, cx| match event {
+                InputEvent::Change => this.after_typing(window, cx),
+                InputEvent::PressEnter { .. } | InputEvent::Blur => this.take_words(cx),
+                InputEvent::Focus => {}
+            }),
         ];
         PlanScreen {
             shell: this,
@@ -397,7 +421,15 @@ impl PlanScreen {
             spaces: Vec::new(),
             fields: Vec::new(),
             offers,
-            adding_column: None,
+            choosing: None,
+            views,
+            words,
+            bar,
+            typing: Task::ready(()),
+            is_old_filter: true,
+            counts: (0, 0),
+            unanswered: None,
+            exporting: None,
             adding: None,
             card: None,
             capacity: None,
@@ -494,29 +526,62 @@ impl PlanScreen {
                 next = parent(id);
             }
         }
+        if items.iter().all(|it| shown.contains(it)) {
+            return;
+        }
+        // ponytail: every group opens, because which one has it isn't kept.
+        let group = self.view.timeline.rows.group.as_ref();
+        let group = group.map(|field| format!("{field}:"));
         let closed = &mut self.view.timeline.rows.closed;
         let was = closed.len();
-        closed.retain(|it| !above.contains(it));
-        if (above.len() > 1 || shown.is_empty()) && closed.len() != was {
+        closed.retain(|it| {
+            // Below a group, the name of that group comes after it.
+            let start = it.split_inclusive('/').next().unwrap_or_default();
+            let is_group = group.as_ref().is_some_and(|group| it.starts_with(group));
+            !above.contains(start) && !is_group
+        });
+        if closed.len() != was {
             self.view_changed(cx);
         }
     }
 
-    /// Opens the timeline at these work items, and selects them.
+    /// Opens the timeline with only these work items. "Clear filters" brings the others back.
     pub fn show_on_timeline(&mut self, items: &[u64], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(opened) = &self.opened else { return };
+        let is_here: HashSet<u64> = opened.items.iter().copied().collect();
+        let (inside, outside): (Vec<u64>, Vec<u64>) =
+            items.iter().partition(|it| is_here.contains(it));
+        // Work of others can hold up what is in the plan.
+        if !outside.is_empty() {
+            let what = match (items.len(), outside.len()) {
+                (1, _) => "It isn't".to_string(),
+                (_, 1) => "1 of them isn't".into(),
+                (_, count) => format!("{} of them aren't", thousands(count as u64)),
+            };
+            self.say(format!("{what} in this plan"), cx);
+        }
+        if inside.is_empty() {
+            return;
+        }
         self.tab = TIMELINE;
-        self.open_above(items, cx);
-        let wanted: HashSet<u64> = items.iter().copied().collect();
-        let found = self.shown.iter().filter_map(|row| match row {
-            Row::Item { id, .. } if wanted.contains(id) => Some(*id),
+        self.view.list = false;
+        self.view.timeline.filter = Default::default();
+        self.view.narrow = PlanFilter {
+            only: inside.clone(),
+            ..PlanFilter::default()
+        };
+        self.show_controls(window, cx);
+        self.view_changed(cx);
+        self.open_above(&inside, cx);
+        let wanted: HashSet<u64> = inside.into_iter().collect();
+        let mut rows = self.shown.iter();
+        let first = rows.find_map(|row| match row {
+            Row::Item { id, .. } => Some(*id).filter(|it| wanted.contains(it)),
             _ => None,
         });
-        let found: Vec<u64> = found.collect();
-        let first = found.first().copied();
         let row = first.and_then(|it| self.row_of(it));
         self.table.update(cx, |table, cx| {
-            // One is chosen, and more have a tick.
-            table.tick_only(if found.len() > 1 { &found } else { &[] }, cx);
+            table.clear_ticks(cx);
             if let Some(row) = row {
                 table.choose_row(row, cx);
             }
@@ -525,44 +590,6 @@ impl PlanScreen {
             self.chart.update(cx, |chart, cx| chart.bring(first, cx));
         }
         self.table.focus_handle(cx).focus(window, cx);
-        let outside = |plan: &Opened| {
-            let inside = plan.items.iter().filter(|it| wanted.contains(it));
-            wanted.len() - inside.count()
-        };
-        let outside = self.opened.as_ref().map_or(0, |it| outside(it));
-        match wanted.len() - found.len() {
-            0 => {}
-            // Work of others can hold up what is in the plan.
-            missing if missing == outside => {
-                let count = thousands(missing as u64);
-                let what = match (wanted.len(), missing) {
-                    (1, _) => "It isn't".to_string(),
-                    (_, 1) => "1 of them isn't".into(),
-                    _ => format!("{count} of them aren't"),
-                };
-                self.say(format!("{what} in this plan"), cx);
-            }
-            missing if found.is_empty() => {
-                let what = if missing == 1 {
-                    "It isn't"
-                } else {
-                    "They aren't"
-                };
-                self.say(format!("{what} {HIDDEN}"), cx);
-            }
-            missing => {
-                let count = thousands(missing as u64);
-                let what = if missing == 1 { "isn't" } else { "aren't" };
-                let why = match outside {
-                    0 => HIDDEN,
-                    _ => {
-                        "on the timeline now, because of its filters or levels, or because the \
-                         plan doesn't have them"
-                    }
-                };
-                self.say(format!("{count} of them {what} {why}"), cx);
-            }
-        }
         cx.notify();
     }
 
@@ -660,6 +687,7 @@ impl PlanScreen {
                 div().size_full().children(page).into_any_element()
             }
             TEAMS => self.teams_page(cx),
+            _ if self.view.list => self.table.clone().into_any_element(),
             _ => v_flex()
                 .size_full()
                 .child(div().flex_1().min_h_0().w_full().child(self.chart.clone()))
@@ -755,22 +783,34 @@ impl PlanScreen {
     }
 
     fn show_columns(&mut self, cx: &mut Context<Self>) {
-        let columns = &self.view.timeline.columns;
-        let of_site = |it: &Column| self.fields.iter().find(|field| field.id == it.field);
-        let fields = columns.iter().filter_map(of_site).cloned();
+        let columns = self.view.columns();
+        let column = |it: &Column| match own_column(&it.field) {
+            Some(name) => Some(export::field(&it.field, name)),
+            None => self
+                .fields
+                .iter()
+                .find(|field| field.id == it.field)
+                .cloned(),
+        };
+        let fields = columns.iter().filter_map(column);
         let fields: Vec<Reference> = std::iter::once(work_column()).chain(fields).collect();
         let widths = columns.iter();
         let widths = widths.filter_map(|it| Some((it.field.clone(), it.width?)));
         let mut widths: HashMap<String, f32> = widths.collect();
         widths.entry(WORK.into()).or_insert(340.);
-        let sortable = fields.iter().map(|it| it.id.clone()).collect();
+        let sortable = fields.iter().map(|it| it.id.clone());
+        let sortable = sortable.filter(|it| !is_own(it)).collect();
         let sort = self.view.timeline.rows.sort.as_ref();
         let sort = sort.map(|it| match &*it.field {
             "summary" => (WORK.to_string(), it.down),
             field => (field.to_string(), it.down),
         });
         let is_by_rank = sort.is_none();
+        let is_list = self.view.list;
+        self.chart.update(cx, |chart, _| chart.is_hidden = is_list);
         self.table.update(cx, |table, cx| {
+            // Beside bars there is one for both.
+            table.show_scrollbar(is_list);
             table.set_widths(widths, cx);
             table.set_columns(fields, sortable, None, cx);
             table.set_sorts(sort.into_iter().collect(), is_by_rank, cx);
@@ -792,7 +832,12 @@ impl PlanScreen {
         let mut items = work(&opened.items, &view, true, index, names, now).items;
         let levels = names.levels();
         let (highest, lowest) = self.view.levels;
+        let only: HashSet<u64> = self.view.narrow.only.iter().copied().collect();
         items.retain(|id| {
+            // Someone asked for these, whatever level they have.
+            if only.contains(id) {
+                return true;
+            }
             let kind = index.item(*id).and_then(|it| it.first("issuetype"));
             let level = kind.and_then(|kind| levels.get(&*kind.id)).copied();
             let level = level.unwrap_or_default();
@@ -802,21 +847,75 @@ impl PlanScreen {
             closed: Vec::new(),
             ..view.rows.clone()
         };
-        let every = rows::rows(&items, None, &all_open, true, index, names);
-        let ids = every.rows.iter().filter_map(|row| match row {
-            Row::Item { id, .. } => Some(*id),
-            _ => None,
-        });
-        let places: HashMap<u64, usize> = ids.zip(1..).collect();
+        // A schedule that nobody accepted yet shows in the bars only.
+        let preview = self.preview().cloned();
+        let drawn = preview.clone().unwrap_or_else(|| opened.clone());
+        let kinds = view.kinds(names);
+        // ponytail: another end outside the plan has dates only for the usual types, so with other
+        // types a link to there never says that it is late.
+        let links = match kinds == TimelineView::default().kinds(names) {
+            true => drawn.dependencies.clone(),
+            false => dependencies(
+                &opened.items,
+                &kinds,
+                &drawn.spans,
+                plan.same_period,
+                index,
+                names,
+            ),
+        };
+        let narrowed = {
+            let filters = (&self.view.narrow, &view.filter);
+            let is_wrong = |id| self.marks.wrong.contains_key(&id);
+            plan::narrow(filters, &opened, &links, plan, names, is_wrong, now)
+        };
+        let (matches, unanswered) = match narrowed {
+            Ok(matches) => (matches, None),
+            // Everything shows, and a note says why.
+            Err(part) => (None, Some(part)),
+        };
+        let also = matches.as_ref().filter(|_| self.view.full_hierarchy);
+        let also = also.map(|it| plan::whole(it, index));
+        let group = view.rows.group.as_deref();
+        let groups = &self.view.groups;
+        let lanes = group.and_then(|it| plan::lanes(it, groups, &opened, plan, names));
+        let more = More {
+            lanes: lanes.as_ref(),
+            also: also.as_ref(),
+        };
+        let rows_of = |view: &RowsView| {
+            rows::rows_with(&items, matches.as_ref(), view, true, more, index, names)
+        };
+        let ids_of = |rows: &[Row]| {
+            let ids = rows.iter().filter_map(|row| match row {
+                Row::Item { id, .. } => Some(*id),
+                _ => None,
+            });
+            ids.collect::<Vec<u64>>()
+        };
+        let every = rows_of(&all_open);
+        // The place in the order doesn't depend on what someone looks at.
+        let in_order = match matches.is_none() && group.is_none() {
+            true => ids_of(&every.rows),
+            false => {
+                let plain = RowsView {
+                    group: None,
+                    ..all_open.clone()
+                };
+                ids_of(&rows::rows(&items, None, &plain, true, index, names).rows)
+            }
+        };
+        let places: HashMap<u64, usize> = in_order.into_iter().zip(1..).collect();
         // A closed row stands for the links of what would be below it.
         let below = match view.rows.closed.is_empty() {
             true => HashSet::new(),
-            false => places.keys().copied().collect(),
+            false => ids_of(&every.rows).into_iter().collect(),
         };
         let mut shown = match view.rows.closed.is_empty() {
             true => every,
-            false => rows::rows(&items, None, &view.rows, true, index, names),
+            false => rows_of(&view.rows),
         };
+        name_groups(&mut shown.rows, group, index);
         for row in &mut shown.rows {
             if let Row::Item { id, muted, .. } = row {
                 *muted |= opened.outside.contains_key(id);
@@ -881,11 +980,7 @@ impl PlanScreen {
             spaces: plan::spaces(plan, &opened, names).into(),
             marks: self.marks.clone(),
         };
-        let kinds = view.kinds(names);
         let others = linked(&opened.items, &kinds, index);
-        // A schedule that nobody accepted yet shows in the bars only.
-        let preview = self.preview().cloned();
-        let drawn = preview.clone().unwrap_or_else(|| opened.clone());
         let (mut fixed, mut unlinkable) = {
             let store = self.copy.store.borrow();
             refused_spaces(&spaces, &others, index, store.as_ref())
@@ -908,20 +1003,14 @@ impl PlanScreen {
         let outside = self.sprints_outside(&sprints);
         let mut marks = (*self.marks).clone();
         marks.places = places;
+        marks.cells = cells(
+            self.view.columns(),
+            (&opened, plan, names),
+            &links,
+            &marks.wrong,
+        );
+        marks.team_column = Some(team_field(names).unwrap_or(TEAM).into());
         self.marks = Rc::new(marks);
-        // ponytail: another end outside the plan has dates only for the usual types, so with other
-        // types a link to there never says that it is late.
-        let links = match kinds == TimelineView::default().kinds(names) {
-            true => drawn.dependencies.clone(),
-            false => dependencies(
-                &opened.items,
-                &kinds,
-                &drawn.spans,
-                plan.same_period,
-                index,
-                names,
-            ),
-        };
         // The other ends of links never move along with a parent that is here.
         let is_here: HashSet<u64> = opened.items.iter().copied().collect();
         let (spans, elsewhere) = drawn
@@ -945,7 +1034,11 @@ impl PlanScreen {
             before,
             outside,
             capacity: Some((self.view.capacity, !plan.teams.is_empty())),
+            teams: opened.teams(plan, names),
         };
+        let built_in = built_in(plan, names, &self.view);
+        self.unanswered = unanswered;
+        self.counts = (shown.total, items.len());
         self.scope = items;
         if let Some(calendar) = &self.pages.calendar {
             let plan = in_plan.clone();
@@ -953,6 +1046,14 @@ impl PlanScreen {
         }
         self.in_plan = Some(in_plan);
         if self.spaces != in_order {
+            // What there is to choose comes from these.
+            *self.offers.spaces.borrow_mut() = Some(FieldFilter {
+                field: "project".into(),
+                test: Test::Any(vec![Some(Choice {
+                    name: String::new(),
+                    ids: in_order.clone(),
+                })]),
+            });
             self.spaces = in_order;
             let shell = self.shell.clone();
             cx.defer(move |cx| {
@@ -973,6 +1074,11 @@ impl PlanScreen {
             table.set_marks(marks, cx);
             table.news(cx);
             table.show_rows(shown, tree, cx);
+        });
+        let now = self.view.to_save();
+        self.views.update(cx, |views, cx| {
+            views.set_built_in(built_in);
+            views.set_now(now, cx);
         });
         self.chart.update(cx, |chart, cx| {
             chart.set_below(below, cx);
@@ -1087,7 +1193,10 @@ impl PlanScreen {
         };
         if let Some(view) = saved.and_then(|it| serde_json::from_str(&it).ok()) {
             self.view = view;
+            self.is_old_filter = true;
         }
+        self.views
+            .update(cx, |views, cx| views.is_real(was, id, cx));
         match &mut self.adding {
             Some((NewAt::Below { parent, .. }, _)) if *parent == was => *parent = id,
             Some((NewAt::After { item, parent, .. }, _)) => {
@@ -1245,6 +1354,7 @@ impl PlanScreen {
         }));
     }
 
+    /// The day it is for the person who is signed in.
     fn today(&self, cx: &App) -> NaiveDate {
         let names = self.area.read(cx).names();
         let now = Utc::now();
@@ -1373,8 +1483,19 @@ impl PlanScreen {
                     field: it.id.clone(),
                     width: table.widths(cx).get(&it.id).copied(),
                 });
-                self.view.timeline.columns = columns.collect();
+                *self.view.columns_mut() = columns.collect();
                 self.save_view();
+                let now = self.view.to_save();
+                let names = self.area.read(cx).names();
+                let known = self.plan.as_ref().zip(names);
+                // Those of Jirst keep the columns of the list.
+                let built_in = known.map(|(plan, names)| built_in(plan, names, &self.view));
+                self.views.update(cx, |views, cx| {
+                    if let Some(built_in) = built_in {
+                        views.set_built_in(built_in);
+                    }
+                    views.set_now(now, cx);
+                });
                 cx.notify();
             }
             WorkTableEvent::Scrolled => {}
@@ -1415,7 +1536,7 @@ impl PlanScreen {
     fn dropped(&mut self, items: &[u64], at: (u64, Where, Option<u64>), cx: &mut Context<Self>) {
         let order = Order {
             is_nested: self.view.timeline.rows.nested,
-            is_grouped: false,
+            is_grouped: self.view.timeline.rows.group.is_some(),
         };
         let landed = {
             let store = self.copy.store.borrow();
@@ -1486,7 +1607,8 @@ impl PlanScreen {
         let above = levels.iter().filter(|(_, level)| **level >= 0);
         Tree {
             creates: true,
-            between: self.is_by_rank(),
+            // In a group, it would have to get the value of that group.
+            between: self.is_by_rank() && self.view.timeline.rows.group.is_none(),
             progress: self.view.timeline.progress,
             parents: above.map(|(id, _)| id.clone()).collect(),
             ..Tree::default()
@@ -1645,10 +1767,22 @@ impl PlanScreen {
                 chart.settings_button(false, true, cx).into_any_element()
             });
             let levels = self.levels_button(cx).into_any_element();
-            [settings, levels, self.columns_button(cx)]
+            [
+                settings,
+                levels,
+                self.group_button(cx).into_any_element(),
+                self.columns_button(cx),
+                self.views.clone().into_any_element(),
+                self.export_button(cx).into_any_element(),
+            ]
         });
         let left = h_flex()
             .gap_1()
+            // What follows is about the scenario.
+            .children(
+                self.is_on_timeline()
+                    .then(|| div().mr_2().child(self.ways_to_look(cx))),
+            )
             .child(self.scenario_button(plan, cx))
             .child(undo)
             .children(self.warnings_button(cx));
@@ -1656,8 +1790,11 @@ impl PlanScreen {
             .gap_1()
             .flex_wrap()
             .children(of_timeline.into_iter().flatten())
-            .child(self.settings_button(cx))
-            .child(page::more_button(plan, self.shell.clone(), cx))
+            .child(page::more_button(
+                plan,
+                self.shell.clone(),
+                Some(cx.weak_entity()),
+            ))
             .child(self.schedule_button(cx))
             .child(review);
         Some(
@@ -1714,7 +1851,7 @@ impl PlanScreen {
         ))
     }
 
-    /// The levels with the names of their work types, the highest first.
+    /// Every level with the names of its work types, from high to low.
     fn level_names(&self, cx: &App) -> Vec<(i8, String)> {
         let names = self.area.read(cx).names();
         let mut levels: BTreeMap<i8, Vec<String>> = BTreeMap::new();
@@ -1779,38 +1916,7 @@ impl PlanScreen {
         })
     }
 
-    fn columns_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let button = Button::new("plan-columns")
-            .ghost()
-            .small()
-            .icon(IconName::Plus)
-            .label("Add column");
-        let act: fn(&mut Self, bool, &mut Window, &mut Context<Self>) =
-            |this, is_open, window, cx| {
-                cx.notify();
-                if !is_open {
-                    this.adding_column = None;
-                    return;
-                }
-                let shown = this.view.timeline.columns.iter().map(|it| it.field.clone());
-                let first = ["summary", "issuetype"].map(String::from);
-                let without: Vec<String> = shown.chain(first).collect();
-                let offers = this.offers.clone();
-                let add: fn(&mut Self, String, &mut Window, &mut Context<Self>) =
-                    |this, field, _, cx| {
-                        this.adding_column = None;
-                        let columns = &mut this.view.timeline.columns;
-                        columns.push(Column { field, width: None });
-                        this.view_changed(cx);
-                    };
-                this.adding_column = Some(Adding::new(&*offers, &without, add, window, cx));
-            };
-        div()
-            .child(add_button(button, self.adding_column.as_ref(), act, cx))
-            .into_any_element()
-    }
-
-    /// What someone has to know about the sources.
+    /// What someone has to know about the sources and filters.
     fn notes(&self, cx: &mut Context<Self>) -> Vec<Note> {
         let (Some(plan), Some(opened)) = (&self.plan, &self.opened) else {
             return Vec::new();
@@ -1818,6 +1924,14 @@ impl PlanScreen {
         // Others only say which work is of a team.
         let is_in = |source: &Source| plan.sources.contains(source);
         let mut notes = Vec::new();
+        if let Some(part) = &self.unanswered {
+            notes.push(Note {
+                text: "This filter is off, because only Jira can answer it".into(),
+                detail: part.clone().into(),
+                is_problem: true,
+                button: None,
+            });
+        }
         for (at, source) in opened.waits.iter().enumerate() {
             let name = self.name_of(source);
             let why = self.failed.iter().find(|(it, _)| it == source);
@@ -1881,10 +1995,17 @@ impl PlanScreen {
             let plan = self.plan.as_ref();
             plan.is_some_and(|it| it.sources.contains(source))
         };
+        let mut more = None;
         let (title, text): (_, SharedString) = match (&self.trouble, &self.opened) {
             (Some(why), _) => ("This plan can't be shown", why.clone()),
             (None, None) => return Some(div().into_any_element()),
-            (None, Some(opened)) if !opened.items.is_empty() => return None,
+            (None, Some(opened)) if !opened.items.is_empty() => {
+                more = self.no_match(cx).filter(|_| self.is_on_timeline());
+                match more {
+                    Some(_) => ("No work items match", self.why_nothing().into()),
+                    None => return None,
+                }
+            }
             // What someone left out has to come back somewhere.
             (None, Some(_)) if self.tab == RELEASES => return None,
             (None, Some(opened)) if opened.waits.iter().any(is_in) => {
@@ -1910,7 +2031,7 @@ impl PlanScreen {
             .description(EmptyDescription::new().child(text.clone()));
         let empty = Empty::new().header(header);
         let empty = empty.when(self.plan.is_some(), |empty| {
-            let buttons = h_flex().justify_center().child(settings);
+            let buttons = h_flex().justify_center().child(more.unwrap_or(settings));
             empty.content(EmptyContent::new().child(buttons))
         });
         let empty = div()
@@ -1940,6 +2061,9 @@ impl Render for PlanScreen {
                 }
             });
         }
+        if self.is_old_filter {
+            cx.defer_in(window, Self::show_controls);
+        }
         let content = match self.empty(cx) {
             _ if self.tab == TEAMS && self.opened.is_some() => self.page(window, cx),
             Some(nothing) => nothing,
@@ -1963,6 +2087,11 @@ impl Render for PlanScreen {
             .bg(cx.roles().page)
             .children(self.tabs(cx))
             .children(self.toolbar(cx))
+            .children(
+                self.is_on_timeline()
+                    .then(|| self.filter_line(cx))
+                    .flatten(),
+            )
             .children(notes)
             .child(
                 h_flex()
@@ -1993,6 +2122,7 @@ pub(crate) const REMOVE: &str = "Remove from plan";
 const SHOW: &str = "Show on the timeline";
 /// Only for a card on a program board.
 const MOVE_TO: &str = "Move to";
+pub(crate) const CHANGE_SPRINT: &str = "Change sprint";
 const OPEN_OUTSIDE: &str = "Open outside the plan";
 /// Those of every work item that a plan can keep.
 const IN_A_PLAN: [&str; 9] = [
@@ -2027,6 +2157,24 @@ fn own_entries() -> Vec<Entry> {
             shown: |_, may| may.edit,
             run: |shell, item, window, cx| shell.open_estimate(item, window, cx),
             several: None,
+        },
+        Entry {
+            name: "Set dates",
+            group: Group::Change,
+            icon: IconName::CalendarRange,
+            key: None,
+            shown: |_, may| may.edit,
+            run: |shell, item, window, cx| shell.set_dates_in_plan(vec![item], window, cx),
+            several: Some(Shell::set_dates_in_plan),
+        },
+        Entry {
+            name: CHANGE_SPRINT,
+            group: Group::Change,
+            icon: IconName::Repeat,
+            key: None,
+            shown: |_, may| may.edit,
+            run: |shell, item, window, cx| shell.choose_sprint_in_plan(vec![item], window, cx),
+            several: Some(Shell::choose_sprint_in_plan),
         },
         Entry {
             name: "Change team",
@@ -2212,6 +2360,23 @@ impl Shell {
     /// The entries of a menu that a plan can keep, with its own.
     pub(crate) fn entries_in_plan(&self, mut all: Vec<Entry>, cx: &App) -> Vec<Entry> {
         all.retain(|entry| IN_A_PLAN.contains(&entry.name));
+        for entry in &mut all {
+            // `A` adds a column in a plan.
+            if entry.name == crate::panel::menu::ASSIGN {
+                entry.key = None;
+            }
+            // A board does these for one at a time.
+            entry.several = match entry.name {
+                crate::panel::menu::PARENT => Some(Shell::choose_parent_of),
+                crate::panel::menu::TO_TOP => {
+                    Some(|shell, items, _, cx| shell.rank_in_plan(&items, End::Top, cx))
+                }
+                crate::panel::menu::TO_BOTTOM => {
+                    Some(|shell, items, _, cx| shell.rank_in_plan(&items, End::Bottom, cx))
+                }
+                _ => entry.several,
+            };
+        }
         let mut own = own_entries();
         let on_board = self.on_program_board(cx);
         own.retain(|it| match it.name {
@@ -2232,6 +2397,27 @@ impl Shell {
     fn teams_to_choose(&self, cx: &App) -> Vec<(String, String)> {
         let plan = self.screens.plan();
         plan.map_or(Vec::new(), |it| it.read(cx).teams_here(cx))
+    }
+
+    pub(crate) fn choose_team_of_one(
+        &mut self,
+        item: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_team(vec![item], window, cx);
+    }
+
+    /// Does something with the plan that is open, once the main window isn't busy.
+    pub(crate) fn on_plan(
+        &mut self,
+        act: impl FnOnce(&mut PlanScreen, &mut Window, &mut Context<PlanScreen>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(plan) = self.screens.plan() {
+            plan.update(cx, |_, cx| cx.defer_in(window, act));
+        }
     }
 
     pub(crate) fn choose_team(

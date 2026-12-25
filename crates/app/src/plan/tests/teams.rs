@@ -317,6 +317,40 @@ fn capacity_on_the_timeline(cx: &mut TestAppContext) {
     assert!(is_on_screen(&mut app, "capacity"));
 }
 
+/// Jirst's own view for it: a lane for each team in a sprint, with how full they are below that.
+#[gpui_kit::test]
+fn capacity_by_sprint(cx: &mut TestAppContext) {
+    let mut items = work_with_sprints();
+    let other = estimated(item(8, TO_DO, json!({"summary": "Tiles"})), 3);
+    items.push(in_sprint(of_team(other, "roof", "Roofers"), 32));
+    let teams = vec![team("crew", "Crew"), team("roof", "Roofers")];
+    let mut app = start(cx, hours(teams), items);
+    app.click("views");
+    frames(&mut app);
+    app.click("built-in-Sprint capacity");
+    frames(&mut app);
+    assert!(is_on_screen(&mut app, "capacity"));
+    with(&mut app, |shell, _, cx| {
+        let plan = shell.screens.plan().unwrap();
+        plan.update(cx, |plan, cx| {
+            plan.view.timeline.rows.group = Some(SPRINT.into());
+            plan.view_changed(cx);
+        });
+    });
+    frames(&mut app);
+    let plan = plan(&mut app);
+    let lanes = app.cx.read(|cx| {
+        let rows = plan.read(cx).shown.iter().filter_map(|row| match row {
+            Row::Group { name, .. } => Some(name.to_string()),
+            _ => None,
+        });
+        rows.collect::<Vec<_>>()
+    });
+    assert_eq!(lanes, ["Sprint 32, Crew", "Sprint 32, Roofers"]);
+    assert!(is_on_screen(&mut app, "capacity"));
+    assert!(has(&mut app, "Roofers, Sprint 32: 3 of 8 hours"));
+}
+
 #[gpui_kit::test]
 fn a_period(cx: &mut TestAppContext) {
     let mut items = work_with_sprints();

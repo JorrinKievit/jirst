@@ -38,6 +38,16 @@ pub struct Marks {
     pub wrong: HashMap<u64, SharedString>,
     /// The place of each in the order.
     pub places: HashMap<u64, usize>,
+    /// The text in the columns that only a plan has, by column and work item. Also that of another
+    /// column, when the plan knows better than its field.
+    pub cells: HashMap<String, HashMap<u64, SharedString>>,
+    /// The column with the team, which a scenario can change without a field.
+    pub team_column: Option<String>,
+}
+
+/// Whether this column is one that only a plan has. Nobody changes those in their place.
+pub fn is_own(column: &str) -> bool {
+    column.starts_with("plan:")
 }
 
 /// The id of the field that a step changes, for the column that shows it.
@@ -141,10 +151,20 @@ impl Marks {
         self.changed.get(&item).into_iter().flatten()
     }
 
+    /// The text of a cell that isn't in a field. `None` when the field has it.
+    pub fn text(&self, item: u64, column: &str) -> Option<SharedString> {
+        let text = self.cells.get(column).and_then(|all| all.get(&item));
+        text.cloned()
+            .or_else(|| is_own(column).then(SharedString::default))
+    }
+
     /// What to say about a cell. `None` when it is as in Jira.
     pub fn on_cell(&self, item: u64, column: &str) -> Option<SharedString> {
         self.of(item)
-            .find(|it| it.field == column)
+            .find(|it| {
+                let is_team = it.field == "team" && self.team_column.as_deref() == Some(column);
+                is_team || it.field == column
+            })
             .map(|it| it.was.clone())
     }
 

@@ -56,6 +56,10 @@ pub struct Views<T> {
     now: Option<T>,
     /// The place of the one that was opened last.
     open: Option<usize>,
+    /// Views that Jirst has itself. Nobody can change those.
+    built_in: Vec<(&'static str, T)>,
+    /// The name of the one that was opened last, when it is one of those.
+    open_built_in: Option<&'static str>,
     naming: Option<Naming>,
     /// What was deleted while the list is open, and its place.
     deleted: Option<(usize, SavedView<T>)>,
@@ -83,6 +87,8 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
             all: Vec::new(),
             now: None,
             open: None,
+            built_in: Vec::new(),
+            open_built_in: None,
             naming: None,
             deleted: None,
             is_shown: false,
@@ -109,7 +115,7 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
     /// Something else is on screen, and [`Views::set_now`] tells what.
     pub fn read_again(&mut self) {
         self.read();
-        (self.now, self.open) = (None, None);
+        (self.now, self.open, self.open_built_in) = (None, None, None);
     }
 
     fn number(&mut self) {
@@ -118,10 +124,18 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
         }
     }
 
+    /// Views to choose besides those that someone saved.
+    pub fn set_built_in(&mut self, all: Vec<(&'static str, T)>) {
+        self.built_in = all;
+    }
+
     /// Says what is on screen now.
     pub fn set_now(&mut self, now: T, cx: &mut Context<Self>) {
         if self.now.is_none() {
             self.open = self.all.iter().position(|it| it.view == now);
+            let built_in = self.built_in.iter().find(|it| it.1 == now);
+            let built_in = built_in.filter(|_| self.open.is_none());
+            self.open_built_in = built_in.map(|it| it.0);
         }
         if self.now.as_ref() != Some(&now) {
             self.now = Some(now);
@@ -149,16 +163,34 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
 
     fn show(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some(it) = self.all.get(at) else { return };
-        self.open = Some(at);
+        (self.open, self.open_built_in) = (Some(at), None);
         self.is_shown = false;
         cx.emit(Chosen(it.view.clone()));
         cx.notify();
     }
 
+    fn show_built_in(&mut self, name: &'static str, cx: &mut Context<Self>) {
+        let it = self.built_in.iter().find(|it| it.0 == name);
+        let Some((_, view)) = it else { return };
+        (self.open, self.open_built_in) = (None, Some(name));
+        self.is_shown = false;
+        cx.emit(Chosen(view.clone()));
+        cx.notify();
+    }
+
+    /// The name of the open view, and how it was saved.
+    fn open_view(&self) -> Option<(&str, &T)> {
+        let own = self.open.and_then(|at| self.all.get(at));
+        let own = own.map(|it| (&*it.name, &it.view));
+        let mut built_in = self.built_in.iter();
+        let built_in = built_in.find(|it| Some(it.0) == self.open_built_in);
+        own.or(built_in.map(|(name, view)| (*name, view)))
+    }
+
     /// Whether what is on screen isn't as the open view was saved.
     fn is_changed(&self) -> bool {
-        let open = self.open.and_then(|at| self.all.get(at));
-        open.is_some_and(|open| self.now.as_ref() != Some(&open.view))
+        let open = self.open_view();
+        open.is_some_and(|(_, view)| self.now.as_ref() != Some(view))
     }
 
     fn save_changes(&mut self, cx: &mut Context<Self>) {
@@ -208,7 +240,7 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
                 let keys = self.all.iter().chain(deleted).map(|it| it.key + 1);
                 let key = keys.max().unwrap_or(0);
                 self.all.push(SavedView { name, view, key });
-                self.open = Some(self.all.len() - 1);
+                (self.open, self.open_built_in) = (Some(self.all.len() - 1), None);
             }
             (None, None) => return,
         }
@@ -365,7 +397,8 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
                     .icon(IconName::Plus)
                     .label("Save as new view")
                     .on_click(cx.listener(|this, _, window, cx| this.start_name(None, window, cx)));
-                let changes = self.is_changed().then(|| {
+                let has_changes = self.open.is_some() && self.is_changed();
+                let changes = has_changes.then(|| {
                     let changes = Button::new("save-changes").small().label("Save changes");
                     changes.on_click(cx.listener(|this, _, _, cx| this.save_changes(cx)))
                 });
@@ -385,6 +418,25 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
                 .child(name("deleted", format!("Deleted {}", it.name)))
                 .child(undo.on_click(cx.listener(|this, _, _, cx| this.undo(cx))))
         });
+        let built_in = self.built_in.iter().map(|(title, _)| {
+            let (title, is_open) = (*title, self.open_built_in == Some(*title));
+            let open = Button::new(SharedString::from(format!("built-in-{title}")))
+                .ghost()
+                .small()
+                .w_full()
+                .justify_start()
+                .aria_selected(is_open)
+                .accessibility_label(title)
+                // Not `label`: that one is in the middle.
+                .child(div().flex_1().child(name("built-in", title)))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_built_in(title, cx)));
+            chosen(open, is_open, cx)
+        });
+        let built_in: Vec<_> = built_in.collect();
+        let built_in = (!built_in.is_empty()).then(|| {
+            let line = div().my_1().h(px(1.)).bg(cx.roles().line);
+            v_flex().gap_1().children(built_in).child(line)
+        });
         let mine = "Only you see these. Jira doesn't share its own views.";
         let mine = div()
             .id("only-mine")
@@ -398,6 +450,7 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
         v_flex()
             .w(px(360.))
             .gap_1()
+            .children(built_in)
             .child(
                 v_flex()
                     .id("view-rows")
@@ -415,14 +468,15 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
 
 impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Render for Views<T> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.open.and_then(|at| self.all.get(at));
-        let title = open.map_or("Views".into(), |it| it.name.clone());
+        let title = self
+            .open_view()
+            .map_or("Views".into(), |it| it.0.to_string());
         let changed = self.is_changed().then_some(", changed");
         let label = format!("{title}{}", changed.unwrap_or_default());
         let button = Button::new("views")
             .ghost()
             .small()
-            .max_w(px(200.))
+            .max_w(px(240.))
             .icon(IconName::Bookmark)
             .dropdown_caret(true)
             .accessibility_label(format!("Saved views: {label}"))

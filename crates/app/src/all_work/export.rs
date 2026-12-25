@@ -55,9 +55,10 @@ const BATCH: usize = 200;
 /// With fewer it is done before anyone can read how far it is.
 const MANY: usize = 1000;
 /// In bytes, without the date.
-const LONGEST_NAME: usize = 100;
+pub(crate) const LONGEST_NAME: usize = 100;
 /// Between two times that the screen says how far it is.
 const TICK: Duration = Duration::from_millis(100);
+const IN_USE: &str = "It may be open in another program, or you can't write there.";
 
 /// How far it is.
 #[derive(Default)]
@@ -132,7 +133,7 @@ struct Job {
     progress: Arc<Progress>,
 }
 
-enum End {
+pub(crate) enum End {
     /// How many are in it, and how many of those only by their number.
     Saved(usize, usize),
     Stopped,
@@ -164,22 +165,7 @@ impl Job {
         match written {
             Ok(()) => End::Saved(count, missing),
             Err(_) if self.is_stopped() => End::Stopped,
-            // 32 is how Windows says that a file is in use.
-            Err(error)
-                if error.kind() == io::ErrorKind::PermissionDenied
-                    || (cfg!(windows) && error.raw_os_error() == Some(32)) =>
-            {
-                let why = "It may be open in another program, or you can't write there.";
-                End::Failed(why.into())
-            }
-            Err(error) if error.kind() == io::ErrorKind::StorageFull => {
-                End::Failed("The disk is full.".into())
-            }
-            Err(error) => {
-                let why = error.to_string();
-                let why = why.split(" (os error").next().unwrap_or_default();
-                End::Failed(why.into())
-            }
+            Err(error) => End::Failed(why_not_written(&error)),
         }
     }
 
@@ -555,8 +541,22 @@ pub fn only(selected: usize) -> String {
     format!("Only the {} selected", thousands(selected as u64))
 }
 
+/// Why a file couldn't be written, in words that say what to do.
+pub(crate) fn why_not_written(error: &io::Error) -> String {
+    match error.kind() {
+        // 32 is how Windows says that a file is in use.
+        io::ErrorKind::PermissionDenied => IN_USE.into(),
+        _ if cfg!(windows) && error.raw_os_error() == Some(32) => IN_USE.into(),
+        io::ErrorKind::StorageFull => "The disk is full.".into(),
+        _ => {
+            let why = error.to_string();
+            why.split(" (os error").next().unwrap_or_default().into()
+        }
+    }
+}
+
 /// Someone who types a name of their own can leave out the ending, and then nothing opens the file.
-fn with_ending(path: PathBuf) -> Result<PathBuf, String> {
+pub(crate) fn with_ending(path: PathBuf) -> Result<PathBuf, String> {
     let ending = path.extension().and_then(|it| it.to_str());
     // Not whatever comes after a dot, because a name can be "Acme B.V".
     let is_known = |it: &str| ["csv", "txt", "tsv"].contains(&&*it.to_ascii_lowercase());
@@ -574,7 +574,7 @@ fn with_ending(path: PathBuf) -> Result<PathBuf, String> {
 }
 
 /// What to say at the end. Nothing to someone who stopped it.
-fn said(end: End, path: Option<PathBuf>) -> Option<Notification> {
+pub(crate) fn said(end: End, path: Option<PathBuf>) -> Option<Notification> {
     match end {
         End::Stopped => None,
         // Someone can be doing something else, and has to know that there is nothing.

@@ -112,6 +112,24 @@ fn closing_rest(under: Option<&str>) -> String {
     format!("/{}", under.unwrap_or_default())
 }
 
+/// Groups that aren't just the values of a field, in their order. An item in none of them comes
+/// last.
+#[derive(Clone, Default)]
+pub struct Lanes {
+    pub all: Vec<Named>,
+    /// The places in `all` of each work item.
+    pub of: HashMap<u64, Vec<usize>>,
+}
+
+/// What a plan has more than a list.
+#[derive(Clone, Copy, Default)]
+pub struct More<'a> {
+    /// In place of the values of the field to group by.
+    pub lanes: Option<&'a Lanes>,
+    /// These don't match and show all the same, muted.
+    pub also: Option<&'a HashSet<u64>>,
+}
+
 /// Puts work items in rows. `items` is everything in scope, and `matches` what the filter leaves.
 /// Without a filter that is `None`. With `lone_last`, the ones that could have a parent and have
 /// none here come last, under [`Row::Rest`].
@@ -123,12 +141,38 @@ pub fn rows(
     index: &Index,
     names: &Names,
 ) -> Rows {
+    rows_with(
+        items,
+        matches,
+        view,
+        lone_last,
+        More::default(),
+        index,
+        names,
+    )
+}
+
+/// The same with what a plan has more.
+pub fn rows_with(
+    items: &[u64],
+    matches: Option<&HashSet<u64>>,
+    view: &RowsView,
+    lone_last: bool,
+    more: More,
+    index: &Index,
+    names: &Names,
+) -> Rows {
     let values = Values {
         index,
         names,
         sprints: SprintOrder::new(names),
     };
-    let entries = values.entries(items, matches, view, lone_last);
+    let mut entries = values.entries(items, matches, view, lone_last);
+    if let Some(also) = more.also {
+        for entry in &mut entries {
+            entry.comes_along = !entry.matches && also.contains(&entry.id);
+        }
+    }
     let mut layout = Layout {
         closed: view.closed.iter().map(String::as_str).collect(),
         rows: Vec::new(),
@@ -142,7 +186,11 @@ pub fn rows(
             layout.add(&tree, None);
         }
         Some(field) => {
-            for (value, members) in values.groups(field, &entries) {
+            let groups = match more.lanes {
+                Some(lanes) => in_lanes(lanes, &entries),
+                None => values.groups(field, &entries),
+            };
+            for (value, members) in groups {
                 let tree = layout.tree(&members);
                 let count = layout.count(&tree);
                 if count == 0 {
@@ -176,6 +224,21 @@ pub fn rows(
     }
 }
 
+/// The lanes with their work items, and then what is in none.
+fn in_lanes<'e>(lanes: &Lanes, entries: &[Entry<'e>]) -> Vec<(Option<Named>, Vec<Entry<'e>>)> {
+    let mut members = vec![Vec::new(); lanes.all.len()];
+    let mut none = Vec::new();
+    for entry in entries {
+        let places = lanes.of.get(&entry.id).filter(|it| !it.is_empty());
+        match places {
+            Some(places) => places.iter().for_each(|at| members[*at].push(*entry)),
+            None => none.push(*entry),
+        }
+    }
+    let all = lanes.all.iter().cloned().map(Some).zip(members);
+    all.chain([(None, none)]).collect()
+}
+
 /// A work item in scope.
 #[derive(Clone, Copy)]
 struct Entry<'a> {
@@ -188,6 +251,8 @@ struct Entry<'a> {
     /// What is in the field to group by.
     group: Option<&'a Fact>,
     matches: bool,
+    /// It doesn't match, and shows because of what it belongs to.
+    comes_along: bool,
     /// It is finished, and those are hidden.
     is_hidden: bool,
     could_have_parent: bool,
@@ -209,7 +274,7 @@ impl<'a> Tree<'a> {
         let mut parents: Vec<Option<usize>> = entries.iter().map(parent).collect();
         cut_circles(&mut parents);
 
-        let shows = |it: &Entry| it.matches && !it.is_hidden;
+        let shows = |it: &Entry| (it.matches || it.comes_along) && !it.is_hidden;
         let mut shown: Vec<bool> = entries.iter().map(shows).collect();
         for at in 0..entries.len() {
             if !shows(&entries[at]) {
@@ -440,6 +505,7 @@ impl<'a> Values<'a> {
                 children: 0,
                 group: it.group,
                 matches: matches.is_none_or(|matches| matches.contains(&it.item.id)),
+                comes_along: false,
                 is_hidden: view.hide_done && it.is_done,
                 could_have_parent: lone_last && parent.is_none() && Some(it.level) < highest,
             });

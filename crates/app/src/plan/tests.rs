@@ -1,5 +1,7 @@
 mod pages;
+mod program;
 mod teams;
+mod views;
 
 use gpui_kit::{
     Modifiers, MouseButton, TestAppContext,
@@ -33,8 +35,6 @@ use crate::{
     },
     testing::TestApp,
 };
-
-mod program;
 
 const ID: &str = "0000000000000001";
 
@@ -953,7 +953,8 @@ fn plan_settings(cx: &mut TestAppContext) {
     let tall = gpui_kit::size(px(1300.), px(2200.));
     app.cx.simulate_window_resize(app.handle, tall);
     app.settle();
-    app.click("plan-settings");
+    click_label(&mut app, "More actions for Spring");
+    click_label(&mut app, "Plan settings");
     frames(&mut app);
     app.click("version-dates");
     app.click("same-period");
@@ -1079,6 +1080,8 @@ fn damaged_plan(cx: &mut TestAppContext) {
     let has_it = with(&mut app, |shell, _, _| shell.has_plan("bad"));
     assert!(!has_it);
     app.click("save-bad");
+    frames(&mut app);
+    click_label(&mut app, "Choose where");
     let path = app.dir.path().join("saved.txt");
     let to = path.clone();
     app.cx

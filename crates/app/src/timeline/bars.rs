@@ -24,6 +24,7 @@ use jirst_core::{
     board::CardColour,
     facts::{Fact, Facts, Index, Named},
     jql::Names,
+    plan::TEAM,
     spans::{From, Grip, Span},
     timeline::BarColour,
 };
@@ -123,21 +124,30 @@ impl Timeline {
         };
         let mut found: HashMap<Arc<str>, Named> = HashMap::new();
         for item in self.data.scope.iter().filter_map(|id| index.item(*id)) {
-            if let Some(value) = item.first(field) {
+            if let Some(value) = self.value_of(item, field) {
                 found.entry(value.id.clone()).or_insert(value.clone());
             }
         }
         let mut all: Vec<Named> = found.into_values().collect();
         all.sort_by_key(|it| (it.name.to_lowercase(), it.id.clone()));
         // The last one is for work without a value.
-        let colours = CardColour::ALL.iter().filter(|it| **it != CardColour::Grey);
-        let colours = colours.cycle();
+        // Red comes after the others: one team in red looks like a mistake.
+        let colours = CardColour::ALL.iter();
+        let colours = colours.filter(|it| !matches!(it, CardColour::Grey | CardColour::Red));
+        let colours = colours.chain([&CardColour::Red]).cycle();
         let all = all.into_iter().zip(colours);
         all.map(|(it, usual)| {
             let colour = chosen.get(&*it.id).unwrap_or(usual);
             (it, *colour)
         })
         .collect()
+    }
+
+    fn value_of<'a>(&'a self, item: &'a Facts, field: &str) -> Option<&'a Named> {
+        match field {
+            TEAM => self.data.teams.get(&item.id),
+            field => item.first(field),
+        }
     }
 
     pub(super) fn paint(&self, item: &Facts, index: &Index, names: &Names, cx: &App) -> Paint {
@@ -148,7 +158,7 @@ impl Timeline {
                 bar_colour(&colour.unwrap_or_default(), cx)
             }
             BarColour::Field(field, _) => {
-                let value = item.first(field);
+                let value = self.value_of(item, field);
                 let known = self.values.iter().find(|(it, _)| Some(it) == value);
                 card_paint(known.map_or(CardColour::Grey, |it| it.1), cx)
             }
@@ -413,7 +423,15 @@ impl Timeline {
         let is_mark = days.0.is_none() || days.1.is_none();
         let (left, right) = (self.x(first), self.x(last + 1));
         let line = match is_mark {
-            true => line.child(self.mark(row, item, left, right, &title, &paint, can_change, cx)),
+            true => {
+                let mark = self.mark(row, item, left, right, &title, &paint, can_change, cx);
+                line.child(
+                    faded(if is_muted { 0.5 } else { 1. })
+                        .absolute()
+                        .inset_0()
+                        .child(mark),
+                )
+            }
             false => {
                 let bar = Bar {
                     row,

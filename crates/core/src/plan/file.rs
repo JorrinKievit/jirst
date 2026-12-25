@@ -53,16 +53,21 @@ pub fn to_file(plan: &Plan, site: &SiteUrl) -> Vec<u8> {
     file.to_string().into_bytes()
 }
 
+/// The text of a plan file, for [`from_file`]. It can be large, so this isn't for the thread of the
+/// screen.
+pub fn read_file(bytes: &[u8]) -> Result<Value, PlanError> {
+    serde_json::from_slice(bytes).map_err(|_| PlanError::Damaged)
+}
+
 /// Reads such a file. The plan gets an id of its own, and so do the new work items in it. What
 /// isn't on this site is left out, with what needs it.
 pub fn from_file(
-    bytes: &[u8],
+    file: Value,
     site: &SiteUrl,
     store: &Store,
     index: &Index,
     names: &Names,
 ) -> Result<Taken, PlanError> {
-    let file: Value = serde_json::from_slice(bytes).map_err(|_| PlanError::Damaged)?;
     if file["jirst"] != "plan" {
         return Err(PlanError::Damaged);
     }

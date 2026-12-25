@@ -13,6 +13,7 @@ mod scope;
 #[cfg(test)]
 mod tests;
 mod tiles;
+mod view;
 mod warnings;
 
 use std::{
@@ -43,13 +44,17 @@ use crate::{
 
 pub use capacity::{Load, Period, PeriodState, PlanTeam, Style, loads, periods, spread};
 pub use estimates::{Estimate, Estimated, PointsIn};
-pub use file::{from_file, to_file};
+pub use file::{from_file, read_file, to_file};
 pub use overview::{AROUND_TODAY, Blocker, Holds, Overview, Top, overview};
 pub use program::{Placed, ProgramBoard, Room, add_sprints, placed, put, rooms};
 pub use releases::{PlanVersion, spaces, versions};
 pub use schedule::{Allowed, Overwrite, Schedule, Why, schedule};
 pub use scope::{Outside, why_not};
 pub use tiles::{GroupBy, Lifted, Tile, tiles};
+pub use view::{
+    ByDependency, DateTo, NewDates, PlanFilter, Progress, TEAM, lanes, narrow, progress, set_dates,
+    whole,
+};
 pub use warnings::Warning;
 
 /// The most work items in a plan, as in Jira.
@@ -60,6 +65,8 @@ const PLAN: &str = "app.plan.";
 const PLAN_VIEW: &str = "app.plan_view.";
 /// A higher number is from a newer Jirst.
 const VERSION: u64 = 1;
+/// The same for the views that someone saved of it.
+const PLAN_VIEWS: &str = "app.views.plan.";
 /// How long a plan stays in the trash, as in Jira.
 const TRASH_KEEPS: TimeDelta = TimeDelta::days(60);
 
@@ -852,7 +859,7 @@ impl Store {
         Ok(stored(&self.db)?.into_iter().map(read).collect())
     }
 
-    /// Deletes a plan for good, with how someone looks at it.
+    /// Deletes a plan for good, with how someone looks at it and their saved views.
     pub fn delete_plan(&mut self, id: &str) -> Result<(), StoreError> {
         let saving = self.change()?;
         delete(&saving, id)?;
@@ -892,8 +899,9 @@ impl Store {
 }
 
 fn delete(saving: &Transaction, id: &str) -> Result<(), StoreError> {
-    let sql = "DELETE FROM setting WHERE name IN (?1, ?2)";
-    saving.execute(sql, [format!("{PLAN}{id}"), format!("{PLAN_VIEW}{id}")])?;
+    let sql = "DELETE FROM setting WHERE name IN (?1, ?2, ?3)";
+    let names = [PLAN, PLAN_VIEW, PLAN_VIEWS].map(|it| format!("{it}{id}"));
+    saving.execute(sql, names)?;
     Ok(())
 }
 

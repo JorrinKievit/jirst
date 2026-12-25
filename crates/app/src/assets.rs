@@ -88,6 +88,7 @@ icon_assets!(
         Play,
         Presentation,
         Puzzle,
+        Repeat,
         Settings2,
         Share2,
         SkipForward,

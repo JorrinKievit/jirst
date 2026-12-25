@@ -54,6 +54,14 @@ fn selected(app: &mut TestApp) -> (Option<u64>, Vec<u64>) {
     })
 }
 
+/// The work that the timeline was opened for.
+fn only(app: &mut TestApp) -> Vec<u64> {
+    let plan = plan(app);
+    let mut only = app.cx.read(|cx| plan.read(cx).view.narrow.only.clone());
+    only.sort_unstable();
+    only
+}
+
 fn tiles(app: &mut TestApp) -> Vec<u64> {
     let all = (1..=2000).filter(|id: &u64| {
         let id = *id;
@@ -92,15 +100,18 @@ fn overview(cx: &mut TestAppContext) {
     app.click("blocked");
     frames(&mut app);
     assert_eq!(on(&mut app), TIMELINE);
-    assert_eq!(selected(&mut app), (Some(7), vec![7, 9]));
-    // The same with the keyboard, and one work item gets no tick.
+    assert_eq!(selected(&mut app), (Some(7), Vec::new()));
+    assert_eq!(only(&mut app), [7, 9]);
     tab(&mut app, "summary");
     click_label(&mut app, "AB-7 Check: Late, holds up 1");
     frames(&mut app);
-    assert_eq!(selected(&mut app).1, [7, 9]);
+    assert_eq!(only(&mut app), [7, 9]);
+    app.click("clear-all");
+    frames(&mut app);
+    assert!(only(&mut app).is_empty());
 }
 
-/// Rows that are closed open, and work that a level hides is said.
+/// Rows that are closed open, and a level hides nothing that someone asked for.
 #[gpui_kit::test]
 fn show_what_is_hidden(cx: &mut TestAppContext) {
     let mut app = begin_linked(cx);
@@ -119,12 +130,14 @@ fn show_what_is_hidden(cx: &mut TestAppContext) {
         plan.update(cx, |plan, cx| {
             plan.view.levels = (None, 1);
             plan.view_changed(cx);
-            plan.show_on_timeline(&[1, 9], window, cx);
+            plan.show_on_timeline(&[1, 9, 50], window, cx);
         });
     });
     frames(&mut app);
     assert_eq!(selected(&mut app).0, Some(1));
-    assert!(said(&mut app).starts_with("1 of them isn't on the timeline"));
+    let row_of_9 = app.cx.read(|cx| plan.read(cx).row_of(9));
+    assert!(row_of_9.is_some());
+    assert!(said(&mut app).starts_with("1 of them isn't in this plan"));
 }
 
 #[gpui_kit::test]

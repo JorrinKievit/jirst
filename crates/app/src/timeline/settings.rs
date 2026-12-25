@@ -21,7 +21,10 @@ use gpui_kit::{
 };
 use jirst_core::{
     board::CardColour,
+    edits::Step,
     facts::Fact,
+    jql::Names,
+    plan::TEAM,
     query::Control,
     timeline::{BarColour, By, DoneParents, LinksAs, TimelineView, Zoom, clear, into_sprint},
 };
@@ -52,7 +55,7 @@ pub(super) struct Period {
 }
 
 /// A field with a date.
-pub(super) fn day_input(day: NaiveDate, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+pub(crate) fn day_input(day: NaiveDate, window: &mut Window, cx: &mut App) -> Entity<InputState> {
     let style = DateStyle::of_system();
     cx.new(|cx| {
         let input = InputState::new(window, cx).placeholder(style.hint(false));
@@ -61,7 +64,7 @@ pub(super) fn day_input(day: NaiveDate, window: &mut Window, cx: &mut App) -> En
 }
 
 /// The first and last day that someone typed, or what is wrong with them.
-pub(super) fn read_days(
+pub(crate) fn read_days(
     from: &Entity<InputState>,
     to: &Entity<InputState>,
     cx: &App,
@@ -433,17 +436,26 @@ impl Timeline {
             levels.sort();
             levels
         };
+        let in_plan = self.data.marks.is_some();
         // Those of which a work item has one, so it can have one colour.
-        let fields: Vec<(String, String)> = {
+        let mut fields: Vec<(String, String)> = {
             let area = self.area.read(cx);
             let fields = area.names().map(|names| names.fields()).unwrap_or_default();
             let fields = fields.into_iter().filter(|it| {
                 let control = area.names().map(|names| names.filter_on(&it.id).control);
                 let is_list = matches!(control, Some(Control::Choices | Control::People));
-                is_list && !matches!(&*it.id, "status" | "project" | "parent")
+                // Everything else is in one space.
+                let is_same = it.id == "project" && !in_plan;
+                is_list && !is_same && !matches!(&*it.id, "status" | "parent")
             });
             fields.map(|it| (it.id, it.name)).collect()
         };
+        if in_plan {
+            let of_site = |names: &Names| Some(names.field_of_type("atlassian-team")?.to_string());
+            let of_site = self.area.read(cx).names().and_then(of_site);
+            fields.retain(|it| Some(&it.0) != of_site.as_ref());
+            fields.insert(0, (TEAM.into(), "Team".into()));
+        }
         // The types of links that this site has, and whether they show.
         let kinds: Vec<(String, String, bool)> = {
             let names = self.area.read(cx).names();
@@ -609,7 +621,7 @@ impl Timeline {
 
     /// What the menu of a work item has more here. `None` when that is nothing.
     pub fn menu_of(&self, item: u64, this: &Entity<Self>, cx: &App) -> Option<ItemMenu> {
-        let links = self.has_links(item, cx);
+        let links = !self.is_hidden && self.has_links(item, cx);
         if !self.can_change(item, cx) {
             return links.then(|| ItemMenu {
                 this: this.clone(),
@@ -665,6 +677,26 @@ impl Timeline {
         if !steps.is_empty() {
             cx.emit(TimelineEvent::Change { item, steps });
         }
+    }
+
+    /// The sprints that work can go to.
+    pub fn open_sprints(&self) -> Vec<(u64, String)> {
+        let open = self.data.sprints.iter().filter(|(_, is_closed)| !is_closed);
+        open.map(|(sprint, _)| (sprint.id, sprint.name.clone()))
+            .collect()
+    }
+
+    /// The changes that put work items in a sprint, or in none. Only those at the level of stories
+    /// have one of their own.
+    pub fn steps_to_sprint(&self, items: &[u64], sprint: Option<u64>, cx: &App) -> Vec<Step> {
+        let Some(from) = self.drag_from(&self.data.spans, cx) else {
+            return Vec::new();
+        };
+        let is_plain = |id: &&u64| from.index.item(**id).is_some_and(|it| from.level(it) == 0);
+        let items = items.iter().filter(is_plain);
+        items
+            .filter_map(|item| into_sprint(*item, sprint, &from))
+            .collect()
     }
 
     fn put_in(&mut self, item: u64, sprint: Option<u64>, cx: &mut Context<Self>) {

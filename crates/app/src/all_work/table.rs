@@ -227,6 +227,10 @@ fn usual_width(field: &str) -> f32 {
     }
 }
 
+fn is_fixed(field: &str) -> bool {
+    NEVER.contains(&field) || crate::plan::is_own(field)
+}
+
 /// The field that someone changes in a column.
 fn edited(column: &Reference) -> &str {
     match &*column.id {
@@ -257,6 +261,9 @@ impl Rows {
         let Some(id) = id else {
             return Some(String::new());
         };
+        if let Some(text) = self.text_of_plan(id, &field.id) {
+            return Some(text.into());
+        }
         match self.item(id) {
             Some(item) if facts.is_some() => Some(cell::words(item, field, &self.help)),
             _ => match (&*field.id, facts) {
@@ -266,6 +273,11 @@ impl Rows {
                 _ => Some(String::new()),
             },
         }
+    }
+
+    /// The text of a cell that comes from the plan and not from a field.
+    fn text_of_plan(&self, item: u64, column: &str) -> Option<SharedString> {
+        self.marks.as_ref()?.text(item, column)
     }
 
     /// What a plan changed in a cell.
@@ -543,8 +555,12 @@ impl TableDelegate for Rows {
         }
         let area = self.area.read(cx);
         let facts = area.index().and_then(|index| index.item(id));
+        let of_plan = self.text_of_plan(id, &field.id);
         let content = match (self.item(id), facts) {
             _ if is_work => self.work_cell(row, cx),
+            _ if of_plan.is_some() => {
+                crate::ui::name("of-plan", of_plan.unwrap_or_default()).into_any_element()
+            }
             // It was deleted, or moved to a space that isn't copied.
             (kept, None) => {
                 let text = match &*field.id {
@@ -598,7 +614,7 @@ impl TableDelegate for Rows {
             .min_w_0()
             .when(!is_work, |it| it.px_2())
             .text_sm()
-            .when(!is_work && !NEVER.contains(&&*field.id), |it| {
+            .when(!is_work && !is_fixed(&field.id), |it| {
                 // On a colour, a slightly darker one is hard to see.
                 it.hover(|it| match colour {
                     Some(_) => it.shadow(vec![inner_ring(cx.roles().line_input, 1.)]),
@@ -1122,9 +1138,9 @@ impl WorkTable {
         }
     }
 
-    /// Something beside the rows has a scrollbar for both.
-    pub fn hide_scrollbar(&mut self) {
-        self.has_scrollbar = false;
+    /// Not when something beside the rows has a scrollbar for both.
+    pub fn show_scrollbar(&mut self, shows: bool) {
+        self.has_scrollbar = shows;
     }
 
     pub fn scroll_to(&self, row: usize, cx: &mut Context<Self>) {
@@ -1232,16 +1248,6 @@ impl WorkTable {
             };
             rows.ticked.only(Some(first));
             rows.ticked.extend(&ids, last)
-        };
-        let fits = self.change(act, cx);
-        self.ticked(fits, cx);
-    }
-
-    /// Ticks these, and nothing else.
-    pub fn tick_only(&mut self, ids: &[u64], cx: &mut Context<Self>) {
-        let act = |rows: &mut Rows| {
-            rows.ticked.only(None);
-            ids.iter().all(|id| rows.ticked.flip(*id))
         };
         let fits = self.change(act, cx);
         self.ticked(fits, cx);
@@ -1507,6 +1513,11 @@ impl WorkTable {
         let Some(field) = rows.field(column).map(|it| edited(it).to_string()) else {
             return;
         };
+        if crate::plan::is_own(&field) {
+            return;
+        }
+        // The field doesn't have the team that shows.
+        let is_team_of_plan = rows.text_of_plan(id, &field).is_some();
         let group = rows.group_at(row);
         let is_open = |it: &InCell| it.item == id && it.field == field && it.group == group;
         if rows.editing.as_ref().is_some_and(is_open) {
@@ -1526,6 +1537,7 @@ impl WorkTable {
             "issuekey" => return cx.emit(WorkTableEvent::Opened(id)),
             "status" => Some((may.transition, Shell::choose_status)),
             "assignee" => Some((may.assign, Shell::choose_assignee)),
+            _ if is_team_of_plan => Some((may.edit, Shell::choose_team_of_one)),
             _ => None,
         };
         if let Some((may, choose)) = list {

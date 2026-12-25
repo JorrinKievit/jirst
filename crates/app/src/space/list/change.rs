@@ -170,10 +170,16 @@ pub(crate) fn why_not(
 
 /// The place before or after everything that is next to a row below the same parent.
 pub(crate) fn end_of(rows: &[Row], item: u64, to: End) -> Option<Place> {
-    let rows = rows.iter().filter_map(|row| match row {
-        Row::Item { id, depth, .. } => Some((*id, *depth)),
-        _ => None,
-    });
+    // Below another heading it is about others.
+    let mut parts = rows.split(|row| !matches!(row, Row::Item { .. }));
+    let is_it = |row: &Row| matches!(row, Row::Item { id, .. } if *id == item);
+    let rows = parts
+        .find(|part| part.iter().any(is_it))?
+        .iter()
+        .filter_map(|row| match row {
+            Row::Item { id, depth, .. } => Some((*id, *depth)),
+            _ => None,
+        });
     let rows: Vec<(u64, u8)> = rows.collect();
     let at = rows.iter().position(|(id, _)| *id == item)?;
     let depth = rows[at].1;

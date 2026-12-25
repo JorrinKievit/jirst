@@ -492,14 +492,18 @@ impl Shell {
     /// What someone can do with this work item now. None when it isn't here.
     pub(crate) fn actions(&self, id: u64, cx: &Context<Self>) -> Vec<Entry> {
         let mut all = self.actions_on(id, entries(), cx);
-        // One has the panel for that.
-        all.retain(|entry| entry.name != EDIT_FIELDS);
+        // One has the panel for the first, and a list in the menu of its bar for the other.
+        all.retain(|entry| ![EDIT_FIELDS, crate::plan::CHANGE_SPRINT].contains(&entry.name));
         all
     }
 
     /// What someone can do with at least one of these at once.
     pub(crate) fn actions_of_several(&self, ids: &[u64], cx: &Context<Self>) -> Vec<Entry> {
-        let mut all = entries();
+        let mut all = match self.in_plan() {
+            // It has some of its own.
+            true => self.entries_in_plan(entries(), cx),
+            false => entries(),
+        };
         all.retain(|entry| entry.several.is_some());
         let mut found: Vec<&str> = Vec::new();
         let area = self.board_area.read(cx);

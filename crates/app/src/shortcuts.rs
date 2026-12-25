@@ -76,6 +76,9 @@ actions!(
         PasteFiles,
         UndoPlan,
         ToggleRead,
+        PlanColumns,
+        ReviewPlan,
+        SearchPlan,
     ]
 );
 
@@ -110,6 +113,8 @@ pub const TREE: &str = "WorkTree";
 
 /// Next to that of the main window, while a timeline is open.
 pub const ON_TIMELINE: &str = "OnTimeline";
+/// The same while a plan is open.
+const ON_PLAN: &str = "OnPlan";
 /// The key context of a timeline: its rows and its bars.
 pub const TIMELINE: &str = "Timeline";
 /// The key context of the bars.
@@ -135,6 +140,8 @@ pub enum Place {
     Backlog,
     /// Everywhere while a timeline is open, but not in the work item panel.
     OnTimeline,
+    /// Everywhere while a plan is open, but not in the work item panel.
+    OnPlan,
     /// On a row or bar of a timeline.
     Timeline,
     /// On a bar.
@@ -152,10 +159,11 @@ pub enum Group {
     Calendar,
     Timeline,
     Notifications,
+    Plan,
 }
 
 impl Group {
-    const ALL: [Group; 8] = [
+    const ALL: [Group; 9] = [
         Group::Everywhere,
         Group::Sidebar,
         Group::Board,
@@ -164,6 +172,7 @@ impl Group {
         Group::Calendar,
         Group::Timeline,
         Group::Notifications,
+        Group::Plan,
     ];
 
     fn name(self) -> &'static str {
@@ -176,6 +185,7 @@ impl Group {
             Group::Calendar => "Calendar",
             Group::Timeline => "Timeline",
             Group::Notifications => "Notifications",
+            Group::Plan => "Plan",
         }
     }
 }
@@ -192,7 +202,7 @@ pub struct Shortcut {
 
 /// All of them, in the order of the list on screen.
 pub fn shortcuts() -> &'static [Shortcut] {
-    use Group::{Backlog, Board, Calendar, Everywhere, Sidebar, Table, Timeline};
+    use Group::{Backlog, Board, Calendar, Everywhere, Plan, Sidebar, Table, Timeline};
     const ALL: &[Shortcut] = &[
         Shortcut {
             name: "Search and commands",
@@ -420,11 +430,31 @@ pub fn shortcuts() -> &'static [Shortcut] {
         },
         Shortcut {
             name: "Undo a change in a plan",
-            group: Timeline,
-            // On every tab of the plan. Elsewhere it does nothing.
-            place: Place::Main,
+            group: Plan,
+            place: Place::OnPlan,
             keys: &["secondary-z"],
             action: || Box::new(UndoPlan),
+        },
+        Shortcut {
+            name: "Search a plan",
+            group: Plan,
+            place: Place::OnPlan,
+            keys: &["secondary-f"],
+            action: || Box::new(SearchPlan),
+        },
+        Shortcut {
+            name: "Add a column to a plan",
+            group: Plan,
+            place: Place::OnPlan,
+            keys: &["a"],
+            action: || Box::new(PlanColumns),
+        },
+        Shortcut {
+            name: "Review the changes of a plan",
+            group: Plan,
+            place: Place::OnPlan,
+            keys: &["r"],
+            action: || Box::new(ReviewPlan),
         },
         // After "Edit description", so the backlog wins.
         Shortcut {
@@ -621,8 +651,17 @@ fn is_typed(keys: &str) -> bool {
 }
 
 /// The key context of the main window.
-pub fn main_context(is_on: bool, is_backlog: bool, on_timeline: bool) -> &'static str {
+pub fn main_context(
+    is_on: bool,
+    is_backlog: bool,
+    on_timeline: bool,
+    on_plan: bool,
+) -> &'static str {
     match (is_on, is_backlog, on_timeline) {
+        (true, _, true) if on_plan => "Main Shortcuts OnTimeline OnPlan",
+        (true, ..) if on_plan => "Main Shortcuts OnPlan",
+        // Not all of its keys are letters.
+        (false, ..) if on_plan => "Main OnPlan",
         (true, true, _) => "Main Shortcuts Backlog",
         (true, _, true) => "Main Shortcuts OnTimeline",
         (true, ..) => "Main Shortcuts",
@@ -656,6 +695,9 @@ fn context(place: Place, keys: &str) -> String {
         Place::Tree => format!("{TREE} > {TABLE} && !({typing} || {in_menu})"),
         Place::OnTimeline => {
             format!("{window} && {ON_TIMELINE} && !({typing} || {in_menu} || {PANEL})")
+        }
+        Place::OnPlan => {
+            format!("{window} && {ON_PLAN} && !({typing} || {in_menu} || {PANEL})")
         }
         Place::Timeline => {
             format!("{TIMELINE} > ({TABLE} || {BARS}) && !({typing} || {in_menu})")
@@ -862,6 +904,7 @@ mod tests {
                     | Place::Backlog
                     // There they come before the ones that work everywhere.
                     | Place::OnTimeline
+                    | Place::OnPlan
                     | Place::Timeline
                     | Place::Bars => Some(shortcut.group),
                     _ => None,

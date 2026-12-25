@@ -35,6 +35,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     api::ApiError,
+    facts::Index,
     jql::{Query, parse, write},
     model::{RefKind, Reference},
     query::{Basic, Choice, FieldFilter, ask_jira},
@@ -708,25 +709,7 @@ impl List {
             chart.update(cx, |chart, cx| chart.set_below(below, cx));
         }
         let index = self.area.read(cx).index()?;
-        for row in &mut rows.rows {
-            if let Row::Group { name, value, .. } = row {
-                let field = view.group.as_deref().unwrap_or_default();
-                *name = match value {
-                    None => match empty_name(field) {
-                        "Empty" => "None".into(),
-                        name => name.into(),
-                    },
-                    // The key alone says little.
-                    Some(value) if field == "parent" => {
-                        let parent = value.id.parse().ok().and_then(|id| index.item(id));
-                        let text =
-                            |it| format!("{} {}", value.name, crate::board::card::summary(it));
-                        parent.map_or_else(|| value.name.clone(), |it| text(it).into())
-                    }
-                    Some(_) => continue,
-                };
-            }
-        }
+        name_groups(&mut rows.rows, view.group.as_deref(), index);
         Some(rows)
     }
 
@@ -915,6 +898,28 @@ impl List {
                 let filter = &self.view.filter;
                 !filter.fields.is_empty() || !filter.text.trim().is_empty()
             }
+        }
+    }
+}
+
+/// Gives groups the name that people see: that of work without a value, and of a parent.
+pub(crate) fn name_groups(rows: &mut [Row], field: Option<&str>, index: &Index) {
+    let field = field.unwrap_or_default();
+    for row in rows {
+        if let Row::Group { name, value, .. } = row {
+            *name = match value {
+                None => match empty_name(field) {
+                    "Empty" => "None".into(),
+                    name => name.into(),
+                },
+                // The key alone says little.
+                Some(value) if field == "parent" => {
+                    let parent = value.id.parse().ok().and_then(|id| index.item(id));
+                    let text = |it| format!("{} {}", value.name, crate::board::card::summary(it));
+                    parent.map_or_else(|| value.name.clone(), |it| text(it).into())
+                }
+                Some(_) => continue,
+            };
         }
     }
 }

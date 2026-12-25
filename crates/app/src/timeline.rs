@@ -7,7 +7,7 @@ mod bars;
 mod drag;
 pub(crate) mod lines;
 mod picture;
-mod settings;
+pub(crate) mod settings;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -104,6 +104,8 @@ pub struct TimelineData {
     pub outside: HashSet<u64>,
     /// Whether the capacity of teams shows, and whether there are any. `None` outside a plan.
     pub capacity: Option<(bool, bool)>,
+    /// The team of each work item there, for [`TEAM`](jirst_core::plan::TEAM).
+    pub teams: HashMap<u64, Named>,
 }
 
 /// A sprint or version above the bars.
@@ -187,6 +189,8 @@ pub struct Timeline {
     over_link: Option<usize>,
     looking: Option<Looking>,
     joining: Option<Joining>,
+    /// Only the rows of its plan show.
+    pub is_hidden: bool,
     /// Where a picture goes.
     pub(crate) downloads: Option<PathBuf>,
     _listening: Subscription,
@@ -235,6 +239,7 @@ impl Timeline {
             over_link: None,
             looking: None,
             joining: None,
+            is_hidden: false,
             downloads: files::downloads(),
             _listening: listening,
         }
