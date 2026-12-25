@@ -37,7 +37,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B26 | 2 | Pending edits for fields: task 2 of the same plan | part of F041, F042, F057-F059 | B17 | done |  |
 | B27 | 2 | The editor on screen: the rest of task 4 of the same plan, with mentions, pictures and `looks_like_the_panel`. Skills are listed there | part of F060 | B17, B66, B67, B69 | done | base B69 (merged) |
 | B72 | 2 | A field to edit, in the gallery: steps 1 and 2 of task 6 of the same plan. Skills are listed there | part of F042, F057-F059 | B26, B27, B68 | done |  |
-| B28 | 2 | Edit all fields: the rest of task 6 of the same plan. Skills are listed there | F042, F057-F059 | B19, B22, B23, B72 | busy | base B22, B72 (both merged) |
+| B28 | 2 | Edit all fields: the rest of task 6 of the same plan. Skills are listed there | F042, F057-F059 | B19, B22, B23, B72 | review | base B22, B72 (both merged) |
 | B29 | 2 | Create work items: task 7 of the same plan. Skills are listed there | F030, F040 | B21, B22, B23, B45, B72 | busy | base B22, B72 (both merged) |
 | B30 | 2 | Pending edits for links, time and people: task 1 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F045, F046, F048-F051 | B45 | done | base B45 (merged) |
 | B31 | 2 | Attachments: task 4 of the same plan. Skills are listed there | F043, F131 | B29, B42, B43 | todo | |
@@ -45,7 +45,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B33 | 2 | Activity and logged time: task 6 of the same plan. Skills are listed there | F048, F049, F129, F135, F136 | B28, B30, B42 | todo | |
 | B34 | 2 | Watch, vote, share and development: task 7 of the same plan. Skills are listed there | F050, F051, F062 | B28, B30, B71 | todo | |
 | B35 | 2 | Clone, move, archive and delete: task 8 of the same plan. Skills are listed there | F052-F055 | B28, B29, B30, B43, B44 | todo | |
-| B36 | 2 | Arrange fields and personal settings: task 9 of the same plan. Skills are listed there | F013, F061 | B28, B30 | todo | |
+| B36 | 2 | Arrange fields and personal settings: task 9 of the same plan. Skills are listed there | F013, F061 | B28, B30 | busy | base B28 |
 | B37 | 2 | Service spaces and Confluence: task 10 of the same plan | F037, F063 | B32, B33, B35, B40, B42 | owner | Confluence is on the test site since 2026-12-25, on the Free plan. Jira Service Management isn't: Atlassian answered "already locked" (409) that night. The orchestrator tries again in the T3 browser, where the owner signed in, with https://www.atlassian.com/try/cloud/signup?bundle=service-collection&edition=free, and sets this to `todo` when it works. Only the Free plan: "Add app" in the administration starts a trial that becomes paid |
 | B71 | 2 | What a card shows, without a screen: steps 1 and 2 of task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md) | part of F025-F027, F028, F062, F077, F132 | B14, B26, B66 | done | base B26 (merged). Resumed once on 2026-12-25: its test command hung |
 | B38 | 2 | What a card shows: the rest of task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md). Skills are listed there | F025-F027, F132 | B19, B71 | todo | |
