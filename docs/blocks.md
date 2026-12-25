@@ -42,7 +42,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B30 | 2 | Pending edits for links, time and people: task 1 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F045, F046, F048-F051 | B45 | done | base B45 (merged) |
 | B31 | 2 | Attachments: task 4 of the same plan. Skills are listed there | F043, F131 | B29, B42, B43 | todo | |
 | B32 | 2 | Links, child items and parent: task 5 of the same plan. Skills are listed there | F045-F047 | B28, B29, B30 | review | base B29 (merged) |
-| B33 | 2 | Activity and logged time: task 6 of the same plan. Skills are listed there | F048, F049, F129, F135, F136 | B28, B30, B42 | busy | base B42 |
+| B33 | 2 | Activity and logged time: task 6 of the same plan. Skills are listed there | F048, F049, F129, F135, F136 | B28, B30, B42 | busy | base B42 (merged) |
 | B34 | 2 | Watch, vote, share and development: task 7 of the same plan. Skills are listed there | F050, F051, F062 | B28, B30, B71 | todo | |
 | B35 | 2 | Clone, move, archive and delete: task 8 of the same plan. Skills are listed there | F052-F055 | B28, B29, B30, B43, B44 | todo | |
 | B36 | 2 | Arrange fields and personal settings: task 9 of the same plan. Skills are listed there | F013, F061 | B28, B30 | done | base B28 (merged) |
@@ -51,7 +51,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B38 | 2 | What a card shows: the rest of task 1 of [cards and several at once](superpowers/plans/2026-12-24-6-cards-and-several-at-once.md). Skills are listed there | F025-F027, F132 | B19, B71 | todo | |
 | B39 | 2 | Profile pictures: task 2 of the same plan. Skills are listed there | F127 | B66 | todo | |
 | B40 | 2 | Flags and several cards at once: task 3 of the same plan. Skills are listed there | F028, F029, F056 | B20, B21, B23, B45, B71, B72 | review | base B20 (merged) |
-| B41 | 2 | Polish all part 2 screens, and the end of part 2: task 4 of the same plan. Skills are listed there | none | B25-B36, B38-B40, B42-B45, B69, B71, B72 | todo | |
+| B41 | 2 | Polish all part 2 screens, and the end of part 2: task 4 of the same plan. Skills are listed there | none | B25-B36, B38-B40, B42-B45, B69, B71, B72 | todo | From B42: at the default panel width the editor's toolbar takes two rows, and the text moves a little when editing starts. Clicking in the text puts the caret at the end instead of where you clicked. "Try again" on your own refused description, with the editor open, shows your text as someone else's change |
 | B42 | 2 | Write descriptions, comments and summaries with the editor: task 5 of [editing and creating](superpowers/plans/2026-12-24-4-editing-and-creating.md). Skills are listed there | F041, F060, F205 | B20, B23, B26, B27 | done | base B20, B28 (both merged) |
 | B43 | 2 | Pending edits for files: task 2 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F043 | B45, B66 | done | base B45 (merged) |
 | B44 | 2 | Pending edits for moving, archiving and deleting: task 3 of the same plan | part of F052-F055 | B45 | todo | |
@@ -64,7 +64,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B50 | 3 | The backlog on screen: task 5 of the same plan. Skills are listed there | F077, F078, F084, F138 | B28, B29, B38, B40, B48, B49 | todo | From B56: full screen works on the board. For the backlog, add it to `Shell::can_be_full`, take `full_screen_label` for its button, and give it the same room at the top |
 | B51 | 3 | Sprints: task 6 of the same plan. Skills are listed there | F079-F083 | B47, B50 | todo | From B47: closing the app for real halfway through completing a sprint isn't tried yet |
 | B52 | 3 | Epics and versions next to the backlog: task 7 of the same plan. Skills are listed there | F085, F086, F145 | B46, B50, B73 | todo | |
-| B53 | 3 | Releases: task 8 of the same plan. Skills are listed there | F088, F089, F141 | B32, B47, B49, B71 | todo | From B47: two early runs on the test site stopped with "This needs a connection" at the release step. Two later runs didn't, and the cause is unknown |
+| B53 | 3 | Releases: task 8 of the same plan. Skills are listed there | F088, F089, F141 | B32, B47, B49, B71 | busy | base B32. From B47: two early runs on the test site stopped with "This needs a connection" at the release step. Two later runs didn't, and the cause is unknown |
 | B54 | 3 | Components: task 9 of the same plan. Skills are listed there | F090 | B47, B58 | todo | |
 | B55 | 3 | Split a work item: task 10 of the same plan. Skills are listed there | F133 | B30, B43, B50 | todo | |
 | B56 | 3 | Stand-up and full screen: task 11 of the same plan. Skills are listed there | F031, F138 | B14, B22, B23 | done | F138 is done on the board. B50 builds it on the backlog, and sets the row to `done` |
