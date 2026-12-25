@@ -89,7 +89,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B108 | 4 | Dashboards in the local copy: task 1 of [dashboards](superpowers/plans/2026-12-24-21-dashboards.md) | part of F101-F103 | B73, B101, B102 | done |  |
 | B109 | 4 | View dashboards, with the gadgets that are lists: task 2 of the same plan. Skills are listed there | F101, F175 | B58, B108 | done | base B108 (merged). Tried on Windows with a dashboard on the test site |
 | B110 | 4 | Gadgets with charts and numbers: task 3 of the same plan. Skills are listed there | part of F103 | B74, B106, B109 | busy |  |
-| B111 | 4 | Create and edit dashboards: task 4 of the same plan. Skills are listed there | F102, F103 | B61, B106, B109 | todo | |
+| B111 | 4 | Create and edit dashboards: task 4 of the same plan. Skills are listed there | F102, F103 | B61, B106, B109 | busy |  |
 | B112 | 4 | Wallboard: task 5 of the same plan. Skills are listed there | F105 | B36, B56, B109 | todo | |
 | B113 | 4 | What to tell you: task 1 of [notifications](superpowers/plans/2026-12-24-22-notifications.md) | part of F106, F107 | B100 | done |  |
 | B114 | 4 | The list and the desktop: task 2 of the same plan. Skills are listed there | F106, F107 | B33, B36, B49, B113 | todo | |
