@@ -1,7 +1,7 @@
 //! Cycle time: from the first move into "In progress" to the last one to "Done". These are the
 //! categories of the statuses, whatever the columns of the board are.
 
-use chrono::{Days, NaiveDate};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 
 use super::{About, Missing, length, median, stays};
 use crate::log::Logged;
@@ -17,8 +17,15 @@ pub struct Cycle {
     /// The median of everything in the 12 weeks before the last one.
     pub before: Option<f64>,
     /// What was finished in the last of those weeks, the longest first.
-    pub items: Vec<(u64, f64)>,
+    pub items: Vec<Finished>,
     pub missing: Missing,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finished {
+    pub item: u64,
+    pub at: DateTime<Utc>,
+    pub days: f64,
 }
 
 /// `week` is any day in the last week.
@@ -27,7 +34,7 @@ pub fn cycle(about: &About, week: NaiveDate) -> Cycle {
     let start = |day: NaiveDate| day.week(first_day).first_day();
     let last = start(week);
     let weeks = (0..WEEKS).rev().map(|back| last - Days::new(back * 7));
-    let mut weeks: Vec<(NaiveDate, Vec<(u64, f64)>)> = weeks.map(|day| (day, vec![])).collect();
+    let mut weeks: Vec<(NaiveDate, Vec<Finished>)> = weeks.map(|day| (day, vec![])).collect();
 
     let lookup = about.lookup();
     for item in lookup.items(about.items) {
@@ -50,19 +57,22 @@ pub fn cycle(about: &About, week: NaiveDate) -> Cycle {
         let (days, week) = (length(began, done), start(about.days.day(done)));
         let at = weeks.iter_mut().find(|(day, _)| *day == week);
         if let Some((_, items)) = at.filter(|_| days < TOO_LONG) {
-            items.push((item.id, days));
+            items.push(Finished {
+                item: item.id,
+                at: done,
+                days,
+            });
         }
     }
     let before = weeks
         .iter()
         .take(weeks.len() - 1)
         .flat_map(|(_, items)| items);
-    let before = median(&mut before.map(|(_, days)| *days).collect::<Vec<_>>());
+    let before = median(&mut before.map(|it| it.days).collect::<Vec<_>>());
     let mut items = weeks.last().map_or(vec![], |(_, items)| items.clone());
-    items.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let middle = |items: Vec<(u64, f64)>| {
-        median(&mut items.into_iter().map(|(_, days)| days).collect::<Vec<_>>())
-    };
+    items.sort_by(|a, b| b.days.total_cmp(&a.days));
+    let middle =
+        |items: Vec<Finished>| median(&mut items.into_iter().map(|it| it.days).collect::<Vec<_>>());
     Cycle {
         weeks: weeks
             .into_iter()
@@ -82,9 +92,13 @@ mod tests {
     use super::*;
     use crate::{
         jql::Names,
-        reports::made::{Made, date},
+        reports::made::{Made, at, date},
         store::WEEK_START,
     };
+
+    fn times(all: &Cycle) -> Vec<(u64, f64)> {
+        all.items.iter().map(|it| (it.item, it.days)).collect()
+    }
 
     #[test]
     fn cycle_weeks() {
@@ -107,7 +121,8 @@ mod tests {
             ("3@12-16T09 2@12-20T09", none()),
         ]);
         let all = cycle(&made.about(), date("2026-12-24"));
-        assert_eq!(all.items, [(1, 20.), (3, 3.), (2, 1.)]);
+        assert_eq!(times(&all), [(1, 20.), (3, 3.), (2, 1.)]);
+        assert_eq!(all.items[0].at, at("12-22T09"));
         // Of 2 and 4 days.
         assert_eq!((all.weeks.len(), all.before), (13, Some(3.)));
         assert_eq!(all.weeks[12], (date("2026-12-21"), Some(3.)));
@@ -118,7 +133,7 @@ mod tests {
         // Another week, and one that starts on Sunday.
         let all = cycle(&made.about(), date("2026-12-20"));
         assert_eq!(
-            (all.weeks[12].0, &*all.items),
+            (all.weeks[12].0, &*times(&all)),
             (date("2026-12-14"), &[(8, 4.)][..])
         );
         made.store.set_setting(WEEK_START, "Sun").unwrap();
@@ -126,6 +141,6 @@ mod tests {
         assert_eq!(made.names.week_start(), Weekday::Sun);
         let all = cycle(&made.about(), date("2026-12-24"));
         assert_eq!(all.weeks[12].0, date("2026-12-20"));
-        assert_eq!(all.items, [(1, 20.), (8, 4.), (3, 3.), (2, 1.)]);
+        assert_eq!(times(&all), [(1, 20.), (8, 4.), (3, 3.), (2, 1.)]);
     }
 }

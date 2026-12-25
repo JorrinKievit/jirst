@@ -16,13 +16,14 @@ use chrono::{DateTime, Utc, Weekday};
 use chrono_tz::Tz;
 use gpui_kit::{
     AnyElement, AnyView, App, ClipboardItem, Context, Div, Entity, FontWeight, IntoElement,
-    ListAlignment, ListState, Pixels, Render, Role, SharedString, Subscription, Task, WeakEntity,
-    Window,
+    ListAlignment, ListState, Pixels, Render, Role, ScrollHandle, SharedString, Subscription, Task,
+    WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Disableable, ElementExt, Icon, Sizable,
+        ActiveTheme, Disableable, ElementExt, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariants},
+        dialog::DialogEntrance,
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
@@ -52,12 +53,12 @@ use crate::{
         BoardArea,
         card::{shown_key, summary, work_type},
     },
-    charts::{self, BarChart, ChartState, Marked, PieChart, TimeChart, Unit},
+    charts::{self, BarChart, ChartState, Dot, DotChart, Marked, PieChart, TimeChart, Unit},
     releases::work_items,
     screens::Screen,
     shell::{LocalCopy, Shell, ago, thousands},
     theme::{ActiveRoles, raised_shadow},
-    ui::{self, Lozenge, Note, Priority, StatusCategory, WorkType, notes_below},
+    ui::{self, Lozenge, Note, Priority, StatusCategory, WorkType, follows_focus, notes_below},
 };
 
 /// The setting with the choices of a report: this, the board and the report.
@@ -80,13 +81,20 @@ pub enum Chart {
     Time(TimeChart),
     Bars(BarChart),
     Pie(PieChart),
+    /// The items of its dots are work items.
+    Dots(DotChart),
     /// Only a table.
     Nothing,
 }
 
 impl Chart {
-    /// Without anything to open, a click does nothing and the pointer doesn't promise it.
-    fn on_open(self, open: Option<impl Fn(Marked, &mut Window, &mut App) + 'static>) -> AnyElement {
+    /// Without anything to open, a click does nothing and the pointer doesn't promise it. Dots say
+    /// themselves what they are, because several can be one.
+    fn on_open(
+        self,
+        open: Option<impl Fn(Marked, &mut Window, &mut App) + 'static>,
+        open_dot: impl Fn(&Dot, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         match (self, open) {
             (Chart::Time(chart), Some(open)) => chart.on_open(open).into_any_element(),
             (Chart::Bars(chart), Some(open)) => chart.on_open(open).into_any_element(),
@@ -94,12 +102,13 @@ impl Chart {
             (Chart::Time(chart), None) => chart.into_any_element(),
             (Chart::Bars(chart), None) => chart.into_any_element(),
             (Chart::Pie(chart), None) => chart.into_any_element(),
+            (Chart::Dots(chart), _) => chart.on_open(open_dot).into_any_element(),
             (Chart::Nothing, _) => div().into_any_element(),
         }
     }
 
     fn picture(
-        &self,
+        self,
         title: &str,
         notes: &[String],
         window: &mut Window,
@@ -109,6 +118,7 @@ impl Chart {
             Chart::Time(chart) => chart.picture(title, notes, window, cx),
             Chart::Bars(chart) => chart.picture(title, notes, window, cx),
             Chart::Pie(chart) => chart.picture(title, notes, window, cx),
+            Chart::Dots(chart) => chart.picture(title, notes, window, cx),
             Chart::Nothing => return None,
         })
     }
@@ -120,6 +130,8 @@ pub trait ReportView: Sized + 'static {
     /// Whether days without work make a difference, so someone can choose them.
     const HAS_DAYS_OFF: bool = true;
     const HAS_CHART: bool = true;
+    /// Whether a click in the chart chooses something. See `press`.
+    const CAN_PRESS: bool = false;
     /// What someone chose. Stored per board.
     type Options: Clone + Default + PartialEq + Serialize + DeserializeOwned + Send + 'static;
     type Numbers: Send + 'static;
@@ -157,11 +169,38 @@ pub trait ReportView: Sized + 'static {
         known: &Known,
         state: &Entity<ChartState>,
     ) -> Chart;
+    /// In the tile, below the chart.
+    fn below(
+        _: &Self::Options,
+        _: &Self::Numbers,
+        _: &Known,
+        _: &WeakEntity<Frame<Self>>,
+    ) -> Option<AnyElement> {
+        None
+    }
+    /// Another chart in a tile of its own, with its name.
+    fn second(
+        _: &Self::Numbers,
+        _: &Known,
+        _: &Entity<ChartState>,
+    ) -> Option<(SharedString, Chart)> {
+        None
+    }
+    /// What a click on this place in the chart chooses. Without it, the click opens something.
+    fn press(_: &Self::Numbers, _: Marked) -> Option<Box<Change<Self>>> {
+        None
+    }
+    /// The queries of what someone chose that only Jira can answer.
+    fn asks(_: &Self::Numbers) -> &[String] {
+        &[]
+    }
     /// The tables below the chart. All of them have the same columns.
     fn sections(numbers: &Self::Numbers, known: &Known) -> Vec<Section>;
     /// Where the points of the chart lead to, by their x.
     fn points(numbers: &Self::Numbers) -> Vec<(f64, Opens)>;
 }
+
+type Change<R> = dyn Fn(&mut <R as ReportView>::Options);
 
 /// The name of a list. Two of them can have the same one, such as two people.
 #[derive(Clone)]
@@ -277,7 +316,7 @@ impl Cell {
     /// Times go to a spreadsheet in hours.
     pub fn number(number: f64, unit: Unit) -> Cell {
         let value = match unit {
-            Unit::Number => number,
+            Unit::Number | Unit::Days => number,
             Unit::Time { .. } => (number / 36.).round() / 100.,
         };
         Cell {
@@ -366,6 +405,7 @@ pub struct Frame<R: ReportView> {
     asked: Option<(usize, R::Options, i64)>,
     list: ListState,
     chart: Entity<ChartState>,
+    second: Entity<ChartState>,
     /// The ids of the titles of the lists that someone opened, when there are many.
     unfolded: HashSet<String>,
     /// How wide it was drawn.
@@ -377,7 +417,7 @@ pub struct Frame<R: ReportView> {
     is_slow: bool,
     _clock: Task<()>,
     _working: Task<()>,
-    _listening: [Subscription; 3],
+    _listening: [Subscription; 4],
     _report: PhantomData<R>,
 }
 
@@ -405,11 +445,13 @@ impl<R: ReportView> Frame<R> {
         source.update(cx, |source, cx| source.ask_again(cx));
         let view = cx.new(|cx| {
             let chart = cx.new(|cx| ChartState::new(cx));
+            let second = cx.new(|cx| ChartState::new(cx));
             let listening = [
                 cx.observe(&source, |_, _, cx| cx.notify()),
                 // It asks for what is new when it is drawn, so a hidden one does nothing.
                 cx.observe(&area, |this: &mut Frame<R>, area, cx| this.news(&area, cx)),
                 cx.observe(&chart, |_, _, cx| cx.notify()),
+                cx.observe(&second, |_, _, cx| cx.notify()),
             ];
             let clock = cx.spawn(async move |this: WeakEntity<Frame<R>>, cx| {
                 cx.background_executor().timer(SLOW).await;
@@ -436,6 +478,7 @@ impl<R: ReportView> Frame<R> {
                 asked: None,
                 list: ListState::new(0, ListAlignment::Top, px(400.)),
                 chart,
+                second,
                 unfolded: HashSet::new(),
                 width: Rc::new(StdCell::new(px(0.))),
                 opened: env::var_os("JIRST_TIMING").map(|_| Instant::now()),
@@ -509,6 +552,10 @@ impl<R: ReportView> Frame<R> {
         sections: Vec<Section>,
         cx: &mut Context<Self>,
     ) {
+        let asks = R::asks(&numbers).to_vec();
+        let (area, board) = (self.area.clone(), self.board.clone());
+        // It tells this page when there is news, so not while this is busy.
+        cx.defer(move |cx| area.update(cx, |area, cx| area.ask_too(&board, asks, cx)));
         self.worked = Some(Worked {
             points: R::points(&numbers),
             known,
@@ -574,8 +621,11 @@ impl<R: ReportView> Frame<R> {
     }
 
     /// Several things can happen at the same moment. They are one point.
-    fn open_point(&self, marked: Marked, window: &mut Window, cx: &mut App) {
+    fn open_point(&mut self, marked: Marked, window: &mut Window, cx: &mut Context<Self>) {
         let Some(worked) = &self.worked else { return };
+        if let Some(change) = R::press(&worked.numbers, marked) {
+            return self.change(change, cx);
+        }
         let here = worked.points.iter().filter(|(x, _)| *x == marked.x);
         let mut items = Vec::new();
         for (_, opens) in here {
@@ -587,6 +637,115 @@ impl<R: ReportView> Frame<R> {
         let mut seen = HashSet::new();
         items.retain(|item| seen.insert(*item));
         self.open(&Opens::Items(items), window, cx);
+    }
+
+    /// One work item, or a list of the ones that are one dot, with what the table says last about
+    /// each: its time.
+    fn open_dot(&self, items: &[u64], window: &mut Window, cx: &mut App) {
+        let worked = match (&self.worked, items) {
+            (Some(worked), [_, _, ..]) => worked,
+            _ => return self.open(&Opens::Items(items.into()), window, cx),
+        };
+        let rows = worked.sections.iter().flat_map(|it| &it.rows);
+        let own = |row: &&Row| match &row.opens {
+            Opens::Items(own) => own.len() == 1 && items.contains(&own[0]),
+            _ => false,
+        };
+        let lines = rows.filter(own).filter_map(|row| {
+            let [key, summary, .., time] = &row.cells[..] else {
+                return None;
+            };
+            let texts = [key, summary, time].map(|cell| cell.text.clone());
+            Some((texts, row.opens.clone()))
+        });
+        let lines: Rc<[_]> = lines.collect();
+        let columns = worked.sections.first().map(|it| &it.columns);
+        let time = columns.and_then(|it| Some(it.last()?.name.clone()));
+        let (title, all) = (work_items(items.len()), items.to_vec());
+        let shell = self.shell.clone();
+        let scroll = ScrollHandle::new();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let roles = cx.roles();
+            let go = |to: Opens| {
+                let shell = shell.clone();
+                move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    let (shell, to) = (shell.clone(), to.clone());
+                    window.defer(cx, move |window, cx| {
+                        let Opens::Items(items) = &to else { return };
+                        let _ = shell.update(cx, |shell, cx| shell.open_items(items, window, cx));
+                    });
+                }
+            };
+            let rows = lines.iter().enumerate();
+            let rows = rows.map(|(at, ([key, summary, time], opens))| {
+                let row = h_flex()
+                    .id(("in-dot", at))
+                    .role(Role::Row)
+                    .aria_label(format!("{key}, {summary}, {time}"))
+                    .test_support()
+                    .min_h_8()
+                    .gap_3()
+                    .text_sm()
+                    .border_b_1()
+                    .border_color(roles.line)
+                    .child(
+                        h_flex().w(px(112.)).flex_shrink_0().child(
+                            Button::new(("open-in-dot", at))
+                                .link()
+                                .label(key.clone())
+                                .on_click(go(opens.clone())),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(ui::name("name", summary.clone())),
+                    )
+                    .child(div().flex_shrink_0().child(time.clone()));
+                follows_focus(("in-dot-row", at), row, &scroll, window, cx)
+            });
+            let rows: Vec<_> = rows.collect();
+            let head = h_flex()
+                .justify_between()
+                .text_xs()
+                .text_color(roles.text_muted)
+                .child("Work item")
+                .children(time.clone());
+            let all = Button::new("list-dot")
+                .label("Open in All work")
+                .on_click(go(Opens::Items(all.clone())));
+            dialog
+                .bg(roles.menu)
+                .title(title.clone())
+                .entrance(DialogEntrance::None)
+                .w(px(560.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(head)
+                        .child(
+                            v_flex()
+                                .mx_neg_1()
+                                .child(
+                                    v_flex()
+                                        .id("in-dot-list")
+                                        .role(Role::Table)
+                                        .aria_label(title.clone())
+                                        .test_support()
+                                        .max_h(px(360.))
+                                        // Room for the ring around a key.
+                                        .px_1()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&scroll)
+                                        .children(rows),
+                                )
+                                .vertical_scrollbar(&scroll),
+                        )
+                        .child(h_flex().pt_2().justify_end().child(all)),
+                )
+        });
     }
 
     // Taking it somewhere else.
@@ -989,17 +1148,32 @@ impl<R: ReportView> Frame<R> {
             Line::Chart => {
                 let this = cx.weak_entity();
                 let chart = R::chart(&self.options, &worked.numbers, &worked.known, &self.chart);
-                let open = move |marked, window: &mut Window, cx: &mut App| {
-                    let _ = this.update(cx, |this, cx| this.open_point(marked, window, cx));
+                let below = R::below(&self.options, &worked.numbers, &worked.known, &this);
+                let second = R::second(&worked.numbers, &worked.known, &self.second);
+                let draw = |chart: Chart| {
+                    let (this, dots) = (this.clone(), this.clone());
+                    let open = move |marked, window: &mut Window, cx: &mut App| {
+                        let _ = this.update(cx, |this, cx| this.open_point(marked, window, cx));
+                    };
+                    let opens = R::CAN_PRESS || !worked.points.is_empty();
+                    chart.on_open(opens.then_some(open), move |dot, window, cx| {
+                        let _ = dots.update(cx, |it, cx| it.open_dot(&dot.items, window, cx));
+                    })
                 };
-                let chart = chart.on_open((!worked.points.is_empty()).then_some(open));
-                let tile = v_flex()
-                    .p_4()
-                    .gap_3()
-                    .rounded(cx.theme().radius_lg)
-                    .bg(roles.raised)
-                    .shadow(raised_shadow(cx))
-                    .child(chart);
+                let shadow = raised_shadow(cx);
+                let radius = cx.theme().radius_lg;
+                let tile = || {
+                    let tile = v_flex().p_4().gap_3().rounded(radius);
+                    tile.bg(roles.raised).shadow(shadow.clone())
+                };
+                let second = second.map(|(name, chart)| {
+                    let title = div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name);
+                    tile().child(title).child(draw(chart))
+                });
+                let tile = tile().child(draw(chart)).children(below);
                 v_flex()
                     .px_4()
                     // Room for the shadow, which the list would cut off.
@@ -1008,6 +1182,7 @@ impl<R: ReportView> Frame<R> {
                     .gap_4()
                     .children(R::head(&worked.numbers, &worked.known, cx))
                     .when(R::HAS_CHART, |page| page.child(tile))
+                    .children(second)
                     .into_any_element()
             }
             Line::Title(section) => {
@@ -1122,7 +1297,9 @@ impl<R: ReportView> Frame<R> {
                     .into_any_element()
             }
             Line::Row(section, row) => {
-                let marked = self.chart.read(cx).marked(window).map(|it| it.x);
+                let marked = |chart: &Entity<ChartState>| chart.read(cx).marked(window);
+                let marked = marked(&self.second).or_else(|| marked(&self.chart));
+                let marked = marked.map(|it| it.x);
                 self.row(worked, (section, row), marked, is_roomy(section), cx)
             }
         }
@@ -1372,6 +1549,8 @@ fn not_saved(shell: &Shell, reason: &dyn std::fmt::Display, cx: &mut Context<She
 fn sized(column: &Column) -> Div {
     let cell = h_flex().min_w_0();
     let cell = match column.width {
+        // A board can have more columns than fit.
+        Some(width) if column.is_number => cell.w(px(width)),
         Some(width) => cell.w(px(width)).flex_shrink_0(),
         None => cell.flex_1(),
     };

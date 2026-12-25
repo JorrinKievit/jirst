@@ -14,6 +14,11 @@ pub struct Band {
     pub points: Vec<(f64, f64, f64)>,
 }
 
+/// The colour before the name of an area, with the room after it.
+const SIGN: f32 = 7.;
+/// The most room for the names of areas.
+const MOST_NAME: f32 = 160.;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Course {
     Straight,
@@ -40,6 +45,8 @@ pub struct TimeChart {
     off: Vec<(f64, f64)>,
     marks: Vec<(f64, SharedString)>,
     events: Vec<(f64, SharedString)>,
+    also: Vec<Series>,
+    is_daily: bool,
     across: Vec<(f64, SharedString)>,
     /// From when until when something can happen.
     ranges: Vec<(f64, f64, SharedString)>,
@@ -50,6 +57,8 @@ pub struct TimeChart {
     pub(super) dots: Vec<(usize, Dot)>,
     pub(super) dots_name: SharedString,
     pub(super) cube_root: bool,
+    /// The axis goes at least this far, also when dots that are one now don't.
+    pub(super) highest: f64,
 }
 
 impl TimeChart {
@@ -72,6 +81,8 @@ impl TimeChart {
             off: Vec::new(),
             marks: Vec::new(),
             events: Vec::new(),
+            also: Vec::new(),
+            is_daily: false,
             across: Vec::new(),
             ranges: Vec::new(),
             span: None,
@@ -80,6 +91,7 @@ impl TimeChart {
             dots: Vec::new(),
             dots_name: SharedString::default(),
             cube_root: false,
+            highest: 0.,
         }
     }
 
@@ -147,6 +159,18 @@ impl TimeChart {
     /// What happened at the points, for the tooltip.
     pub fn events(mut self, events: impl IntoIterator<Item = (f64, SharedString)>) -> TimeChart {
         self.events.extend(events);
+        self
+    }
+
+    /// Numbers that are only in the tooltip, such as how many are in progress.
+    pub fn also(mut self, series: Series) -> TimeChart {
+        self.also.push(series);
+        self
+    }
+
+    /// Each point is about a whole day, so the tooltip leaves out the time.
+    pub fn daily(mut self) -> TimeChart {
+        self.is_daily = true;
         self
     }
 
@@ -250,7 +274,7 @@ impl TimeChart {
     }
 
     /// Every moment that can be seen and has a number or a name.
-    fn moments(&self) -> Vec<f64> {
+    pub(super) fn moments(&self) -> Vec<f64> {
         let Some((from, to)) = self.ends() else {
             return Vec::new();
         };
@@ -362,6 +386,14 @@ impl TimeChart {
                 });
             }
         }
+        for series in &self.also {
+            if let Some(value) = value_at(&series.points, x, false) {
+                rows.push(Row {
+                    colour: None,
+                    ..row(series.colour, &series.name, value)
+                });
+            }
+        }
         const MOST: usize = 3;
         let events = self.events.iter().filter(|(at, _)| *at == x);
         let mut texts: Vec<_> = events.map(|(_, text)| text.clone()).collect();
@@ -377,7 +409,11 @@ impl TimeChart {
         }));
 
         Readout {
-            title: write_moment(x, self.zone).into(),
+            title: match self.is_daily {
+                true => moment(x, self.zone).format("%a %-d %b %Y").to_string(),
+                false => write_moment(x, self.zone),
+            }
+            .into(),
             rows,
         }
     }
@@ -403,11 +439,19 @@ impl TimeChart {
                 xs.push(to);
             }
         }
+        // One moment with a span around it holds for all of that.
+        let only = match (&xs[..], self.span) {
+            ([only], Some(_)) if self.is_stacked => Some(*only),
+            _ => None,
+        };
+        if let (Some(_), Some((from, to))) = (only, self.ends()) {
+            xs = vec![from, to];
+        }
         let mut tops = vec![0.; xs.len()];
         let areas = self.areas.iter().map(|area| {
             let edges = xs.iter().zip(&mut tops).map(|(x, top)| {
                 let low = if self.is_stacked { *top } else { 0. };
-                *top = low + value_at(&area.points, *x, false).unwrap_or(0.);
+                *top = low + value_at(&area.points, only.unwrap_or(*x), false).unwrap_or(0.);
                 (*x, low, *top)
             });
             edges.collect()
@@ -423,7 +467,8 @@ impl TimeChart {
             .chain(stack.iter().flatten().map(|edge| edge.2))
             .chain(bands.flat_map(|(_, low, high)| [*low, *high]))
             .chain(self.seen().map(|(_, dot)| dot.y))
-            .chain(self.across.iter().map(|(value, _)| *value));
+            .chain(self.across.iter().map(|(value, _)| *value))
+            .chain([self.highest]);
         Range {
             cube_root: self.cube_root,
             ..Range::of(values, self.unit)
@@ -431,7 +476,7 @@ impl TimeChart {
     }
 
     /// Where everything goes in a chart of this size.
-    fn plan(
+    pub(super) fn plan(
         &self,
         size: (f32, f32),
         moments: &[f64],
@@ -445,11 +490,12 @@ impl TimeChart {
                     .map(|area| measure(&area.name))
                     .fold(0., f32::max)
                     + EDGE
+                    + SIGN
             }
             false => 0.,
         };
-        // At most a third, and names that don't fit are cut off.
-        let names = names.min(size.0 / 3.);
+        // Names that don't fit are cut off. The tooltip has them.
+        let names = names.min(MOST_NAME).min(size.0 / 3.);
         let plan = Plan::new(size, self.heights(&stack), names, (0., 0.), measure);
         let (from, to) = self.ends().unwrap_or((0., 1.));
 
@@ -510,7 +556,17 @@ impl TimeChart {
             let upper = thin(edges.iter().map(|(x, _, high)| at((*x, *high))));
             let lower = thin(edges.iter().map(|(x, low, _)| at((*x, *low))));
             ink.between(&upper, &lower, chart_wash(colour));
-            ink.line(&upper, 2., false, colour);
+            // Where there is nothing, its edge would lie over the one below it.
+            if self.areas.len() == 1 || !self.is_stacked {
+                ink.line(&upper, 2., false, colour);
+                continue;
+            }
+            for part in edges.chunk_by(|one, other| one.2 > one.1 || other.2 > other.1) {
+                if part.iter().any(|(_, low, high)| high > low) {
+                    let part = thin(part.iter().map(|(x, _, high)| at((*x, *high))));
+                    ink.line(&part, 2., false, colour);
+                }
+            }
         }
         for band in &self.bands {
             let edge = |high: bool| {
@@ -580,7 +636,9 @@ impl TimeChart {
         ink.rect((here, plan.top), (1., height), roles.text_muted);
         for (area, edges) in self.areas.iter().zip(&placed.stack) {
             let found = edges.binary_search_by(|edge| edge.0.total_cmp(&moment));
-            if let Ok(found) = found {
+            if let Ok(found) = found
+                && (edges[found].2 > edges[found].1 || self.areas.len() == 1 || !self.is_stacked)
+            {
                 ink.dot((here, plan.y.at(edges[found].2)), 4., area.colour.of(roles));
             }
         }
@@ -606,17 +664,17 @@ impl TimeChart {
         for (area, y) in self.areas.iter().zip(places) {
             let from = plan.right + EDGE;
             ink.rect((from, y - 4.), (3., 8.), area.colour.of(ink.roles));
-            let room = placed.names - EDGE - 7.;
+            let room = placed.names - EDGE - SIGN + 1.;
             let name = ink.fit(&area.name, room);
-            ink.text(&name, (from + 7., y), TextAlign::Left, ink.roles.text);
+            ink.text(&name, (from + SIGN, y), TextAlign::Left, ink.roles.text);
         }
     }
 }
 
 /// A chart in pixels.
-struct Placed {
-    plan: Plan,
-    x: Scale,
+pub(super) struct Placed {
+    pub plan: Plan,
+    pub x: Scale,
     dates: Vec<(f32, String)>,
     stack: Vec<Vec<(f64, f64, f64)>>,
     names: f32,

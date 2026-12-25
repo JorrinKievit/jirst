@@ -6,8 +6,11 @@
 mod ages;
 mod burndown;
 mod burnup;
+mod control;
 mod created;
+mod cycle;
 mod epic;
+mod flow;
 mod forecast;
 mod frame;
 mod group_by;
@@ -15,6 +18,7 @@ mod known;
 mod list;
 mod over_time;
 mod pie;
+mod refine;
 mod source;
 mod sprint;
 #[cfg(test)]
@@ -27,7 +31,13 @@ mod workload;
 use gpui_kit::{
     AnyView, App, AppContext, Context, SharedString, WeakEntity, Window, assets::IconName,
 };
-use jirst_core::{board::BoardKind, board::BoardSettings, edits};
+use jirst_core::{
+    board::{BoardKind, BoardSettings},
+    edits,
+    jql::Names,
+    model::RefKind,
+    site::SiteUrl,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -37,6 +47,7 @@ use crate::{
 };
 use epic::{Epics, Progress};
 use frame::Frame;
+use known::Known;
 pub use known::Source;
 use over_time::Over;
 use version::Versions;
@@ -126,6 +137,9 @@ const BUILT: &[(Report, Make)] = &[
         Report::ReleaseBurndown,
         Frame::<forecast::Burndown<Versions>>::view,
     ),
+    (Report::Flow, Frame::<flow::Flow>::view),
+    (Report::Control, Frame::<control::ControlChart>::view),
+    (Report::Cycle, Frame::<cycle::CycleTime>::view),
     (Report::AverageAge, Frame::<Over<ages::AverageAge>>::view),
     (
         Report::CreatedResolved,
@@ -247,6 +261,7 @@ impl Report {
             Report::Burnup | Report::Epic | Report::Version => IconName::TrendingUp,
             Report::Sprint | Report::GroupBy | Report::TimeTracking => IconName::List,
             Report::Pie | Report::WorkloadPie => IconName::ChartPie,
+            Report::Deployments => IconName::ExternalLink,
             _ => IconName::ChartColumn,
         }
     }
@@ -269,7 +284,7 @@ impl Report {
     }
 
     fn is_built(self) -> bool {
-        BUILT.iter().any(|(report, _)| *report == self)
+        self == Report::Deployments || BUILT.iter().any(|(report, _)| *report == self)
     }
 
     /// Whether it is only about time that people log.
@@ -348,6 +363,20 @@ pub fn view(
     }
 }
 
+/// Where Jira has a report of a team-managed board. `name` is the `urlName` that Jira's API gives it,
+/// from `GET /rest/agile/1.0/board/{id}/reports`.
+fn address(site: &SiteUrl, names: &Names, board: &str, name: &str) -> Option<String> {
+    let (_, json) = names.thing(RefKind::Board, board)?;
+    let space = json["location"]["projectKey"].as_str()?;
+    Some(format!(
+        "{site}/jira/software/projects/{space}/boards/{board}/reports/{name}"
+    ))
+}
+
+fn report_url(known: &Known, name: &str) -> Option<String> {
+    address(&known.site, &known.names, &known.settings.id, name)
+}
+
 /// Where a point, bar or row leads to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Opens {
@@ -401,6 +430,8 @@ impl Shell {
             let here = self.screens.here.as_ref().map(|it| &it.screen);
             let tracks_time = store.tracks_time().unwrap_or(true);
             let all = reports(&settings, has_closed, tracks_time).into_iter();
+            // That one isn't a screen, and its line in the list opens the browser.
+            let all = all.filter(|it| it.report != Report::Deployments);
             let all = all.filter(|it| it.needs.is_none()).map(|it| {
                 let screen = Screen::Reports {
                     board: board.into(),

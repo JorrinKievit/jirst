@@ -683,6 +683,10 @@ impl Shell {
         let was_in_plan = self.plan_now();
         if let Some(spot) = &self.screens.here {
             let screen = spot.screen.clone();
+            if let Screen::Reports { board, .. } = &screen {
+                let reports = self.reports.clone();
+                reports.update(cx, |source, cx| source.follow_lanes(board, cx));
+            }
             let views = &mut self.screens.views;
             let old = views.iter().position(|(it, _)| *it == screen);
             let view = match old.map(|at| views.remove(at)) {

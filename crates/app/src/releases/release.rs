@@ -48,7 +48,7 @@ pub const OFFLINE: &str = "Needs a connection";
 pub fn work_items(count: usize) -> String {
     match count {
         1 => "1 work item".into(),
-        count => format!("{count} work items"),
+        count => format!("{} work items", crate::shell::thousands(count as u64)),
     }
 }
 

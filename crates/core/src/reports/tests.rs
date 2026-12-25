@@ -236,17 +236,18 @@ fn reports_in_time() {
                 items, "created", &look, day, days, true,
             ))
         }),
-        time("narrow", &|| {
+        time("refine", &|| {
             let (index, names, now) = (&made.index, &made.names, made.now);
-            let found = narrow(
+            let found = refine(
                 items,
                 &["labels = \"label 1\""],
+                (&["type = Story"], &[String::new()]),
                 index,
                 names,
                 &Answers::default(),
                 now,
             );
-            assert!(!found.unwrap().is_empty());
+            assert!(!found.items.is_empty());
         }),
         time("different labels", &|| {
             assert_eq!(count::by_field(items, made::TAGS, &look).len(), 3_000)

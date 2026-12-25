@@ -15,6 +15,7 @@ pub struct BarChart {
     is_stacked: bool,
     across: Vec<(f64, SharedString)>,
     events: Vec<(usize, SharedString)>,
+    chosen: Option<usize>,
 }
 /// Between two bars that touch.
 const GAP: f32 = 2.;
@@ -52,6 +53,7 @@ impl BarChart {
             is_stacked: false,
             across: Vec::new(),
             events: Vec::new(),
+            chosen: None,
         }
     }
 
@@ -75,6 +77,12 @@ impl BarChart {
     /// What happened at a place, for the tooltip.
     pub fn events(mut self, events: impl IntoIterator<Item = (usize, SharedString)>) -> BarChart {
         self.events.extend(events);
+        self
+    }
+
+    /// The place that the rest of the screen is about. The bars of the others are grey.
+    pub fn chosen(mut self, place: usize) -> BarChart {
+        self.chosen = Some(place);
         self
     }
 
@@ -233,9 +241,11 @@ impl BarChart {
     fn paint(&self, plan: &Plan, bars: &[Bar], marked: Option<usize>, ink: &mut Ink) {
         let roles = ink.roles;
         let room = (plan.right - plan.left) / self.places.len() as f32;
-        if let Some(place) = marked {
+        // The chosen one can be without a bar.
+        for (place, colour) in [(self.chosen, roles.selected), (marked, roles.hover)] {
+            let Some(place) = place else { continue };
             let from = (plan.left + room * place as f32, plan.top);
-            ink.rect(from, (room, plan.bottom - plan.top), roles.hover);
+            ink.rect(from, (room, plan.bottom - plan.top), colour);
         }
         let names = self.names(plan, ink);
         plan.paint(&names, ink);
@@ -264,7 +274,11 @@ impl BarChart {
                     ..Corners::default()
                 },
             };
-            let colour = self.series[bar.series].colour.of(roles);
+            let colour = match self.chosen.is_some_and(|place| place != bar.place) {
+                true => ChartColour::Quiet,
+                false => self.series[bar.series].colour,
+            };
+            let colour = colour.of(roles);
             if let Some(svg) = &mut ink.svg {
                 let from = (bar.left, bar.bottom - height);
                 svg.rect(from, (bar.width, height), 0., colour);
@@ -323,6 +337,12 @@ impl BarChart {
             name: self.series[series].name.clone(),
             value: self.unit.write(value).into(),
         });
+        let chosen = (self.chosen == Some(place)).then(|| Row {
+            colour: None,
+            name: "Chosen".into(),
+            value: SharedString::default(),
+        });
+        let rows = rows.chain(chosen);
         let events = self.events.iter().filter(|(at, _)| *at == place);
         let events = events.map(|(_, name)| Row {
             colour: None,

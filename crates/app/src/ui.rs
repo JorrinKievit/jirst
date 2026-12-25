@@ -1,12 +1,12 @@
 //! Components that several screens share. `jirst gallery` shows them all.
 
 use gpui_kit::{
-    AnyElement, App, Bounds, Div, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit, Pixels,
-    RenderOnce, Role, ScrollHandle, SharedString, Stateful, Window,
+    AnyElement, App, Bounds, Div, ElementId, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit,
+    Pixels, RenderOnce, Role, ScrollHandle, SharedString, Stateful, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Icon, Selectable, Sizable, avatar::Avatar, button::Button, h_flex,
+        ActiveTheme, ElementExt, Icon, Selectable, Sizable, avatar::Avatar, button::Button, h_flex,
         input::Input, tooltip::Tooltip, v_flex,
     },
     div, img,
@@ -494,6 +494,29 @@ pub fn scroll_to(bounds: Bounds<Pixels>, scroll: &ScrollHandle, window: &mut Win
         // This frame has its place already, and a refresh does nothing while it is drawn.
         window.on_next_frame(|window, _| window.refresh());
     }
+}
+
+/// A row that scrolls into view when the keyboard gets in it.
+pub fn follows_focus(
+    id: impl Into<ElementId>,
+    row: impl IntoElement,
+    scroll: &ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::Div {
+    let state = window.use_keyed_state(id, cx, |_, cx| (cx.focus_handle(), false));
+    let (focus, scroll) = (state.read(cx).0.clone(), scroll.clone());
+    div()
+        .track_focus(&focus)
+        .child(row)
+        .on_prepaint(move |bounds, window, cx| {
+            let is_in = focus.contains_focused(window, cx) && window.last_input_was_keyboard();
+            let was_in = state.update(cx, |state, _| std::mem::replace(&mut state.1, is_in));
+            if is_in && !was_in {
+                // With room for the ring around it.
+                scroll_to(bounds.dilate(px(4.)), &scroll, window);
+            }
+        })
 }
 
 /// The lines below cards or rows. `None` without any.

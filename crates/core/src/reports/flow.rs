@@ -78,7 +78,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        board::{Backlog, narrow},
+        board::{Backlog, refine},
         reports::{
             Window,
             made::{Made, at, date, per_day, subtask},
@@ -168,25 +168,47 @@ mod tests {
         assert_eq!(last(&made, &[0, 1, 2]), Some(vec![1, 2, 0]));
         assert_eq!(last(&made, &[1]), Some(vec![2]));
         assert_eq!(last(&made, &[2]), None);
-        let narrow = |made: &Made, queries: &[&str]| {
+        let refine = |made: &Made, filters: &[&str], lanes: &[&str], off: &[&str]| {
             let (index, names) = (&made.index, &made.names);
-            narrow(
+            let off: Vec<_> = off.iter().map(|it| it.to_string()).collect();
+            let (answers, now) = (Default::default(), made.now);
+            refine(
                 &made.items,
-                queries,
+                filters,
+                (lanes, &off),
                 index,
                 names,
-                &Default::default(),
-                made.now,
+                &answers,
+                now,
             )
         };
-        assert_eq!(narrow(&made, &[]).unwrap(), [1, 2, 3]);
-        assert_eq!(narrow(&made, &["type = Story"]).unwrap(), [1, 3]);
+        let story = ["type = Story"];
+        assert_eq!(refine(&made, &[], &[], &[]).items, [1, 2, 3]);
+        assert_eq!(refine(&made, &story, &[], &[]).items, [1, 3]);
         // One that isn't copied stays, so the report can say that it misses one.
         made.items.push(99);
-        assert_eq!(narrow(&made, &["type = Story"]).unwrap(), [1, 3, 99]);
+        assert_eq!(refine(&made, &story, &[], &[]).items, [1, 3, 99]);
         made.items.pop();
-        assert!(narrow(&made, &["labels in membersOf(x)"]).is_err());
-        made.items = narrow(&made, &["type = Story", "labels = a"]).unwrap();
+        let part = "labels in membersOf(x)";
+        let found = refine(&made, &["type = Story", part], &[], &[]);
+        let asked = (found.items, found.asks, found.unanswered);
+        assert_eq!(asked, (vec![1, 3], vec![part.into()], vec![part.into()]));
+
+        // 1 is in the first lane that finds it, and the sub-task is in the one for the rest.
+        let lanes = ["labels = a", "type = Story"];
+        let lanes = |off: &[&str]| refine(&made, &[], &lanes, off).items;
+        assert_eq!(lanes(&["type = Story"]), [1, 2]);
+        assert_eq!(lanes(&["labels = a"]), [2, 3]);
+        assert_eq!(lanes(&[""]), [1, 3]);
+        // What is in a lane without an answer can't be told from the rest, so that stays.
+        let open = refine(&made, &[], &["labels = a", part], &[""]);
+        assert_eq!(open.items, [1, 2, 3]);
+        let off = refine(&made, &[], &["labels = a", part], &["", part]);
+        assert_eq!(off.items, [1]);
+        // The board has other lanes now.
+        assert_eq!(lanes(&["labels = b"]), [1, 2, 3]);
+
+        made.items = refine(&made, &["type = Story", "labels = a"], &[], &[]).items;
         assert_eq!(last(&made, &[0, 1, 2]), Some(vec![1, 0, 0]));
     }
 

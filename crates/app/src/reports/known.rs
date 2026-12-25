@@ -7,7 +7,7 @@ use gpui_kit::{Context, Entity, Task, prelude::*};
 use jirst_core::{
     api::ApiError,
     backlog::{EpicOfBoard, epics_of},
-    board::{BoardKind, BoardSettings, Sprint, items_of},
+    board::{Answers, BoardKind, BoardSettings, NamedQuery, Sprint, items_of},
     dashboards::{self, jql_of},
     duration::WorkTime,
     facts::Index,
@@ -17,6 +17,7 @@ use jirst_core::{
     query::{Results, ask_jira, for_jira, run},
     reports::{self, About, Days, Measure},
     session::Session,
+    site::SiteUrl,
     store::{Store, StoreError},
 };
 
@@ -48,6 +49,11 @@ pub struct Known {
     /// Who answered it and whether that is everything, without the ids.
     pub found: Option<Results>,
     pub problem: Option<Problem>,
+    /// What Jira said about the queries of the board.
+    pub answers: Answers,
+    /// The swimlanes with a query, in their order.
+    pub lanes: Vec<NamedQuery>,
+    pub site: SiteUrl,
 }
 
 impl Known {
@@ -309,6 +315,19 @@ impl Source {
         });
     }
 
+    /// For when a report shows, also one that was kept. Someone can have changed the swimlanes, which isn't news of Jira.
+    pub fn follow_lanes(&mut self, board: &str, cx: &mut Context<Self>) {
+        let Some((_, known)) = self.known.as_ref().filter(|((it, _), _)| it == board) else {
+            return;
+        };
+        let store = self.copy.store.borrow();
+        let now = store.as_ref().and_then(|it| lanes(it, board).ok());
+        drop(store);
+        if now.is_some_and(|now| now != known.lanes) {
+            self.read_again(cx);
+        }
+    }
+
     /// As if the newest state of this board couldn't be read.
     #[cfg(test)]
     pub fn fail(&mut self, board: &str, trouble: Trouble, cx: &mut Context<Self>) {
@@ -359,6 +378,17 @@ fn answer_of(jql: String, answer: Result<Results, ApiError>, copy: &LocalCopy) -
         }
     };
     Answered { jql, results }
+}
+
+/// The swimlanes of a board that have a query. Jirst keeps them.
+fn lanes(store: &Store, board: &str) -> Result<Vec<NamedQuery>, StoreError> {
+    let mut lanes = store.board_view(board)?.queries;
+    lanes.retain(|lane| !lane.jql.trim().is_empty());
+    // As on the board.
+    for lane in lanes.iter_mut().filter(|it| it.name.trim().is_empty()) {
+        lane.name = lane.jql.clone();
+    }
+    Ok(lanes)
 }
 
 enum Loaded {
@@ -456,6 +486,9 @@ fn load(
         past: Past::load(&store, &index, &with_past)?,
         epics,
         closed: store.closed_sprints(board)?,
+        answers: store.board_answers(board)?,
+        lanes: lanes(&store, board)?,
+        site: session.credentials.site.clone(),
         days: Days {
             zone: names.zone(),
             off: days_off(&store, board),

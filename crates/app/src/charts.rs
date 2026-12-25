@@ -6,6 +6,7 @@
 mod bars;
 mod dots;
 mod legend;
+mod overview;
 mod picture;
 mod pie;
 #[cfg(test)]
@@ -34,7 +35,8 @@ use gpui_kit::{
 };
 
 pub use bars::BarChart;
-pub use dots::{Dot, DotChart};
+pub use dots::{Dot, DotChart, Place};
+pub use overview::Overview;
 pub use picture::png;
 pub(crate) use picture::{Svg, colour};
 pub use pie::{PieChart, Slice, share};
@@ -113,6 +115,8 @@ impl Series {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Unit {
     Number,
+    /// To a tenth, because nobody needs more of how long something took.
+    Days,
     /// Seconds of work, written as "2w 3d". A site decides how long a day and a week are.
     Time {
         hours_per_day: f64,
@@ -123,6 +127,12 @@ pub enum Unit {
 impl Unit {
     /// The number, short enough for next to an axis and exact enough for a tooltip.
     pub fn write(self, value: f64) -> String {
+        if self == Unit::Days {
+            return match (1e-6..0.05).contains(&value) {
+                true => "<0.1".into(),
+                false => number((value * 10.).round() / 10.),
+            };
+        }
         let Unit::Time {
             hours_per_day,
             days_per_week,
@@ -165,6 +175,7 @@ impl Unit {
         };
         let (small, large) = match self {
             Unit::Number => (Vec::new(), tens(1., -2)),
+            Unit::Days => (Vec::new(), tens(1., -1)),
             Unit::Time {
                 hours_per_day,
                 days_per_week,
@@ -394,6 +405,8 @@ pub struct ChartState {
     points: Rc<[Point<f32>]>,
     /// Where the names next to a pie are.
     names: Bounds<Pixels>,
+    /// Which dots are one depends on the size of the chart.
+    groups: bool,
 }
 
 impl ChartState {
@@ -405,6 +418,7 @@ impl ChartState {
             bounds: Bounds::default(),
             points: Rc::new([]),
             names: Bounds::default(),
+            groups: false,
         }
     }
 
@@ -603,6 +617,10 @@ impl Frame {
                 chart.cursor_pointer()
             })
             .on_mouse_move(move |event, _, cx| {
+                // Such as a handle of the overview.
+                if event.dragging() {
+                    return;
+                }
                 let marked = at_move(event.position, cx);
                 moved.update(cx, |state, cx| state.mark(marked, false, cx));
             })
@@ -643,6 +661,10 @@ impl Frame {
             .when_some(on_open, |chart, on_open| {
                 // GPUI makes a click of Enter and the space bar too.
                 chart.on_click(move |event, window, cx| {
+                    // The first click can have moved something else to this place.
+                    if event.click_count() > 1 {
+                        return;
+                    }
                     let marked = match event.is_keyboard() {
                         true => clicked.read(cx).place(window),
                         false => at_click(event.position(), cx),
@@ -694,6 +716,7 @@ fn tooltip(
                     .flex_1()
                     .min_w_0()
                     .line_clamp(2)
+                    .text_ellipsis()
                     .text_color(roles.text_muted)
                     .child(row.name.clone()),
             )
@@ -1052,8 +1075,9 @@ fn plot(
             let points = paint(size, &mut ink);
             let changed = state.update(cx, |state, _| {
                 let changed = state.bounds != bounds || state.points != points;
+                let is_resized = state.bounds.size != bounds.size;
                 (state.bounds, state.points) = (bounds, points);
-                changed && state.marked.is_some()
+                changed && state.marked.is_some() || is_resized && state.groups
             });
             // The tooltip was placed before this.
             if changed {

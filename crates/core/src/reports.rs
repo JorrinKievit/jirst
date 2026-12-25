@@ -15,7 +15,7 @@ pub mod time;
 pub mod velocity;
 mod work;
 
-pub use crate::board::{items_of, narrow};
+pub use crate::board::{Refined, items_of, refine};
 
 use std::{collections::HashMap, ops::Range};
 

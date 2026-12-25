@@ -273,7 +273,7 @@ pub fn changes(
         let width = match unit {
             Unit::Time { .. } => 96.,
             Unit::Number if name.len() > 5 => 72.,
-            Unit::Number => 52.,
+            Unit::Number | Unit::Days => 52.,
         };
         Column::number(*name, width)
     }));
@@ -324,7 +324,7 @@ pub fn item_sections<const N: usize>(
         // Such as "2w 3d 4h → 2w 1d".
         let width = match unit {
             Unit::Time { .. } => 168.,
-            Unit::Number => 128.,
+            Unit::Number | Unit::Days => 128.,
         };
         columns.push(Column::number(by_name.to_string(), width));
     }

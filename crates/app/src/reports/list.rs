@@ -16,13 +16,15 @@ use gpui_kit::{
     px,
 };
 
+use jirst_core::site::SiteUrl;
+
 use super::{
-    Group, Listed, Report,
+    Group, Listed, Report, address,
     frame::{nothing_here, refused},
     go, reports,
 };
 use crate::{
-    board::BoardArea,
+    board::{BoardArea, board_url},
     screens::Screen,
     shell::{LocalCopy, Shell},
     theme::ActiveRoles,
@@ -65,6 +67,7 @@ pub struct List {
     shell: WeakEntity<Shell>,
     copy: LocalCopy,
     board: String,
+    site: SiteUrl,
     area: Entity<BoardArea>,
     /// `None` while the columns of this board aren't here yet.
     all: Option<Vec<Listed>>,
@@ -88,6 +91,7 @@ impl List {
             shell: this,
             copy: shell.copy.clone(),
             board: board.into(),
+            site: shell.session().credentials.site.clone(),
             area,
             all: None,
             scroll: ScrollHandle::new(),
@@ -111,6 +115,19 @@ impl List {
         let has_closed = closed.is_some_and(|it| !it.is_empty());
         let tracks_time = tracks_time.unwrap_or(true);
         self.all = Some(reports(&settings, has_closed, tracks_time));
+    }
+
+    /// Only Jira has this report.
+    fn browse(&self, cx: &mut Context<Self>) {
+        let area = self.area.read(cx);
+        let url = area
+            .names()
+            .and_then(|names| address(&self.site, names, &self.board, "deployment-frequency"));
+        // Its board has the same tabs.
+        let url = url.unwrap_or_else(|| board_url(&self.site, &self.board));
+        opened(&self.copy, Report::Deployments);
+        cx.open_url(&url);
+        cx.notify();
     }
 
     fn row(&self, listed: Listed, cx: &mut Context<Self>) -> AnyElement {
@@ -154,6 +171,9 @@ impl List {
                     ),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                if report == Report::Deployments {
+                    return this.browse(cx);
+                }
                 let to = Screen::Reports {
                     board: this.board.clone(),
                     report: Some(report),

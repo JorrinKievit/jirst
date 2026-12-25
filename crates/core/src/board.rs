@@ -924,33 +924,73 @@ pub fn items_of(
     })
 }
 
-/// The ones of `items` that each of these queries finds, such as custom filters. `answers` has what
-/// Jira said about the ones that Jirst can't answer. Keeps a work item that isn't in the local copy
-/// unless Jira left it out, so a report can say that it misses some.
-pub fn narrow(
+/// What is left of a list of work items. See [`refine`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Refined {
+    pub items: Vec<u64>,
+    /// The queries that Jira has to answer, also when it did before.
+    pub asks: Vec<String>,
+    /// The ones without an answer. They narrow nothing.
+    pub unanswered: Vec<String>,
+}
+
+/// The ones of `items` that all of `filters` find, without those in a swimlane that is off. A work
+/// item is in the first of `lanes` that finds it, or else in the lane for the rest, which is "".
+/// Keeps a work item that isn't in the local copy unless Jira left it out, so a report can say that it
+/// misses some.
+pub fn refine(
     items: &[u64],
-    queries: &[&str],
+    filters: &[&str],
+    (lanes, off): (&[&str], &[String]),
     index: &Index,
     names: &Names,
     answers: &Answers,
     now: DateTime<Utc>,
-) -> Result<Vec<u64>, NotLocal> {
+) -> Refined {
     let mut runner = Queries::new(index, names, answers, now);
-    let mut found = Vec::new();
-    for jql in queries {
-        let part = || NotLocal {
-            part: jql.to_string(),
-        };
-        found.push(runner.run(jql, Some(jql)).ok_or_else(part)?);
-    }
-    let fits = |id: &&u64| {
-        found.iter().all(|one| match (one, index.item(**id)) {
-            (Found::AtJira(_, ids), _) => ids.contains(id),
-            (Found::Here(bound), Some(item)) => bound.matches(item),
-            (Found::Here(_), None) => true,
-        })
+    let mut unanswered = Vec::new();
+    let mut run = |jql: &str| {
+        let found = runner.run(jql, Some(jql));
+        if found.is_none() {
+            unanswered.push(jql.to_string());
+        }
+        found
     };
-    Ok(items.iter().filter(fits).copied().collect())
+    let filters: Vec<_> = filters.iter().filter_map(|jql| run(jql)).collect();
+    let is_off = |lane: &str| off.iter().any(|it| it == lane);
+    // Without one that is off, the lanes say nothing.
+    let lanes = match is_off("") || lanes.iter().any(|lane| is_off(lane)) {
+        true => lanes,
+        false => &[],
+    };
+    let mut has_rest = !is_off("");
+    let mut answered = Vec::new();
+    for jql in lanes {
+        match run(jql) {
+            Some(found) => answered.push((!is_off(jql), found)),
+            // What is in it can't be told from the rest.
+            None => has_rest |= !is_off(jql),
+        }
+    }
+    let lanes = answered;
+    let has_rest = has_rest || lanes.is_empty();
+    let fits = |id: &&u64| {
+        let Some(item) = index.item(**id) else {
+            let mut answered = filters.iter();
+            return answered.all(|it| match it {
+                Found::AtJira(_, ids) => ids.contains(id),
+                Found::Here(_) => true,
+            });
+        };
+        let lane = lanes.iter().find(|(_, found)| found.has(item));
+        filters.iter().all(|it| it.has(item)) && lane.map_or(has_rest, |(is_on, _)| *is_on)
+    };
+    let items = items.iter().filter(fits).copied().collect();
+    Refined {
+        items,
+        asks: runner.asks,
+        unanswered,
+    }
 }
 
 /// Works out what is on a board. Only looks at what it is given, and never asks Jira.

@@ -179,6 +179,8 @@ struct Beside {
     watched: Option<OpenBoard>,
     is_stale: bool,
     failed: Option<String>,
+    /// The queries for Jira that only this screen has.
+    more: Vec<String>,
 }
 
 /// What a button next to a message does.
@@ -710,12 +712,22 @@ impl BoardArea {
                 .iter()
                 .find(|open| open.id == id)
                 .and_then(|open| open.failed.clone()),
+            more: Vec::new(),
         });
         match beside {
             None => cx.emit(BoardEvent::Watch(None)),
             Some(_) => self.refresh(cx),
         }
         cx.notify();
+    }
+
+    /// Has Jira answer these queries too, for a screen about this board that narrows its work.
+    pub fn ask_too(&mut self, board: &str, more: Vec<String>, cx: &mut Context<Self>) {
+        let beside = self.beside.as_mut().filter(|it| it.id == board);
+        if let Some(beside) = beside.filter(|it| it.more != more) {
+            (beside.more, beside.is_stale) = (more, true);
+            self.refresh(cx);
+        }
     }
 
     /// Why Jira didn't give the board that the open screen is about.
@@ -747,7 +759,10 @@ impl BoardArea {
             (Some(settings), Some(index), Some(names)) => {
                 let (view, answers) = (store.board_view(id)?, store.board_answers(id)?);
                 let now = (self.clock)();
-                let board = board::build(&settings, &view, index, names, &answers, now);
+                let mut board = board::build(&settings, &view, index, names, &answers, now);
+                let more = beside.more.iter().filter(|it| !board.asks.contains(it));
+                let more: Vec<_> = more.cloned().collect();
+                board.asks.extend(more);
                 (board.asks, board.spaces)
             }
             _ => return Ok(()),

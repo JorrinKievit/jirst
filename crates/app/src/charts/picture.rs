@@ -9,6 +9,8 @@ use crate::theme::{band_wash, chart_wash};
 
 const WIDTH: f32 = 960.;
 const EDGE_ROOM: f32 = 24.;
+/// How wide the chart itself is.
+pub(super) const ROOM: f32 = WIDTH - 2. * EDGE_ROOM;
 /// The title and the room below it.
 const TITLE: f32 = 32.;
 
@@ -123,7 +125,7 @@ pub(super) fn draw(
     paint: impl FnOnce((f32, f32), &mut Ink),
 ) -> String {
     let roles = cx.roles();
-    let width = WIDTH - 2. * EDGE_ROOM;
+    let width = ROOM;
     let mut ink = Ink {
         origin: point(px(0.), px(0.)),
         width,

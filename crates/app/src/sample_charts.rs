@@ -253,7 +253,7 @@ impl Render for SampleCharts {
                 0 => "7 work items".into(),
                 _ => format!("FERRY-{at}").into(),
             },
-            count: if at % 11 == 0 { 7 } else { 1 },
+            items: vec![at as u64; if at % 11 == 0 { 7 } else { 1 }],
         });
         let average = days
             .clone()
@@ -277,7 +277,13 @@ impl Render for SampleCharts {
         .cube_root()
         .span(december(1, 0.) - DAY * 90., december(1, 0.))
         .height(px(320.))
-        .on_open(opened.clone())
+        .on_open({
+            let opened = opened.clone();
+            move |dot, window, cx| {
+                let index = dot.items[0] as usize;
+                opened(Marked { index, x: dot.x }, window, cx)
+            }
+        })
         .axis("Elapsed time, in days");
 
         let types = [

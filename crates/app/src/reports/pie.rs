@@ -154,7 +154,7 @@ impl Numbers {
             value: rest,
         });
         let empty = match unit {
-            Unit::Number => "There are no work items to count here.",
+            Unit::Number | Unit::Days => "There are no work items to count here.",
             Unit::Time { .. } => "There is no time to show here.",
         };
         let slices = slices.chain(rest);

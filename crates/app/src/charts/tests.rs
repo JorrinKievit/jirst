@@ -173,7 +173,7 @@ fn right_places(cx: &mut TestAppContext) {
         x: december(day),
         y,
         name: "BRPA-1".into(),
-        count: 1,
+        items: vec![1],
     });
     let chart = DotChart::new(
         &state,
@@ -261,6 +261,10 @@ fn axis_labels() {
     assert_eq!(WORK.write(-90. * 60.), "-1h 30m");
     assert_eq!(Unit::Number.write(1_204.5), "1,204.5");
     assert_eq!(Unit::Number.write(-0.001), "0");
+    assert_eq!(Unit::Days.write(30.85), "30.9");
+    assert_eq!(Unit::Days.write(0.003), "<0.1");
+    // Even when everything was quick.
+    assert_eq!(text(0., 0.003, Unit::Days, false), ["0", "0.1"]);
 
     let labels = |from: f64, to: f64, width: f32| -> Vec<String> {
         let scale = Scale {
@@ -504,7 +508,7 @@ fn dots_and_slices(cx: &mut TestAppContext) {
             x: december(day),
             y,
             name: format!("BRPA-{y}").into(),
-            count: 1,
+            items: vec![1],
         });
         DotChart::new(
             state,
@@ -576,7 +580,7 @@ fn many_points(cx: &mut TestAppContext) {
             x: start + at as f64 * 600.,
             y: (at * 37 % 1009) as f64,
             name: "BRPA-1".into(),
-            count: 1,
+            items: vec![1],
         })
         .collect();
     let mut test = Test::new(cx, 2000., move |state| {
@@ -715,11 +719,11 @@ fn opens_the_right_one(cx: &mut TestAppContext) {
             x: december(day),
             y,
             name: "BRPA-1".into(),
-            count: 1,
+            items: vec![day.into()],
         });
         DotChart::new(state, "Control chart", "None", Amsterdam, "Work item", dots)
             .span(december(2), december(9))
-            .on_open(move |marked, _, _| calls.borrow_mut().push(marked.index))
+            .on_open(move |dot, _, _| calls.borrow_mut().push(dot.items[0] as usize))
             .into_any_element()
     });
     opened.borrow_mut().clear();
@@ -727,7 +731,7 @@ fn opens_the_right_one(cx: &mut TestAppContext) {
     for key in ["home", "enter", "right", "enter"] {
         test.press(key);
     }
-    assert_eq!(*opened.borrow(), [2, 0]);
+    assert_eq!(*opened.borrow(), [5, 9]);
 }
 
 /// After new numbers or a new size nobody has to move the pointer to see the right thing.
@@ -819,4 +823,114 @@ fn tooltip_beside_the_bars(cx: &mut TestAppContext) {
         );
         assert!(left >= 0. && right <= 400., "{places}: {left} {right}");
     }
+}
+
+/// Dots within reach are one, and apart again when there is room.
+#[gpui_kit::test]
+fn dots_together(cx: &mut TestAppContext) {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let calls = opened.clone();
+    let dot = |x: f64, items: &[u64]| Dot {
+        x,
+        y: 2.,
+        name: "BRPA-1".into(),
+        items: items.into(),
+    };
+    let xs = [december(1), december(1) + 28_800., december(20)];
+    let mut test = Test::new(cx, 300., move |state| {
+        let calls = calls.clone();
+        let dots = xs.iter().zip([1, 2, 3]).map(|(x, id)| dot(*x, &[id]));
+        DotChart::new(state, "Control chart", "None", Amsterdam, "Work item", dots)
+            .group(move |place| {
+                let (one, other) = (place(xs[0], 2.).0, place(xs[1], 2.).0);
+                match other - one <= 6. {
+                    true => vec![dot((xs[0] + xs[1]) / 2., &[1, 2]), dot(xs[2], &[3])],
+                    false => vec![dot(xs[0], &[1]), dot(xs[1], &[2]), dot(xs[2], &[3])],
+                }
+            })
+            .on_open(move |dot, _, _| calls.borrow_mut().push(dot.items.clone()))
+    });
+    assert_eq!(test.points().len(), 2);
+    test.press("tab");
+    test.press("right");
+    test.press("enter");
+    assert_eq!(*opened.borrow(), [vec![1, 2]]);
+    // The axis stays the one of all dots, and in a wide chart they are apart.
+    let handle = test.handle;
+    gpui_kit::VisualTestContext::from_window(handle, test.cx)
+        .simulate_resize(gpui_kit::size(px(2000.), px(600.)));
+    test.window(|_, _| {});
+    test.window(|_, _| {});
+    assert_eq!(test.points().len(), 3);
+}
+
+fn day_of(index: usize) -> f64 {
+    december(1) + index as f64 * 86_400.
+}
+
+#[gpui_kit::test]
+fn overview(cx: &mut TestAppContext) {
+    let chosen = Rc::new(RefCell::new((2, 5)));
+    let now = chosen.clone();
+    let mut test = Test::new(cx, 700., move |_| {
+        let (now, set) = (*now.borrow(), now.clone());
+        let days = (0..10).map(|at| (day_of(at), 5.)).collect();
+        Overview::new("overview", days, now, Amsterdam, move |from, to, _, _| {
+            *set.borrow_mut() = (from, to);
+        })
+    });
+    let bounds = test.window(|window, _| window.find("overview").bounds());
+    let day = bounds.size.width / 10.;
+    let at = |place: f32| bounds.origin + point(day * place, bounds.size.height / 2.);
+    let drag = |test: &mut Test, from: f32, to: f32| {
+        for (event, place) in [
+            ("down", from),
+            ("move", (from + to) / 2.),
+            ("move", to),
+            ("up", to),
+        ] {
+            let position = at(place);
+            test.window(|window, cx| {
+                let input = match event {
+                    "down" => gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                        position,
+                        button: gpui_kit::MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    "move" => gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        pressed_button: Some(gpui_kit::MouseButton::Left),
+                        ..Default::default()
+                    }),
+                    _ => gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                        position,
+                        button: gpui_kit::MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                };
+                window.dispatch_event(input, cx);
+            });
+        }
+        test.window(|window, _| window.refresh());
+    };
+    // The first day, then the last one past the first, and then a new range.
+    drag(&mut test, 2., 4.);
+    assert_eq!(*chosen.borrow(), (4, 5));
+    drag(&mut test, 6., 1.);
+    assert_eq!(*chosen.borrow(), (1, 4));
+    drag(&mut test, 6.5, 8.5);
+    assert_eq!(*chosen.borrow(), (6, 8));
+
+    // The handle of the first day comes first.
+    test.press("tab");
+    test.press("left");
+    assert_eq!(*chosen.borrow(), (5, 8));
+    test.press("home");
+    test.press("tab");
+    test.press("end");
+    assert_eq!(*chosen.borrow(), (0, 9));
+    test.press("left");
+    assert_eq!(*chosen.borrow(), (0, 8));
 }
