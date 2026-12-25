@@ -21,7 +21,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B15 | 1 | Rich text: task 1 of [work items and edits](superpowers/plans/2026-12-24-3-work-items-and-edits.md) | part of F034, F038 | B03 | done |  |
 | B16 | 1 | Pending edits: task 2 of the same plan | part of F008, F023, F024, F035, F036, F038 | B12, B15 | done |  |
 | B17 | 1 | Questions to Jira: task 3 of the same plan | part of F023, F034, F035, F036, F038, F039 | B16 | done |  |
-| B18 | 1 | Work item panel: the rest of task 4 of the same plan. Skills are listed there | F034, F039, F044 | B17, B66, B67 | todo | |
+| B18 | 1 | Work item panel: the rest of task 4 of the same plan. Skills are listed there | F034, F039, F044 | B17, B66, B67 | busy | base B67 |
 | B19 | 1 | Change status and assignee: task 5 of the same plan. Skills are listed there | F008, F035, F036 | B17 | busy | base B14, B17 (merged), B23 |
 | B20 | 1 | Comments and mentions: task 6 of the same plan. Skills are listed there | F038 | B18, B19 | todo | |
 | B21 | 1 | Dragging cards: task 7 of the same plan. Skills are listed there | F023, F024 | B14, B19 | todo | |
@@ -80,7 +80,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B100 | 4 | History in the local copy: task 1 of [reports](superpowers/plans/2026-12-24-20-reports.md) | part of F087, F091-F099, F106 | B45, B71 | todo | Other blocks change the same files of the core: keep both sides when you merge |
 | B101 | 4 | Sprints, epics and versions in numbers: task 2 of the same plan | part of F087, F091-F094, F098, F099, F170 | B100 | todo | |
 | B102 | 4 | Flow and counts in numbers: task 3 of the same plan | part of F095-F097, F172, F173 | B57, B100 | todo | |
-| B74 | 4 | Charts, in the gallery: steps 1 to 3 of task 4 of the same plan. Skills are listed there | part of F091-F099 | B09 | todo | |
+| B74 | 4 | Charts, in the gallery: steps 1 to 3 of task 4 of the same plan. Skills are listed there | part of F091-F099 | B09 | busy |  |
 | B103 | 4 | The Reports tab, with the sprint reports: the rest of task 4 of the same plan. Skills are listed there | F091-F094 | B50, B58, B74, B101 | todo | |
 | B104 | 4 | Cumulative flow, control chart and cycle time: task 5 of the same plan. Skills are listed there | F095-F097 | B102, B103 | todo | |
 | B105 | 4 | Epics and versions: task 6 of the same plan. Skills are listed there | F098, F099 | B52, B53, B103 | todo | |
