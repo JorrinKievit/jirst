@@ -69,6 +69,7 @@ use jirst_core::{
 
 use crate::{
     filter_bar::{FilterBar, FilterChanged, FilterPanel},
+    insights::Looked,
     shell::{LocalCopy, ago, thousands},
     shortcuts::CARDS,
     theme::ActiveRoles,
@@ -158,6 +159,8 @@ pub enum BoardEvent {
     Sprint(SprintAct),
     /// The time of someone in the stand-up is up.
     Bell,
+    /// Someone wants to see the insights, or not any more.
+    Insights,
 }
 
 /// Where a board is on the site.
@@ -474,6 +477,8 @@ pub struct BoardArea {
     groups: backlog::Groups,
     /// Whether it fills the window. The main window decides.
     pub is_full: bool,
+    /// Whether the insights are next to it. The main window decides that too.
+    pub has_insights: bool,
     /// The space whose versions it can release, if someone may do that.
     pub releases: Option<String>,
     sprints: sprints::Sprints,
@@ -586,6 +591,7 @@ impl BoardArea {
             editing_row: None,
             groups: backlog::Groups::new(cx),
             is_full: false,
+            has_insights: false,
             releases: None,
             sprints: sprints::Sprints::default(),
             is_team: false,
@@ -881,6 +887,37 @@ impl BoardArea {
         let backlog = self.page().map(|page| &page.spaces);
         let spaces = backlog.or_else(|| Some(&self.board()?.spaces));
         spaces.map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether there are insights about what is on the screen: about every board, and about a
+    /// backlog with sprints.
+    pub fn can_have_insights(&self) -> bool {
+        let settings = self.open.as_ref().and_then(|open| open.settings.as_ref());
+        settings.is_some_and(|it| !self.is_backlog || it.kind.has_sprints())
+    }
+
+    /// What the insights are about.
+    pub fn looked(&self) -> Option<Looked> {
+        let open = self.open.as_ref()?;
+        let settings = open.settings.as_ref();
+        let has_sprints = settings.is_some_and(|it| it.kind.has_sprints());
+        let cards = open.cards.as_ref().filter(|_| !has_sprints);
+        Some(Looked {
+            board: open.id.clone(),
+            is_backlog: self.is_backlog,
+            view: BoardView {
+                filters: open.view.filters.clone(),
+                subtasks: open.view.subtasks,
+                ..BoardView::default()
+            },
+            cards: cards.cloned().unwrap_or_default(),
+        })
+    }
+
+    /// What Jira said about the queries of the open board.
+    pub fn answers(&self) -> Answers {
+        let open = self.open.as_ref();
+        open.map(|open| open.answers.clone()).unwrap_or_default()
     }
 
     fn notes_here(&self) -> Option<&[Note]> {
@@ -1961,7 +1998,7 @@ fn hidden_text(count: usize) -> String {
 }
 
 /// How long a sprint still takes, in the days of this computer's calendar.
-fn days_left(end: NaiveDate, today: NaiveDate) -> String {
+pub(crate) fn days_left(end: NaiveDate, today: NaiveDate) -> String {
     match (end - today).num_days() {
         1 => "1 day left".into(),
         0 => "Ends today".into(),

@@ -928,6 +928,16 @@ impl BoardArea {
             .icon(IconName::SlidersHorizontal)
             .label("View settings")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)));
+        let has_insights = self.has_insights;
+        let insights = self.can_have_insights().then(|| {
+            chosen(Button::new("insights-button"), has_insights, cx)
+                .ghost()
+                .toggled(has_insights)
+                .icon(IconName::Lightbulb)
+                .tooltip("Insights")
+                .accessibility_label("Insights")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(BoardEvent::Insights)))
+        });
         // Only a board has a stand-up.
         let more = (!self.is_backlog && (self.has_standup().is_some() || self.can_delete()))
             .then(|| self.more_actions(cx));
@@ -958,6 +968,7 @@ impl BoardArea {
             .child(panel)
             .children(self.release_button(cx))
             .child(settings)
+            .children(insights)
             .child(full_screen)
             .children(more)
             .test_support();

@@ -4,7 +4,7 @@
 //! list and the palette show only what is in there.
 
 mod ages;
-mod burndown;
+pub mod burndown;
 mod burnup;
 mod control;
 mod created;
@@ -20,9 +20,9 @@ mod over_time;
 mod pie;
 mod refine;
 mod source;
-mod sprint;
+pub mod sprint;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod time_tracking;
 mod velocity;
 mod version;
@@ -47,8 +47,8 @@ use crate::{
 };
 use epic::{Epics, Progress};
 use frame::Frame;
-use known::Known;
-pub use known::Source;
+pub use frame::{Chart, history_text};
+pub use known::{Known, Scope, Source, Trouble};
 use over_time::Over;
 use version::Versions;
 

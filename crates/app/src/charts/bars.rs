@@ -3,6 +3,7 @@
 use gpui_kit::{Corners, IntoElement, RenderOnce};
 
 use super::*;
+use crate::theme::band_wash;
 
 /// One or several bars per place.
 #[derive(IntoElement)]
@@ -16,6 +17,7 @@ pub struct BarChart {
     across: Vec<(f64, SharedString)>,
     events: Vec<(usize, SharedString)>,
     chosen: Option<usize>,
+    band: Option<(f64, f64, SharedString)>,
 }
 /// Between two bars that touch.
 const GAP: f32 = 2.;
@@ -54,6 +56,7 @@ impl BarChart {
             across: Vec::new(),
             events: Vec::new(),
             chosen: None,
+            band: None,
         }
     }
 
@@ -83,6 +86,12 @@ impl BarChart {
     /// The place that the rest of the screen is about. The bars of the others are grey.
     pub fn chosen(mut self, place: usize) -> BarChart {
         self.chosen = Some(place);
+        self
+    }
+
+    /// Between two numbers for the whole chart, such as what is usual.
+    pub fn band(mut self, low: f64, high: f64, name: impl Into<SharedString>) -> BarChart {
+        self.band = Some((low, high, name.into()));
         self
     }
 
@@ -166,7 +175,8 @@ impl BarChart {
         }
         let ends = parts.iter().flat_map(|part| [part.3, part.4]);
         let across = self.across.iter().map(|(value, _)| *value);
-        let range = Range::of(ends.chain(across), self.unit);
+        let band = self.band.iter().flat_map(|(low, high, _)| [*low, *high]);
+        let range = Range::of(ends.chain(across).chain(band), self.unit);
         // Bars next to each other have their number at their end.
         let numbers = match self.is_stacked {
             true => (0., 0.),
@@ -230,9 +240,14 @@ impl BarChart {
         let needed = widest.min(SHORTEST) + 8.;
         let every = (needed / room).ceil().max(1.) as usize;
         let width = room * every as f32 - 8.;
+        // Cut off, "Alpha Sprint 11" and "Alpha Sprint 12" would be the same.
+        let shared = match widest > width {
+            true => shared_start(&self.places),
+            false => 0,
+        };
         let places = self.places.iter().enumerate().step_by(every);
         let names = places.map(|(index, name)| {
-            let text = ink.fit(name, width);
+            let text = ink.fit(&name[shared..], width);
             (plan.left + room * (index as f32 + 0.5), text.to_string())
         });
         names.collect()
@@ -248,7 +263,23 @@ impl BarChart {
             ink.rect(from, (room, plan.bottom - plan.top), colour);
         }
         let names = self.names(plan, ink);
+        let band = self.band.as_ref().map(|(low, high, _)| {
+            let (top, bottom) = (plan.y.at(*high), plan.y.at(*low));
+            // A range of one number is still there.
+            (top, (bottom - top).max(2.))
+        });
+        let width = plan.right - plan.left;
+        if let Some((top, height)) = band {
+            let colour = band_wash(roles.chart_1);
+            ink.rect((plan.left, top), (width, height), colour);
+        }
         plan.paint(&names, ink);
+        // Not under a line of the grid.
+        if let Some((top, height)) = band {
+            for y in [top, top + height - 1.] {
+                ink.rect((plan.left, y), (width, 1.), roles.chart_1);
+            }
+        }
         let round = ink.cx.theme().radius_tokens().sm;
         for bar in bars {
             let height = bar.bottom - bar.top;
@@ -328,7 +359,12 @@ impl BarChart {
             let name = format!("{name} {}", self.unit.write(*value));
             Key::new(Shape::Dashes, roles.text, name)
         });
-        bars.chain(across).collect()
+        let band = self.band.iter().map(|(low, high, name)| {
+            let (low, high) = (self.unit.write(*low), self.unit.write(*high));
+            let name = format!("{name} {low} to {high}");
+            Key::new(Shape::Band, roles.chart_1, name)
+        });
+        bars.chain(across).chain(band).collect()
     }
 
     fn readout(&self, place: usize) -> Readout {
@@ -354,6 +390,19 @@ impl BarChart {
             rows: rows.chain(events).collect(),
         }
     }
+}
+
+/// How long the words are that all these names start with. Every name keeps its last word.
+pub(super) fn shared_start(names: &[SharedString]) -> usize {
+    let Some((first, others)) = names.split_first().filter(|(_, it)| !it.is_empty()) else {
+        return 0;
+    };
+    let ends = first.match_indices(' ').map(|(at, _)| at + 1);
+    let is_shared = |end: &usize| {
+        let start = &first[..*end];
+        names.iter().all(|it| it.len() > *end) && others.iter().all(|it| it.starts_with(start))
+    };
+    ends.take_while(is_shared).last().unwrap_or(0)
 }
 
 impl RenderOnce for BarChart {

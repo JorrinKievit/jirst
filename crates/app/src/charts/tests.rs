@@ -934,3 +934,16 @@ fn overview(cx: &mut TestAppContext) {
     test.press("left");
     assert_eq!(*chosen.borrow(), (0, 8));
 }
+
+#[test]
+fn names_that_start_the_same() {
+    let start = |names: &[&str]| {
+        let names: Vec<SharedString> = names.iter().map(|it| it.to_string().into()).collect();
+        super::bars::shared_start(&names)
+    };
+    assert_eq!(start(&["Alpha Sprint 11", "Alpha Sprint 12"]), 13);
+    assert_eq!(start(&["Alpha Sprint 1", "Alpha 2"]), 6);
+    assert_eq!(start(&["Alpha 1", "Beta 1"]), 0);
+    assert_eq!(start(&["Alpha 1", "Alpha "]), 0);
+    assert_eq!(start(&["Alpha 1"]), 0);
+}

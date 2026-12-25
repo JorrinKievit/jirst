@@ -3,6 +3,7 @@
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    mem,
     ops::Range,
     rc::Rc,
     sync::{Arc, PoisonError, RwLock},
@@ -12,9 +13,9 @@ use std::{
 use async_channel::Receiver;
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, IntoElement, MouseButton, NavigationDirection, Pixels, Render, Role,
-    ScrollStrategy, SharedString, Subscription, Task, Window,
+    AnyElement, AnyView, AnyWindowHandle, App, ClickEvent, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, NavigationDirection, Pixels,
+    Render, Role, ScrollStrategy, SharedString, Subscription, Task, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable, VirtualListScrollHandle, WindowExt,
@@ -53,7 +54,9 @@ use crate::{
     create::{CreateForm, Start, dock},
     create_board,
     edit::Editing,
-    filters, new_files,
+    filters,
+    insights::{Insights, InsightsEvent},
+    new_files,
     panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST, pictures},
     releases::OFFLINE,
     reports::Source,
@@ -86,6 +89,7 @@ const FILTER: &str = "filters";
 const SPACE: &str = "space";
 /// These two are "true" or "false".
 const SIDEBAR_HIDDEN: &str = "app.sidebar_hidden";
+const INSIGHTS: &str = "app.insights";
 const SHORTCUTS_OFF: &str = "app.shortcuts_off";
 
 /// What the main window asks the app to do.
@@ -209,6 +213,8 @@ pub(crate) struct Places {
     pub is_full: Option<bool>,
     /// Whether a stand-up goes on. `None` when there can't be one here.
     pub has_standup: Option<bool>,
+    /// Whether the insights are open. `None` when there are none about this screen.
+    pub has_insights: Option<bool>,
     pub can_sync: bool,
     /// How many rows are selected in "All work". `None` when it has nothing for a file.
     pub can_export: Option<usize>,
@@ -334,6 +340,13 @@ pub struct Shell {
     /// What the reports of a board need from the local copy.
     pub(crate) reports: Entity<Source>,
     pub(crate) panel: Entity<Panel>,
+    pub(crate) insights: Entity<Insights>,
+    /// Someone opened them. They stay open, also on other boards and after a restart.
+    wants_insights: bool,
+    /// They can be in the place of the board, because someone asked for them just now.
+    asked_for_insights: bool,
+    /// The work item that was in the panel before them. It comes back when they close.
+    pub(crate) under_insights: Option<u64>,
     /// The widths of the sidebar and what is next to it.
     widths: Entity<ResizableState>,
     pub(crate) sync: Option<SyncHandle>,
@@ -382,7 +395,7 @@ pub struct Shell {
     /// The one of those that someone has Jirst go on with.
     pub(crate) going_on: Option<i64>,
     _tasks: [Task<()>; 2],
-    _panel: [Subscription; 2],
+    _panel: [Subscription; 3],
     _subscriptions: [Subscription; 5],
 }
 
@@ -420,6 +433,7 @@ impl Shell {
         let (starred, recent) = (ids(&store, STARRED), ids(&store, RECENT));
         let is_on = |setting| store.setting(setting).ok().flatten().as_deref() == Some("true");
         let (is_sidebar_hidden, shortcuts_off) = (is_on(SIDEBAR_HIDDEN), is_on(SHORTCUTS_OFF));
+        let wants_insights = is_on(INSIGHTS);
         let appearance = store.setting(settings::APPEARANCE).ok().flatten();
         Appearance::read(appearance.as_deref()).choose(window, cx);
         let (focus, list_focus) = (cx.focus_handle(), cx.focus_handle().tab_stop(true));
@@ -510,6 +524,7 @@ impl Shell {
                 }
                 BoardEvent::Group(event) => this.act_on_group(event.clone(), window, cx),
                 BoardEvent::Sprint(act) => this.act_on_sprint(*act, window, cx),
+                BoardEvent::Insights => this.toggle_insights(window, cx),
                 BoardEvent::Bell => window.play_system_bell(),
                 BoardEvent::Release(version) => {
                     this.release_on_board(version.as_deref(), window, cx)
@@ -518,6 +533,7 @@ impl Shell {
         });
         let reports = cx.new(|_| Source::new(&session, &copy, board_area.clone()));
         let shell = cx.weak_entity();
+        let shell_of_insights = shell.clone();
         let panel = cx.new(|cx| {
             let (session, copy) = (session.clone(), copy.clone());
             Panel::new(
@@ -534,6 +550,16 @@ impl Shell {
         let closing = cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
             PanelEvent::Close => this.close_panel(window, cx),
         });
+        let insights =
+            cx.new(|cx| Insights::new(shell_of_insights, board_area.clone(), reports.clone(), cx));
+        let closing_insights =
+            cx.subscribe_in(
+                &insights,
+                window,
+                |this, _, event, window, cx| match event {
+                    InsightsEvent::Close => this.toggle_insights(window, cx),
+                },
+            );
         // Closing the window drops everything in it, with what someone was still typing.
         let quitting = cx.on_release(|shell, cx| shell.save_typed(cx));
         let mut shell = Shell {
@@ -548,6 +574,10 @@ impl Shell {
             board_area,
             reports,
             panel,
+            insights,
+            wants_insights,
+            asked_for_insights: false,
+            under_insights: None,
             widths: cx.new(|_| ResizableState::default()),
             sync,
             spaces: Vec::new(),
@@ -573,7 +603,7 @@ impl Shell {
             releasing: Vec::new(),
             going_on: None,
             _tasks: [listening, ticking],
-            _panel: [following, closing],
+            _panel: [following, closing, closing_insights],
             _subscriptions: [active, watching, quitting, lost, entering],
         };
         shell.load();
@@ -804,6 +834,9 @@ impl Shell {
                 true => cx.read_entity(&self.board_area, |area, _| area.has_standup()),
                 false => None,
             },
+            has_insights: self
+                .can_have_insights(cx)
+                .then(|| self.board_area.read(cx).has_insights),
             can_sync: self.can_sync(),
             can_export: self.screens.all_work().and_then(|it| {
                 let it = it.read(cx);
@@ -955,6 +988,10 @@ impl Shell {
             return self
                 .board_area
                 .update(cx, |area, cx| area.select_less(has_panel, cx));
+        }
+        // They stay open while someone works on the board.
+        if self.insights.read(cx).focus.contains_focused(window, cx) {
+            return self.toggle_insights(window, cx);
         }
         if !is_typing && !is_in("ViewSettings") && self.panel.read(cx).item().is_some() {
             return self.close_panel(window, cx);
@@ -1185,6 +1222,7 @@ impl Shell {
         if self.panel.read(cx).item().is_none() {
             self.before_panel = window.focused(cx);
         }
+        self.under_insights = None;
         self.panel.update(cx, |panel, cx| panel.open(item, cx));
         self.follow_plan(cx);
         if self.panel_covers(window, cx) {
@@ -1214,6 +1252,10 @@ impl Shell {
         let focus = match (self.work_table(cx), self.calendar()) {
             (Some(table), _) => table.focus_handle(cx),
             (_, Some(calendar)) => calendar.focus_handle(cx),
+            // They are in the place of the board again.
+            _ if self.shows_insights(window, cx) && self.widest_panel(window, cx).is_none() => {
+                self.insights.read(cx).focus.clone()
+            }
             _ if self.screens.is_board() => self.board_area.read(cx).focus.clone(),
             // Only when it is still there.
             _ => {
@@ -1225,10 +1267,84 @@ impl Shell {
         focus.focus(window, cx);
     }
 
+    /// Whether there are insights about the open screen.
+    fn can_have_insights(&self, cx: &App) -> bool {
+        self.can_be_full()
+            && self.current_board().is_some()
+            && self.board_area.read(cx).can_have_insights()
+    }
+
+    /// Whether the insights are on the screen. Without room next to the board, only someone who
+    /// asks for them gets them in its place.
+    fn shows_insights(&self, window: &Window, cx: &App) -> bool {
+        self.wants_insights
+            && self.can_have_insights(cx)
+            && self.panel.read(cx).item().is_none()
+            && (self.asked_for_insights || self.widest_panel(window, cx).is_some())
+    }
+
+    /// Opens the insights instead of the work item that is open, or closes them. A work item that
+    /// opens later is over them.
+    pub(crate) fn toggle_insights(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_have_insights(cx) {
+            return;
+        }
+        let on = !self.shows_insights(window, cx);
+        let gone = match on {
+            true => self.panel.read(cx).focus.clone(),
+            false => self.insights.read(cx).focus.clone(),
+        };
+        let had_keyboard = gone.contains_focused(window, cx);
+        (self.wants_insights, self.asked_for_insights) = (on, on);
+        // Closed and not only hidden, or a pasted file would go to something nobody sees.
+        let under = match on {
+            true => self.panel.read(cx).item(),
+            false => self.under_insights.take(),
+        };
+        match under {
+            Some(_) if on => self.panel.update(cx, |panel, cx| panel.close(cx)),
+            Some(item) if self.item(item).is_some() => {
+                let item = self.id_now(item);
+                self.panel.update(cx, |panel, cx| panel.open(item, cx));
+            }
+            _ => {}
+        }
+        self.under_insights = under.filter(|_| on);
+        // It can be back in the place of the board.
+        if self.panel_covers(window, cx) {
+            return self.panel.read(cx).focus.clone().focus(window, cx);
+        }
+        self.set(INSIGHTS, &on.to_string(), cx);
+        // In the place of the board, its button is gone too.
+        if on && self.widest_panel(window, cx).is_none() {
+            self.insights.read(cx).focus.clone().focus(window, cx);
+        } else if had_keyboard {
+            self.board_area.read(cx).focus.clone().focus(window, cx);
+        }
+    }
+
+    /// Insights in the place of the board would hide the screen that someone goes to.
+    pub(crate) fn uncover(&mut self, to: &Screen, window: &mut Window, cx: &mut Context<Self>) {
+        let insights = self.insights.read(cx).focus.clone();
+        let asked = mem::take(&mut self.asked_for_insights);
+        if asked && insights.contains_focused(window, cx) {
+            self.focus_of(to, cx).focus(window, cx);
+        }
+    }
+
+    /// Where the keyboard goes on this screen.
+    pub(crate) fn focus_of(&self, screen: &Screen, cx: &App) -> FocusHandle {
+        match screen {
+            Screen::Board(_) | Screen::Backlog(_) => self.board_area.read(cx).focus.clone(),
+            _ => self.focus.clone(),
+        }
+    }
+
     /// Whether the panel is in the place of the board.
     pub(crate) fn panel_covers(&self, window: &Window, cx: &App) -> bool {
         let panel = self.panel.read(cx);
-        panel.item().is_some() && (panel.is_full() || self.widest_panel(window, cx).is_none())
+        self.panel.read(cx).item().is_some()
+            && (panel.is_full() || self.widest_panel(window, cx).is_none())
     }
 
     pub(crate) fn sidebar_width(&self, cx: &App) -> Pixels {
@@ -2246,7 +2362,14 @@ impl Render for Shell {
             .fixed()
             .visible(self.shows_sidebar());
         let covers = self.panel_covers(window, cx);
-        let is_beside = !covers && self.panel.read(cx).item().is_some();
+        let has_insights = self.shows_insights(window, cx);
+        self.board_area
+            .update(cx, |area, _| area.has_insights = has_insights);
+        let has_room = self.widest_panel(window, cx).is_some();
+        // When that room goes, the board stays.
+        self.asked_for_insights &= !has_room;
+        let covers = covers || has_insights && !has_room;
+        let is_beside = !covers && (has_insights || self.panel.read(cx).item().is_some());
         let widths = self.widths.read(cx).sizes();
         let widest = self.widest_panel(window, cx);
         let most = widest.unwrap_or(WIDEST);
@@ -2263,13 +2386,17 @@ impl Render for Shell {
         self.panel.update(cx, |panel, _| {
             panel.fits(panel_width, widest.is_some(), covered)
         });
+        let right: AnyView = match has_insights {
+            true => self.insights.clone().into(),
+            false => self.panel.clone().into(),
+        };
         let panel = resizable_panel()
             .size(chosen)
             .size_range(NARROWEST..most)
             .fixed()
-            .child(self.panel.clone());
+            .child(right.clone());
         let main = match covers {
-            true => self.panel.clone().into_any_element(),
+            true => right.into_any_element(),
             false => self.main_area(cx).into_any_element(),
         };
         let this = cx.weak_entity();
@@ -2278,7 +2405,8 @@ impl Render for Shell {
             .on_resize(move |widths, _, cx| {
                 let width = widths.read(cx).sizes().get(2).copied();
                 let _ = this.update(cx, |this, cx| {
-                    let is_there = this.panel.read(cx).item().is_some();
+                    let has_insights = this.board_area.read(cx).has_insights;
+                    let is_there = has_insights || this.panel.read(cx).item().is_some();
                     // A small window can make it narrower than someone chose. That isn't a choice.
                     let is_chosen = |width: &Pixels| {
                         *width >= NARROWEST && (*width < most || this.panel.read(cx).width() < most)

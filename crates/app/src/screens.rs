@@ -644,12 +644,12 @@ impl Shell {
             let had_keyboard = self.panel.read(cx).focus.contains_focused(window, cx);
             self.panel.update(cx, |panel, cx| panel.close(cx));
             if had_keyboard {
-                let focus = match to.screen {
-                    Screen::Board(_) | Screen::Backlog(_) => self.board_area.read(cx).focus.clone(),
-                    _ => self.focus.clone(),
-                };
-                focus.focus(window, cx);
+                self.focus_of(&to.screen, cx).focus(window, cx);
             }
+        }
+        self.uncover(&to.screen, window, cx);
+        if is_other {
+            self.under_insights = None;
         }
         if let Some(board) = to.board.clone().filter(|_| is_other) {
             self.viewed(&Viewed::Board(board.clone()));
@@ -808,15 +808,33 @@ pub fn tab_row(
     surface: Hsla,
     cx: &App,
 ) -> AnyElement {
+    let names = names.map(|name| (name, None));
+    counted_tabs(label, names, on, open, scroll, surface, cx)
+}
+
+/// The same with how many things are on a tab.
+pub fn counted_tabs(
+    label: &'static str,
+    names: impl Iterator<Item = (&'static str, Option<usize>)>,
+    on: Option<usize>,
+    open: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
+    scroll: &ScrollHandle,
+    surface: Hsla,
+    cx: &App,
+) -> AnyElement {
     let roles = cx.roles();
     let names: Vec<_> = names.collect();
     let count = names.len();
-    let tabs = names.into_iter().enumerate().map(|(at, name)| {
+    let tabs = names.into_iter().enumerate().map(|(at, (name, count_on))| {
+        let text = match count_on {
+            Some(count) => format!("{name} {}", crate::shell::thousands(count as u64)).into(),
+            None => SharedString::from(name),
+        };
         let (is_on, open) = (on == Some(at), open.clone());
         let scroll = scroll.clone();
         let line = div().absolute().left_2().right_2().bottom_0().h(px(2.));
         base::Tab::new(SharedString::from(format!("tab-{}", name.to_lowercase())))
-            .accessibility_label(name)
+            .accessibility_label(text.clone())
             .selected(is_on)
             .set_position(at + 1, count)
             .on_click(move |_, window, cx| open(at, window, cx))
@@ -841,7 +859,7 @@ pub fn tab_row(
             })
             // The shadow fills what is see-through, so it needs a background.
             .focus_visible(|tab| tab.bg(surface).shadow(vec![ring(roles.accent_text, 2.)]))
-            .child(name)
+            .child(text)
             .when(is_on, |tab| tab.child(line.bg(roles.accent_text)))
     });
     let row = base::Tabs::new("tabs")

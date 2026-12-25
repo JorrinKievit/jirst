@@ -990,21 +990,7 @@ impl<R: ReportView> Frame<R> {
 
     fn history_note(&self, worked: &Worked<R>) -> Option<Note> {
         let missing = R::missing(&worked.numbers).history;
-        let text = match self.is_offline {
-            true => format!(
-                "The history of {} isn't here yet. It needs a connection.",
-                work_items(missing)
-            ),
-            false => format!(
-                "Reading the history of {} more {}. This report may change.",
-                thousands(missing as u64),
-                if missing == 1 {
-                    "work item"
-                } else {
-                    "work items"
-                }
-            ),
-        };
+        let text = history_text(missing, self.is_offline, "This report");
         (missing > 0).then(|| note(text, "", self.is_offline))
     }
 
@@ -1448,6 +1434,25 @@ fn note(text: impl Into<SharedString>, detail: &str, is_problem: bool) -> Note {
         detail: detail.to_string().into(),
         is_problem,
         button: None,
+    }
+}
+
+/// Why `what` can change by itself.
+pub fn history_text(missing: usize, is_offline: bool, what: &str) -> String {
+    match is_offline {
+        true => format!(
+            "The history of {} isn't here yet. It needs a connection.",
+            work_items(missing)
+        ),
+        false => format!(
+            "Reading the history of {} more {}. {what} may change.",
+            thousands(missing as u64),
+            if missing == 1 {
+                "work item"
+            } else {
+                "work items"
+            }
+        ),
     }
 }
 

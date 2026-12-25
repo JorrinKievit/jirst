@@ -993,6 +993,50 @@ pub fn refine(
     }
 }
 
+/// The ones of `items` that the filters of this person leave, also those that are in no column or
+/// in another sprint. Like cards: a work item with a sub-task that matches stays, and one that
+/// matches keeps all of its sub-tasks. Doesn't look at the filter on sprints. Keeps a work item that
+/// isn't in the local copy, so a report can say that it misses some.
+pub fn filtered(
+    items: &[u64],
+    settings: &BoardSettings,
+    view: &BoardView,
+    index: &Index,
+    names: &Names,
+    answers: &Answers,
+    now: DateTime<Utc>,
+) -> Vec<u64> {
+    let filters = Filters {
+        sprints: Vec::new(),
+        ..view.filters.clone()
+    };
+    if filters == Filters::default() {
+        return items.to_vec();
+    }
+    let view = BoardView {
+        filters,
+        subtasks: view.subtasks,
+        ..BoardView::default()
+    };
+    let mut queries = Queries::new(index, names, answers, now);
+    let mut reader = Reader::new(settings, &view, index, names, &mut queries, false);
+    let known = items.iter().filter_map(|id| index.item(*id));
+    let seen: Vec<Seen> = known.filter_map(|item| reader.read(item)).collect();
+    let in_parent = view.subtasks_on(reader.spaces.len()) == Subtasks::InParent;
+    let accepted = seen.iter().filter(|it| it.accepted);
+    let mut stays: HashSet<u64> = accepted.clone().map(|it| it.item.id).collect();
+    if in_parent {
+        let subtasks = seen.iter().filter(|it| it.subtask);
+        let below = subtasks.filter(|it| it.parent_id().is_some_and(|id| stays.contains(&id)));
+        let below: Vec<u64> = below.map(|it| it.item.id).collect();
+        let above = accepted.filter(|it| it.subtask);
+        let above: Vec<u64> = above.filter_map(Seen::parent_id).collect();
+        stays.extend(below.into_iter().chain(above));
+    }
+    let stays = |id: &&u64| stays.contains(*id) || index.item(**id).is_none();
+    items.iter().filter(stays).copied().collect()
+}
+
 /// Works out what is on a board. Only looks at what it is given, and never asks Jira.
 pub fn build(
     settings: &BoardSettings,

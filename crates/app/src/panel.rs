@@ -1074,7 +1074,7 @@ fn below(place: &Cell<Bounds<Pixels>>) -> Point<Pixels> {
 }
 
 /// A part of the panel below its own heading.
-fn part(title: &'static str, beside: Option<AnyElement>, cx: &App) -> Div {
+pub(crate) fn part(title: &'static str, beside: Option<AnyElement>, cx: &App) -> Div {
     let title = div()
         .id(title)
         .role(Role::Heading)

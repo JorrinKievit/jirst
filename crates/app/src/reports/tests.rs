@@ -24,15 +24,15 @@ use crate::{
     testing::TestApp,
 };
 
-const SPRINT: &str = "customfield_4";
-const POINTS: &str = "customfield_6";
+pub(crate) const SPRINT: &str = "customfield_4";
+pub(crate) const POINTS: &str = "customfield_6";
 
-fn at(text: &str) -> DateTime<Utc> {
+pub(crate) fn at(text: &str) -> DateTime<Utc> {
     format!("2026-{text}:00Z").parse().unwrap()
 }
 
 /// 8 points of work, from 5 to 16 January.
-fn closed() -> Sprint {
+pub(crate) fn closed() -> Sprint {
     Sprint {
         id: 21,
         name: "Sprint 21".into(),
@@ -45,7 +45,7 @@ fn closed() -> Sprint {
     }
 }
 
-fn active() -> Sprint {
+pub(crate) fn active() -> Sprint {
     let now = Utc::now();
     Sprint {
         id: 22,
@@ -59,7 +59,7 @@ fn active() -> Sprint {
     }
 }
 
-fn scrum(sprints: Vec<Sprint>) -> BoardSettings {
+pub(crate) fn scrum(sprints: Vec<Sprint>) -> BoardSettings {
     BoardSettings {
         kind: BoardKind::Scrum,
         estimate: Some(POINTS.into()),
@@ -68,7 +68,7 @@ fn scrum(sprints: Vec<Sprint>) -> BoardSettings {
     }
 }
 
-fn in_jira(sprint: &Sprint) -> Reference {
+pub(crate) fn in_jira(sprint: &Sprint) -> Reference {
     let time = |at: Option<DateTime<Utc>>| at.map(|at| at.to_rfc3339());
     let state = if sprint.active { "active" } else { "closed" };
     let json = json!({"id": sprint.id, "name": sprint.name, "state": state, "goal": sprint.goal,
@@ -83,14 +83,14 @@ fn in_jira(sprint: &Sprint) -> Reference {
 }
 
 /// What changed: when, the field, from and to.
-type Moved<'a> = (DateTime<Utc>, Logged, &'a str, &'a str);
+pub(crate) type Moved<'a> = (DateTime<Utc>, Logged, &'a str, &'a str);
 
 fn points() -> Logged {
     Logged::Estimate(POINTS.into())
 }
 
 /// A work item from 1 January, in these sprints now.
-fn made(
+pub(crate) fn made(
     id: u64,
     status: usize,
     (own, sprints): (Option<f64>, &[u64]),
@@ -118,7 +118,7 @@ fn made(
 
 /// In sprint 21: 1 is done on the 7th, 2 gets half a point more, 3 comes later and is done, and 4
 /// goes. 5 was done before.
-fn work() -> Vec<(WorkItem, Vec<Entry>)> {
+pub(crate) fn work() -> Vec<(WorkItem, Vec<Entry>)> {
     let planned = |to| (at("01-02T09:00"), Logged::Sprint, "", to);
     let done = |day: &str| (at(day), Logged::Status, "0", "2");
     vec![
@@ -159,7 +159,7 @@ fn work() -> Vec<(WorkItem, Vec<Entry>)> {
 }
 
 /// Two work items in the active sprint.
-fn work_now() -> Vec<(WorkItem, Vec<Entry>)> {
+pub(crate) fn work_now() -> Vec<(WorkItem, Vec<Entry>)> {
     let planned = (Utc::now() - TimeDelta::days(6), Logged::Sprint, "", "22");
     let moves = [planned];
     vec![
@@ -217,7 +217,7 @@ fn know(store: &mut Store, work: &[(WorkItem, Vec<Entry>)]) {
 }
 
 /// Board 10 is open, with these closed sprints and this work, and all of its history.
-fn open<'a>(
+pub(crate) fn open<'a>(
     cx: &'a mut TestAppContext,
     settings: BoardSettings,
     closed: &[Sprint],
@@ -250,14 +250,14 @@ fn show(app: &mut TestApp, report: Report) {
     });
 }
 
-fn here(app: &mut TestApp) -> Screen {
+pub(crate) fn here(app: &mut TestApp) -> Screen {
     with(app, |shell, _, _| {
         shell.screens.here.clone().unwrap().screen
     })
 }
 
 /// What a screen reader hears of elements whose id starts like this.
-fn labels(app: &mut TestApp, start: &str) -> Vec<String> {
+pub(crate) fn labels(app: &mut TestApp, start: &str) -> Vec<String> {
     app.window(|window, _| {
         let all = window.elements().into_iter().filter(|it| {
             let last = it.path().last().map(ToString::to_string);
@@ -279,7 +279,7 @@ fn rows(app: &mut TestApp) -> Vec<String> {
     })
 }
 
-fn has_text(app: &mut TestApp, text: &str) -> bool {
+pub(crate) fn has_text(app: &mut TestApp, text: &str) -> bool {
     app.window(|window, _| {
         let all = window.elements();
         all.iter()
@@ -287,7 +287,7 @@ fn has_text(app: &mut TestApp, text: &str) -> bool {
     })
 }
 
-fn in_panel(app: &mut TestApp) -> Option<u64> {
+pub(crate) fn in_panel(app: &mut TestApp) -> Option<u64> {
     with(app, |shell, _, cx| shell.panel.read(cx).item())
 }
 

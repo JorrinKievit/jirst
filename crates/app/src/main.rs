@@ -16,6 +16,7 @@ mod fields;
 mod filter_bar;
 mod filters;
 mod gallery;
+mod insights;
 mod item_picker;
 mod jql_editor;
 mod new_files;

@@ -118,6 +118,7 @@ pub(crate) fn lists(store: &mut Store) {
             vec![
                 kind("10", "Epic", 1),
                 kind("11", "Story", 0),
+                kind("12", "Bug", 0),
                 kind("13", "Sub-task", -1),
             ],
         ),

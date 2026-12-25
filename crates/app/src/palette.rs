@@ -108,6 +108,7 @@ enum Act {
     Settings,
     Sidebar,
     StandUp,
+    Insights,
     FullScreen,
     ExportThese,
     ExportAll,
@@ -116,7 +117,7 @@ enum Act {
 }
 
 impl Act {
-    const ALL: [Act; 12] = [
+    const ALL: [Act; 13] = [
         Act::Create,
         Act::Star,
         Act::Sync,
@@ -124,6 +125,7 @@ impl Act {
         Act::Settings,
         Act::Sidebar,
         Act::StandUp,
+        Act::Insights,
         Act::FullScreen,
         Act::ExportThese,
         Act::ExportAll,
@@ -140,6 +142,7 @@ impl Act {
             Act::Settings => IconName::Settings,
             Act::Sidebar => IconName::PanelLeft,
             Act::StandUp => IconName::Play,
+            Act::Insights => IconName::Lightbulb,
             Act::FullScreen => IconName::Maximize2,
             Act::ExportThese | Act::ExportAll => IconName::Download,
             Act::CreateBoard => IconName::Columns2,
@@ -704,6 +707,7 @@ impl Palette {
                 Act::DeleteBoard => self.places.can_delete_board,
                 Act::Create | Act::Shortcuts | Act::Settings | Act::Sidebar => true,
                 Act::StandUp => self.places.has_standup.is_some(),
+                Act::Insights => self.places.has_insights.is_some(),
                 Act::FullScreen => self.places.is_full.is_some(),
                 Act::ExportThese | Act::ExportAll => self.places.can_export.is_some(),
             };
@@ -718,6 +722,8 @@ impl Palette {
                 Act::Settings => "Personal settings",
                 Act::Sidebar => "Show or hide the sidebar",
                 Act::StandUp => standup_label(self.places.has_standup == Some(true)),
+                Act::Insights if self.places.has_insights == Some(true) => "Hide insights",
+                Act::Insights => "Show insights",
                 Act::FullScreen => full_screen_label(self.places.is_full == Some(true)),
                 Act::ExportThese => "Export to CSV, these columns",
                 Act::ExportAll => "Export to CSV, all fields",
@@ -1172,6 +1178,7 @@ impl Palette {
                 let area = shell.board_area.clone();
                 area.update(cx, |area, cx| area.toggle_standup(window, cx));
             }
+            Act::Insights => shell.toggle_insights(window, cx),
             Act::FullScreen => shell.toggle_full_screen(window, cx),
             Act::ExportThese | Act::ExportAll => {
                 if let Some(all_work) = shell.screens.all_work() {

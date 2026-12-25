@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 
 use super::{
-    About, Measure, Stay, average, length,
+    About, Measure, Missing, Stay, average, length,
     sprint::{candidates, walk},
     stays, velocity,
     work::{Reader, clean},
@@ -41,6 +41,27 @@ pub struct LastSprint {
     pub completed: f64,
     /// What wasn't done at the end.
     pub open: f64,
+}
+
+/// What the insights of a board can't know yet.
+pub fn missing(about: &About, by: &Measure) -> Missing {
+    Reader::new(about, by).missing(Logged::Sprint)
+}
+
+/// The ones of `items` that are in this sprint now. A sub-task is in the one of its parent.
+pub fn in_sprint(about: &About, items: &[u64], sprint: u64) -> Vec<u64> {
+    let (field, sprint) = (
+        about.names.sprint_field().unwrap_or_default(),
+        sprint.to_string(),
+    );
+    let items = items.iter().filter_map(|id| about.index.item(*id));
+    let items = items.filter(|item| {
+        let above = super::work::is_subtask(about, item).then(|| item.parent());
+        let above = above.flatten().and_then(|id| about.index.item(id));
+        let holder = above.unwrap_or(item);
+        holder.items(field).iter().any(|it| *it.id == *sprint)
+    });
+    items.map(|item| item.id).collect()
 }
 
 /// `closed` has the oldest first.
@@ -80,7 +101,7 @@ pub fn commitment(about: &About, sprint: &Sprint, closed: &[Sprint], by: &Measur
     }
 }
 
-/// The one that is used most first.
+/// The one that is used most first. Sub-tasks are part of the work above them.
 pub fn work_types(about: &About, items: &[u64]) -> Vec<(Named, usize)> {
     // By name, because every team-managed space has its own "Task".
     let mut all: HashMap<&str, (Named, usize)> = HashMap::new();
@@ -88,6 +109,9 @@ pub fn work_types(about: &About, items: &[u64]) -> Vec<(Named, usize)> {
         let Some(kind) = item.first("issuetype") else {
             continue;
         };
+        if super::work::is_subtask(about, item) {
+            continue;
+        }
         let known = about.names.work_type(&kind.id);
         let name = known.map_or(&*kind.name, |known| known.name);
         let first = || {
@@ -273,6 +297,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::board::{Answers, BoardView, Filters, Subtasks};
+    use crate::reports::filtered;
     use crate::reports::made::{FLAG, Made, POINTS, a_sprint, at, child, subtask};
 
     fn points() -> Measure {
@@ -371,6 +397,56 @@ mod tests {
     }
 
     #[test]
+    fn sprint_and_filters() {
+        let label = |of: Option<u64>, name: &str| {
+            let mut fields = of.map_or(json!({}), subtask);
+            fields["labels"] = json!([name]);
+            fields
+        };
+        let made = Made::new(&[
+            ("1@12-01T09 sprint=21@12-02T09", label(None, "a")),
+            // The sprint of its parent counts.
+            ("1@12-01T09", label(Some(1), "b")),
+            ("1@12-01T09 sprint=20,21@12-02T09", label(None, "b")),
+            ("1@12-01T09 sprint=20@12-02T09", label(None, "c")),
+            ("1@12-01T09", label(Some(4), "a")),
+        ]);
+        let about = made.about();
+        assert_eq!(in_sprint(&about, &made.items, 21), [1, 2, 3]);
+        assert_eq!(in_sprint(&about, &[2, 4], 21), [2]);
+        let left = |labels: &[&str], subtasks| {
+            let labels = labels.iter().map(|it| Some(it.to_string())).collect();
+            let filters = Filters {
+                labels,
+                // It says which sprint, and not which work.
+                sprints: vec![20],
+                ..Filters::default()
+            };
+            let view = BoardView {
+                filters,
+                subtasks,
+                ..BoardView::default()
+            };
+            let answers = Answers::default();
+            let (index, names) = (&made.index, &made.names);
+            let items = [1, 2, 3, 4, 5, 999];
+            filtered(
+                &items,
+                &made.settings,
+                &view,
+                index,
+                names,
+                &answers,
+                made.now,
+            )
+        };
+        assert_eq!(left(&[], None), [1, 2, 3, 4, 5, 999]);
+        assert_eq!(left(&["a"], None), [1, 2, 4, 5, 999]);
+        assert_eq!(left(&["b"], None), [1, 2, 3, 999]);
+        assert_eq!(left(&["b"], Some(Subtasks::AsCards)), [2, 3, 999]);
+    }
+
+    #[test]
     fn by_category_type_and_time() {
         let mut bug = child(1);
         bug["issuetype"] = json!({"id": SUB, "name": "Bug"});
@@ -408,7 +484,7 @@ mod tests {
             .iter()
             .map(|(it, count)| (&*it.name, *count))
             .collect();
-        assert_eq!(types, [("Story", 4), ("Bug", 1), ("Sub-task", 1)]);
+        assert_eq!(types, [("Story", 4), ("Bug", 1)]);
 
         // "To Do": 23.125, 2 + 20.125 and 23.125 days. "Doing": 1 and 2 days.
         let days = time_in_status(&about, &made.items);
