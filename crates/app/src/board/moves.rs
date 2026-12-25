@@ -467,6 +467,9 @@ impl BoardArea {
         if self.panel.is_some() {
             return self.toggle_panel(window, cx);
         }
+        if self.filter_panel.is_some() {
+            return self.toggle_filters(window, cx);
+        }
         self.select(None, cx);
     }
 }
@@ -500,6 +503,7 @@ mod tests {
             lanes: lanes.collect(),
             options: Default::default(),
             people: Vec::new(),
+            items: Vec::new(),
             notes: Vec::new(),
             hidden_done: 0,
             asks: Vec::new(),

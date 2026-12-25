@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use chrono::Weekday;
 use gpui_kit::{
     AnyElement, App, Context, Entity, Focusable, IntoElement, SharedString, Task, WeakEntity,
     Window,
@@ -20,12 +21,19 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use jirst_core::{board::Filters, facts::Named};
+use jirst_core::{
+    board::Filters,
+    facts::Named,
+    jql::Names,
+    query::{FieldFilter, FilterOn, Found, Test},
+};
 
-use super::{Action, BoardArea, BoardEvent, flip, standup_label};
+use super::{Action, BoardArea, BoardEvent, card::work_type_of, flip, standup_label};
 use crate::{
+    fields::choice::Look,
+    filter_bar::{FilterPanel, Offers, PanelEvent, Setup},
     theme::{ActiveRoles, ring},
-    ui::{chosen, name, person},
+    ui::{Priority, chosen, name, person},
 };
 
 /// More people than this are in a list behind "+7".
@@ -81,7 +89,11 @@ fn is_chosen(filters: &Filters, field: Field, id: &Option<String>) -> bool {
 fn choose(filters: &mut Filters, field: Field, id: Option<String>) {
     let number = id.as_ref().and_then(|id| id.parse::<u64>().ok());
     match (field, id, number) {
-        (Field::Assignee, id, _) => flip(&mut filters.assignees, id),
+        (Field::Assignee, id, _) => {
+            // The panel can say "is not", and a field has one filter.
+            filters.more.retain(|it| it.field != "assignee");
+            flip(&mut filters.assignees, id);
+        }
         (Field::Parent, id, _) => flip(&mut filters.parents, id),
         (Field::Label, id, _) => flip(&mut filters.labels, id),
         (Field::WorkType, Some(name), _) => flip(&mut filters.work_types, name),
@@ -212,7 +224,204 @@ pub fn full_screen_label(is_full: bool) -> &'static str {
     }
 }
 
+impl Offers for WeakEntity<BoardArea> {
+    fn fields(&self, cx: &App) -> Vec<FilterOn> {
+        let Some(area) = self.upgrade() else {
+            return Vec::new();
+        };
+        let names = area.read(cx).names.as_ref();
+        names.map_or(Vec::new(), Names::filter_fields)
+    }
+
+    fn field(&self, id: &str, cx: &App) -> FilterOn {
+        let area = self.upgrade();
+        let names = area.as_ref().and_then(|it| it.read(cx).names.as_ref());
+        names.map_or_else(
+            || Names::default().filter_on(id),
+            |names| names.filter_on(id),
+        )
+    }
+
+    fn options(&self, field: &str, test: Option<&Test>, cx: &App) -> Vec<Found> {
+        let area = self.upgrade();
+        let found = area.as_ref().and_then(|area| {
+            let area = area.read(cx);
+            let open = area.open.as_ref()?;
+            let (index, names) = (area.index.as_ref()?, area.names.as_ref()?);
+            let (board, settings) = (open.board.as_ref()?, open.settings.as_ref()?);
+            Some(board.options_for(field, test, settings, index, names))
+        });
+        found.unwrap_or_default()
+    }
+
+    fn look(&self, field: &str, id: &str, cx: &App) -> Look {
+        let area = self.upgrade();
+        let look = area.as_ref().and_then(|area| {
+            let names = area.read(cx).names.as_ref()?;
+            match field {
+                "issuetype" => Some(Look::WorkType(work_type_of(id, names))),
+                "priority" => {
+                    let level = names.priority_level(id)?;
+                    Some(Look::Priority(*Priority::ALL.get(level)?))
+                }
+                _ => None,
+            }
+        });
+        look.unwrap_or(Look::Plain)
+    }
+
+    fn week_start(&self, cx: &App) -> Weekday {
+        let start = self.upgrade().and_then(|area| {
+            let store = area.read(cx).copy.store.borrow();
+            store.as_ref()?.week_start().ok()?
+        });
+        start.unwrap_or(Weekday::Mon)
+    }
+
+    fn me(&self, cx: &App) -> String {
+        let area = self.upgrade();
+        area.map_or(String::new(), |area| area.read(cx).account_id.clone())
+    }
+}
+
+/// The fields that this bar has a button for, when there is something to choose.
+const OWN: [Field; 5] = [
+    Field::Assignee,
+    Field::Parent,
+    Field::Label,
+    Field::WorkType,
+    Field::Sprint,
+];
+
 impl BoardArea {
+    /// The id of the field that a button is about.
+    fn field_of(&self, field: Field) -> Option<&str> {
+        let settings = self.open.as_ref().and_then(|it| it.settings.as_ref());
+        Some(match field {
+            Field::Assignee => "assignee",
+            Field::Parent => "parent",
+            Field::Label => "labels",
+            Field::WorkType => "issuetype",
+            Field::Sprint if settings?.kind.has_sprints() => self.names.as_ref()?.sprint_field()?,
+            _ => return None,
+        })
+    }
+
+    fn own_fields(&self) -> Vec<String> {
+        let all = OWN.into_iter().filter_map(|it| self.field_of(it));
+        all.map(String::from).collect()
+    }
+
+    fn filter_setup(&self) -> Setup {
+        let store = self.copy.store.borrow();
+        let setup = store
+            .as_ref()
+            .and_then(|it| it.setting(Setup::SETTING).ok()?);
+        Setup::read(setup)
+    }
+
+    pub(super) fn filter(&mut self, filter: FieldFilter, cx: &mut Context<Self>) {
+        let Some((open, names)) = self.open.as_ref().zip(self.names.as_ref()) else {
+            return;
+        };
+        let Some(settings) = &open.settings else {
+            return;
+        };
+        let mut filters = open.view.filters.clone();
+        filters.set(filter, settings, names);
+        self.change_view(|view| view.filters = filters, cx);
+    }
+
+    /// Filters on what someone just typed in the panel, before it goes or shows another board.
+    pub(super) fn end_filters(&mut self, cx: &mut Context<Self>) {
+        let Some((panel, _)) = &self.filter_panel else {
+            return;
+        };
+        for filter in panel.clone().update(cx, |panel, cx| panel.end(cx)) {
+            self.filter(filter, cx);
+        }
+    }
+
+    /// Opens or closes the panel with every field.
+    pub fn toggle_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let by_key = window.last_input_was_keyboard();
+        self.end_filters(cx);
+        if self.filter_panel.take().is_some() {
+            if by_key {
+                self.opens_filters.focus(window, cx);
+            }
+        } else if self.board().is_some() {
+            if self.panel.is_some() {
+                self.toggle_panel(window, cx);
+            }
+            let (offers, setup) = (Rc::new(cx.weak_entity()), self.filter_setup());
+            let panel = cx.new(|cx| FilterPanel::new(offers, setup, cx));
+            let listening =
+                cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
+                    PanelEvent::Changed(filter) => this.filter(filter.clone(), cx),
+                    PanelEvent::Arranged(setup) => this.save_setup(setup, cx),
+                    PanelEvent::ClearAll => this.act(Action::ClearFilters, cx),
+                    PanelEvent::Close => this.toggle_filters(window, cx),
+                });
+            if by_key {
+                panel.read(cx).first.clone().focus(window, cx);
+            }
+            self.filter_panel = Some((panel, listening));
+        }
+        self.followed = None;
+        cx.notify();
+    }
+
+    fn save_setup(&mut self, setup: &Setup, cx: &mut Context<Self>) {
+        let saved = serde_json::to_string(setup).ok().and_then(|json| {
+            let mut store = self.copy.store.borrow_mut();
+            Some(store.as_mut()?.set_setting(Setup::SETTING, &json))
+        });
+        if let Some(Err(error)) = saved {
+            cx.emit(BoardEvent::Say(format!(
+                "Jirst couldn't save the filter panel: {error}"
+            )));
+        }
+        self.followed = None;
+        cx.notify();
+    }
+
+    /// Has the panel and the bar follow the view, wherever a filter was changed.
+    pub(super) fn follow_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_ref().filter(|it| it.board.is_some()) else {
+            self.filter_panel = None;
+            return;
+        };
+        let now = (open.id.clone(), open.view.filters.clone());
+        if self.followed.as_ref() == Some(&now) {
+            return;
+        }
+        let (Some(settings), Some(index), Some(names)) = (&open.settings, &self.index, &self.names)
+        else {
+            return;
+        };
+        let all = now.1.fields(settings, index, names);
+        let is_filtered = open.is_filtered();
+        let more = now.1.more.clone();
+        let (board, own) = (open.id.clone(), self.own_fields());
+        let mut pinned = self.filter_setup().pinned;
+        // Also when this one says something that the button of the bar itself can't.
+        pinned.retain(|id| !own.contains(id));
+        self.followed = Some(now);
+        let panel = self.filter_panel.as_ref().map(|(panel, _)| panel.clone());
+        let bar = self.more_filters.clone();
+        // They ask this one what there is to choose, and it is busy now.
+        window.defer(cx, move |window, cx| {
+            if let Some(panel) = panel {
+                panel.update(cx, |panel, cx| {
+                    panel.go_to(&board, own);
+                    panel.show(all, is_filtered, window, cx);
+                });
+            }
+            bar.update(cx, |bar, cx| bar.show(pinned, more, window, cx));
+        });
+    }
+
     /// All there is to choose from.
     fn choices(&self, field: Field) -> Vec<Choice> {
         let Some((open, board)) = self.open.as_ref().zip(self.board()) else {
@@ -313,6 +522,11 @@ impl BoardArea {
     /// Such as "Label", or "Label: 2" when two are chosen.
     fn list_filter(&self, field: Field, cx: &mut Context<Self>) -> Option<AnyElement> {
         let filters = &self.open.as_ref()?.view.filters;
+        let id = self.field_of(field);
+        if filters.more.iter().any(|it| Some(&*it.field) == id) {
+            // It says something that this list can't, and has a button of its own.
+            return None;
+        }
         let mut all = self.choices(field);
         if field == Field::Custom {
             all.drain(..BUTTONS.min(all.len()));
@@ -467,8 +681,9 @@ impl BoardArea {
             .collect();
         let custom = self.custom_filters(cx);
         let divider = || div().w_px().h_4().mx_1().bg(roles.line);
-        // Without any cards it is in their place.
-        let clear = open.is_filtered() && self.nothing().is_none();
+        // Without any cards it is in their place, and the panel has its own.
+        let is_elsewhere = self.nothing().is_some() || self.filter_panel.is_some();
+        let clear = open.is_filtered() && !is_elsewhere;
         let clear = clear.then(|| self.button(Action::ClearFilters, cx).link());
         // Always takes its room, or the first filter would move the board down.
         let clear = h_flex().w(px(96.)).h_8().justify_end().children(clear);
@@ -487,6 +702,15 @@ impl BoardArea {
                 }))
         });
         let has_panel = self.panel.is_some();
+        let has_filters = self.filter_panel.is_some();
+        let panel = chosen(Button::new("show-filters"), has_filters, cx)
+            .ghost()
+            .track_focus(&self.opens_filters)
+            .toggled(has_filters)
+            .icon(IconName::Funnel)
+            .label("Filter")
+            .tooltip("Filter on any field")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_filters(window, cx)));
         let settings = chosen(Button::new("view-settings"), has_panel, cx)
             .ghost()
             .track_focus(&self.opens_panel)
@@ -506,7 +730,9 @@ impl BoardArea {
             .children(lists)
             .when(!custom.is_empty(), |bar| bar.child(divider()))
             .children(custom)
-            .children(self.list_filter(Field::Custom, cx));
+            .children(self.list_filter(Field::Custom, cx))
+            // Last, because their names grow. The panel has them too.
+            .when(!has_filters, |bar| bar.child(self.more_filters.clone()));
         let bar = h_flex()
             .id("filters")
             .flex_shrink_0()
@@ -517,6 +743,7 @@ impl BoardArea {
             .child(filters)
             .child(clear.flex_shrink_0())
             .children(lanes)
+            .child(panel)
             .child(settings)
             .child(full_screen)
             .child(more)

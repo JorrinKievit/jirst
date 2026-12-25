@@ -410,6 +410,12 @@ impl Names {
         Some((&field.id, Kind::of(&field.id, &field.json)))
     }
 
+    /// Id, name and what Jira says about every field.
+    pub(crate) fn known_fields(&self) -> impl Iterator<Item = (&str, &str, &Json)> {
+        let all = self.fields.all.iter();
+        all.map(|it| (&*it.id, &*it.shown, &it.json))
+    }
+
     /// Everything of this kind that has a list on this site, in Jira's order.
     pub(crate) fn entries(&self, kind: Kind) -> Vec<Entry<'_>> {
         let list = match kind {
@@ -495,7 +501,7 @@ impl Names {
         let clock = Clock {
             now,
             zone: self.zone(),
-            week_start: self.week_start,
+            week_start: self.week_start.or(Some(Weekday::Mon)),
         };
         let at = match value {
             Value::Function { name, args } => clock.function(name, args)?,
@@ -509,7 +515,7 @@ impl Names {
         self.zone.unwrap_or(Tz::UTC)
     }
 
-    pub(crate) fn account_id(&self) -> &str {
+    pub fn account_id(&self) -> &str {
         &self.account_id
     }
 

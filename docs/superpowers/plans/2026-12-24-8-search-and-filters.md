@@ -166,7 +166,7 @@ pub fn write_csv(out: &mut impl Write, items: impl Iterator<Item = WorkItem>, co
 Good to know for the screens:
 
 - `FieldFilter::field` is the id of the field. "The last" and "the next" are only what lies between then and now, so `due <= 7d` alone, which also finds what is overdue, stays in JQL.
-- `matches` looks for the words, and for what is in quotes, as they are typed, and only in texts of up to 255 characters. Jira also finds other forms of a word. So a description on a board isn't found yet.
+- `matches` looks for the words, and for what is in quotes, as they are typed, and only in texts of up to 255 characters. Jira also finds other forms of a word. So a board asks Jira for the words in a long text (B60).
 - `filterable` leaves out fields that Jirst can't compare: groups, several people, teams and choices with a second level.
 
 - [x] **Step 1: Write the failing tests**
@@ -299,9 +299,9 @@ This block builds the bar and the panel, and uses them on the board.
 
 Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-details`, `emil-unslop-design`.
 
-- [ ] **Step 1: Write the failing core tests:** `more_fields_on_a_board` (they combine as the others do, count in `shown`, and an old view without `more` still loads); `options_for_any_field` (only values that some card on the board has, with their number, and "Empty").
+- [x] **Step 1: Write the failing core tests:** `more_fields_on_a_board` (they combine as the others do, count in `shown`, and an old view without `more` still loads); `options_for_any_field` (only values that some card on the board has, with their number, and "Empty").
 
-- [ ] **Step 2: Write the failing screen tests**
+- [x] **Step 2: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -313,7 +313,18 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 | `one_state` | the bar of plan 2 and the panel show the same filters; "Clear all" clears both |
 | `quick_choices` | "Assigned to me", "Due this week" and "Done work items" |
 
-- [ ] **Step 3: Build it. Step 4: Try it on Windows** on boards 7, 10 and 11 and in "All work", with a custom field of each kind. **Commit:** `feat: filter on every field`. Set F072 and F128 to `done`.
+- [x] **Step 3: Build it. Step 4: Try it on Windows** on boards 7, 10 and 11 and in "All work", with a custom field of each kind. **Commit:** `feat: filter on every field`. Set F072 and F128 to `done`.
+
+Done on boards 7, 10 and 11. "All work" isn't there yet, so `types_and_statuses_follow_the_space`, `switch` and F072 come with B58. The same goes for `board_panel` on the backlog, with B48 and B50.
+
+Good to know:
+
+- A screen that filters implements `Offers`: which fields there are, what there is to choose from, and the first day of the week. `FilterBar` and `FilterPanel` only say what someone chose, and the screen keeps the filters.
+- The text field of Basic belongs to the screen, as the search field on the board does.
+- A short text of more than 255 bytes is a long text in the facts, so "Contains" misses it. That takes some 130 Cyrillic characters. Counting characters needs a new layout of the local copy.
+- "Is not" leaves out work items without a value, as in Jira. Choose "Empty" for those.
+- "This week" is `>= startOfWeek() AND <= endOfWeek()`. The test site has weeks from Sunday, so a Sunday can count for next week.
+- Popups inside a popover have to call `GlobalState::register_deferred_popover` while they are open. Without it, a click in them closes the popover.
 
 ---
 

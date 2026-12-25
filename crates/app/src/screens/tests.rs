@@ -243,8 +243,9 @@ fn back_and_forward(cx: &mut TestAppContext) {
     add(&mut app, WITH_ESTIMATE, &[]);
     let top = |app: &mut TestApp| {
         app.window(|window, _| {
-            let card = window.try_find("card-AB-20");
-            card.map(|card| card.bounds().origin.y)
+            let card = window.try_find("card-AB-20")?.bounds().top();
+            // Next to the panel the bar above the board can take another row.
+            Some(card - window.find("board").bounds().top())
         })
     };
     // Somewhere down the board, with a card selected and nothing in the panel.

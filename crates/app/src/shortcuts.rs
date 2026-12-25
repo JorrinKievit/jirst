@@ -45,6 +45,7 @@ actions!(
         Forward,
         ShowPalette,
         Create,
+        ShowFilters,
     ]
 );
 
@@ -297,6 +298,13 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Main,
             keys: &["s b"],
             action: || Box::new(MoveToBottom),
+        },
+        Shortcut {
+            name: "Filter on any field",
+            group: Board,
+            place: Place::Main,
+            keys: &["shift-f"],
+            action: || Box::new(ShowFilters),
         },
         Shortcut {
             name: "More actions for a card",

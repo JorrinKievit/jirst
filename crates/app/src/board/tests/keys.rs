@@ -400,6 +400,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Edit description: E",
         "Move to top: S then T",
         "Move to bottom: S then B",
+        "Filter on any field: Shift+F",
         "More actions for a card: Shift+F10",
     ];
     let editor = crate::editor::SHORTCUTS.len();

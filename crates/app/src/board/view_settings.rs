@@ -172,6 +172,8 @@ impl BoardArea {
                 self.opens_panel.focus(window, cx);
             }
         } else {
+            self.end_filters(cx);
+            self.filter_panel = None;
             self.open_panel(window, cx);
             // The whole board is between the button and the panel.
             if let Some(panel) = &self.panel

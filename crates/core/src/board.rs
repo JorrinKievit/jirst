@@ -2,6 +2,7 @@
 //! cards that follow from those and the local copy.
 
 pub(crate) mod face;
+mod filters;
 pub(crate) mod refresh;
 pub(crate) mod time_in_column;
 
@@ -17,7 +18,8 @@ use serde_json::Value;
 use crate::{
     edits::Transition,
     facts::{Basics, Fact, Facts, Index, Named, time},
-    jql::{Bound, Names, NotLocal, WorkType, parse},
+    jql::{Bound, Names, NotLocal, WorkType, parse, write},
+    query::{Basic, Control, FieldFilter, Test},
 };
 
 use face::Faces;
@@ -246,7 +248,7 @@ impl BoardView {
 }
 
 /// Any value within a field, and all fields together. Empty ones don't filter.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Filters {
     pub text: String,
@@ -262,6 +264,10 @@ pub struct Filters {
     pub sprints: Vec<u64>,
     /// Ids of custom filters. A card has to match them all.
     pub custom: Vec<u64>,
+    /// Other fields, and what the lists above can't say, such as "is not". Never an empty test,
+    /// and never a field that has something in its own list. See [`Filters::set`].
+    #[serde(deserialize_with = "or_default")]
+    pub more: Vec<FieldFilter>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -485,6 +491,8 @@ pub struct Board {
     pub options: FilterOptions,
     /// Everyone with work on it, by name. The filters of this person don't change it.
     pub people: Vec<Workload>,
+    /// The cards and their sub-tasks, without the filters of this person.
+    pub items: Vec<u64>,
     pub notes: Vec<Note>,
     /// How many cards aren't here because they were finished a while ago.
     pub hidden_done: usize,
@@ -911,6 +919,9 @@ pub fn build(
     let (mut cards, hidden_done) = cards(seen, in_parent);
     let options = options(&cards, &view.filters, index);
     let people = people(&cards, names);
+    let items = cards.iter();
+    let items = items.flat_map(|it| it.subtasks.iter().chain([&it.card]));
+    let items = items.map(|it| it.item.id).collect();
     if stories {
         // A story with sub-tasks on the board is the title of their lane.
         let subtasks = cards.iter().filter(|it| it.card.subtask);
@@ -978,6 +989,7 @@ pub fn build(
         lanes,
         options,
         people,
+        items,
         notes,
         hidden_done,
         asks,
@@ -1016,6 +1028,9 @@ struct Reader<'a> {
     /// The chosen sprints that are active.
     chosen_sprints: Vec<String>,
     custom: Vec<Found<'a>>,
+    /// Those that Jirst answers itself, and whether they look at the parent of a sub-task.
+    more: Vec<(&'a FieldFilter, bool)>,
+    now: DateTime<Utc>,
     swimlanes: Swimlanes,
     lane_queries: Vec<(Ref<'a>, Found<'a>)>,
     colours: &'a Colours,
@@ -1040,7 +1055,21 @@ impl<'a> Reader<'a> {
         let filters = &view.filters;
         let custom = settings.custom_filters.iter();
         let custom = custom.filter(|filter| filters.custom.contains(&filter.id));
-        let custom = custom.filter_map(|filter| run(&filter.jql)).collect();
+        let mut custom: Vec<_> = custom.filter_map(|filter| run(&filter.jql)).collect();
+        let mut more = Vec::new();
+        for filter in &filters.more {
+            // Only Jira has what is in a long text.
+            let is_long = names.filter_on(&filter.field).control == Control::LongText;
+            if is_long && matches!(filter.test, Test::Contains(_)) {
+                let basic = Basic {
+                    fields: vec![filter.clone()],
+                    ..Basic::default()
+                };
+                custom.extend(run(&write(&basic.to_query())));
+            } else {
+                more.push((filter, filters::is_of_parent(&filter.field, names)));
+            }
+        }
         let lane_queries = match view.swimlanes {
             Swimlanes::Queries => view.queries.as_slice(),
             _ => &[],
@@ -1107,6 +1136,8 @@ impl<'a> Reader<'a> {
             text: filters.text.trim().to_lowercase(),
             chosen_sprints: chosen_sprints.map(|id| id.to_string()).collect(),
             custom,
+            more,
+            now: queries.now,
             swimlanes: view.swimlanes,
             lane_queries,
             colours: &view.colours,
@@ -1264,6 +1295,10 @@ impl<'a> Reader<'a> {
             && (self.chosen_sprints.is_empty() || sprint())
             && (self.text.is_empty() || text())
             && self.custom.iter().all(|found| found.has(seen.item))
+            && self.more.iter().all(|(filter, of_parent)| {
+                let item = if *of_parent { holder } else { seen.item };
+                filter.matches(item, self.names, self.now)
+            })
     }
 }
 

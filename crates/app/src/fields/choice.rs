@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use crate::{
     edit::{ask, why},
+    shell::thousands,
     theme::ActiveRoles,
     ui::{Priority, WorkType, card_colour, name, person, section},
 };
@@ -57,6 +58,8 @@ pub struct Pick {
     pub id: String,
     pub name: SharedString,
     pub detail: Option<SharedString>,
+    /// How many work items have it.
+    pub count: Option<usize>,
     pub look: Look,
     /// Which heading it's under.
     pub section: usize,
@@ -70,6 +73,7 @@ impl Pick {
             id: id.into(),
             name: name.into(),
             detail: None,
+            count: None,
             look: Look::Plain,
             section: 0,
             value,
@@ -489,13 +493,21 @@ impl ListDelegate for Picks {
         let row = self.row(at)?;
         let text = self.text(row);
         let (look, detail) = match row {
-            Row::Pick(it) => (it.look.draw(Some(&it.name), cx), self.detail(it)),
+            Row::Pick(it) => {
+                // An empty field has no id, and nobody's picture.
+                let who = (!it.id.is_empty()).then_some(&it.name);
+                (it.look.draw(who, cx), self.detail(it))
+            }
             Row::New(_) => {
                 let icon = Icon::new(IconName::Plus).size_3p5();
                 let icon = icon.text_color(cx.roles().text_muted);
                 (Some(icon.into_any_element()), None)
             }
             Row::Nothing(_) => (self.offer.look.draw(None, cx), None),
+        };
+        let count = match row {
+            Row::Pick(it) => it.count,
+            _ => None,
         };
         let line = h_flex()
             .w_full()
@@ -507,6 +519,13 @@ impl ListDelegate for Picks {
             .children(detail.map(|detail| {
                 let detail = div().flex_1().min_w_0().child(name("detail", detail));
                 detail.text_xs().text_color(cx.roles().text_muted)
+            }))
+            .children(count.map(|count| {
+                let count = div()
+                    .ml_auto()
+                    .flex_shrink_0()
+                    .child(thousands(count as u64));
+                count.text_xs().text_color(cx.roles().text_muted)
             }));
         let item = ListItem::new(at).h_8().px_2().rounded(cx.theme().radius);
         let item = item.confirmed(self.is_on(row));

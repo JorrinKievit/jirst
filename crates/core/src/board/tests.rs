@@ -9,6 +9,7 @@ use crate::{
     edits::{Change, Place, StatusRef},
     log::{Entry, Logged},
     model::{RefKind, Reference, WorkItem},
+    query::{Choice, FieldFilter, Test},
     store::{DbKey, Store, TIME_ZONE},
     sync::choose_spaces,
 };
@@ -1664,4 +1665,185 @@ fn found_before_anything_is_left_out() {
     assert_eq!(ids(&s).unwrap_err().part, "membersOf()");
     s.answer("", &[4, 77, 2]);
     assert_eq!(ids(&s).unwrap(), [4, 2, 77]);
+}
+
+fn pick(name: &str, ids: &[&str]) -> Option<Choice> {
+    let ids = ids.iter().map(|id| id.to_string()).collect();
+    Some(Choice {
+        name: name.into(),
+        ids,
+    })
+}
+
+fn on(field: &str, test: Test) -> FieldFilter {
+    let field = field.into();
+    FieldFilter { field, test }
+}
+
+#[test]
+fn more_fields_on_a_board() {
+    let squad = |id: &str| json!({TEAM: {"id": id, "value": format!("Squad {id}")}});
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, and(squad("1"), person("kim"))),
+        item(2, TO_DO, TASK, and(squad("2"), person("sam"))),
+        item(3, DOING, TASK, squad("1")),
+        item(4, DOING, SUBTASK, and(parent(1), person("sam"))),
+        item(
+            5,
+            DONE,
+            TASK,
+            and(parent(8), json!({"duedate": "2026-12-26"})),
+        ),
+        item(6, DONE, SUBTASK, parent(5)),
+        item(8, NOWHERE, EPIC, json!({})),
+    ]);
+    s.view.subtasks = Some(Subtasks::AsCards);
+    assert_eq!(s.cards(), "1 2 | 4 3 | 5 6");
+    let squad = |id| Test::Any(vec![pick("x", &[id])]);
+    s.view.filters.more = vec![on(TEAM, squad("1"))];
+    let board = s.build();
+    assert_eq!(show(&board), "1 | 3 |");
+    let counts = board.columns.iter().map(|it| (it.shown, it.total));
+    assert_eq!(counts.collect::<Vec<_>>(), [(1, 2), (1, 2), (0, 2)]);
+    // Together with the others.
+    s.view.filters.assignees = vec![Some("kim".into())];
+    assert_eq!(s.cards(), "1 |  |");
+
+    let mut only = |test: FieldFilter| {
+        s.view.filters = Filters::default();
+        s.view.filters.more = vec![test];
+        s.cards()
+    };
+    let not = |ids: &[&str]| Test::NoneOf(vec![pick("x", ids)]);
+    // As in JQL, "is not" leaves out what is empty.
+    assert_eq!(only(on("assignee", not(&["kim"]))), "2 | 4 |");
+    // A sub-task is in the epic of its parent.
+    assert_eq!(only(on("parent", Test::NoneOf(vec![None]))), "|  | 5 6");
+    assert_eq!(only(on("statusCategory", squad("4"))), "| 4 3 |");
+    // 24 December 2026 is a Thursday.
+    assert_eq!(only(on("duedate", Test::ThisWeek)), "|  | 5");
+
+    // One from before this list, and one with something in it that this version doesn't know.
+    let old = json!({"filters": {"text": "a"}});
+    let odd = json!({"filters": {"text": "a", "more": [{"field": "x", "test": "Odd"}]}});
+    for json in [old, odd] {
+        let view: BoardView = serde_json::from_value(json).unwrap();
+        assert!(view.filters.text == "a" && view.filters.more.is_empty());
+    }
+}
+
+#[test]
+fn jira_looks_in_long_texts() {
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, json!({})),
+        item(2, TO_DO, TASK, json!({})),
+    ]);
+    let field = json!({"id": "description", "name": "Description", "clauseNames": ["description"]});
+    s.store
+        .save_references(&[Reference {
+            kind: RefKind::Field,
+            id: "description".into(),
+            name: "Description".into(),
+            json: field,
+        }])
+        .unwrap();
+    s.names = Names::load(&s.store, "me").unwrap();
+    s.view.filters.more = vec![on("description", Test::Contains("late boat".into()))];
+    let jql = "description ~ \"late boat\"";
+    assert_eq!(s.build().asks, [jql]);
+    assert_eq!(s.cards(), "1 2 |  |");
+    s.answer(jql, &[2]);
+    assert_eq!(s.cards(), "2 |  |");
+}
+
+#[test]
+fn options_for_any_field() {
+    let squad = |id: &str| json!({TEAM: {"id": id, "value": format!("Squad {id}")}});
+    let mut s = setup(vec![
+        item(
+            1,
+            TO_DO,
+            TASK,
+            and(squad("2"), json!({"labels": ["b", "a"]})),
+        ),
+        item(2, DOING, TASK, and(squad("1"), json!({"labels": ["a"]}))),
+        item(3, DOING, TASK, and(squad("1"), parent(8))),
+        item(4, DONE, SUBTASK, parent(3)),
+        item(5, NOWHERE, TASK, squad("3")),
+        item(8, NOWHERE, EPIC, json!({"summary": "Harbour"})),
+    ]);
+    // Filters don't make the lists shorter.
+    s.view.filters.text = "nothing has this".into();
+    let list = |s: &Setup, field: &str, chosen: Option<&Test>| {
+        let all = s
+            .build()
+            .options_for(field, chosen, &s.settings, &s.index, &s.names);
+        let all = all.iter().map(|it| {
+            let name = it.choice.as_ref().map_or("Empty", |it| &it.name);
+            format!("{name} {}", it.count)
+        });
+        all.collect::<Vec<_>>().join(", ")
+    };
+    assert_eq!(list(&s, TEAM, None), "Squad 1 2, Squad 2 1, Empty 1");
+    assert_eq!(list(&s, "status", None), "To Do 1, In Progress 2, Done 1");
+    assert_eq!(list(&s, "labels", None), "a 2, b 1, Empty 2");
+    assert_eq!(list(&s, "parent", None), "Harbour 2, Empty 2");
+    // What is chosen stays, or nobody could take it away.
+    let gone = Test::NoneOf(vec![pick("Squad 9", &["9"]), pick("x", &["1"])]);
+    let all = "Squad 1 2, Squad 2 1, Squad 9 0, Empty 1";
+    assert_eq!(list(&s, TEAM, Some(&gone)), all);
+
+    // Cards in a sprint can have been in others.
+    let sprint = |id: u64| json!({"id": id, "name": format!("Sprint {id}"), "state": "active", "boardId": 3});
+    let mut s = setup(vec![item(
+        1,
+        TO_DO,
+        TASK,
+        json!({SPRINT: [sprint(6), sprint(7)]}),
+    )]);
+    s.settings.kind = BoardKind::Scrum;
+    s.sprints(&[7]);
+    assert_eq!(list(&s, SPRINT, None), "Sprint 7 1");
+}
+
+#[test]
+fn one_list_of_filters() {
+    let s = setup(vec![item(1, TO_DO, TASK, and(person("kim"), parent(8)))]);
+    let mut filters = Filters::default();
+    let mut set = |field: &str, test: Test| filters.set(on(field, test), &s.settings, &s.names);
+    let kim = || vec![pick("Person kim", &["kim"]), None];
+    let task = || vec![pick("Task", &["11"])];
+    set("assignee", Test::Any(kim()));
+    set("issuetype", Test::Any(task()));
+    set(TEAM, Test::Any(vec![None]));
+    set("labels", Test::NoneOf(vec![pick("a", &["a"])]));
+    assert!(filters.assignees == [Some("kim".into()), None] && filters.work_types == ["Task"]);
+    assert!(filters.more.len() == 2 && filters.labels.is_empty());
+    let all = [
+        on("assignee", Test::Any(kim())),
+        on("issuetype", Test::Any(task())),
+        on(TEAM, Test::Any(vec![None])),
+        on("labels", Test::NoneOf(vec![pick("a", &["a"])])),
+    ];
+    assert!(filters.fields(&s.settings, &s.index, &s.names) == all);
+
+    // Each field has one filter, and an empty one is none.
+    let mut set = |field: &str, test: Test| filters.set(on(field, test), &s.settings, &s.names);
+    set("assignee", Test::NoneOf(kim()));
+    set("labels", Test::Any(vec![pick("a", &["a"])]));
+    set(TEAM, Test::Any(vec![]));
+    set("issuetype", Test::NoneOf(vec![]));
+    assert!(filters.assignees.is_empty() && filters.labels == [Some("a".into())]);
+    assert!(filters.more == [on("assignee", Test::NoneOf(kim()))]);
+    set_and_clear(&mut filters, &s);
+    assert!(filters == Filters::default());
+}
+
+fn set_and_clear(filters: &mut Filters, s: &Setup) {
+    let me = Test::Any(vec![pick("Current user", &["currentUser()"])]);
+    filters.set(on("assignee", me), &s.settings, &s.names);
+    assert!(filters.assignees == [Some("me".into())] && filters.more.is_empty());
+    for field in ["assignee", "labels"] {
+        filters.set(on(field, Test::Any(vec![])), &s.settings, &s.names);
+    }
 }

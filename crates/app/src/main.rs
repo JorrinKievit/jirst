@@ -8,6 +8,7 @@ mod create;
 mod edit;
 mod editor;
 mod fields;
+mod filter_bar;
 mod gallery;
 mod item_picker;
 mod jql_editor;

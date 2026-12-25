@@ -52,7 +52,7 @@ use crate::{
         self, Assign, AssignToMe, Back, CardMenu, Close, Comment, Create, EditDescription,
         EditLabels, FirstRow, Forward, LastRow, MoveToBottom, MoveToTop, NextCard, NextColumn,
         OpenCard, OpenRow, PreviousCard, PreviousColumn, RowDown, RowUp, SIDEBAR, SelectNext,
-        SelectPrevious, ShowPalette, ShowShortcuts, StarBoard, ToggleSidebar,
+        SelectPrevious, ShowFilters, ShowPalette, ShowShortcuts, StarBoard, ToggleSidebar,
     },
     theme::{ActiveRoles, Appearance, ring},
     ui::{LONG_NAME, chosen, person, section},
@@ -1716,6 +1716,10 @@ impl Render for Shell {
                 if let Some(item) = this.selected_item(window, cx) {
                     this.open_card_menu(item, window, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ShowFilters, window, cx| {
+                this.board_area
+                    .update(cx, |area, cx| area.toggle_filters(window, cx));
             }))
             .on_action(cx.listener(|this, _: &MoveToTop, _, cx| this.rank(End::Top, cx)))
             .on_action(cx.listener(|this, _: &MoveToBottom, _, cx| this.rank(End::Bottom, cx)))

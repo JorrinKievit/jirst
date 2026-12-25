@@ -1,7 +1,7 @@
 //! One editor per kind of field. The panel opens one in the place of a value, and a form such as
 //! the create dialog shows all of them at once.
 
-mod choice;
+pub(crate) mod choice;
 mod date;
 mod help;
 mod people;
@@ -18,7 +18,7 @@ use gpui_kit::{
     IntoElement, KeyBinding, Pixels, Render, Role, SharedString, Subscription, Window, actions,
     anchored,
     assets::IconName,
-    base::{POPUP_PRIORITY, TestSupportExt},
+    base::{DeferredPopover, GlobalState, POPUP_PRIORITY, TestSupportExt},
     component::{
         ElementExt, Icon, Sizable, ThemeStyled, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
@@ -111,6 +111,8 @@ pub struct Help {
     pub work_types: HashMap<String, WorkType>,
     pub time: WorkTime,
     pub week_start: Weekday,
+    /// It says what to look for, and nothing is saved.
+    pub is_filter: bool,
     pub dates: DateStyle,
     pub pictures: Rc<Around>,
 }
@@ -129,6 +131,7 @@ impl Default for Help {
             work_types: HashMap::new(),
             time: WorkTime::default(),
             week_start: Weekday::Mon,
+            is_filter: false,
             dates: DateStyle::of_system(),
             pictures: Rc::default(),
         }
@@ -230,6 +233,9 @@ pub struct FieldEditor {
     button: FocusHandle,
     at: Rc<Cell<Bounds<Pixels>>>,
     popup_at: Rc<Cell<Bounds<Pixels>>>,
+    /// While the calendar is open. A popover around this field then knows that a click in it isn't
+    /// a click outside.
+    nested: Option<DeferredPopover>,
     /// It said that it is done.
     is_done: bool,
     _listening: Vec<Subscription>,
@@ -641,6 +647,7 @@ impl FieldEditor {
             button: cx.focus_handle(),
             at: Rc::default(),
             popup_at: Rc::default(),
+            nested: None,
             is_done: false,
             _listening: listening,
             place,
@@ -820,6 +827,7 @@ impl FieldEditor {
         });
         if !self.place.in_panel {
             *is_open = false;
+            self.nested = None;
         }
         self.changed(cx);
         // With a time, that is what comes next.
@@ -858,6 +866,7 @@ impl FieldEditor {
             }
             Control::Day { is_open, input, .. } if *is_open => {
                 *is_open = false;
+                self.nested = None;
                 if left != Left::Elsewhere {
                     input.focus_handle(cx).focus(window, cx);
                 }
@@ -1011,6 +1020,7 @@ impl FieldEditor {
         } = &mut self.control
         {
             *is_open = true;
+            self.nested = Some(GlobalState::register_deferred_popover(cx));
             calendar.read(cx).focus_handle.clone().focus(window, cx);
             cx.notify();
         }
@@ -1228,7 +1238,7 @@ fn without(all: &[Pick], others: &[Pick]) -> Vec<Value> {
     all.map(|it| it.value.clone()).collect()
 }
 
-fn sentence(text: SharedString, role: Role, colour: Hsla) -> AnyElement {
+pub(crate) fn sentence(text: SharedString, role: Role, colour: Hsla) -> AnyElement {
     div()
         .id("below")
         .role(role)
@@ -1444,7 +1454,11 @@ impl FieldEditor {
                 if meaning == text.trim() {
                     return None;
                 }
-                let meaning = format!("Saves as {meaning}");
+                let says = match self.place.help.is_filter {
+                    true => "Means",
+                    false => "Saves as",
+                };
+                let meaning = format!("{says} {meaning}");
                 (meaning.into(), cx.roles().text_muted, Role::Note)
             }
             _ => return None,

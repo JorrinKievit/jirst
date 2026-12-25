@@ -64,6 +64,8 @@ pub enum Test {
         amount: u32,
         unit: char,
     },
+    /// From the first to the last day of this week, whenever that is.
+    ThisWeek,
     /// With both numbers in it.
     Numbers {
         least: Option<f64>,
@@ -71,26 +73,40 @@ pub enum Test {
     },
 }
 
+impl Test {
+    /// Whether everything passes, because nothing is filled in.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Test::Any(choices) | Test::NoneOf(choices) => choices.is_empty(),
+            Test::Contains(words) => words.trim().is_empty(),
+            Test::Dates { from, to } => from.is_none() && to.is_none(),
+            Test::Numbers { least, most } => least.is_none() && most.is_none(),
+            Test::Last { .. } | Test::Next { .. } | Test::ThisWeek => false,
+        }
+    }
+}
+
 /// These are never in the future, so "the last week" has only a start.
 const IN_THE_PAST: [&str; 3] = ["created", "updated", "resolutiondate"];
 
 /// Every field that Basic and the filter panel can offer.
 pub fn filterable(fields: &[Reference]) -> Vec<Reference> {
-    let wanted = |field: &&Reference| {
-        // The status took the place of this one.
-        let old = field.json["schema"]["custom"] == "com.pyxis.greenhopper.jira:gh-epic-status";
-        let kind = Kind::of(&field.id, &field.json);
-        let listed = !matches!(
-            kind,
-            None | Some(Kind::Key | Kind::Level | Kind::Rank | Kind::Filter | Kind::ParentEpic)
-        );
-        !old && field.json["searchable"] != false && (listed || is_text(&field.id, &field.json))
-    };
-    fields.iter().filter(wanted).cloned().collect()
+    let wanted = fields.iter().filter(|it| is_filterable(&it.id, &it.json));
+    wanted.cloned().collect()
+}
+
+pub(crate) fn is_filterable(id: &str, json: &Json) -> bool {
+    // The status took the place of this one.
+    let old = json["schema"]["custom"] == "com.pyxis.greenhopper.jira:gh-epic-status";
+    let listed = !matches!(
+        Kind::of(id, json),
+        None | Some(Kind::Key | Kind::Level | Kind::Rank | Kind::Filter | Kind::ParentEpic)
+    );
+    !old && json["searchable"] != false && (listed || is_text(id, json))
 }
 
 /// Whether Jira looks for words in this field.
-fn is_text(id: &str, json: &Json) -> bool {
+pub(crate) fn is_text(id: &str, json: &Json) -> bool {
     let custom = json["schema"]["custom"].as_str().unwrap_or_default();
     let custom = custom.rsplit(':').next().unwrap_or_default();
     matches!(id, "summary" | "description" | "environment")
@@ -219,6 +235,8 @@ enum Edge {
     /// So much before now, or after it.
     Away(u32, char),
     Now,
+    /// The start or the end of this week.
+    Week,
     Number(f64),
 }
 
@@ -252,6 +270,7 @@ fn combine(field: &str, all: Vec<Read>) -> Option<Test> {
             Test::Last { amount, unit }
         }
         (Some(Edge::Now), Some(Edge::Away(amount, unit))) => Test::Next { amount, unit },
+        (Some(Edge::Week), Some(Edge::Week)) => Test::ThisWeek,
         (from, to) => match (day(from), day(to)) {
             (Some(from), Some(to)) => Test::Dates { from, to },
             _ => Test::Numbers {
@@ -262,9 +281,9 @@ fn combine(field: &str, all: Vec<Read>) -> Option<Test> {
     })
 }
 
-struct Reader<'a> {
-    names: &'a Names,
-    index: &'a Index,
+pub(crate) struct Reader<'a> {
+    pub names: &'a Names,
+    pub index: &'a Index,
 }
 
 impl Reader<'_> {
@@ -341,10 +360,15 @@ impl Reader<'_> {
         if ids.iter().flatten().any(|id| odd(id) || !is_sure(id)) {
             return None;
         }
+        Some(self.named(field, kind, &ids))
+    }
+
+    /// One choice for every id, or for several statuses, work types or priorities with one name.
+    pub fn named(&self, field: &str, kind: Kind, ids: &[Option<Arc<str>>]) -> Vec<Option<Choice>> {
         let entries = self.names.entries(kind);
         let mut done: HashSet<Arc<str>> = HashSet::new();
         let mut choices = Vec::new();
-        for id in &ids {
+        for id in ids {
             let Some(id) = id else {
                 choices.push(None);
                 continue;
@@ -363,7 +387,7 @@ impl Reader<'_> {
             };
             let same = entries.iter().filter(|it| it.name == entry.name);
             let same: Vec<Arc<str>> = same.map(|it| it.id.into()).collect();
-            let one_for_all = matches!(kind, Kind::Status | Kind::WorkType | Kind::Priority);
+            let one_for_all = is_one_for_all(kind);
             let all_there = same.iter().all(|id| ids.contains(&Some(id.clone())));
             choices.push(Some(if same.len() == 1 || (one_for_all && all_there) {
                 done.extend(same.iter().cloned());
@@ -378,7 +402,7 @@ impl Reader<'_> {
                 }
             }));
         }
-        Some(choices)
+        choices
     }
 
     /// `None` in the list is an empty field.
@@ -436,6 +460,11 @@ pub(crate) fn told_apart(entry: &Entry, entries: &[Entry]) -> String {
     format!("{} ({which})", entry.name)
 }
 
+/// Whether every space can have its own one with the same name, which people see as one thing.
+pub(super) fn is_one_for_all(kind: Kind) -> bool {
+    matches!(kind, Kind::Status | Kind::WorkType | Kind::Priority)
+}
+
 fn choice_test(not: bool, choices: Vec<Option<Choice>>) -> Test {
     match not {
         true => Test::NoneOf(choices),
@@ -469,6 +498,8 @@ fn period(whole_days: bool, op: Op, value: &Value) -> Option<Read> {
     if let Value::Function { name, args } = value {
         return match (&*name.to_ascii_lowercase(), args.as_slice()) {
             ("now", []) => away(Edge::Now),
+            ("startofweek", []) if from => away(Edge::Week),
+            ("endofweek", []) if !from => away(Edge::Week),
             ("startofday", [arg]) if from => {
                 let (amount, unit) = distance(arg.strip_prefix('-')?, "My")?;
                 away(Edge::Away(amount, unit))
@@ -524,9 +555,10 @@ fn away(back: bool, amount: u32, unit: char) -> Value {
     }
 }
 
-fn now() -> Value {
+/// A function without arguments, such as `now()`.
+fn function(name: &str) -> Value {
     Value::Function {
-        name: "now".into(),
+        name: name.into(),
         args: Vec::new(),
     }
 }
@@ -562,12 +594,16 @@ impl FieldFilter {
                 let until = !IN_THE_PAST.contains(&&*self.field);
                 two(
                     Some(term(field, Op::AtLeast, away(true, *amount, *unit))),
-                    until.then(|| term(field, Op::AtMost, now())),
+                    until.then(|| term(field, Op::AtMost, function("now"))),
                 )
             }
             Test::Next { amount, unit } => two(
-                Some(term(field, Op::AtLeast, now())),
+                Some(term(field, Op::AtLeast, function("now"))),
                 Some(term(field, Op::AtMost, away(false, *amount, *unit))),
+            ),
+            Test::ThisWeek => two(
+                Some(term(field, Op::AtLeast, function("startOfWeek"))),
+                Some(term(field, Op::AtMost, function("endOfWeek"))),
             ),
             Test::Numbers { least, most } => {
                 let number = |number: f64| Value::Word(number.to_string());
@@ -600,10 +636,14 @@ impl FieldFilter {
                 let words = pieces_of(&words);
                 match fact {
                     _ if words.is_empty() => true,
-                    // ponytail: longer texts aren't in the facts. Read them from the store when
-                    // a board has to filter on a description.
+                    // Longer texts aren't in the facts, so a board asks Jira about those.
                     Some(Fact::Text(text)) => {
                         let text = text.to_lowercase();
+                        words.iter().all(|words| text.contains(words))
+                    }
+                    // A text of only a date.
+                    Some(Fact::Date(day)) => {
+                        let text = day.to_string();
                         words.iter().all(|words| text.contains(words))
                     }
                     _ => false,
@@ -630,6 +670,11 @@ impl FieldFilter {
                 let end = names.moment(&away(false, *amount, *unit), now);
                 let start = (now, now.with_timezone(&names.zone()).date_naive());
                 end.is_some_and(|end| within(fact, names, start, Some(end.0)))
+            }
+            Test::ThisWeek => {
+                let edge = |name| names.moment(&function(name), now);
+                let week = edge("startOfWeek").zip(edge("endOfWeek"));
+                week.is_some_and(|(start, end)| within(fact, names, start, Some(end.0)))
             }
             Test::Numbers {
                 least: None,
@@ -915,6 +960,7 @@ mod tests {
                 all.push(filter(field, Test::Last { amount, unit }));
                 all.push(filter(field, Test::Next { amount, unit }));
             }
+            all.push(filter(field, Test::ThisWeek));
             all.push(filter(field, Test::Any(vec![None])));
         }
         for (least, most) in [
@@ -1188,6 +1234,11 @@ mod tests {
         assert!(found("\"9 things*\"") == 1);
         assert!(found("\"things 9\"") == 0 && found("9 nonsense") == 0);
         assert!(found("9 things\"") == 1);
+
+        // A text field can have only a date in it, and the facts have that as a date.
+        let one = filter("duedate", Test::Contains("20 -".into()));
+        let mut all = site.index.iter();
+        assert!(all.any(|item| one.matches(item, &site.names, site.now)));
     }
 
     #[test]

@@ -43,6 +43,7 @@ use crate::{
     assets::LOGO,
     board::card::{Card, CardContent, CardState, Subtask},
     editor,
+    filter_bar::sample::SampleFilters,
     jql_editor::{JqlEditor, sample},
     panel::rich_text::{Around, Open, Picture, RichText},
     sample::{PEOPLE, SampleBoard},
@@ -69,11 +70,12 @@ enum Page {
     Editor,
     Jql,
     Fields,
+    Filters,
     Charts,
     Board,
 }
 
-const PAGES: [(Page, &str); 10] = [
+const PAGES: [(Page, &str); 11] = [
     (Page::Colors, "Colours"),
     (Page::Type, "Type"),
     (Page::Shape, "Shape, motion and icons"),
@@ -82,6 +84,7 @@ const PAGES: [(Page, &str); 10] = [
     (Page::Editor, "Editor"),
     (Page::Jql, "JQL editor"),
     (Page::Fields, "Fields"),
+    (Page::Filters, "Filters"),
     (Page::Charts, "Charts"),
     (Page::Board, "Board"),
 ];
@@ -106,6 +109,7 @@ pub struct Gallery {
     opened: Entity<SharedString>,
     fields: Entity<SampleFields>,
     items: Entity<ItemTable>,
+    filters: Entity<SampleFilters>,
     charts: Entity<SampleCharts>,
     empty_input: Entity<InputState>,
     filled_input: Entity<InputState>,
@@ -186,6 +190,7 @@ impl Gallery {
             }),
             fields: cx.new(|cx| SampleFields::new(window, cx)),
             items: items(window, cx),
+            filters: cx.new(|cx| SampleFilters::new(window, cx)),
             charts: cx.new(SampleCharts::new),
             checked: true,
             tab: 1,
@@ -1019,6 +1024,7 @@ impl Render for Gallery {
                 div().size_full().p_6().child(editor).into_any_element()
             }
             Page::Fields => self.fields.clone().into_any_element(),
+            Page::Filters => self.filters.clone().into_any_element(),
             Page::Charts => self.charts.clone().into_any_element(),
             page => {
                 let content = match page {

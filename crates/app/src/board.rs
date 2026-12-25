@@ -62,6 +62,7 @@ use jirst_core::{
 };
 
 use crate::{
+    filter_bar::{FilterBar, FilterChanged, FilterPanel},
     shell::{LocalCopy, ago, thousands},
     shortcuts::CARDS,
     theme::ActiveRoles,
@@ -373,6 +374,13 @@ pub struct BoardArea {
     panel: Option<view_settings::Panel>,
     /// The focus of the button that opens it.
     opens_panel: FocusHandle,
+    /// While "Filter" is open. Only one of the two panels is.
+    filter_panel: Option<(Entity<FilterPanel>, Subscription)>,
+    opens_filters: FocusHandle,
+    /// The filters on fields that the bar has no button of its own for.
+    more_filters: Entity<FilterBar>,
+    /// The board and filters that those two show.
+    followed: Option<(String, Filters)>,
     /// The keyboard is on the board. The cards aren't tab stops of their own.
     pub focus: FocusHandle,
     /// In the last frame. GPUI also calls `on_focus` when someone comes back to the window.
@@ -396,6 +404,7 @@ pub struct BoardArea {
     _reading: Task<()>,
     _ticking: Task<()>,
     _typing: Subscription,
+    _filtering: Subscription,
 }
 
 impl EventEmitter<BoardEvent> for BoardArea {}
@@ -429,6 +438,12 @@ impl BoardArea {
                 this.put_down(window, cx);
             }
         });
+        let offers = Rc::new(cx.weak_entity());
+        let opens_filters = cx.focus_handle();
+        let more_filters = cx.new(|_| FilterBar::new(offers, false, opens_filters.clone()));
+        let filtering = cx.subscribe(&more_filters, |this, _, FilterChanged(filter), cx| {
+            this.filter(filter.clone(), cx);
+        });
         let focus = cx.focus_handle();
         let standup_choices = standup::Choices::load(&copy);
         let copied = copy.store.borrow().as_ref().map(is_copied);
@@ -457,6 +472,10 @@ impl BoardArea {
             menu: None,
             panel: None,
             opens_panel: cx.focus_handle(),
+            filter_panel: None,
+            opens_filters,
+            more_filters,
+            followed: None,
             focus,
             had_focus: false,
             has_ring: false,
@@ -472,6 +491,7 @@ impl BoardArea {
             _reading: Task::ready(()),
             _ticking: ticking,
             _typing: typing,
+            _filtering: filtering,
         };
         area.read_index(cx);
         area
@@ -557,6 +577,12 @@ impl BoardArea {
     fn put_away(&mut self, cx: &mut Context<Self>) -> bool {
         self.save_queries(cx);
         self.menu = None;
+        // For this board, and not for the next one.
+        self.end_filters(cx);
+        let typed = self.more_filters.update(cx, |bar, cx| bar.close(cx));
+        if let Some(filter) = typed {
+            self.filter(filter, cx);
+        }
         self.let_go();
         let creating = mem::take(&mut self.creating);
         let Some(mut open) = self.open.take() else {
@@ -936,6 +962,7 @@ impl BoardArea {
             if self.names_are_stale {
                 self.names = Some(Names::load(store, &self.account_id)?);
                 self.words = store.jql_words()?;
+                self.followed = None;
                 self.names_are_stale = false;
             }
         }
@@ -1679,6 +1706,7 @@ impl Render for BoardArea {
             });
         }
         self.follow_view(window, cx);
+        self.follow_filters(window, cx);
         let nothing = self.nothing();
         let is_filtered = self.is_filtered();
         let has_bar = nothing.is_none() || is_filtered;
@@ -1762,7 +1790,8 @@ impl Render for BoardArea {
                     .items_stretch()
                     .children(self.standup(cx))
                     .child(body)
-                    .children(self.view_settings(cx)),
+                    .children(self.view_settings(cx))
+                    .children(self.filter_panel.as_ref().map(|(panel, _)| panel.clone())),
             )
             .children(self.note_lines(cx))
     }

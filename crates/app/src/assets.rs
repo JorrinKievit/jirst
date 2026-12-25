@@ -57,6 +57,7 @@ icon_assets!(
         Pause,
         Pencil,
         Pilcrow,
+        Pin,
         Play,
         Puzzle,
         Settings2,
