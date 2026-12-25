@@ -42,7 +42,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B30 | 2 | Pending edits for links, time and people: task 1 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F045, F046, F048-F051 | B45 | done | base B45 (merged) |
 | B31 | 2 | Attachments: task 4 of the same plan. Skills are listed there | F043, F131 | B29, B42, B43 | todo | |
 | B32 | 2 | Links, child items and parent: task 5 of the same plan. Skills are listed there | F045-F047 | B28, B29, B30 | busy | base B29 |
-| B33 | 2 | Activity and logged time: task 6 of the same plan. Skills are listed there | F048, F049, F129, F135, F136 | B28, B30, B42 | todo | |
+| B33 | 2 | Activity and logged time: task 6 of the same plan. Skills are listed there | F048, F049, F129, F135, F136 | B28, B30, B42 | busy | base B42 |
 | B34 | 2 | Watch, vote, share and development: task 7 of the same plan. Skills are listed there | F050, F051, F062 | B28, B30, B71 | todo | |
 | B35 | 2 | Clone, move, archive and delete: task 8 of the same plan. Skills are listed there | F052-F055 | B28, B29, B30, B43, B44 | todo | |
 | B36 | 2 | Arrange fields and personal settings: task 9 of the same plan. Skills are listed there | F013, F061 | B28, B30 | done | base B28 (merged) |
