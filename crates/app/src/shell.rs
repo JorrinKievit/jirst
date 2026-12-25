@@ -55,6 +55,7 @@ use crate::{
     create::{CreateForm, Start, dock},
     create_board,
     edit::Editing,
+    editor::templates,
     filters,
     insights::{Insights, InsightsEvent},
     new_files,
@@ -481,6 +482,7 @@ impl Shell {
         };
         Avatars::start(copy.clone(), pictures, cx);
         new_files::init(copy.clone(), session.clone(), questions.clone(), cx);
+        templates::init(copy.clone(), cx);
         let board_area =
             cx.new(|cx| BoardArea::new(&session, copy.clone(), questions.clone(), window, cx));
         let watching = cx.subscribe_in(&board_area, window, |this, _, event, window, cx| {

@@ -67,12 +67,13 @@ use jirst_core::{
     ask::{Questions, Threads},
     details,
     duration::WorkTime,
-    edits::{Person, WebLink, open_sprint},
+    edits::{Person, WebLink, is_new, open_sprint},
     facts, files,
     forms::May,
     model::{RefKind, Reference, WorkItem},
     search::{self, Part, Typed},
     session::Session,
+    site::SiteUrl,
     store::{StoreError, Viewed},
     sync::SyncEvent,
 };
@@ -104,7 +105,7 @@ use history::{Asked, History};
 use links::Linked;
 use pictures::{Pictures, Unnamed};
 use pins::{Dragged, Pins};
-use rich_text::{Around, RichText};
+use rich_text::{Around, RichText, Source};
 use tables::{Over, Tables};
 use worklog::Entry;
 
@@ -186,6 +187,37 @@ struct Content {
     closed: Option<Closed>,
     /// When Jira said what someone can change, if it did.
     form_at: Option<DateTime<Utc>>,
+}
+
+/// Where the synced blocks in a text come from, each looked up once until something changes.
+#[derive(Clone)]
+struct Sources {
+    copy: LocalCopy,
+    site: SiteUrl,
+    known: Rc<RefCell<HashMap<String, Option<Rc<Source>>>>>,
+}
+
+impl Sources {
+    fn of(&self, id: &str) -> Option<Rc<Source>> {
+        if let Some(known) = self.known.borrow().get(id) {
+            return known.clone();
+        }
+        let find = || {
+            let store = self.copy.store.borrow();
+            let store = store.as_ref()?;
+            let (item, document) = store.synced_block(id).ok()??;
+            let key = store.key_of(item).ok()??;
+            Some(Rc::new(Source {
+                url: (!is_new(item)).then(|| browse_url(&self.site, &key)),
+                key: shown_key(&key),
+                blocks: adf::read(&document).into(),
+                document,
+            }))
+        };
+        let found = find();
+        self.known.borrow_mut().insert(id.into(), found.clone());
+        found
+    }
 }
 
 /// The work item in the panel.
@@ -276,6 +308,7 @@ impl Open {
 
 pub struct Panel {
     copy: LocalCopy,
+    sources: Sources,
     session: Session,
     /// It has the facts of all work items, which the lists here show.
     board_area: Entity<BoardArea>,
@@ -396,6 +429,11 @@ impl Panel {
                 false => cx.notify(),
             }
         });
+        let sources = Sources {
+            copy: copy.clone(),
+            site: session.credentials.site.clone(),
+            known: Rc::default(),
+        };
         Panel {
             session,
             shell,
@@ -436,7 +474,16 @@ impl Panel {
             opened: None,
             _following: following,
             board_area,
+            sources,
             copy,
+        }
+    }
+
+    /// Any work item can have the source of a synced block that shows here.
+    fn look_up_again(&self, cx: &mut Context<Self>) {
+        let was = std::mem::take(&mut *self.sources.known.borrow_mut());
+        if !was.is_empty() {
+            cx.notify();
         }
     }
 
@@ -533,12 +580,16 @@ impl Panel {
         scroll.set_offset(view.scroll);
         let (looking, behind) = (pictures.clone(), pictures.clone());
         let panel = cx.weak_entity();
+        self.sources.known.borrow_mut().clear();
+        let sources = self.sources.clone();
         let around = Around {
             picture: Box::new(move |media, _| looking.borrow().of(media)),
             open: Rc::new(move |to, window, cx| {
                 let _ = panel.update(cx, |panel, cx| panel.follow(to, window, cx));
             }),
             attachment: Box::new(move |id| behind.borrow().attachment_of(id)),
+            synced: Box::new(move |id| sources.of(id)),
+            has_page: Cell::new(false),
         };
         let item = Viewed::Item(view.id);
         let has_draft = unfinished_description(&self.copy, view.id).is_some();
@@ -605,6 +656,7 @@ impl Panel {
         let content = self.try_read(id, cx);
         let Some(open) = &mut self.open else { return };
         open.is_unread = content.is_err();
+        open.around.has_page.set(!is_new(id));
         // What is here stays.
         let Ok(content) = content else {
             return cx.notify();
@@ -739,6 +791,9 @@ impl Panel {
     }
 
     pub fn on_sync(&mut self, event: &SyncEvent, cx: &mut Context<Self>) {
+        if matches!(event, SyncEvent::WorkItemsChanged { .. }) {
+            self.look_up_again(cx);
+        }
         // The local copy has something newer than what Jira answered.
         let is_news = match (event, &self.open) {
             (SyncEvent::WorkItemsChanged { keys }, Some(open)) => keys.contains(&open.key),
@@ -803,6 +858,7 @@ impl Panel {
 
     /// Shows what this person changed.
     pub fn show_changes(&mut self, item: u64, cx: &mut Context<Self>) {
+        self.look_up_again(cx);
         if self.item() == Some(item) {
             self.ask_estimate_again();
             self.read(cx);
@@ -875,7 +931,7 @@ impl Panel {
     /// Does what a press on something in a text asks for.
     fn follow(&mut self, to: &rich_text::Open, window: &mut Window, cx: &mut Context<Self>) {
         match to {
-            rich_text::Open::Browser => cx.open_url(&self.url()),
+            rich_text::Open::Browser(url) => cx.open_url(url.as_ref().unwrap_or(&self.url())),
             rich_text::Open::Media(media) => self.open_media(media, window, cx),
             rich_text::Open::Link(url) => match search::read(url, &self.session.credentials.site) {
                 Typed::Key(key, part) => self.open_key(key, part, url.clone(), cx),

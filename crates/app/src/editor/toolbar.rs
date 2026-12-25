@@ -173,6 +173,11 @@ impl RichText {
         let colors = colors(marks, view.clone(), cx);
 
         let menu_view = view;
+        let can_be_template = self.can_be_template(cx);
+        let can_add = INSERTS
+            .iter()
+            .map(|it| self.can_add(it))
+            .collect::<Vec<_>>();
         let insert = Button::new("insert")
             .ghost()
             .small()
@@ -181,8 +186,9 @@ impl RichText {
             .tooltip("Insert, or type /")
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu.scrollable(true).max_h(px(420.));
-                let others = INSERTS.iter().filter(|it| !has_button(it.name));
-                others.fold(menu, |menu, insert| {
+                let others = INSERTS.iter().zip(&can_add);
+                let others = others.filter(|(it, can)| **can && !has_button(it.name));
+                let menu = others.fold(menu, |menu, (insert, _)| {
                     let view = menu_view.clone();
                     let item = PopupMenuItem::new(insert.name)
                         .icon(Icon::new(insert.icon))
@@ -193,7 +199,18 @@ impl RichText {
                             });
                         });
                     menu.item(item)
-                })
+                });
+                let view = menu_view.clone();
+                let save = PopupMenuItem::new("Save as template")
+                    .icon(Icon::new(IconName::Bookmark))
+                    .disabled(!can_be_template)
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.focus.focus(window, cx);
+                            this.name_template(window, cx);
+                        });
+                    });
+                menu.separator().item(save)
             });
         let is_code = matches!(state.kind, TextKind::Code { .. });
         let mention = self.about.people.is_some().then(|| {

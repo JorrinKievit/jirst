@@ -485,7 +485,7 @@ fn typing_keeps_whole_text() {
 
 #[test]
 fn unknown_is_whole() {
-    for kind in ["extension", "syncBlock", "hologram"] {
+    for kind in ["extension", "syncBlock", "bodiedSyncBlock", "hologram"] {
         let raw = json!({"type": kind, "attrs": {"deep": [1, {"x": null}]}, "marks": [], "odd": 1});
         let line =
             |text: &str| json!({"type": "paragraph", "content": [{"type": "text", "text": text}]});
@@ -2061,4 +2061,125 @@ fn nothing_written() {
     assert!(text("- ") && text("# ") && !text("- x"));
     let rule = Editor::new(Some(&doc(json!([{"type": "rule"}]))));
     assert!(!rule.is_empty());
+}
+
+#[test]
+fn still_whole_in_the_editor() {
+    let line =
+        |text: &str| json!({"type": "paragraph", "content": [{"type": "text", "text": text}]});
+    let source = json!({"type": "bodiedSyncBlock", "attrs": {"resourceId": "s", "localId": "l"},
+        "content": [line("Shared")]});
+    let copy = json!({"type": "syncBlock", "attrs": {"resourceId": "s", "localId": "m"}});
+    let mut editor = Editor::new(Some(&doc(json!([line("a"), source, copy]))));
+    let keys: Vec<_> = editor.nodes()[1..].iter().map(Node::key).collect();
+    for key in &keys {
+        let [anchor, head] = [0, 1].map(|at| Spot { text: *key, at });
+        editor.select(Selection { anchor, head });
+        editor.act(typed("x"), Instant::now());
+    }
+    // Nothing got in the source, and the copy made way like every block that is one piece.
+    let shown = editor.document().unwrap();
+    assert_eq!(shown["content"][1], source);
+    editor.act(Act::Remove(keys[0]), Instant::now());
+    assert!(
+        !editor
+            .document()
+            .unwrap()
+            .to_string()
+            .contains("bodiedSyncBlock")
+    );
+}
+
+#[test]
+fn unsync() {
+    let line =
+        |text: &str| json!({"type": "paragraph", "content": [{"type": "text", "text": text}]});
+    let copy = json!({"type": "syncBlock", "attrs": {"resourceId": "s", "localId": "m"}});
+    let start = doc(json!([line("a"), copy, line("z")]));
+    let list = json!({"type": "bulletList", "content": [
+        {"type": "listItem", "content": [line("one")]}]});
+    let source = Editor::new(Some(&doc(json!([line("Bring:"), list]))));
+    let mut editor = Editor::new(Some(&start));
+    let unsync = |node| Act::Unsync {
+        node,
+        content: source.nodes().to_vec(),
+    };
+    // Only a copy can.
+    let first = editor.nodes()[0].key();
+    editor.act(unsync(first), Instant::now());
+    assert!(!editor.changed());
+    let key = editor.nodes()[1].key();
+    editor.act(unsync(key), Instant::now());
+    let expected = doc(json!([line("a"), line("Bring:"), list, line("z")]));
+    assert!(same(&editor.document().unwrap(), &expected));
+    assert_eq!(editor.selection().head.text, editor.nodes()[1].key());
+    assert!(editor.undo());
+    assert_eq!(editor.document().unwrap(), start);
+    // The source can be empty.
+    let key = editor.nodes()[1].key();
+    let content = Vec::new();
+    editor.act(Act::Unsync { node: key, content }, Instant::now());
+    let empty = json!({"type": "paragraph"});
+    assert!(same(
+        &editor.document().unwrap(),
+        &doc(json!([line("a"), empty, line("z")]))
+    ));
+}
+
+#[test]
+fn source_stays_the_only_one() {
+    let line =
+        |text: &str| json!({"type": "paragraph", "content": [{"type": "text", "text": text}]});
+    let source = json!({"type": "bodiedSyncBlock", "attrs": {"resourceId": "s", "localId": "l"},
+        "content": [line("Shared"), line("too")]});
+    let copy = json!({"type": "syncBlock", "attrs": {"resourceId": "s", "localId": "m"}});
+    let columns = json!({"type": "layoutSection", "content": [
+        {"type": "layoutColumn", "attrs": {"width": 100}, "content": [source]}]});
+    let editor = Editor::new(Some(&doc(json!([source, columns, copy]))));
+    let copied = Copied {
+        nodes: editor.nodes().to_vec(),
+        ..Copied::default()
+    };
+    let columns = json!({"type": "layoutSection", "content": [
+        {"type": "layoutColumn", "attrs": {"width": 100}, "content": [line("Shared"), line("too")]}]});
+    let expected = doc(json!([line("Shared"), line("too"), columns, copy]));
+    assert!(same(&copied.document(), &expected));
+    let elsewhere = with_new_pictures(copied.nodes, &mut |_, _| None);
+    assert_eq!(elsewhere.len(), 4);
+
+    // In the same text a copy becomes normal text, and one that was cut goes back once.
+    let source = json!({"type": "bodiedSyncBlock", "attrs": {"resourceId": "s", "localId": "l"},
+        "content": [line("Shared")]});
+    let now = Instant::now();
+    let count = |editor: &Editor| {
+        let text = editor.document().unwrap_or_default().to_string();
+        let sources = text.matches("bodiedSyncBlock").count();
+        (sources, text.matches("Shared").count())
+    };
+    let mut editor = Editor::new(Some(&doc(json!([source, line("")]))));
+    let [block, below] = [0, 1].map(|at| editor.nodes()[at].key());
+    let spot = |text, at| Spot { text, at };
+    let all = Selection {
+        anchor: spot(block, 0),
+        head: spot(block, 1),
+    };
+    let end = Selection {
+        anchor: spot(below, 0),
+        head: spot(below, 0),
+    };
+    editor.select(all);
+    let nodes = editor.copy().nodes;
+    assert_eq!(nodes.len(), 1);
+    editor.select(end);
+    editor.act(Act::Paste(nodes.clone()), now);
+    assert_eq!(count(&editor), (1, 2));
+    assert!(editor.undo());
+    assert_eq!(count(&editor), (1, 1));
+    editor.select(all);
+    editor.act(Act::Back(By::Letter), now);
+    assert_eq!(count(&editor), (0, 0));
+    editor.act(Act::Paste(nodes.clone()), now);
+    assert_eq!(count(&editor), (1, 1));
+    editor.act(Act::Paste(nodes), now);
+    assert_eq!(count(&editor), (1, 2));
 }

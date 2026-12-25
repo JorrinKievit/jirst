@@ -452,8 +452,15 @@ fn another_parent() {
 #[test]
 fn real_id_takes_over() {
     let mut s = setup();
-    let id = s.create(new_one("Epic"));
+    let mut epic = new_one("Epic");
+    let source = json!({"type": "bodiedSyncBlock", "attrs": {"resourceId": "s", "localId": "l"},
+        "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Shared"}]}]});
+    let document = json!({"type": "doc", "version": 1, "content": [source]});
+    epic.fields.insert("description".into(), document);
+    let id = s.create(epic);
     let story = s.create(below("Story", id));
+    let found = |s: &Setup| s.syncer.store.synced_block("s").unwrap().map(|it| it.0);
+    assert_eq!(found(&s), Some(id));
     s.add(id, say("Hello"));
     s.add(1, rank(Place::After(id), "0|z"));
     s.add(2, rank(Place::Before(id), "0|y"));
@@ -527,6 +534,7 @@ fn real_id_takes_over() {
         assert!(told.contains(&key), "{key}");
     }
 
+    assert_eq!(found(&s), Some(real));
     let store = &s.syncer.store;
     let shown = store.work_item(&key).unwrap().unwrap();
     assert_eq!(texts(&shown.fields), ["Hello"]);

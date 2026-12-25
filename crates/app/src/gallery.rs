@@ -1,6 +1,6 @@
 //! Every colour, text style and component on one page. Start it with `jirst gallery`.
 
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use chrono::{NaiveDate, TimeDelta, Utc};
 use gpui_kit::{
@@ -1020,7 +1020,7 @@ fn around(opened: Entity<SharedString>) -> Around {
         let text = match open {
             Open::Link(url) => format!("Link: {url}"),
             Open::Media(media) => format!("Media: {}", media.name.as_deref().unwrap_or("no name")),
-            Open::Browser => "The work item in the browser".into(),
+            Open::Browser(_) => "The work item in the browser".into(),
         };
         opened.update(cx, |opened, cx| {
             *opened = text.into();
@@ -1030,6 +1030,7 @@ fn around(opened: Entity<SharedString>) -> Around {
     Around {
         picture: Box::new(picture),
         open: Rc::new(open),
+        has_page: Cell::new(true),
         ..Around::default()
     }
 }

@@ -11,7 +11,7 @@ use super::{
     tree::{self, Holder, Node, Path, Place, TextKind, fit},
 };
 use crate::{
-    adf,
+    adf::{self, synced},
     edits::{new_ids, picture_names},
 };
 
@@ -24,6 +24,15 @@ pub struct Copied {
     pub plain: String,
     pub html: String,
     pub nodes: Vec<Node>,
+}
+
+impl Copied {
+    /// As a text of its own. Pictures belong to their work item, so their names take their place.
+    pub fn document(&self) -> serde_json::Value {
+        let nodes = with_new_pictures(self.nodes.clone(), &mut |_, _| None);
+        let content: Vec<_> = nodes.iter().map(Node::json).collect();
+        serde_json::json!({"type": "doc", "version": 1, "content": content})
+    }
 }
 
 /// What another program put on the clipboard: Markdown, or the html of a browser or office program.
@@ -47,12 +56,28 @@ pub(crate) fn from_html(html: &str) -> serde_json::Value {
 
 /// For a text that goes to another work item: Jira refuses its pictures there. `f` gets the id and
 /// name of each, and gives the id of a new file for it. Otherwise the name takes its place.
+/// The source of a synced block becomes normal text too.
 pub fn with_new_pictures(
     nodes: Vec<Node>,
     f: &mut dyn FnMut(&str, &str) -> Option<String>,
 ) -> Vec<Node> {
+    let nodes = without_sources(nodes);
     let mut content = nodes.iter().map(Node::json).collect();
     match new_ids(&mut content, f) {
+        true => Node::read_all(content.as_array().map_or(&[], |it| it)),
+        false => nodes,
+    }
+}
+
+/// For a text that goes to another field. The source of a synced block becomes normal text: with two
+/// of them, the copies could follow the wrong one.
+pub fn without_sources(nodes: Vec<Node>) -> Vec<Node> {
+    unsynced(nodes, &mut |_| true)
+}
+
+fn unsynced(nodes: Vec<Node>, f: &mut dyn FnMut(&str) -> bool) -> Vec<Node> {
+    let mut content = nodes.iter().map(Node::json).collect();
+    match synced::without_sources(&mut content, f) {
         true => Node::read_all(content.as_array().map_or(&[], |it| it)),
         false => nodes,
     }
@@ -133,7 +158,7 @@ impl Editor {
     }
 
     pub(super) fn paste(&mut self, nodes: Vec<Node>) {
-        let mut nodes: Vec<_> = nodes.iter().map(Node::copy).collect();
+        let nodes: Vec<_> = nodes.iter().map(Node::copy).collect();
         if nodes.is_empty() {
             return;
         }
@@ -150,6 +175,12 @@ impl Editor {
             return self.apply(Act::Link(Some(url)));
         }
         self.delete_selection();
+        // A source that is still here stays the only one. One that was cut goes back as it was.
+        let mut here = None;
+        let mut nodes = unsynced(nodes, &mut |id| {
+            let read = || synced::sources(&self.nodes.iter().map(Node::json).collect());
+            !here.get_or_insert_with(read).insert(id.into())
+        });
         let Some((path, at)) = self.caret_text() else {
             return;
         };

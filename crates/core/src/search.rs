@@ -12,7 +12,7 @@ use icu_normalizer::{
 use rusqlite::{Transaction, params};
 
 use crate::{
-    adf,
+    adf::{self, synced},
     edits::with_edits,
     facts::{Fact, Facts, Index},
     for_you::save_talk,
@@ -452,7 +452,8 @@ pub(crate) fn save_words(change: &Transaction, item: &WorkItem) -> Result<(), St
         fold(&adf::plain(&fields["description"])),
         fold(&comments.join(" ")),
     ])?;
-    save_talk(change, item)
+    save_talk(change, item)?;
+    synced::save(change, item)
 }
 
 #[cfg(test)]

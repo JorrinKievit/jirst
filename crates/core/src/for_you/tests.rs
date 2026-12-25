@@ -337,7 +337,8 @@ fn old_copy_gets_talk() {
         .db
         .execute_batch(
             "DROP TRIGGER talk_deleted; DROP TABLE talk; DROP TABLE worked;
-             DROP TABLE talk_left; PRAGMA user_version = 19;",
+             DROP TABLE talk_left; DROP TRIGGER synced_deleted; DROP TABLE synced;
+             PRAGMA user_version = 19;",
         )
         .unwrap();
     drop(store);

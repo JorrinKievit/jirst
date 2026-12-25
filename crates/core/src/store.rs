@@ -16,6 +16,7 @@ use rusqlite::{
 use serde_json::Value;
 
 use crate::{
+    adf::synced,
     avatars,
     board::{Answer, Answers, BoardSettings, BoardView, Cover, Sprint},
     duration::WorkTime,
@@ -29,7 +30,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 20;
+const LAYOUT: i64 = 21;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -220,6 +221,15 @@ const LAYOUT_20: &str = "
         DELETE FROM talk WHERE item = old.id;
         DELETE FROM worked WHERE item = old.id;
         DELETE FROM talk_left WHERE item = old.id;
+    END;";
+
+/// Which descriptions have the content of a synced block. A row goes together with the facts.
+const LAYOUT_21: &str = "
+    CREATE TABLE synced (id TEXT NOT NULL, item INTEGER NOT NULL, PRIMARY KEY (id, item))
+        WITHOUT ROWID;
+    CREATE INDEX synced_item ON synced (item);
+    CREATE TRIGGER synced_deleted AFTER DELETE ON facts BEGIN
+        DELETE FROM synced WHERE item = old.id;
     END;";
 
 /// The parent of a sub-task, and nothing for any other work item. The index has the same words.
@@ -449,6 +459,9 @@ impl Store {
             if found < 20 {
                 change.execute_batch(LAYOUT_20)?;
             }
+            if found < 21 {
+                change.execute_batch(LAYOUT_21)?;
+            }
             // Last, because it needs all tables.
             if found < 2 {
                 add_facts(&change, "")?;
@@ -459,6 +472,9 @@ impl Store {
             if (2..11).contains(&found) {
                 // Facts have links and the start of long texts now.
                 write_all_facts(&change)?;
+            }
+            if (2..21).contains(&found) {
+                synced::fill(&change)?;
             }
             change.pragma_update(None, "user_version", LAYOUT)?;
             change.commit()?;
@@ -1765,7 +1781,8 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 33] = [
+        const NEW: [&str; 34] = [
+            "synced",
             "new_file",
             "mark",
             "web_link",
@@ -2085,7 +2102,8 @@ mod tests {
             .db
             .execute_batch(
                 "DROP TABLE avatar; DROP TABLE new_file; DROP TRIGGER talk_deleted; DROP TABLE talk;
-                 DROP TABLE worked; DROP TABLE talk_left; PRAGMA user_version = 17;",
+                 DROP TABLE worked; DROP TABLE talk_left; DROP TRIGGER synced_deleted; DROP TABLE synced;
+                 PRAGMA user_version = 17;",
             )
             .unwrap();
         drop(store);

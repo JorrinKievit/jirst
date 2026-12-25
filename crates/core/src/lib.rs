@@ -38,6 +38,7 @@ pub mod sprints;
 pub mod store;
 pub mod summary;
 pub mod sync;
+pub mod templates;
 pub mod timeline;
 
 #[cfg(test)]

@@ -481,7 +481,7 @@ pub fn many_acts(seed: u64, acts: usize) {
             schema::check(&after);
             let is_known = |block: &adf::Block| match block {
                 adf::Block::Unknown { kind } => {
-                    matches!(&**kind, "extension" | "syncBlock" | "bodiedExtension")
+                    matches!(&**kind, "extension" | "bodiedExtension")
                 }
                 _ => true,
             };

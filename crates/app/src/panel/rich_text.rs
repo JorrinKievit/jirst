@@ -7,6 +7,7 @@
 mod words;
 
 use std::{
+    cell,
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
@@ -35,6 +36,7 @@ use jirst_core::{
     adf::{self, Block, Cell, Inline, Marks, Media, PanelKind, Task},
     edits::mark_in,
 };
+use serde_json::Value;
 use url::Url;
 
 #[allow(unused_imports, reason = "for the editor")]
@@ -65,8 +67,8 @@ pub enum Open {
     Link(SharedString),
     /// A picture or file.
     Media(Media),
-    /// Something Jirst can't show, so the work item itself in the browser.
-    Browser,
+    /// Something Jirst can't show or change, in the browser: this address, or the work item itself.
+    Browser(Option<SharedString>),
 }
 
 pub type OpenFn = dyn Fn(&Open, &mut Window, &mut App);
@@ -74,6 +76,16 @@ pub type OpenFn = dyn Fn(&Open, &mut Window, &mut App);
 pub type TickFn = dyn Fn(usize, &mut Window, &mut App);
 type PictureFn = dyn Fn(&Media, &App) -> Picture;
 type AttachmentFn = dyn Fn(&str) -> Option<String>;
+type SyncedFn = dyn Fn(&str) -> Option<Rc<Source>>;
+
+/// The work item that has the content of a synced block.
+pub struct Source {
+    pub key: SharedString,
+    /// `None` while Jira doesn't have it.
+    pub url: Option<SharedString>,
+    pub document: Value,
+    pub blocks: Rc<[Block]>,
+}
 
 /// What rich text needs from the screen it is on.
 pub struct Around {
@@ -83,6 +95,11 @@ pub struct Around {
     pub open: Rc<OpenFn>,
     /// The attachment behind the id of a picture, as far as Jira has it.
     pub attachment: Box<AttachmentFn>,
+    /// The source of a copy of a synced block, by the id in the copy. Called for every frame.
+    pub synced: Box<SyncedFn>,
+    /// Whether [`Open::Browser`] can open the work item itself: not in a form without one, and not
+    /// when Jira doesn't have it yet.
+    pub has_page: cell::Cell<bool>,
 }
 
 /// For a document without pictures. One that is there anyway shows as a file with its name.
@@ -92,6 +109,18 @@ impl Default for Around {
             picture: Box::new(|_, _| Picture::File(None)),
             open: Rc::new(|_, _, _| ()),
             attachment: Box::new(|_| None),
+            synced: Box::new(|_| None),
+            has_page: cell::Cell::new(false),
+        }
+    }
+}
+
+impl Around {
+    /// Where a synced block can be changed: the work item with its source, or this one.
+    pub fn page_of(&self, source: Option<&Source>) -> Option<Open> {
+        match source {
+            Some(source) => source.url.clone().map(|url| Open::Browser(Some(url))),
+            None => self.has_page.get().then_some(Open::Browser(None)),
         }
     }
 }
@@ -588,6 +617,7 @@ impl RenderOnce for RichText {
             count: 0,
             counts: HashMap::new(),
             levels: 0,
+            in_copy: false,
             window,
             cx,
         };
@@ -611,6 +641,9 @@ struct Draw<'a> {
     /// Per kind, for what stays between frames: a new paragraph above it doesn't change this one.
     counts: HashMap<&'static str, usize>,
     levels: usize,
+    /// In the content of a copy. Another copy in there isn't looked up, because the two can have
+    /// each other.
+    in_copy: bool,
     window: &'a mut Window,
     cx: &'a mut App,
 }
@@ -709,6 +742,7 @@ impl Draw<'_> {
                 let line = div().h_px().w_full().bg(self.cx.roles().line);
                 div().py_2().child(line).into_any_element()
             }
+            Block::Synced { id, blocks } => self.synced(id, blocks.as_deref(), depth),
             Block::Unknown { kind } => self.unknown(kind).into_any_element(),
         }
     }
@@ -893,6 +927,92 @@ impl Draw<'_> {
             })
     }
 
+    /// Blocks that are numbered by themselves, so what comes after them keeps its state.
+    fn apart(&mut self, name: String, blocks: &[Block], depth: usize) -> Div {
+        let inside = ElementId::from((self.id.clone(), name));
+        let outside = (
+            std::mem::replace(&mut self.id, inside),
+            std::mem::take(&mut self.count),
+            std::mem::take(&mut self.counts),
+        );
+        let body = self.blocks(blocks, depth);
+        (self.id, self.count, self.counts) = outside;
+        body
+    }
+
+    /// A text that several work items share. It is changed in the browser, because only Jira passes
+    /// a change on to the copies.
+    fn synced(&mut self, id: &str, content: Option<&[Block]>, depth: usize) -> AnyElement {
+        let index = self.next_of("synced");
+        let around = self.around.clone();
+        let source = match content {
+            Some(_) => None,
+            None => (around.synced)(id),
+        };
+        let blocks = match (content, &source) {
+            (Some(blocks), _) => Some(blocks),
+            (None, Some(source)) if !self.in_copy => Some(&source.blocks[..]),
+            _ => None,
+        };
+        let has_content = blocks.is_some();
+        let to = around.page_of(source.as_deref());
+        let body = match blocks {
+            Some(blocks) => {
+                let was = (self.in_copy, self.tick.take());
+                self.in_copy |= content.is_none();
+                let body = self.apart(format!("synced-{index}"), blocks, depth);
+                (self.in_copy, self.tick) = was;
+                // Without an id around them, its lines have the same one as those of the frame, and
+                // two lines that share a selection never stop drawing.
+                v_flex().child(div().id(("inside", index)).child(body))
+            }
+            None => {
+                let words = self.line(Words::plain("This text lives in another place."));
+                // The editor has a menu for it, here and below.
+                let open = to
+                    .clone()
+                    .filter(|_| !self.still)
+                    .map(|to| self.line(Words::link("Open in browser", to, self.cx)));
+                let words = div().max_w_full().child(words);
+                h_flex().flex_wrap().gap_x_3().child(words).children(open)
+            }
+        };
+        let from = source.as_ref().map(|it| {
+            let words = format!("From {}", it.key);
+            self.line(match it.url.clone().filter(|_| !self.still) {
+                Some(url) => Words::link(&words, Open::Link(url), self.cx),
+                None => Words::plain(&words),
+            })
+        });
+        let change = to.filter(|_| has_content && !self.still);
+        let change = change.map(|to| self.line(Words::link("Edit in browser", to, self.cx)));
+        let roles = self.cx.roles();
+        let icon = Icon::new(IconName::RefreshCw).size_3().flex_shrink_0();
+        let head = h_flex()
+            .flex_wrap()
+            .gap_x_3()
+            .text_xs()
+            .text_color(roles.text_muted)
+            .child(h_flex().gap_1().child(icon).child("Synced"))
+            .children(from)
+            .child(div().flex_1())
+            .children(change);
+        v_flex()
+            .id(("synced", index))
+            .role(Role::Group)
+            .aria_label("Synced block")
+            .gap_1()
+            .px_3()
+            .py_2()
+            .rounded(self.cx.theme().radius)
+            .border_1()
+            .border_color(roles.line)
+            .child(head)
+            .child(body)
+            .test_support()
+            .into_any_element()
+    }
+
     fn expand(&mut self, title: &str, blocks: &[Block], depth: usize) -> AnyElement {
         let index = self.next_of("expand");
         // With its title, so that no other one is open when one above it is new.
@@ -952,15 +1072,7 @@ impl Draw<'_> {
             .test_support()
             .a11y_disabled(false);
         let body = open.then(|| {
-            // What is inside is numbered by itself, so what comes after it keeps its state.
-            let inside = ElementId::from((self.id.clone(), format!("inside-{index}")));
-            let outside = (
-                std::mem::replace(&mut self.id, inside),
-                std::mem::take(&mut self.count),
-                std::mem::take(&mut self.counts),
-            );
-            let body = self.blocks(blocks, depth);
-            (self.id, self.count, self.counts) = outside;
+            let body = self.apart(format!("inside-{index}"), blocks, depth);
             div().id(("inside", index)).pl_7().pt_1().child(body)
         });
         v_flex().child(head).children(body).into_any_element()
@@ -1023,7 +1135,7 @@ impl Draw<'_> {
     fn unknown(&mut self, kind: &str) -> Div {
         let roles = self.cx.roles();
         let words = self.line(Words::plain(&cannot_show(kind)));
-        let open = self.line(Words::link("Open in browser", Open::Browser, self.cx));
+        let open = self.line(Words::link("Open in browser", Open::Browser(None), self.cx));
         h_flex()
             .items_start()
             .gap_2()
@@ -1161,7 +1273,7 @@ impl Draw<'_> {
             // Only their room.
             true if self.still => div().h_6().into_any_element(),
             false if self.still => {
-                let words = Words::link("Open in browser", Open::Browser, self.cx);
+                let words = Words::link("Open in browser", Open::Browser(None), self.cx);
                 div().invisible().child(self.line(words)).into_any_element()
             }
             true => {
@@ -1176,7 +1288,7 @@ impl Draw<'_> {
                     .into_any_element()
             }
             false => {
-                let link = Words::link("Open in browser", Open::Browser, self.cx);
+                let link = Words::link("Open in browser", Open::Browser(None), self.cx);
                 self.line(link).into_any_element()
             }
         };

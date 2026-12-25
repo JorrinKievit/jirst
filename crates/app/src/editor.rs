@@ -8,6 +8,7 @@ mod insert;
 mod look;
 pub mod popup;
 mod table;
+pub mod templates;
 #[cfg(test)]
 mod tests;
 mod toolbar;
@@ -39,7 +40,7 @@ use jirst_core::{
     adf,
     editor::{
         Act, By, Editor, Holder, Mark, NewBlock, Node, Selection, Spot, TableAct, TextKind,
-        TextNode, with_new_pictures,
+        TextNode, with_new_pictures, without_sources,
     },
 };
 use serde_json::Value;
@@ -580,6 +581,12 @@ impl RichText {
             },
             Command::Link => return self.open_link(window, cx),
             Command::Enter if self.about.plain => return cx.emit(RichTextEvent::Save),
+            Command::Enter if self.open_synced(window, cx) => {
+                self.open_focus.focus(window, cx);
+                return;
+            }
+            // Not over it, because Enter opens it in other places.
+            Command::Enter if self.synced_block().is_some() => return,
             Command::Enter => match self.selected_atom() {
                 Some(at) => {
                     self.press_atom(at, window, cx);
@@ -770,7 +777,8 @@ impl RichText {
                 let is_here = own.editor == cx.entity_id()
                     || own.item.is_some() && own.item == self.about.item;
                 match is_here {
-                    true => nodes,
+                    true if own.editor == cx.entity_id() => nodes,
+                    true => without_sources(nodes),
                     false => {
                         let all = own.attachments.clone();
                         let no_files = self.about.no_files;
@@ -1197,11 +1205,14 @@ impl RichText {
         self.take_in(RichTextEvent::Files(files), window, cx);
     }
 
-    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.drag.take().is_none() {
             return;
         }
         let Selection { anchor, head } = self.editor.selection();
+        if event.click_count == 1 && !event.modifiers.shift && self.open_synced(window, cx) {
+            return;
+        }
         if anchor != head || event.click_count != 1 {
             return;
         }

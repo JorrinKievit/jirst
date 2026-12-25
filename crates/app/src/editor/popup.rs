@@ -1,6 +1,6 @@
 //! What opens at a link, date or status in the text.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use chrono::{Datelike, NaiveDate};
 use gpui_kit::{
@@ -26,8 +26,20 @@ use jirst_core::{
     editor::{ATOM, Act, By, Node, Selection, Spot, web_address},
 };
 
-use super::{RichText, links, toolbar::swatch, whole};
-use crate::{panel::rich_text::special, shortcuts::Close, theme::ActiveRoles, ui::wrong};
+use serde_json::Value;
+
+use super::{
+    RichText, links,
+    templates::{self, TemplateList},
+    toolbar::swatch,
+    whole,
+};
+use crate::{
+    panel::rich_text::{Source, special},
+    shortcuts::Close,
+    theme::ActiveRoles,
+    ui::wrong,
+};
 
 /// Jira's names for the colours of a status in a text, in its order.
 const STATUS_COLORS: [(&str, &str); 6] = [
@@ -68,13 +80,40 @@ pub enum Popup {
         at: Spot,
         _enter: Subscription,
     },
+    /// What can be done with a synced block.
+    Synced {
+        /// Of a copy that is found.
+        source: Option<Rc<Source>>,
+        is_copy: bool,
+        at: Spot,
+    },
+    Templates {
+        list: Entity<TemplateList>,
+        at: Spot,
+        _chosen: Subscription,
+    },
+    /// Asks for the name of a new template.
+    NewTemplate {
+        input: Entity<InputState>,
+        /// Of the whole text, because nothing was selected.
+        is_whole: bool,
+        /// Saving was tried without a name.
+        is_nameless: bool,
+        document: Value,
+        at: Spot,
+        _enter: Subscription,
+    },
 }
 
 impl Popup {
     fn at(&self) -> Spot {
         match self {
             Popup::Link { link, .. } | Popup::Address { link, .. } => link.on.anchor,
-            Popup::Date { at, .. } | Popup::Status { at, .. } => *at,
+            Popup::Date { at, .. }
+            | Popup::Status { at, .. }
+            | Popup::Synced { at, .. }
+            | Popup::Templates { at, .. }
+            | Popup::NewTemplate { at, .. } => *at,
         }
     }
 }
@@ -210,6 +249,48 @@ impl RichText {
         }
         self.popup = None;
         cx.notify();
+    }
+
+    /// Whether the synced block that is selected is a copy. `None` when something else is.
+    pub fn synced_block(&self) -> Option<bool> {
+        let Selection { anchor, head } = self.editor.selection();
+        if anchor.text != head.text || anchor == head {
+            return None;
+        }
+        match self.leaf(head.text)? {
+            Node::Whole(it) if it.name == "syncBlock" => Some(true),
+            Node::Whole(it) if it.name == "bodiedSyncBlock" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Opens what can be done with a synced block, when that is what is selected.
+    pub fn open_synced(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(is_copy) = self.synced_block() else {
+            return false;
+        };
+        let head = self.editor.selection().head;
+        let source = match self.leaf(head.text) {
+            Some(Node::Whole(it)) if is_copy => {
+                let id = it.raw["attrs"]["resourceId"].as_str().unwrap_or_default();
+                (self.about.pictures.synced)(id)
+            }
+            _ => None,
+        };
+        if source.is_none() && !self.about.pictures.has_page.get() {
+            return false;
+        }
+        self.popup = Some(Popup::Synced {
+            source,
+            is_copy,
+            at: Spot {
+                text: head.text,
+                at: 0,
+            },
+        });
+        window.refresh();
+        cx.notify();
+        true
     }
 
     /// Asks for the address of a link on the selection, or of the one that the caret is in.
@@ -441,6 +522,58 @@ impl RichText {
                     .child(h_flex().gap_2().children(colors));
                 ("Status", form.into_any_element())
             }
+            Popup::Synced {
+                source,
+                is_copy,
+                at,
+            } => {
+                let label = match *is_copy && source.is_none() {
+                    true => "Open in browser",
+                    false => "Edit in browser",
+                };
+                let open = self.about.pictures.open.clone();
+                let to = self.about.pictures.page_of(source.as_deref());
+                let edit = to.map(|to| {
+                    Button::new("edit-synced")
+                        .ghost()
+                        .small()
+                        .icon(IconName::ExternalLink)
+                        .label(label)
+                        .track_focus(&self.open_focus)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_popup(window, cx);
+                            // Not now: what opens it can look at this editor.
+                            let (open, to) = (open.clone(), to.clone());
+                            window.defer(cx, move |window, cx| open(&to, window, cx));
+                        }))
+                });
+                let (node, is_first) = (at.text, edit.is_none());
+                let unsync = source.clone().map(|source| {
+                    Button::new("unsync")
+                        .when(is_first, |it| it.track_focus(&self.open_focus))
+                        .ghost()
+                        .small()
+                        .label("Unsync")
+                        .tooltip("Make it normal text, which no longer follows the source")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_popup(window, cx);
+                            let content = templates::nodes(&source.document);
+                            this.act(Act::Unsync { node, content }, window, cx);
+                        }))
+                });
+                let row = h_flex().gap_1().p_1().children(edit).children(unsync);
+                ("Synced block", row.into_any_element())
+            }
+            Popup::Templates { list, .. } => ("Templates", list.clone().into_any_element()),
+            Popup::NewTemplate {
+                input,
+                is_whole,
+                is_nameless,
+                ..
+            } => {
+                let form = self.draw_new_template(input, *is_whole, *is_nameless, window, cx);
+                ("Save as template", form)
+            }
         };
         let anchor = self.caret_bounds(popup.at(), false).or(self.last_caret)?;
         let popup = div()
@@ -463,7 +596,16 @@ impl RichText {
                 cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
                         cx.stop_propagation();
-                        this.close_popup(window, cx);
+                        let list = match &this.popup {
+                            Some(Popup::Templates { list, .. }) => Some(list.clone()),
+                            _ => None,
+                        };
+                        let is_done = list.is_some_and(|list| {
+                            list.update(cx, |list, cx| list.stop_naming(window, cx))
+                        });
+                        if !is_done {
+                            this.close_popup(window, cx);
+                        }
                     }
                 }),
             )
@@ -473,6 +615,7 @@ impl RichText {
         let popup = anchored()
             .attach(anchor, gpui_kit::Anchor::BottomLeft)
             .offset(point(px(0.), px(4.)))
+            .snap_to_window_with_margin(px(8.))
             .child(popup);
         Some(deferred(popup).with_priority(1))
     }

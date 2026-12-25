@@ -7,7 +7,11 @@ use super::{
     fields::{asks, field, open, saved, show, wait},
     *,
 };
-use crate::{board::tests::type_text, edit::tests::edits};
+use crate::{
+    board::tests::{click_label, has_label, type_text},
+    edit::tests::edits,
+    testing::session,
+};
 
 fn form() -> Vec<FormField> {
     vec![
@@ -480,4 +484,160 @@ fn grows_with_its_text(cx: &mut TestAppContext) {
     press(&mut app, "ctrl-a");
     press(&mut app, "backspace");
     assert_eq!(height(&mut app, "write-description"), before);
+}
+
+fn shared(words: &str) -> Value {
+    json!({"type": "doc", "version": 1, "content": [{"type": "bodiedSyncBlock",
+        "attrs": {"resourceId": "s", "localId": "l"}, "content": text(words)["content"]}]})
+}
+
+fn with_copy<'a>(cx: &'a mut TestAppContext) -> TestApp<'a> {
+    let copy = json!({"type": "syncBlock", "attrs": {"resourceId": "x/7/s", "localId": "m"}});
+    let copy = json!({"type": "doc", "version": 1, "content": [copy]});
+    let mut app = open(cx, json!({"description": copy}), form());
+    save_source(&mut app, "Bring a ladder", 1);
+    app
+}
+
+fn save_source(app: &mut TestApp, words: &str, seconds: i64) {
+    let mut source = item(2, TO_DO, json!({"description": shared(words)}));
+    source.updated = Utc::now() + TimeDelta::seconds(seconds);
+    store(app, |store| store.save_work_items(&[source]).unwrap());
+    news(app, changed(&[2]));
+}
+
+/// The words of the source that the panel shows.
+fn in_the_copy(app: &mut TestApp) -> Option<String> {
+    let panel = panel(app);
+    app.window(|_, _| {});
+    app.cx.read(|cx| {
+        let around = panel.read(cx).open.as_ref()?.around.clone();
+        let source = (around.synced)("x/7/s")?;
+        Some(format!("{}: {}", source.key, adf::plain(&source.document)))
+    })
+}
+
+#[gpui_kit::test]
+fn copy_of_a_synced_block(cx: &mut TestAppContext) {
+    let mut app = with_copy(cx);
+    assert_eq!(
+        in_the_copy(&mut app).as_deref(),
+        Some("AB-2: Bring a ladder")
+    );
+    save_source(&mut app, "Bring two ladders", 5);
+    assert_eq!(
+        in_the_copy(&mut app).as_deref(),
+        Some("AB-2: Bring two ladders")
+    );
+    // As text it doesn't follow the source any more.
+    press(&mut app, "e");
+    press(&mut app, "ctrl-a");
+    press(&mut app, "enter");
+    app.click("unsync");
+    assert_eq!(written(&mut app).as_deref(), Some("Bring two ladders"));
+    press(&mut app, "ctrl-enter");
+    let (from, to) = described(&mut app);
+    assert!(from.to_string().contains("syncBlock"));
+    assert!(adf::same(&to, &text("Bring two ladders")));
+}
+
+#[gpui_kit::test]
+fn change_opens_the_browser(cx: &mut TestAppContext) {
+    let mut app = with_copy(cx);
+    press(&mut app, "e");
+    press(&mut app, "ctrl-a");
+    press(&mut app, "enter");
+    app.click("edit-synced");
+    let site = session().credentials.site.to_string();
+    assert_eq!(app.cx.opened_url(), Some(format!("{site}/browse/AB-2")));
+    press(&mut app, "ctrl-a");
+    press(&mut app, "delete");
+    type_text(&mut app, "/sync");
+    press(&mut app, "enter");
+    assert_eq!(written(&mut app).as_deref(), Some(""));
+    assert_eq!(app.cx.opened_url(), Some(format!("{site}/browse/AB-1")));
+}
+
+fn own_names(app: &mut TestApp) -> Vec<String> {
+    let all = store(app, |store| store.templates().unwrap());
+    all.into_iter().map(|it| it.name).collect()
+}
+
+#[gpui_kit::test]
+fn own_template(cx: &mut TestAppContext) {
+    let mut app = with_text(cx, "One **two**");
+    app.click("description-text");
+    press(&mut app, "ctrl-a");
+    app.click("insert");
+    click_label(&mut app, "Save as template");
+    assert!(has_label(&mut app, "Name for a template of the selection"));
+    press(&mut app, "enter");
+    assert!(has_label(&mut app, "Give it a name"));
+    assert_eq!(own_names(&mut app), Vec::<String>::new());
+    type_text(&mut app, "Greeting");
+    press(&mut app, "enter");
+    assert_eq!(own_names(&mut app), ["Greeting"]);
+    assert_eq!(written(&mut app).as_deref(), Some("One **two**"));
+
+    press(&mut app, "ctrl-a");
+    press(&mut app, "delete");
+    type_text(&mut app, "/greet");
+    press(&mut app, "enter");
+    assert_eq!(written(&mut app).as_deref(), Some("One **two**"));
+
+    type_text(&mut app, " /templates");
+    press(&mut app, "enter");
+    assert!(has_label(&mut app, "Only you see your own templates"));
+    app.click("rename-template");
+    // Escape stops the name, and not the list.
+    press(&mut app, "escape");
+    assert!(is_on_screen(&mut app, "templates"));
+    app.click("rename-template");
+    press(&mut app, "ctrl-a");
+    type_text(&mut app, "Hello");
+    press(&mut app, "enter");
+    assert_eq!(own_names(&mut app), ["Hello"]);
+    app.click("delete-template");
+    assert_eq!(own_names(&mut app), Vec::<String>::new());
+    app.click("undo-delete-template");
+    assert_eq!(own_names(&mut app), ["Hello"]);
+
+    // Every one that was deleted comes back, and a click on another one keeps a typed name.
+    press(&mut app, "escape");
+    app.click("insert");
+    click_label(&mut app, "Save as template");
+    assert!(has_label(&mut app, "Name for a template of the whole text"));
+    type_text(&mut app, "Second");
+    press(&mut app, "enter");
+    type_text(&mut app, " /templates");
+    press(&mut app, "enter");
+    app.click("rename-template");
+    press(&mut app, "ctrl-a");
+    type_text(&mut app, "First");
+    click_label(&mut app, "Second");
+    assert_eq!(own_names(&mut app), ["First", "Second"]);
+    app.click("delete-template");
+    click_label(&mut app, "First");
+    app.click("delete-template");
+    assert_eq!(own_names(&mut app), Vec::<String>::new());
+    app.click("undo-delete-template");
+    app.click("undo-delete-template");
+    assert_eq!(own_names(&mut app), ["First", "Second"]);
+    press(&mut app, "escape");
+    assert!(!is_on_screen(&mut app, "templates"));
+
+    // Ones that can't be read aren't written over.
+    store(&mut app, |store| {
+        store.set_setting("app.templates", "{").unwrap()
+    });
+    app.click("insert");
+    click_label(&mut app, "Save as template");
+    type_text(&mut app, "More");
+    press(&mut app, "enter");
+    let kept = store(&mut app, |store| store.setting("app.templates").unwrap());
+    assert_eq!(kept.as_deref(), Some("{"));
+    press(&mut app, "escape");
+    type_text(&mut app, " /templates");
+    press(&mut app, "enter");
+    assert!(has_label(&mut app, "Jirst can't read your own templates"));
 }

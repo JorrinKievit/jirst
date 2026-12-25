@@ -67,6 +67,7 @@ impl Editor {
                 }
             }
             Act::Table(act) => self.change_table(act),
+            Act::Unsync { node, content } => self.unsync(node, &content),
             Act::Remove(key) => {
                 let path = self.path(key);
                 // Rows and columns go with `TableAct`, so a table keeps its shape.
@@ -880,6 +881,34 @@ impl Editor {
                 _ => path.pop(),
             };
         }
+    }
+
+    fn unsync(&mut self, key: u64, content: &[Node]) {
+        let Some(path) = self.path(key) else { return };
+        let Some((last, outer)) = path.split_last() else {
+            return;
+        };
+        let is_copy = matches!(self.node(&path), Some(Node::Whole(it)) if it.name == "syncBlock");
+        let Some(place) = self.place(outer).filter(|_| is_copy) else {
+            return;
+        };
+        let mut left = Vec::new();
+        let mut nodes = fit(content.iter().map(Node::copy).collect(), place, &mut left);
+        if outer.is_empty() {
+            nodes.append(&mut left);
+        }
+        if tree::end_leaf(&nodes, false).is_none() {
+            nodes.push(Node::blank());
+        }
+        let first = tree::end_leaf(&nodes, false).and_then(|path| tree::node_at(&nodes, &path));
+        let first = first.map_or(0, Node::key);
+        if let Some(children) = self.children_mut(outer) {
+            children.splice(*last..=*last, nodes);
+        }
+        // What can't be there comes below, as in `insert_blocks`.
+        let below = path[0] + 1;
+        self.nodes.splice(below..below, left);
+        self.put_caret(first, 0);
     }
 
     fn unwrap_at(&mut self, path: &[usize]) {

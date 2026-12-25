@@ -1,6 +1,7 @@
 //! Rich text as Jira keeps it: the Atlassian Document Format.
 
 pub(crate) mod markdown;
+pub(crate) mod synced;
 
 use chrono::{DateTime, NaiveDate};
 use serde_json::{Value, json};
@@ -44,6 +45,12 @@ pub enum Block {
     },
     Media(Vec<Media>),
     Rule,
+    /// A text that several work items share.
+    Synced {
+        id: String,
+        /// `None` for a copy, whose content is elsewhere.
+        blocks: Option<Vec<Block>>,
+    },
     /// Something Jirst can't show. `kind` is Jira's name for it.
     Unknown {
         kind: String,
@@ -264,6 +271,10 @@ fn block(node: &Value, out: &mut Vec<Block>) {
         }
         "mediaGroup" => Block::Media(content(node).iter().map(media).collect()),
         "rule" => Block::Rule,
+        name @ ("syncBlock" | "bodiedSyncBlock") => Block::Synced {
+            id: string(&attrs[synced::ID]).unwrap_or_default(),
+            blocks: (name == synced::SOURCE).then(|| blocks(node)),
+        },
         "layoutSection" => {
             for column in content(node) {
                 out.extend(blocks(column));
@@ -464,6 +475,7 @@ pub fn media_in(blocks: &[Block]) -> Vec<&Media> {
                 cells.for_each(|cell| out.extend(media_in(&cell.blocks)));
             }
             Block::Media(all) => out.extend(all.iter().filter(|it| it.media_id.is_some())),
+            Block::Synced { blocks, .. } => out.extend(media_in(blocks.as_deref().unwrap_or(&[]))),
             Block::Code { .. } | Block::Rule | Block::Unknown { .. } => {}
         }
     }
@@ -770,7 +782,7 @@ mod tests {
 
     #[test]
     fn unknown_is_visible() {
-        for kind in ["extension", "bodiedExtension", "syncBlock", "hologram"] {
+        for kind in ["extension", "bodiedExtension", "hologram"] {
             let blocks = read(&doc(json!([
                 {"type": "paragraph", "content": [{"type": "text", "text": "before"}]},
                 {"type": kind, "attrs": {"extensionKey": "toc"}},

@@ -356,11 +356,12 @@ impl Jirst {
                 } else {
                     "these changes"
                 };
-                let keys = list_keys(keys);
+                let keys = list_names(keys);
                 format!("Jira doesn't have {these} to {keys} yet. This also {deletes}").into()
             }
         };
         let plans = std::rc::Rc::new(plans(&session));
+        let templates = own_templates(&session);
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let (this, session, shell) = (this.clone(), session.clone(), shell.clone());
             dialog
@@ -368,6 +369,7 @@ impl Jirst {
                 .title(title.clone())
                 .description(description.clone())
                 .children(plan::lost(&plans))
+                .children(templates.clone().map(|text| div().text_sm().child(text)))
                 .ok_text("Sign out")
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
@@ -547,6 +549,26 @@ fn plans(session: &Session) -> Vec<plan::Kept> {
     store.map(|it| plan::kept(&it, site)).unwrap_or_default()
 }
 
+/// What to say about someone's own templates before they go.
+fn own_templates(session: &Session) -> Option<SharedString> {
+    // Without a copy that opens there is nothing to name, as with the plans.
+    let store = Store::open(&session.db_path, &session.db_key).ok()?;
+    match store.templates() {
+        Ok(all) => lost_templates(&all.into_iter().map(|it| it.name).collect::<Vec<_>>()),
+        Err(_) => Some("Your own templates go too. Jirst can't read them.".into()),
+    }
+}
+
+fn lost_templates(names: &[String]) -> Option<SharedString> {
+    let all = list_names(names);
+    let text = match names.len() {
+        0 => return None,
+        1 => format!("Your template {all} is only on this computer, and goes too."),
+        _ => format!("Your templates {all} are only on this computer, and go too."),
+    };
+    Some(text.into())
+}
+
 /// The key of the work item of every edit that Jira doesn't have.
 fn unsent_edits(session: &Session) -> Result<Vec<String>, StoreError> {
     let edits = Store::open(&session.db_path, &session.db_key)?.edits()?;
@@ -555,7 +577,7 @@ fn unsent_edits(session: &Session) -> Result<Vec<String>, StoreError> {
 }
 
 /// `ABC-1, ABC-2 and ABC-3`, each of them once and at most five.
-fn list_keys(keys: &[String]) -> String {
+fn list_names(keys: &[String]) -> String {
     let mut names: Vec<&str> = Vec::new();
     for key in keys {
         if !names.contains(&&**key) {
@@ -897,10 +919,23 @@ mod tests {
     }
 
     #[test]
+    fn names_own_templates() {
+        let lost = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+            lost_templates(&names).map(String::from)
+        };
+        assert_eq!(lost(&[]), None);
+        let one = "Your template Standup is only on this computer, and goes too.";
+        assert_eq!(lost(&["Standup"]).as_deref(), Some(one));
+        let two = "Your templates A and B are only on this computer, and go too.";
+        assert_eq!(lost(&["A", "B"]).as_deref(), Some(two));
+    }
+
+    #[test]
     fn names_what_gets_lost() {
         let list = |keys: &[&str]| {
             let keys: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
-            list_keys(&keys)
+            list_names(&keys)
         };
         assert_eq!(list(&["A-1"]), "A-1");
         assert_eq!(list(&["A-1", "A-2", "A-1"]), "A-1 and A-2");

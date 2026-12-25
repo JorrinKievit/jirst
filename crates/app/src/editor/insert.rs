@@ -25,10 +25,12 @@ use jirst_core::{
     api::ApiError,
     editor::{Act, By, Holder, NewBlock, Spot, TableAct, TextKind},
     edits::Person,
+    templates::Template,
 };
 
-use super::{Command, RichText, Step, is_table};
+use super::{Command, RichText, Step, is_table, templates};
 use crate::{
+    panel::rich_text::Open,
     theme::ActiveRoles,
     ui::{LONG_NAME, person},
 };
@@ -46,6 +48,9 @@ pub enum Adds {
     Link,
     Mention,
     Emoji,
+    Templates,
+    /// Only Jira can make one.
+    Synced,
 }
 
 pub struct Insert {
@@ -75,7 +80,7 @@ const fn insert(
 }
 
 /// In Jira's order.
-pub static INSERTS: [Insert; 26] = {
+pub static INSERTS: [Insert; 28] = {
     use Adds::Act as Do;
     [
         insert(
@@ -259,6 +264,20 @@ pub static INSERTS: [Insert; 26] = {
             "",
             Do(|| Act::Kind(TextKind::Paragraph)),
         ),
+        insert(
+            "Templates",
+            IconName::LayoutGrid,
+            "start example decision status meeting bug release",
+            "",
+            Adds::Templates,
+        ),
+        insert(
+            "Create synced block in browser",
+            IconName::RefreshCw,
+            "sync share reuse",
+            "",
+            Adds::Synced,
+        ),
     ]
 };
 
@@ -317,6 +336,7 @@ pub enum Choice {
     Insert(&'static Insert),
     Emoji(&'static Emoji),
     Person(Person),
+    Template(Template),
 }
 
 /// The list under the caret.
@@ -342,15 +362,15 @@ pub fn only_known(error: &ApiError) -> &'static str {
 }
 
 /// What fits what was typed. Names that start with it come first.
-fn inserts(typed: &str, in_table: bool, has_people: bool) -> Vec<Choice> {
+fn inserts(typed: &str, in_table: bool, can: impl Fn(&Insert) -> bool, cx: &App) -> Vec<Choice> {
     let typed = typed.trim().to_lowercase();
-    let rank = |it: &Insert| {
-        let name = it.name.to_lowercase();
+    let rank = |name: &str, words: &str| {
+        let name = name.to_lowercase();
         let starts = |text: &str| text.split(' ').any(|word| word.starts_with(&typed));
         match () {
             () if name.starts_with(&typed) => Some(0),
             () if starts(&name) => Some(1),
-            () if starts(it.words) => Some(2),
+            () if starts(words) => Some(2),
             () if name.contains(&typed) => Some(3),
             () => None,
         }
@@ -358,15 +378,18 @@ fn inserts(typed: &str, in_table: bool, has_people: bool) -> Vec<Choice> {
     let table = IN_A_TABLE.iter().filter(|_| in_table);
     let mut found: Vec<_> = INSERTS
         .iter()
-        .filter(|it| has_people || !matches!(it.adds, Adds::Mention))
+        .filter(|it| can(it))
         .chain(table)
-        .filter_map(|it| Some((rank(it)?, it)))
+        .filter_map(|it| Some((rank(it.name, it.words)?, Choice::Insert(it))))
         .collect();
+    if !typed.is_empty() {
+        let own = templates::own(cx).unwrap_or_default();
+        let all = own.iter().chain(templates::from_jirst());
+        found
+            .extend(all.filter_map(|it| Some((rank(&it.name, "")?, Choice::Template(it.clone())))));
+    }
     found.sort_by_key(|(rank, _)| *rank);
-    found
-        .into_iter()
-        .map(|(_, it)| Choice::Insert(it))
-        .collect()
+    found.into_iter().map(|(_, it)| it).collect()
 }
 
 fn emoji(typed: &str, cx: &App) -> Vec<Choice> {
@@ -409,6 +432,14 @@ pub fn is_called(person: &Person, typed: &str) -> bool {
 }
 
 impl RichText {
+    pub fn can_add(&self, insert: &Insert) -> bool {
+        match insert.adds {
+            Adds::Mention => self.about.people.is_some(),
+            Adds::Synced => self.about.pictures.has_page.get(),
+            _ => true,
+        }
+    }
+
     /// An answer that is still on its way doesn't open them again.
     pub fn close_suggestions(&mut self) {
         self.suggest = None;
@@ -427,7 +458,7 @@ impl RichText {
         let slash = self.editor.typed_before('/');
         let has_slash = slash.is_some();
         let slash = slash
-            .map(|(from, typed)| (from, inserts(&typed, in_table, self.about.people.is_some())))
+            .map(|(from, typed)| (from, inserts(&typed, in_table, |it| self.can_add(it), cx)))
             // A path before it isn't a reason to have no emoji.
             .filter(|(_, choices)| !choices.is_empty());
         let mut note = None;
@@ -664,6 +695,10 @@ impl RichText {
                 let act = Act::Insert(Inline::Emoji(emoji.as_str().into()));
                 self.change(window, cx, |editor| editor.act_over(suggest.from, act));
             }
+            Some(Choice::Template(it)) => {
+                let act = Act::Paste(templates::nodes(&it.document));
+                self.change(window, cx, |editor| editor.act_over(suggest.from, act));
+            }
             None => {}
         }
     }
@@ -685,16 +720,24 @@ impl RichText {
                 colour: "neutral".into(),
             }),
             // Only takes away what was typed. The rest comes after.
-            Adds::Link | Adds::Mention | Adds::Emoji => Act::PastePlain(String::new()),
+            _ => Act::PastePlain(String::new()),
         };
         match over {
             Some(from) => self.change(window, cx, |editor| editor.act_over(from, act)),
-            None if matches!(adds, Adds::Link | Adds::Mention | Adds::Emoji) => {}
+            None if matches!(
+                adds,
+                Adds::Link | Adds::Mention | Adds::Emoji | Adds::Templates | Adds::Synced
+            ) => {}
             None => self.act(act, window, cx),
         }
         match adds {
             Adds::Act(_) | Adds::Table(_) => {}
             Adds::Link => self.open_link(window, cx),
+            Adds::Templates => self.open_templates(window, cx),
+            Adds::Synced => {
+                let open = self.about.pictures.open.clone();
+                window.defer(cx, move |window, cx| open(&Open::Browser(None), window, cx));
+            }
             Adds::Mention | Adds::Emoji => {
                 // What is selected stays: the sign comes after it.
                 let selection = self.editor.selection();
@@ -753,6 +796,11 @@ impl RichText {
                         SharedString::from(it.hint),
                     )
                 }
+                Choice::Template(it) => {
+                    let icon = Icon::new(IconName::LayoutGrid).size_4();
+                    let icon = icon.text_color(roles.text_muted).into_any_element();
+                    (icon, it.name.clone().into(), "Template".into())
+                }
                 Choice::Emoji(it) => {
                     let name = it.shortcode().unwrap_or(it.name());
                     let sign = div().child(it.as_str()).into_any_element();
@@ -773,7 +821,9 @@ impl RichText {
                 }
             };
             let label: SharedString = match choice {
-                Choice::Person(_) if !hint.is_empty() => format!("{name}, {hint}").into(),
+                Choice::Person(_) | Choice::Template(_) if !hint.is_empty() => {
+                    format!("{name}, {hint}").into()
+                }
                 _ => name.clone(),
             };
             let is_person = matches!(choice, Choice::Person(_));
@@ -817,7 +867,7 @@ impl RichText {
                     row.when(has_hint, Styled::py_1)
                         .child(both.when(has_hint, |both| both.child(small.child(hint))))
                 })
-                .when(is_person && full.len() >= LONG_NAME, |row| {
+                .when(full.len() >= LONG_NAME, |row| {
                     row.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)))

@@ -193,7 +193,7 @@ impl Words {
                             ..
                         }) => Open::link(url),
                         Inline::Media(media) => Some(Open::Media(media.clone())),
-                        Inline::Unknown { .. } => Some(Open::Browser),
+                        Inline::Unknown { .. } => Some(Open::Browser(None)),
                         _ => None,
                     };
                     (text, look, open)
@@ -376,7 +376,7 @@ impl Open {
     pub(super) fn hint(&self, words: &str) -> Option<SharedString> {
         match self {
             Open::Link(url) => Some(address(url)).filter(|address| **address != *words),
-            Open::Browser => Some("Open in browser".into()),
+            Open::Browser(_) => Some("Open in browser".into()),
             _ => None,
         }
     }

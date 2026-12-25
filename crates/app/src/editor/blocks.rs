@@ -381,7 +381,8 @@ impl RichText {
         let is_selected = marked.selected.as_ref().is_some_and(|it| !it.is_empty());
         // Only what looks like text needs to say so.
         let cannot = "Jirst can't edit this yet";
-        let why = (is_selected && node.has_text() && name != cannot).then(|| {
+        let has_popup = node.name == "bodiedSyncBlock" && self.about.pictures.has_page.get();
+        let why = (is_selected && node.has_text() && name != cannot && !has_popup).then(|| {
             div()
                 .absolute()
                 .top_0()
@@ -500,7 +501,7 @@ fn whole_name(node: &WholeNode) -> (IconName, SharedString) {
                 .or_else(|| words(&attrs["extensionKey"]));
             (IconName::Puzzle, with("Add-on", name))
         }
-        "syncBlock" | "bodiedSyncBlock" => (IconName::Puzzle, "Synced block".into()),
+        "syncBlock" | "bodiedSyncBlock" => (IconName::RefreshCw, "Synced block".into()),
         _ => (IconName::Puzzle, "Jirst can't edit this yet".into()),
     };
     (icon, name.into())

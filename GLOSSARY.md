@@ -117,6 +117,12 @@ Something the company wants to reach, from Atlassian Goals, that work items can 
 **Format rule**:
 A condition that colours a row or cell of a list.
 
+**Synced block**:
+A piece of text that shows in several descriptions. One of them has its **source**, and the others a **copy** that follows it. Jirst shows both, and Jira changes them.
+
+**Template**:
+A piece of text to start from in the editor. A few come with Jirst, and the ones you save are only on this computer.
+
 **Local copy**:
 Everything Jirst has stored from a site on this computer.
 _Avoid_: Cache

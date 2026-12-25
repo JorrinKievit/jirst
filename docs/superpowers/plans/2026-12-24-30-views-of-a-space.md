@@ -391,6 +391,8 @@ Skills: `emil-gestures`, `emil-interaction-details`, `emil-color`, `emil-touch-a
 
 **Files:** Create `crates/app/src/editor/templates.rs`, `crates/core/src/adf/synced.rs`. Modify `crates/core/src/{adf,editor,store}.rs`, `crates/app/src/panel/rich_text.rs`, `crates/app/src/editor/{element,insert}.rs`
 
+**Built like this:** `Template`, `built_in` and the setting are in `crates/core/src/templates.rs`, so `try_editor` can send them to Jira. `synced_block` gives a document in which the names of pictures already took their place. The screen gets it through `Around::synced`. Without a selection, "Save as template" takes the whole text.
+
 **With B45:** the table `synced` in `real_id_takes_over`, and search finds the words of a source.
 
 **Interfaces:**
@@ -408,7 +410,7 @@ pub fn built_in() -> Vec<Template>;                                             
 
 Skills: `emil-surfaces` for the frame, `emil-forms-and-inputs`, `emil-interaction-details`.
 
-- [ ] **Step 1: Write the failing core tests**
+- [x] **Step 1: Write the failing core tests**
 
 | Test | Asserts |
 |---|---|
@@ -420,9 +422,9 @@ Skills: `emil-surfaces` for the frame, `emil-forms-and-inputs`, `emil-interactio
 | `unsync` | the copy becomes normal nodes with the content, as one step to undo; `media` in it becomes the name of the file, because the picture belongs to the other work item |
 | `templates_are_valid` | every built-in one is `same` after `Editor::new` and `document`, and Jira takes it |
 
-- [ ] **Step 2: Implement.** A small table `synced(id, item, PRIMARY KEY (id, item))` is written with each description, so nothing has to search all texts. A clone has the same id as its original. The one with the lowest id of a work item counts, and the next takes over when that one goes.
+- [x] **Step 2: Implement.** A small table `synced(id, item, PRIMARY KEY (id, item))` is written with each description, so nothing has to search all texts. A clone has the same id as its original. The one with the lowest id of a work item counts, and the next takes over when that one goes.
 
-- [ ] **Step 3: Write the failing screen tests**
+- [x] **Step 3: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -432,9 +434,9 @@ Skills: `emil-surfaces` for the frame, `emil-forms-and-inputs`, `emil-interactio
 | `template_from_the_menu` | `/` finds templates by name, next to the other blocks; "Templates" lists them all with a preview; Enter puts it in the text |
 | `own_template` | "Save as template" on a selection asks for a name; rename and delete in the list; "Only you see your own templates" |
 
-- [ ] **Step 4: Build it, and try it on Windows** with the block on BSVA-2 and a source that you send to BSVA-3 with `scripts/test-jira.sh`. Send each built-in template to a description and compare.
+- [x] **Step 4: Build it, and try it on Windows** with the block on BSVA-2 and a source that you send to BSVA-3 with `scripts/test-jira.sh`. Send each built-in template to a description and compare.
 
-- [ ] **Step 5: Commit:** `feat: synced blocks and templates`. Set F065 to `done`. Its notes say that no block made by Jira itself was seen.
+- [x] **Step 5: Commit:** `feat: synced blocks and templates`. Set F065 to `done`. Its notes say that no block made by Jira itself was seen.
 
 ---
 

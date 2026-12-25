@@ -266,6 +266,7 @@ impl<'a> Page<'a> {
                 insert::Choice::Insert(it) => it.name.to_string(),
                 insert::Choice::Emoji(it) => it.as_str().to_string(),
                 insert::Choice::Person(it) => it.name.clone(),
+                insert::Choice::Template(it) => it.name.clone(),
             };
             all.map(name).collect()
         })
@@ -544,8 +545,8 @@ fn toolbar(cx: &mut TestAppContext) {
 fn slash_menu(cx: &mut TestAppContext) {
     let mut page = Page::new(cx, json!([paragraph("")]));
     page.write("/");
-    // There is nobody to mention here.
-    assert_eq!(page.offered().len(), insert::INSERTS.len() - 1);
+    // There is nobody to mention here, and no work item to open in the browser.
+    assert_eq!(page.offered().len(), insert::INSERTS.len() - 2);
     page.write("quo");
     assert_eq!(page.offered(), ["Quote"]);
     page.press("enter");
@@ -590,7 +591,8 @@ fn slash_menu(cx: &mut TestAppContext) {
 
     // Everything in the list does something, also with the mouse.
     page.people = Some(jira(&[kim()], &Arc::default()));
-    for insert in &insert::INSERTS {
+    let all = insert::INSERTS.iter();
+    for insert in all.filter(|it| !matches!(it.adds, insert::Adds::Synced)) {
         page.show(json!([paragraph("")]));
         page.write("/");
         let before = page.shown();
@@ -1539,4 +1541,42 @@ fn looks_like_the_panel(cx: &mut TestAppContext) {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[gpui_kit::test]
+fn template_from_the_menu(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx, json!([paragraph("")]));
+    page.write("/meet");
+    assert_eq!(page.offered(), ["Meeting notes", "Templates"]);
+    page.press("enter");
+    let shown = page.shown();
+    assert!(shown.contains("h2(Goals)"), "{shown}");
+    page.press("ctrl-z");
+    assert_eq!(page.shown(), "/meet");
+
+    page.show(json!([paragraph("")]));
+    page.write("/templates");
+    page.press("enter");
+    assert!(page.has("templates"));
+    page.window(|window, _| assert!(!window.find_all_by_label("Status update").is_empty()));
+    // The second one.
+    page.press("down enter");
+    assert!(!page.has("templates"));
+    let shown = page.shown();
+    assert!(shown.contains("h2(Risks and questions)"), "{shown}");
+}
+
+/// Without a page in the browser, as in a form or on a new work item, nothing offers to open it.
+#[gpui_kit::test]
+fn synced_block_without_a_page(cx: &mut TestAppContext) {
+    let copy = json!({"type": "syncBlock", "attrs": {"resourceId": "s"}});
+    let mut page = Page::new(cx, json!([paragraph(""), copy]));
+    page.write("/sync");
+    assert_eq!(page.offered(), Vec::<String>::new());
+    let copy = page.key(1);
+    page.press_button(("whole", copy));
+    assert!(!page.has("popup"));
+    page.window(|window, _| {
+        assert!(window.find_all_by_label("Open in browser").is_empty());
+    });
 }

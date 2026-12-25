@@ -4,7 +4,7 @@ use gpui_kit::{
     AnyWindowHandle, Bounds, Context, Point, Render, ScrollDelta, TestAppContext,
     base::{Root, TextSelection},
     point, size,
-    test::{ElementSnapshot, TestWindowExt},
+    test::{ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt},
 };
 use jirst_core::adf::read;
 use serde_json::{Value, json};
@@ -59,6 +59,21 @@ impl<'a> Page<'a> {
                 let opened = opened.clone();
                 Rc::new(move |open, _, _| opened.borrow_mut().push(open.clone()))
             },
+            has_page: std::cell::Cell::new(true),
+            // One with a copy of itself in it.
+            synced: Box::new(|id| {
+                let content =
+                    json!([line("Shared"), {"type": "syncBlock", "attrs": {"resourceId": id}}]);
+                let document = json!({"type": "doc", "version": 1, "content": content});
+                (id == "known").then(|| {
+                    Rc::new(Source {
+                        key: "ABC-90".into(),
+                        url: Some("https://example.com/browse/ABC-90".into()),
+                        blocks: read(&document).into(),
+                        document,
+                    })
+                })
+            }),
             ..Around::default()
         };
         let window = cx.open_window(size(px(800.), px(2000.)), |window, cx| {
@@ -447,7 +462,7 @@ fn unknown_content(cx: &mut TestAppContext) {
     let found = page.window(|window, _| window.find(link.clone()));
     assert_eq!(found.label(), Some("Open in browser"));
     page.window(|window, cx| window.click(link, cx));
-    assert!(*page.opened.borrow() == [Open::Browser]);
+    assert!(*page.opened.borrow() == [Open::Browser(None)]);
     page.window(TextSelection::clear);
     let words = "Jirst can't show this yet (extension)\nOpen in browser";
     assert_eq!(page.copy_all(), words);
@@ -639,4 +654,57 @@ fn huge_picture(cx: &mut TestAppContext) {
     assert!(
         matches!(&page.opened.borrow()[..], [Open::Media(it)] if it.media_id.as_deref() == Some("a"))
     );
+}
+
+/// Presses the words with this label, and gives what that opened.
+fn press_words(page: &mut Page, label: &str) -> Option<Open> {
+    // The end of selecting text isn't a press.
+    page.window(TextSelection::clear);
+    page.window(|window, cx| {
+        let at = window.find_all_by_label(label)[0].bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+    page.opened.borrow_mut().pop()
+}
+
+#[gpui_kit::test]
+fn frame(cx: &mut TestAppContext) {
+    let copy = json!({"type": "syncBlock", "attrs": {"resourceId": "known"}});
+    let mut page = Page::new(cx, json!([copy]));
+    // The copy inside it isn't looked up, or this would never end.
+    let frames = page.window(|window, _| window.find_all_by_label("Synced block").len());
+    assert_eq!(frames, 2);
+    let url: SharedString = "https://example.com/browse/ABC-90".into();
+    let words = page.copy_all();
+    assert_eq!(words.matches("Shared").count(), 1, "{words}");
+    assert!(words.contains("This text lives in another place."));
+    let from = press_words(&mut page, "From ABC-90");
+    assert!(from == Some(Open::Link(url.clone())));
+    let edit = press_words(&mut page, "Edit in browser");
+    assert!(edit == Some(Open::Browser(Some(url))));
+}
+
+#[gpui_kit::test]
+fn frame_of_a_source(cx: &mut TestAppContext) {
+    let source = json!({"type": "bodiedSyncBlock", "attrs": {"resourceId": "s"},
+        "content": [line("Mine")]});
+    let mut page = Page::new(cx, json!([source]));
+    assert!(page.copy_all().contains("Mine"));
+    let edit = press_words(&mut page, "Edit in browser");
+    assert!(edit == Some(Open::Browser(None)));
+}
+
+#[gpui_kit::test]
+fn copy_without_a_source(cx: &mut TestAppContext) {
+    let copy = json!({"type": "syncBlock", "attrs": {"resourceId": "gone"}});
+    let mut page = Page::new(cx, json!([copy]));
+    let words = page.copy_all();
+    assert!(
+        words.contains("This text lives in another place."),
+        "{words}"
+    );
+    assert!(!words.contains("Edit in browser"));
+    let open = press_words(&mut page, "Open in browser");
+    assert!(open == Some(Open::Browser(None)));
 }

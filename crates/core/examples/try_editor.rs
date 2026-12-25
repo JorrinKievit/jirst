@@ -1,5 +1,5 @@
 //! Edits the description of a work item on the test site and compares what Jira gives back.
-//! First one letter in what is there, then a text with one of everything the editor makes.
+//! First one letter in what is there, then a text with one of everything the editor makes, and each template.
 //!
 //! cargo run -p jirst-core --example try_editor -- BTHR-8
 
@@ -12,6 +12,7 @@ use jirst_core::{
         Act, By, Editor, Holder, Mark, NewBlock, Node, Selection, Spot, TableAct, TextKind,
         read_paste,
     },
+    templates::{Template, built_in},
 };
 use serde_json::{Value, json};
 
@@ -28,7 +29,11 @@ fn main() -> Result<(), Failure> {
     });
     editor.act(Act::Type("x".into()), Instant::now());
     send(&key, "one letter", &editor)?;
-    send(&key, "one of everything", &everything())
+    send(&key, "one of everything", &everything())?;
+    for Template { name, document } in built_in() {
+        send(&key, &name, &Editor::new(Some(&document)))?;
+    }
+    Ok(())
 }
 
 fn send(key: &str, what: &str, editor: &Editor) -> Result<(), Failure> {
