@@ -418,10 +418,10 @@ fn export(cx: &mut TestAppContext) {
 
     let style = crate::fields::DateStyle::of_system();
     let type_days = |app: &mut TestApp, from: i64, to: i64| {
-        press(app, "ctrl-a");
+        press(app, "secondary-a");
         type_text(app, &style.write(day(from)));
         press(app, "tab");
-        press(app, "ctrl-a");
+        press(app, "secondary-a");
         type_text(app, &style.write(day(to)));
     };
     // It says what is wrong, and stays open.
@@ -442,7 +442,7 @@ fn export(cx: &mut TestAppContext) {
         window.pointer_down(last, MouseButton::Left, cx);
         window.pointer_up(last, MouseButton::Left, cx);
     });
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, &style.write(day(30)));
     app.click("save-picture");
     frames(&mut app);

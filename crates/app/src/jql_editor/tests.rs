@@ -16,6 +16,12 @@ use crate::{
     theme::{self, contrast},
 };
 
+/// The keys to the start and the end of the text.
+const ENDS: (&str, &str) = match cfg!(target_os = "macos") {
+    true => ("cmd-up", "cmd-down"),
+    false => ("ctrl-home", "ctrl-end"),
+};
+
 /// A window with only the editor. Escape gets to it when the editor doesn't use it.
 struct Page {
     editor: Entity<JqlEditor>,
@@ -86,7 +92,7 @@ impl<'a> Test<'a> {
             window.activate_window();
             editor.focus_handle(cx).focus(window, cx);
         });
-        test.press("ctrl-end");
+        test.press(ENDS.1);
         test
     }
 
@@ -261,7 +267,7 @@ fn suggestions(cx: &mut TestAppContext) {
         (false, ("status = docked", 1)),
         (true, ("status = \"Docked late\"", 0)),
     ] {
-        test.press("ctrl-a");
+        test.press("secondary-a");
         test.type_text("status = docked");
         test.wait(260);
         assert_eq!(test.list(), ["Docked late"]);
@@ -271,7 +277,7 @@ fn suggestions(cx: &mut TestAppContext) {
         test.press("enter");
         assert_eq!((test.text().as_str(), test.ran()), expected);
     }
-    test.press("ctrl-a");
+    test.press("secondary-a");
     test.type_text("status = Done");
 
     // Escape closes only the list, and Jira doesn't open it again.
@@ -289,7 +295,7 @@ fn suggestions(cx: &mut TestAppContext) {
     test.press("left");
     assert_eq!(test.list().len(), 0);
     // The whole word goes, and no space is added to the one that is there.
-    test.press("ctrl-home");
+    test.press(ENDS.0);
     test.press("right");
     test.press("ctrl-space");
     assert_eq!(test.list(), ["status*", "Story Points"]);
@@ -343,7 +349,7 @@ fn one_unit_for_a_person(cx: &mut TestAppContext) {
     test.press("left");
     assert_eq!(caret(&mut test), "assignee = ".len());
     test.press("shift-right");
-    test.press("ctrl-c");
+    test.press("secondary-c");
     let copied = test.cx.update(|cx| cx.read_from_clipboard());
     assert_eq!(copied, Some(ClipboardItem::new_string(SOMEONE.into())));
     test.press("backspace");
@@ -359,10 +365,10 @@ fn one_unit_for_a_person(cx: &mut TestAppContext) {
     test.press("enter");
     assert_eq!(test.text(), "assignee = 712020:ffff-0001");
     assert_eq!(names(&mut test), ["Dolores from the harbour desk"]);
-    test.press("ctrl-z");
+    test.press("secondary-z");
     assert_eq!(test.text(), "assignee = dol");
     // Typed by hand it also becomes a name.
-    test.press("ctrl-a");
+    test.press("secondary-a");
     test.type_text(&query);
     assert_eq!(names(&mut test), [PEOPLE[0]]);
 }
@@ -382,7 +388,7 @@ fn mistake(cx: &mut TestAppContext) {
     test.press("home");
     assert_eq!(test.underlined().as_deref(), Some("labels"));
     // It goes as soon as it is right.
-    test.press("ctrl-a");
+    test.press("secondary-a");
     test.type_text("status = Done");
     assert_eq!((test.wrong(), test.underlined()), (None, None));
     // The end is missing.
@@ -412,10 +418,10 @@ fn jira_says_what_is_wrong(cx: &mut TestAppContext) {
     test.press("backspace");
     assert_eq!(test.wrong(), None);
     // Enter doesn't wait for a pause, but it does for Jira.
-    test.press("ctrl-enter");
+    test.press("secondary-enter");
     assert_eq!((test.ran(), test.wrong().is_some()), (0, true));
     // What Jirst can answer has nothing unknown in it.
-    test.press("ctrl-a");
+    test.press("secondary-a");
     test.type_text("priority = High");
     test.wait(2_000);
     let asked = test.jira.asked.lock().unwrap().clone();
@@ -435,12 +441,12 @@ fn run(cx: &mut TestAppContext) {
     assert!(test.wrong().is_some());
     test.type_text(" stat");
     // This one runs with the list open, and that query is wrong.
-    test.press("ctrl-enter");
+    test.press("secondary-enter");
     assert_eq!((test.ran(), test.list().len()), (0, 0));
     assert!(test.text().ends_with(" stat"));
-    test.press("ctrl-a");
+    test.press("secondary-a");
     test.type_text("priority = High");
-    test.press("ctrl-enter");
+    test.press("secondary-enter");
     assert_eq!((test.ran(), test.text()), (1, "priority = High".into()));
 }
 

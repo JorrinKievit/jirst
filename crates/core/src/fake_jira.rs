@@ -122,17 +122,33 @@ struct State {
 pub struct FakeJira {
     address: String,
     state: Arc<Mutex<State>>,
+    /// Not in what answers, because that would keep it going.
+    _running: Option<Arc<Running>>,
+}
+
+/// Stops the server with the last one that uses it. Each has a few threads, and a Mac gives a
+/// process too few for those of all tests.
+struct Running(Arc<Server>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.unblock();
+    }
 }
 
 impl FakeJira {
     pub fn start() -> FakeJira {
-        let server = Server::http("127.0.0.1:0").unwrap();
+        let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
         let address = format!("http://{}", server.server_addr());
-        let fake = FakeJira {
+        let answering = FakeJira {
             address,
             state: Arc::default(),
+            _running: None,
         };
-        let answering = fake.clone();
+        let fake = FakeJira {
+            _running: Some(Arc::new(Running(server.clone()))),
+            ..answering.clone()
+        };
         std::thread::spawn(move || {
             for request in server.incoming_requests() {
                 if request.url().ends_with("/attachments") {

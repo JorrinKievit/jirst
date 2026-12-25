@@ -342,7 +342,7 @@ fn a_typed_title_is_not_lost(cx: &mut TestAppContext) {
     let typed = |app: &mut TestApp| {
         app.window(|window, cx| window.click(("gadget-title", 11u64), cx));
         frames(app);
-        press(app, "ctrl-a");
+        press(app, "secondary-a");
         type_text(app, "New");
     };
     let is_typing = |app: &mut TestApp| {
@@ -474,7 +474,7 @@ fn rename_colour_copy_remove(cx: &mut TestAppContext) {
         answers(&fake, Ok(None));
         app.window(|window, cx| window.click(("gadget-title", 11u64), cx));
         frames(&mut app);
-        press(&mut app, "ctrl-a");
+        press(&mut app, "secondary-a");
         type_text(&mut app, "New");
         press(&mut app, key);
         frames(&mut app);
@@ -488,7 +488,7 @@ fn rename_colour_copy_remove(cx: &mut TestAppContext) {
     // Without a title it keeps the one it had.
     app.window(|window, cx| window.click(("gadget-title", 12u64), cx));
     frames(&mut app);
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "backspace");
     press(&mut app, "enter");
     frames(&mut app);
@@ -637,7 +637,7 @@ fn set_up(cx: &mut TestAppContext) {
     assert!(is_on_screen(&mut app, "query-is-shared"));
     assert!(has_text(&mut app, "Colleagues see this in Jirst"));
     app.click("edit-setup-number");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "3");
     frames(&mut app);
     assert!(is_filled(&mut app));
@@ -701,7 +701,7 @@ fn choose_for_yourself(cx: &mut TestAppContext) {
     menu(&mut app, 12, "Choose for yourself…");
     assert!(!is_on_screen(&mut app, "query-is-shared"));
     app.click("edit-setup-number");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "4");
     // It needs no connection.
     app.sync_says(SyncEvent::Offline);

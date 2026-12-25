@@ -115,7 +115,7 @@ fn clone(cx: &mut TestAppContext) {
     assert!(!has_label(&mut app, no_link));
     assert!(has_label(&mut app, "Assignee: Unassigned"));
     click_label(&mut app, "Summary, required");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Another one");
     send(&mut app);
     let new: Vec<NewItem> = new_ones(&mut app).into_iter().map(|it| it.1).collect();

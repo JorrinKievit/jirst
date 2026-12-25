@@ -144,14 +144,14 @@ fn flow_range(cx: &mut TestAppContext) {
     assert!(matches!(time(&mut app), Time::Own(..)));
 
     app.click("dates");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     let style = crate::fields::DateStyle::of_system();
     let day = |back| style.write(ago(back).date_naive());
     type_text(&mut app, &day(3.));
     press(&mut app, "enter");
     assert_eq!(rows(&mut app).len(), 4);
     app.click("dates");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "x");
     press(&mut app, "enter");
     // It stays open.
@@ -163,7 +163,7 @@ fn flow_range(cx: &mut TestAppContext) {
 
     // One day by itself still has its numbers.
     app.click("dates");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, &day(0.));
     press(&mut app, "enter");
     assert_eq!(today(&mut app), "To do: 1, In progress: 1, Done: 2");

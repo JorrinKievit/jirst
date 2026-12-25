@@ -25,7 +25,7 @@ use jirst_core::board::CardColour;
 use crate::{
     avatars::Avatars,
     shell::thousands,
-    theme::{ActiveRoles, Roles, focus_ring},
+    theme::{ActiveRoles, Roles, focus_ring, tint_edge},
 };
 
 /// Line height of text that wraps in a small space, such as the summary on a card.
@@ -47,6 +47,17 @@ pub fn name(id: &'static str, name: impl Into<SharedString>) -> AnyElement {
     line.id(id)
         .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
         .into_any_element()
+}
+
+/// Opens a web page. GPUI Kit's own `Link` can't be reached with Tab.
+pub fn web_link(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    url: impl Into<String>,
+) -> Button {
+    let url = url.into();
+    let link = Button::new(id).link().small().label(text);
+    link.on_click(move |_, _, cx| cx.open_url(&url))
 }
 
 /// The summary of the work item that is open, also while someone changes it.
@@ -151,6 +162,7 @@ impl RenderOnce for Lozenge {
             .px_1p5()
             .rounded(cx.theme().radius_tokens().sm)
             .bg(tint)
+            .shadow(vec![tint_edge(text)])
             .text_color(text)
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)

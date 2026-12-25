@@ -12,7 +12,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
-        link::Link,
         menu::DropdownMenu,
         scroll::ScrollableElement,
         tooltip::Tooltip,
@@ -41,7 +40,7 @@ use crate::{
     shell::Shell,
     table::{ItemRow, ItemTable, ItemTableEvent, Setup, WORK},
     theme::ActiveRoles,
-    ui::{self, READING, chosen, name, person, problem, section},
+    ui::{self, READING, chosen, name, person, problem, section, web_link},
 };
 
 /// The table of work items, as someone set it up.
@@ -474,10 +473,7 @@ impl Page {
         // What Jira made for a work item has no address, and Jirst can't change it.
         let has_address = is_safe_link(&work.url);
         let shown = match has_address {
-            true => Link::new("address")
-                .href(work.url.clone())
-                .child(title.clone())
-                .into_any_element(),
+            true => web_link("address", title.clone(), work.url.clone()).into_any_element(),
             false => name("title", title.clone()),
         };
         let hint = SharedString::from(title.clone());
@@ -602,11 +598,8 @@ impl Page {
                 .children(reason)
         });
         let rows: Vec<_> = rows.collect();
-        let address = Link::new("address")
-            .href(shell.version_url(version))
-            .child("Approve in browser");
-        let link = div().id("approve").test_support().text_sm();
-        let link = link.child(address).into_any_element();
+        let url = shell.version_url(version);
+        let link = web_link("approve", "Approve in browser", url).into_any_element();
         Some(part_of("Approvers", Some(link), cx).children(rows))
     }
 }

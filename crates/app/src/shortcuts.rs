@@ -198,7 +198,7 @@ pub fn shortcuts() -> &'static [Shortcut] {
             name: "Search and commands",
             group: Everywhere,
             place: Place::Everywhere,
-            keys: &["/", "ctrl-k"],
+            keys: &["/", "secondary-k"],
             action: || Box::new(ShowPalette),
         },
         Shortcut {
@@ -247,7 +247,7 @@ pub fn shortcuts() -> &'static [Shortcut] {
             name: "Attach what you copied",
             group: Everywhere,
             place: Place::Main,
-            keys: &["ctrl-v"],
+            keys: &["secondary-v"],
             action: || Box::new(PasteFiles),
         },
         Shortcut {
@@ -423,7 +423,7 @@ pub fn shortcuts() -> &'static [Shortcut] {
             group: Timeline,
             // On every tab of the plan. Elsewhere it does nothing.
             place: Place::Main,
-            keys: &["ctrl-z"],
+            keys: &["secondary-z"],
             action: || Box::new(UndoPlan),
         },
         // After "Edit description", so the backlog wins.
@@ -473,14 +473,14 @@ pub fn shortcuts() -> &'static [Shortcut] {
             name: "Select everything",
             group: Table,
             place: Place::Table,
-            keys: &["ctrl-a"],
+            keys: &["secondary-a"],
             action: || Box::new(TickAll),
         },
         Shortcut {
             name: "Copy the selected rows",
             group: Table,
             place: Place::Table,
-            keys: &["ctrl-c"],
+            keys: &["secondary-c"],
             action: || Box::new(CopyRows),
         },
         Shortcut {
@@ -713,12 +713,17 @@ pub fn keys_of(action: &dyn Action, is_on: bool) -> Option<&'static str> {
 
 /// How to say these keys, such as "S then T".
 pub fn spoken(keys: &str) -> String {
-    let keys = keys.split(' ').map(|key| {
-        match Keystroke::parse_with_os(key, gpui_kit::OperatingSystem::Windows) {
+    // `secondary` is Cmd on a Mac and Ctrl elsewhere.
+    let os = match cfg!(target_os = "macos") {
+        true => gpui_kit::OperatingSystem::Mac,
+        false => gpui_kit::OperatingSystem::Windows,
+    };
+    let keys = keys
+        .split(' ')
+        .map(|key| match Keystroke::parse_with_os(key, os) {
             Ok(key) => Kbd::format(&key),
             Err(_) => key.into(),
-        }
-    });
+        });
     keys.collect::<Vec<_>>().join(" then ")
 }
 
@@ -805,11 +810,18 @@ pub fn list(
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keys_are_said_as_on_a_mac() {
+        assert_eq!(spoken("secondary-k"), "⌘K");
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn keys_are_said_as_people_say_them() {
         assert_eq!(spoken("s t"), "S then T");
         assert_eq!(spoken("?"), "?");
-        assert_eq!(spoken("ctrl-k"), "Ctrl+K");
+        assert_eq!(spoken("secondary-k"), "Ctrl+K");
         assert_eq!(spoken("down"), "Down");
     }
 

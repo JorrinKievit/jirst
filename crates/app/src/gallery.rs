@@ -656,6 +656,8 @@ impl Gallery {
                     key: key.into(),
                     summary: LONG.into(),
                     is_done,
+                    mark: (!is_done).then(|| "Jira refused a change".into()),
+                    has_menu: false,
                 })
                 .into(),
             ..short(key)

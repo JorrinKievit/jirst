@@ -108,7 +108,7 @@ fn setting(app: &mut TestApp, name: &str) -> String {
 pub(crate) fn make(app: &mut TestApp, summary: &str) -> u64 {
     press(app, "c");
     type_text(app, summary);
-    press(app, "ctrl-enter");
+    press(app, "secondary-enter");
     assert!(!dialog(app));
     new_ones(app).last().unwrap().0
 }
@@ -141,7 +141,7 @@ fn opens_ready_to_type(cx: &mut TestAppContext) {
             "key" => press(&mut app, "c"),
             "button" => app.click("create"),
             _ => {
-                press(&mut app, "ctrl-k");
+                press(&mut app, "secondary-k");
                 type_text(&mut app, "create work");
                 press(&mut app, "enter");
             }
@@ -192,7 +192,7 @@ fn another_space_or_type(cx: &mut TestAppContext) {
     choose(&mut app, "Space, required: Alpha", "Beta");
     assert!(has_label(&mut app, "Work type, required: Story"));
     assert!(has_label(&mut app, misfit));
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let new = &new_ones(&mut app)[0].1;
     assert_eq!(new.space["key"], "CD");
     assert_eq!(
@@ -207,15 +207,15 @@ fn required_fields(cx: &mut TestAppContext) {
     fields[6].required = true;
     let mut app = start_with(cx, fields);
     press(&mut app, "c");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert!(has_label(&mut app, "Summary, required. Fill this in"));
     assert!(has_label(&mut app, "Team name, required. Fill this in"));
     // The keyboard is in the first one.
     type_text(&mut app, "Now it has one");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert!(dialog(&mut app) && edits(&mut app).is_empty());
     type_text(&mut app, "Web");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert!(!dialog(&mut app));
     let new = &new_ones(&mut app)[0].1;
     assert_eq!(new.fields["summary"], "Now it has one");
@@ -264,7 +264,7 @@ fn required_field_we_cannot_fill(cx: &mut TestAppContext) {
         &mut app,
         "Jirst can't fill in 'Severity matrix' yet"
     ));
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert!(dialog(&mut app) && edits(&mut app).is_empty());
     app.click("create-in-browser");
     let url = app.cx.opened_url().unwrap();
@@ -311,13 +311,13 @@ fn create_another(cx: &mut TestAppContext) {
     type_text(&mut app, "One");
     choose(&mut app, "Labels: None", "web");
     press(&mut app, "tab");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert!(dialog(&mut app));
     assert!(has_label(&mut app, "Created 'One'"));
     // In the summary, which is empty again.
     type_text(&mut app, "Two");
     assert!(has_label(&mut app, "Labels: web"));
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let new = new_ones(&mut app);
     let all = |field: &str| -> Vec<Value> {
         new.iter().map(|(_, it)| it.fields[field].clone()).collect()
@@ -346,7 +346,7 @@ fn a_cleared_default_stays_empty(cx: &mut TestAppContext) {
     press(&mut app, "escape");
     press(&mut app, "c");
     assert!(has_label(&mut app, "Priority: None"));
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert_eq!(new_ones(&mut app)[0].1.fields["priority"], Value::Null);
     assert!(new_ones(&mut app)[0].1.fields.contains_key("priority"));
 }
@@ -372,26 +372,26 @@ fn what_is_not_right_yet_stays(cx: &mut TestAppContext) {
     // And what is right again counts, also when it is what the field started with.
     press(&mut app, "escape");
     app.click("edit-customfield_7");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "5");
     app.click("configure");
     app.click("show-customfield_8");
     press(&mut app, "escape");
     app.click("edit-customfield_7");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "5a");
     app.click("configure");
     app.click("show-customfield_8");
     press(&mut app, "escape");
     app.click("edit-customfield_7");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "5");
     app.click("configure");
     app.click("show-customfield_8");
     press(&mut app, "escape");
     app.click("edit-summary");
     type_text(&mut app, "Paint");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let new = &new_ones(&mut app)[0].1;
     assert_eq!(new.fields["customfield_7"].as_f64(), Some(5.));
 }
@@ -440,7 +440,7 @@ fn what_is_wrong_comes_into_view(cx: &mut TestAppContext) {
     app.settle();
     press(&mut app, "c");
     type_text(&mut app, "Paint");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     app.window(|_, _| {});
     let bottom = app.window(|window, _| {
         let field = window.find_by_label("Priority, required. Choose one: None");
@@ -474,7 +474,7 @@ fn a_parent_gets_its_key(cx: &mut TestAppContext) {
     let real = crate::board::tests::item(4, TO_DO, json!({"summary": "All of it"}));
     is_made(&mut app, id, real);
     type_text(&mut app, " you");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let new = &new_ones(&mut app)[0].1;
     assert_eq!(new.fields["summary"], "Paint");
     let text = jirst_core::adf::plain(&new.fields["description"]);
@@ -532,7 +532,7 @@ fn after_a_restart(cx: &mut TestAppContext) {
     app.click("open-new");
     assert!(has_label(&mut app, "Labels: web"));
     type_text(&mut app, "!");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert_eq!(new_ones(&mut app)[0].1.fields["summary"], "Later!");
     app.restart();
     assert!(!is_on_screen(&mut app, "new-item-bar"));
@@ -546,7 +546,7 @@ fn one_at_a_time(cx: &mut TestAppContext) {
     press(&mut app, "escape");
     press(&mut app, "c");
     type_text(&mut app, " of all");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert_eq!(new_ones(&mut app).len(), 1);
     assert_eq!(new_ones(&mut app)[0].1.fields["summary"], "First of all");
 }
@@ -573,7 +573,7 @@ fn refused(cx: &mut TestAppContext) {
     app.click("change-item");
     // The keyboard is where something has to change.
     type_text(&mut app, "Web");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert!(!dialog(&mut app));
     let all = edits(&mut app);
     assert_eq!((all.len(), &all[0].state), (1, &EditState::Waiting));
@@ -676,7 +676,7 @@ fn gets_its_key_while_someone_writes(cx: &mut TestAppContext) {
     type_text(&mut app, " Red.");
     let written = app.cx.read(|cx| panel.read(cx).written(None, cx));
     assert_eq!(written.as_deref(), Some("Which colour? Red."));
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let edit = edits(&mut app).remove(0);
     assert_eq!(edit.item, 4);
     assert!(matches!(&edit.change, Change::AddComment { body, .. }
@@ -693,7 +693,7 @@ fn gets_its_key(cx: &mut TestAppContext) {
     let shell = app.shell();
     let panel = app.cx.read(|cx| shell.read(cx).panel.clone());
     panel.update(app.cx, |panel, cx| panel.go_to(3, cx));
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     let made = crate::board::tests::item(4, TO_DO, json!({"summary": "Paint the shed"}));
     is_made(&mut app, id, made);
     press(&mut app, "escape");
@@ -716,10 +716,10 @@ fn sub_task(cx: &mut TestAppContext) {
     press(&mut app, "c");
     type_text(&mut app, "Buy paint");
     choose(&mut app, "Work type, required: Story", "Sub-task");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert!(has_label(&mut app, "Parent, required. Choose one: None"));
     choose(&mut app, "Parent, required. Choose one: None", "AB-2");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert_eq!(new_ones(&mut app)[0].1.fields["parent"]["id"], "2");
     // From a parent, in its space.
     store(&mut app, |store| {
@@ -766,7 +766,7 @@ fn unknown_form(cx: &mut TestAppContext) {
     );
     app.click("ask-again");
     type_text(&mut app, "Paint the shed");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let new = &new_ones(&mut app)[0].1;
     assert_eq!(new.work_type["name"], "Story");
     assert_eq!((&new.status, new.chosen), (&status(TO_DO), false));
@@ -800,7 +800,7 @@ fn what_follows(cx: &mut TestAppContext) {
         shell.create(start, window, cx)
     });
     type_text(&mut app, "Linked");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let all = edits(&mut app);
     let (id, id_of_create) = (all[0].item, all[0].id);
     assert_eq!(all[1].change.names(), [id]);

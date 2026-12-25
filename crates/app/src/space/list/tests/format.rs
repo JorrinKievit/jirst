@@ -150,12 +150,12 @@ fn add_change_remove(cx: &mut TestAppContext) {
     choose_label(&mut app, "rule-day", "Days ago");
     choose_label(&mut app, "rule-condition", "Is after");
     app.click("line");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "1.5");
     save(&mut app);
     let wrong = "Enter a whole number of days, such as 7";
     assert!(has_label(&mut app, wrong));
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "4");
     assert!(!has_label(&mut app, wrong));
     // Enter saves it too.

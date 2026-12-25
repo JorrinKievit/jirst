@@ -12,7 +12,6 @@ use gpui_kit::{
         Sizable, WindowExt,
         button::{Button, ButtonVariants},
         h_flex,
-        link::Link,
         notification::Notification,
         scroll::ScrollableElement,
         v_flex,
@@ -47,7 +46,7 @@ use crate::{
     fields::{FieldEditor, FieldEvent, FieldPlace, Save},
     shell::Shell,
     theme::ActiveRoles,
-    ui::problem,
+    ui::{problem, web_link},
 };
 
 const SUMMARY: &str = "summary";
@@ -963,12 +962,8 @@ impl Render for SplitDialog {
         let shell = shell.filter(|_| is_ready && !self.blocked.is_empty());
         let in_browser = shell.map(|shell| {
             let site = &shell.read(cx).session().credentials.site;
-            let link = Link::new("link").href(browse_url(site, &self.item.key));
-            let link = div()
-                .id("open-in-browser")
-                .text_sm()
-                .child(link.child("Open in browser"));
-            link.test_support().into_any_element()
+            let url = browse_url(site, &self.item.key);
+            web_link("open-in-browser", "Open in browser", url).into_any_element()
         });
         let send = Button::new("send-split")
             .primary()

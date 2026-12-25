@@ -186,6 +186,13 @@ impl<'a> TestApp<'a> {
         self.start_again();
     }
 
+    /// What `main` does before there is a window.
+    pub fn read_ahead(&mut self) {
+        let (dir, secrets) = (self.services.dir.clone(), self.services.secrets.clone());
+        let ahead = crate::board::ReadAhead::start(dir, secrets);
+        self.cx.update(|cx| cx.set_global(ahead));
+    }
+
     pub fn start_again(&mut self) {
         self.start_without_settling();
         self.settle();

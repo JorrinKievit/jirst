@@ -55,7 +55,7 @@ fn files_of_a_new_one(cx: &mut TestAppContext) {
     let picture = on_disk(&app, "boat.png", png);
     app.click("edit-description");
     copy_files(&mut app, vec![picture]);
-    press(&mut app, "ctrl-v");
+    press(&mut app, "secondary-v");
     app.settle();
     assert_eq!(draft_files(&mut app).len(), 2);
     assert!(edits(&mut app).is_empty());

@@ -14,7 +14,6 @@ use gpui_kit::{
         ActiveTheme, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         form, h_flex,
-        link::Link,
         menu::{PopupMenu, PopupMenuItem},
         scroll::ScrollableElement,
         v_flex,
@@ -49,7 +48,7 @@ use crate::{
     fields::{FieldEditor, FieldEvent, FieldPlace, Help},
     shell::Shell,
     theme::ActiveRoles,
-    ui::{WorkType, problem},
+    ui::{WorkType, problem, web_link},
 };
 
 /// Jira's API asks for both.
@@ -1128,9 +1127,8 @@ impl Render for MoveDialog {
         let url = shell.zip(only.filter(|_| !blocked.is_empty()));
         let in_browser = url.map(|(shell, item)| {
             let url = move_url(&shell.read(cx).session().credentials.site, item);
-            let link = Link::new("link").href(url).child("Move in browser");
-            let link = div().id("move-in-browser").text_sm().child(link);
-            link.test_support().into_any_element()
+            let link = web_link("move-in-browser", "Move in browser", url);
+            h_flex().child(link).into_any_element()
         });
         let send = Button::new("send-move").primary().label(self.verb);
         let send = send.on_click(cx.listener(|this, _, window, cx| this.send(window, cx)));

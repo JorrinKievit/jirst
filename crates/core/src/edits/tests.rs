@@ -1136,16 +1136,9 @@ fn hidden_by_the_edit() {
     let mut s = setup();
     s.add(1, go("1", "2"));
     s.add(1, say("Too late"));
-    // It goes away right after the move.
-    s.fake.before_write(|fake| {
-        let fake = fake.clone();
-        std::thread::spawn(move || {
-            while fake.get_item(1)["fields"]["status"]["id"] != "2" {
-                std::thread::yield_now();
-            }
-            fake.remove_item(1);
-        });
-    });
+    // It goes away between the move and the comment.
+    s.fake
+        .before_write(|fake| fake.before_write(|fake| fake.remove_item(1)));
     s.fake.break_path(Some(("bulkfetch", 500)));
     s.send().unwrap();
     s.fake.break_path(None);

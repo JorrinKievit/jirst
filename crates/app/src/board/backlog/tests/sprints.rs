@@ -136,7 +136,7 @@ fn from_menu(app: &mut TestApp, id: u64, label: &str) {
 /// Types something else in a field.
 fn fill_in(app: &mut TestApp, field: &str, text: &str) {
     click_label(app, field);
-    press(app, "ctrl-a");
+    press(app, "secondary-a");
     type_text(app, text);
 }
 
@@ -687,7 +687,7 @@ fn from_the_palette(cx: &mut TestAppContext) {
         store.save_closed_sprints("10", &closed).unwrap()
     });
     let look_for = |app: &mut TestApp, text: &str| {
-        press(app, "ctrl-k");
+        press(app, "secondary-k");
         type_text(app, text);
     };
     look_for(&mut app, "create sprint");

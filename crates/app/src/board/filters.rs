@@ -889,7 +889,6 @@ impl BoardArea {
             .filter_map(|field| self.list_filter(field, cx))
             .collect();
         let custom = self.custom_filters(cx);
-        let divider = || div().w_px().h_4().mx_1().bg(roles.line);
         // Without any cards it is in their place, and the panel has its own.
         let is_elsewhere = self.nothing().is_some() || self.filter_panel.is_some();
         let clear = open.is_filtered() && !is_elsewhere;
@@ -942,15 +941,16 @@ impl BoardArea {
         let more = (!self.is_backlog && (self.has_standup().is_some() || self.can_delete()))
             .then(|| self.more_actions(cx));
         let full_screen = self.full_screen_button(cx);
+        // Next to a panel or in a small window, the buttons get a line of their own.
         let filters = h_flex()
-            .flex_1()
+            .flex_grow(1.)
+            .flex_basis(px(420.))
             .min_w_0()
             .flex_wrap()
             .gap_1()
             .child(search)
             .child(h_flex().mx_2().children(self.people(cx)))
             .children(lists)
-            .when(!custom.is_empty(), |bar| bar.child(divider()))
             .children(custom)
             .children(self.list_filter(Field::Custom, cx))
             // Last, because their names grow. The panel has them too.
@@ -959,18 +959,28 @@ impl BoardArea {
             .id("filters")
             .flex_shrink_0()
             .items_start()
+            .flex_wrap()
             .px_4()
             .pb_2()
             .gap_1()
             .child(filters)
-            .child(clear.flex_shrink_0())
-            .children(lanes)
-            .child(panel)
-            .children(self.release_button(cx))
-            .child(settings)
-            .children(insights)
-            .child(full_screen)
-            .children(more)
+            .child(
+                h_flex()
+                    .id("board-buttons")
+                    .ml_auto()
+                    .flex_wrap()
+                    .max_w_full()
+                    .gap_1()
+                    .child(clear.flex_shrink_0())
+                    .children(lanes)
+                    .child(panel)
+                    .children(self.release_button(cx))
+                    .child(settings)
+                    .children(insights)
+                    .child(full_screen)
+                    .children(more)
+                    .test_support(),
+            )
             .test_support();
         Some(bar.into_any_element())
     }

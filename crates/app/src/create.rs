@@ -15,8 +15,8 @@ use std::{
 use chrono::Utc;
 use gpui_kit::{
     App, Context, DragMoveEvent, Entity, EntityId, ExternalPaths, FocusHandle, Focusable,
-    FontWeight, IntoElement, KeyBinding, Pixels, Render, Role, ScrollHandle, SharedString,
-    Subscription, Task, WeakEntity, Window, actions,
+    FontWeight, IntoElement, KeyBinding, KeyBindingContextPredicate, Pixels, Render, Role,
+    ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, actions,
     assets::IconName,
     base::{ElementExt, TestSupportExt},
     component::{
@@ -25,7 +25,6 @@ use gpui_kit::{
         checkbox::Checkbox,
         dialog::{DialogButtonProps, DialogEntrance},
         form, h_flex,
-        link::Link,
         notification::{Notification, NotificationType},
         popover::Popover,
         scroll::ScrollableElement,
@@ -60,7 +59,7 @@ use crate::{
     shell::Shell,
     shortcuts::PasteFiles,
     theme::ActiveRoles,
-    ui::{name as cut_off, problem},
+    ui::{name as cut_off, problem, web_link},
 };
 
 /// What is in the dialog while it isn't created, as [`Draft`].
@@ -87,23 +86,28 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
-    let bind = |form| KeyBinding::new("ctrl-enter", Send, Some(form));
-    cx.bind_keys(
-        [
-            "CreateForm",
-            "LogTime",
-            "NoteField",
-            "ShareForm",
-            "SplitForm",
-        ]
-        .map(bind),
-    );
+    // `load` knows that `secondary` is Cmd on a Mac.
+    let bind = |keys, action, form| {
+        let form = KeyBindingContextPredicate::parse(form).ok().map(Rc::new);
+        KeyBinding::load(keys, action, form, false, None, cx).expect("a key of ours")
+    };
+    let forms = [
+        "CreateForm",
+        "LogTime",
+        "NoteField",
+        "ShareForm",
+        "SplitForm",
+    ];
+    let mut keys: Vec<_> = forms
+        .map(|form| bind("secondary-enter", Box::new(Send), form))
+        .into();
+    keys.push(bind("secondary-v", Box::new(PasteFiles), "CreateForm"));
+    cx.bind_keys(keys);
     let note = Some("NoteField > Input");
     cx.bind_keys([
         KeyBinding::new("tab", LeaveNote, note),
         KeyBinding::new("shift-tab", LeaveNoteBack, note),
     ]);
-    cx.bind_keys([KeyBinding::new("ctrl-v", PasteFiles, Some("CreateForm"))]);
 }
 
 pub(crate) fn last_type(space: &str) -> String {
@@ -1775,9 +1779,8 @@ impl CreateForm {
                     in_browser(site, &self.draft.space, &self.draft.work_type)
                 });
                 let link = site.map(|url| {
-                    let link = Link::new("link").href(url).child("Create in browser");
-                    let link = div().id("create-in-browser").px_3().text_sm().child(link);
-                    link.test_support()
+                    let link = web_link("create-in-browser", "Create in browser", url);
+                    h_flex().px_3().child(link)
                 });
                 let body = v_flex().child(note(text, cx)).children(link);
                 body.into_any_element()

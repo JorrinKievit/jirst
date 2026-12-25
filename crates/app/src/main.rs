@@ -317,6 +317,7 @@ impl Jirst {
             this.open_next(session.clone(), Some(shell.clone()), window, cx);
         };
         self._renewing = Some(cx.subscribe_in(&view, window, signed_in));
+        let form = view.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
             dialog
                 .bg(cx.roles().menu)
@@ -328,6 +329,8 @@ impl Jirst {
                 .w(px(408.))
                 .child(view.clone())
         });
+        // By itself, a dialog starts at the first thing that Tab gets to, and that is a link.
+        form.update(cx, |form, cx| form.focus_token(window, cx));
     }
 
     fn ask_sign_out(
@@ -653,13 +656,14 @@ impl Render for Message {
 static STARTED: OnceLock<Instant> = OnceLock::new();
 static MEASURED: OnceLock<()> = OnceLock::new();
 
+fn since_start() -> std::time::Duration {
+    STARTED.get_or_init(Instant::now).elapsed()
+}
+
 /// With `JIRST_TIMING=1`, prints once how long it took until the sidebar was drawn.
 fn print_start_time() {
-    if MEASURED.set(()).is_ok()
-        && env::var_os("JIRST_TIMING").is_some()
-        && let Some(started) = STARTED.get()
-    {
-        println!("sidebar drawn after {} ms", started.elapsed().as_millis());
+    if MEASURED.set(()).is_ok() && env::var_os("JIRST_TIMING").is_some() {
+        println!("sidebar drawn after {} ms", since_start().as_millis());
     }
 }
 
@@ -677,9 +681,14 @@ fn main() {
         }
         Err(error) => Err(error.to_string()),
     });
+    let ahead = locked.as_ref().ok();
+    let ahead = ahead.map(|(dir, _)| board::ReadAhead::start(dir.clone(), Arc::new(Keychain)));
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
+            if let Some(ahead) = ahead {
+                cx.set_global(ahead);
+            }
             gpui_kit::init(cx);
             theme::init(cx);
             shortcuts::init(cx);
@@ -858,6 +867,9 @@ mod tests {
     #[gpui_kit::test]
     fn copy_again_asks_first(cx: &mut TestAppContext) {
         let mut app = TestApp::signed_in(cx, vec![]);
+        // Quitting ends the process, and with it what still has the file. Here nothing does that,
+        // and Windows can't delete a file that is open.
+        app.shell().update(app.cx, |shell, cx| shell.close(cx));
         app.quit();
         let is_copy = |path: &PathBuf| path.extension().is_some_and(|end| end == "db");
         let path = app.files().into_iter().find(is_copy).unwrap();

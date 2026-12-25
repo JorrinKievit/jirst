@@ -328,7 +328,7 @@ fn nothing_goes_to_jira(cx: &mut TestAppContext) {
     // A cell.
     let was = count(&mut app);
     click_cell(&mut app, 1, 1, Modifiers::none());
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Zoo");
     press(&mut app, "enter");
     frames(&mut app);
@@ -351,7 +351,7 @@ fn nothing_goes_to_jira(cx: &mut TestAppContext) {
     frames(&mut app);
     assert!(!labels(&mut app, "It goes into the plan").is_empty());
     type_text(&mut app, "Doors");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     frames(&mut app);
     assert_eq!(new(&mut app), 3);
 
@@ -527,7 +527,7 @@ fn menu_in_a_plan(cx: &mut TestAppContext) {
     click_label(&mut app, "Remove from plan");
     frames(&mut app);
     assert_eq!(stored_plan(&mut app).leave_out.items, [2]);
-    press(&mut app, "ctrl-z");
+    press(&mut app, "secondary-z");
     frames(&mut app);
     assert!(stored_plan(&mut app).leave_out.items.is_empty());
 
@@ -575,7 +575,7 @@ fn card(cx: &mut TestAppContext) {
     app.click("card-duedate");
     frames(&mut app);
     let style = crate::fields::DateStyle::of_system();
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, &style.write(day(9)));
     press(&mut app, "enter");
     frames(&mut app);
@@ -645,7 +645,7 @@ fn undo(cx: &mut TestAppContext) {
     let mut app = begin(cx);
     change(&mut app, 2, due(12));
     change(&mut app, 3, due(14));
-    press(&mut app, "ctrl-z");
+    press(&mut app, "secondary-z");
     frames(&mut app);
     assert_eq!(changed(&mut app), ["2 duedate"]);
     app.click("undo-plan");
@@ -847,14 +847,14 @@ fn scenarios(cx: &mut TestAppContext) {
     assert!(all.contains(&"Scenario 3, no changes".into()), "{all:?}");
     press(&mut app, "escape");
     choose(&mut app, "Rename");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Fast");
     press(&mut app, "enter");
     frames(&mut app);
     assert_eq!(stored_plan(&mut app).scenario().name, "Fast");
     // Another name can be undone too, and looking at another scenario is no step.
     choose(&mut app, "Scenario 1, 1 change");
-    press(&mut app, "ctrl-z");
+    press(&mut app, "secondary-z");
     frames(&mut app);
     let plan = stored_plan(&mut app);
     assert_eq!((plan.open, &*plan.scenario().name), (2, "Scenario 3"));
@@ -972,7 +972,7 @@ fn plan_settings(cx: &mut TestAppContext) {
     type_text(&mut app, "ab-4");
     frames(&mut app);
     assert!(!labels(&mut app, "AB-4 is in the plan").is_empty());
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "AB-99");
     frames(&mut app);
     assert!(!labels(&mut app, "AB-99 isn't on this computer").is_empty());
@@ -1107,7 +1107,7 @@ fn sign_out(cx: &mut TestAppContext) {
 fn closing_keeps_it_in_the_plan(cx: &mut TestAppContext) {
     let mut app = begin(cx);
     click_cell(&mut app, 1, 1, Modifiers::none());
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Zoo");
     app.restart();
     frames(&mut app);
@@ -1222,13 +1222,13 @@ fn typed_before_leaving(cx: &mut TestAppContext) {
 
     // In a cell of the plan, and then in one of a list. A cell stays open until someone is back.
     click_cell(&mut app, 1, 1, Modifiers::none());
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Zoo");
     open(&mut app, Screen::AllWork);
     wait(&mut app);
     click_cell(&mut app, 0, 3, Modifiers::none());
     assert!(is_on_screen(&mut app, "editing"));
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Barn");
     go(&mut app);
     wait(&mut app);

@@ -639,7 +639,7 @@ fn some_refused(cx: &mut TestAppContext) {
 fn palette_is_about_all_of_them(cx: &mut TestAppContext) {
     let mut app = six(cx);
     select(&mut app, &[1, 2]);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "add flag");
     press(&mut app, "enter");
     assert!(has_label(&mut app, "Add a flag to 2 work items"));

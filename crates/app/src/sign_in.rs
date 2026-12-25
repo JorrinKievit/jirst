@@ -11,7 +11,6 @@ use gpui_kit::{
         checkbox::Checkbox,
         form, h_flex,
         input::{Input, InputEvent, InputState},
-        link::Link,
         scroll::ScrollableElement,
         v_flex,
     },
@@ -32,7 +31,7 @@ use crate::{
     assets::LOGO,
     shell::thousands,
     theme::ActiveRoles,
-    ui::{problem, wrong},
+    ui::{problem, web_link, wrong},
 };
 
 const TOKEN_PAGE: &str = "https://id.atlassian.com/manage-profile/security/api-tokens";
@@ -107,6 +106,11 @@ impl SignIn {
             signing_in: None,
             _typing: typing.into(),
         }
+    }
+
+    /// Someone who signs in again only types a new token.
+    pub fn focus_token(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.token.update(cx, |input, cx| input.focus(window, cx));
     }
 
     pub fn with_error(mut self, error: impl Into<SharedString>) -> SignIn {
@@ -230,10 +234,8 @@ impl SignIn {
                     input.update(cx, |input, cx| input.focus(window, cx));
                 });
             // Not in the description: an error takes its place, and that is when it's needed.
-            let link = Link::new("create-token")
-                .href(TOKEN_PAGE)
-                .font_weight(FontWeight::NORMAL)
-                .child("Create an API token");
+            let link = web_link("create-token", "Create an API token", TOKEN_PAGE)
+                .font_weight(FontWeight::NORMAL);
             h_flex()
                 .gap_3()
                 .child(name)
@@ -495,6 +497,18 @@ mod tests {
                 window.input(text, cx);
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_reaches_the_token_page(cx: &mut TestAppContext) {
+        let mut app = TestApp::signed_out(cx, |_| panic!("nobody signs in"));
+        app.window(|window, cx| {
+            window.click("email", cx);
+            window.press("tab", cx);
+            window.press("enter", cx);
+        });
+        app.settle();
+        assert_eq!(app.cx.opened_url().as_deref(), Some(TOKEN_PAGE));
     }
 
     #[gpui_kit::test]

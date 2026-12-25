@@ -278,10 +278,10 @@ fn zoom(cx: &mut TestAppContext) {
     press(&mut app, "x");
     frames(&mut app);
     let style = crate::fields::DateStyle::of_system();
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, &style.write(day(0)));
     press(&mut app, "tab");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, &style.write(day(9)));
     press(&mut app, "enter");
     frames(&mut app);

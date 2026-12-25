@@ -476,6 +476,7 @@ impl BoardArea {
                     gpui_kit::component::tooltip::Tooltip::new(mark.clone()).build(window, cx)
                 })
         });
+        let has_menu = self.menu_of == Some(id);
         let more = Button::new(("row-menu", id as usize))
             .ghost()
             .xsmall()
@@ -487,9 +488,10 @@ impl BoardArea {
         let more = div()
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(!(is_current && window.last_input_was_keyboard()), |it| {
-                it.invisible().group_hover("row", |it| it.visible())
-            })
+            .when(
+                !has_menu && !(is_current && window.last_input_was_keyboard()),
+                |it| it.invisible().group_hover("row", |it| it.visible()),
+            )
             .child(more);
 
         let area = cx.entity();
@@ -522,7 +524,8 @@ impl BoardArea {
             .border_color(roles.line)
             .relative()
             .when(!is_selected && !goes_along, |row| {
-                row.hover(|row| row.bg(hovered))
+                row.when(has_menu, |row| row.bg(hovered))
+                    .hover(|row| row.bg(hovered))
             })
             .child(check)
             .child(fold)

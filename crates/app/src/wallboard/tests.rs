@@ -112,15 +112,15 @@ fn view_as_wallboard(cx: &mut TestAppContext) {
     assert!(!is_full(&mut app) && is_on_screen(&mut app, "boards"));
 
     // From the palette, and closed with the button. The keys of Jirst work again after it.
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "view as wallboard");
     press(&mut app, "enter");
     frames(&mut app);
     assert!(is_on_screen(&mut app, "wallboard"));
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     app.click("close-wallboard");
     assert!(!is_on_screen(&mut app, "wallboard"));
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     assert!(with(&mut app, |shell, _, _| shell.palette().is_some()));
 }
 

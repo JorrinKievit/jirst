@@ -287,6 +287,18 @@ fn scroll_to(app: &mut TestApp, column: usize, item_ix: usize, offset: f32) {
 }
 
 #[gpui_kit::test]
+fn work_items_are_read_ahead(cx: &mut TestAppContext) {
+    let items = vec![item(1, TO_DO, json!({})), item(2, DONE, json!({}))];
+    let mut app = start(cx, settings("10"), items);
+    let before = cards(&mut app);
+    app.quit();
+    app.read_ahead();
+    app.start_again();
+    assert!(app.cx.read(|cx| !cx.has_global::<ReadAhead>()), "not used");
+    assert_eq!(cards(&mut app), before);
+}
+
+#[gpui_kit::test]
 fn shows_the_last_board_at_start(cx: &mut TestAppContext) {
     let items = vec![item(1, TO_DO, json!({})), item(2, DONE, json!({}))];
     let mut app = start(cx, settings("10"), items);
@@ -1043,7 +1055,7 @@ pub(crate) fn press(app: &mut TestApp, key: &str) {
 /// Types in the field with this label, instead of what was there.
 fn fill(app: &mut TestApp, label: &str, text: &str) {
     click_label(app, label);
-    press(app, "ctrl-a");
+    press(app, "secondary-a");
     type_text(app, text);
 }
 
@@ -1779,7 +1791,7 @@ fn queries_know_this_site(cx: &mut TestAppContext) {
     assert_eq!(view(&mut app).queries[0].jql, "priority = \"x\"");
     press(&mut app, "shift-enter");
     type_text(&mut app, "AND assignee is not EMPTY");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let query = "assignee = a\nAND assignee is not EMPTY";
     assert_eq!(view(&mut app).queries[0].jql, query);
     let title = "assignee = a AND assignee is not EMPTY, 2 work items";
@@ -2055,7 +2067,7 @@ fn keyboard_keeps_its_place(cx: &mut TestAppContext) {
     }
     assert_eq!(names(&mut app), ["Two", "Three", "One"]);
     // Removing one goes to the query that is next to it.
-    for key in ["tab", "enter", "ctrl-a"] {
+    for key in ["tab", "enter", "secondary-a"] {
         press(&mut app, key);
     }
     type_text(&mut app, "assignee = b");
@@ -2121,4 +2133,41 @@ fn long_lane_title_fits(cx: &mut TestAppContext) {
         app.peek(|window, cx| area.update(cx, |area, cx| area.toggle_panel(window, cx)));
         app.settle();
     }
+}
+
+/// Next to a panel the filters keep the width, and the buttons go below them.
+#[gpui_kit::test]
+fn filter_bar_in_little_room(cx: &mut TestAppContext) {
+    let items = vec![item(1, TO_DO, json!({"labels": ["ferry"]}))];
+    let mut app = start(cx, settings("10"), items);
+    let mut heights = |width: f32| {
+        app.cx
+            .simulate_window_resize(app.handle, size(px(width), px(700.)));
+        app.settle();
+        app.window(|window, _| {
+            let buttons = window.find("board-buttons").bounds();
+            assert!(buttons.right() <= px(width), "{width}: {buttons:?}");
+            f32::from(window.find("filters").bounds().size.height)
+        })
+    };
+    assert!(heights(1600.) < 48.);
+    assert!(heights(860.) < 120.);
+    assert!(heights(720.) < 160.);
+}
+
+/// The panel takes a part of the board, and the card that opened it can lie there.
+#[gpui_kit::test]
+fn clicked_card_stays_in_view(cx: &mut TestAppContext) {
+    let items = vec![item(1, DONE, json!({}))];
+    let mut app = start(cx, settings("10"), items);
+    app.cx
+        .simulate_window_resize(app.handle, size(px(1080.), px(700.)));
+    app.settle();
+    app.click("card-AB-1");
+    app.settle();
+    app.window(|window, _| {
+        let card = window.find("card-AB-1").bounds();
+        let panel = window.find("panel").bounds();
+        assert!(card.right() <= panel.left(), "{card:?} {panel:?}");
+    });
 }

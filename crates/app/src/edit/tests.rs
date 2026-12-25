@@ -11,8 +11,8 @@ use std::{collections::VecDeque, sync::Mutex};
 
 use chrono::{DateTime, Local, TimeDelta};
 use gpui_kit::{
-    TestAppContext,
-    test::{TestQueryExt, TestWindowExt},
+    MouseButton, TestAppContext,
+    test::{ClickOptions, TestQueryExt, TestWindowExt},
 };
 use jirst_core::{
     ask::{Among, FieldKind, FormField},
@@ -514,7 +514,7 @@ fn form(cx: &mut TestAppContext) {
     type_text(&mut app, "2,5");
     click_label(&mut app, "Comment");
     type_text(&mut app, "It works");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let edits = edits(&mut app);
     let Change::Status {
         form: Some(form), ..
@@ -1367,7 +1367,7 @@ fn enter_never_unassigns_by_accident(cx: &mut TestAppContext) {
     type_text(&mut app, "ed");
     press(&mut app, "enter");
     assert!(edits(&mut app).is_empty());
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "un");
     press(&mut app, "enter");
     assert!(matches!(
@@ -1480,4 +1480,38 @@ fn comment_as_theirs_in_the_panel(cx: &mut TestAppContext) {
     let theirs = text("Three");
     set(&mut app, id, EditState::Conflict { theirs }, false, None);
     assert!(has_label(&mut app, "Yours: Two") && has_label(&mut app, "Theirs: Three"));
+}
+
+/// A sub-task in view has its own mark. Out of view, its parent says whose it is.
+#[gpui_kit::test]
+fn mark_of_a_subtask(cx: &mut TestAppContext) {
+    let items = vec![
+        item(1, TO_DO, json!({})),
+        crate::board::tests::subtask(2, 1, TO_DO),
+    ];
+    let mut app = start(cx, settings("10"), items);
+    let marks = HashMap::from([(2, SharedString::from("Refused"))]);
+    let area = area(&mut app);
+    app.window(|_, cx| area.update(cx, |area, cx| area.set_marks(marks, cx)));
+    let marks = |app: &mut TestApp| ["Refused", "AB-2: Refused"].map(|text| has_label(app, text));
+    assert_eq!(marks(&mut app), [false, true]);
+    app.click("subtasks");
+    assert_eq!(marks(&mut app), [true, false]);
+}
+
+/// The pointer is on the menu, so without this nothing says which card it is about.
+#[gpui_kit::test]
+fn card_with_an_open_menu(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let area = area(&mut app);
+    let menu_of = |app: &mut TestApp| app.cx.read(|cx| area.read(cx).menu_of());
+    app.window(|window, cx| window.right_click("card-AB-2", cx));
+    assert_eq!(menu_of(&mut app), Some(2));
+    // The same press closes that menu, which lies over the middle of the cards.
+    let edge = ClickOptions::default().with_button(MouseButton::Right);
+    let edge = edge.with_offset(point(px(4.), px(4.)));
+    app.window(|window, cx| window.click_with_options("card-AB-1", edge, cx));
+    assert_eq!(menu_of(&mut app), Some(1));
+    press(&mut app, "escape");
+    assert_eq!(menu_of(&mut app), None);
 }

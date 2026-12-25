@@ -76,7 +76,7 @@ fn description(cx: &mut TestAppContext) {
     app.click("description-text");
     assert_eq!(written(&mut app).as_deref(), Some("One **two**"));
     type_text(&mut app, "!");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert!(!is_editing(&mut app));
     // At once.
     assert_eq!(shown(&mut app), "One two!");
@@ -108,7 +108,7 @@ fn description(cx: &mut TestAppContext) {
 
     // Without anything in it.
     press(&mut app, "e");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "backspace");
     app.click("save-description");
     assert!(has(&mut app, "Add a description"));
@@ -168,7 +168,7 @@ fn draft_of_a_description(cx: &mut TestAppContext) {
     assert_eq!(places, ["comment"]);
 
     press(&mut app, "e");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "backspace");
     app.click("close-panel");
     show(&mut app);
@@ -292,12 +292,12 @@ fn summary(cx: &mut TestAppContext) {
         cx.write_to_clipboard(lines);
     });
     type_text(&mut app, " ");
-    press(&mut app, "ctrl-v");
+    press(&mut app, "secondary-v");
     press(&mut app, "tab");
     assert_eq!(to(&mut app), "Boat one two");
 
     edit(&mut app);
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, &"x".repeat(229));
     assert!(!is_on_screen(&mut app, "summary-count"));
     type_text(&mut app, "x");
@@ -311,7 +311,7 @@ fn summary(cx: &mut TestAppContext) {
     assert_eq!(to(&mut app).as_str().unwrap().len(), 255);
 
     edit(&mut app);
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "backspace");
     press(&mut app, "enter");
     assert!(has(&mut app, "Fill this in") && edits(&mut app).is_empty());
@@ -329,13 +329,13 @@ fn picture_from_elsewhere(cx: &mut TestAppContext) {
     });
     news(&mut app, changed(&[2]));
     press(&mut app, "e");
-    press(&mut app, "ctrl-a");
-    press(&mut app, "ctrl-c");
+    press(&mut app, "secondary-a");
+    press(&mut app, "secondary-c");
     press(&mut app, "escape");
     app.click("card-AB-2");
     app.wait(REST);
     press(&mut app, "e");
-    press(&mut app, "ctrl-v");
+    press(&mut app, "secondary-v");
     app.click("save-description");
     let (_, to) = described(&mut app);
     assert!(!to.to_string().contains("media"), "{to}");
@@ -381,7 +381,7 @@ fn refused_while_writing(cx: &mut TestAppContext) {
     let mut app = with_text(cx, "One");
     press(&mut app, "e");
     type_text(&mut app, " two");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     press(&mut app, "e");
     type_text(&mut app, " three");
     let id = edits(&mut app)[0].id;
@@ -393,7 +393,7 @@ fn refused_while_writing(cx: &mut TestAppContext) {
     news(&mut app, changed(&[1]));
     assert_eq!(shown(&mut app), "One");
     assert!(!is_on_screen(&mut app, "description-changed"));
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let last = edits(&mut app).pop().unwrap().change;
     let Change::Field { from, to, .. } = last else {
         panic!("{last:?}")
@@ -410,7 +410,7 @@ fn put_back_while_writing(cx: &mut TestAppContext) {
     let mut app = with_text(cx, "One");
     press(&mut app, "e");
     type_text(&mut app, " two");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     press(&mut app, "e");
     type_text(&mut app, " three");
     let id = edits(&mut app)[0].id;
@@ -419,7 +419,7 @@ fn put_back_while_writing(cx: &mut TestAppContext) {
     assert!(!is_on_screen(&mut app, "description-changed"));
     arrives(&mut app, json!({"description": text("One")}));
     assert!(is_on_screen(&mut app, "description-changed"));
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     // So it becomes a conflict.
     assert_eq!(described(&mut app).0, text("One two"));
 }
@@ -481,7 +481,7 @@ fn grows_with_its_text(cx: &mut TestAppContext) {
     type_text(&mut app, &long.repeat(2));
     let after = height(&mut app, "write-description");
     assert!(after > before + px(100.), "{before} {after}");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "backspace");
     assert_eq!(height(&mut app, "write-description"), before);
 }
@@ -531,11 +531,11 @@ fn copy_of_a_synced_block(cx: &mut TestAppContext) {
     );
     // As text it doesn't follow the source any more.
     press(&mut app, "e");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "enter");
     app.click("unsync");
     assert_eq!(written(&mut app).as_deref(), Some("Bring two ladders"));
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let (from, to) = described(&mut app);
     assert!(from.to_string().contains("syncBlock"));
     assert!(adf::same(&to, &text("Bring two ladders")));
@@ -545,12 +545,12 @@ fn copy_of_a_synced_block(cx: &mut TestAppContext) {
 fn change_opens_the_browser(cx: &mut TestAppContext) {
     let mut app = with_copy(cx);
     press(&mut app, "e");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "enter");
     app.click("edit-synced");
     let site = session().credentials.site.to_string();
     assert_eq!(app.cx.opened_url(), Some(format!("{site}/browse/AB-2")));
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "delete");
     type_text(&mut app, "/sync");
     press(&mut app, "enter");
@@ -567,7 +567,7 @@ fn own_names(app: &mut TestApp) -> Vec<String> {
 fn own_template(cx: &mut TestAppContext) {
     let mut app = with_text(cx, "One **two**");
     app.click("description-text");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     app.click("insert");
     click_label(&mut app, "Save as template");
     assert!(has_label(&mut app, "Name for a template of the selection"));
@@ -579,7 +579,7 @@ fn own_template(cx: &mut TestAppContext) {
     assert_eq!(own_names(&mut app), ["Greeting"]);
     assert_eq!(written(&mut app).as_deref(), Some("One **two**"));
 
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "delete");
     type_text(&mut app, "/greet");
     press(&mut app, "enter");
@@ -593,7 +593,7 @@ fn own_template(cx: &mut TestAppContext) {
     press(&mut app, "escape");
     assert!(is_on_screen(&mut app, "templates"));
     app.click("rename-template");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Hello");
     press(&mut app, "enter");
     assert_eq!(own_names(&mut app), ["Hello"]);
@@ -612,7 +612,7 @@ fn own_template(cx: &mut TestAppContext) {
     type_text(&mut app, " /templates");
     press(&mut app, "enter");
     app.click("rename-template");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "First");
     click_label(&mut app, "Second");
     assert_eq!(own_names(&mut app), ["First", "Second"]);

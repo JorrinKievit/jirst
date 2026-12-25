@@ -295,7 +295,7 @@ fn list_of_dashboards(cx: &mut TestAppContext) {
         ("roofers", lee),
     ] {
         app.click("search-dashboards");
-        press(&mut app, "ctrl-a");
+        press(&mut app, "secondary-a");
         type_text(&mut app, text);
         assert_eq!(labels(&mut app, "dashboard-"), [found], "{text}");
     }

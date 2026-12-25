@@ -108,7 +108,7 @@ fn has(app: &mut TestApp, part: &str) -> bool {
 
 fn replace(app: &mut TestApp, id: &'static str, text: &str) {
     app.click(id);
-    press(app, "ctrl-a");
+    press(app, "secondary-a");
     type_text(app, text);
 }
 

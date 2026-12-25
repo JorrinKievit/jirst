@@ -498,7 +498,13 @@ impl Shell {
                         sync.open_cards(cards.clone());
                     }
                 }
-                BoardEvent::Menu(item) => this.open_card_menu(*item, window, cx),
+                BoardEvent::Menu(item) => {
+                    this.open_card_menu(*item, window, cx);
+                    if this.has_floating() {
+                        let area = this.board_area.clone();
+                        area.update(cx, |area, cx| area.menu_opened(*item, cx));
+                    }
+                }
                 BoardEvent::AskMoves(item) => this.ask_moves(*item, cx),
                 BoardEvent::AskAllMoves(items) => this.ask_all_moves(items, cx),
                 BoardEvent::Dropped {

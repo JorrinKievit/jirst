@@ -526,7 +526,7 @@ fn all_filters(cx: &mut TestAppContext) {
         ("ANCH", "Anchor"),
     ] {
         app.click("search-filters");
-        press(&mut app, "ctrl-a");
+        press(&mut app, "secondary-a");
         type_text(&mut app, text);
         assert_eq!(names(&mut app), [found], "{text}");
     }

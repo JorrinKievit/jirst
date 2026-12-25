@@ -1,6 +1,7 @@
 //! The board from the keyboard.
 
 use super::*;
+use crate::shortcuts::spoken;
 
 fn selected(app: &mut TestApp) -> Option<u64> {
     let area = area(app);
@@ -47,6 +48,9 @@ fn has_sidebar(app: &mut TestApp) -> bool {
 #[gpui_kit::test]
 fn every_shortcut_works(cx: &mut TestAppContext) {
     let mut app = start(cx, settings("10"), few());
+    // A Mac has its own signs for these.
+    let next = format!("Next card: J or {}", spoken("down"));
+    let strike = format!("Strikethrough: {}", spoken("secondary-shift-s"));
     // Right after the start, and with the panel open.
     for panel in [false, true] {
         if panel {
@@ -72,10 +76,10 @@ fn every_shortcut_works(cx: &mut TestAppContext) {
         press(&mut app, "[");
         assert!(has_sidebar(&mut app));
         press(&mut app, "?");
-        assert!(has_label(&mut app, "Next card: J or Down"));
-        assert!(has_label(&mut app, "Strikethrough: Ctrl+Shift+S"));
+        assert!(has_label(&mut app, &next));
+        assert!(has_label(&mut app, &strike));
         press(&mut app, "escape");
-        assert!(!has_label(&mut app, "Next card: J or Down"));
+        assert!(!has_label(&mut app, &next));
         // Escape closed only the dialog. Now the panel, and then the selection.
         assert_eq!(is_on_screen(&mut app, "settings-panel"), panel);
         if panel {
@@ -102,7 +106,7 @@ fn typing_is_typing(cx: &mut TestAppContext) {
     }
     assert_eq!(view(&mut app).filters.text, "jknps[?");
     assert!(has_sidebar(&mut app));
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "backspace");
     // Everything was filtered away while typing, and the selection with it.
     select(&mut app, 1);
@@ -116,7 +120,7 @@ fn typing_is_typing(cx: &mut TestAppContext) {
         press(&mut app, key);
     }
     assert!(!focused(&mut app, "board"));
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "backspace");
     select(&mut app, 1);
     press(&mut app, "escape");
@@ -360,6 +364,8 @@ fn goes_on_from_a_click(cx: &mut TestAppContext) {
     assert_eq!(selected(&mut app), Some(1));
 }
 
+// A Mac has signs for these keys, such as ⌘.
+#[cfg(not(target_os = "macos"))]
 #[gpui_kit::test]
 fn dialog_lists_them(cx: &mut TestAppContext) {
     let mut app = start(cx, settings("10"), few());

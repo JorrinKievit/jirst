@@ -11,7 +11,7 @@ use gpui_kit::{
         WindowExt,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
-        link::Link,
+        h_flex,
         scroll::ScrollableElement,
         v_flex,
     },
@@ -45,7 +45,7 @@ use crate::{
     panel::moment,
     shell::Shell,
     theme::ActiveRoles,
-    ui::problem,
+    ui::{problem, web_link},
 };
 
 const PREFIX: &str = "CLONE - ";
@@ -1063,9 +1063,8 @@ impl Render for CloneDialog {
         let in_browser = shell.map(|shell| {
             let site = &shell.read(cx).session().credentials.site;
             let url = browse_url(site, &self.main().item.key);
-            let link = Link::new("link").href(url).child("Open in browser");
-            let link = div().id("open-in-browser").text_sm().child(link);
-            link.test_support().into_any_element()
+            let link = web_link("open-in-browser", "Open in browser", url);
+            h_flex().child(link).into_any_element()
         });
         let send = Button::new("send-clone")
             .primary()

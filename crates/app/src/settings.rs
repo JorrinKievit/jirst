@@ -14,7 +14,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         dialog::DialogEntrance,
         h_flex,
-        link::Link,
         notification::Notification,
         radio::{Radio, RadioGroup},
         switch::Switch,
@@ -30,7 +29,7 @@ use crate::{
     edit::why,
     shell::{Shell, Status},
     theme::{ActiveRoles, Appearance},
-    ui::{problem, section},
+    ui::{problem, section, web_link},
     wallboard::Choices,
 };
 
@@ -320,8 +319,7 @@ impl Render for Settings {
         let site = site.unwrap_or_default();
         let link = |id: &'static str, page: &str, text: &'static str| {
             let url = format!("{site}/jira/settings/personal/{page}");
-            let link = Link::new("link").href(url).child(text);
-            div().id(id).child(link).test_support()
+            web_link(id, text, url)
         };
         let links = h_flex()
             .flex_wrap()
@@ -424,7 +422,7 @@ impl Render for Settings {
                             .child("Appearance of wallboards")
                             .child(wallboards),
                     )
-                    .child(h_flex().gap_3().child(use_shortcuts).child(see_all))
+                    .child(h_flex().pt_2().gap_3().child(use_shortcuts).child(see_all))
                     .child(h_flex().child(notifications)),
             )
     }

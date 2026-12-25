@@ -793,6 +793,7 @@ impl Shell {
         if let Some(back) = open.back {
             back.focus(window, cx);
         }
+        self.board_area.update(cx, |area, cx| area.menu_closed(cx));
         cx.notify();
     }
 

@@ -380,7 +380,7 @@ fn change_a_cell(cx: &mut TestAppContext) {
     let before = rows(&mut app);
     assert_eq!(before, ["4", "2", "6", "3", "1", "5"]);
     click_cell(&mut app, 0, 1, Modifiers::none());
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Zoo");
     press(&mut app, "enter");
     frames(&mut app);
@@ -692,7 +692,7 @@ fn select_many(cx: &mut TestAppContext) {
     press(&mut app, "escape");
     change(&mut app, |list, _| list.view.filter.text = "AB-5".into());
     assert!(rows(&mut app).contains(&"    5".to_string()));
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     frames(&mut app);
     assert_eq!(selected(&mut app), [5]);
 }
@@ -741,7 +741,7 @@ fn search_and_filter(cx: &mut TestAppContext) {
     let mut app = start(cx, items);
     let search = |app: &mut TestApp, text: &str| {
         click_label(app, "Search this list");
-        press(app, "ctrl-a");
+        press(app, "secondary-a");
         type_text(app, text);
         press(app, "enter");
         frames(app);
@@ -854,7 +854,7 @@ fn saved_views(cx: &mut TestAppContext) {
     assert_eq!(names(&mut app), ["Everything", "By status"]);
     app.window(|window, cx| window.click(("rename-view", 1usize), cx));
     app.settle();
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Per status");
     press(&mut app, "enter");
     app.window(|window, cx| window.click(("delete-view", 0usize), cx));
@@ -927,7 +927,7 @@ fn closing_keeps_what_was_typed(cx: &mut TestAppContext) {
     let mut app = start(cx, six());
     editable(&mut app);
     click_cell(&mut app, 0, 1, Modifiers::none());
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Zoo");
     app.restart();
     assert_eq!(texts(&edits(&mut app)), ["1 summary \"Zoo\""]);

@@ -402,7 +402,7 @@ fn unscheduled(cx: &mut TestAppContext) {
     assert!(!is_on_screen(&mut app, "unscheduled-2"));
     // This filter is not the one of the calendar.
     assert!(is_on_screen(&mut app, "item-1"));
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "backspace");
     act(&mut app, |it, window, cx| {
         let filter = FieldFilter {
@@ -727,7 +727,7 @@ fn keyboard(cx: &mut TestAppContext) {
     assert!(has_label(&mut app, "Remove due date"));
     click_label(&mut app, "Move to a date");
     assert!(is_on_screen(&mut app, "move-to-form"));
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "2030-03-28");
     app.click("move-now");
     assert!(!is_on_screen(&mut app, "move-to-form"));

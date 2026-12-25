@@ -122,7 +122,7 @@ impl<'a> Page<'a> {
 
     /// Instead of what was there.
     fn fill(&mut self, text: &str) {
-        self.press("ctrl-a");
+        self.press("secondary-a");
         self.write(text);
     }
 
@@ -324,7 +324,7 @@ fn long_text(cx: &mut TestAppContext) {
     let mut page = Page::new(cx, fields, place(dutch()));
     assert!(page.is_focused());
     // Escape asks first when something changed.
-    page.press("ctrl-a delete escape");
+    page.press("secondary-a delete escape");
     assert!(page.is_open() && page.has("Discard"));
     page.click("Discard");
     assert!(!page.is_open());
@@ -334,7 +334,7 @@ fn long_text(cx: &mut TestAppContext) {
     page.edit(0);
     page.click_elsewhere();
     assert_eq!(page.saved().len(), 0);
-    for leave in ["ctrl-enter", "tab", "click"] {
+    for leave in ["secondary-enter", "tab", "click"] {
         page.edit(0);
         page.press("delete");
         match leave {
@@ -508,7 +508,7 @@ fn required(cx: &mut TestAppContext) {
         (field, value)
     });
     let mut page = Page::new(cx, fields.into(), place(dutch()));
-    page.press("ctrl-a backspace enter");
+    page.press("secondary-a backspace enter");
     assert!(page.is_open() && page.has("Fill this in"));
     page.write("a");
     assert!(!page.has("Fill this in"));
@@ -577,7 +577,7 @@ fn reads_dates(cx: &mut TestAppContext) {
     page.press_day();
     assert_eq!(page.to(), json!("2027-02-02"));
     page.edit(0);
-    page.press("ctrl-a backspace enter");
+    page.press("secondary-a backspace enter");
     assert_eq!(page.to(), Value::Null);
     page.edit(0);
     page.fill("1-2-2027");
@@ -891,7 +891,7 @@ fn in_a_form(cx: &mut TestAppContext) {
             .detach();
     });
     focus(&mut page, 4);
-    page.press("ctrl-enter escape");
+    page.press("secondary-enter escape");
     let all = [FieldEvent::Save(Left::Here), FieldEvent::Cancel];
     assert_eq!(*events.borrow(), all);
 }

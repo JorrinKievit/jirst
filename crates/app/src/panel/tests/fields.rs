@@ -414,7 +414,7 @@ fn every_action_in_the_palette(cx: &mut TestAppContext) {
     });
     assert!(actions.contains(&"Edit labels") && actions.len() > 5);
     for name in &actions {
-        press(&mut app, "ctrl-k");
+        press(&mut app, "secondary-k");
         type_text(&mut app, name);
         assert!(has(&mut app, &format!("{name}, AB-1")), "{name}");
         press(&mut app, "escape");
@@ -607,7 +607,7 @@ fn estimate(cx: &mut TestAppContext) {
     type_text(&mut app, "x");
     press(&mut app, "enter");
     assert!(has(&mut app, "Story points. Enter a number"));
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "5");
     press(&mut app, "enter");
     assert!(has(&mut app, "Story points: 5"));

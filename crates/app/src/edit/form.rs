@@ -12,7 +12,6 @@ use gpui_kit::{
         button::{Button, ButtonVariant, ButtonVariants},
         dialog::{DialogButtonProps, DialogEntrance},
         form, h_flex,
-        link::Link,
         scroll::ScrollableElement,
         v_flex,
     },
@@ -45,7 +44,7 @@ use crate::{
     fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, can_edit, value_of},
     shell::Shell,
     theme::ActiveRoles,
-    ui::{clamped, problem},
+    ui::{clamped, problem, web_link},
 };
 
 struct Row {
@@ -783,11 +782,9 @@ impl Render for MoveForm {
                 this.ask(questions, window, cx);
             }));
         let is_blocked = matches!(self.state, State::Ready) && !self.blocked.is_empty();
-        let in_browser = url.filter(|_| is_blocked).map(|url| {
-            let link = Link::new("link").href(url).child("Open in browser");
-            let link = div().id("open-in-browser").text_sm().child(link);
-            link.test_support()
-        });
+        let in_browser = url
+            .filter(|_| is_blocked)
+            .map(|url| h_flex().child(web_link("open-in-browser", "Open in browser", url)));
         let send = Button::new("send-form")
             .primary()
             .label(self.transition.name.clone())

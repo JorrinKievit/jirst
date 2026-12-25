@@ -83,7 +83,7 @@ fn begin(app: &mut TestApp, start: Start) {
 /// Types a name for the board, instead of what was there.
 fn call(app: &mut TestApp, name: &str) {
     app.click("name");
-    press(app, "ctrl-a");
+    press(app, "secondary-a");
     type_text(app, name);
 }
 
@@ -286,7 +286,7 @@ fn where_from(cx: &mut TestAppContext) {
     assert!(is_on_screen(&mut app, "send"));
     app.click("cancel");
     frames(&mut app);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "create board");
     press(&mut app, "enter");
     frames(&mut app);
@@ -362,7 +362,7 @@ fn delete(cx: &mut TestAppContext) {
         None
     );
     // The button that opened the dialog is gone too, and shortcuts still work.
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     assert!(is_on_screen(&mut app, "palette"));
 }
 

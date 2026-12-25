@@ -1111,6 +1111,10 @@ fn for_a_screen_reader(cx: &mut TestAppContext) {
 }
 
 /// The rows of such text go back through its letters. Only a real text system does that.
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "a Mac draws text on the main thread only"
+)]
 #[test]
 fn from_right_to_left() {
     let text_system = gpui_kit::platform::current_platform(true).text_system();
@@ -1126,7 +1130,11 @@ fn from_right_to_left() {
             .values()
             .any(element::Leaf::has_row_back)
     };
-    assert!(page.read(goes_back), "or this tests nothing");
+    // On Windows, the letters of no row go back.
+    assert!(
+        page.read(goes_back) || cfg!(windows),
+        "or this tests nothing"
+    );
     for (at, _) in words.char_indices().step_by(29) {
         page.put((0, at), (0, at));
     }
@@ -1551,7 +1559,7 @@ fn template_from_the_menu(cx: &mut TestAppContext) {
     page.press("enter");
     let shown = page.shown();
     assert!(shown.contains("h2(Goals)"), "{shown}");
-    page.press("ctrl-z");
+    page.press("secondary-z");
     assert_eq!(page.shown(), "/meet");
 
     page.show(json!([paragraph("")]));

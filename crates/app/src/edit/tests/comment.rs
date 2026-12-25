@@ -105,8 +105,8 @@ fn comment_shows_at_once(cx: &mut TestAppContext) {
     write(&mut app);
     type_text(&mut app, "Two");
     app.window(|window, cx| {
-        window.press("ctrl-enter", cx);
-        window.press("ctrl-enter", cx);
+        window.press("secondary-enter", cx);
+        window.press("secondary-enter", cx);
     });
     app.settle();
     assert_eq!(said(&mut app), ["It is done", "Two"]);
@@ -121,7 +121,7 @@ fn new_comment_is_in_view_in_every_order(cx: &mut TestAppContext) {
     click_label(&mut app, "Oldest first");
     write(&mut app);
     type_text(&mut app, "New");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let id = edits(&mut app)[0].id;
     assert!(is_on_screen(&mut app, format!("comment-edit-{id}")));
 }
@@ -152,7 +152,7 @@ fn changed_while_sending(cx: &mut TestAppContext) {
     app.click(format!("change-comment-{own}"));
     type_text(&mut app, " and two");
     set(&mut app, edit.id, EditState::Sending, true, None);
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let wait = "This comment is on its way. Save again once Jira has it.";
     assert!(has_label(&mut app, wait));
     assert_eq!(field(&mut app, Some(&own)), "One and two");
@@ -174,7 +174,7 @@ fn changed_while_sending(cx: &mut TestAppContext) {
     save(&mut app, all);
     assert_eq!(field(&mut app, Some("77")), "One and two");
     assert!(!has_label(&mut app, wait));
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let edits = edits(&mut app);
     let Change::EditComment { id, to, .. } = &edits[0].change else {
         panic!("{:?}", edits[0])
@@ -214,7 +214,7 @@ fn restricted_comment_that_is_gone(cx: &mut TestAppContext) {
         assert!(edits(app).is_empty());
     };
     check(&mut app);
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert!(edits(&mut app).is_empty());
     app.wait(Duration::from_secs(1));
     app.restart();
@@ -268,7 +268,7 @@ fn draft_stays(cx: &mut TestAppContext) {
     assert_eq!(places(&mut app), ["comment", "comment:5", "comment:5:was"]);
 
     write(&mut app);
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "backspace");
     app.wait(Duration::from_secs(1));
     assert_eq!(places(&mut app), ["comment:5", "comment:5:was"]);
@@ -276,7 +276,7 @@ fn draft_stays(cx: &mut TestAppContext) {
     type_text(&mut app, "x");
     app.wait(Duration::from_secs(1));
     assert_eq!(places(&mut app).len(), 3);
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert_eq!(places(&mut app), ["comment:5", "comment:5:was"]);
     press(&mut app, "end");
     app.window(|_, _| {});
@@ -325,7 +325,7 @@ fn nothing_to_say(cx: &mut TestAppContext) {
     for typed in ["", "  "] {
         type_text(&mut app, typed);
         app.click("save-comment");
-        press(&mut app, "ctrl-enter");
+        press(&mut app, "secondary-enter");
         assert!(edits(&mut app).is_empty());
     }
 }
@@ -337,10 +337,10 @@ fn escape_keeps_it(cx: &mut TestAppContext) {
     assert!(!is_on_screen(&mut app, "toolbar"));
     write(&mut app);
     type_text(&mut app, "word");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     app.click("bold");
     assert_eq!(field(&mut app, None), "**word**");
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     assert!(!is_on_screen(&mut app, "palette"));
     press(&mut app, "escape");
     press(&mut app, "i");
@@ -359,7 +359,7 @@ fn draft_in_markdown(cx: &mut TestAppContext) {
     });
     app.click("card-AB-1");
     write(&mut app);
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let Change::AddComment { body, .. } = &edits(&mut app)[0].change else {
         panic!()
     };
@@ -426,10 +426,10 @@ fn mention(cx: &mut TestAppContext) {
     press(&mut app, "backspace");
     press(&mut app, "backspace");
     assert_eq!(field(&mut app, None), "sam\\@example.com");
-    press(&mut app, "ctrl-z");
-    press(&mut app, "ctrl-z");
+    press(&mut app, "secondary-z");
+    press(&mut app, "secondary-z");
     assert_eq!(field(&mut app, None), expected);
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let Change::AddComment { body, .. } = &edits(&mut app)[0].change else {
         panic!()
     };
@@ -439,7 +439,7 @@ fn mention(cx: &mut TestAppContext) {
     write(&mut app);
     type_text(&mut app, "@zo");
     press(&mut app, "escape");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     write(&mut app);
     type_text(&mut app, "@");
     assert!(!names(&mut app).is_empty());
@@ -482,7 +482,7 @@ fn comment_with_a_table(cx: &mut TestAppContext) {
     let mut app = with_comments(cx, vec![comment("5", ME, table.clone())]);
     app.click("change-comment-5");
     type_text(&mut app, "wards");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let Change::EditComment { from, to, .. } = &edits(&mut app)[0].change else {
         panic!()
     };
@@ -548,7 +548,7 @@ fn mention_in_a_note(cx: &mut TestAppContext) {
     let mut app = request(cx, vec![comment("5", "kim", text("Broken"))]);
     app.click("reply-comment-5");
     type_text(&mut app, "Yes");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert_eq!(notes(&mut app), ["@Someone Yes"]);
 }
 
@@ -558,7 +558,7 @@ fn choose_first(cx: &mut TestAppContext) {
     let mut app = request(cx, vec![]);
     write(&mut app);
     type_text(&mut app, "Lost");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert!(edits(&mut app).is_empty());
     assert!(!is_on_screen(&mut app, "save-comment"));
     app.click("reply-to-customer");
@@ -586,7 +586,7 @@ fn note_is_plain(cx: &mut TestAppContext) {
     press(&mut app, "enter");
     assert!(is_on_screen(&mut app, "note-field") && is_on_screen(&mut app, "why-plain"));
     type_text(&mut app, "Not **our** fault");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert_eq!(notes(&mut app), ["Not **our** fault"]);
     // Tab goes on instead of indenting.
     app.click("add-note");
@@ -627,7 +627,7 @@ fn becomes_a_request(cx: &mut TestAppContext) {
     store(&mut app, |store| store.save_work_items(&[now]).unwrap());
     super::service_space(&mut app);
     news(&mut app, changed(&[1]));
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert!(edits(&mut app).is_empty());
     assert!(!is_on_screen(&mut app, "save-comment"));
     assert!(is_on_screen(&mut app, "became-request"));
@@ -643,7 +643,7 @@ fn change_on_a_request(cx: &mut TestAppContext) {
     for (id, public) in [("5", true), ("6", false)] {
         app.click(format!("change-comment-{id}"));
         type_text(&mut app, "!");
-        press(&mut app, "ctrl-enter");
+        press(&mut app, "secondary-enter");
         let last = edits(&mut app).pop().unwrap();
         let Change::EditComment { to_customer, .. } = last.change else {
             panic!("{last:?}")
@@ -683,7 +683,7 @@ fn reply_becomes_a_note(cx: &mut TestAppContext) {
     app.click("reply-to-customer");
     type_text(&mut app, "For us");
     app.click("other-readers");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert_eq!(notes(&mut app), ["For us"]);
     app.click("reply-to-customer");
     assert_eq!(field(&mut app, None), "");
@@ -695,7 +695,7 @@ fn reply_becomes_a_note(cx: &mut TestAppContext) {
     app.click("other-readers");
     type_text(&mut app, "B");
     app.click("other-readers");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert_eq!(notes(&mut app), ["For us", "Ax"]);
     app.click("reply-to-customer");
     assert_eq!(field(&mut app, None), "AB");
@@ -709,14 +709,14 @@ fn note_next_to_a_reply(cx: &mut TestAppContext) {
     type_text(&mut app, "Dear customer");
     app.click("reply-comment-5");
     type_text(&mut app, "Hm");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert_eq!(notes(&mut app), ["@Someone Hm"]);
     app.click("card-AB-2");
     app.click("card-AB-1");
     app.click("add-note");
     assert_eq!(field(&mut app, None), "");
     type_text(&mut app, "Two");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert!(has_label(&mut app, "Continue reply to customer"));
     app.click("reply-to-customer");
     assert_eq!(field(&mut app, None), "Dear customer");
@@ -745,7 +745,7 @@ fn not_a_request(cx: &mut TestAppContext) {
     write(&mut app);
     assert!(!is_on_screen(&mut app, "add-note"));
     type_text(&mut app, "Hello");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     assert_eq!(said(&mut app), ["Hello"]);
 }
 

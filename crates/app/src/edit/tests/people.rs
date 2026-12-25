@@ -354,7 +354,7 @@ fn share(cx: &mut TestAppContext) {
     share_with(&mut app, &["zed", "kim"]);
     click_label(&mut app, "Message");
     type_text(&mut app, "<b>Look</b>");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     wait(&mut app);
     assert!(!is_on_screen(&mut app, "send-share"));
     let to = vec![someone("zed", "Zed"), someone("kim", "Kim")];

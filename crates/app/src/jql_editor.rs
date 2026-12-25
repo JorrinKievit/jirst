@@ -23,7 +23,6 @@ use gpui_kit::{
             Enter, Escape, IndentInline, InlineToken, InputContent, InputEvent, MoveDown, MoveUp,
             OutdentInline, TextDecoration, Textarea, TextareaState,
         },
-        link::Link,
         v_flex,
     },
     deferred, div, fill, point,
@@ -38,7 +37,7 @@ use jirst_core::{
 
 use crate::{
     theme::{ActiveRoles, Roles, focus_ring, input_background},
-    ui::name,
+    ui::{name, web_link},
 };
 
 actions!(jirst, [ShowSuggestions]);
@@ -193,9 +192,8 @@ fn with_address(text: &str) -> (&str, Option<&str>) {
 }
 
 /// Opens Jira's page about JQL.
-pub fn help(id: &'static str) -> impl IntoElement {
-    let link = Link::new("link").href(HELP).child("JQL help");
-    div().id(id).flex_shrink_0().child(link).test_support()
+pub fn help(id: &'static str) -> Button {
+    web_link(id, "JQL help", HELP).flex_shrink_0()
 }
 
 impl JqlEditor {
@@ -733,7 +731,7 @@ impl JqlEditor {
     /// The bar under an expanded editor, with the grip that makes it higher.
     fn draw_foot(&self, lines: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let roles = cx.roles();
-        let help_link = help("jql-help-foot");
+        let help_link = help("jql-help-foot").xsmall();
         let height = self.input.read(cx).line_height().unwrap_or(px(20.));
         let this = cx.weak_entity();
         let dragged = Grip {
@@ -808,11 +806,7 @@ impl Render for JqlEditor {
         } else {
             roles.line_input
         };
-        let ring = if is_wrong {
-            roles.danger
-        } else {
-            roles.accent_text
-        };
+        let ring = if is_wrong { roles.danger } else { roles.focus };
         let is_focused = self.input.focus_handle(cx).is_focused(window);
         let is_expanded = self.expanded.is_some();
         let (icon, label) = match is_expanded {

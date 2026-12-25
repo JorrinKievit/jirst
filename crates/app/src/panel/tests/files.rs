@@ -151,15 +151,15 @@ fn drop_choose_paste(cx: &mut TestAppContext) {
     assert_eq!(names(&mut app).len(), 3);
 
     copy_files(&mut app, vec![two]);
-    press(&mut app, "ctrl-v");
+    press(&mut app, "secondary-v");
     copy_picture(&mut app);
-    press(&mut app, "ctrl-v");
+    press(&mut app, "secondary-v");
     wait(&mut app);
     let all = names(&mut app);
     assert!(all.len() == 5 && all[3] == "two.pdf" && all[4].starts_with("image-"));
     // The palette has a text field, and what someone pastes there stays there.
     press(&mut app, "/");
-    press(&mut app, "ctrl-v");
+    press(&mut app, "secondary-v");
     press(&mut app, "escape");
     assert_eq!(names(&mut app).len(), 5);
 
@@ -240,7 +240,7 @@ fn no_files_in_a_text_without_rights(cx: &mut TestAppContext) {
     assert!(!has(&mut app, "Drop to put it in the text"));
     send(&mut app, FileDropEvent::Exited);
     copy_files(&mut app, vec![file]);
-    press(&mut app, "ctrl-v");
+    press(&mut app, "secondary-v");
     assert_eq!(messages(&mut app), 1);
     assert!(!is_on_screen(&mut app, "large-picture") && names(&mut app).is_empty());
 }
@@ -318,7 +318,7 @@ fn odd_names(cx: &mut TestAppContext) {
     assert_eq!(names(&mut app), [expected]);
     let before = Local::now().naive_local() - TimeDelta::seconds(1);
     copy_picture(&mut app);
-    press(&mut app, "ctrl-v");
+    press(&mut app, "secondary-v");
     let name = names(&mut app).remove(1);
     let at = chrono::NaiveDateTime::parse_from_str(&name, "image-%Y%m%d-%H%M%S.png").unwrap();
     assert!(at >= before && at <= Local::now().naive_local(), "{name}");
@@ -335,7 +335,7 @@ fn picture_in_a_text(cx: &mut TestAppContext) {
     wait(&mut app);
     type_text(&mut app, "Look");
     copy_picture(&mut app);
-    press(&mut app, "ctrl-v");
+    press(&mut app, "secondary-v");
     wait(&mut app);
     let first = picture_in(&written(&mut app).unwrap());
     let size = imagesize::blob_size(&png()).unwrap();
@@ -401,14 +401,14 @@ fn picture_from_another_work_item(cx: &mut TestAppContext) {
     news(&mut app, changed(&[1, 2]));
     app.click("change-description");
     wait(&mut app);
-    press(&mut app, "ctrl-a");
-    press(&mut app, "ctrl-c");
+    press(&mut app, "secondary-a");
+    press(&mut app, "secondary-c");
     press(&mut app, "escape");
     app.click("card-AB-2");
     app.wait(REST);
     app.click("add-description");
     wait(&mut app);
-    press(&mut app, "ctrl-v");
+    press(&mut app, "secondary-v");
     wait(&mut app);
     app.click("save-description");
     wait(&mut app);

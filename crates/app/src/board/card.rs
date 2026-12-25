@@ -70,6 +70,10 @@ pub struct Subtask {
     pub key: SharedString,
     pub summary: SharedString,
     pub is_done: bool,
+    /// What someone has to look at.
+    pub mark: Option<SharedString>,
+    /// See [`Card::has_menu`].
+    pub has_menu: bool,
 }
 
 pub fn browse_url(site: &SiteUrl, key: &str) -> SharedString {
@@ -164,6 +168,8 @@ pub fn content(
             key: item.key.clone().into(),
             summary: summary(item),
             is_done: is_done(item, names),
+            mark: None,
+            has_menu: false,
         })
     });
     Some(CardContent {
@@ -211,6 +217,7 @@ pub struct Card {
     /// What someone has to look at.
     mark: Option<SharedString>,
     on_menu: Option<Act<Option<u64>>>,
+    has_menu: bool,
     colour: Option<CardColour>,
     on_click: Option<Act<ClickEvent>>,
     on_expand: Option<Act<ClickEvent>>,
@@ -303,6 +310,7 @@ impl Card {
             chosen_subtasks: Vec::new(),
             mark: None,
             on_menu: None,
+            has_menu: false,
             colour: None,
             on_click: None,
             on_expand: None,
@@ -371,6 +379,12 @@ impl Card {
     /// Asks for the menu of the card, or of the sub-task with this id.
     pub fn on_menu(mut self, act: impl Fn(&Option<u64>, &mut Window, &mut App) + 'static) -> Card {
         self.on_menu = Some(Rc::new(act));
+        self
+    }
+
+    /// While its menu is open, because the pointer is on the menu then.
+    pub fn has_menu(mut self, has_menu: bool) -> Card {
+        self.has_menu = has_menu;
         self
     }
 
@@ -499,6 +513,9 @@ impl RenderOnce for SubtaskRow {
             };
             canvas(follow, |_, _, _, _| {}).absolute().inset_0()
         };
+        let mut description: Vec<SharedString> = Vec::new();
+        description.extend(subtask.is_done.then(|| "Done".into()));
+        description.extend(subtask.mark.clone());
         let roles = cx.roles();
         let radius = cx.theme().radius_tokens().sm;
         // Not a shadow, because that shows through a row without a background.
@@ -512,7 +529,7 @@ impl RenderOnce for SubtaskRow {
             .id(id)
             .role(Role::ListItem)
             .aria_label(format!("{} {}", shown_key(&subtask.key), subtask.summary))
-            .aria_description(if subtask.is_done { "Done" } else { "" })
+            .aria_description(description.join(", "))
             .aria_selected(self.is_selected)
             // As on a card. GPUI doesn't allow it on what has the focus itself.
             .when(self.is_last && !has_focus, |row| {
@@ -529,6 +546,7 @@ impl RenderOnce for SubtaskRow {
             .map(|row| match self.is_selected {
                 true => row.bg(roles.selected),
                 false => row
+                    .when(subtask.has_menu, |row| row.bg(roles.hover))
                     .hover(|row| row.bg(roles.hover))
                     .active(|row| row.bg(roles.selected)),
             })
@@ -554,6 +572,7 @@ impl RenderOnce for SubtaskRow {
                     .min_w_0()
                     .child(name("summary", subtask.summary)),
             )
+            .children(subtask.mark.map(|text| mark(text, cx)))
             .when_some(self.on_click, |row, act| {
                 row.on_click(move |_, window, cx| act(&subtask.id, window, cx))
             })
@@ -566,6 +585,19 @@ impl RenderOnce for SubtaskRow {
             .child(follow)
             .children(ring)
     }
+}
+
+/// Something about this one needs a person.
+fn mark(text: SharedString, cx: &App) -> impl IntoElement {
+    let icon = Icon::new(IconName::TriangleAlert).size_4();
+    div()
+        .id("mark")
+        .flex_shrink_0()
+        .role(Role::Image)
+        .aria_label(text.clone())
+        .child(icon.text_color(cx.roles().warning))
+        .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+        .test_support()
 }
 
 /// As wide as the icon next to the key, so the text after it starts at the same place.
@@ -625,6 +657,11 @@ impl RenderOnce for Card {
         let hovered = match face.flagged {
             true => roles.flagged_hover,
             false => roles.raised_hover,
+        };
+        let has_menu = self.has_menu;
+        let background = match state {
+            CardState::Rest if has_menu => hovered,
+            _ => background,
         };
         let is_current = has_selected || state == CardState::Open;
         let who = assignee.clone().unwrap_or("Unassigned".into());
@@ -754,18 +791,7 @@ impl RenderOnce for Card {
                             .gap_1p5()
                             .children(self.sign)
                             .children(signs)
-                            .children(self.mark.map(|mark| {
-                                let icon = Icon::new(IconName::TriangleAlert);
-                                div()
-                                    .id("mark")
-                                    .role(Role::Image)
-                                    .aria_label(mark.clone())
-                                    .child(icon.size_4().text_color(roles.warning))
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(mark.clone()).build(window, cx)
-                                    })
-                                    .test_support()
-                            }))
+                            .children(self.mark.map(|text| mark(text, cx)))
                             .children(priority.map(|(priority, name)| {
                                 div()
                                     .id("priority")
@@ -787,7 +813,7 @@ impl RenderOnce for Card {
                     ),
             )
             .children(linked.map(|all| {
-                let is_tinted = background != roles.raised;
+                let is_tinted = ![roles.raised, roles.raised_hover].contains(&background);
                 face::linked(all, is_current, is_tinted, self.on_links, cx)
             }))
             .when_some(self.on_click, |card, act| {
@@ -823,9 +849,10 @@ impl RenderOnce for Card {
                     // The card would take this click too.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // Over the summary, so on the selected card only for who can't hover.
-                    .when(!(is_current && window.last_input_was_keyboard()), |more| {
-                        more.invisible().group_hover("card", |more| more.visible())
-                    })
+                    .when(
+                        !has_menu && !(is_current && window.last_input_was_keyboard()),
+                        |more| more.invisible().group_hover("card", |more| more.visible()),
+                    )
                     .child(more);
                 card.group("card")
                     .relative()

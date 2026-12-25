@@ -408,7 +408,7 @@ fn full_screen(cx: &mut TestAppContext) {
     // From the palette, with the keyboard in what goes away.
     app.click("board-spaces-10");
     let run = |app: &mut TestApp, name: &str| {
-        press(app, "ctrl-k");
+        press(app, "secondary-k");
         type_text(app, name);
         press(app, "enter");
     };

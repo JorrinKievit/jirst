@@ -421,7 +421,7 @@ fn lane_of_a_new_epic(cx: &mut TestAppContext) {
     choose(&mut app, "Work type, required: Story", "Epic");
     app.click("edit-summary");
     type_text(&mut app, "All of it");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let epic = new_ones(&mut app)[0].0;
     let parent = json!({"id": epic.to_string(), "key": new_key(epic)});
     with(&mut app, |shell, _, cx| {

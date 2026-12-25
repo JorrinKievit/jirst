@@ -3,9 +3,10 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, Hsla, IntoElement, MouseButton, Role, SharedString,
+    AnyElement, App, Bounds, Context, Div, Hsla, IntoElement, MouseButton, Role, SharedString,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
+    canvas,
     component::{
         ActiveTheme, Icon, Sizable,
         button::{Button, ButtonVariants},
@@ -13,9 +14,9 @@ use gpui_kit::{
         tooltip::Tooltip,
         v_flex,
     },
-    div,
+    div, fill, point,
     prelude::*,
-    relative,
+    relative, rems, size,
 };
 use jirst_core::{
     board::{Cover, Face, dots},
@@ -235,9 +236,23 @@ pub fn signs(
     let roles = cx.roles();
     let mut all = Vec::new();
     if let Some(days) = face.days.filter(|days| *days > 0) {
-        let dot = || div().size_1().rounded_full().bg(roles.text_muted);
-        let dots = h_flex().h_4().gap_0p5();
-        let dots = dots.children((0..self::dots(days)).map(|_| dot()));
+        // One element and not one for each dot, because a drag draws every card again and again.
+        const DOT: f32 = 0.25;
+        const STEP: f32 = DOT + 0.125;
+        let (count, colour) = (self::dots(days), roles.text_muted);
+        let dots = canvas(
+            |_, _, _| {},
+            move |area, (), window, _| {
+                let rem = window.rem_size();
+                let top = area.center().y - rem * (DOT / 2.);
+                for at in 0..count {
+                    let left = area.left() + rem * (STEP * at as f32);
+                    let dot = Bounds::new(point(left, top), size(rem * DOT, rem * DOT));
+                    window.paint_quad(fill(dot, colour).corner_radii(rem * (DOT / 2.)));
+                }
+            },
+        );
+        let dots = dots.h_4().w(rems(STEP * count as f32 - (STEP - DOT)));
         all.push(told("days", days_text(days), dots));
     }
     if let Some(estimate) = &face.estimate {

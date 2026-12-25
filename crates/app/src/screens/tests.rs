@@ -201,7 +201,7 @@ fn tabs_by_keyboard(cx: &mut TestAppContext) {
     assert!(!is_focused(&mut app, "tab-board") && !is_focused(&mut app, "tab-made up"));
 
     let mut go = |label: &str| {
-        press(&mut app, "ctrl-k");
+        press(&mut app, "secondary-k");
         type_text(&mut app, label);
         press(&mut app, "enter");
         here(&mut app)

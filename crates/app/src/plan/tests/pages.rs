@@ -265,7 +265,7 @@ fn calendar_of_a_plan(cx: &mut TestAppContext) {
     };
     assert_eq!(*to, json!(second.to_string()));
     assert_eq!(edits(&mut app).len(), 0);
-    press(&mut app, "ctrl-z");
+    press(&mut app, "secondary-z");
     frames(&mut app);
     assert!(steps(&mut app).is_empty());
 
@@ -276,7 +276,7 @@ fn calendar_of_a_plan(cx: &mut TestAppContext) {
     frames(&mut app);
     assert_eq!(steps(&mut app).len(), 2);
     assert!(!labels(&mut app, "Was ").is_empty());
-    press(&mut app, "ctrl-z");
+    press(&mut app, "secondary-z");
     frames(&mut app);
     assert!(steps(&mut app).is_empty());
 
@@ -433,7 +433,7 @@ fn several_spaces_together(cx: &mut TestAppContext) {
         if name == "Version 70" {
             click_label(&mut app, "Search versions");
         }
-        press(&mut app, "ctrl-a");
+        press(&mut app, "secondary-a");
         type_text(&mut app, name);
         press(&mut app, "enter");
         frames(&mut app);
@@ -468,7 +468,7 @@ fn several_spaces_together(cx: &mut TestAppContext) {
     click_label(&mut app, "Remove Spring launch. You can undo this.");
     frames(&mut app);
     assert!(stored_plan(&mut app).releases.is_empty());
-    press(&mut app, "ctrl-z");
+    press(&mut app, "secondary-z");
     frames(&mut app);
     assert_eq!(stored_plan(&mut app).releases.len(), 1);
     assert_eq!(edits(&mut app).len(), 0);

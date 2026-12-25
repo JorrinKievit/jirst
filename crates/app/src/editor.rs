@@ -1521,9 +1521,7 @@ impl Render for RichText {
             .children(toolbar)
             .child(text)
             .children(popup)
-            .when(focused, |editor| {
-                editor.child(focus_ring(roles.accent_text, cx))
-            })
+            .when(focused, |editor| editor.child(focus_ring(roles.focus, cx)))
             .when(new_files::is_over(&cx.weak_entity(), cx), |editor| {
                 let hint = new_files::drop_hint("drop-in-text", "Drop to put it in the text", cx);
                 editor.child(focus_ring(roles.accent_text, cx)).child(hint)

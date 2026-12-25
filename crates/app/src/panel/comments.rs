@@ -12,7 +12,6 @@ use gpui_kit::{
         ActiveTheme, ElementExt, Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
-        link::Link,
         menu::{DropdownMenu, PopupMenuItem},
         tooltip::Tooltip,
         v_flex,
@@ -41,7 +40,7 @@ use crate::{
         About, Before, CommentEditor, CommentEvent, Purpose, Readers, confirm, unfinished,
     },
     theme::ActiveRoles,
-    ui::{name, person},
+    ui::{name, person, web_link},
 };
 
 pub(super) const ORDER: &str = "app.comment_order";
@@ -335,11 +334,8 @@ impl Panel {
             (Some(field), true) => field.clone().into_any_element(),
             // Jirst doesn't know who would read it.
             _ => {
-                let link = Link::new("link")
-                    .href(self.url())
-                    .child("Comment in browser");
-                let link = div().id("comment-in-browser").text_sm().child(link);
-                link.test_support().into_any_element()
+                let link = web_link("comment-in-browser", "Comment in browser", self.url());
+                h_flex().child(link).into_any_element()
             }
         };
         let replies_to = open.replies_to.as_ref().filter(|_| can_write);
@@ -347,14 +343,14 @@ impl Panel {
             let to = content.comments.iter().find(|it| it.id == *id);
             let to = to.map(|it| line("replies-to", format!("Replying to {}", it.author), cx));
             let link = Part::Comment(id.clone()).link(&self.url());
-            let link = Link::new("link").href(link).child("Reply in browser");
+            let link = web_link("reply-in-browser", "Reply in browser", link).xsmall();
             h_flex()
                 .flex_wrap()
                 .gap_x_2()
                 .text_xs()
                 .children(to)
                 .child(line("reply-note", NO_THREADS, cx))
-                .child(div().id("reply-in-browser").child(link).test_support())
+                .child(link)
         });
         let field = v_flex()
             .pt_1()
@@ -568,11 +564,9 @@ impl Panel {
                 Some(reply.into_any_element())
             }
             Reply::InBrowser => {
-                let link = Link::new("link").href(in_browser.clone());
-                let link = link.child("Reply in browser");
                 let id = SharedString::from(format!("reply-{id}-in-browser"));
-                let link = div().id(id).px_1().text_xs().child(link).test_support();
-                Some(link.into_any_element())
+                let link = web_link(id, "Reply in browser", in_browser.clone());
+                Some(link.xsmall().ml_1().into_any_element())
             }
             Reply::No => None,
         };

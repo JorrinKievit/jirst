@@ -22,16 +22,17 @@ use std::{
     env,
     hash::Hash,
     iter, mem,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use chrono::{DateTime, NaiveDate, Utc};
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, IntoElement, ListAlignment, ListOffset, ListState,
+    FocusHandle, Focusable, FontWeight, Global, IntoElement, ListAlignment, ListOffset, ListState,
     Modifiers, MouseButton, Pixels, Render, Role, ScrollHandle, SharedString, Stateful,
     Subscription, Task, Window,
     assets::IconName,
@@ -61,7 +62,7 @@ use jirst_core::{
     query::JqlWords,
     rank,
     releases::{self, Finished},
-    session::Session,
+    session::{self, Secrets, Session},
     site::SiteUrl,
     store::{DbKey, Store, StoreError},
     sync::{OpenBoard, SyncEvent, is_copied},
@@ -360,7 +361,7 @@ struct Open {
     expanded: HashSet<u64>,
     /// Cards that show their linked work items, and those.
     linked: HashMap<u64, Vec<face::LinkedItem>>,
-    /// Until it is drawn for the first time.
+    /// Until it is drawn, after it opened or got another view.
     opened: Option<Instant>,
     /// What someone was typing on it, while another board is open.
     adding: Option<create::Adding>,
@@ -465,8 +466,12 @@ pub struct BoardArea {
     has_ring: bool,
     /// How many more frames the selected card is brought into view.
     revealing: usize,
+    /// Only its column, because a clicked card is in view already.
+    is_sideways: bool,
     /// Per work item, what someone has to look at.
     marks: HashMap<u64, SharedString>,
+    /// The work item whose menu is open, or something that opened from it.
+    menu_of: Option<u64>,
     /// Where the selected card was drawn last.
     selected_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     dragging: drag::Dragging,
@@ -502,6 +507,30 @@ pub struct BoardArea {
 }
 
 impl EventEmitter<BoardEvent> for BoardArea {}
+
+/// Reads the facts of all work items while the window is still being made. That takes about as
+/// long, and the first board needs both.
+pub struct ReadAhead(JoinHandle<Option<(PathBuf, Index)>>);
+
+impl Global for ReadAhead {}
+
+impl ReadAhead {
+    /// Start this before anything can change the local copy.
+    pub fn start(dir: PathBuf, secrets: Arc<dyn Secrets>) -> ReadAhead {
+        ReadAhead(thread::spawn(move || {
+            let session = session::resume(&dir, &*secrets).ok()??;
+            let store = Store::open(&session.db_path, &session.db_key).ok()?;
+            Some((session.db_path, Index::load(&store).ok()?))
+        }))
+    }
+
+    /// `None` when it was another local copy, or when it didn't work. Then reading it again says
+    /// what is wrong.
+    fn index_of(self, path: &Path) -> Option<Index> {
+        let (read, index) = self.0.join().ok()??;
+        (read == path).then_some(index)
+    }
+}
 
 impl BoardArea {
     pub(crate) fn site(&self) -> &SiteUrl {
@@ -591,7 +620,9 @@ impl BoardArea {
             had_focus: false,
             has_ring: false,
             revealing: 0,
+            is_sideways: false,
             marks: HashMap::new(),
+            menu_of: None,
             selected_bounds: Rc::default(),
             dragging: drag::Dragging::default(),
             creating: create::Creating::default(),
@@ -623,9 +654,15 @@ impl BoardArea {
     fn read_index(&mut self, cx: &mut Context<Self>) {
         let (path, key) = (self.db_path.clone(), self.db_key.clone());
         let copy = self.copy.reader();
+        let ahead = cx.has_global::<ReadAhead>();
+        let ahead = ahead.then(|| cx.remove_global::<ReadAhead>());
         let reading = cx.background_spawn(async move {
-            copy.read(|| Index::load(&Store::open(&path, &key)?))
-                .transpose()
+            // Inside `read`, so the local copy doesn't close before the thread is done with it.
+            copy.read(|| match ahead.and_then(|ahead| ahead.index_of(&path)) {
+                Some(index) => Ok(index),
+                None => Index::load(&Store::open(&path, &key)?),
+            })
+            .transpose()
         });
         self._reading = cx.spawn(async move |this, cx| {
             let index = reading.await;
@@ -968,6 +1005,7 @@ impl BoardArea {
             (view.fields.clone(), view.days, on)
         };
         let before = on_cards(&open.view);
+        open.opened = Some(Instant::now());
         change(&mut open.view);
         if on_cards(&open.view) != before {
             // Cards outside the view get another height too.
@@ -1027,7 +1065,13 @@ impl BoardArea {
     fn click_card(&mut self, card: u64, with: Modifiers, cx: &mut Context<Self>) {
         match with.shift || with.secondary(cx) {
             true => self.select_more(card, with.shift, cx),
-            false => self.select(Some(card), cx),
+            false => {
+                self.select(Some(card), cx);
+                // The panel takes room that this card can be in.
+                if !self.is_backlog {
+                    self.reveal_column_of_selected(cx);
+                }
+            }
         }
     }
 
@@ -1063,6 +1107,24 @@ impl BoardArea {
 
     pub fn mark(&self, item: u64) -> Option<&SharedString> {
         self.marks.get(&item)
+    }
+
+    #[cfg(test)]
+    pub fn menu_of(&self) -> Option<u64> {
+        self.menu_of
+    }
+
+    /// The menu of a card, a sub-task or a row opened.
+    pub fn menu_opened(&mut self, item: u64, cx: &mut Context<Self>) {
+        self.menu_of = Some(item);
+        cx.notify();
+    }
+
+    /// That menu closed.
+    pub fn menu_closed(&mut self, cx: &mut Context<Self>) {
+        if self.menu_of.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub fn set_marks(&mut self, marks: HashMap<u64, SharedString>, cx: &mut Context<Self>) {
@@ -1943,7 +2005,7 @@ impl BoardArea {
             Some((open, content))
         });
         // Gone from the index a moment before the board is worked out again.
-        let Some((open, content)) = found else {
+        let Some((open, mut content)) = found else {
             return div().into_any_element();
         };
         let id = card.id;
@@ -1957,9 +2019,16 @@ impl BoardArea {
         };
         let chosen = card.subtasks.iter().filter(|it| open.selection.has(**it));
         let chosen: Vec<u64> = chosen.copied().collect();
-        let mut in_card = iter::once(&id).chain(&card.subtasks);
+        let is_expanded = open.expanded.contains(&id);
+        for subtask in content.subtasks.iter_mut().filter(|_| is_expanded) {
+            subtask.mark = self.marks.get(&subtask.id).cloned();
+            subtask.has_menu = self.menu_of == Some(subtask.id);
+        }
+        // In view, a sub-task has its own.
+        let hidden = card.subtasks.iter().filter(|_| !is_expanded);
+        let mut in_card = iter::once(&id).chain(hidden);
         let mark = in_card.find_map(|it| Some((*it, self.marks.get(it)?.clone())));
-        // One of a sub-task shows here too, and says whose it is.
+        // One of a hidden sub-task shows here, and says whose it is.
         let mark = mark.map(|(of, text)| {
             let subtask = content.subtasks.iter().find(|it| it.id == of);
             subtask.map_or(text.clone(), |it| {
@@ -1970,13 +2039,17 @@ impl BoardArea {
             .state(state)
             .mark(mark)
             .on_links(self.on_links(id, cx))
-            .on_menu(cx.listener(move |_, subtask: &Option<u64>, _, cx| {
-                cx.emit(BoardEvent::Menu(subtask.unwrap_or(id)));
-            }))
+            // Every card is drawn again for each step of a drag, and then nobody opens a menu.
+            .when(self.in_hand().is_none(), |card| {
+                card.on_menu(cx.listener(move |_, subtask: &Option<u64>, _, cx| {
+                    cx.emit(BoardEvent::Menu(subtask.unwrap_or(id)));
+                }))
+            })
             .grip(self.grip(id, cx), id)
             .focused(is_selected && self.has_ring)
             .colour(card.colour)
-            .expanded(open.expanded.contains(&id))
+            .expanded(is_expanded)
+            .has_menu(self.menu_of == Some(id))
             .selected_subtask(current)
             .chosen_subtasks(chosen)
             .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
@@ -2035,7 +2108,9 @@ impl Render for BoardArea {
         {
             window.on_next_frame(move |_, _| {
                 let what = if is_backlog { "backlog" } else { "board" };
-                println!("{what} drawn after {} ms", opened.elapsed().as_millis());
+                let since = crate::since_start().as_millis();
+                let took = opened.elapsed().as_millis();
+                println!("{what} drawn after {took} ms, {since} ms after the start");
             });
         }
         self.follow_view(window, cx);
@@ -2059,6 +2134,7 @@ impl Render for BoardArea {
         // Someone can have scrolled the selected card away.
         if self.has_ring && !self.had_focus {
             self.revealing = moves::TRIES;
+            self.is_sideways = false;
         }
         self.had_focus = has_focus;
         self.creating.by_key =

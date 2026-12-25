@@ -239,13 +239,13 @@ fn source(cx: &mut TestAppContext) {
     // With JQL of your own, that starts as what was chosen.
     app.click("source");
     app.click("own-jql");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     // It isn't finished, so it says why nothing happens.
     type_text(&mut app, "assignee =");
     app.click("run-jql");
     rest(&mut app);
     assert!(is_on_screen(&mut app, "below"));
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "assignee is EMPTY");
     app.click("run-jql");
     rest(&mut app);
@@ -400,12 +400,12 @@ fn over_time_options(cx: &mut TestAppContext) {
     };
     assert_eq!(days(&mut app), 10);
     app.click("days");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "11");
     press(&mut app, "enter");
     assert!(has_label(&mut app, "days: type 1 to 10"));
     assert_eq!(days(&mut app), 10);
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "2");
     assert!(!has_label(&mut app, "days: type 1 to 10"));
     press(&mut app, "enter");

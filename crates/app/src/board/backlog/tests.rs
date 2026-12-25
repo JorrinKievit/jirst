@@ -729,7 +729,7 @@ fn edit_in_the_row(cx: &mut TestAppContext) {
         width < px(100.) && at + width <= view,
         "{at:?} {width} {view}"
     );
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     // News puts a row above it, and the editor stays at its own.
     let editor_is_at_its_row = |app: &mut TestApp| {
         let area = crate::board::tests::area(app);
@@ -765,7 +765,7 @@ fn edit_in_the_row(cx: &mut TestAppContext) {
         window.pointer_move(at, None, cx);
     });
     click(&mut app, "edit-summary-3");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, title);
     assert_eq!(row(&mut app, 4), around);
     press(&mut app, "enter");
@@ -1192,7 +1192,7 @@ fn row_goes_while_typing(cx: &mut TestAppContext) {
     click(&mut app, "edit-summary-3");
     change_view(&mut app, |view| view.filters.text = "item 4".into());
     assert_eq!(rows(&mut app), "Sprint 5: | Sprint 6: | Backlog: 4");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Rather this");
     assert!(is_on_screen(&mut app, "row-editor"));
     press(&mut app, "enter");

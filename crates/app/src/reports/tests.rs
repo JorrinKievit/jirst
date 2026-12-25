@@ -814,7 +814,7 @@ fn save_and_copy(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn in_the_palette(cx: &mut TestAppContext) {
     let mut app = open(cx, scrum(vec![active()]), &[], &work_now());
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "burnd");
     press(&mut app, "enter");
     let report = Screen::Reports {

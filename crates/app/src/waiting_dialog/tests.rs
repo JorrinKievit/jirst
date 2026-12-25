@@ -98,7 +98,7 @@ fn open(cx: &mut TestAppContext, answers: Vec<Answer>) -> (TestApp<'_>, Arc<Fake
 }
 
 fn rename(app: &mut TestApp, name: &str) {
-    press(app, "ctrl-a");
+    press(app, "secondary-a");
     type_text(app, name);
 }
 

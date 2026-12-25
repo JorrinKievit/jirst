@@ -1187,7 +1187,8 @@ fn leaves_time_for_changes() {
         let change = field(&format!("customfield_{number}"), Value::Null, json!("x"));
         s.add(1 + number % 3, change);
     }
-    s.syncer.send_at_most = Duration::from_millis(200);
+    // Then one goes each time, on a fast computer too.
+    s.syncer.send_at_most = Duration::ZERO;
     s.changed();
     let app = Store::open(&s.path, &s.key).unwrap();
     let (events, fake) = (s.events.clone(), s.fake.clone());

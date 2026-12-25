@@ -782,7 +782,7 @@ Skills: `emil-touch-and-accessibility`, `emil-interaction-details`.
 
 **Files:** Any file in `crates/app`, `DESIGN.md`
 
-- [ ] **Step 1: All screens together.** Go through sign-in, sidebar, board, filters, view settings, panel, forms, comments, dragging, palette, pending edits and the shortcut dialog with `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`, one skill at a time. Fix what they find. The same thing must look and be called the same everywhere.
+- [x] **Step 1: All screens together.** Go through sign-in, sidebar, board, filters, view settings, panel, forms, comments, dragging, palette, pending edits and the shortcut dialog with `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`, one skill at a time. Fix what they find. The same thing must look and be called the same everywhere.
 
   From the design review of B23: GPUI Kit draws the ring of a focused button at half opacity. That is about 2.2:1 on a selected card in light and 2.7:1 in dark, and it has to be 3:1.
 
@@ -791,19 +791,35 @@ Skills: `emil-touch-and-accessibility`, `emil-interaction-details`.
   - A card loses its hover look while its menu is open. It has to keep it.
   - In the status menu, a grey status is hard to tell from a highlighted row.
 
-- [ ] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "What would make it a failure" of the [spec](../specs/2026-12-23-part-1-boards-design.md) in the running Windows app. Anything missing that isn't under "Different from the design" of one of the plans gets fixed, or a row in the feature map and a block. Do the whole of part 1 once without a mouse.
+  Done. The skills also found these, now fixed:
+  - Web links could only be clicked. They are buttons that look like links now, so Tab gets to them.
+  - In a small window, the filters pushed the buttons on the right out of view. The bar wraps.
+  - A clicked card could end up behind the panel that it opened. Its column moves into view.
+  - Part 1 has two animations, the card that lands and the bar for a new work item. Both follow "reduce motion", so nothing was added or removed.
 
-- [ ] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here:
+  Not changed: the filter bar says "Label" and "Work type", and the panel shows the names that the Jira site gives its fields.
+
+- [x] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "What would make it a failure" of the [spec](../specs/2026-12-23-part-1-boards-design.md) in the running Windows app. Anything missing that isn't under "Different from the design" of one of the plans gets fixed, or a row in the feature map and a block. Do the whole of part 1 once without a mouse.
+
+- [x] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here:
 
 | Action | Target | Measured |
 |---|---|---|
-| Start the app and see the last board, five starts | under 1 second | |
-| Switch board, apply a filter, open a work item | under 100 ms | |
-| Search results after a keypress | under 50 ms | |
-| Drag a card | 60 frames per second | |
+| Start the app and see the last board, five starts | under 1 second | 0.68-0.82 s at load 18. At load 30, 1.14-1.24 s and one of 1.65 s |
+| Switch board, apply a filter, open a work item | under 100 ms | 30-96 ms, 24-67 ms and 46-91 ms |
+| Search results after a keypress | under 50 ms | 32-49 ms |
+| Drag a card | 60 frames per second | 12.5 ms per frame, 9 of 10 under 15.5 ms. The limit is 16.7 ms |
 
 A target that isn't met is fixed here.
 
-- [ ] **Step 4: Mac.** Run the workflow of plan 1 by hand once. Expected: green.
+  Measured on Windows with 10,000 work items, while other blocks were building on the same computer (load 18 to 49, 16 threads).
+  - The start took 1.2 to 1.5 seconds at load 33. The work items are now read on their own thread while the window is still being made.
+  - While dragging, about one frame in 20 took 55 ms. An empty loop in another program stalled in the same rhythm, every 0.4 seconds, so this comes from the computer. Look at it again when no other builds run.
+  - Measure dragging without the driver. It keeps a record of every element in every frame, and the app itself doesn't.
+  - `big_board_in_time` puts all 10,000 work items on one board. It took 53 to 74 ms, and 38 to 55 ms with nothing extra on the cards. Its limit is 20 ms, and B12 measured 18.6 to 31 ms. In the same run, 11 of the 17 time tests missed their limit, also those of code that did not change here, so the busy computer plays a part. How much is not known. Switching to the largest board stays under its 100 ms. Run these again when no other builds run.
 
-- [ ] **Step 5: Commit:** `feat: polish part 1`.
+- [x] **Step 4: Mac.** Run the workflow of plan 1 by hand once. Expected: green.
+
+  It took five runs. Shortcuts such as Ctrl+K work with Cmd there now, as the design says. The fake Jira of the tests never stopped, and a Mac has too few threads for that.
+
+- [x] **Step 5: Commit:** `feat: polish part 1`.

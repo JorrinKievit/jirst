@@ -278,7 +278,7 @@ fn create_and_edit(cx: &mut TestAppContext) {
 
     choose(&mut app, "31", "Edit…");
     app.click("name");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Site");
     app.click("send");
     let SiteChange::EditComponent { id, from, to } = sent(&fake) else {

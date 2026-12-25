@@ -65,6 +65,7 @@ roles! {
     accent_pressed: (0.36, 0.061, 205.), (0.48, 0.081, 205.);
     on_accent: (1., 0., 0.), (1., 0., 0.);
     accent_text: (0.46, 0.078, 205.), (0.76, 0.105, 205.);
+    focus: (0.25, 0.042, 205.), (0.85, 0.1, 205.);
 
     danger: (0.52, 0.19, 25.), (0.73, 0.15, 22.);
     danger_fill: (0.52, 0.19, 25.), (0.55, 0.19, 25.);
@@ -263,6 +264,11 @@ pub fn runs_out(behind: Hsla, at_start: bool) -> Background {
         linear_color_stop(clear, 0.),
         linear_color_stop(solid, 1.),
     )
+}
+
+/// The edge of a status or label. Its tint alone is hard to tell from a row under the pointer.
+pub fn tint_edge(text: Hsla) -> BoxShadow {
+    inner_ring(text.alpha(0.3), 1.)
 }
 
 /// Around an input with the focus on it, as GPUI Kit draws it. The input is see-through in dark,
@@ -505,7 +511,7 @@ fn colors(roles: &Roles, mode: ThemeMode) -> BTreeMap<&'static str, String> {
         ("link", roles.accent_text),
         ("link.hover", roles.text),
         ("link.active", roles.text),
-        ("ring", roles.accent_text),
+        ("ring", roles.focus),
         ("caret", roles.text),
         ("selection.background", roles.accent_text.alpha(0.3)),
         ("drag.border", roles.accent_text),
@@ -567,6 +573,11 @@ mod tests {
 
     use super::*;
 
+    fn all_of(roles: &Roles, names: &[&str]) -> Vec<(&'static str, Hsla)> {
+        let all = roles.all().into_iter();
+        all.filter(|(name, _)| names.contains(name)).collect()
+    }
+
     #[test]
     fn colors_can_be_read() {
         for (mode, roles) in [("light", &*LIGHT), ("dark", &*DARK)] {
@@ -612,6 +623,11 @@ mod tests {
             // Icons and the edges of inputs.
             at_least(3., &["epic", "story", "task", "bug"], &surfaces);
             at_least(3., &["star"], &["chrome"]);
+            // GPUI Kit draws the ring of what has the keyboard at half its strength.
+            for (name, back) in all_of(roles, &surfaces) {
+                let ratio = contrast(back.blend(roles.focus.alpha(0.5)), back);
+                assert!(ratio >= 3., "{mode}: the ring on {name} is {ratio:.2}");
+            }
             let cards: Vec<_> = roles.all().into_iter().map(|(name, _)| name).collect();
             let cards: Vec<_> = cards
                 .into_iter()
@@ -860,7 +876,7 @@ mod tests {
                     ("ghost button, hovered", theme.button_hover, roles.hover),
                     ("ghost button, on", theme.secondary_active, roles.selected),
                     ("error", theme.danger, roles.danger),
-                    ("focus", theme.ring, roles.accent_text),
+                    ("focus", theme.ring, roles.focus),
                 ];
                 for (name, real, wanted) in pairs {
                     assert!(same(real, wanted), "{mode:?}: {name}");

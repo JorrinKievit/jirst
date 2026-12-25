@@ -1403,8 +1403,10 @@ impl Line {
                 let more = Icon::new(IconName::ChevronRight).xsmall().text_color(muted);
                 line.children(icon.map(|icon| Icon::new(icon).size_3p5().text_color(muted)))
                     .child(div().min_w_0().child(name("title", self.title.clone())))
-                    .children(about.clone().map(|about| {
-                        let about = div().min_w_0().child(name("about", about));
+                    .children(about.clone().map(|about_text| {
+                        // A long title doesn't leave it with only "…".
+                        let about = div().flex_shrink_0().max_w(px(160.));
+                        let about = about.child(name("about", about_text));
                         // "Assign to" and then a key would read as one sentence.
                         let is_act = matches!(self.row, Row::Entry(_));
                         let about = about.when(is_act, |about| about.ml_auto());

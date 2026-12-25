@@ -446,7 +446,7 @@ fn edit_a_cell(cx: &mut TestAppContext) {
     // Work type, key and then the summary of the newest one.
     click_cell(&mut app, 0, 3, Modifiers::none());
     assert!(is_on_screen(&mut app, "editing"));
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Draw two plans");
     press(&mut app, "enter");
     frames(&mut app);
@@ -479,7 +479,7 @@ fn edit_a_cell(cx: &mut TestAppContext) {
     // Tab saves it and goes to the next cell.
     press(&mut app, "enter");
     frames(&mut app);
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Call them back");
     press(&mut app, "tab");
     frames(&mut app);
@@ -504,7 +504,7 @@ fn rows_stay(cx: &mut TestAppContext) {
     search(&mut app, "resolution = Unresolved ORDER BY summary ASC");
     assert_eq!(rows(&mut app), [4, 5, 3]);
     click_cell(&mut app, 1, 3, Modifiers::none());
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "A plan");
     press(&mut app, "enter");
     frames(&mut app);
@@ -917,7 +917,7 @@ fn type_query(app: &mut TestApp, text: &str) {
         let editor = view.read(cx).editor.clone();
         gpui_kit::Focusable::focus_handle(&editor, cx).focus(window, cx);
     });
-    press(app, "ctrl-a");
+    press(app, "secondary-a");
     type_text(app, text);
 }
 
@@ -939,7 +939,7 @@ fn runs(cx: &mut TestAppContext) {
     app.wait(TYPING);
     assert!(fake.asked.lock().unwrap().is_empty());
     fake.pages.lock().unwrap().push_back(Ok((vec![2], None)));
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     frames(&mut app);
     assert_eq!(rows(&mut app), [2]);
 }
@@ -1140,7 +1140,7 @@ fn export_choices(cx: &mut TestAppContext) {
     assert!(some[1].contains("AB-2") && some[2].contains("AB-4"));
 
     // Also from the palette.
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "export");
     let label = "Export to CSV, these columns, Only the 2 selected";
     assert!(has_label(&mut app, label));
@@ -1305,7 +1305,7 @@ fn copy_rows(cx: &mut TestAppContext) {
     let mut app = start(cx, five());
     search(&mut app, "ORDER BY issuekey ASC");
     let copied = |app: &mut TestApp| {
-        press(app, "ctrl-c");
+        press(app, "secondary-c");
         app.cx.read_from_clipboard().unwrap().text().unwrap()
     };
     click_cell(&mut app, 1, 9, Modifiers::default());

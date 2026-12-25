@@ -186,7 +186,7 @@ fn list(cx: &mut TestAppContext) {
     assert_eq!(rows(&mut app), [first]);
 
     app.click("search-versions");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "sion 72");
     assert_eq!(rows(&mut app), [second]);
 
@@ -358,7 +358,7 @@ fn related_work(cx: &mut TestAppContext) {
     assert_eq!(opened.as_deref(), Some("https://example.com/a"));
 
     click_label(&mut app, "Change Sketches");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Drawings");
     press(&mut app, "enter");
     let SiteChange::EditRelatedWork { work, .. } = sent(&fake) else {
@@ -472,7 +472,7 @@ fn create_and_edit(cx: &mut TestAppContext) {
 
     // Only the name changes, and the line in the description stays.
     choose(&mut app, "71", "Edit…");
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     type_text(&mut app, "Mine");
     press(&mut app, "enter");
     let SiteChange::EditVersion { id, from, to } = sent(&fake) else {

@@ -195,7 +195,7 @@ fn link_to_one_elsewhere(cx: &mut TestAppContext) {
     type_text(&mut app, "ZZ-9");
     wait(&mut app);
     assert!(rows(&mut app).is_empty());
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     // Jira doesn't have this one.
     type_text(&mut app, "ZZ-8");
     wait(&mut app);
@@ -235,7 +235,7 @@ fn create_linked(cx: &mut TestAppContext) {
     assert!(dialog(&mut app));
     let shell = app.shell();
     type_text(&mut app, "Paint the boat");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     wait(&mut app);
     assert!(!dialog(&mut app));
     let (new, _) = new_ones(&mut app)[0];
@@ -263,7 +263,7 @@ fn link_from_a_card(cx: &mut TestAppContext) {
     assert!(is_on_screen(&mut app, "create-linked"));
     click(&mut app, "close-link");
     show(&mut app, 1);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "link work item");
     press(&mut app, "enter");
     wait(&mut app);

@@ -56,7 +56,7 @@ fn send(app: &mut TestApp) {
 
 fn write(app: &mut TestApp, label: &str, text: &str) {
     click_label(app, label);
-    press(app, "ctrl-a");
+    press(app, "secondary-a");
     type_text(app, text);
 }
 
@@ -129,7 +129,7 @@ fn fields(cx: &mut TestAppContext) {
     assert!(edits(&mut app).is_empty());
     write(&mut app, "Estimate of new work item 3", "");
     press(&mut app, "backspace");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     wait(&mut app);
     let made: Vec<Value> = new_fields(&mut app)
         .iter()
@@ -170,16 +170,16 @@ fn many_lines(cx: &mut TestAppContext) {
     app.window(|_, _| {});
     assert!(in_view(&mut app, "Summary of new work item 13, required"));
     assert!(!in_view(&mut app, "Summary of new work item 1, required"));
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     app.window(|_, _| {});
     let wrong = "Summary of new work item 1, required. Fill this in";
     assert!(in_view(&mut app, wrong));
     type_text(&mut app, "One");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     app.window(|_, _| {});
     assert!(in_view(&mut app, "Boat, required. Fill this in"));
     type_text(&mut app, "Red");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     wait(&mut app);
     let new = new_fields(&mut app);
     assert_eq!(new.len(), 13);

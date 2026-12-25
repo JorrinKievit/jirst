@@ -408,6 +408,14 @@ impl BoardArea {
         if self.is_backlog {
             return self.reveal_row(cx);
         }
+        self.is_sideways = false;
+        self.revealing = TRIES;
+        self.reveal_again(cx);
+    }
+
+    /// Brings the column of the selected card into view, and leaves the cards where they are.
+    pub(super) fn reveal_column_of_selected(&mut self, cx: &mut Context<Self>) {
+        self.is_sideways = true;
         self.revealing = TRIES;
         self.reveal_again(cx);
     }
@@ -419,7 +427,8 @@ impl BoardArea {
             self.revealing = 0;
             return self.reveal_row(cx);
         }
-        let is_first = self.revealing == TRIES;
+        // The panel that opens with a card takes its room a frame later.
+        let is_early = self.revealing > TRIES - 3;
         self.revealing = self.revealing.saturating_sub(1);
         cx.notify();
         let place = self.open.as_ref().and_then(|open| {
@@ -439,8 +448,11 @@ impl BoardArea {
             (top.item_ix, top.offset_in_item)
         };
         let was = top();
-        open.reveal(place);
-        if top() == was && !is_first {
+        match (self.is_sideways, &open.board) {
+            (true, Some(board)) => open.reveal_column(board, place.column),
+            _ => open.reveal(place),
+        }
+        if top() == was && !is_early {
             self.revealing = 0;
         }
     }

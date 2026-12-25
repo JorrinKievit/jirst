@@ -11,7 +11,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         dialog::DialogEntrance,
         h_flex,
-        link::Link,
         menu::{DropdownMenu, PopupMenuItem},
         switch::Switch,
         v_flex,
@@ -25,7 +24,13 @@ use jirst_core::{
     store::Store,
 };
 
-use crate::{desktop, settings::group, shell::Shell, theme::ActiveRoles, ui::name};
+use crate::{
+    desktop,
+    settings::group,
+    shell::Shell,
+    theme::ActiveRoles,
+    ui::{name, web_link},
+};
 
 /// The setting with the time until which the desktop stays quiet.
 const PAUSED: &str = "app.notifications_paused";
@@ -249,8 +254,7 @@ impl NotificationSettings {
         let shell = self.shell.upgrade()?;
         let site = &shell.read(cx).session().credentials.site;
         let url = format!("{site}/jira/settings/personal/notifications");
-        let link = Link::new("link").href(url).child("Emails from Jira");
-        Some(h_flex().child(div().id("jiras-emails").child(link).test_support()))
+        Some(h_flex().child(web_link("jiras-emails", "Emails from Jira", url)))
     }
 
     fn muted(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {

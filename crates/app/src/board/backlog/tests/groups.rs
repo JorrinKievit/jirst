@@ -205,7 +205,9 @@ fn last_said(app: &mut TestApp) -> String {
 
 /// A click with Ctrl.
 fn add(app: &mut TestApp, id: &'static str) {
-    app.window(|window, cx| window.click_with_modifiers(id, Modifiers::control(), cx));
+    app.window(|window, cx| {
+        window.click_with_modifiers(id, Modifiers::secondary_key(cx), cx);
+    });
     app.settle();
 }
 
@@ -296,7 +298,7 @@ fn epic_row(cx: &mut TestAppContext) {
     app.click("create-in-epic-20");
     assert!(dialog(&mut app));
     type_text(&mut app, "Paint the crane");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let (_, new) = new_ones(&mut app).pop().unwrap();
     assert_eq!(new.fields["parent"]["id"], "20");
     assert_eq!(new.work_type["id"], "11");

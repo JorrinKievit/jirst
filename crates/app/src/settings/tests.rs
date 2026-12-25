@@ -153,7 +153,7 @@ fn settings(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn from_the_palette(cx: &mut TestAppContext) {
     let mut app = TestApp::signed_in(cx, vec![]);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "personal settings");
     press(&mut app, "enter");
     app.window(|_, _| {});

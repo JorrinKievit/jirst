@@ -12,7 +12,6 @@ use gpui_kit::{
         button::{Button, ButtonVariant, ButtonVariants},
         dialog::{DialogButtonProps, DialogEntrance},
         h_flex,
-        link::Link,
         notification::Notification,
         scroll::ScrollableElement,
         v_flex,
@@ -33,7 +32,7 @@ use crate::{
     board::card::{link_to, shown_key},
     shell::{Shell, Status, ago, thousands},
     theme::ActiveRoles,
-    ui::{clamped, name},
+    ui::{clamped, name, web_link},
 };
 
 /// Most edits are in Jira before this. The status bar says nothing about those.
@@ -627,14 +626,20 @@ impl Shell {
                     .gap_2()
                     .text_xs()
                     .text_color(muted)
-                    .child(
-                        Link::new("key")
-                            .when_some(link_to(site, &edit.key), |link, url| link.href(url))
+                    .child({
+                        let key = shown_key(&edit.key);
+                        let key = match link_to(site, &edit.key) {
+                            Some(url) => web_link("key", key, url)
+                                .xsmall()
+                                .text_color(muted)
+                                .into_any_element(),
+                            None => key.into_any_element(),
+                        };
+                        div()
                             .flex_shrink_0()
-                            .text_color(muted)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(shown_key(&edit.key)),
-                    )
+                            .child(key)
+                    })
                     .child(
                         div()
                             .flex_1()

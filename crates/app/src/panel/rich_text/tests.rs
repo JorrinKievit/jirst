@@ -131,7 +131,7 @@ impl<'a> Page<'a> {
     fn copy(&mut self, from: Point<Pixels>, to: Point<Pixels>) -> String {
         self.window(|window, cx| window.drag(from, to, cx));
         let selected = self.window(TextSelection::selected_text);
-        self.window(|window, cx| window.press("ctrl-c", cx));
+        self.window(|window, cx| window.press("secondary-c", cx));
         let copied = self.cx.read_from_clipboard().and_then(|it| it.text());
         assert_ne!(selected.trim(), "");
         assert_eq!(copied.as_deref(), Some(selected.trim()));
@@ -475,6 +475,10 @@ fn unknown_content(cx: &mut TestAppContext) {
 }
 
 /// The rows of such text go back through its letters. Only a real text system does that.
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "a Mac draws text on the main thread only"
+)]
 #[test]
 fn from_right_to_left() {
     let text_system = gpui_kit::platform::current_platform(true).text_system();

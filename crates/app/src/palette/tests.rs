@@ -51,7 +51,7 @@ fn on(app: &mut TestApp) -> String {
 
 /// Types this in the place of what is there.
 fn look_for(app: &mut TestApp, text: &str) {
-    press(app, "ctrl-a");
+    press(app, "secondary-a");
     press(app, "backspace");
     type_text(app, text);
 }
@@ -121,7 +121,7 @@ fn opens_and_closes(cx: &mut TestAppContext) {
     // From the list of boards, and back there.
     app.click("board-spaces-10");
     assert!(has_focus(&mut app, "boards"));
-    for key in ["ctrl-k", "/"] {
+    for key in ["secondary-k", "/"] {
         press(&mut app, key);
         assert!(is_on_screen(&mut app, "palette"), "{key}");
         type_text(&mut app, "invoice");
@@ -136,7 +136,7 @@ fn opens_and_closes(cx: &mut TestAppContext) {
 
     // From a text field, where "/" is only a letter, and from a menu.
     app.click("search");
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     assert!(!is_on_screen(&mut app, "palette"));
     let area = area(&mut app);
     app.window(|window, cx| {
@@ -145,7 +145,7 @@ fn opens_and_closes(cx: &mut TestAppContext) {
     });
     press(&mut app, "/");
     assert!(!is_on_screen(&mut app, "palette"));
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     assert!(is_on_screen(&mut app, "palette"));
     press(&mut app, "escape");
     app.window(|window, cx| {
@@ -160,7 +160,7 @@ fn opens_and_closes(cx: &mut TestAppContext) {
     let shell = app.shell();
     app.window(|window, cx| shell.update(cx, |it, cx| it.choose_status(1, window, cx)));
     app.settle();
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     assert!(is_on_screen(&mut app, "palette") && !is_on_screen(&mut app, "floating"));
 }
 
@@ -171,7 +171,7 @@ fn before_typing(cx: &mut TestAppContext) {
     let shell = app.shell();
     app.window(|window, cx| shell.update(cx, |it, cx| it.open_item(1, window, cx)));
     app.settle();
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     let expected = [
         "Story AB-4 Tools, x",
         "Story AB-3 Fruit, x",
@@ -205,7 +205,7 @@ fn groups(cx: &mut TestAppContext) {
         .map(|id| titled(id, &format!("Board {id}")))
         .collect();
     let mut app = start(cx, settings("10"), items);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "board");
     let all = labels(&mut app);
     assert_eq!(all[5], "Show all work items");
@@ -235,7 +235,7 @@ fn groups(cx: &mut TestAppContext) {
         .read(|cx| assert_eq!(shell.read(cx).current_board(), Some("20")));
     assert!(!is_on_screen(&mut app, "palette"));
 
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "alpha");
     click_label(&mut app, "Alpha, AB");
     let boards = ["Alpha board", "Open space in browser"];
@@ -249,7 +249,7 @@ fn groups(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn finds_texts(cx: &mut TestAppContext) {
     let mut app = open(cx);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "pineap");
     assert_eq!(on(&mut app), "Story AB-3 Fruit, x");
     let piece = |app: &mut TestApp| {
@@ -278,7 +278,7 @@ fn finds_texts(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn slash(cx: &mut TestAppContext) {
     let mut app = open(cx);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "sync");
     assert_eq!(
         labels(&mut app),
@@ -302,7 +302,7 @@ fn actions(cx: &mut TestAppContext) {
             area.show_item(1, cx);
         });
         app.settle();
-        press(app, "ctrl-k");
+        press(app, "secondary-k");
         type_text(app, text);
         press(app, "enter");
     };
@@ -384,7 +384,7 @@ fn palette_knows_them(cx: &mut TestAppContext) {
     assert_eq!(key("Edit labels", true), Some("l"));
     assert_eq!(key("Comment", true), Some("m"));
     assert_eq!(Act::Shortcuts.keys(true), Some("?"));
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "keyboard");
     press(&mut app, "enter");
     assert!(!is_on_screen(&mut app, "palette"));
@@ -394,7 +394,7 @@ fn palette_knows_them(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn saved_filter(cx: &mut TestAppContext) {
     let mut app = open(cx);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "backw");
     press(&mut app, "enter");
     assert!(!is_on_screen(&mut app, "palette"));
@@ -418,7 +418,7 @@ fn pasted_key(cx: &mut TestAppContext) {
         },
     );
     for text in ["ab-3", "https://example.atlassian.net/browse/AB-3?x=1"] {
-        press(&mut app, "ctrl-k");
+        press(&mut app, "secondary-k");
         type_text(&mut app, text);
         press(&mut app, "enter");
         assert_eq!(in_panel(&mut app), Some(3), "{text}");
@@ -427,7 +427,7 @@ fn pasted_key(cx: &mut TestAppContext) {
     }
 
     // One that moved. Enter before Jira answers opens it later.
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "https://example.atlassian.net/browse/OLD-7");
     assert_eq!(on(&mut app), "Looking for OLD-7 in Jira…");
     press(&mut app, "enter");
@@ -442,7 +442,7 @@ fn pasted_key(cx: &mut TestAppContext) {
     });
     news(&mut app, changed(&[7]));
     press(&mut app, "escape");
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "OLD-7");
     press(&mut app, "down");
     assert_eq!(on(&mut app), "Looking for OLD-7 in Jira…");
@@ -455,7 +455,7 @@ fn pasted_key(cx: &mut TestAppContext) {
         press(&mut app, "escape");
     }
 
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "AB-99");
     press(&mut app, "enter");
     ask_jira(&mut app);
@@ -470,7 +470,7 @@ fn pasted_key(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn word_like_a_key(cx: &mut TestAppContext) {
     let mut app = start(cx, settings("10"), vec![titled(1, "About covid-19")]);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "covid-19");
     assert_eq!(on(&mut app), "Story AB-1 About covid-19, x");
 }
@@ -478,7 +478,7 @@ fn word_like_a_key(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn other_site(cx: &mut TestAppContext) {
     let mut app = open(cx);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "https://other.atlassian.net/browse/AB-1");
     assert!(has_label(&mut app, "This link goes to another site"));
     assert_eq!(on(&mut app), "Open in browser");
@@ -486,7 +486,7 @@ fn other_site(cx: &mut TestAppContext) {
     let url = "https://other.atlassian.net/browse/AB-1";
     assert_eq!(app.cx.opened_url().as_deref(), Some(url));
 
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(
         &mut app,
         "https://example.atlassian.net/jira/software/projects/AB/boards/20",
@@ -503,7 +503,7 @@ fn typing_never_waits(cx: &mut TestAppContext) {
         ..Fake::default()
     };
     jira(&mut app, fake);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "OLD-7");
     look_for(&mut app, "invoice");
     let expected = [
@@ -532,7 +532,7 @@ fn typing_never_waits(cx: &mut TestAppContext) {
 fn during_the_first_copy(cx: &mut TestAppContext) {
     let mut app = open(cx);
     let text = "Still copying. Some work items may be missing.";
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     assert!(!has_label(&mut app, text));
     app.sync_says(SyncEvent::Progress { done: 1, total: 9 });
     assert!(has_label(&mut app, text));
@@ -557,7 +557,7 @@ fn status_before_jira_answers(cx: &mut TestAppContext) {
     };
     jira(&mut app, fake);
     let palette = |app: &mut TestApp| palette(app).unwrap();
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     let it = palette(&mut app);
     app.window(|window, cx| {
         it.update(cx, |it, cx| it.enter(menu::STATUS, window, cx));
@@ -575,7 +575,7 @@ fn status_before_jira_answers(cx: &mut TestAppContext) {
     assert_eq!(edits(&mut app).len(), 1);
 
     // Emptying the field doesn't select the row that takes it back.
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     let it = palette(&mut app);
     app.window(|window, cx| it.update(cx, |it, cx| it.enter(menu::STATUS, window, cx)));
     app.settle();
@@ -600,7 +600,7 @@ fn only_copied_spaces(cx: &mut TestAppContext) {
         jirst_core::sync::choose_spaces(store, &["OT".into()]).unwrap()
     });
     news(&mut app, SyncEvent::ReferencesChanged);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "alpha");
     assert!(labels(&mut app).is_empty(), "{:?}", labels(&mut app));
     // It is still a key, and not a word.
@@ -615,7 +615,7 @@ fn only_copied_spaces(cx: &mut TestAppContext) {
 fn says_when_there_are_more(cx: &mut TestAppContext) {
     let items = (1..=MANY as u64 + 1).map(|id| titled(id, "Same")).collect();
     let mut app = start(cx, settings("10"), items);
-    press(&mut app, "ctrl-k");
+    press(&mut app, "secondary-k");
     type_text(&mut app, "same");
     click_label(&mut app, "Show all work items");
     let text = "The first 200, type to find others";

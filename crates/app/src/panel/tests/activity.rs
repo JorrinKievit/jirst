@@ -98,7 +98,7 @@ fn fill(app: &mut TestApp, field: &str, text: &str) {
         labels.find(|it| it.starts_with(field) && !it.contains('?'))
     });
     click_label(app, &label.expect(field));
-    press(app, "ctrl-a");
+    press(app, "secondary-a");
     type_text(app, text);
     app.window(|_, _| {});
 }
@@ -309,7 +309,7 @@ fn log_time(cx: &mut TestAppContext) {
     assert!(has(&mut app, "Saves as 1h 30m"));
     // The hint had that room, so nothing moves.
     let place = below(&mut app);
-    press(&mut app, "ctrl-a");
+    press(&mut app, "secondary-a");
     press(&mut app, "backspace");
     assert!(!has(&mut app, "Saves as 1h 30m"));
     assert_eq!(below(&mut app), place);
@@ -317,7 +317,7 @@ fn log_time(cx: &mut TestAppContext) {
     app.window(|_, _| {});
     assert!(has(&mut app, "4h logged, 1h 30m left"));
     assert_eq!(value(&mut app, "Time remaining"), "1h 30m");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let Change::LogTime(entry) = change(&mut app) else {
         panic!()
     };
@@ -456,7 +456,7 @@ fn reply(cx: &mut TestAppContext) {
     assert!(has(&mut app, comments::NO_THREADS));
     assert!(is_on_screen(&mut app, "reply-in-browser"));
     type_text(&mut app, "Yes");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let Change::AddComment { body, .. } = change(&mut app) else {
         panic!()
     };
@@ -517,7 +517,7 @@ fn comments_of_others(cx: &mut TestAppContext) {
     assert!(!is_on_screen(&mut app, "reply-comment-1"));
     app.click("change-comment-1");
     type_text(&mut app, "!");
-    press(&mut app, "ctrl-enter");
+    press(&mut app, "secondary-enter");
     let Change::EditComment { id, .. } = change(&mut app) else {
         panic!()
     };
@@ -559,7 +559,7 @@ fn go_to_a_link(cx: &mut TestAppContext) {
     let mut app = with_everything(cx);
     app.click("card-AB-2");
     let go = |app: &mut TestApp, link: &str| {
-        press(app, "ctrl-k");
+        press(app, "secondary-k");
         type_text(app, &format!("{PAGE}?{link}"));
         press(app, "enter");
         app.window(|_, _| {});
