@@ -6,6 +6,7 @@ use gpui_kit::{
     component::{h_flex, tooltip::Tooltip, v_flex},
     div,
     prelude::*,
+    px,
 };
 use jirst_core::{
     dashboards::{Activity, Did, Filled},
@@ -13,7 +14,7 @@ use jirst_core::{
     model::RefKind,
 };
 
-use super::{Around, GadgetView, link, nothing, press};
+use super::{Around, GadgetView, link, nothing, press, rows_that_fit};
 use crate::{
     board::card::{shown_key, summary},
     dashboards::{Known, gadget::GadgetFrame},
@@ -52,9 +53,9 @@ impl GadgetView for Stream {
             row(at, it, did, around, cx)
         });
         let rows: Vec<_> = rows.collect();
-        let list = v_flex().id("stream").role(Role::List).gap_3();
+        let list = v_flex().id("stream").role(Role::List).size_full();
         list.aria_label(around.title.clone())
-            .children(rows)
+            .child(rows_that_fit(rows, px(12.), around))
             .into_any_element()
     }
 }

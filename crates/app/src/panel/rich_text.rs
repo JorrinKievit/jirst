@@ -29,7 +29,7 @@ use gpui_kit::{
     },
     div, img, point,
     prelude::*,
-    px, relative,
+    px, relative, rems,
 };
 use jirst_core::{
     adf::{self, Block, Cell, Inline, Marks, Media, PanelKind, Task},
@@ -458,7 +458,7 @@ pub fn panel(kind: &PanelKind, cx: &App) -> Div {
         text_style(div(), TextKind::Body, cx)
             .flex_shrink_0()
             // The height of a line of text, so the icon is in the middle of the first one.
-            .h(px(14. * READING))
+            .h(rems(0.875 * READING))
             .flex()
             .items_center()
             .child(icon)
@@ -743,7 +743,7 @@ impl Draw<'_> {
                 false => (IconName::Square, "To do"),
             };
             let id = ("task", self.next());
-            let mark = h_flex().id(id).h(px(14. * READING)).flex_shrink_0();
+            let mark = h_flex().id(id).h(rems(0.875 * READING)).flex_shrink_0();
             let mark = match self.tick.clone() {
                 Some(tick) => {
                     let at = task.at;
@@ -807,7 +807,7 @@ impl Draw<'_> {
                 .id(("decision", self.next()))
                 .role(Role::Image)
                 .aria_label("Decision")
-                .h(px(14. * READING))
+                .h(rems(0.875 * READING))
                 .flex_shrink_0()
                 .child(
                     Icon::new(IconName::Milestone)
@@ -911,7 +911,7 @@ impl Draw<'_> {
             false => IconName::ChevronRight,
         };
         let icon = h_flex()
-            .h(px(14. * READING))
+            .h(rems(0.875 * READING))
             .flex_shrink_0()
             .child(Icon::new(icon).size_4().text_color(roles.text_muted));
         let head = h_flex()
@@ -1032,7 +1032,7 @@ impl Draw<'_> {
             .rounded(self.cx.theme().radius)
             .bg(roles.sunken)
             .child(
-                h_flex().h(px(14. * READING)).flex_shrink_0().child(
+                h_flex().h(rems(0.875 * READING)).flex_shrink_0().child(
                     Icon::new(IconName::Puzzle)
                         .size_4()
                         .text_color(roles.text_muted),
@@ -1077,7 +1077,7 @@ impl Draw<'_> {
             .gap_2()
             .child(
                 h_flex()
-                    .h(px(14. * READING))
+                    .h(rems(0.875 * READING))
                     .flex_shrink_0()
                     .child(Icon::new(IconName::Image).size_4().text_color(color)),
             )

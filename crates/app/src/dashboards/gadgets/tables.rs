@@ -17,13 +17,17 @@ use gpui_kit::{
 };
 use jirst_core::dashboards::{Filled, Setup};
 
-use super::{Around, Follow, GadgetView, nothing, to_all_work};
+use super::{Around, Follow, GadgetSize, GadgetView, nothing, to_all_work};
 use crate::{
     dashboards::gadget::GadgetFrame,
     shell::thousands,
     table::{self, ItemRow, ItemTable, ItemTableEvent, WORK},
     theme::ActiveRoles,
+    wallboard::layout::Fits,
 };
+
+/// No screen has room for more rows of text that large.
+const MOST_ON_WALL: usize = 60;
 
 type Sort = Option<(String, bool)>;
 
@@ -149,6 +153,25 @@ impl GadgetView for Table {
             columns: columns.clone(),
             ..table::Setup::default()
         });
+        let title = |field: &String| -> SharedString {
+            match &**field {
+                WORK => "Work".into(),
+                field => names.field_name(field).to_string().into(),
+            }
+        };
+        let titles = setup.columns.iter();
+        let titles: HashMap<_, _> = titles.map(|it| (it.clone(), title(it))).collect();
+        if around.size == GadgetSize::Wallboard {
+            let time = names.work_time();
+            let part = found.iter().take(MOST_ON_WALL);
+            let part = part
+                .map(|it| ItemRow::new(it, &setup, names, &time))
+                .collect();
+            let rows = table::to_look_at(&setup, &titles, part, (around.width, around.scale), cx);
+            let more = found.len().saturating_sub(MOST_ON_WALL);
+            let rows = Fits::rows(rows, px(0.)).with_head();
+            return rows.with_more(more).into_any_element();
+        }
         let table = self.table(around, window, cx);
         let now = Some((around.version, self.page, setup.sort.clone()));
         if self.shown != now {
@@ -161,17 +184,6 @@ impl GadgetView for Table {
             let part = part.iter();
             let part = part.map(|it| ItemRow::new(it, &setup, names, &time));
             let part = part.collect();
-            let title = |field: &String| -> SharedString {
-                match &**field {
-                    WORK => "Work".into(),
-                    field => names.field_name(field).to_string().into(),
-                }
-            };
-            let titles: HashMap<_, _> = setup
-                .columns
-                .iter()
-                .map(|field| (field.clone(), title(field)))
-                .collect();
             table.update(cx, |table, cx| {
                 table.show_page(page, cx);
                 table.show(setup, titles, part, cx);

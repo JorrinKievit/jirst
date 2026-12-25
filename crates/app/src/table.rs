@@ -13,8 +13,9 @@ use std::{
 
 use chrono::Local;
 use gpui_kit::{
-    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
-    KeyDownEvent, Pixels, Render, Role, SharedString, Subscription, WeakEntity, Window,
+    AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    IntoElement, KeyDownEvent, Pixels, Render, Role, SharedString, Subscription, WeakEntity,
+    Window,
     assets::IconName,
     base::{
         ElementExt, TestSupportExt,
@@ -228,6 +229,47 @@ impl Cell {
             },
         }
     }
+
+    /// A narrow one is only an icon, if it has one.
+    fn draw(self, key: &str, is_narrow: bool, cx: &App) -> AnyElement {
+        let with_name = |icon: AnyElement, text: SharedString| {
+            let line = h_flex().min_w_0().gap_1p5().child(icon);
+            line.when(!is_narrow, |line| line.child(name("name", text)))
+        };
+        match self {
+            Cell::Empty => div().into_any_element(),
+            Cell::Work {
+                kind,
+                summary,
+                is_done,
+            } => h_flex()
+                .min_w_0()
+                .gap_1p5()
+                .child(kind.icon(cx).flex_shrink_0())
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.roles().text_muted)
+                        .when(is_done, |key| key.line_through())
+                        .child(shown_key(key)),
+                )
+                .child(div().min_w_0().truncate().child(summary))
+                .into_any_element(),
+            Cell::Status(name, category) => Lozenge::new(name, category).into_any_element(),
+            Cell::Priority(priority, name) => match priority {
+                Some(it) => with_name(it.icon(cx).into_any_element(), name).into_any_element(),
+                None => crate::ui::name("name", name),
+            },
+            Cell::Person(who) => {
+                let (name, id) = who.map(|it| (it.name.into(), it.id)).unzip();
+                let icon = person(name.clone(), cx).of(id).into_any_element();
+                with_name(icon, name.unwrap_or("Unassigned".into())).into_any_element()
+            }
+            Cell::Text(text) => name("text", text),
+        }
+    }
 }
 
 impl ItemRow {
@@ -324,16 +366,9 @@ impl Rows {
     /// The column with the work gets the room that the others leave.
     fn width_of(&self, field: &str) -> Pixels {
         let has_room = self.width > px(600.);
-        let usual = |field: &str| match (field, has_room) {
-            (RELATION, false) => 100.,
-            ("priority" | "assignee", false) => 40.,
-            ("status", false) => 92.,
-            (RELATION | "assignee" | "status", true) => 140.,
-            _ => 120.,
-        };
         let width = |field: &str| {
             let own = self.setup.widths.get(field).copied();
-            px(own.unwrap_or_else(|| usual(field)))
+            px(own.unwrap_or_else(|| usual_width(field, has_room)))
         };
         if field != WORK || self.setup.widths.contains_key(WORK) {
             return width(field);
@@ -504,10 +539,6 @@ impl TableDelegate for Rows {
         let (cell, _) = it.cells.get(field).cloned().unwrap_or((Cell::Empty, None));
         let words = cell.words(&it.key);
         let is_narrow = self.width_of(field) < ONLY_ICON;
-        let with_name = |icon: gpui_kit::AnyElement, text: SharedString| {
-            let line = h_flex().min_w_0().gap_1p5().child(icon);
-            line.when(!is_narrow, |line| line.child(name("name", text)))
-        };
         let places = self.places.clone();
         let place = move |bounds, _: &mut Window, _: &mut App| {
             places.borrow_mut().insert((row, at), bounds);
@@ -522,46 +553,19 @@ impl TableDelegate for Rows {
             .min_w_0()
             .on_prepaint(place)
             .test_support();
-        let inside = match cell {
-            Cell::Empty => div().into_any_element(),
-            Cell::Work {
-                kind,
-                summary,
-                is_done,
-            } => {
-                let hint = words.clone();
-                let key = div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(roles.text_muted)
-                    .when(is_done, |key| key.line_through())
-                    .child(shown_key(&it.key));
-                return line
-                    .role(Role::Link)
-                    .aria_label(words)
-                    .gap_1p5()
-                    .cursor_pointer()
-                    .hover(|line| line.underline())
-                    .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                    .on_click(press)
-                    .child(kind.icon(cx).flex_shrink_0())
-                    .child(key)
-                    .child(div().min_w_0().truncate().child(summary))
-                    .into_any_element();
-            }
-            Cell::Status(name, category) => Lozenge::new(name, category).into_any_element(),
-            Cell::Priority(priority, name) => match priority {
-                Some(it) => with_name(it.icon(cx).into_any_element(), name).into_any_element(),
-                None => crate::ui::name("name", name),
-            },
-            Cell::Person(who) => {
-                let (name, id) = who.map(|it| (it.name.into(), it.id)).unzip();
-                let icon = person(name.clone(), cx).of(id).into_any_element();
-                with_name(icon, name.unwrap_or("Unassigned".into())).into_any_element()
-            }
-            Cell::Text(text) => name("text", text),
-        };
+        if field == WORK {
+            let hint = words.clone();
+            return line
+                .role(Role::Link)
+                .aria_label(words)
+                .cursor_pointer()
+                .hover(|line| line.underline())
+                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                .on_click(press)
+                .child(cell.draw(&it.key, is_narrow, cx))
+                .into_any_element();
+        }
+        let inside = cell.draw(&it.key, is_narrow, cx);
         let column = self.titles.get(field).cloned().unwrap_or_default();
         let can = it.id.is_some() && it.can.contains(field);
         let hint = words.clone();
@@ -595,6 +599,94 @@ impl TableDelegate for Rows {
         let all: Vec<_> = all.filter(|it| !it.is_empty()).collect();
         Some(all.join(", ").into())
     }
+}
+
+/// The width of a column, when nobody chose one.
+fn usual_width(field: &str, has_room: bool) -> f32 {
+    match (field, has_room) {
+        (RELATION, false) => 100.,
+        ("priority" | "assignee", false) => 40.,
+        ("status", false) => 92.,
+        (RELATION | "assignee" | "status", true) => 140.,
+        _ => 120.,
+    }
+}
+
+/// The header and rows of a table that is only to look at, such as on a wallboard. `width` is
+/// before it is drawn `scale` times as large. The work always keeps a third of it, so the last
+/// columns can be missing.
+pub fn to_look_at(
+    setup: &Setup,
+    titles: &HashMap<String, SharedString>,
+    rows: Vec<ItemRow>,
+    (width, scale): (Pixels, f32),
+    cx: &App,
+) -> Vec<AnyElement> {
+    let has_room = width > px(600.);
+    let is_narrow =
+        |field: &str| field != WORK && usual_width(field, has_room) < f32::from(ONLY_ICON);
+    // There is only an icon in a narrow one, at the edge.
+    let its_width = |field: &str| match is_narrow(field) {
+        true => 32.,
+        false => usual_width(field, has_room),
+    };
+    let mut left = f32::from(width) * 2. / 3.;
+    let columns = setup.columns.iter().filter(|field| {
+        let its = if *field == WORK { 0. } else { its_width(field) };
+        let fits = its <= left;
+        if fits {
+            left -= its;
+        }
+        fits
+    });
+    let columns: Vec<&String> = columns.collect();
+    let line = |height: Pixels| {
+        let line = h_flex().w_full().h(height * scale).text_sm();
+        line.border_b_1().border_color(cx.roles().line)
+    };
+    let place = |field: &str| {
+        let place = h_flex().h_full().min_w_0();
+        match field {
+            WORK => place.pr_2().flex_1(),
+            _ => place
+                .flex_shrink_0()
+                .w(px(its_width(field)) * scale)
+                .map(|it| match is_narrow(field) {
+                    true => it.justify_end(),
+                    false => it.pr_2(),
+                }),
+        }
+    };
+    let head = columns.iter().map(|field| {
+        let title = titles.get(*field).cloned().unwrap_or_default();
+        let head = place(field)
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(cx.roles().text_muted);
+        head.when(!is_narrow(field), |head| {
+            head.child(div().truncate().child(title))
+        })
+    });
+    let head = line(HEADER).children(head.collect::<Vec<_>>());
+    let rows = rows.into_iter().map(|mut row| {
+        let words = columns.iter().filter_map(|it| row.cells.get(*it));
+        let words: Vec<_> = words.map(|(cell, _)| cell.words(&row.key)).collect();
+        let cells = columns.iter().map(|field| {
+            let cell = row.cells.remove(*field).map_or(Cell::Empty, |it| it.0);
+            place(field).child(cell.draw(&row.key, is_narrow(field), cx))
+        });
+        let cells: Vec<_> = cells.collect();
+        line(ROW)
+            .id(SharedString::from(format!("item-{}", row.key)))
+            .role(Role::ListItem)
+            .aria_label(words.join(", "))
+            .test_support()
+            .children(cells)
+            .into_any_element()
+    });
+    std::iter::once(head.into_any_element())
+        .chain(rows)
+        .collect()
 }
 
 /// The table itself. The screen draws the heading.

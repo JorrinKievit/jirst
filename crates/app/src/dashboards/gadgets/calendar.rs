@@ -6,7 +6,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        Icon, Sizable,
+        ActiveTheme, Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         menu::{DropdownMenu, PopupMenuItem},
@@ -14,11 +14,11 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px,
+    px, rems,
 };
 use jirst_core::dashboards::{Filled, Setup, VersionOn};
 
-use super::{Around, Follow, GadgetView, link, press, to_all_work};
+use super::{Around, Fits, Follow, GadgetSize, GadgetView, link, press, to_all_work};
 use crate::{
     board::card::{shown_key, summary},
     dashboards::{both, gadget::GadgetFrame},
@@ -31,6 +31,20 @@ const WEEKS: u64 = 6;
 const NAMES: Pixels = px(860.);
 /// How many work items a day has room for then.
 const FEW: usize = 2;
+const HEAD: f32 = 32.;
+const DAY_NAMES: f32 = 20.;
+/// The least height of a day on a wallboard.
+const DAY: f32 = 21.;
+
+/// The first week, how many, and if the month is above them. With little room the weeks from now
+/// on matter most.
+fn weeks_in(height: Pixels, needed: u64, now: u64) -> (u64, u64, bool) {
+    let room = f32::from(height) - DAY_NAMES;
+    let has_head = room >= HEAD + DAY;
+    let room = if has_head { room - HEAD } else { room };
+    let shown = ((room / DAY) as u64).clamp(1, needed);
+    (now.min(needed - shown), shown, has_head)
+}
 
 #[derive(Default)]
 pub struct Calendar {
@@ -88,6 +102,13 @@ impl GadgetView for Calendar {
         let first = self.first(today);
         let before = first.weekday().days_since(names.week_start());
         let start = first - Days::new(before.into());
+        let is_wall = around.size == GadgetSize::Wallboard;
+        // Room is short there, and nothing moves when the month turns.
+        let needed = (u64::from(before) + u64::from(first.num_days_in_month())).div_ceil(7);
+        let (from, shown, has_head) = match is_wall {
+            true => weeks_in(around.height, needed, (today - start).num_days() as u64 / 7),
+            false => (0, WEEKS, true),
+        };
         let title = SharedString::from(first.format("%B %Y").to_string());
         let go = |id: &'static str, label: &'static str, to: i32| {
             Button::new(id)
@@ -103,7 +124,8 @@ impl GadgetView for Calendar {
             Follow::new(id, go(id, label, to).icon(icon), around)
         };
         let head = h_flex()
-            .h_8()
+            .h(rems(HEAD / 16.))
+            .flex_shrink_0()
             .gap_1()
             .child(
                 div()
@@ -120,28 +142,23 @@ impl GadgetView for Calendar {
                 let today = go("this-month", "Go to this month", 0).label("Today");
                 head.child(Follow::new("this-month", today, around))
             })
-            .child(step(
-                "previous-month",
-                "Previous month",
-                self.month - 1,
-                IconName::ChevronLeft,
-            ))
-            .child(step(
-                "next-month",
-                "Next month",
-                self.month + 1,
-                IconName::ChevronRight,
-            ));
+            .when(!is_wall, |head| {
+                let (back, on) = (self.month - 1, self.month + 1);
+                let (left, right) = (IconName::ChevronLeft, IconName::ChevronRight);
+                head.child(step("previous-month", "Previous month", back, left))
+                    .child(step("next-month", "Next month", on, right))
+            });
         let day_names = (0..7).map(|at| {
             let day = (start + Days::new(at)).format("%a").to_string();
             div().flex_1().min_w_0().px_1().child(day)
         });
         let day_names = h_flex()
-            .h_6()
+            .h(rems(if is_wall { DAY_NAMES } else { 24. } / 16.))
+            .flex_shrink_0()
             .text_xs()
             .text_color(cx.roles().text_muted)
             .children(day_names);
-        let weeks = (0..WEEKS).map(|week| {
+        let weeks = (from..from + shown).map(|week| {
             let days = (0..7).map(|at| {
                 let day = start + Days::new(week * 7 + at);
                 let from = items.partition_point(|(it, _)| *it < day);
@@ -152,15 +169,20 @@ impl GadgetView for Calendar {
                 let is_faint = day.month() != first.month();
                 cell(day, (day == today, is_faint), &items, &due, around, cx)
             });
-            h_flex().items_stretch().children(days.collect::<Vec<_>>())
+            h_flex()
+                .items_stretch()
+                .when(is_wall, |week| week.flex_1().min_h_0())
+                .children(days.collect::<Vec<_>>())
         });
         let weeks = v_flex()
+            .when(is_wall, |weeks| weeks.flex_1().min_h_0())
             .border_t_1()
             .border_l_1()
             .border_color(cx.roles().line)
             .children(weeks.collect::<Vec<_>>());
         v_flex()
-            .child(head)
+            .when(is_wall, |all| all.size_full())
+            .when(has_head, |all| all.child(head))
             .child(day_names)
             .child(weeks)
             .into_any_element()
@@ -175,6 +197,9 @@ fn cell(
     around: &Around,
     cx: &App,
 ) -> AnyElement {
+    if around.size == GadgetSize::Wallboard {
+        return cell_on_wall(day, (is_today, is_faint), items, versions, around, cx);
+    }
     let roles = cx.roles();
     let is_wide = around.width >= NAMES;
     let number = div()
@@ -267,4 +292,103 @@ fn cell(
         .children(named)
         .children(rest)
         .into_any_element()
+}
+
+/// All that matters is on one line, because a day can be very low there. Names are below it when
+/// the calendar is wide.
+fn cell_on_wall(
+    day: NaiveDate,
+    (is_today, is_faint): (bool, bool),
+    items: &[u64],
+    versions: &[VersionOn],
+    around: &Around,
+    cx: &App,
+) -> AnyElement {
+    let roles = cx.roles();
+    let is_wide = around.width >= NAMES;
+    let chip = || div().flex_shrink_0().px_0p5().rounded(cx.theme().radius);
+    let number = chip()
+        .map(|it| match (is_today, is_faint) {
+            (true, _) => it.bg(roles.accent).text_color(roles.on_accent),
+            (_, true) => it.text_color(roles.text_muted),
+            _ => it.text_color(roles.text),
+        })
+        .when(is_today, |it| it.font_weight(FontWeight::SEMIBOLD))
+        .child(day.day().to_string());
+    let due = (!versions.is_empty()).then(|| {
+        let names: Vec<_> = versions.iter().map(|it| &*it.name).collect();
+        let names = SharedString::from(names.join(", "));
+        h_flex()
+            .id(SharedString::from(format!("versions-{day}")))
+            .role(Role::Note)
+            .aria_label(format!("Releases: {names}"))
+            .test_support()
+            .min_w_0()
+            .gap_1()
+            .text_color(roles.note)
+            .child(Icon::new(IconName::Tag).size_3().flex_shrink_0())
+            .when(is_wide, |it| it.child(div().truncate().child(names)))
+    });
+    let count = (!items.is_empty()).then(|| {
+        let said = match items.len() {
+            1 => format!("1 work item on {}", crate::releases::date(day)),
+            count => format!("{count} work items on {}", crate::releases::date(day)),
+        };
+        chip()
+            .id(SharedString::from(format!("day-{day}")))
+            .role(Role::Note)
+            .aria_label(said)
+            .test_support()
+            .bg(roles.pressed)
+            .text_color(roles.text)
+            .child(items.len().to_string())
+    });
+    let named = items.iter().filter(|_| is_wide).filter_map(|id| {
+        let item = around.known.index.item(*id)?;
+        let text = format!("{} {}", shown_key(&item.key), summary(item));
+        Some(div().truncate().child(text).into_any_element())
+    });
+    let named: Vec<_> = named.collect();
+    v_flex()
+        .id(SharedString::from(format!("cell-{day}")))
+        .test_support()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .px_0p5()
+        .py_0p5()
+        .overflow_hidden()
+        .text_xs()
+        .line_height(gpui_kit::relative(1.3))
+        .border_b_1()
+        .border_r_1()
+        .border_color(roles.line)
+        .when(is_faint, |it| it.bg(roles.day_off))
+        .child(
+            h_flex()
+                .w_full()
+                .flex_shrink_0()
+                .justify_between()
+                .child(number)
+                .child(h_flex().min_w_0().gap_0p5().children(due).children(count)),
+        )
+        .when(!named.is_empty(), |cell| {
+            let named = Fits::rows(named, px(0.));
+            cell.child(div().flex_1().min_h_0().px_1().child(named))
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weeks_that_fit() {
+        assert_eq!(weeks_in(px(300.), 5, 3), (0, 5, true));
+        assert_eq!(weeks_in(px(120.), 5, 1), (1, 3, true));
+        // The last days of a month still fill the room.
+        assert_eq!(weeks_in(px(120.), 5, 4), (2, 3, true));
+        assert_eq!(weeks_in(px(45.), 5, 3), (3, 1, false));
+    }
 }

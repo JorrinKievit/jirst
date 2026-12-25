@@ -75,6 +75,7 @@ use crate::{
     theme::{ActiveRoles, Appearance, ring, seen, unseen},
     timeline::Timeline,
     ui::{LONG_NAME, SpaceIcon, chosen, person, section},
+    wallboard::Wallboard,
 };
 
 // Settings the app keeps in the local copy, as JSON lists of board ids.
@@ -219,6 +220,9 @@ pub(crate) struct Places {
     pub can_sync: bool,
     /// How many rows are selected in "All work". `None` when it has nothing for a file.
     pub can_export: Option<usize>,
+    /// The dashboard that is open.
+    pub dashboard: Option<String>,
+    pub has_dashboards: bool,
     /// Whether boards can be made now.
     pub can_create_board: bool,
     /// The same for deleting the open one.
@@ -372,6 +376,10 @@ pub struct Shell {
     /// Ids of the spaces the local copy is limited to, if it is.
     chosen_spaces: Option<Vec<String>>,
     pub(crate) status: Status,
+    /// When everything was up to date last, since the start.
+    pub(crate) synced_at: Option<DateTime<Utc>>,
+    /// It takes the place of everything else in the window.
+    pub(crate) wallboard: Option<Entity<Wallboard>>,
     /// What the status bar shows now, to redraw only when it changes.
     status_text: String,
     scroll: VirtualListScrollHandle,
@@ -428,7 +436,8 @@ impl Shell {
         });
         let active = cx.observe_window_activation(window, |this, window, _| {
             if let Some(sync) = &this.sync {
-                sync.send(Command::Focused(window.is_window_active()));
+                let is_seen = window.is_window_active() || this.wallboard.is_some();
+                sync.send(Command::Focused(is_seen));
             }
         });
         let (starred, recent) = (ids(&store, STARRED), ids(&store, RECENT));
@@ -440,6 +449,9 @@ impl Shell {
         let (focus, list_focus) = (cx.focus_handle(), cx.focus_handle().tab_stop(true));
         focus.focus(window, cx);
         let lost = cx.on_focus_lost(window, |this, window, cx| {
+            if let Some(wallboard) = &this.wallboard {
+                return wallboard.read(cx).focus.clone().focus(window, cx);
+            }
             let nearest = window.focus_lost_restore_target(cx);
             let nearest = nearest.filter(|it| *it != this.focus);
             // Enter does something on the days.
@@ -602,6 +614,8 @@ impl Shell {
             is_full: false,
             has_shortcuts: !shortcuts_off,
             releasing: Vec::new(),
+            synced_at: None,
+            wallboard: None,
             going_on: None,
             _tasks: [listening, ticking],
             _panel: [following, closing, closing_insights],
@@ -860,6 +874,8 @@ impl Shell {
                     .is_none()
                     .then(|| it.ticked(cx).len())
             }),
+            dashboard: self.screens.dashboard().map(String::from),
+            has_dashboards: self.has_dashboards(),
             can_create_board: !self.is_offline(),
             can_delete_board: !self.is_offline()
                 && cx.read_entity(&self.board_area, |area, _| area.can_delete()),
@@ -1777,7 +1793,10 @@ impl Shell {
                 self.tell_for_you(cx);
                 Status::Starting
             }
-            SyncEvent::Synced { at } => Status::Synced { at },
+            SyncEvent::Synced { at } => {
+                self.synced_at = Some(at);
+                Status::Synced { at }
+            }
             SyncEvent::Waiting { until } => Status::Waiting { until },
             SyncEvent::Offline => Status::Offline,
             SyncEvent::SignInNeeded => Status::SignInNeeded,
@@ -2409,6 +2428,13 @@ impl Render for Shell {
         if !self.boards.is_empty() {
             window.on_next_frame(|_, _| crate::print_start_time());
         }
+        if let Some(wallboard) = &self.wallboard {
+            // Without its shortcuts, because what they do can't be seen.
+            return div()
+                .size_full()
+                .child(wallboard.clone())
+                .into_any_element();
+        }
         let sidebar = resizable_panel()
             .size(px(260.))
             .size_range(px(180.)..px(480.))
@@ -2644,6 +2670,7 @@ impl Render for Shell {
             .child(self.status_bar(cx))
             .children(self.dock(cx))
             .children(self.floating(window, cx))
+            .into_any_element()
     }
 }
 

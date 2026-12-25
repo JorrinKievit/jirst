@@ -84,9 +84,11 @@ icon_assets!(
         Pilcrow,
         Pin,
         Play,
+        Presentation,
         Puzzle,
         Settings2,
         Share2,
+        SkipForward,
         SlidersHorizontal,
         Split,
         SquareCheck,
@@ -105,7 +107,7 @@ icon_assets!(
         Volume2,
         VolumeX,
         X,
-        Zap
+        Zap,
     ]
 );
 

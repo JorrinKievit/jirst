@@ -43,6 +43,7 @@ mod theme;
 mod timeline;
 mod ui;
 mod waiting_dialog;
+mod wallboard;
 
 use std::{
     env,

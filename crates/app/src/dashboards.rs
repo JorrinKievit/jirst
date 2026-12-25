@@ -1,11 +1,11 @@
 //! Dashboards: the list of them, and one with its gadgets.
 
-mod gadget;
+pub mod gadget;
 mod gadgets;
 pub mod list;
 pub mod page;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use gpui_kit::{App, Context, SharedString, Window};
 use jirst_core::{
@@ -76,6 +76,12 @@ impl Shell {
         find().map_or(screen, |it| Screen::Dashboard(it.id))
     }
 
+    pub(crate) fn has_dashboards(&self) -> bool {
+        let store = self.copy.store.borrow();
+        let all = store.as_ref().and_then(|it| it.dashboards().ok());
+        all.is_some_and(|all| !all.is_empty())
+    }
+
     pub(crate) fn dashboard_name(&self, cx: &App) -> Option<SharedString> {
         let id = self.screens.dashboard()?;
         let pages = self.screens.dashboard_pages();
@@ -109,7 +115,10 @@ impl Shell {
     }
 
     pub(crate) fn tell_dashboards(&self, event: &SyncEvent, cx: &mut Context<Self>) {
-        for page in self.screens.dashboard_pages() {
+        let on_wall = self.wallboard.iter();
+        let on_wall = on_wall.flat_map(|it| it.read(cx).pages().collect::<Vec<_>>());
+        let pages: Vec<_> = self.screens.dashboard_pages().chain(on_wall).collect();
+        for page in pages {
             page.update(cx, |page, cx| page.on_sync(event, cx));
         }
         if let Some(list) = self.screens.dashboard_list() {

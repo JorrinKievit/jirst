@@ -15,6 +15,7 @@ use gpui_kit::{
     component::{
         ElementExt, Sizable,
         button::{Button, ButtonVariants},
+        v_flex,
     },
     div,
     prelude::*,
@@ -27,12 +28,15 @@ use crate::{
     all_work::{Base, Search},
     shell::Shell,
     theme::ActiveRoles,
+    wallboard::layout::Fits,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GadgetSize {
     Narrow,
     Wide,
+    /// Large text, nothing to press, and no more than fits.
+    Wallboard,
 }
 
 /// What a gadget can use, next to what it shows.
@@ -44,7 +48,12 @@ pub struct Around {
     pub setup: Setup,
     pub title: SharedString,
     pub size: GadgetSize,
+    /// Without [`Around::scale`], so that a width means the same everywhere.
     pub width: Pixels,
+    /// How much larger than usual it is drawn. Sizes in pixels go times this.
+    pub scale: f32,
+    /// What there is for the content on a wallboard, without the scale too.
+    pub height: Pixels,
     /// To scroll to where the keyboard is.
     pub frame: WeakEntity<GadgetFrame>,
     /// Goes up when there is something else to show.
@@ -137,6 +146,8 @@ fn press(
 struct Follow {
     id: SharedString,
     button: Button,
+    /// Shows in its place where nobody can press it.
+    text: Option<AnyElement>,
     frame: WeakEntity<GadgetFrame>,
 }
 
@@ -145,6 +156,7 @@ impl Follow {
         Follow {
             id: id.into(),
             button,
+            text: None,
             frame: around.frame.clone(),
         }
     }
@@ -157,6 +169,9 @@ impl Follow {
 
 impl RenderOnce for Follow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some(text) = self.text {
+            return div().min_w_0().max_w_full().child(text);
+        }
         let key = SharedString::from(format!("follow-{}", self.id));
         let state = window.use_keyed_state(key, cx, |_, cx| {
             (cx.focus_handle().tab_stop(true), Rc::new(Cell::new(false)))
@@ -184,6 +199,15 @@ fn link(
     to: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Follow {
     let (id, label) = (id.into(), label.into());
+    if around.size == GadgetSize::Wallboard {
+        let text = gpui_kit::base::TestSupportExt::test_support(div().id(id.clone()))
+            .text_sm()
+            .truncate()
+            .child(crate::ui::name("name", label));
+        let mut it = Follow::new(id.clone(), Button::new(id), around);
+        it.text = Some(text.into_any_element());
+        return it;
+    }
     let button = Button::new(id.clone())
         .link()
         .small()
@@ -213,6 +237,14 @@ fn to_all_work(
         shell.search_for(search.clone(), window, cx);
     });
     link(id, label, around, to)
+}
+
+/// Rows below each other. On a wallboard as many as fit, with how many more there are.
+fn rows_that_fit(rows: Vec<AnyElement>, gap: Pixels, around: &Around) -> AnyElement {
+    match around.size {
+        GadgetSize::Wallboard => Fits::rows(rows, gap * around.scale).into_any_element(),
+        _ => v_flex().gap(gap).children(rows).into_any_element(),
+    }
 }
 
 /// Said in the place of rows.

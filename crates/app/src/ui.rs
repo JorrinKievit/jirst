@@ -11,7 +11,7 @@ use gpui_kit::{
     },
     div, img,
     prelude::*,
-    px, relative,
+    px, relative, rems,
 };
 
 use jirst_core::board::CardColour;
@@ -149,7 +149,7 @@ impl RenderOnce for Lozenge {
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             // In a button the line would be lower, and cut off the tails of letters.
-            .line_height(px(20.))
+            .line_height(rems(1.25))
             .child(name("status", self.name))
     }
 }
@@ -331,7 +331,7 @@ impl RenderOnce for EpicLozenge {
             .bg(fill)
             .text_color(text)
             .text_xs()
-            .line_height(px(20.))
+            .line_height(rems(1.25))
             .truncate()
             .child(self.name)
     }
@@ -402,6 +402,10 @@ impl RenderOnce for PersonIcon {
                 .name(name)
                 .small()
                 .when(self.is_tiny, |avatar| avatar.xsmall())
+                // Its own sizes are in pixels, and don't grow on a wallboard.
+                .when(window.rem_size() > px(16.), |avatar| {
+                    avatar.with_size(window.rem_size() * 1.5)
+                })
                 .when_some(picture, |avatar, picture| {
                     avatar.src(ImageSource::Render(picture))
                 })

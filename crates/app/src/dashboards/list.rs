@@ -360,6 +360,19 @@ impl Render for Dashboards {
                     .small()
                     .text_color(cx.roles().text_muted),
             );
+        let slides = (!self.all.is_empty()).then(|| {
+            Button::new("slide-show")
+                .ghost()
+                .small()
+                .icon(Icon::new(IconName::Presentation).text_color(cx.roles().text_muted))
+                .label("Slide show…")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let shell = this.shell.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = shell.update(cx, |shell, cx| shell.ask_slide_show(window, cx));
+                    });
+                }))
+        });
         let content = match self.rows.is_empty() {
             true => self.nothing(cx),
             false => {
@@ -395,7 +408,15 @@ impl Render for Dashboards {
                     cx.defer(move |cx| drop(this.update(cx, |_, cx| cx.notify())));
                 }
             })
-            .child(h_flex().flex_shrink_0().px_4().pb_2().child(search))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .px_4()
+                    .pb_2()
+                    .justify_between()
+                    .child(search)
+                    .children(slides),
+            )
             .child(div().flex_1().min_h_0().child(content))
     }
 }

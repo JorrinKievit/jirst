@@ -118,7 +118,7 @@ pub enum SyncEvent { /* as before */ Notices { new: Vec<String> } }             
 
 **Files:** Create `crates/app/src/notifications.rs`, `crates/app/src/desktop.rs`. Modify `crates/app/src/{shell,main,settings,panel,palette,shortcuts}.rs`, `crates/app/src/panel/menu.rs`
 
-**With B112:** no message on the desktop during a wallboard (`not_when_you_look`).
+**With B112:** no message on the desktop during a wallboard (`not_when_you_look`). `Shell::wallboard` is there while one runs.
 
 **Interfaces:**
 - Consumes: `Store::{notice_groups, unread, mark_read, mute}`, `SyncEvent::Notices`, `Shell::go`, `Panel::open`, GPUI's system notifications.

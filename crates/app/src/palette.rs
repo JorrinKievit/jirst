@@ -114,10 +114,12 @@ enum Act {
     ExportAll,
     CreateBoard,
     DeleteBoard,
+    Wallboard,
+    SlideShow,
 }
 
 impl Act {
-    const ALL: [Act; 13] = [
+    const ALL: [Act; 15] = [
         Act::Create,
         Act::Star,
         Act::Sync,
@@ -131,6 +133,8 @@ impl Act {
         Act::ExportAll,
         Act::CreateBoard,
         Act::DeleteBoard,
+        Act::Wallboard,
+        Act::SlideShow,
     ];
 
     fn icon(self) -> IconName {
@@ -147,6 +151,7 @@ impl Act {
             Act::ExportThese | Act::ExportAll => IconName::Download,
             Act::CreateBoard => IconName::Columns2,
             Act::DeleteBoard => IconName::Trash,
+            Act::Wallboard | Act::SlideShow => IconName::Presentation,
         }
     }
 
@@ -705,6 +710,8 @@ impl Palette {
                 Act::Sync => self.places.can_sync,
                 Act::CreateBoard => self.places.can_create_board,
                 Act::DeleteBoard => self.places.can_delete_board,
+                Act::Wallboard => self.places.dashboard.is_some(),
+                Act::SlideShow => self.places.has_dashboards,
                 Act::Create | Act::Shortcuts | Act::Settings | Act::Sidebar => true,
                 Act::StandUp => self.places.has_standup.is_some(),
                 Act::Insights => self.places.has_insights.is_some(),
@@ -715,6 +722,8 @@ impl Palette {
                 Act::Create => "Create work item",
                 Act::CreateBoard => "Create board",
                 Act::DeleteBoard => "Delete board",
+                Act::Wallboard => "View as wallboard",
+                Act::SlideShow => "Slide show of dashboards",
                 Act::Star if self.places.current.as_ref().is_some_and(|it| it.1) => "Unstar board",
                 Act::Star => "Star board",
                 Act::Sync => "Sync now",
@@ -1164,6 +1173,12 @@ impl Palette {
                     shell.delete_board(&id, window, cx);
                 }
             }
+            Act::Wallboard => {
+                if let Some(id) = shell.screens.dashboard().map(String::from) {
+                    shell.start_wallboard(vec![id], window, cx);
+                }
+            }
+            Act::SlideShow => shell.ask_slide_show(window, cx),
             Act::CreateBoard => shell.create_board(create_board::Start::Here, window, cx),
             Act::Star => {
                 if let Some(id) = shell.current_board().map(String::from) {

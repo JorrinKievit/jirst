@@ -354,6 +354,12 @@ pub enum Appearance {
 
 impl Global for Appearance {}
 
+/// The one of a wallboard, while there is one that looks different.
+#[derive(Default)]
+struct OnWall(Option<Appearance>);
+
+impl Global for OnWall {}
+
 impl Appearance {
     pub const ALL: [Appearance; 3] = [Appearance::Light, Appearance::Dark, Appearance::System];
 
@@ -389,9 +395,16 @@ impl Appearance {
         Appearance::follow(window, cx);
     }
 
+    /// Draws everything in this one until it is called with `None`.
+    pub fn on_wall(it: Option<Appearance>, window: &mut Window, cx: &mut App) {
+        cx.set_global(OnWall(it));
+        Appearance::follow(window, cx);
+    }
+
     /// Draws everything in it. The system can change too.
     pub fn follow(window: &mut Window, cx: &mut App) {
-        match Appearance::of(cx) {
+        let on_wall = cx.try_global::<OnWall>().and_then(|it| it.0);
+        match on_wall.unwrap_or(Appearance::of(cx)) {
             Appearance::Light => Theme::change(ThemeMode::Light, Some(window), cx),
             Appearance::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
             Appearance::System => Theme::sync_system_appearance(Some(window), cx),

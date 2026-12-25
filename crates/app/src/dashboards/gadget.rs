@@ -51,6 +51,8 @@ const LOWEST: Pixels = px(144.);
 const ONE_LINE: Pixels = px(96.);
 /// What doesn't fit scrolls.
 const HIGHEST: Pixels = px(480.);
+/// What the title and the space around the content take of a gadget on a wallboard.
+const ABOVE: Pixels = px(54.);
 
 /// How a gadget looks, from Jira's name for the colour.
 pub fn colour(colour: GadgetColour, cx: &App) -> (&'static str, Hsla) {
@@ -88,6 +90,23 @@ enum Way {
     Browser,
 }
 
+/// The height of this many notes, when each has a line of its own.
+pub fn notes_take(count: usize) -> Pixels {
+    match count {
+        0 => px(0.),
+        count => px(12. + 24. * count as f32),
+    }
+}
+
+/// The place of a gadget on a wallboard.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Wall {
+    pub width: Pixels,
+    pub height: Pixels,
+    /// How much larger than usual everything is.
+    pub scale: f32,
+}
+
 pub struct GadgetFrame {
     page: WeakEntity<DashboardPage>,
     shell: WeakEntity<Shell>,
@@ -101,6 +120,7 @@ pub struct GadgetFrame {
     /// Goes up when there is something else to show.
     version: u64,
     width: Pixels,
+    wall: Option<Wall>,
     pub is_folded: bool,
     is_offline: bool,
     /// It takes so long that someone wonders.
@@ -146,6 +166,7 @@ impl GadgetFrame {
             content: None,
             version: 0,
             width: px(0.),
+            wall: None,
             is_folded: false,
             is_offline: false,
             is_slow: false,
@@ -171,6 +192,11 @@ impl GadgetFrame {
             _ => LOWEST,
         }
         .clamp(LOWEST, HIGHEST)
+    }
+
+    /// Whether it has what it shows, or never will.
+    pub fn is_filled(&self) -> bool {
+        self.asks().is_none() || self.content.is_some()
     }
 
     /// The setup, when there is something to work out.
@@ -199,6 +225,18 @@ impl GadgetFrame {
             self.width = width;
             cx.notify();
         }
+    }
+
+    pub fn put_on_wall(&mut self, wall: Wall, cx: &mut Context<Self>) {
+        if self.wall != Some(wall) {
+            self.wall = Some(wall);
+            cx.notify();
+        }
+    }
+
+    /// An empty place, which only shows while someone edits the dashboard.
+    pub fn is_spacer(&self) -> bool {
+        matches!(&self.gadget.kind, Kind::Known(kind) if kind.id == "spacer-gadget")
     }
 
     /// Of the dashboard, which can move.
@@ -457,7 +495,9 @@ impl GadgetFrame {
     fn say(&self, cx: &App) -> Option<AnyElement> {
         let (title, text, way) = self.trouble()?;
         let url = self.url.clone();
-        let browser = matches!(way, Way::Browser).then(|| {
+        // Nobody can press it on a wall.
+        let has_way = matches!(way, Way::Browser) && self.wall.is_none();
+        let browser = has_way.then(|| {
             Button::new(("gadget-in-browser", self.gadget.id))
                 .link()
                 .small()
@@ -533,7 +573,9 @@ impl GadgetFrame {
         }
         let now = Utc::now();
         let (content, known) = self.content.clone().zip(self.known.clone())?;
-        let notes = notes_below(self.notes(now), cx);
+        let notes = self.notes(now);
+        let below = notes_take(notes.len());
+        let notes = notes_below(notes, cx);
         let SetupState::Ready { setup, .. } = &self.gadget.setup else {
             return None;
         };
@@ -543,11 +585,16 @@ impl GadgetFrame {
             jql: content.jql.clone(),
             setup: setup.clone(),
             title: self.title(),
-            size: match self.width < NARROW {
-                true => GadgetSize::Narrow,
-                false => GadgetSize::Wide,
+            size: match self.wall {
+                Some(_) => GadgetSize::Wallboard,
+                None if self.width < NARROW => GadgetSize::Narrow,
+                None => GadgetSize::Wide,
             },
-            width: self.width,
+            width: self.wall.map_or(self.width, |it| it.width / it.scale),
+            scale: self.wall.map_or(1., |it| it.scale),
+            height: self
+                .wall
+                .map_or(Pixels::MAX, |it| it.height / it.scale - ABOVE - below),
             frame: cx.weak_entity(),
             version: self.version,
             now,
@@ -557,7 +604,64 @@ impl GadgetFrame {
         let drawn = view.draw(&content.filled, &around, window, cx);
         self.view = Some(view);
         let notes = notes.map(|notes| div().mx(px(-16.)).pt_2().child(notes));
-        Some(v_flex().child(drawn).children(notes).into_any_element())
+        let body = match self.wall {
+            // The rows see how much room there is.
+            Some(_) => v_flex()
+                .size_full()
+                .child(div().flex_1().min_h_0().overflow_hidden().child(drawn))
+                .children(notes.map(|it| it.flex_shrink_0())),
+            None => v_flex().child(drawn).children(notes),
+        };
+        Some(body.into_any_element())
+    }
+}
+
+impl GadgetFrame {
+    /// The title and what fits below it.
+    fn on_wall(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let title = self.title();
+        let body = self.body(window, cx);
+        let (called, colour) = colour(self.gadget.colour, cx);
+        v_flex()
+            .id(("gadget", self.gadget.id))
+            .role(Role::Group)
+            .aria_label(title.clone())
+            .aria_description(format!("Colour: {called}"))
+            .test_support()
+            .size_full()
+            .overflow_hidden()
+            .rounded(cx.theme().radius_lg)
+            .bg(cx.roles().raised)
+            .shadow(raised_shadow(cx))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_3()
+                    .pt_2()
+                    .pb_1p5()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name("title", title)),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .mx_3()
+                    .h_0p5()
+                    .rounded_full()
+                    .bg(colour),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .px_3()
+                    .pt_2()
+                    .pb_1()
+                    .children(body),
+            )
+            .into_any_element()
     }
 }
 
@@ -566,6 +670,15 @@ impl Render for GadgetFrame {
         #[cfg(test)]
         {
             self.drawn += 1;
+        }
+        if self.is_spacer() {
+            return div()
+                .id(("spacer", self.gadget.id))
+                .test_support()
+                .into_any_element();
+        }
+        if self.wall.is_some() {
+            return self.on_wall(window, cx);
         }
         let title = self.title();
         let body = match self.is_folded {
@@ -628,5 +741,6 @@ impl Render for GadgetFrame {
                 });
                 it.child(content.child(scrollbar))
             })
+            .into_any_element()
     }
 }

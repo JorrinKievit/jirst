@@ -31,6 +31,7 @@ use crate::{
     shell::{Shell, Status},
     theme::{ActiveRoles, Appearance},
     ui::{problem, section},
+    wallboard::Choices,
 };
 
 /// The setting with [`Appearance::word`].
@@ -343,6 +344,23 @@ impl Render for Settings {
                     shell.set(APPEARANCE, chosen.word(), cx);
                 });
             }));
+        let copy = self.shell.upgrade().map(|it| it.read(cx).copy.clone());
+        let on_wall = copy.and_then(|copy| Choices::load(&copy).appearance());
+        let walls = [
+            ("wall-same", "Same as Jirst", None),
+            ("wall-light", "Light", Some(Appearance::Light)),
+            ("wall-dark", "Dark", Some(Appearance::Dark)),
+        ];
+        let wallboards = RadioGroup::horizontal("wallboards")
+            .children(walls.map(|(id, name, _)| Radio::new(id).label(name)))
+            .selected_index(walls.iter().position(|(.., it)| *it == on_wall))
+            .on_change(cx.listener(move |this, at: &usize, _, cx| {
+                let theme = walls[*at].2.map(|it| it.word().to_string());
+                let _ = this.shell.update(cx, |shell, cx| {
+                    let choices = Choices::load(&shell.copy);
+                    shell.save_wallboard(&Choices { theme, ..choices }, cx);
+                });
+            }));
         let use_shortcuts = Switch::new("shortcuts-on")
             .label("Use keyboard shortcuts")
             .checked(has_shortcuts)
@@ -383,6 +401,15 @@ impl Render for Settings {
                             .gap_2()
                             .child("Appearance")
                             .child(appearance),
+                    )
+                    .child(
+                        v_flex()
+                            .id("wallboards-group")
+                            .role(Role::Group)
+                            .aria_label("Appearance of wallboards")
+                            .gap_2()
+                            .child("Appearance of wallboards")
+                            .child(wallboards),
                     )
                     .child(h_flex().gap_3().child(use_shortcuts).child(see_all)),
             )

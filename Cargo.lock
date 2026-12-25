@@ -4157,6 +4157,7 @@ name = "jirst"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "ashpd 0.13.13",
  "async-channel",
  "chrono",
  "chrono-tz",

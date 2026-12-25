@@ -69,6 +69,12 @@ const JQL_WORDS_AT: &str = "sync.jql_words_at";
 /// Changes before this time are in. Moves only after Jira proved that it knows us.
 const CHANGES_SINCE: &str = "sync.changes_since";
 
+/// How new the work items in the local copy are, also when Jirst has just started.
+pub fn changes_since(store: &Store) -> Option<DateTime<Utc>> {
+    let at = store.setting(CHANGES_SINCE).ok()??;
+    Some(DateTime::parse_from_rfc3339(&at).ok()?.to_utc())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SyncEvent {
     /// A list, the time zone, the first day of the week or the forms of a space changed.

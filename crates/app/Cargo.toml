@@ -33,6 +33,10 @@ sys-locale = "0.3"
 unicode-segmentation = "1.14"
 url = "2.5"
 
+# Keeps the screen on during a wallboard. GPUI uses it already.
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "inhibit"] }
+
 # Puts the icon in the Windows program. GPUI uses it already.
 [build-dependencies]
 embed-resource = "3"

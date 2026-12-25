@@ -6,11 +6,11 @@ use gpui_kit::{
     component::{h_flex, v_flex},
     div,
     prelude::*,
-    relative,
+    px, relative,
 };
 use jirst_core::{dashboards::Filled, model::RefKind};
 
-use super::{Around, GadgetView, link, nothing, press, to_all_work};
+use super::{Around, GadgetView, link, nothing, press, rows_that_fit, to_all_work};
 use crate::{
     dashboards::gadget::GadgetFrame,
     releases::{bar, date},
@@ -91,9 +91,10 @@ impl GadgetView for RoadMap {
                 .child(progress)
                 .child(h_flex().child(count))
         });
-        let list = v_flex().id("versions").role(Role::List).gap_3();
+        let rows = rows.map(IntoElement::into_any_element).collect();
+        let list = v_flex().id("versions").role(Role::List).size_full();
         list.aria_label(around.title.clone())
-            .children(rows.collect::<Vec<_>>())
+            .child(rows_that_fit(rows, px(12.), around))
             .into_any_element()
     }
 }

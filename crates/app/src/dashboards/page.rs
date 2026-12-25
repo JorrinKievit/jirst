@@ -95,6 +95,9 @@ enum Got {
 
 type Job = (u64, &'static GadgetKind, Setup);
 
+/// The queries that Jira refused with its reasons, and when it was asked about each.
+pub type Answers = (HashMap<String, String>, HashMap<String, DateTime<Utc>>);
+
 pub struct DashboardPage {
     shell: WeakEntity<Shell>,
     area: Entity<BoardArea>,
@@ -123,6 +126,8 @@ pub struct DashboardPage {
     is_asking: bool,
     /// When Jira was asked last, whatever the store kept of that.
     asked: HashMap<String, DateTime<Utc>>,
+    /// Those of `asked` without an answer yet.
+    waiting: HashSet<String>,
     /// It is open for so long that someone wonders about an empty gadget.
     is_slow: bool,
     /// With `JIRST_TIMING=1`, until everything is filled.
@@ -184,6 +189,7 @@ impl DashboardPage {
                 refused: HashMap::new(),
                 is_asking: false,
                 asked: HashMap::new(),
+                waiting: HashSet::new(),
                 is_slow: false,
                 opened: None,
                 // Close enough for the first frame, beside the sidebar.
@@ -200,6 +206,60 @@ impl DashboardPage {
             page.read(window, cx);
             page
         })
+    }
+
+    /// Has it ready for a wallboard, where nothing is folded.
+    pub fn put_on_wall(&mut self, cx: &mut Context<Self>) {
+        self.look.folded.clear();
+        for frame in self.frames() {
+            frame.update(cx, |frame, _| frame.is_folded = false);
+        }
+        self.opened(cx);
+    }
+
+    /// Whether something changed since the gadgets were filled last.
+    fn is_behind(&self, cx: &App) -> bool {
+        let area = self.area.read(cx);
+        let is_other = self.version != Some(area.version()) && area.index().is_some();
+        is_other || self.is_due || self.was_offline != area.is_offline()
+    }
+
+    /// For a page that isn't drawn itself.
+    pub fn stay_fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_behind(cx) {
+            self.follow(window, cx);
+        }
+    }
+
+    /// For another page of this dashboard, so it doesn't ask Jira the same again.
+    pub fn answers(&self) -> Answers {
+        let mut asked = self.asked.clone();
+        // An answer that is on its way goes nowhere without this page.
+        asked.retain(|jql, _| !self.waiting.contains(jql));
+        (self.refused.clone(), asked)
+    }
+
+    pub fn with_answers(&mut self, (refused, asked): Answers) {
+        (self.refused, self.asked) = (refused, asked);
+    }
+
+    /// Whether every gadget has what it shows. `None` when that won't come.
+    pub fn is_ready(&self, cx: &App) -> Option<bool> {
+        if self.about.is_none() || self.unreadable.is_some() {
+            return None;
+        }
+        let Some(gadgets) = &self.gadgets else {
+            return (!self.area.read(cx).is_offline()).then_some(false);
+        };
+        if gadgets.is_empty() {
+            return None;
+        }
+        let is_filled = |it: &Entity<GadgetFrame>| it.read(cx).is_filled();
+        Some(gadgets.iter().all(is_filled))
+    }
+
+    pub fn has_gadgets(&self) -> bool {
+        self.gadgets.as_ref().is_some_and(|all| !all.is_empty())
     }
 
     pub fn id(&self) -> &str {
@@ -475,6 +535,7 @@ impl DashboardPage {
             .flat_map(|it| it.iter())
             .map(|it| it.id)
             .collect();
+        self.waiting = asks.iter().map(|it| it.jql.clone()).collect();
         self.is_asking = true;
         let (sender, answers) = async_channel::unbounded();
         cx.background_spawn(async move {
@@ -519,6 +580,7 @@ impl DashboardPage {
         answer: Result<Results, ApiError>,
         cx: &mut Context<Self>,
     ) {
+        self.waiting.remove(&jql);
         match answer {
             Ok(results) => {
                 self.refused.remove(&jql);
@@ -687,6 +749,18 @@ impl DashboardPage {
             .accessibility_label("Open in browser")
             .tooltip("Open in browser")
             .on_click(move |_, _, cx| cx.open_url(&url));
+        let wallboard = Button::new("view-as-wallboard")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::Presentation).text_color(cx.roles().text_muted))
+            .accessibility_label("View as wallboard")
+            .tooltip("View as wallboard")
+            .on_click(cx.listener(|this, _, window, cx| {
+                let (shell, id) = (this.shell.clone(), this.id.clone());
+                window.defer(cx, move |window, cx| {
+                    let _ = shell.update(cx, |it, cx| it.start_wallboard(vec![id], window, cx));
+                });
+            }));
         let text = about.description.replace('\n', " ");
         h_flex()
             .flex_shrink_0()
@@ -703,13 +777,14 @@ impl DashboardPage {
                     .child(name("description", text)),
             )
             .child(star)
+            .child(wallboard)
             .child(browser)
     }
 
-    /// Instead of the gadgets.
-    fn nothing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Why there are no gadgets.
+    pub fn why_nothing(&self, cx: &App) -> Option<(&'static str, SharedString)> {
         let is_offline = self.area.read(cx).is_offline();
-        let (title, text): (&str, SharedString) = match (&self.unreadable, &self.about) {
+        Some(match (&self.unreadable, &self.about) {
             (Some(why), _) => ("The local copy can't be read", why.clone()),
             (_, None) => (
                 "This dashboard is gone",
@@ -730,7 +805,12 @@ impl DashboardPage {
                 ),
                 Some(_) => return None,
             },
-        };
+        })
+    }
+
+    /// Instead of the gadgets.
+    fn nothing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (title, text) = self.why_nothing(cx)?;
         let header = EmptyHeader::new()
             .title(EmptyTitle::new().child(title))
             .description(EmptyDescription::new().child(text.clone()));
@@ -828,9 +908,7 @@ fn to_ask(content: &Content, here: &Here) -> Vec<ToAsk> {
 
 impl Render for DashboardPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let area = self.area.read(cx);
-        let is_other = self.version != Some(area.version()) && area.index().is_some();
-        if is_other || self.is_due || self.was_offline != area.is_offline() {
+        if self.is_behind(cx) {
             cx.defer_in(window, |this, window, cx| this.follow(window, cx));
         }
         let content = match self.nothing(cx) {

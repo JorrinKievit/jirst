@@ -12,7 +12,7 @@ use jirst_core::{
     jql::quote,
 };
 
-use super::{Around, GadgetSize, GadgetView, link, nothing, press, to_all_work};
+use super::{Around, GadgetSize, GadgetView, link, nothing, press, rows_that_fit, to_all_work};
 use crate::{
     all_work::Base,
     dashboards::{both, gadget::GadgetFrame},
@@ -20,6 +20,7 @@ use crate::{
     shell::thousands,
     theme::ActiveRoles,
     ui::{name, person},
+    wallboard::layout::Fits,
 };
 
 /// One line of a list, with room between it and the next one.
@@ -46,7 +47,10 @@ impl GadgetView for Links {
     ) -> AnyElement {
         let rows: Vec<AnyElement> = match filled {
             Filled::Filters(all) if all.is_empty() => {
-                return nothing("Star a filter in Jira, and it shows up here.", cx);
+                return match around.size {
+                    GadgetSize::Wallboard => nothing("No starred filters", cx),
+                    _ => nothing("Star a filter in Jira, and it shows up here.", cx),
+                };
             }
             Filled::Spaces(all) if all.is_empty() => return nothing("No spaces", cx),
             Filled::Filters(all) => all.iter().map(|it| filter(it, around, cx)).collect(),
@@ -62,9 +66,9 @@ impl GadgetView for Links {
             }
             _ => Vec::new(),
         };
-        let list = v_flex().id("list").role(Role::List);
+        let list = v_flex().id("list").role(Role::List).size_full();
         list.aria_label(around.title.clone())
-            .children(rows)
+            .child(rows_that_fit(rows, px(0.), around))
             .into_any_element()
     }
 }
@@ -143,12 +147,12 @@ fn space(it: &SpaceRow, around: &Around, cx: &App) -> AnyElement {
             .min_w_0()
             .gap_1p5()
             .child(person(Some(who.clone()), cx).of(Some(lead.id.to_string())))
-            .when(around.size == GadgetSize::Wide, |it| {
+            .when(around.size != GadgetSize::Narrow, |it| {
                 it.child(name("lead-name", who))
             })
     });
     let lead_width = match around.size {
-        GadgetSize::Wide => px(140.),
+        GadgetSize::Wide | GadgetSize::Wallboard => px(140.),
         GadgetSize::Narrow => px(24.),
     };
     let key = div()
@@ -166,9 +170,17 @@ fn space(it: &SpaceRow, around: &Around, cx: &App) -> AnyElement {
                 .child(key),
         )
         // Always as wide, so the columns stay straight.
-        .child(h_flex().flex_shrink_0().w(lead_width).children(lead))
-        .child(div().flex_shrink_0().child(all))
-        .child(h_flex().flex_shrink_0().w(px(56.)).children(versions))
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .w(lead_width * around.scale)
+                .children(lead),
+        )
+        // These only go somewhere.
+        .when(around.size != GadgetSize::Wallboard, |row| {
+            row.child(div().flex_shrink_0().child(all))
+                .child(h_flex().flex_shrink_0().w(px(56.)).children(versions))
+        })
         .into_any_element()
 }
 
@@ -219,6 +231,10 @@ impl GadgetView for Labels {
                 }
             })
         });
+        if around.size == GadgetSize::Wallboard {
+            let all = all.map(IntoElement::into_any_element).collect();
+            return Fits::words(all, px(12.) * around.scale).into_any_element();
+        }
         h_flex()
             .id("labels")
             .role(Role::List)

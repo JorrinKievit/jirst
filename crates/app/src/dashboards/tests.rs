@@ -48,7 +48,12 @@ fn dashboard(id: &str, name: &str, more: Value) -> Reference {
 }
 
 /// A gadget that Jirst knows, in this row and column.
-fn gadget(id: u64, kind: &str, (row, column): (u64, u64), setup: Option<Setup>) -> RawGadget {
+pub(crate) fn gadget(
+    id: u64,
+    kind: &str,
+    (row, column): (u64, u64),
+    setup: Option<Setup>,
+) -> RawGadget {
     let kind = KINDS.iter().find(|it| it.id == kind).unwrap();
     RawGadget {
         json: json!({"id": id, "moduleKey": format!("{}:{}", kind.plugin, kind.id),
@@ -59,12 +64,12 @@ fn gadget(id: u64, kind: &str, (row, column): (u64, u64), setup: Option<Setup>) 
     }
 }
 
-fn titled(mut gadget: RawGadget, title: &str) -> RawGadget {
+pub(crate) fn titled(mut gadget: RawGadget, title: &str) -> RawGadget {
     gadget.json["title"] = json!(title);
     gadget
 }
 
-fn from(jql: &str) -> Setup {
+pub(crate) fn from(jql: &str) -> Setup {
     Setup {
         source: Some(Source::Jql(jql.into())),
         ..Setup::default()
@@ -102,7 +107,7 @@ fn three() -> Vec<WorkItem> {
 }
 
 /// The list has "Team" (1, starred), "Mine" (2) and "Of Lee" (3). "Team" has these gadgets.
-fn start(cx: &mut TestAppContext, gadgets: Vec<RawGadget>) -> TestApp<'_> {
+pub(crate) fn start(cx: &mut TestAppContext, gadgets: Vec<RawGadget>) -> TestApp<'_> {
     let mut app = TestApp::with_copy(cx, boards(), |store| {
         lists(store);
         fields(store);
@@ -146,21 +151,21 @@ fn start(cx: &mut TestAppContext, gadgets: Vec<RawGadget>) -> TestApp<'_> {
     app
 }
 
-fn resize(app: &mut TestApp, width: f32, height: f32) {
+pub(crate) fn resize(app: &mut TestApp, width: f32, height: f32) {
     app.cx
         .simulate_window_resize(app.handle, size(px(width), px(height)));
     frames(app);
 }
 
 /// Content comes from the background, and is drawn after that.
-fn frames(app: &mut TestApp) {
+pub(crate) fn frames(app: &mut TestApp) {
     for _ in 0..4 {
         app.settle();
         app.window(|_, _| {});
     }
 }
 
-fn go(app: &mut TestApp, screen: Screen) {
+pub(crate) fn go(app: &mut TestApp, screen: Screen) {
     with(app, |shell, window, cx| shell.go(screen, window, cx));
     frames(app);
 }
@@ -190,7 +195,7 @@ fn page(app: &mut TestApp) -> Entity<DashboardPage> {
     })
 }
 
-fn place(app: &mut TestApp, id: u64) -> Bounds<Pixels> {
+pub(crate) fn place(app: &mut TestApp, id: u64) -> Bounds<Pixels> {
     app.window(|window, _| window.find(("gadget", id)).bounds())
 }
 
@@ -203,7 +208,7 @@ fn drawn(app: &mut TestApp, page: &Entity<DashboardPage>) -> Vec<usize> {
 }
 
 /// What a screen reader hears of the rows whose id starts like this.
-fn labels(app: &mut TestApp, start: &str) -> Vec<String> {
+pub(crate) fn labels(app: &mut TestApp, start: &str) -> Vec<String> {
     app.window(|window, _| {
         let all = window.elements().into_iter().filter(|it| {
             let last = it.path().last().map(ToString::to_string);

@@ -184,7 +184,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F102 | Create and edit dashboards | 4 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-edit-dashboards/) |
 | F103 | Built-in gadgets | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/add-edit-and-manage-widgets-and-gadgets/) |
 | F104 | New dashboards | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-new-dashboard/) |
-| F105 | Wallboard | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/set-up-a-wallboard/) |
+| F105 | Wallboard | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/set-up-a-wallboard/) |
 | F172 | Reports about work items: ages, created and resolved, pie chart, group by, time since | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/generate-a-report/) |
 | F173 | Time tracking and workload reports | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/generate-a-report/) |
 | F171 | Space insights | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-space-insights/) |
