@@ -14,7 +14,7 @@ mod tiles;
 mod warnings;
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     sync::Arc,
 };
@@ -398,7 +398,24 @@ impl Scenario {
 
     /// Takes changes away. With a new work item goes everything that needs it.
     pub fn remove(&mut self, steps: &[usize]) {
-        let mut gone: HashSet<usize> = steps.iter().copied().collect();
+        let gone = self.goes_with(steps);
+        let creates = gone.iter().map(|at| &self.steps[*at]);
+        let creates = creates.filter(|step| is_create(step));
+        let without: HashSet<u64> = creates.map(|step| step.item).collect();
+        self.teams.retain(|id, _| !without.contains(id));
+        for step in &mut self.steps {
+            forget_parent(&mut step.change, &without);
+        }
+        self.rebuild(|at, step| match gone.contains(&at) {
+            true => Vec::new(),
+            false => vec![step],
+        });
+    }
+
+    /// Everything that goes when these are taken away, with these.
+    pub fn goes_with(&self, steps: &[usize]) -> BTreeSet<usize> {
+        let steps = steps.iter().filter(|at| **at < self.steps.len());
+        let mut gone: BTreeSet<usize> = steps.copied().collect();
         loop {
             let creates = self.steps.iter().enumerate();
             let creates = creates.filter(|(at, step)| gone.contains(at) && is_create(step));
@@ -419,18 +436,10 @@ impl Scenario {
             let more = more.filter(|(at, step)| !gone.contains(at) && needs(step));
             let more: Vec<usize> = more.map(|(at, _)| at).collect();
             if more.is_empty() {
-                self.teams.retain(|id, _| !without.contains(id));
-                for step in &mut self.steps {
-                    forget_parent(&mut step.change, &without);
-                }
-                break;
+                return gone;
             }
             gone.extend(more);
         }
-        self.rebuild(|at, step| match gone.contains(&at) {
-            true => Vec::new(),
-            false => vec![step],
-        });
     }
 
     /// Puts other steps in the place of each. Nothing waits any more for one that goes.
@@ -552,6 +561,11 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// A work item that the scenario changes.
+    pub fn changed(&self, id: u64) -> Option<&WorkItem> {
+        self.changed.get(&id)
+    }
+
     /// A work item with the changes of the scenario. `None` when it's gone.
     pub fn item(&self, store: &Store, id: u64) -> Result<Option<WorkItem>, StoreError> {
         if let Some(item) = self.changed.get(&id) {

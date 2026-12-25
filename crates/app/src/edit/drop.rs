@@ -84,7 +84,9 @@ impl Shell {
             });
             let _ = this.update(cx, |shell, cx| {
                 // Its status can have changed since the question.
-                let answer = answer.map(|all| shell.with_way_back(item, all));
+                let answer = shell.outside_plan(cx, |shell, _| {
+                    answer.map(|all| shell.with_way_back(item, all))
+                });
                 let area = shell.board_area.clone();
                 area.update(cx, |area, cx| area.know_moves(vec![(item, answer)], cx));
             });
@@ -149,9 +151,12 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             // During a drag the board doesn't show this change yet.
             let_go(&this, &[], cx).await;
+            // Someone can have opened a plan by now.
             let found = this.update(cx, |shell, cx| {
-                let parent = shell.board_area.read(cx).parent_to_finish(item)?;
-                Some((parent, shell.known_moves(parent)))
+                shell.outside_plan(cx, |shell, cx| {
+                    let parent = shell.board_area.read(cx).parent_to_finish(item)?;
+                    Some((parent, shell.known_moves(parent)))
+                })
             });
             let Ok(Some((parent, known))) = found else {
                 return;
@@ -169,10 +174,12 @@ impl Shell {
             let Some(way) = way_to(all, &to) else { return };
             let_go(&this, &[], cx).await;
             let _ = this.update(cx, |shell, cx| {
-                // It can have changed again by now.
-                if shell.board_area.read(cx).parent_to_finish(item) == Some(parent) {
-                    shell.ask_parent(parent, way, cx);
-                }
+                shell.outside_plan(cx, |shell, cx| {
+                    // It can have changed again by now.
+                    if shell.board_area.read(cx).parent_to_finish(item) == Some(parent) {
+                        shell.ask_parent(parent, way, cx);
+                    }
+                });
             });
         })
         .detach();
@@ -202,7 +209,9 @@ impl Shell {
                         // After this dialog is closed, because the move can open a form.
                         window.defer(cx, move |window, cx| {
                             let _ = shell.update(cx, |shell, cx| {
-                                shell.move_to(parent, way, None, window, cx);
+                                shell.outside_plan(cx, |shell, cx| {
+                                    shell.move_to(parent, way, None, window, cx);
+                                });
                             });
                         });
                         true

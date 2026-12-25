@@ -21,6 +21,7 @@ mod jql_editor;
 mod new_files;
 mod palette;
 mod panel;
+mod plan;
 mod releases;
 mod reports;
 mod sample;
@@ -354,12 +355,14 @@ impl Jirst {
                 format!("Jira doesn't have {these} to {keys} yet. This also {deletes}").into()
             }
         };
+        let plans = std::rc::Rc::new(plans(&session));
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let (this, session, shell) = (this.clone(), session.clone(), shell.clone());
             dialog
                 .bg(cx.roles().menu)
                 .title(title.clone())
                 .description(description.clone())
+                .children(plan::lost(&plans))
                 .ok_text("Sign out")
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
@@ -433,7 +436,8 @@ impl Jirst {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let (retry, copy) = (session.clone(), session.clone());
-        let explanation = format!("Copying again gets everything from Jira. {LOST_EDITS}");
+        let explanation =
+            format!("Copying again gets everything from Jira. {LOST_EDITS} {LOST_HERE}");
         // Trying again can only help when it isn't about the key.
         let can_help = !reason.is_empty();
         let copy_again = Button::new("copy-again")
@@ -470,7 +474,8 @@ impl Jirst {
     fn ask_copy_again(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let description: SharedString = format!(
-            "This deletes the local copy and gets everything from Jira again. {LOST_EDITS}"
+            "This deletes the local copy and gets everything from Jira again. {LOST_EDITS} \
+             {LOST_HERE}"
         )
         .into();
         window.open_alert_dialog(cx, move |dialog, _, cx| {
@@ -497,6 +502,14 @@ impl Jirst {
 }
 
 const LOST_EDITS: &str = "Changes that Jira doesn't have yet will be lost.";
+const LOST_HERE: &str = "So will the plans, saved views and templates on this computer.";
+
+/// Every plan in the local copy. Without an answer there is nothing to name.
+fn plans(session: &Session) -> Vec<plan::Kept> {
+    let store = Store::open(&session.db_path, &session.db_key);
+    let site = &session.credentials.site;
+    store.map(|it| plan::kept(&it, site)).unwrap_or_default()
+}
 
 /// The key of the work item of every edit that Jira doesn't have.
 fn unsent_edits(session: &Session) -> Result<Vec<String>, StoreError> {

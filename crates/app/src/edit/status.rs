@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     api::ApiError,
+    ask::Questions,
     edits::{StatusRef, Transition, is_new},
     forms::Purpose,
     model::WorkItem,
@@ -62,10 +63,19 @@ fn every_status(all: Vec<StatusRef>, now: &StatusRef) -> Vec<Transition> {
     moves.collect()
 }
 
+/// Those that a plan can hold: it only knows the status that someone wants.
+fn without_forms(mut all: Vec<Transition>) -> Vec<Transition> {
+    all.retain(|it| !it.looped);
+    all.iter_mut().for_each(|it| it.has_form = false);
+    all
+}
+
 pub struct Moves {
     shell: WeakEntity<Shell>,
     item: u64,
     in_jira: StatusRef,
+    /// `in_jira` is only what it had here before.
+    is_before: bool,
     /// With the edits. This one has the check mark.
     shown: StatusRef,
     /// `None` while Jirst doesn't know them.
@@ -83,6 +93,7 @@ impl Moves {
         Moves {
             shell,
             item,
+            is_before: is_new(item),
             in_jira,
             shown,
             known: None,
@@ -217,7 +228,7 @@ impl ListDelegate for Moves {
             return None;
         }
         let title = match at {
-            0 if self.in_jira.id != self.shown.id && is_new(self.item) => "Before your change",
+            0 if self.in_jira.id != self.shown.id && self.is_before => "Before your change",
             0 if self.in_jira.id != self.shown.id => "In Jira now",
             0 => "Current status",
             1 => "Move to",
@@ -350,6 +361,9 @@ pub(crate) fn menu(list: &Entity<ListState<Moves>>, room: Option<Pixels>, cx: &A
 impl Shell {
     /// The moves of a work item, when they are here.
     pub(super) fn known_moves(&self, item: u64) -> Option<Vec<Transition>> {
+        if self.in_plan() {
+            return self.moves_in_plan(item);
+        }
         // Those that are here belong to the status it had before someone else moved it.
         if self.item_in_jira(item).as_ref().and_then(status_of) != self.status_in_jira(item) {
             return None;
@@ -368,6 +382,21 @@ impl Shell {
         (!all.is_empty()).then_some(all)
     }
 
+    /// The same in a plan.
+    fn moves_in_plan(&self, item: u64) -> Option<Vec<Transition>> {
+        let item = self.id_now(item);
+        let store = self.copy.store.borrow();
+        let store = store.as_ref()?;
+        if !is_new(item) {
+            return Some(without_forms(store.transitions(item).ok()??));
+        }
+        let now = self.item(item)?;
+        let id = |field: &str| now.fields[field]["id"].as_str();
+        let form = store.form(id("project")?, id("issuetype")?, Purpose::Create);
+        let all = every_status(form.ok()??.statuses, &status_of(&now)?);
+        (!all.is_empty()).then_some(all)
+    }
+
     /// Asks Jira for the moves of a work item, or of one that it doesn't have yet.
     pub(super) fn ask_transitions(
         &self,
@@ -376,9 +405,14 @@ impl Shell {
     ) -> Task<Result<Vec<Transition>, ApiError>> {
         let item = self.id_now(item);
         let questions = self.editing.questions.clone();
-        let new = self.item_in_jira(item).filter(|_| is_new(item));
+        let new = self.item(item).filter(|_| is_new(item));
+        let in_plan = self.in_plan();
         let Some(now) = new.as_ref().and_then(status_of) else {
-            return ask(questions, move |jira| jira.transitions(item), cx);
+            let moves = move |jira: &dyn Questions| {
+                let all = jira.transitions(item)?;
+                Ok(if in_plan { without_forms(all) } else { all })
+            };
+            return ask(questions, moves, cx);
         };
         let fields = new.map(|it| it.fields).unwrap_or_default();
         let id = |field: &str| fields[field]["id"].as_str().unwrap_or_default().to_string();
@@ -414,6 +448,7 @@ impl Shell {
         let (in_jira, shown) = in_jira.zip(shown)?;
         let known = self.known_moves(item);
         let mut moves = Moves::new(cx.weak_entity(), item, in_jira, shown);
+        moves.is_before |= self.in_plan();
         let is_known = known.is_some();
         match known {
             Some(all) => moves.know(all),

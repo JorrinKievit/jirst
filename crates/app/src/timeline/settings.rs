@@ -616,6 +616,8 @@ impl Timeline {
                 !is_closed && sprints.iter().any(|it| *it.id == *sprint.id.to_string())
             });
         let field = from.names.colour_field().filter(|_| level >= 1);
+        // A plan keeps no colours of work items.
+        let field = field.filter(|_| self.data.marks.is_none());
         Some(ItemMenu {
             this: this.clone(),
             shell: self.shell.clone(),

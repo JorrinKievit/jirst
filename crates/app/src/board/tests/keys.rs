@@ -417,6 +417,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Go to today: T",
         "Next month: Page Down",
         "Previous month: Page Up",
+        "Undo a change in a plan: Ctrl+Z",
         "Go to today: T",
         "Weeks: W",
         "Months: M",
@@ -440,7 +441,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 35 + editor);
+    assert_eq!(labels(&mut app).len(), 36 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {

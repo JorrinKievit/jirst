@@ -1,11 +1,11 @@
 //! The list of a space: its work items in rows, below their parent and in groups. With bars beside
 //! them it is the timeline of a space or board.
 
-mod change;
-mod new_row;
+pub(crate) mod change;
+pub(crate) mod new_row;
 #[cfg(test)]
 pub(crate) mod tests;
-mod timeline;
+pub(crate) mod timeline;
 mod toolbar;
 
 use std::{

@@ -9,11 +9,13 @@ use gpui_kit::{App, Context, Focusable, Window, prelude::*};
 use jirst_core::{
     ask::FieldKind,
     edits::{Place, StatusRef},
-    facts::{Fact, Facts, Named},
+    facts::{Fact, Facts, Index, Named},
     forms::{Form, Purpose},
     jql::Names,
+    model::RefKind,
     rows::Row,
     search::shares_parents,
+    store::Store,
 };
 use serde_json::{Map, Value, json};
 
@@ -75,6 +77,120 @@ fn value_in(field: &Value, value: &Named) -> Value {
     }
 }
 
+/// How the rows are in a list, for what dropping one means.
+pub(crate) struct Order {
+    pub is_nested: bool,
+    pub is_grouped: bool,
+}
+
+/// Which work items get which parent, and all that move.
+type Landed = (Vec<(u64, Option<u64>)>, Vec<u64>);
+
+/// What it means when someone drops these rows there, or why it can't be.
+pub(crate) fn landed(
+    items: &[u64],
+    (target, place, under): (u64, Where, Option<u64>),
+    order: &Order,
+    scope: &HashSet<u64>,
+    index: &Index,
+    store: &Store,
+) -> Result<Landed, String> {
+    let levels = store.references(RefKind::WorkType).unwrap_or_default();
+    let levels = crate::edit::levels(&levels);
+    // The parent that shows. One of another space doesn't.
+    let shown_parent = |id: u64| {
+        let parent = index.item(id).and_then(parent_of);
+        parent.filter(|it| scope.contains(it))
+    };
+    let held: HashSet<u64> = items.iter().copied().collect();
+    // What is below another one that moves comes along.
+    let is_top = |id: &u64| {
+        let mut above = shown_parent(*id);
+        // A circle in damaged data ends too.
+        for _ in 0..10 {
+            match above {
+                Some(it) if held.contains(&it) => return false,
+                Some(it) => above = shown_parent(it),
+                None => break,
+            }
+        }
+        true
+    };
+    let items: Vec<u64> = items.iter().copied().filter(is_top).collect();
+    let to = match place {
+        Where::On => Some(target),
+        _ => under,
+    };
+    let changes = |id: &u64| {
+        let stays = place != Where::On && !order.is_nested;
+        // In a group a parent can be somewhere else, so no parent above it means nothing.
+        let unclear = to.is_none() && order.is_grouped;
+        !stays && !unclear && shown_parent(*id) != to
+    };
+    let moves: Vec<u64> = items.iter().copied().filter(changes).collect();
+    let mut wrong = moves.iter();
+    match wrong.find_map(|id| why_not(*id, to, &levels, index, store)) {
+        Some(why) => Err(why),
+        None => Ok((moves.into_iter().map(|id| (id, to)).collect(), items)),
+    }
+}
+
+/// Why this can't be the parent.
+pub(crate) fn why_not(
+    id: u64,
+    to: Option<u64>,
+    levels: &HashMap<String, i64>,
+    index: &Index,
+    store: &Store,
+) -> Option<String> {
+    let item = index.item(id)?;
+    let kind = item.first("issuetype")?;
+    let level = levels.get(&*kind.id).copied().unwrap_or_default();
+    let Some(parent) = to.and_then(|id| index.item(id)) else {
+        // Jira doesn't let a sub-task lose its parent.
+        let key = shown_key(&item.key);
+        return (level < 0).then(|| format!("{key} is a {} and needs a parent", kind.name));
+    };
+    let above = parent.first("issuetype")?;
+    if levels.get(&*above.id).copied().unwrap_or_default() != level + 1 {
+        return Some(format!(
+            "A work item of type {} can't go below one of type {}",
+            kind.name, above.name
+        ));
+    }
+    let space = |it: &Facts| it.first("project").map(|it| it.id.to_string());
+    let (here, there) = (space(item)?, space(parent)?);
+    let shares = shares_parents(store).ok()?;
+    let fits = here == there || (level >= 0 && shares(&here, &there));
+    (!fits).then(|| {
+        let (item, parent) = (shown_key(&item.key), shown_key(&parent.key));
+        format!("{item} and {parent} are in spaces that can't share work items")
+    })
+}
+
+/// The place before or after everything that is next to a row below the same parent.
+pub(crate) fn end_of(rows: &[Row], item: u64, to: End) -> Option<Place> {
+    let rows = rows.iter().filter_map(|row| match row {
+        Row::Item { id, depth, .. } => Some((*id, *depth)),
+        _ => None,
+    });
+    let rows: Vec<(u64, u8)> = rows.collect();
+    let at = rows.iter().position(|(id, _)| *id == item)?;
+    let depth = rows[at].1;
+    let below = |it: &&(u64, u8)| it.1 >= depth;
+    let beside = |it: &&(u64, u8)| it.1 == depth;
+    Some(match to {
+        End::Top => {
+            let above = rows[..at].iter().rev().take_while(below);
+            Place::Before(above.filter(beside).last()?.0)
+        }
+        End::Bottom => {
+            let next = rows[at + 1..].iter().take_while(below);
+            Place::After(next.filter(beside).last()?.0)
+        }
+    })
+}
+
 impl List {
     pub(super) fn may_create(&self, _: &App) -> bool {
         // A board can be outside every space.
@@ -90,7 +206,7 @@ impl List {
         let store = self.copy.store.borrow();
         let all = store
             .as_ref()
-            .and_then(|it| it.references(jirst_core::model::RefKind::WorkType).ok());
+            .and_then(|it| it.references(RefKind::WorkType).ok());
         crate::edit::levels(&all.unwrap_or_default())
     }
 
@@ -420,51 +536,21 @@ impl List {
         under: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        let levels = self.levels();
-        let is_nested = self.view.rows.nested;
+        let order = Order {
+            is_nested: self.view.rows.nested,
+            is_grouped: self.view.rows.group.is_some(),
+        };
         let scope: HashSet<u64> = self.scope(cx).into_iter().collect();
-        let (moves, items) = {
-            let Some(index) = self.area.read(cx).index() else {
+        let landed = {
+            let store = self.copy.store.borrow();
+            let (Some(index), Some(store)) = (self.area.read(cx).index(), store.as_ref()) else {
                 return;
             };
-            // The parent that shows. One of another space doesn't.
-            let shown_parent = |id: u64| {
-                let parent = index.item(id).and_then(parent_of);
-                parent.filter(|it| scope.contains(it))
-            };
-            let held: HashSet<u64> = items.iter().copied().collect();
-            // What is below another one that moves comes along.
-            let is_top = |id: &u64| {
-                let mut above = shown_parent(*id);
-                // A circle in damaged data ends too.
-                for _ in 0..10 {
-                    match above {
-                        Some(it) if held.contains(&it) => return false,
-                        Some(it) => above = shown_parent(it),
-                        None => break,
-                    }
-                }
-                true
-            };
-            let items: Vec<u64> = items.iter().copied().filter(is_top).collect();
-            let to = match place {
-                Where::On => Some(target),
-                _ => under,
-            };
-            let changes = |id: &u64| {
-                let stays = place != Where::On && !is_nested;
-                // In a group a parent can be somewhere else, so no parent above it means nothing.
-                let unclear = to.is_none() && self.view.rows.group.is_some();
-                !stays && !unclear && shown_parent(*id) != to
-            };
-            let moves: Vec<u64> = items.iter().copied().filter(changes).collect();
-            let wrong = moves
-                .iter()
-                .find_map(|id| self.why_not(*id, to, &levels, cx));
-            if let Some(why) = wrong {
-                return self.say(why, cx);
-            }
-            (moves.into_iter().map(|id| (id, to)).collect(), items)
+            landed(items, (target, place, under), &order, &scope, index, store)
+        };
+        let (moves, items) = match landed {
+            Ok(landed) => landed,
+            Err(why) => return self.say(why, cx),
         };
         let ranks = place != Where::On && self.is_by_rank();
         if place != Where::On && !ranks {
@@ -515,31 +601,8 @@ impl List {
         levels: &HashMap<String, i64>,
         cx: &App,
     ) -> Option<String> {
-        let index = self.area.read(cx).index()?;
-        let item = index.item(id)?;
-        let kind = item.first("issuetype")?;
-        let level = levels.get(&*kind.id).copied().unwrap_or_default();
-        let Some(parent) = to.and_then(|id| index.item(id)) else {
-            // Jira doesn't let a sub-task lose its parent.
-            let key = shown_key(&item.key);
-            return (level < 0).then(|| format!("{key} is a {} and needs a parent", kind.name));
-        };
-        let above = parent.first("issuetype")?;
-        if levels.get(&*above.id).copied().unwrap_or_default() != level + 1 {
-            return Some(format!(
-                "A work item of type {} can't go below one of type {}",
-                kind.name, above.name
-            ));
-        }
-        let space = |it: &Facts| it.first("project").map(|it| it.id.to_string());
-        let (here, there) = (space(item)?, space(parent)?);
         let store = self.copy.store.borrow();
-        let shares = shares_parents(store.as_ref()?).ok()?;
-        let fits = here == there || (level >= 0 && shares(&here, &there));
-        (!fits).then(|| {
-            let (item, parent) = (shown_key(&item.key), shown_key(&parent.key));
-            format!("{item} and {parent} are in spaces that can't share work items")
-        })
+        why_not(id, to, levels, self.area.read(cx).index()?, store.as_ref()?)
     }
 
     /// Moves a row before or after everything that is next to it below the same parent.
@@ -547,34 +610,7 @@ impl List {
         if !self.is_by_rank() {
             return self.say("Sort by rank to change the order", cx);
         }
-        let rows = self.shown.iter().filter_map(|row| match row {
-            Row::Item { id, depth, .. } => Some((*id, *depth)),
-            _ => None,
-        });
-        let rows: Vec<(u64, u8)> = rows.collect();
-        let Some(at) = rows.iter().position(|(id, _)| *id == item) else {
-            return;
-        };
-        let depth = rows[at].1;
-        let below = |it: &&(u64, u8)| it.1 >= depth;
-        let end = match to {
-            End::Top => rows[..at]
-                .iter()
-                .rev()
-                .take_while(below)
-                .filter(|it| it.1 == depth)
-                .last(),
-            End::Bottom => rows[at + 1..]
-                .iter()
-                .take_while(below)
-                .filter(|it| it.1 == depth)
-                .last(),
-        };
-        if let Some((end, _)) = end {
-            let place = match to {
-                End::Top => Place::Before(*end),
-                End::Bottom => Place::After(*end),
-            };
+        if let Some(place) = end_of(&self.shown, item, to) {
             self.send(Vec::new(), Some((vec![item], place)), cx);
         }
     }

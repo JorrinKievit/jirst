@@ -583,7 +583,7 @@ impl Panel {
                     });
                     if let Ok(Some((shell, item))) = shell {
                         let change = Change::DeleteComment { id, from };
-                        let _ = shell.update(cx, |shell, cx| shell.edit(item, change, cx));
+                        let _ = shell.update(cx, |shell, cx| shell.edit_in(None, item, change, cx));
                     }
                 };
                 confirm(

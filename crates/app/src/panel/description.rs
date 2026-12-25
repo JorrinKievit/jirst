@@ -263,7 +263,7 @@ impl Panel {
         let (shell, item, raw) = (self.shell.clone(), self.item()?, raw.clone());
         Some(Rc::new(move |at, _, cx| {
             if let Some(to) = adf::tick(&raw, at) {
-                let _ = shell.update(cx, |shell, cx| shell.edit(item, change(to), cx));
+                let _ = shell.update(cx, |shell, cx| shell.edit_in(None, item, change(to), cx));
             }
         }))
     }

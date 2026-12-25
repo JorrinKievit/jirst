@@ -40,7 +40,7 @@ const RETRY_OFFLINE: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub(crate) struct Boards {
     pub slot: OpenSlot,
-    /// The space on the screen, when that isn't a board.
+    /// The spaces on the screen, when that isn't a board.
     pub space: SpaceSlot,
     open: Option<Visit>,
     /// Work items or lists changed, so Jira's answers can be old.
@@ -123,8 +123,13 @@ impl Boards {
         let open = self.open.as_ref();
         let of_board = open.map(|visit| visit.board.spaces.clone());
         let mut all = of_board.unwrap_or_default();
-        let space = self.space.lock().unwrap_or_else(PoisonError::into_inner);
-        all.extend(space.clone().filter(|it| !all.contains(it)));
+        let more = self.space.lock().unwrap_or_else(PoisonError::into_inner);
+        let more: Vec<String> = more
+            .iter()
+            .filter(|it| !all.contains(it))
+            .cloned()
+            .collect();
+        all.extend(more);
         all
     }
 

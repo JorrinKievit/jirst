@@ -81,6 +81,8 @@ pub(crate) struct Fake {
     /// Who watches every work item, and who voted for it. Without them, Jira is offline.
     pub watchers: Mutex<Option<Vec<Person>>>,
     pub voters: Mutex<Option<Vec<Person>>>,
+    /// The plans that Jira has. Without them, Jira is offline.
+    pub plans: Mutex<Option<Vec<Named>>>,
 }
 
 impl Questions for Fake {
@@ -185,6 +187,17 @@ impl Questions for Fake {
     }
     fn shares_new_ones(&self) -> Answer<bool> {
         Ok(*self.shares_new_ones.lock().unwrap())
+    }
+    fn jira_plans(&self) -> Answer<Vec<Named>> {
+        self.plans.lock().unwrap().clone().ok_or(ApiError::Offline)
+    }
+    fn jira_plan(&self, id: &str) -> Answer<jirst_core::plan::Taken> {
+        let plan = jirst_core::plan::Plan {
+            name: format!("From Jira {id}"),
+            ..Default::default()
+        };
+        let left_out = vec!["A custom source".into()];
+        Ok(jirst_core::plan::Taken { plan, left_out })
     }
     fn work_types(&self, _: &str) -> Answer<Vec<Named>> {
         let all = self.creates.lock().unwrap();

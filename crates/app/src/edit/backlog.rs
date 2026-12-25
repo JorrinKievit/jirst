@@ -110,7 +110,10 @@ impl Shell {
             // The answers can open a form.
             drop::let_go(&this, &[], cx).await;
             let _ = this.update_in(cx, |shell, window, cx| {
-                shell.move_to_list(dropped, answers, &folded, to, window, cx);
+                // Someone can have opened a plan by now.
+                shell.outside_plan(cx, |shell, cx| {
+                    shell.move_to_list(dropped, answers, &folded, to, window, cx);
+                });
             });
         })
         .detach();

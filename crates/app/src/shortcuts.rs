@@ -74,6 +74,7 @@ actions!(
         ScrollLater,
         OpenBar,
         PasteFiles,
+        UndoPlan,
     ]
 );
 
@@ -410,6 +411,13 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Main,
             keys: &["shift-f10"],
             action: || Box::new(CardMenu),
+        },
+        Shortcut {
+            name: "Undo a change in a plan",
+            group: Timeline,
+            place: Place::OnTimeline,
+            keys: &["ctrl-z"],
+            action: || Box::new(UndoPlan),
         },
         // After "Edit description", so the backlog wins.
         Shortcut {

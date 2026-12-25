@@ -133,6 +133,9 @@ struct Draft {
     /// already, and have the id of an attachment that waits.
     #[serde(default)]
     files: Vec<String>,
+    /// The id of the plan that it goes into, instead of Jira.
+    #[serde(default)]
+    plan: Option<String>,
 }
 
 enum State {
@@ -340,7 +343,9 @@ impl Shell {
             parent.fields["project"]["id"].as_str().map(String::from)
         };
         let wanted = start.space.clone().or_else(of_parent);
-        let wanted = wanted.or_else(|| self.space_of_board()).filter(is_there);
+        let of_plan = || self.screens.plan()?.read(cx).spaces.first().cloned();
+        let wanted = wanted.or_else(|| self.space_of_board()).or_else(of_plan);
+        let wanted = wanted.filter(is_there);
         let Some(space) = wanted.or_else(|| Some(spaces.first()?.id.clone())) else {
             self.say(
                 "There is no space where you can create work items".into(),
@@ -355,6 +360,7 @@ impl Shell {
             status: start.status,
             then: start.then,
             column: start.column,
+            plan: self.plan_now(),
             ..Draft::default()
         };
         self.start_create(draft, start.fields, window, cx);
@@ -533,9 +539,22 @@ impl Shell {
         });
     }
 
-    /// Saves a new work item with what follows it, shows it and has sync send it.
+    /// Saves a new work item with what follows it, shows it and has sync send it. In a plan it
+    /// goes into that.
     pub(crate) fn add_new(
         &mut self,
+        id: u64,
+        new: NewItem,
+        then: Vec<Step>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.add_new_to(self.plan_now(), id, new, then, cx)
+    }
+
+    /// The same for this plan, or for Jira.
+    fn add_new_to(
+        &mut self,
+        plan: Option<String>,
         id: u64,
         new: NewItem,
         then: Vec<Step>,
@@ -547,6 +566,9 @@ impl Shell {
             after: Vec::new(),
         }];
         steps.extend(then.into_iter().map(|step| for_new(step, id)));
+        if let Some(plan) = plan {
+            return self.steps_to(&plan, steps, cx);
+        }
         let others: HashSet<u64> = steps.iter().map(|it| it.item).collect();
         let saved = match self.copy.store.borrow_mut().as_mut() {
             Some(store) => store
@@ -1369,7 +1391,7 @@ impl CreateForm {
                 then.extend(shell.sprint_after(&draft.fields, form, cx));
             }
             let id = new_id();
-            shell.add_new(id, new, then, cx)?;
+            shell.add_new_to(draft.plan, id, new, then, cx)?;
             shell.set(&last, &draft.work_type, cx);
             Ok(id)
         })
@@ -1404,11 +1426,16 @@ impl CreateForm {
         self._saving = Task::ready(());
         let is_change = self.draft.item.is_some();
         let column = self.draft.column.take();
+        let plan = self.draft.plan.take();
         let _ = self.shell.update(cx, |shell, cx| {
             shell.forget_create(cx);
             if !is_change {
                 let more = column.and_then(|it| shell.not_where_made(id, &it, cx));
-                shell.say_created(id, more, cx);
+                match plan {
+                    // Its row says so. It has no page to open.
+                    Some(_) => shell.inform("Created in the plan".into(), cx),
+                    None => shell.say_created(id, more, cx),
+                }
             }
         });
         window.close_dialog(cx);
@@ -1604,7 +1631,8 @@ impl CreateForm {
         let Some(shell) = self.shell.upgrade() else {
             return false;
         };
-        new_files::may_attach(&self.draft.space, &shell.read(cx).copy)
+        // A plan has no place for them.
+        self.draft.plan.is_none() && new_files::may_attach(&self.draft.space, &shell.read(cx).copy)
     }
 
     fn take_files(&mut self, files: &RichTextEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1913,6 +1941,10 @@ impl Render for CreateForm {
             }))
             .gap_4()
             .child(selectors)
+            .children(self.draft.plan.is_some().then(|| {
+                let text = "It goes into the plan. Jira gets it when you save it there.";
+                div().mx_neg_3().child(note(text, cx))
+            }))
             .children(misfits)
             // Above the buttons.
             .child(

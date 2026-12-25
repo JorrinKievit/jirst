@@ -1133,6 +1133,25 @@ fn when(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
+impl Panel {
+    /// Someone who opened this from a plan would think that changes stay in it.
+    fn outside_a_plan(&self, cx: &App) -> Option<AnyElement> {
+        self.shell.upgrade()?.read(cx).screens.plan()?;
+        let text = "You are outside the plan. Changes here go to Jira at once.";
+        let line = div()
+            .id("outside-a-plan")
+            .role(Role::Note)
+            .aria_label(text)
+            .test_support()
+            .px_4()
+            .py_1p5()
+            .text_sm()
+            .bg(cx.roles().warning_tint)
+            .child(text);
+        Some(line.into_any_element())
+    }
+}
+
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.edit_wanted(window, cx);
@@ -1185,6 +1204,7 @@ impl Render for Panel {
             .size_full()
             .bg(roles.raised)
             .child(top::render(self, cx))
+            .children(self.outside_a_plan(cx))
             .child(
                 div()
                     .flex_1()

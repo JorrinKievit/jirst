@@ -257,7 +257,12 @@ impl Shell {
                 .on_click(cx.listener(move |note, _, window, cx| {
                     let (shell, undo) = (shell.clone(), undo.clone());
                     note.dismiss(window, cx);
-                    cx.defer(move |cx| drop(shell.update(cx, |shell, cx| undo(shell, cx))));
+                    // It was done in Jira, and a plan can be open by now.
+                    cx.defer(move |cx| {
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.outside_plan(cx, |shell, cx| undo(shell, cx));
+                        });
+                    });
                 }))
         });
         self.notify(said, cx);

@@ -57,16 +57,18 @@ type Several = fn(&mut Shell, Vec<u64>, &mut Window, &mut Context<Shell>);
 pub const STATUS: &str = "Change status";
 pub const ASSIGN: &str = "Assign to";
 // What a work item and permissions don't tell. See [`Shell::actions`].
-const TO_ME: &str = "Assign to me";
+pub(crate) const TO_ME: &str = "Assign to me";
 pub const COMMENT: &str = "Comment";
 pub const EDIT_DESCRIPTION: &str = "Edit description";
-const EDIT_FIELDS: &str = "Edit fields";
+pub(crate) const EDIT_FIELDS: &str = "Edit fields";
 const ADD_FLAG: &str = "Add flag";
 const REMOVE_FLAG: &str = "Remove flag";
-const TO_TOP: &str = "Move to top";
-const TO_BOTTOM: &str = "Move to bottom";
+pub(crate) const TO_TOP: &str = "Move to top";
+pub(crate) const TO_BOTTOM: &str = "Move to bottom";
+pub(crate) const LINK: &str = "Link work item";
+pub(crate) const PARENT: &str = "Change parent";
 const REMOVE_COVER: &str = "Remove cover";
-const CREATE_CHILD: &str = "Create child item";
+pub(crate) const CREATE_CHILD: &str = "Create child item";
 pub const LOG_TIME: &str = "Log time";
 const TO_SUBTASK: &str = "Convert to sub-task";
 const SPLIT: &str = "Split work item";
@@ -237,7 +239,7 @@ pub fn entries() -> Vec<Entry> {
             several: None,
         },
         Entry {
-            name: "Link work item",
+            name: LINK,
             group: Group::Change,
             icon: IconName::Link,
             key: None,
@@ -252,6 +254,16 @@ pub fn entries() -> Vec<Entry> {
             key: None,
             shown: |_, may| may.attach,
             run: |shell, item, _, cx| shell.choose_files(item, cx),
+            several: None,
+        },
+        // Elsewhere the panel has it.
+        Entry {
+            name: PARENT,
+            group: Group::Change,
+            icon: IconName::ListTree,
+            key: None,
+            shown: |_, may| may.edit,
+            run: Shell::choose_parent,
             several: None,
         },
         // The panel has its own way.
@@ -274,10 +286,7 @@ pub fn entries() -> Vec<Entry> {
             icon: IconName::ArrowUp,
             key: Some(|| Box::new(MoveToTop)),
             shown: |_, may| may.schedule,
-            run: |shell, item, _, cx| {
-                let area = shell.board_area.clone();
-                area.update(cx, |area, cx| area.rank(item, End::Top, cx));
-            },
+            run: |shell, item, _, cx| shell.rank_item(item, End::Top, cx),
             several: None,
         },
         Entry {
@@ -286,10 +295,7 @@ pub fn entries() -> Vec<Entry> {
             icon: IconName::ArrowDown,
             key: Some(|| Box::new(MoveToBottom)),
             shown: |_, may| may.schedule,
-            run: |shell, item, _, cx| {
-                let area = shell.board_area.clone();
-                area.update(cx, |area, cx| area.rank(item, End::Bottom, cx));
-            },
+            run: |shell, item, _, cx| shell.rank_item(item, End::Bottom, cx),
             several: None,
         },
         Entry {
@@ -501,7 +507,12 @@ impl Shell {
         })
     }
 
-    fn actions_on(&self, id: u64, mut all: Vec<Entry>, cx: &Context<Self>) -> Vec<Entry> {
+    fn actions_on(&self, id: u64, all: Vec<Entry>, cx: &Context<Self>) -> Vec<Entry> {
+        let in_plan = self.in_plan();
+        let mut all = match in_plan {
+            true => self.entries_in_plan(all, cx),
+            false => all,
+        };
         let Some(item) = self.item(id) else {
             return Vec::new();
         };
@@ -519,8 +530,11 @@ impl Shell {
             (entry.shown)(&item, &may)
                 && (closed.is_none() || entry.group == Group::Share || entry.name == RESTORE)
                 // Jira doesn't have it yet, so it has no key and no page.
-                && !(matches!(entry.group, Group::Share | Group::Whole) && is_new(id))
+                && !(matches!(entry.group, Group::Share | Group::Whole)
+                    && is_new(id)
+                    && entry.name != crate::plan::REMOVE)
                 && match entry.name {
+                    PARENT => in_plan,
                     TO_ME => !is_mine,
                     WATCH | STOP_WATCHING => has_watchers,
                     ADD_VOTE | REMOVE_VOTE | SHOW_VOTERS => has_votes,
@@ -537,6 +551,8 @@ impl Shell {
                         let table = self.work_table(cx);
                         table.is_some_and(|it| it.read(cx).can_create_below(id, cx))
                     }
+                    // The plan says why, when it can't.
+                    TO_TOP | TO_BOTTOM if in_plan => true,
                     TO_TOP => area.place_at(id, End::Top).is_some(),
                     TO_BOTTOM => area.place_at(id, End::Bottom).is_some(),
                     _ => true,
@@ -565,6 +581,14 @@ impl Shell {
             let command = format!("git checkout -b {branch}");
             self.copy_text(command.clone(), format!("Copied {command}"), cx);
         }
+    }
+
+    fn rank_item(&mut self, item: u64, to: End, cx: &mut Context<Self>) {
+        if let Some(plan) = self.screens.plan().filter(|_| self.in_plan()) {
+            return plan.update(cx, |plan, cx| plan.rank(item, to, cx));
+        }
+        let area = self.board_area.clone();
+        area.update(cx, |area, cx| area.rank(item, to, cx));
     }
 
     fn open_in_browser(&mut self, item: u64, _: &mut Window, cx: &mut Context<Self>) {

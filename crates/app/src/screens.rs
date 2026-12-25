@@ -36,6 +36,7 @@ use crate::{
     components::{self, Components},
     dashboards::{list::Dashboards, page::DashboardPage},
     filters::FiltersPage,
+    plan::{PlanScreen, PlansPage},
     releases::{self, Releases, page::Page},
     reports::{self, Report, Subject},
     shell::Shell,
@@ -65,6 +66,11 @@ pub enum Screen {
     AllWork,
     /// Every filter that this person can see.
     Filters,
+    /// Every plan on this computer.
+    Plans,
+    Plan {
+        id: String,
+    },
     /// The backlog of this board.
     Backlog(String),
     /// The list of them.
@@ -125,7 +131,9 @@ impl Screen {
             | Screen::Filters
             | Screen::Reports { .. }
             | Screen::Dashboards
-            | Screen::Dashboard(_) => None,
+            | Screen::Dashboard(_)
+            | Screen::Plans
+            | Screen::Plan { .. } => None,
             #[cfg(test)]
             Screen::MadeUp(_) => None,
         }
@@ -203,6 +211,11 @@ const ENTRIES: &[TopEntry] = &[
         name: "Dashboards",
         icon: IconName::LayoutDashboard,
         screen: || Screen::Dashboards,
+    },
+    TopEntry {
+        name: "Plans",
+        icon: IconName::ChartGantt,
+        screen: || Screen::Plans,
     },
 ];
 
@@ -317,10 +330,38 @@ impl Screens {
         view.clone().downcast().ok()
     }
 
-    /// The entry of the sidebar that is open. A dashboard is in "Dashboards".
+    /// The plan that is open.
+    pub fn plan(&self) -> Option<Entity<PlanScreen>> {
+        self.view()?.downcast().ok()
+    }
+
+    /// Every plan that has a view, also those that aren't open.
+    pub fn plans(&self) -> Vec<Entity<PlanScreen>> {
+        let views = self.views.iter();
+        views
+            .filter_map(|(_, it)| it.clone().downcast().ok())
+            .collect()
+    }
+
+    /// The page "Plans", also when another screen is open.
+    pub fn plans_page(&self) -> Option<Entity<PlansPage>> {
+        let mut views = self.views.iter();
+        let (_, view) = views.find(|(it, _)| *it == Screen::Plans)?;
+        view.clone().downcast().ok()
+    }
+
+    /// Forgets the view of a plan that is gone.
+    pub fn forget_plan(&mut self, id: &str) {
+        self.views
+            .retain(|(it, _)| !matches!(it, Screen::Plan { id: plan } if plan == id));
+    }
+
+    /// The entry of the sidebar that is open. A dashboard is in "Dashboards", and a plan in
+    /// "Plans".
     pub fn entry(&self) -> Option<&'static TopEntry> {
         let here = match &self.here.as_ref()?.screen {
             Screen::Dashboard(_) => &Screen::Dashboards,
+            Screen::Plan { .. } => &Screen::Plans,
             here => here,
         };
         self.entries.iter().find(|it| (it.screen)() == *here)
@@ -373,6 +414,16 @@ fn make(
         }
         Screen::Dashboards => Some(Dashboards::new(shell, window, cx).into()),
         Screen::Dashboard(id) => Some(DashboardPage::new(shell, id.clone(), window, cx).into()),
+        Screen::Plans => {
+            let this = cx.weak_entity();
+            let view = cx.new(|cx| PlansPage::new(shell, this, cx));
+            Some(view.into())
+        }
+        Screen::Plan { id } => {
+            let this = cx.weak_entity();
+            let view = cx.new(|cx| PlanScreen::new(id, shell, window, cx, this));
+            Some(view.into())
+        }
         Screen::Summary { space, board } => {
             let of = (&**space, board.as_deref());
             Some(space::summary::Summary::new(shell, of, window, cx).into())
@@ -479,7 +530,12 @@ impl Shell {
             Screen::Board(id) | Screen::Backlog(id) | Screen::Reports { board: id, .. } => {
                 Some(id.clone())
             }
-            Screen::AllWork | Screen::Filters | Screen::Dashboards | Screen::Dashboard(_) => None,
+            Screen::AllWork
+            | Screen::Filters
+            | Screen::Dashboards
+            | Screen::Dashboard(_)
+            | Screen::Plans
+            | Screen::Plan { .. } => None,
             Screen::Summary { board, .. }
             | Screen::Timeline { board, .. }
             | Screen::Calendar { board, .. }
@@ -522,6 +578,9 @@ impl Shell {
     }
 
     pub(crate) fn is_there(&self, spot: &Spot) -> bool {
+        if let Screen::Plan { id } = &spot.screen {
+            return self.has_plan(id);
+        }
         match (&spot.board, spot.screen.of_space()) {
             (Some(id), _) => self.board(id).is_some_and(|board| board.is_software),
             (None, Some((space, _))) => self.space(space).is_some(),
@@ -621,6 +680,7 @@ impl Shell {
 
     /// Makes the view of the open screen when it has none yet.
     pub(crate) fn show_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_in_plan = self.plan_now();
         if let Some(spot) = &self.screens.here {
             let screen = spot.screen.clone();
             let views = &mut self.screens.views;
@@ -629,6 +689,9 @@ impl Shell {
                 Some((_, view)) => {
                     if let Ok(list) = view.clone().downcast::<List>() {
                         list.update(cx, |list, cx| list.read_again(cx));
+                    }
+                    if let Ok(page) = view.clone().downcast::<PlansPage>() {
+                        page.update(cx, |page, cx| page.read(cx));
                     }
                     Some(view)
                 }
@@ -644,12 +707,12 @@ impl Shell {
         }
         self.dashboard_opened(cx);
         self.show_board(cx);
-        if let Some(sync) = &self.sync {
-            let space = self
-                .current_space()
-                .filter(|_| self.current_board().is_none());
-            sync.open_space(space.map(String::from));
+        self.follow_plan(cx);
+        if was_in_plan != self.plan_now() {
+            // What it asks is about that plan, or about Jira.
+            self.close_asking(window, cx);
         }
+        self.tell_spaces(cx);
         if !self.can_be_full() {
             self.full_screen(false, window, cx);
         }
@@ -657,6 +720,20 @@ impl Shell {
             self.screens.scroll.scroll_to_item(on);
         }
         cx.notify();
+    }
+
+    /// Has sync fetch what someone can make in the spaces on the screen.
+    pub(crate) fn tell_spaces(&self, cx: &App) {
+        let Some(sync) = &self.sync else { return };
+        let spaces = match self.screens.plan() {
+            Some(plan) => plan.read(cx).spaces.clone(),
+            None => {
+                let space = self.current_space();
+                let space = space.filter(|_| self.current_board().is_none());
+                space.map(String::from).into_iter().collect()
+            }
+        };
+        sync.open_spaces(spaces);
     }
 
     /// The screen that was open last, for the start. When its board is gone, that is "All work".

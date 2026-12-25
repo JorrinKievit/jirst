@@ -158,7 +158,7 @@ pub struct OpenBoard {
 
 /// Where the screen leaves the board it opened. The inner `None` means it closed the board.
 pub(crate) type OpenSlot = Arc<Mutex<Option<Option<OpenBoard>>>>;
-pub(crate) type SpaceSlot = Arc<Mutex<Option<String>>>;
+pub(crate) type SpaceSlot = Arc<Mutex<Vec<String>>>;
 
 pub struct Syncer {
     pub(crate) client: Client,
@@ -1135,11 +1135,11 @@ impl SyncHandle {
         self.send(Command::Now);
     }
 
-    /// Fetches what someone can create and do in this space, as for the spaces of the open board.
-    pub fn open_space(&self, space: Option<String>) {
+    /// Fetches what someone can create and do in these spaces, as for those of the open board.
+    pub fn open_spaces(&self, spaces: Vec<String>) {
         let mut open = self.space.lock().unwrap_or_else(PoisonError::into_inner);
-        let is_new = space.is_some() && *open != space;
-        *open = space;
+        let is_new = spaces.iter().any(|it| !open.contains(it));
+        *open = spaces;
         drop(open);
         if is_new {
             self.send(Command::Now);

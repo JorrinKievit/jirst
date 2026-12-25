@@ -299,7 +299,9 @@ impl Rows {
                 Row::Item { .. } => match facts {
                     Some(facts) => {
                         let kind = facts.first("issuetype").map_or("", |it| &*it.name);
-                        format!("{kind} {} {}", shown_key(&facts.key), summary(facts))
+                        let place = self.place_of(facts.id);
+                        let place = place.map_or(String::new(), |it| format!("{it}. "));
+                        format!("{place}{kind} {} {}", shown_key(&facts.key), summary(facts))
                     }
                     None => "This work item is gone".into(),
                 },
@@ -418,7 +420,8 @@ impl Rows {
                 return head(arrow, name.to_string().into(), *count).into_any_element();
             }
             Row::Rest { count, .. } => {
-                return head(arrow, "Without a parent".into(), *count).into_any_element();
+                return head(arrow, "Work items without a parent".into(), *count)
+                    .into_any_element();
             }
             Row::Item {
                 id, depth, muted, ..
@@ -482,7 +485,12 @@ impl Rows {
                 _ => unseen(button).group_hover("work-row", seen),
             }
         });
+        let place = self.place_of(id).map(|place| {
+            let place = div().flex_shrink_0().child(thousands(place as u64));
+            place.text_xs().text_color(roles.text_muted)
+        });
         line.child(arrow)
+            .children(place)
             .children(icon.map(|icon| div().flex_shrink_0().child(icon)))
             .child(key)
             .child(
@@ -494,6 +502,11 @@ impl Rows {
             )
             .children(add)
             .into_any_element()
+    }
+
+    /// The place of a work item in the order of a plan.
+    fn place_of(&self, id: u64) -> Option<usize> {
+        self.marks.as_ref()?.places.get(&id).copied()
     }
 
     /// How many children of a work item are done, as a bar. `None` without children.

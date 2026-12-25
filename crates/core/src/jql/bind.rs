@@ -405,7 +405,7 @@ impl Names {
     }
 
     /// The id of the first field with this type, such as `gh-sprint`.
-    pub(crate) fn field_of_type(&self, custom: &str) -> Option<&str> {
+    pub fn field_of_type(&self, custom: &str) -> Option<&str> {
         let mut all = self.fields.all.iter();
         let field = all.find(|it| type_of(&it.json["schema"]) == custom)?;
         Some(&field.id)

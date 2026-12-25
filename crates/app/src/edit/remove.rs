@@ -206,12 +206,14 @@ impl Shell {
 
     /// Brings archived work items back.
     pub(crate) fn restore(&mut self, mut items: Vec<u64>, cx: &mut Context<Self>) {
-        // The message about them can be older than that.
-        let is_archived = |item: WorkItem| self.closed(&item) == Some(Closed::Archived);
-        items.retain(|id| self.item(*id).is_some_and(is_archived));
-        if let Err(reason) = self.save_steps(steps(&items, Change::Restore), cx) {
-            self.say_not_saved(reason, cx);
-        }
+        // The message about them can be older than that, and than the plan that is open.
+        self.outside_plan(cx, |shell, cx| {
+            let is_archived = |item: WorkItem| shell.closed(&item) == Some(Closed::Archived);
+            items.retain(|id| shell.item(*id).is_some_and(is_archived));
+            if let Err(reason) = shell.save_steps(steps(&items, Change::Restore), cx) {
+                shell.say_not_saved(reason, cx);
+            }
+        });
     }
 
     /// Asks before these are deleted, because nobody can undo that.

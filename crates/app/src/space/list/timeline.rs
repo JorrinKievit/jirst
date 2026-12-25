@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use chrono::Utc;
+use chrono::{NaiveDate, Utc};
 use gpui_kit::{
     AnyElement, Context, Entity, IntoElement, Subscription, Window,
     assets::IconName,
@@ -16,11 +16,12 @@ use gpui_kit::{
 use jirst_core::{
     board::{Answer, Answers, BoardKind, BoardSettings, Sprint, items_of},
     edits::Step,
-    jql::parse,
+    jql::{Names, parse},
     model::RefKind,
     query::{Choice, FieldFilter, Test},
     rows::Column,
     spans::{DateRules, From, spans, sprint_days, start_field},
+    store::Store,
     sync::OpenBoard,
     timeline::{By, DoneParents, TimelineView, Work, dependencies, linked, work},
 };
@@ -34,9 +35,9 @@ use crate::{
 };
 
 /// The setting with how wide the rows are beside the bars, on every timeline.
-const WIDTH: &str = "app.timeline_width";
+pub(crate) const WIDTH: &str = "app.timeline_width";
 /// The rows, until someone chooses.
-const SPLIT: f32 = 481.;
+pub(crate) const SPLIT: f32 = 481.;
 /// How many of what can't be moved a message names.
 const NAMED: usize = 5;
 
@@ -115,6 +116,64 @@ fn moved(key: &str, own: bool, children: usize, stays: &[String]) -> Option<Stri
         format!("{what}. ")
     };
     Some(format!("{what}You can't change the dates of {named}"))
+}
+
+/// The versions of these spaces that have a day.
+pub(crate) fn versions_on_top(
+    spaces: &HashSet<String>,
+    names: &Names,
+    today: NaiveDate,
+) -> Vec<OnTop> {
+    let versions = spaces.iter().flat_map(|space| names.versions_of(space));
+    let versions = versions.filter(|(_, json)| json["archived"] != true);
+    let versions = versions.filter_map(|(id, json)| {
+        let day = names.version_dates(id).1?;
+        Some(OnTop {
+            id: format!("version-{id}"),
+            field: "fixVersions".into(),
+            value: id.into(),
+            name: json["name"].as_str().unwrap_or_default().into(),
+            about: json["description"].as_str().unwrap_or_default().into(),
+            first: None,
+            last: day,
+            state: match names.is_released(id) {
+                true => State::Released,
+                false if day < today => State::Overdue,
+                false => State::Unreleased,
+            },
+        })
+    });
+    let mut versions: Vec<OnTop> = versions.collect();
+    versions.sort_by(|a, b| (a.last, &a.id).cmp(&(b.last, &b.id)));
+    versions
+}
+
+/// Those of these spaces in which this person can't change dates, and those in which they can't
+/// link, also of `others`, the other ends of links. Jira refuses dates from someone who may not schedule.
+pub(crate) fn refused_spaces(
+    spaces: &HashSet<String>,
+    others: &[u64],
+    index: &jirst_core::facts::Index,
+    store: Option<&Store>,
+) -> (HashSet<String>, HashSet<String>) {
+    let (mut fixed, mut unlinkable) = (HashSet::new(), HashSet::new());
+    for space in spaces {
+        let Some(may) = store.and_then(|it| it.may(space).ok()?) else {
+            continue;
+        };
+        if !may.edit || !may.schedule {
+            fixed.insert(space.clone());
+        }
+    }
+    let space_of = |id: &u64| Some(index.item(*id)?.first("project")?.id.to_string());
+    let linkable = others.iter().filter_map(space_of);
+    for space in linkable.chain(spaces.iter().cloned()) {
+        let may = store.and_then(|it| it.may(&space).ok()?);
+        if may.is_some_and(|may| !may.link) {
+            unlinkable.insert(space);
+        }
+    }
+    (fixed, unlinkable)
 }
 
 impl List {
@@ -338,51 +397,11 @@ impl List {
             spaces.insert(self.space.clone());
         }
         let today = now.with_timezone(&names.zone()).date_naive();
-        let versions = spaces.iter().flat_map(|space| names.versions_of(space));
-        let versions = versions.filter(|(_, json)| json["archived"] != true);
-        let versions = versions.filter_map(|(id, json)| {
-            let day = names.version_dates(id).1?;
-            Some(OnTop {
-                id: format!("version-{id}"),
-                field: "fixVersions".into(),
-                value: id.into(),
-                name: json["name"].as_str().unwrap_or_default().into(),
-                about: json["description"].as_str().unwrap_or_default().into(),
-                first: None,
-                last: day,
-                state: match names.is_released(id) {
-                    true => State::Released,
-                    false if day < today => State::Overdue,
-                    false => State::Unreleased,
-                },
-            })
-        });
-        let mut versions: Vec<OnTop> = versions.collect();
-        versions.sort_by(|a, b| (a.last, &a.id).cmp(&(b.last, &b.id)));
-
-        // Jira refuses dates from someone who may not schedule.
-        let store = self.copy.store.borrow();
-        let (mut fixed, mut unlinkable) = (HashSet::new(), HashSet::new());
-        for space in &spaces {
-            let Some(may) = store.as_ref().and_then(|it| it.may(space).ok()?) else {
-                continue;
-            };
-            if !may.edit || !may.schedule {
-                fixed.insert(space.clone());
-            }
-        }
-        let space_of = |id: &u64| Some(index.item(*id)?.first("project")?.id.to_string());
-        let linkable = others
-            .iter()
-            .filter_map(space_of)
-            .chain(spaces.iter().cloned());
-        for space in linkable.collect::<HashSet<String>>() {
-            let may = store.as_ref().and_then(|it| it.may(&space).ok()?);
-            if may.is_some_and(|may| !may.link) {
-                unlinkable.insert(space);
-            }
-        }
-        drop(store);
+        let versions = versions_on_top(&spaces, names, today);
+        let (fixed, unlinkable) = {
+            let store = self.copy.store.borrow();
+            refused_spaces(&spaces, &others, index, store.as_ref())
+        };
 
         let mut choices: Vec<Option<Choice>> = Vec::new();
         for space in &spaces {
@@ -407,6 +426,7 @@ impl List {
             fixed: fixed.clone(),
             unlinkable,
             links,
+            ..TimelineData::default()
         };
         let chart = time.chart.clone();
         if let Some(time) = &mut self.time {

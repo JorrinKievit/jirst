@@ -218,13 +218,13 @@ const MISSING: &str = "Fill this in";
 
 /// Asks before something goes that can't come back. With the words for yes and no.
 pub fn confirm(
-    title: &'static str,
+    title: impl Into<SharedString>,
     (yes, no): (&'static str, &'static str),
     act: impl Fn(&mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let act = std::rc::Rc::new(act);
+    let (title, act) = (title.into(), std::rc::Rc::new(act));
     window.open_alert_dialog(cx, move |dialog, _, cx| {
         let act = act.clone();
         let buttons = DialogButtonProps::default()
@@ -234,7 +234,7 @@ pub fn confirm(
         dialog
             .bg(cx.roles().menu)
             .entrance(DialogEntrance::None)
-            .title(title)
+            .title(title.clone())
             .button_props(buttons)
             .show_cancel(true)
             .on_ok(move |_, window, cx| {

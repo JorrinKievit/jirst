@@ -1,4 +1,4 @@
-mod timeline;
+pub(crate) mod timeline;
 
 use std::sync::Arc;
 
@@ -32,7 +32,7 @@ use crate::{
     testing::{TestApp, board, space},
 };
 
-const EPIC: &str = "10";
+pub(crate) const EPIC: &str = "10";
 const CATEGORY: &str = "customfield_9";
 
 fn fields(store: &mut Store) {
@@ -68,12 +68,12 @@ fn fields(store: &mut Store) {
     store.replace_references(RefKind::Field, &fields).unwrap();
 }
 
-fn epic(id: u64, summary: &str) -> WorkItem {
+pub(crate) fn epic(id: u64, summary: &str) -> WorkItem {
     let kind = json!({"id": EPIC, "name": "Epic"});
     item(id, TO_DO, json!({"summary": summary, "issuetype": kind}))
 }
 
-fn below(parent: u64, more: Value) -> Value {
+pub(crate) fn below(parent: u64, more: Value) -> Value {
     let mut all = json!({"parent": {"id": parent.to_string(), "key": format!("AB-{parent}")}});
     for (field, value) in more.as_object().unwrap() {
         all[field] = value.clone();

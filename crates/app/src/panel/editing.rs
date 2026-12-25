@@ -572,7 +572,7 @@ impl Panel {
         let shell = self.shell.clone();
         // The shell reads the panel again.
         cx.defer(move |cx| {
-            let _ = shell.update(cx, |shell, cx| shell.edit(item, change, cx));
+            let _ = shell.update(cx, |shell, cx| shell.edit_in(None, item, change, cx));
         });
     }
 

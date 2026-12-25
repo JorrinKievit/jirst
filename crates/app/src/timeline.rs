@@ -51,6 +51,7 @@ use self::{
 use crate::{
     all_work::table::{ROW, WorkTable},
     board::BoardArea,
+    plan::Marks,
     shell::Shell,
     shortcuts::{
         BARS, BarEarlier, BarLater, EndEarlier, EndLater, NextCard, OpenBar, PreviousCard,
@@ -92,6 +93,10 @@ pub struct TimelineData {
     /// And those in which they can't link work items.
     pub unlinkable: HashSet<String>,
     pub links: Dependencies,
+    /// Only in a plan: what it changed and what is wrong there.
+    pub marks: Option<Rc<Marks>>,
+    /// The fields that the dates come from there.
+    pub dated_by: Vec<String>,
 }
 
 /// A sprint or version above the bars.

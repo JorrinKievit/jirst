@@ -11,7 +11,7 @@ mod drop;
 mod fitting;
 mod form;
 mod groups;
-mod link;
+pub(crate) mod link;
 pub(crate) mod log_time;
 pub(crate) mod many;
 pub(crate) mod move_item;
@@ -51,7 +51,7 @@ use gpui_kit::{
 use jirst_core::{
     api::ApiError,
     ask::Questions,
-    edits::{self, Change, Edit, EditState, Person, Place, StatusRef, Transition},
+    edits::{self, Change, Edit, EditState, Person, Place, StatusRef, Step, Transition},
     model::WorkItem,
     session::Session,
     sync::Command,
@@ -69,6 +69,7 @@ use crate::{
         ADD_VOTE, COMMENT, EDIT_DESCRIPTION, Entry, LOG_TIME, REMOVE_VOTE, SHOW_VOTERS,
         STOP_WATCHING, WATCH,
     },
+    plan::NOT_IN_A_PLAN,
     shell::Shell,
     shortcuts,
     theme::ActiveRoles,
@@ -123,7 +124,7 @@ pub struct Editing {
     /// Sub-tasks that go along when the form of their parent is sent, by that parent.
     folded: HashMap<u64, Vec<(u64, Transition)>>,
     /// One of those forms is open.
-    has_form: bool,
+    pub(crate) has_form: bool,
     /// Changes of several work items at once, by the time at which they were made.
     batches: HashMap<i64, many::Batch>,
     /// The one in the list of pending edits that is open.
@@ -287,8 +288,8 @@ impl Shell {
     /// The key that goes with [`Shell::id_now`].
     pub(crate) fn key_now(&self, item: u64) -> String {
         let made = || Some(self.editing.made.get(&item)?.1.clone());
-        let here = self.item_in_jira(item).map(|it| it.key);
-        here.or_else(made).unwrap_or_default()
+        let here = self.item_in_jira(item).or_else(|| self.item(item));
+        here.map(|it| it.key).or_else(made).unwrap_or_default()
     }
 
     /// Jira has a new work item now, and gave it an id and a key.
@@ -304,6 +305,9 @@ impl Shell {
         }
         for list in self.screens.lists() {
             list.update(cx, |list, cx| list.is_real(was, id, cx));
+        }
+        for plan in self.screens.plans() {
+            plan.update(cx, |plan, cx| plan.is_real(was, id, cx));
         }
         if let Some(calendar) = self.calendar() {
             calendar.update(cx, |calendar, cx| calendar.is_real(was, id, cx));
@@ -336,7 +340,7 @@ impl Shell {
         }
     }
 
-    fn say_not_saved(&self, reason: String, cx: &mut Context<Self>) {
+    pub(crate) fn say_not_saved(&self, reason: String, cx: &mut Context<Self>) {
         let title = "This change isn't saved";
         self.notify(Notification::error(reason).title(title), cx);
     }
@@ -350,6 +354,20 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let item = self.id_now(item);
+        if self.in_plan() {
+            if comment.is_some() {
+                return Err(NOT_IN_A_PLAN.into());
+            }
+            let after = Vec::new();
+            return self.put_in_plan(
+                vec![Step {
+                    item,
+                    change,
+                    after,
+                }],
+                cx,
+            );
+        }
         let closes = drop::closes(&change);
         let newest = change.clone();
         let saved = match self.copy.store.borrow_mut().as_mut() {
@@ -425,7 +443,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if transition.has_form {
+        // In a plan it isn't sent, so there is nothing to ask yet.
+        if transition.has_form && !self.in_plan() {
             // One can be open for others, when Jira's answer about this one came late.
             self.ask_later(item, transition, then);
             return self.next_form(window, cx);
@@ -476,6 +495,11 @@ impl Shell {
     /// work item itself is fetched again.
     fn status_in_jira(&self, item: u64) -> Option<StatusRef> {
         let item = self.id_now(item);
+        if self.in_plan() {
+            // What it goes back to there is what it has without the plan.
+            let before = self.item_outside_plans(item).or_else(|| self.item(item));
+            return status::status_of(&before?);
+        }
         let theirs = self.editing.edits.iter().find_map(|edit| {
             let is_it = edit.item == item && matches!(edit.change, Change::Status { .. });
             match &edit.state {
@@ -488,6 +512,10 @@ impl Shell {
 
     /// The moves of a work item that aren't done, the last one first.
     fn waiting_moves(&self, item: u64) -> Vec<Edit> {
+        // A plan doesn't touch those.
+        if self.in_plan() {
+            return Vec::new();
+        }
         let item = self.id_now(item);
         let moves = self.editing.edits.iter().rev().filter(|edit| {
             let is_refused = matches!(edit.state, EditState::Refused { .. });
@@ -546,8 +574,23 @@ impl Shell {
         me(self.session())
     }
 
-    /// As people see it, with its edits.
+    /// As people see it, with its edits, and in a plan with the changes of that.
     pub(crate) fn item(&self, id: u64) -> Option<WorkItem> {
+        let id = self.id_now(id);
+        if let Some(opened) = self
+            .copy
+            .over
+            .borrow()
+            .as_ref()
+            .and_then(|it| it.opened.as_ref())
+        {
+            let store = self.copy.store.borrow();
+            return opened.item(store.as_ref()?, id).ok()?;
+        }
+        self.item_outside_plans(id)
+    }
+
+    fn item_outside_plans(&self, id: u64) -> Option<WorkItem> {
         let key = self.item_in_jira(id)?.key;
         let store = self.copy.store.borrow();
         store.as_ref()?.work_item(&key).ok()?
@@ -567,6 +610,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let id = self.id_now(id);
+        if self.open_card(id, window, cx) {
+            return;
+        }
         if self.item_in_jira(id).is_none() {
             let site = &self.session().credentials.site;
             return cx.open_url(&browse_url(site, key));
@@ -600,6 +646,16 @@ impl Shell {
         self.editing.at = Some(at);
         choose(self, item, window, cx);
         self.editing.at = None;
+    }
+
+    /// Opens a menu in the place of the one that is open, or at the work item.
+    pub(crate) fn float_menu(
+        &mut self,
+        menu: Entity<PopupMenu>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.float(What::Card(menu), window, cx);
     }
 
     pub(crate) fn open_menu_at(
@@ -799,11 +855,8 @@ impl Shell {
         let on_timeline = self.chart(cx).is_some() && !in_panel;
         // What a timeline has more, for one work item.
         let one = (items.len() == 1).then(|| items[0]);
-        let chart = self.screens.list().zip(one);
-        let of_time = chart.and_then(|(list, item)| {
-            let chart = list.read(cx).chart()?.clone();
-            chart.read(cx).menu_of(item, &chart, cx)
-        });
+        let chart = self.chart(cx).zip(one);
+        let of_time = chart.and_then(|(chart, item)| chart.read(cx).menu_of(item, &chart, cx));
         // Of the one that the menu is about.
         let votes = match items[..] {
             [item] => self.item(item).and_then(|it| votes_text(&it)),

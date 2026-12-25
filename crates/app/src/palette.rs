@@ -745,7 +745,10 @@ impl Palette {
 
     fn items(&self, text: &str, max: usize, cx: &App) -> Vec<Line> {
         let copy = self.copy.store.borrow();
-        let (Some(index), Some(store)) = (self.board_area.read(cx).index(), copy.as_ref()) else {
+        let (Some(index), Some(store)) = (
+            self.board_area.read(cx).index_outside_plans(),
+            copy.as_ref(),
+        ) else {
             return Vec::new();
         };
         if text.is_empty() {
@@ -815,7 +818,7 @@ impl Palette {
         cx: &App,
     ) -> Option<Line> {
         let area = self.board_area.read(cx);
-        let (index, names) = (area.index()?, area.names()?);
+        let (index, names) = (area.index_outside_plans()?, area.names()?);
         let item = index.item(id)?;
         let status = item.first("status").map(|status| {
             let category = StatusCategory::of(names.status_category(&status.id));
@@ -880,7 +883,7 @@ impl Palette {
             (Page::Everything | Page::Only(Kind::Items), Typed::Key(key, _)) => Some(key),
             _ => None,
         };
-        let index = self.board_area.read(cx).index();
+        let index = self.board_area.read(cx).index_outside_plans();
         let key = key.filter(|key| index.is_none_or(|index| index.by_key(key).is_none()));
         if key.as_ref() == self.asked.as_ref().map(|asked| &asked.key) {
             return;
@@ -907,7 +910,7 @@ impl Palette {
         let Some(asked) = &mut self.asked else { return };
         asked.answer = Some(id);
         let is_here = |id: &u64| {
-            let index = self.board_area.read(cx).index();
+            let index = self.board_area.read(cx).index_outside_plans();
             index.is_some_and(|index| index.item(*id).is_some())
         };
         match id.filter(is_here) {
@@ -919,7 +922,7 @@ impl Palette {
     /// Whether work items can't be found yet.
     fn is_reading(&self, cx: &App) -> bool {
         let looks_in_them = matches!(self.page, Page::Everything | Page::Only(Kind::Items));
-        looks_in_them && self.board_area.read(cx).index().is_none()
+        looks_in_them && self.board_area.read(cx).index_outside_plans().is_none()
     }
 
     /// What someone has to know about this list.

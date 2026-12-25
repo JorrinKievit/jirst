@@ -18,12 +18,12 @@ use jirst_core::facts::Named;
 
 use crate::board::{BoardArea, card::work_type_of};
 
-pub(super) enum NewRowEvent {
+pub(crate) enum NewRowEvent {
     Create(Named, String),
     Close,
 }
 
-pub(super) struct NewRow {
+pub(crate) struct NewRow {
     area: Entity<BoardArea>,
     types: Vec<Named>,
     /// The id.

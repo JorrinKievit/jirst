@@ -1056,6 +1056,10 @@ fn remove_keeps_after() {
         scenario.add(step).unwrap();
     }
     scenario.teams = BTreeMap::from([(story, "a".into()), (1, "a".into())]);
+    assert_eq!(
+        scenario.goes_with(&[2]).into_iter().collect::<Vec<_>>(),
+        [2, 7]
+    );
     scenario.remove(&[0]);
     assert_eq!(show(&scenario), ["new Create", "1 Field", "new Field"]);
     assert_eq!(scenario.teams.len(), 1);

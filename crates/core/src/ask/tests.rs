@@ -1080,10 +1080,10 @@ fn forms_of_the_open_board() {
     assert!(s.app.may("2").unwrap().is_none());
     // A business space has a list, and no board.
     forms_of_a_space(&s.fake, "2");
-    *s.syncer.boards.space.lock().unwrap() = Some("2".into());
+    *s.syncer.boards.space.lock().unwrap() = vec!["2".into()];
     s.syncer.fetch_forms(Utc::now()).unwrap();
     assert!(s.app.may("2").unwrap().is_some());
-    *s.syncer.boards.space.lock().unwrap() = None;
+    *s.syncer.boards.space.lock().unwrap() = Vec::new();
     s.fake.forget_requests();
 
     // Once a day.

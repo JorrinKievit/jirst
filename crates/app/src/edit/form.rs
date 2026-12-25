@@ -207,6 +207,10 @@ impl Shell {
 
     /// Opens the next form that some of several work items need, when no other one is open.
     pub(super) fn next_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.outside_plan(cx, |shell, cx| shell.open_next(window, cx));
+    }
+
+    fn open_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.has_form && window.has_active_dialog(cx) {
             return;
         }
@@ -480,9 +484,12 @@ impl MoveForm {
             return self.state = State::Failed("Jirst can't read this work item".into());
         };
         self.state = State::Ready;
-        let items = self.shell.read_with(cx, |shell, _| {
-            let items = self.items.iter().filter_map(|item| shell.item(*item));
-            items.collect::<Vec<_>>()
+        // A plan can be open by now. This is about Jira.
+        let items = self.shell.update(cx, |shell, cx| {
+            shell.outside_plan(cx, |shell, _| {
+                let items = self.items.iter().filter_map(|item| shell.item(*item));
+                items.collect::<Vec<_>>()
+            })
         });
         let items = items.unwrap_or_default();
         for field in fields {
@@ -585,7 +592,7 @@ impl MoveForm {
         let comment = self.comment.as_ref().and_then(|it| it.read(cx).body(cx));
         let shell = self.shell.clone();
         let (item, then) = (self.first(), self.then);
-        let saved = shell.update(cx, |shell, cx| match &self.edit {
+        let save = |shell: &mut Shell, cx: &mut Context<Shell>| match &self.edit {
             Some(edit) => shell.answer(edit, answers, comment, cx),
             None if self.items.len() > 1 => {
                 let (items, transition) = (&self.items, &self.transition);
@@ -602,7 +609,8 @@ impl MoveForm {
                 shell.place(item, then, cx);
                 Ok(())
             }
-        });
+        };
+        let saved = shell.update(cx, |shell, cx| shell.outside_plan(cx, save));
         match saved {
             Ok(Ok(())) => {
                 window.close_dialog(cx);
@@ -612,7 +620,9 @@ impl MoveForm {
                     let along: Vec<_> = along.flatten().collect();
                     shell.form_closed(&self.items, window, cx);
                     if !along.is_empty() {
-                        shell.move_all(along, &[], None, window, cx);
+                        shell.outside_plan(cx, |shell, cx| {
+                            shell.move_all(along, &[], None, window, cx);
+                        });
                     }
                 });
             }

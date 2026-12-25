@@ -1,0 +1,1916 @@
+//! A plan: the work of its sources beside a timeline, with the changes of a scenario. What someone
+//! changes here stays in the plan until they save it in "Review changes".
+//!
+//! While a plan is open it lies over the work items, see [`Over`]. Then everything that reads one
+//! gets it with the changes of the scenario, and everything that would save an edit goes through
+//! [`Shell::put_in_plan`].
+
+mod calendar;
+mod card;
+mod dependencies;
+mod export;
+mod file;
+mod marks;
+mod name;
+mod new;
+mod overview;
+mod page;
+mod program;
+mod releases;
+mod review;
+mod scenarios;
+mod schedule;
+mod settings;
+mod sources;
+mod teams;
+#[cfg(test)]
+mod tests;
+mod views;
+mod warnings;
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
+    sync::{Arc, atomic::AtomicBool},
+};
+
+use chrono::{NaiveDate, Utc};
+use gpui_kit::{
+    AnyElement, App, Context, Entity, Focusable, IntoElement, Pixels, Render, Role, ScrollHandle,
+    SharedString, Subscription, Task, WeakEntity, Window,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{
+        Disableable, Sizable, WindowExt,
+        button::{Button, ButtonVariants},
+        empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
+        h_flex,
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use jirst_core::{
+    edits::{Change, Place, Step},
+    facts::Named,
+    jql::parse,
+    model::{RefKind, Reference},
+    plan::{self, Opened, Plan, PlanChange, PlanError, PlanState, Scenario, Source, review},
+    query::{Choice, ask_jira},
+    rows::{self, Column, Row, RowsView, Sort},
+    spans::sprint_days,
+    store::Store,
+    sync::OpenBoard,
+    timeline::{TimelineView, dependencies, linked, work},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, json};
+
+use self::card::Card;
+pub use self::{
+    file::{Kept, kept, lost},
+    marks::Marks,
+    page::PlansPage,
+    warnings::WarningKind,
+};
+use crate::{
+    all_work::{
+        basic::InSpaces,
+        table::{WorkTable, WorkTableEvent},
+        tree::{NewAt, Tree, WORK, Where, work as work_column},
+    },
+    board::{BoardArea, End},
+    create::{Start, last_type},
+    edit::levels,
+    fields::Help,
+    filter_bar::{Adding, add_button},
+    panel::menu::{Entry, Group},
+    screens::{Screen, tab_row},
+    shell::{LocalCopy, Over, Shell, thousands},
+    space::list::{
+        change::{Order, end_of, landed, why_not},
+        new_row::{NewRow, NewRowEvent},
+        timeline::{SPLIT, WIDTH, refused_spaces, versions_on_top},
+    },
+    theme::ActiveRoles,
+    timeline::{Timeline, TimelineData, TimelineEvent},
+    ui::{Note, notes_below},
+};
+
+pub(crate) const NOT_IN_A_PLAN: &str =
+    "A plan can't hold this change. Open the work item outside the plan for it.";
+const CLOSING: &str = "Jirst is closing";
+/// The setting with how someone looks at a plan starts with this. Its id follows.
+const VIEW: &str = "app.plan_view.";
+/// How many changes can be undone.
+const STEPS_BACK: usize = 50;
+
+/// The tabs of a plan, and whether they are there yet. The timeline is the plan itself.
+const TABS: [(&str, bool); 7] = [
+    ("Summary", overview::READY),
+    ("Timeline", true),
+    ("Program board", program::READY),
+    ("Calendar", calendar::READY),
+    ("Dependencies", dependencies::READY),
+    ("Releases", releases::READY),
+    ("Teams", teams::READY),
+];
+
+/// How someone looks at a plan. The core gives new work items their real id in it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlanView {
+    /// Without bars.
+    pub list: bool,
+    pub timeline: TimelineView,
+    pub list_columns: Vec<Column>,
+    /// The highest and lowest level that shows. Without a highest one that is all above it.
+    pub levels: (Option<i8>, i8),
+    /// A name for several labels or components.
+    pub groups: BTreeMap<String, Vec<String>>,
+    pub narrow: PlanFilter,
+    pub full_hierarchy: bool,
+    pub capacity: bool,
+    pub warnings_off: Vec<WarningKind>,
+}
+
+impl Default for PlanView {
+    fn default() -> PlanView {
+        let column = |field: &str, width| Column {
+            field: field.into(),
+            width: Some(width),
+        };
+        let timeline = TimelineView {
+            columns: vec![column("status", 130.)],
+            ..TimelineView::default()
+        };
+        PlanView {
+            list: false,
+            timeline,
+            list_columns: vec![column("status", 130.), column("assignee", 160.)],
+            levels: (None, -1),
+            groups: BTreeMap::new(),
+            narrow: PlanFilter::default(),
+            full_hierarchy: false,
+            capacity: false,
+            warnings_off: Vec::new(),
+        }
+    }
+}
+
+/// On top of the filter of the timeline.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlanFilter {
+    pub levels: Vec<i8>,
+    pub versions: Vec<String>,
+    pub teams: Vec<String>,
+    pub dependencies: Option<ByDependency>,
+    pub warnings: bool,
+    pub dates: Option<(NaiveDate, NaiveDate)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ByDependency {
+    Any,
+    Late,
+    Of(u64),
+}
+
+/// Such as "3 changes".
+fn changes(count: usize) -> String {
+    match count {
+        0 => "no changes".into(),
+        1 => "1 change".into(),
+        count => format!("{} changes", thousands(count as u64)),
+    }
+}
+
+fn count_of(scenario: &Scenario) -> usize {
+    scenario.steps.len() + scenario.teams.len()
+}
+
+/// What to call the scenario at this place.
+fn name_of(plan: &Plan, at: usize) -> String {
+    match plan.scenarios.get(at).map(|it| it.name.trim()) {
+        Some(name) if !name.is_empty() => name.into(),
+        _ => format!("Scenario {}", at + 1),
+    }
+}
+
+/// Every plan here, also those that can't be read.
+fn stored(copy: &LocalCopy) -> Vec<(String, Result<Plan, PlanError>)> {
+    let store = copy.store.borrow();
+    let all = store.as_ref().and_then(|it| it.plans().ok());
+    all.unwrap_or_default()
+}
+
+/// Puts a change in the open scenario. The core finds out itself what has to come first.
+fn put(plan: &mut Plan, change: PlanChange) -> Result<(), PlanError> {
+    let at = plan.open.min(plan.scenarios.len().saturating_sub(1));
+    let Some(scenario) = plan.scenarios.get_mut(at) else {
+        return Ok(());
+    };
+    for mut step in change.steps {
+        step.after.clear();
+        scenario.add(step)?;
+    }
+    for (item, team) in change.teams {
+        match team {
+            Some(team) => _ = scenario.teams.insert(item, team),
+            None => _ = scenario.teams.remove(&item),
+        }
+    }
+    Ok(())
+}
+
+/// Changes a plan, all or nothing. Gives how it was.
+fn change_stored(
+    store: &mut Store,
+    id: &str,
+    act: impl FnOnce(&mut Plan) -> Result<(), PlanError>,
+) -> Result<Plan, String> {
+    let changed = store.change_plan(id, |plan| {
+        let mut new = plan.clone();
+        act(&mut new)?;
+        Ok::<_, PlanError>(std::mem::replace(plan, new))
+    });
+    match changed {
+        Ok(changed) => changed.map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub struct PlanScreen {
+    shell: WeakEntity<Shell>,
+    area: Entity<BoardArea>,
+    copy: LocalCopy,
+    id: String,
+    /// The name of the one in [`TABS`].
+    tab: &'static str,
+    tab_scroll: ScrollHandle,
+    /// As it is stored.
+    plan: Option<Plan>,
+    /// Why it doesn't show.
+    trouble: Option<SharedString>,
+    opened: Option<Arc<Opened>>,
+    view: PlanView,
+    /// Nothing lies over it, so it lies over the work items.
+    is_top: bool,
+    table: Entity<WorkTable>,
+    chart: Entity<Timeline>,
+    marks: Rc<Marks>,
+    shown: Vec<Row>,
+    scope: Vec<u64>,
+    /// Those of the work in it. The one of the first work item comes first.
+    pub spaces: Vec<String>,
+    /// Every field of the site.
+    fields: Vec<Reference>,
+    offers: Rc<InSpaces>,
+    adding_column: Option<Adding>,
+    adding: Option<(NewAt, Entity<NewRow>)>,
+    card: Option<(Entity<Card>, Subscription)>,
+    /// How the plan was before and after each change.
+    undo: Vec<(Plan, Plan)>,
+    /// What [`BoardArea::version`] was when it was read last.
+    version: u64,
+    is_stale: bool,
+    /// What sync was told, for a source that Jira has to answer.
+    watched: Option<OpenBoard>,
+    /// Sources that Jira didn't answer, and why.
+    failed: Vec<(Source, String)>,
+    /// Filters that Jira is asked about, or was since this opened.
+    asked: HashSet<String>,
+    asking: Vec<Task<()>>,
+    _subscriptions: [Subscription; 3],
+}
+
+impl PlanScreen {
+    pub fn new(
+        id: &str,
+        shell: &Shell,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        this: WeakEntity<Shell>,
+    ) -> PlanScreen {
+        let (area, copy) = (shell.board_area.clone(), shell.copy.clone());
+        let table = {
+            let (this, area, copy) = (this.clone(), area.clone(), copy.clone());
+            cx.new(|cx| WorkTable::new("Work", this, area, copy, shell.session(), window, cx))
+        };
+        table.update(cx, |table, _| {
+            table.plan = Some(id.into());
+            table.hide_scrollbar();
+        });
+        let (view, split) = {
+            let store = copy.store.borrow();
+            let setting = |name: &str| store.as_ref().and_then(|it| it.setting(name).ok()?);
+            let view = setting(&format!("{VIEW}{id}"));
+            let view = view.and_then(|it| serde_json::from_str::<PlanView>(&it).ok());
+            let split = setting(WIDTH).and_then(|it| it.parse().ok());
+            (view.unwrap_or_default(), split.unwrap_or(SPLIT))
+        };
+        let chart = {
+            let (this, area, table) = (this.clone(), area.clone(), table.clone());
+            let view = view.timeline.clone();
+            cx.new(|cx| Timeline::new(this, area, table, view, split, window, cx))
+        };
+        let everywhere = Choice {
+            name: String::new(),
+            ids: Vec::new(),
+        };
+        let offers = Rc::new(InSpaces::one(area.downgrade(), everywhere));
+        let subscriptions = [
+            cx.subscribe_in(&table, window, Self::on_table),
+            cx.subscribe_in(&chart, window, Self::on_chart),
+            // It is worked out again when it is drawn, so a hidden one does nothing.
+            cx.observe(&area, |_, _, cx| cx.notify()),
+        ];
+        PlanScreen {
+            shell: this,
+            area,
+            copy,
+            id: id.into(),
+            tab: "Timeline",
+            tab_scroll: ScrollHandle::new(),
+            plan: None,
+            trouble: None,
+            opened: None,
+            view,
+            is_top: false,
+            table,
+            chart,
+            marks: Rc::default(),
+            shown: Vec::new(),
+            scope: Vec::new(),
+            spaces: Vec::new(),
+            fields: Vec::new(),
+            offers,
+            adding_column: None,
+            adding: None,
+            card: None,
+            undo: Vec::new(),
+            version: 0,
+            is_stale: true,
+            watched: None,
+            failed: Vec::new(),
+            asked: HashSet::new(),
+            asking: Vec::new(),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn table(&self) -> &Entity<WorkTable> {
+        &self.table
+    }
+
+    pub fn chart(&self) -> &Entity<Timeline> {
+        &self.chart
+    }
+
+    pub fn name(&self) -> Option<SharedString> {
+        Some(self.plan.as_ref()?.name.clone().into())
+    }
+
+    /// `None` while it is read, or when it can't be.
+    pub fn opened(&self) -> Option<&Arc<Opened>> {
+        self.opened.as_ref()
+    }
+
+    /// Whether the plan is on the screen with nothing over it. Only then its changes show.
+    pub fn is_on_top(&mut self, is_top: bool, cx: &mut Context<Self>) {
+        let was = std::mem::replace(&mut self.is_top, is_top);
+        if is_top {
+            self.lay_over(cx);
+        }
+        if is_top && !was {
+            self.ask_again(cx);
+        }
+    }
+
+    /// Asks Jira again for what it didn't answer.
+    fn ask_again(&mut self, cx: &mut Context<Self>) {
+        self.failed.clear();
+        self.asked.clear();
+        (self.watched, self.is_stale) = (None, true);
+        self.area.update(cx, |area, cx| area.stop_watching(cx));
+        cx.notify();
+    }
+
+    /// Chooses the row of a work item, and opens the rows that hide it.
+    fn go_to(&mut self, item: u64, cx: &mut Context<Self>) {
+        let place = |this: &Self| {
+            let mut rows = this.shown.iter();
+            rows.position(|row| matches!(row, Row::Item { id, .. } if *id == item))
+        };
+        if place(self).is_none()
+            && let Some(opened) = &self.opened
+        {
+            let parent = |id: u64| {
+                let parent = opened.index.item(id)?.first("parent")?;
+                parent.id.parse::<u64>().ok()
+            };
+            // As `rows::closing` names them. The first is work without a parent.
+            let mut above = vec!["/".to_string()];
+            let mut next = parent(item);
+            while let Some(id) = next.filter(|id| !above.contains(&format!("{id}/"))) {
+                above.push(format!("{id}/"));
+                next = parent(id);
+            }
+            let closed = &mut self.view.timeline.rows.closed;
+            closed.retain(|it| !above.contains(it));
+            self.view_changed(cx);
+        }
+        // A level that doesn't show stays away.
+        if let Some(row) = place(self) {
+            self.table.update(cx, |table, cx| table.choose_row(row, cx));
+        }
+    }
+
+    fn lay_over(&self, cx: &mut Context<Self>) {
+        let opened = self.opened.clone();
+        let index = opened.as_ref().map(|it| it.index.clone());
+        *self.copy.over.borrow_mut() = Some(Over {
+            plan: self.id.clone(),
+            opened,
+        });
+        self.area.update(cx, |area, _| area.lay_over(index));
+    }
+
+    /// Reads the plan and puts it over the work items as they are now.
+    /// With `JIRST_TIMING=1`, prints how long that took.
+    fn read(&mut self, cx: &mut Context<Self>) {
+        let started = std::env::var_os("JIRST_TIMING").map(|_| std::time::Instant::now());
+        let area = self.area.read(cx);
+        let version = area.version();
+        let (Some(index), Some(names)) = (area.index_outside_plans(), area.names()) else {
+            // It draws again when they are there.
+            return;
+        };
+        (self.version, self.is_stale) = (version, false);
+        self.trouble = None;
+        let plan = stored(&self.copy)
+            .into_iter()
+            .find(|(id, _)| *id == self.id);
+        let plan = match plan {
+            Some((_, Ok(plan))) => plan,
+            Some((_, Err(error))) => return self.nothing(error.to_string(), cx),
+            None => return self.nothing("This plan is gone".into(), cx),
+        };
+        let opened = {
+            let store = self.copy.store.borrow();
+            let Some(store) = store.as_ref() else { return };
+            self.fields = store.references(RefKind::Field).unwrap_or_default();
+            plan::open(&plan, store, index, names, Utc::now(), names.zone())
+        };
+        cx.notify();
+        self.plan = Some(plan);
+        match opened {
+            Ok(opened) => self.opened = Some(Arc::new(opened)),
+            Err(error) => return self.nothing(error.to_string(), cx),
+        }
+        if self.is_top {
+            self.lay_over(cx);
+        }
+        self.mark();
+        self.show_columns(cx);
+        self.show(cx);
+        self.resolve(cx);
+        self.follow_card(cx);
+        if let Some(started) = started {
+            println!("plan: {} ms", started.elapsed().as_millis());
+        }
+    }
+
+    fn nothing(&mut self, why: String, cx: &mut Context<Self>) {
+        cx.notify();
+        self.trouble = Some(why.into());
+        self.opened = None;
+        self.card = None;
+        if self.is_top {
+            self.lay_over(cx);
+        }
+    }
+
+    /// Works out what is different and what is wrong.
+    fn mark(&mut self) {
+        let (Some(plan), Some(opened)) = (&self.plan, &self.opened) else {
+            return;
+        };
+        let store = self.copy.store.borrow();
+        let scenario = plan.scenario();
+        let all = store.as_ref().and_then(|it| review(scenario, it).ok());
+        let help = Help::for_texts(&self.copy);
+        let all = all.unwrap_or_default();
+        let mut marks = Marks::new(scenario.colour, &all, &scenario.steps, &help);
+        marks.wrong = warnings::per_item(opened, &self.view.warnings_off);
+        self.marks = Rc::new(marks);
+    }
+
+    fn show_columns(&mut self, cx: &mut Context<Self>) {
+        let columns = &self.view.timeline.columns;
+        let of_site = |it: &Column| self.fields.iter().find(|field| field.id == it.field);
+        let fields = columns.iter().filter_map(of_site).cloned();
+        let fields: Vec<Reference> = std::iter::once(work_column()).chain(fields).collect();
+        let widths = columns.iter();
+        let widths = widths.filter_map(|it| Some((it.field.clone(), it.width?)));
+        let mut widths: HashMap<String, f32> = widths.collect();
+        widths.entry(WORK.into()).or_insert(340.);
+        let sortable = fields.iter().map(|it| it.id.clone()).collect();
+        let sort = self.view.timeline.rows.sort.as_ref();
+        let sort = sort.map(|it| match &*it.field {
+            "summary" => (WORK.to_string(), it.down),
+            field => (field.to_string(), it.down),
+        });
+        let is_by_rank = sort.is_none();
+        self.table.update(cx, |table, cx| {
+            table.set_widths(widths, cx);
+            table.set_columns(fields, sortable, None, cx);
+            table.set_sorts(sort.into_iter().collect(), is_by_rank, cx);
+        });
+    }
+
+    /// Puts the rows and bars on the screen.
+    fn show(&mut self, cx: &mut Context<Self>) {
+        let (Some(plan), Some(opened)) = (&self.plan, self.opened.clone()) else {
+            return;
+        };
+        let area = self.area.read(cx);
+        let Some(names) = area.names() else { return };
+        let (index, now) = (&*opened.index, Utc::now());
+        let view = TimelineView {
+            rows: self.view.timeline.rows.clone(),
+            ..self.view.timeline.clone()
+        };
+        let mut items = work(&opened.items, &view, true, index, names, now).items;
+        let levels = names.levels();
+        let (highest, lowest) = self.view.levels;
+        items.retain(|id| {
+            let kind = index.item(*id).and_then(|it| it.first("issuetype"));
+            let level = kind.and_then(|kind| levels.get(&*kind.id)).copied();
+            let level = level.unwrap_or_default();
+            level >= i64::from(lowest) && highest.is_none_or(|top| level <= i64::from(top))
+        });
+        let all_open = RowsView {
+            closed: Vec::new(),
+            ..view.rows.clone()
+        };
+        let every = rows::rows(&items, None, &all_open, true, index, names);
+        let ids = every.rows.iter().filter_map(|row| match row {
+            Row::Item { id, .. } => Some(*id),
+            _ => None,
+        });
+        let places: HashMap<u64, usize> = ids.zip(1..).collect();
+        // A closed row stands for the links of what would be below it.
+        let below = match view.rows.closed.is_empty() {
+            true => HashSet::new(),
+            false => places.keys().copied().collect(),
+        };
+        let mut shown = match view.rows.closed.is_empty() {
+            true => every,
+            false => rows::rows(&items, None, &view.rows, true, index, names),
+        };
+        for row in &mut shown.rows {
+            if let Row::Item { id, muted, .. } = row {
+                *muted |= opened.outside.contains_key(id);
+            }
+        }
+
+        let sprint_field = names.sprint_field().unwrap_or_default();
+        let boards = plan.sources.iter().filter_map(|it| match it {
+            Source::Board(id) => Some(id.clone()),
+            _ => None,
+        });
+        let boards: HashSet<String> = boards
+            .chain(opened.points.values().map(|it| it.board.clone()))
+            .collect();
+        let facts = || opened.items.iter().filter_map(|id| index.item(*id));
+        let used = facts().flat_map(|it| it.items(sprint_field));
+        let used: HashSet<&str> = used.map(|it| &*it.id).collect();
+        let mut sprints = names.sprints();
+        sprints.retain(|(it, _)| {
+            boards.contains(&it.board.to_string()) || used.contains(&*it.id.to_string())
+        });
+        let open = sprints.iter().map(|(sprint, _)| sprint.clone());
+        let days = sprint_days(&open.collect::<Vec<_>>(), names.zone());
+        let spaces = facts().filter_map(|it| Some(it.first("project")?.id.to_string()));
+        let mut in_order: Vec<String> = Vec::new();
+        for space in spaces {
+            if !in_order.contains(&space) {
+                in_order.push(space);
+            }
+        }
+        let spaces: HashSet<String> = in_order.iter().cloned().collect();
+        let today = now.with_timezone(&names.zone()).date_naive();
+        let versions = versions_on_top(&spaces, names, today);
+        let kinds = view.kinds(names);
+        let others = linked(&opened.items, &kinds, index);
+        let (fixed, unlinkable) = {
+            let store = self.copy.store.borrow();
+            refused_spaces(&spaces, &others, index, store.as_ref())
+        };
+        let rules = plan.dates.rules(names);
+        let dated_by = [&rules.start, &rules.end, sprint_field, "fixVersions"];
+        let dated_by = dated_by.map(String::from).to_vec();
+        let mut marks = (*self.marks).clone();
+        marks.places = places;
+        self.marks = Rc::new(marks);
+        // ponytail: another end outside the plan has dates only for the usual types, so with other
+        // types a link to there never says that it is late.
+        let links = match kinds == TimelineView::default().kinds(names) {
+            true => opened.dependencies.clone(),
+            false => dependencies(
+                &opened.items,
+                &kinds,
+                &opened.spans,
+                plan.same_period,
+                index,
+                names,
+            ),
+        };
+        // The other ends of links never move along with a parent that is here.
+        let is_here: HashSet<u64> = opened.items.iter().copied().collect();
+        let (spans, elsewhere) = opened
+            .spans
+            .iter()
+            .map(|(id, span)| (*id, span.clone()))
+            .partition(|(id, _)| is_here.contains(id));
+        let data = TimelineData {
+            spans,
+            elsewhere,
+            rules: Some(rules),
+            sprints,
+            sprint_days: days,
+            versions,
+            scope: opened.items.clone(),
+            fixed,
+            unlinkable,
+            links,
+            marks: Some(self.marks.clone()),
+            dated_by,
+        };
+        self.scope = items;
+        if self.spaces != in_order {
+            self.spaces = in_order;
+            let shell = self.shell.clone();
+            cx.defer(move |cx| {
+                let _ = shell.update(cx, |shell, cx| shell.tell_spaces(cx));
+            });
+        }
+        self.shown = shown.rows.clone();
+        let tree = Tree {
+            adding: {
+                let adding = self.adding.as_ref();
+                adding.map(|(at, row)| (at.clone(), row.clone().into()))
+            },
+            fits: Some(self.fits(cx)),
+            ..self.ways_to_create()
+        };
+        let marks = self.marks.clone();
+        self.table.update(cx, |table, cx| {
+            table.set_marks(marks, cx);
+            table.news(cx);
+            table.show_rows(shown, tree, cx);
+        });
+        self.chart.update(cx, |chart, cx| {
+            chart.set_below(below, cx);
+            chart.show(view, data, cx);
+        });
+    }
+
+    /// Someone wants to see something else.
+    fn view_changed(&mut self, cx: &mut Context<Self>) {
+        self.save_view();
+        self.mark();
+        self.show_columns(cx);
+        self.show(cx);
+        cx.notify();
+    }
+
+    fn save_view(&self) {
+        if let Ok(view) = serde_json::to_string(&self.view)
+            && let Some(store) = self.copy.store.borrow_mut().as_mut()
+        {
+            // Without it, only the next start is different.
+            let _ = store.set_setting(&format!("{VIEW}{}", self.id), &view);
+        }
+    }
+
+    // Changing the plan.
+
+    /// Puts a change in the scenario, as one step to undo. A message says why it didn't work.
+    pub fn change(&mut self, change: PlanChange, cx: &mut Context<Self>) {
+        if let Err(why) = self.try_change(change, cx) {
+            self.say(why, cx);
+            // A bar that was dropped goes back.
+            self.show(cx);
+        }
+    }
+
+    pub fn try_change(&mut self, change: PlanChange, cx: &mut Context<Self>) -> Result<(), String> {
+        self.write(|plan| put(plan, change), cx)
+    }
+
+    fn write(
+        &mut self,
+        act: impl FnOnce(&mut Plan) -> Result<(), PlanError>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut was = {
+            let mut store = self.copy.store.borrow_mut();
+            let store = store.as_mut().ok_or(CLOSING)?;
+            change_stored(store, &self.id, act)?
+        };
+        self.read(cx);
+        if let Some(now) = &self.plan {
+            let before = was.clone();
+            // Looking at another scenario is no step.
+            was.open = now.open;
+            if was != *now {
+                self.undo.push((before, now.clone()));
+                if self.undo.len() > STEPS_BACK {
+                    self.undo.remove(0);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The same for what isn't in a scenario, such as a setting.
+    fn set(&mut self, act: impl FnOnce(&mut Plan), cx: &mut Context<Self>) {
+        let act = |plan: &mut Plan| {
+            act(plan);
+            Ok(())
+        };
+        if let Err(why) = self.write(act, cx) {
+            self.say(why, cx);
+        }
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        let Some((before, mut after)) = self.undo.pop() else {
+            return;
+        };
+        let undone = {
+            let mut store = self.copy.store.borrow_mut();
+            let undone = store.as_mut().map(|store| {
+                store.change_plan(&self.id, |plan| {
+                    // Something else can have changed it since, and that stays.
+                    after.open = plan.open;
+                    let is_same = *plan == after;
+                    if is_same {
+                        *plan = before;
+                    }
+                    is_same
+                })
+            });
+            undone.is_some_and(|it| it.is_ok_and(|it| it))
+        };
+        if !undone {
+            self.undo.clear();
+            self.say("The plan changed since, so this can't be undone", cx);
+        }
+        self.read(cx);
+    }
+
+    /// Jira gave a new work item its real id. The core did the same in the plan and its view.
+    pub fn is_real(&mut self, was: u64, id: u64, cx: &mut Context<Self>) {
+        // Those plans still have the old id.
+        self.undo.clear();
+        let saved = {
+            let store = self.copy.store.borrow();
+            let setting = format!("{VIEW}{}", self.id);
+            store.as_ref().and_then(|it| it.setting(&setting).ok()?)
+        };
+        if let Some(view) = saved.and_then(|it| serde_json::from_str(&it).ok()) {
+            self.view = view;
+        }
+        match &mut self.adding {
+            Some((NewAt::Below { parent, .. }, _)) if *parent == was => *parent = id,
+            Some((NewAt::After { item, parent, .. }, _)) => {
+                for it in std::iter::once(item).chain(parent).filter(|it| **it == was) {
+                    *it = id;
+                }
+            }
+            _ => {}
+        }
+        self.table
+            .update(cx, |table, cx| table.is_real(was, id, cx));
+        self.chart
+            .update(cx, |chart, cx| chart.is_real(was, id, cx));
+        if let Some((card, _)) = &self.card {
+            card.update(cx, |card, _| card.is_real(was, id));
+        }
+        self.is_stale = true;
+        cx.notify();
+    }
+
+    /// The plan can be another one now.
+    pub fn news(&mut self, cx: &mut Context<Self>) {
+        self.is_stale = true;
+        cx.notify();
+    }
+
+    /// Something in it was saved to Jira.
+    fn is_saved(&mut self, cx: &mut Context<Self>) {
+        self.undo.clear();
+        self.read(cx);
+    }
+
+    fn say(&self, text: impl Into<String>, cx: &mut Context<Self>) {
+        let (shell, text) = (self.shell.clone(), text.into());
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |shell, cx| shell.say(text, cx));
+        });
+    }
+
+    // Sources that Jira has to answer.
+
+    /// Sync has other settings or answers for this board, or didn't get them.
+    pub fn board_news(&mut self, board: &str, failed: Option<&str>, cx: &mut Context<Self>) {
+        let source = Source::Board(board.into());
+        let is_ours = self.plan.as_ref().is_some_and(|plan| {
+            let of_teams = plan.teams.iter().filter_map(|it| it.source.as_ref());
+            plan.sources.iter().chain(of_teams).any(|it| *it == source)
+        });
+        if !is_ours {
+            return;
+        }
+        if let Some(why) = failed {
+            self.failed.push((source, why.into()));
+        }
+        self.is_stale = true;
+        cx.notify();
+    }
+
+    /// Asks Jira for what the plan waits for. Boards go one by one, because sync looks after one.
+    fn resolve(&mut self, cx: &mut Context<Self>) {
+        let Some(opened) = self.opened.clone().filter(|_| self.is_top) else {
+            return;
+        };
+        let has_failed = |source: &Source| self.failed.iter().any(|(it, _)| it == source);
+        let mut boards = opened.waits.iter().filter_map(|source| match source {
+            Source::Board(id) if !has_failed(source) => Some(id),
+            _ => None,
+        });
+        let board = boards.next().map(|id| {
+            let store = self.copy.store.borrow();
+            let store = store.as_ref();
+            let settings = store.and_then(|it| it.board_settings(id).ok()?);
+            let answers = store.and_then(|it| it.board_answers(id).ok());
+            // Its filter can only be asked once its settings are here.
+            let mut asks: Vec<String> = answers
+                .iter()
+                .flat_map(|it| it.queries())
+                .cloned()
+                .collect();
+            asks.extend(settings.map(|_| String::new()));
+            asks.sort();
+            asks.dedup();
+            OpenBoard {
+                id: id.clone(),
+                asks,
+                spaces: Vec::new(),
+            }
+        });
+        if board != self.watched {
+            self.watched = board.clone();
+            self.area.update(cx, |area, cx| match board {
+                Some(board) => area.watch(board, cx),
+                None => area.stop_watching(cx),
+            });
+        }
+        let filters = opened.waits.iter().filter_map(|source| match source {
+            Source::Filter(id) => Some(id.clone()),
+            _ => None,
+        });
+        for id in filters.collect::<Vec<_>>() {
+            if self.asked.insert(id.clone()) {
+                self.ask(id, cx);
+            }
+        }
+    }
+
+    /// Asks Jira what a filter finds.
+    fn ask(&mut self, id: String, cx: &mut Context<Self>) {
+        let filters = self.copy.filters();
+        let jql = filters.iter().find(|it| it.id == id);
+        let jql = jql
+            .and_then(|it| it.json["jql"].as_str())
+            .unwrap_or_default();
+        let jql = jql.to_string();
+        let shell = self.shell.upgrade();
+        let questions = shell.and_then(|shell| shell.read(cx).editing.questions.clone());
+        let source = Source::Filter(id);
+        let (Some(questions), Ok(query)) = (questions, parse(&jql)) else {
+            let why = "Jirst can't ask Jira now".into();
+            return self.failed.push((source, why));
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let answering = cx.background_spawn(async move {
+            let go_on = |_: &_| !stop.load(std::sync::atomic::Ordering::Relaxed);
+            ask_jira(&*questions, &query, "", |_| true, Utc::now(), go_on)
+        });
+        self.asking.push(cx.spawn(async move |this, cx| {
+            let answer = answering.await;
+            let _ = this.update(cx, |this, cx| {
+                match answer {
+                    Ok(results) => {
+                        if let Some(store) = this.copy.store.borrow_mut().as_mut() {
+                            // Then the plan goes on waiting for it.
+                            let _ = store.save_answer(&jql, &results);
+                        }
+                    }
+                    Err(error) => {
+                        let why = crate::edit::why(&error);
+                        this.failed.push((source, why));
+                    }
+                }
+                this.is_stale = true;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// What to call a source.
+    fn name_of(&self, source: &Source) -> String {
+        sources::name(&self.copy, source)
+    }
+
+    // What someone does in the rows and bars.
+
+    fn on_chart(
+        &mut self,
+        _: &Entity<Timeline>,
+        event: &TimelineEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TimelineEvent::View(view) => {
+                self.view.timeline = TimelineView {
+                    columns: std::mem::take(&mut self.view.timeline.columns),
+                    ..(**view).clone()
+                };
+                self.view_changed(cx);
+            }
+            TimelineEvent::Split(width) => {
+                if let Some(store) = self.copy.store.borrow_mut().as_mut() {
+                    let _ = store.set_setting(WIDTH, &width.round().to_string());
+                }
+            }
+            TimelineEvent::Change { steps, .. } => {
+                let change = PlanChange {
+                    steps: steps.clone(),
+                    teams: Vec::new(),
+                };
+                self.change(change, cx);
+            }
+            TimelineEvent::Link(step) => {
+                let change = PlanChange {
+                    steps: vec![(**step).clone()],
+                    teams: Vec::new(),
+                };
+                self.change(change, cx);
+            }
+            TimelineEvent::Unlink { item, link } => {
+                let (item, link) = (*item, link.clone());
+                let ask = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                    shell.ask_unlink(item, &link, window, cx);
+                };
+                page::with_shell(&self.shell, ask, window, cx);
+            }
+        }
+    }
+
+    fn on_table(
+        &mut self,
+        table: &Entity<WorkTable>,
+        event: &WorkTableEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            WorkTableEvent::Opened(id) => self.open_card(*id, false, window, cx),
+            WorkTableEvent::Moved(id) => {
+                if self.card.is_some() {
+                    self.open_card(*id, false, window, cx);
+                }
+            }
+            WorkTableEvent::Ticked => {
+                let shell = self.shell.clone();
+                cx.defer(move |cx| {
+                    let _ = shell.update(cx, |_, cx| cx.notify());
+                });
+            }
+            WorkTableEvent::Sorted => {
+                let sort = table.read(cx).sorts(cx).last().cloned();
+                self.view.timeline.rows.sort = sort.map(|(field, down)| Sort {
+                    field: match &*field {
+                        WORK => "summary".into(),
+                        _ => field,
+                    },
+                    down,
+                });
+                self.view_changed(cx);
+            }
+            WorkTableEvent::ColumnsChanged | WorkTableEvent::WidthsChanged => {
+                let table = table.read(cx);
+                let columns = table.fields(cx).iter().map(|it| Column {
+                    field: it.id.clone(),
+                    width: table.widths(cx).get(&it.id).copied(),
+                });
+                self.view.timeline.columns = columns.collect();
+                self.save_view();
+                cx.notify();
+            }
+            WorkTableEvent::Scrolled => {}
+            WorkTableEvent::Toggled(row, open) => {
+                let closed = &mut self.view.timeline.rows.closed;
+                closed.retain(|it| it != row);
+                if !open {
+                    closed.push(row.clone());
+                }
+                self.view_changed(cx);
+            }
+            WorkTableEvent::Create(at) => self.start_new(at.clone(), window, cx),
+            WorkTableEvent::Dropped {
+                items,
+                target,
+                place,
+                under,
+            } => self.dropped(items, (*target, *place, *under), cx),
+            WorkTableEvent::Ranked(item, end) => self.rank(*item, *end, cx),
+        }
+    }
+
+    /// Moves a work item to one end of those beside it.
+    pub fn rank(&mut self, item: u64, to: End, cx: &mut Context<Self>) {
+        if !self.is_by_rank() {
+            return self.say(BY_RANK, cx);
+        }
+        if let Some(place) = end_of(&self.shown, item, to) {
+            self.send(Vec::new(), Some((vec![item], place)), cx);
+        }
+    }
+
+    fn is_by_rank(&self) -> bool {
+        self.view.timeline.rows.sort.is_none()
+    }
+
+    /// Gives work items another parent or another place.
+    fn dropped(&mut self, items: &[u64], at: (u64, Where, Option<u64>), cx: &mut Context<Self>) {
+        let order = Order {
+            is_nested: self.view.timeline.rows.nested,
+            is_grouped: false,
+        };
+        let landed = {
+            let store = self.copy.store.borrow();
+            let (Some(opened), Some(store)) = (&self.opened, store.as_ref()) else {
+                return;
+            };
+            let scope = self.scope.iter().copied().collect();
+            landed(items, at, &order, &scope, &opened.index, store)
+        };
+        let (moves, items) = match landed {
+            Ok(landed) => landed,
+            Err(why) => return self.say(why, cx),
+        };
+        let (target, place, _) = at;
+        let ranks = place != Where::On && self.is_by_rank();
+        if place != Where::On && !ranks {
+            self.say(BY_RANK, cx);
+        }
+        let place = match place {
+            Where::Above => Place::Before(target),
+            _ => Place::After(target),
+        };
+        self.send(moves, ranks.then_some((items, place)), cx);
+    }
+
+    fn send(
+        &self,
+        moves: Vec<(u64, Option<u64>)>,
+        ranks: Option<(Vec<u64>, Place)>,
+        cx: &mut Context<Self>,
+    ) {
+        if moves.is_empty() && ranks.is_none() {
+            return;
+        }
+        let shell = self.shell.clone();
+        // It comes back here.
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |shell, cx| shell.put_rows(&moves, ranks, cx));
+        });
+    }
+
+    /// Tells the table which row can be the parent of the ones in the hand.
+    fn fits(&self, cx: &Context<Self>) -> crate::all_work::tree::Fits {
+        let this = cx.weak_entity();
+        Rc::new(move |items, to, cx| {
+            let Some(this) = this.upgrade() else {
+                return true;
+            };
+            let this = this.read(cx);
+            let store = this.copy.store.borrow();
+            let (Some(opened), Some(store)) = (&this.opened, store.as_ref()) else {
+                return true;
+            };
+            let levels = levels(&store.references(RefKind::WorkType).unwrap_or_default());
+            let mut items = items.iter();
+            items.all(|id| why_not(*id, Some(to), &levels, &opened.index, store).is_none())
+        })
+    }
+
+    // Making work.
+
+    fn ways_to_create(&self) -> Tree {
+        let store = self.copy.store.borrow();
+        let kinds = store
+            .as_ref()
+            .and_then(|it| it.references(RefKind::WorkType).ok());
+        let levels = levels(&kinds.unwrap_or_default());
+        let above = levels.iter().filter(|(_, level)| **level >= 0);
+        Tree {
+            creates: true,
+            between: self.is_by_rank(),
+            progress: self.view.timeline.progress,
+            parents: above.map(|(id, _)| id.clone()).collect(),
+            ..Tree::default()
+        }
+    }
+
+    /// The types that a new row can have there, the one that was used last, and the space.
+    fn types_at(&self, at: &NewAt, cx: &App) -> Option<(Vec<Named>, String, String)> {
+        let shell = self.shell.upgrade()?;
+        let shell = shell.read(cx);
+        let space = |item: u64| {
+            let item = shell.item(item)?;
+            Some(item.fields["project"]["id"].as_str()?.to_string())
+        };
+        match at {
+            NewAt::Below { parent, .. }
+            | NewAt::After {
+                parent: Some(parent),
+                ..
+            } => {
+                let (types, last) = shell.types_below(&shell.item(*parent)?)?;
+                Some((types, last, space(*parent)?))
+            }
+            NewAt::After {
+                item, parent: None, ..
+            } => {
+                let (levels, space) = (shell.levels(), space(*item)?);
+                let level = shell.level_of(&shell.item(*item)?);
+                let store = self.copy.store.borrow();
+                let store = store.as_ref()?;
+                let mut types = store.create_types(&space).ok()??;
+                types.retain(|it| levels.get(&*it.id) == Some(&level));
+                let last = store.setting(&last_type(&space)).ok().flatten();
+                let last = last.filter(|last| types.iter().any(|it| *it.id == **last));
+                let first = last.or_else(|| Some(types.first()?.id.to_string()))?;
+                Some((types, first, space))
+            }
+            // There can be several spaces, so that is for the dialog.
+            NewAt::End | NewAt::Group(_) => None,
+        }
+    }
+
+    /// Opens a row to type a summary in, or the dialog.
+    fn start_new(&mut self, at: NewAt, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((types, last, space)) = self.types_at(&at, cx) else {
+            return self.make(&at, None, String::new(), window, cx);
+        };
+        if let NewAt::Below { parent, .. } = &at {
+            // It is below that one, so that has to be open.
+            let of = format!("{parent}/");
+            self.view.timeline.rows.closed.retain(|it| *it != of);
+        }
+        let area = self.area.clone();
+        let row = cx.new(|cx| NewRow::new(area, types, last, window, cx));
+        let place = at.clone();
+        let made = move |this: &mut Self,
+                         _: &Entity<NewRow>,
+                         event: &NewRowEvent,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| match event {
+            NewRowEvent::Create(kind, summary) => {
+                // It can have its real id by now.
+                let at = this.adding.as_ref().map_or(&place, |(at, _)| at).clone();
+                let kind = Some((kind.clone(), space.clone()));
+                this.make(&at, kind, summary.clone(), window, cx);
+            }
+            NewRowEvent::Close => {
+                this.adding = None;
+                this.show(cx);
+                this.table.focus_handle(cx).focus(window, cx);
+            }
+        };
+        cx.subscribe_in(&row, window, made).detach();
+        self.adding = Some((at, row));
+        self.show(cx);
+        cx.notify();
+    }
+
+    /// Makes a work item in the scenario. The row stays open for the next one.
+    fn make(
+        &mut self,
+        at: &NewAt,
+        kind: Option<(Named, String)>,
+        summary: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (shell, at) = (self.shell.clone(), at.clone());
+        let this = cx.weak_entity();
+        // What it makes comes back here.
+        window.defer(cx, move |window, cx| {
+            let made = shell.update(cx, |shell, cx| {
+                let (kind, space) = kind.unzip();
+                match (&at, space) {
+                    (
+                        NewAt::Below { parent, .. }
+                        | NewAt::After {
+                            parent: Some(parent),
+                            ..
+                        },
+                        _,
+                    ) => shell.add_child(*parent, kind, &summary, window, cx),
+                    (_, Some(space)) => {
+                        let mut fields = Map::new();
+                        fields.insert("summary".into(), json!(summary));
+                        shell.make(space, kind, fields, None, window, cx)
+                    }
+                    _ => {
+                        shell.create_or_say(Start::default(), window, cx);
+                        None
+                    }
+                }
+            });
+            let made = made.unwrap_or(None);
+            if let (Some(Some(new)), NewAt::After { item, .. }) = (made, &at) {
+                let place = Some((vec![new], Place::After(*item)));
+                let _ = shell.update(cx, |shell, cx| shell.put_rows(&[], place, cx));
+            }
+            let _ = this.update(cx, |this, cx| {
+                // The next one comes below this one.
+                if let (Some(Some(new)), Some((NewAt::After { item, .. }, _))) =
+                    (made, &mut this.adding)
+                {
+                    *item = new;
+                    this.show(cx);
+                }
+                if let Some((_, row)) = this.adding.as_ref().filter(|_| made.is_some()) {
+                    row.update(cx, |row, cx| row.next(window, cx));
+                }
+            });
+        });
+    }
+
+    // On the screen.
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let plan = self.plan.as_ref()?;
+        let undo = Button::new("undo-plan")
+            .ghost()
+            .small()
+            .icon(IconName::Undo2)
+            .tooltip_with_action("Undo", &crate::shortcuts::UndoPlan, None)
+            .accessibility_label("Undo the last change of the plan")
+            .disabled(self.undo.is_empty())
+            .on_click(cx.listener(|this, _, _, cx| this.undo(cx)));
+        let count = count_of(plan.scenario());
+        let review = Button::new("review-changes")
+            .small()
+            .label(match count {
+                0 => "Review changes".into(),
+                count => format!("Review changes ({})", thousands(count as u64)),
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.review(window, cx)));
+        let settings = self.chart.update(cx, |chart, cx| {
+            chart.settings_button(false, true, cx).into_any_element()
+        });
+        let left = h_flex()
+            .gap_1()
+            .child(self.scenario_button(plan, cx))
+            .child(undo)
+            .children(self.warnings_button(cx));
+        let right = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .child(settings)
+            .child(self.levels_button(cx))
+            .child(self.columns_button(cx))
+            .child(self.settings_button(cx))
+            .child(page::more_button(plan, self.shell.clone(), cx))
+            .child(review);
+        Some(
+            h_flex()
+                .id("plan-tools")
+                .role(Role::Toolbar)
+                .aria_label("Plan")
+                .flex_shrink_0()
+                .flex_wrap()
+                .px_4()
+                .pb_2()
+                .gap_2()
+                .child(left)
+                .child(div().flex_1())
+                .child(right)
+                .test_support()
+                .into_any_element(),
+        )
+    }
+
+    /// Only when there is something to choose.
+    fn tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ready = TABS.into_iter().filter(|(_, is_ready)| *is_ready);
+        let names: Vec<&'static str> = ready.map(|(name, _)| name).collect();
+        if names.len() < 2 {
+            return None;
+        }
+        let on = names.iter().position(|name| *name == self.tab);
+        let (this, all) = (cx.weak_entity(), names.clone());
+        let open = move |at: usize, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                this.tab = all[at];
+                cx.notify();
+            });
+        };
+        let (scroll, page) = (&self.tab_scroll, cx.roles().page);
+        let names = names.into_iter();
+        Some(tab_row(
+            "Parts of the plan",
+            names,
+            on,
+            open,
+            scroll,
+            page,
+            cx,
+        ))
+    }
+
+    /// Which levels show, by the names of their work types.
+    fn levels_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let names = self.area.read(cx).names();
+        let mut levels: BTreeMap<i8, Vec<String>> = BTreeMap::new();
+        for (id, level) in names.map(|it| it.levels()).unwrap_or_default() {
+            let name = names.and_then(|it| Some(it.work_type(id)?.name.to_string()));
+            if let Some((level, name)) = i8::try_from(level).ok().zip(name) {
+                let all = levels.entry(level).or_default();
+                if !all.contains(&name) {
+                    all.push(name);
+                }
+            }
+        }
+        let levels = levels.into_iter().rev().map(|(level, mut all)| {
+            all.sort();
+            (level, all.join(", "))
+        });
+        let levels: Vec<(i8, String)> = levels.collect();
+        let (now, this) = (self.view.levels, cx.weak_entity());
+        let button = Button::new("plan-levels")
+            .ghost()
+            .small()
+            .dropdown_caret(true)
+            .label("Levels");
+        button.dropdown_menu(move |menu: PopupMenu, window, cx| {
+            let highest = levels.first().map(|it| it.0);
+            [("From", true), ("To", false)]
+                .into_iter()
+                .fold(menu, |menu, (label, is_highest)| {
+                    let (levels, this) = (levels.clone(), this.clone());
+                    menu.submenu(label, window, cx, move |menu, _, _| {
+                        levels.iter().fold(menu, |menu, (level, name)| {
+                            let (this, level) = (this.clone(), *level);
+                            let is_on = match is_highest {
+                                true => now.0.or(highest) == Some(level),
+                                false => now.1 == level,
+                            };
+                            let line = PopupMenuItem::new(name.clone()).checked(is_on);
+                            menu.item(line.on_click(move |_, _, cx| {
+                                let _ = this.update(cx, |this, cx| {
+                                    let (top, low) = &mut this.view.levels;
+                                    match is_highest {
+                                        true => {
+                                            *top = (Some(level) != highest).then_some(level);
+                                            *low = level.min(*low);
+                                        }
+                                        false => {
+                                            *low = level;
+                                            *top = top.map(|it| it.max(level));
+                                        }
+                                    }
+                                    this.view_changed(cx);
+                                });
+                            }))
+                        })
+                    })
+                })
+        })
+    }
+
+    fn columns_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let button = Button::new("plan-columns")
+            .ghost()
+            .small()
+            .icon(IconName::Plus)
+            .label("Add column");
+        let act: fn(&mut Self, bool, &mut Window, &mut Context<Self>) =
+            |this, is_open, window, cx| {
+                cx.notify();
+                if !is_open {
+                    this.adding_column = None;
+                    return;
+                }
+                let shown = this.view.timeline.columns.iter().map(|it| it.field.clone());
+                let first = ["summary", "issuetype"].map(String::from);
+                let without: Vec<String> = shown.chain(first).collect();
+                let offers = this.offers.clone();
+                let add: fn(&mut Self, String, &mut Window, &mut Context<Self>) =
+                    |this, field, _, cx| {
+                        this.adding_column = None;
+                        let columns = &mut this.view.timeline.columns;
+                        columns.push(Column { field, width: None });
+                        this.view_changed(cx);
+                    };
+                this.adding_column = Some(Adding::new(&*offers, &without, add, window, cx));
+            };
+        div()
+            .child(add_button(button, self.adding_column.as_ref(), act, cx))
+            .into_any_element()
+    }
+
+    /// What someone has to know about the sources.
+    fn notes(&self, cx: &mut Context<Self>) -> Vec<Note> {
+        let Some(opened) = &self.opened else {
+            return Vec::new();
+        };
+        let mut notes = Vec::new();
+        for (at, source) in opened.waits.iter().enumerate() {
+            let name = self.name_of(source);
+            let why = self.failed.iter().find(|(it, _)| it == source);
+            notes.push(Note {
+                text: match why {
+                    Some((_, why)) => format!("{name} isn't in the plan now. {why}").into(),
+                    None => format!("Waiting for Jira to answer {name}").into(),
+                },
+                detail: match why {
+                    Some(_) => SharedString::default(),
+                    None => "Its work shows up here by itself".into(),
+                },
+                is_problem: why.is_some(),
+                button: why.map(|_| {
+                    let button = Button::new(("ask-again", at)).link().xsmall();
+                    button
+                        .label("Try again")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ask_again(cx);
+                        }))
+                }),
+            });
+        }
+        for (at, source) in opened.gone.iter().enumerate() {
+            let name = self.name_of(source);
+            let gone = source.clone();
+            let remove = Button::new(("remove-source", at))
+                .link()
+                .xsmall()
+                .label("Remove from the plan");
+            notes.push(Note {
+                text: format!("{name} is gone, or you can't see it any more").into(),
+                detail: SharedString::default(),
+                is_problem: true,
+                button: Some(remove.on_click(cx.listener(move |this, _, _, cx| {
+                    let gone = gone.clone();
+                    this.set(move |plan| plan.sources.retain(|it| *it != gone), cx);
+                }))),
+            });
+        }
+        notes
+    }
+
+    /// Instead of the rows.
+    fn empty(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (title, text): (_, SharedString) = match (&self.trouble, &self.opened) {
+            (Some(why), _) => ("This plan can't be shown", why.clone()),
+            (None, None) => return Some(div().into_any_element()),
+            (None, Some(opened)) if !opened.items.is_empty() => return None,
+            (None, Some(opened)) if !opened.waits.is_empty() => match self.failed.is_empty() {
+                true => ("Waiting for Jira", "This takes a moment.".into()),
+                false => (
+                    "Jira didn't answer",
+                    "What it said is above. The work shows up here when it does.".into(),
+                ),
+            },
+            (None, Some(_)) => (
+                "No work in this plan",
+                "Its boards, spaces and filters have no work, or its rules leave it all out."
+                    .into(),
+            ),
+        };
+        let settings = Button::new("open-plan-settings").label("Plan settings");
+        let settings =
+            settings.on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)));
+        let header = EmptyHeader::new()
+            .title(EmptyTitle::new().child(title))
+            .description(EmptyDescription::new().child(text.clone()));
+        let empty = Empty::new().header(header);
+        let empty = empty.when(self.plan.is_some(), |empty| {
+            let buttons = h_flex().justify_center().child(settings);
+            empty.content(EmptyContent::new().child(buttons))
+        });
+        let empty = div()
+            .id("nothing")
+            .role(Role::Status)
+            .aria_label(title)
+            .aria_description(text)
+            .size_full()
+            .child(empty);
+        Some(empty.test_support().into_any_element())
+    }
+}
+
+/// The least room for the rows and bars. With less than that, the card is in their place.
+const BESIDE: Pixels = px(500.);
+const BY_RANK: &str = "Sort by rank to change the order";
+
+impl Render for PlanScreen {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_stale || self.area.read(cx).version() != self.version {
+            cx.defer_in(window, |this, _, cx| {
+                // Something else can have read it by now.
+                if this.is_stale || this.area.read(cx).version() != this.version {
+                    this.read(cx);
+                }
+            });
+        }
+        let content = match self.empty(cx) {
+            Some(nothing) => nothing,
+            None => self.chart.clone().into_any_element(),
+        };
+        let notes = notes_below(self.notes(cx), cx);
+        let card = self.card.as_ref().map(|(card, _)| card.clone());
+        let sidebar = self.shell.upgrade();
+        let sidebar = sidebar.map_or(px(0.), |shell| shell.read(cx).sidebar_width(cx));
+        let left = window.viewport_size().width - sidebar - card::WIDTH;
+        let covers = card.is_some() && left < BESIDE;
+        v_flex()
+            .id("plan")
+            .aria_label("Plan")
+            .size_full()
+            .bg(cx.roles().page)
+            .children(self.tabs(cx))
+            .children(self.toolbar(cx))
+            .children(notes)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_start()
+                    .when(!covers, |it| {
+                        it.child(div().flex_1().min_w_0().h_full().child(content))
+                    })
+                    .children(card.map(|card| {
+                        div()
+                            .h_full()
+                            .map(|it| match covers {
+                                true => it.w_full(),
+                                false => it.flex_shrink_0().w(card::WIDTH),
+                            })
+                            .child(card)
+                    })),
+            )
+            .test_support()
+    }
+}
+
+// What the main window does with a plan.
+
+/// What a plan does more with a work item. The palette and the menus show these too.
+pub(crate) const REMOVE: &str = "Remove from plan";
+const OPEN_OUTSIDE: &str = "Open outside the plan";
+/// Those of every work item that a plan can keep.
+const IN_A_PLAN: [&str; 9] = [
+    crate::panel::menu::STATUS,
+    crate::panel::menu::EDIT_FIELDS,
+    crate::panel::menu::ASSIGN,
+    crate::panel::menu::TO_ME,
+    crate::panel::menu::LINK,
+    crate::panel::menu::CREATE_CHILD,
+    crate::panel::menu::TO_TOP,
+    crate::panel::menu::TO_BOTTOM,
+    crate::panel::menu::PARENT,
+];
+
+/// The entries that only a plan has.
+fn own_entries() -> Vec<Entry> {
+    vec![
+        Entry {
+            name: "Change estimate",
+            group: Group::Change,
+            icon: IconName::Hash,
+            key: None,
+            shown: |_, may| may.edit,
+            run: |shell, item, window, cx| shell.open_estimate(item, window, cx),
+            several: None,
+        },
+        Entry {
+            name: "Change team",
+            group: Group::Change,
+            icon: IconName::Users,
+            key: None,
+            shown: |_, may| may.edit,
+            run: |shell, item, window, cx| shell.choose_team(vec![item], window, cx),
+            several: Some(Shell::choose_team),
+        },
+        Entry {
+            name: REMOVE,
+            group: Group::Whole,
+            icon: IconName::CircleMinus,
+            key: None,
+            shown: |_, _| true,
+            run: |shell, item, _, cx| shell.leave_out(vec![item], cx),
+            several: Some(|shell, items, _, cx| shell.leave_out(items, cx)),
+        },
+        Entry {
+            name: OPEN_OUTSIDE,
+            group: Group::Whole,
+            icon: IconName::PanelRight,
+            key: None,
+            shown: |_, _| true,
+            run: Shell::open_outside,
+            several: None,
+        },
+    ]
+}
+
+impl Shell {
+    /// Whether what someone changes now goes into a plan.
+    pub(crate) fn in_plan(&self) -> bool {
+        self.copy.over.borrow().is_some()
+    }
+
+    /// The id of that plan.
+    pub(crate) fn plan_now(&self) -> Option<String> {
+        Some(self.copy.over.borrow().as_ref()?.plan.clone())
+    }
+
+    /// Lays the open plan over the work items, or takes away what lay there.
+    pub(crate) fn follow_plan(&mut self, cx: &mut Context<Self>) {
+        let has_panel = self.panel.read(cx).item().is_some();
+        let top = self.screens.plan().filter(|_| !has_panel);
+        if top.is_none() {
+            *self.copy.over.borrow_mut() = None;
+            self.board_area.update(cx, |area, _| area.lay_over(None));
+        }
+        for plan in self.screens.plans() {
+            let is_top = top.as_ref() == Some(&plan);
+            plan.update(cx, |plan, cx| plan.is_on_top(is_top, cx));
+        }
+    }
+
+    /// Does something that is meant for Jira, also when a plan is on the screen by now.
+    pub(crate) fn outside_plan<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut Self, &mut Context<Self>) -> R,
+    ) -> R {
+        if !self.in_plan() {
+            return act(self, cx);
+        }
+        *self.copy.over.borrow_mut() = None;
+        self.board_area.update(cx, |area, _| area.lay_over(None));
+        let done = act(self, cx);
+        self.follow_plan(cx);
+        done
+    }
+
+    /// Saves a change where someone made it: in this plan, or in Jira. By now another screen can
+    /// be open.
+    pub(crate) fn edit_in(
+        &mut self,
+        plan: Option<&str>,
+        item: u64,
+        change: Change,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(plan) = plan else {
+            self.outside_plan(cx, |shell, cx| shell.edit(item, change, cx));
+            return;
+        };
+        let (item, after) = (self.id_now(item), Vec::new());
+        let step = Step {
+            item,
+            change,
+            after,
+        };
+        if let Err(why) = self.steps_to(plan, vec![step], cx) {
+            self.say_not_saved(why, cx);
+        }
+    }
+
+    /// Puts changes in the open plan instead of saving them as edits.
+    pub(crate) fn put_in_plan(
+        &mut self,
+        steps: Vec<Step>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let plan = self.plan_now().ok_or(CLOSING)?;
+        self.steps_to(&plan, steps, cx)
+    }
+
+    /// The same for a plan that doesn't have to be open.
+    pub(crate) fn change_plan(
+        &mut self,
+        id: &str,
+        change: PlanChange,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut views = self.screens.plans().into_iter();
+        if let Some(plan) = views.find(|it| it.read(cx).id() == id) {
+            let done = plan.update(cx, |plan, cx| plan.try_change(change, cx));
+            cx.notify();
+            return done;
+        }
+        let mut store = self.copy.store.borrow_mut();
+        let store = store.as_mut().ok_or(CLOSING)?;
+        change_stored(store, id, |plan| put(plan, change)).map(|_| ())
+    }
+
+    /// The same for steps only.
+    pub(crate) fn steps_to(
+        &mut self,
+        plan: &str,
+        steps: Vec<Step>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let teams = Vec::new();
+        self.change_plan(plan, PlanChange { steps, teams }, cx)
+    }
+
+    /// Opens the card of a work item, when a plan is open that has it.
+    pub(crate) fn open_card(
+        &mut self,
+        item: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.in_plan() {
+            return false;
+        }
+        let Some(plan) = self.screens.plan() else {
+            return false;
+        };
+        let has_it = |it: &Arc<Opened>| it.items.contains(&item);
+        if !plan.read(cx).opened().is_some_and(has_it) {
+            return false;
+        }
+        plan.update(cx, |plan, cx| plan.open_card(item, false, window, cx));
+        true
+    }
+
+    fn open_estimate(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(plan) = self.screens.plan() {
+            plan.update(cx, |plan, cx| plan.open_card(item, true, window, cx));
+        }
+    }
+
+    /// Shows a work item as everywhere else. From there, changes go to Jira.
+    pub(crate) fn open_outside(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_in_panel(item, window, cx);
+    }
+
+    /// The entries of a menu that a plan can keep, with its own.
+    pub(crate) fn entries_in_plan(&self, mut all: Vec<Entry>, cx: &App) -> Vec<Entry> {
+        all.retain(|entry| IN_A_PLAN.contains(&entry.name));
+        let mut own = own_entries();
+        own.retain(|it| it.name != "Change team" || !self.teams_to_choose(cx).is_empty());
+        let at = all.iter().position(|it| it.group != Group::Change);
+        let of_change = own.extract_if(.., |it| it.group == Group::Change);
+        let of_change: Vec<Entry> = of_change.collect();
+        let at = at.unwrap_or(all.len());
+        all.splice(at..at, of_change);
+        all.extend(own);
+        all
+    }
+
+    /// The teams that only the plan has. The others are in a field of the work item.
+    fn teams_to_choose(&self, cx: &App) -> Vec<(String, String)> {
+        let plan = self.screens.plan();
+        let plan = plan.as_ref().and_then(|it| it.read(cx).plan.as_ref());
+        let teams = plan.into_iter().flat_map(|plan| &plan.teams);
+        let own = teams.filter(|team| team.id.starts_with("plan:"));
+        own.map(|team| (team.id.clone(), team.name.clone()))
+            .collect()
+    }
+
+    pub(crate) fn choose_team(
+        &mut self,
+        items: Vec<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (teams, plan) = (self.teams_to_choose(cx), self.screens.plan());
+        let Some(plan) = plan.map(|it| it.downgrade()) else {
+            return;
+        };
+        let menu = PopupMenu::build(window, cx, |menu, _, _| {
+            let menu = menu.accessibility_label("Change team");
+            let teams = teams.into_iter().map(|(id, name)| (Some(id), name));
+            let all = teams.chain([(None, "No team of this plan".into())]);
+            all.fold(menu, |menu, (id, name)| {
+                let (plan, items) = (plan.clone(), items.clone());
+                let line = PopupMenuItem::new(name);
+                menu.item(line.on_click(move |_, _, cx| {
+                    let teams = items.iter().map(|it| (*it, id.clone())).collect();
+                    let change = PlanChange {
+                        steps: Vec::new(),
+                        teams,
+                    };
+                    let _ = plan.update(cx, |plan, cx| plan.change(change, cx));
+                }))
+            })
+        });
+        self.float_menu(menu, window, cx);
+    }
+
+    /// Takes work out of the plan. It stays in Jira. New work of the scenario goes for good.
+    fn leave_out(&mut self, items: Vec<u64>, cx: &mut Context<Self>) {
+        let Some(plan) = self.screens.plan() else {
+            return;
+        };
+        let act = move |plan: &mut Plan| {
+            let at = plan.open.min(plan.scenarios.len().saturating_sub(1));
+            if let Some(scenario) = plan.scenarios.get_mut(at) {
+                let steps = scenario.steps.iter().enumerate();
+                let made = steps.filter(|(_, step)| {
+                    matches!(step.change, Change::Create(_)) && items.contains(&step.item)
+                });
+                let made: Vec<usize> = made.map(|it| it.0).collect();
+                let gone: Vec<u64> = made.iter().map(|at| scenario.steps[*at].item).collect();
+                scenario.remove(&made);
+                let left = items.iter().filter(|it| !gone.contains(it));
+                plan.leave_out.items.extend(left);
+            }
+            Ok(())
+        };
+        let done = plan.update(cx, |plan, cx| {
+            let done = plan.write(act, cx);
+            plan.close_card(cx);
+            done
+        });
+        if let Err(why) = done {
+            self.say(why, cx);
+        }
+    }
+
+    pub(crate) fn undo_in_plan(&mut self, cx: &mut Context<Self>) {
+        if self.in_plan()
+            && let Some(plan) = self.screens.plan()
+        {
+            plan.update(cx, |plan, cx| plan.undo(cx));
+        }
+    }
+
+    /// Says that a plan can't hold something. `true` when a plan is open.
+    pub(crate) fn refuses_in_plan(&self, cx: &mut Context<Self>) -> bool {
+        let is_in = self.in_plan();
+        if is_in {
+            self.say(NOT_IN_A_PLAN.into(), cx);
+        }
+        is_in
+    }
+
+    pub(crate) fn plan_title(&self, cx: &App) -> Option<SharedString> {
+        self.screens.plan()?.read(cx).name()
+    }
+
+    /// Whether there is a plan with this id that can be opened.
+    pub(crate) fn has_plan(&self, id: &str) -> bool {
+        let is_open = |plan: &Plan| plan.state == PlanState::Active;
+        let mut all = stored(&self.copy).into_iter();
+        all.any(|(it, plan)| it == id && plan.is_ok_and(|it| is_open(&it)))
+    }
+
+    pub(crate) fn open_plan(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.go(Screen::Plan { id: id.into() }, window, cx);
+    }
+
+    /// Closes what is open above the screen.
+    pub(crate) fn close_asking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_floating(window, cx);
+        // The form of a move is always for Jira, and can come when the plan is open already.
+        if self.editing.has_form {
+            return;
+        }
+        // One of those can be what brought someone here, and it is busy.
+        window.defer(cx, |window, cx| window.close_all_dialogs(cx));
+    }
+}

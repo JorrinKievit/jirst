@@ -26,6 +26,7 @@ use gpui_kit::{
         h_flex,
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         table::{Column, ColumnFixed, DataTable, TableDelegate, TableEvent, TableState},
+        tooltip::Tooltip,
     },
     div, point,
     prelude::*,
@@ -56,6 +57,7 @@ use crate::{
     editor::clipboard,
     fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, Left, can_edit, value_of},
     panel::rich_text::Around,
+    plan::Marks,
     releases::done,
     shell::{LocalCopy, Shell, thousands},
     shortcuts::{CloseRow, ColumnMenu, CopyRows, EditCell, OpenTreeRow, TREE, TickAll, TickRow},
@@ -173,6 +175,8 @@ pub(super) struct Rows {
     pub(super) editing: Option<InCell>,
     pub(super) is_old: bool,
     help: Rc<Help>,
+    /// What a plan changed.
+    pub(super) marks: Option<Rc<Marks>>,
     /// The row and column that the keyboard is at.
     pub(super) chosen: Option<(usize, usize)>,
     /// Where that cell was drawn.
@@ -180,6 +184,8 @@ pub(super) struct Rows {
 }
 
 pub struct WorkTable {
+    /// The plan that this is the table of. Changes go there.
+    pub plan: Option<String>,
     name: SharedString,
     shell: WeakEntity<Shell>,
     area: Entity<BoardArea>,
@@ -253,6 +259,16 @@ impl Rows {
                 ("summary", None) => Some("This work item is gone".into()),
                 _ => Some(String::new()),
             },
+        }
+    }
+
+    /// What a plan changed in a cell.
+    fn mark(&self, row: usize, column: usize) -> Option<SharedString> {
+        let (marks, field) = self.marks.as_ref().zip(self.field(column))?;
+        let id = self.id_at(row)?;
+        match &*field.id {
+            WORK => marks.on_work(id),
+            field => marks.on_cell(id, field),
         }
     }
 
@@ -509,8 +525,15 @@ impl TableDelegate for Rows {
         let is_muted = self.is_old || self.lines[row].is_muted();
         let chosen_at = self.chosen_at.clone();
         let is_chosen = self.chosen == Some((row, column));
+        let mark = self.mark(row, column).zip(self.marks.as_ref());
+        let mark = mark.map(|(text, marks)| (text, marks.corner(cx)));
         div()
             .id("cell")
+            .when_some(mark, |it, (text, corner)| {
+                it.relative()
+                    .child(corner)
+                    .tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+            })
             .flex()
             .items_center()
             .size_full()
@@ -548,7 +571,12 @@ impl TableDelegate for Rows {
     }
 
     fn cell_label(&self, row: usize, column: usize, cx: &App) -> Option<SharedString> {
-        self.words(row, column, cx).map(Into::into)
+        let words = self.words(row, column, cx)?;
+        let mark = self.mark(row, column);
+        Some(
+            mark.map_or(words.clone(), |mark| format!("{words}. {mark}"))
+                .into(),
+        )
     }
 
     fn visible_rows_changed(
@@ -719,6 +747,7 @@ impl WorkTable {
             editing: None,
             is_old: false,
             help: Rc::new(Help::for_texts(&copy)),
+            marks: None,
             chosen: None,
             chosen_at: Rc::default(),
         };
@@ -732,6 +761,7 @@ impl WorkTable {
         });
         let listening = cx.subscribe_in(&state, window, Self::on_event);
         WorkTable {
+            plan: None,
             name: name.into(),
             shell,
             area,
@@ -930,6 +960,11 @@ impl WorkTable {
     /// with the headers.
     pub fn set_sorts(&mut self, sorts: Vec<(String, bool)>, is_own: bool, cx: &mut Context<Self>) {
         self.change(|rows| (rows.sorts, rows.is_own_order) = (sorts, is_own), cx);
+    }
+
+    /// Shows what a plan changed, and the place of each row.
+    pub fn set_marks(&mut self, marks: Rc<Marks>, cx: &mut Context<Self>) {
+        self.change(|rows| rows.marks = Some(marks), cx);
     }
 
     /// Marks the rows as those of an earlier answer.
@@ -1305,9 +1340,28 @@ impl WorkTable {
             let kept = rows.kept.get(id);
             kept.is_none_or(|it| it.version != version)
         };
-        let missing = wanted.iter().filter(is_missing);
+        let missing: Vec<u64> = wanted.iter().filter(is_missing).copied().collect();
+        // What a plan changed isn't like that in the local copy.
+        let over = self.copy.over.borrow();
+        let opened = over.as_ref().and_then(|it| it.opened.clone());
+        drop(over);
+        let ours = missing
+            .iter()
+            .filter_map(|id| opened.as_ref()?.changed(*id));
+        let ours: Vec<WorkItem> = ours.cloned().collect();
+        let is_ours = |id: &&u64| ours.iter().any(|it| it.id == **id);
+        let missing = missing.iter().filter(|id| !is_ours(id));
         let keys = missing.filter_map(|id| Some(index.item(*id)?.key.to_string()));
         let keys: Vec<String> = keys.collect();
+        if !ours.is_empty() {
+            let keep = |rows: &mut Rows| {
+                for item in ours {
+                    let item = Arc::new(item);
+                    rows.kept.insert(item.id, Kept { item, version });
+                }
+            };
+            self.change(keep, cx);
+        }
         if keys.is_empty() {
             return;
         }
@@ -1455,10 +1509,12 @@ impl WorkTable {
     }
 
     fn save(&self, item: u64, change: jirst_core::edits::Change, cx: &mut Context<Self>) {
-        let shell = self.shell.clone();
+        let (shell, plan) = (self.shell.clone(), self.plan.clone());
         // What it changes comes back here.
         cx.defer(move |cx| {
-            let _ = shell.update(cx, |shell, cx| shell.edit(item, change, cx));
+            let _ = shell.update(cx, |shell, cx| {
+                shell.edit_in(plan.as_deref(), item, change, cx);
+            });
         });
     }
 

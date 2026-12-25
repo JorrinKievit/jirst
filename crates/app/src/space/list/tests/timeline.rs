@@ -10,15 +10,15 @@ use jirst_core::{
 use super::*;
 use crate::{board::tests::settings, theme::ActiveRoles, timeline::Timeline};
 
-const START: &str = "customfield_2";
-const COLOUR: &str = "customfield_3";
-const SPRINT: &str = "customfield_4";
+pub(crate) const START: &str = "customfield_2";
+pub(crate) const COLOUR: &str = "customfield_3";
+pub(crate) const SPRINT: &str = "customfield_4";
 
-fn day(by: i64) -> NaiveDate {
+pub(crate) fn day(by: i64) -> NaiveDate {
     Utc::now().date_naive() + TimeDelta::days(by)
 }
 
-fn dates(start: i64, end: i64, more: Value) -> Value {
+pub(crate) fn dates(start: i64, end: i64, more: Value) -> Value {
     let mut all = json!({START: day(start).to_string(), "duedate": day(end).to_string()});
     for (field, value) in more.as_object().unwrap() {
         all[field] = value.clone();
@@ -28,7 +28,7 @@ fn dates(start: i64, end: i64, more: Value) -> Value {
 
 /// Epic 1 with stories 2 and 3, of which 2 has sub-task 5. Story 4 has no parent, and epic 6 no
 /// dates.
-fn plan() -> Vec<WorkItem> {
+pub(crate) fn plan() -> Vec<WorkItem> {
     let kind = json!({"id": EPIC, "name": "Epic"});
     let epic = json!({"summary": "VAT on quotes", "issuetype": kind, COLOUR: "dark_green"});
     let kim = json!({"accountId": "kim", "displayName": "Kim"});
@@ -47,7 +47,7 @@ fn plan() -> Vec<WorkItem> {
     ]
 }
 
-fn start_field() -> Reference {
+pub(crate) fn start_field() -> Reference {
     field_of(
         START,
         "Start date",
@@ -55,7 +55,7 @@ fn start_field() -> Reference {
     )
 }
 
-fn field_of(id: &str, name: &str, custom: &str) -> Reference {
+pub(crate) fn field_of(id: &str, name: &str, custom: &str) -> Reference {
     Reference {
         kind: RefKind::Field,
         id: id.into(),
@@ -65,6 +65,18 @@ fn field_of(id: &str, name: &str, custom: &str) -> Reference {
 }
 
 fn begin_with<'a>(
+    cx: &'a mut TestAppContext,
+    settings: BoardSettings,
+    items: Vec<WorkItem>,
+    prepare: impl FnOnce(&mut Store) + 'static,
+) -> TestApp<'a> {
+    let mut app = with_dates(cx, settings, items, prepare);
+    open(&mut app, timeline());
+    app
+}
+
+/// The same without opening it.
+pub(crate) fn with_dates<'a>(
     cx: &'a mut TestAppContext,
     settings: BoardSettings,
     items: Vec<WorkItem>,
@@ -103,7 +115,6 @@ fn begin_with<'a>(
     app.cx
         .simulate_window_resize(app.handle, size(px(2000.), px(900.)));
     app.settle();
-    open(&mut app, timeline());
     app
 }
 
@@ -129,7 +140,7 @@ fn seen(app: &mut TestApp) -> (NaiveDate, f64) {
     app.cx.read(|cx| chart.read(cx).seen())
 }
 
-fn bounds(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>) -> Bounds<Pixels> {
+pub(crate) fn bounds(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>) -> Bounds<Pixels> {
     let id = id.into();
     app.window(|window, _| window.find(id).bounds())
 }
@@ -155,7 +166,7 @@ fn up(app: &mut TestApp, at: Point<Pixels>) {
 }
 
 /// Drags something this many pixels to the right.
-fn pull(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>, by: f32) {
+pub(crate) fn pull(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>, by: f32) {
     let from = bounds(app, id).center();
     down(app, from);
     to(app, from + point(px(by / 2.), px(0.)));
@@ -164,7 +175,7 @@ fn pull(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>, by: f32) {
 }
 
 /// The last message.
-fn said(app: &mut TestApp) -> String {
+pub(crate) fn said(app: &mut TestApp) -> String {
     with(app, |shell, _, _| shell.last_said())
 }
 

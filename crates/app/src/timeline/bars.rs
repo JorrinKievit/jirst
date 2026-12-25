@@ -60,6 +60,11 @@ pub(super) fn long_day(day: NaiveDate, today: NaiveDate) -> String {
     day.format(format).to_string()
 }
 
+fn warning_icon(cx: &App) -> Icon {
+    let icon = Icon::new(IconName::TriangleAlert).xsmall();
+    icon.flex_shrink_0().text_color(cx.roles().warning)
+}
+
 /// How many of the children of a work item are done, and how many there are.
 pub fn progress(item: u64, index: &Index, names: &Names) -> (usize, usize) {
     done_of(index.children(item), index, names)
@@ -172,7 +177,24 @@ impl Timeline {
             words.push(format!("{done} of {all} done"));
         }
         words.extend(self.link_words(row, cx));
+        words.extend(
+            self.marks_on(item.id)
+                .into_iter()
+                .flatten()
+                .map(String::from),
+        );
         words.join(", ")
+    }
+
+    /// What a plan changed about a bar, and what is wrong with it.
+    fn marks_on(&self, item: u64) -> [Option<SharedString>; 2] {
+        let Some(marks) = &self.data.marks else {
+            return [None, None];
+        };
+        [
+            marks.on_bar(item, &self.data.dated_by),
+            marks.wrong.get(&item).cloned(),
+        ]
     }
 
     /// Everything beside the rows: the days behind it, then a line for each row in view.
@@ -522,7 +544,15 @@ impl Timeline {
         let about = [&*title, &*dates, &*who]
             .into_iter()
             .filter(|it| !it.is_empty());
-        let about = about.collect::<Vec<_>>().join("\n");
+        let mut about = about.collect::<Vec<_>>().join("\n");
+        let [changed, wrong] = self.marks_on(item);
+        for line in [&changed, &wrong].into_iter().flatten() {
+            about += &format!("\n{line}");
+        }
+        let corner = changed.and(self.data.marks.as_ref());
+        let corner = corner.map(|marks| marks.corner(cx));
+        // Beside the bar, where it has room.
+        let wrong = wrong.map(|_| warning_icon(cx));
         // It would come up above the menu of this bar.
         let shell = self.shell.upgrade();
         let has_menu = shell.is_some_and(|shell| shell.read(cx).has_floating());
@@ -557,6 +587,17 @@ impl Timeline {
             .when(span.open_end, |it| it.child(fade(false)))
             .when(room > 40., |it| it.child(inside))
             .children(edges.into_iter().flatten())
+            .children(corner)
+            .children(wrong.map(|icon| {
+                let icon = div()
+                    .absolute()
+                    .left(px(width + 4.))
+                    .top(px(4.))
+                    // The lines behind it don't run through it.
+                    .bg(behind)
+                    .child(icon);
+                icon.into_any_element()
+            }))
             .test_support()
             .into_any_element()
     }
@@ -585,8 +626,22 @@ impl Timeline {
         // The lines behind it don't run through its name.
         let name = div().min_w_0().px_1().bg(self.behind_row(row, cx));
         let name = name.child(crate::ui::name("mark", title.clone()));
+        let [changed, wrong] = self.marks_on(item);
+        let mut lines = vec![title.to_string()];
+        lines.extend(
+            [&changed, &wrong]
+                .into_iter()
+                .flatten()
+                .map(|it| it.to_string()),
+        );
+        let corner = changed.and(self.data.marks.as_ref());
+        let corner = corner.map(|marks| marks.beside_dot(cx));
+        let about = lines.join("\n");
         h_flex()
             .id(("bar", row))
+            .when(lines.len() > 1, |it| {
+                it.tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
+            })
             .aria_label(title.clone())
             .absolute()
             .left(px(middle - DOT / 2.))
@@ -597,7 +652,8 @@ impl Timeline {
             .when(can_change, |it| it.cursor_grab())
             .on_mouse_down(MouseButton::Left, self.on_take(row, item, Grip::Whole, cx))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(dot)
+            .child(dot.relative().children(corner))
+            .children(wrong.map(|_| warning_icon(cx)))
             .child(name)
             .test_support()
             .into_any_element()

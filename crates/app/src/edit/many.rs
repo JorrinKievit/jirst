@@ -62,7 +62,7 @@ pub fn work_items(count: usize) -> String {
 }
 
 /// A dialog for several work items. `is_changed` says whether closing it loses something.
-pub(super) fn show_dialog<V: Render>(
+pub(crate) fn show_dialog<V: Render>(
     title: impl Into<SharedString>,
     lose: &'static str,
     view: &Entity<V>,
@@ -122,7 +122,7 @@ pub(super) fn show_wide_dialog<V: Render>(
 }
 
 /// The buttons at the bottom of such a dialog.
-pub(super) fn buttons(send: Button) -> AnyElement {
+pub(crate) fn buttons(send: Button) -> AnyElement {
     let cancel = Button::new("cancel")
         .label("Cancel")
         .on_click(|_, window, cx| window.close_dialog(cx));
@@ -154,6 +154,9 @@ pub(super) type ActOnAll = fn(&mut Shell, Vec<u64>, &mut Window, &mut Context<Sh
 impl Shell {
     /// Those that are here, as people see them.
     pub(super) fn items(&self, ids: &[u64], cx: &App) -> Vec<WorkItem> {
+        if self.in_plan() {
+            return ids.iter().filter_map(|id| self.item(*id)).collect();
+        }
         let index = self.board_area.read(cx).index();
         let item = |id: &u64| {
             // The index knows the key, so each is read once.
@@ -210,6 +213,9 @@ impl Shell {
         if steps.is_empty() {
             return Ok(());
         }
+        if self.in_plan() {
+            return self.put_in_plan(steps, cx);
+        }
         let start = Instant::now();
         // Everything with this time is one change to the person who made it.
         let now = Utc::now();
@@ -233,6 +239,30 @@ impl Shell {
         self.refresh_status(cx);
         self.offer_common_parent(&changes, cx);
         self.board_area.update(cx, |area, _| area.time_since(start));
+        Ok(())
+    }
+
+    /// Makes pending edits of the chosen steps of a scenario, which leave the plan. `items` are the
+    /// ones they are about.
+    pub(crate) fn save_scenario(
+        &mut self,
+        plan: &str,
+        scenario: usize,
+        steps: &[usize],
+        items: &[u64],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let now = Utc::now();
+        let saved = match self.copy.store.borrow_mut().as_mut() {
+            Some(store) => store
+                .save_scenario(plan, scenario, steps, now)
+                .map_err(|error| error.to_string()),
+            None => Err("Jirst is closing".into()),
+        };
+        saved?;
+        self.show_edited(items, &[], cx);
+        self.start_batch(now);
+        self.refresh_status(cx);
         Ok(())
     }
 
@@ -328,7 +358,7 @@ impl Shell {
                 }
                 continue;
             }
-            if way.has_form {
+            if way.has_form && !self.in_plan() {
                 asks.insert(item);
                 self.ask_later(item, way, place.filter(|_| ranked.contains(&item)));
                 continue;
@@ -458,10 +488,12 @@ impl Shell {
             // The answers can open a form.
             drop::let_go(&this, &ids, cx).await;
             let _ = this.update(cx, |shell, cx| {
-                let answers = answers
-                    .into_iter()
-                    .map(|(item, answer)| (item, answer.map(|all| shell.with_way_back(item, all))));
-                let answers = answers.collect();
+                let answers = shell.outside_plan(cx, |shell, _| {
+                    let answers = answers.into_iter().map(|(item, answer)| {
+                        (item, answer.map(|all| shell.with_way_back(item, all)))
+                    });
+                    answers.collect()
+                });
                 let area = shell.board_area.clone();
                 area.update(cx, |area, cx| area.know_moves(answers, cx));
             });
@@ -475,6 +507,7 @@ impl Shell {
         items: Vec<u64>,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Task<Vec<Answered>> {
+        let in_plan = self.in_plan();
         cx.spawn(async move |this, cx| {
             let mut answers = Vec::new();
             let mut is_offline = false;
@@ -482,7 +515,10 @@ impl Shell {
                 let asking = match is_offline {
                     true => None,
                     false => this
-                        .update(cx, |shell, cx| shell.ask_transitions(item, cx))
+                        .update(cx, |shell, cx| match in_plan {
+                            true => shell.ask_transitions(item, cx),
+                            false => shell.outside_plan(cx, |it, cx| it.ask_transitions(item, cx)),
+                        })
                         .ok(),
                 };
                 let answer = match asking {
@@ -719,6 +755,9 @@ impl Shell {
 
     /// Starts watching, or stops when all of these are watched already.
     pub(crate) fn toggle_watch(&mut self, items: Vec<u64>, cx: &mut Context<Self>) {
+        if self.refuses_in_plan(cx) {
+            return;
+        }
         if !self.site_has(jirst_core::store::Store::has_watchers) {
             return self.say("Watching is turned off on this site".into(), cx);
         }
@@ -799,6 +838,9 @@ impl Shell {
             ("several-comment", "Comment", Shell::comment_on),
             ("several-more", "More actions", Shell::open_menu_of_several),
         ];
+        // A plan keeps no comments.
+        let all = all.into_iter();
+        let all = all.filter(|(id, ..)| !self.in_plan() || *id != "several-comment");
         let actions = all.map(|(id, label, act)| {
             let drawn = Rc::new(Cell::new(Bounds::default()));
             let button = drawn.clone();
@@ -847,7 +889,7 @@ impl Shell {
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(text),
             )
-            .children(actions)
+            .children(actions.collect::<Vec<_>>())
             .child(div().flex_1())
             .child(clear);
         Some(bar.into_any_element())

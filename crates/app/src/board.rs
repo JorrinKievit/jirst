@@ -400,6 +400,8 @@ pub struct BoardArea {
     account_id: String,
     /// `None` until it is read.
     index: Option<Index>,
+    /// The same with the changes of a plan, while that is what someone looks at.
+    over: Option<Arc<Index>>,
     /// Goes up when the index or the names have something new.
     version: u64,
     names: Option<Names>,
@@ -541,6 +543,7 @@ impl BoardArea {
             site: session.credentials.site.clone(),
             account_id: session.account.account_id.clone(),
             index: None,
+            over: None,
             version: 0,
             names: None,
             words: JqlWords::default(),
@@ -801,9 +804,19 @@ impl BoardArea {
         true
     }
 
-    /// The facts of all work items. `None` until they are read.
+    /// The facts of all work items. `None` until they are read. In a plan they have its changes.
     pub fn index(&self) -> Option<&Index> {
+        self.over.as_deref().or(self.index.as_ref())
+    }
+
+    /// The same without the changes of a plan.
+    pub fn index_outside_plans(&self) -> Option<&Index> {
         self.index.as_ref()
+    }
+
+    /// Lays the work items of a plan over the others, or takes them away.
+    pub fn lay_over(&mut self, over: Option<Arc<Index>>) {
+        self.over = over;
     }
 
     /// What the site calls things. `None` until the first refresh.
@@ -1125,7 +1138,7 @@ impl BoardArea {
         // A list can be open without a board.
         let field = field.or_else(|| self.names.as_ref()?.rank_field());
         let changes = field
-            .zip(self.index.as_ref())
+            .zip(self.index())
             .and_then(|(field, index)| rank::changes(field, items, place, index));
         changes.unwrap_or_default()
     }

@@ -38,6 +38,7 @@ use jirst_core::{
     avatars::address_of,
     backlog::SidePanel,
     model::{RefKind, Reference},
+    plan::Opened,
     session::Session,
     site_changes::Unfinished,
     store::{Store, StoreError},
@@ -64,7 +65,8 @@ use crate::{
         NextColumn, NextPage, OpenCard, OpenRow, PasteFiles, PreviousCard, PreviousColumn,
         PreviousPage, RowDown, RowUp, SIDEBAR, SelectNext, SelectPrevious, ShowFilters,
         ShowPalette, ShowShortcuts, ShowToday, StarBoard, Today, ToggleEpics, ToggleSidebar,
-        ToggleVersions, ToggleWatch, ZoomMonths, ZoomPeriod, ZoomQuarters, ZoomWeeks, ZoomYears,
+        ToggleVersions, ToggleWatch, UndoPlan, ZoomMonths, ZoomPeriod, ZoomQuarters, ZoomWeeks,
+        ZoomYears,
     },
     theme::{ActiveRoles, Appearance, ring, seen, unseen},
     timeline::Timeline,
@@ -100,7 +102,17 @@ pub struct LocalCopy {
     pub store: Rc<RefCell<Option<Store>>>,
     /// Filters that get a star or lose it, until Jira has that.
     pub starring: Rc<RefCell<HashMap<String, bool>>>,
+    /// The plan that someone looks at.
+    pub over: Rc<RefCell<Option<Over>>>,
     reader: Reader,
+}
+
+/// A plan that lies over the work items. What someone changes goes into it, and not to Jira.
+pub struct Over {
+    /// The id of the plan.
+    pub plan: String,
+    /// `None` until it is worked out.
+    pub opened: Option<Arc<Opened>>,
 }
 
 /// Lets background threads read the local copy, several at once. Holds whether it is closed.
@@ -112,6 +124,7 @@ impl LocalCopy {
         LocalCopy {
             store: Rc::new(RefCell::new(Some(store))),
             starring: Rc::default(),
+            over: Rc::default(),
             reader: Reader::default(),
         }
     }
@@ -440,10 +453,9 @@ impl Shell {
         new_files::init(copy.clone(), session.clone(), questions.clone(), cx);
         let board_area =
             cx.new(|cx| BoardArea::new(&session, copy.clone(), questions.clone(), window, cx));
-        let watching = cx.subscribe_in(
-            &board_area,
-            window,
-            |this, _, event, window, cx| match event {
+        let watching = cx.subscribe_in(&board_area, window, |this, _, event, window, cx| {
+            // It can answer late to what someone did before a plan was open.
+            this.outside_plan(cx, |this, cx| match event {
                 BoardEvent::Watch(board) => {
                     if let Some(sync) = &this.sync {
                         sync.open_board(board.clone());
@@ -502,8 +514,8 @@ impl Shell {
                 BoardEvent::Release(version) => {
                     this.release_on_board(version.as_deref(), window, cx)
                 }
-            },
-        );
+            })
+        });
         let reports = cx.new(|_| Source::new(&session, &copy, board_area.clone()));
         let shell = cx.weak_entity();
         let panel = cx.new(|cx| {
@@ -565,6 +577,10 @@ impl Shell {
             _subscriptions: [active, watching, quitting, lost, entering],
         };
         shell.load();
+        if let Some(store) = shell.copy.store.borrow_mut().as_mut() {
+            // The next start tries again.
+            let _ = store.empty_trash(Utc::now());
+        }
         shell.screens.here = shell.last_spot();
         shell.show_screen(window, cx);
         shell.read_edits(cx);
@@ -605,6 +621,9 @@ impl Shell {
             {
                 let _ = store.add_edit(self.id_now(item), change, Utc::now());
             }
+        }
+        for plan in self.screens.plans() {
+            plan.update(cx, |plan, cx| plan.save_typed(cx));
         }
         self.save_create(cx);
         self.board_area
@@ -940,6 +959,13 @@ impl Shell {
         if !is_typing && !is_in("ViewSettings") && self.panel.read(cx).item().is_some() {
             return self.close_panel(window, cx);
         }
+        if !is_typing
+            && let Some(plan) = self.screens.plan()
+            && plan.update(cx, |plan, cx| plan.close_card(cx))
+        {
+            let table = plan.read(cx).table().focus_handle(cx);
+            return table.focus(window, cx);
+        }
         if self.is_full && !is_typing && !self.board_area.read(cx).has_panel() {
             return self.full_screen(false, window, cx);
         }
@@ -957,6 +983,9 @@ impl Shell {
 
     /// The timeline that is open.
     pub(crate) fn chart(&self, cx: &App) -> Option<Entity<Timeline>> {
+        if let Some(plan) = self.screens.plan() {
+            return Some(plan.read(cx).chart().clone());
+        }
         self.screens.list()?.read(cx).chart().cloned()
     }
 
@@ -972,6 +1001,9 @@ impl Shell {
 
     /// The table of the open screen, if it has one.
     pub(crate) fn work_table(&self, cx: &App) -> Option<Entity<WorkTable>> {
+        if let Some(plan) = self.screens.plan() {
+            return Some(plan.read(cx).table().clone());
+        }
         if let Some(list) = self.screens.list() {
             return Some(list.read(cx).table().clone());
         }
@@ -1144,10 +1176,17 @@ impl Shell {
     /// Shows a work item in the panel. The keyboard stays on the board while that is there.
     pub fn open_item(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.id_now(item);
+        if !self.open_card(item, window, cx) {
+            self.show_in_panel(item, window, cx);
+        }
+    }
+
+    pub(crate) fn show_in_panel(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.read(cx).item().is_none() {
             self.before_panel = window.focused(cx);
         }
         self.panel.update(cx, |panel, cx| panel.open(item, cx));
+        self.follow_plan(cx);
         if self.panel_covers(window, cx) {
             self.panel.read(cx).focus.clone().focus(window, cx);
         }
@@ -1155,6 +1194,9 @@ impl Shell {
 
     /// Opens a work item, ready to write a comment on it.
     pub(crate) fn comment(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuses_in_plan(cx) {
+            return;
+        }
         // "Back" stays when it is open already.
         if self.panel.read(cx).item() != Some(item) {
             self.open_item(item, window, cx);
@@ -1168,6 +1210,7 @@ impl Shell {
 
     pub(crate) fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel.update(cx, |panel, cx| panel.close(cx));
+        self.follow_plan(cx);
         let focus = match (self.work_table(cx), self.calendar()) {
             (Some(table), _) => table.focus_handle(cx),
             (_, Some(calendar)) => calendar.focus_handle(cx),
@@ -1199,6 +1242,10 @@ impl Shell {
     /// How wide the panel can be with a column of the board next to it, if there is room for both.
     fn widest_panel(&self, window: &Window, cx: &App) -> Option<Pixels> {
         const BOARD: Pixels = px(280.);
+        // Beside a plan, it wouldn't be clear which changes go to Jira.
+        if self.screens.plan().is_some() {
+            return None;
+        }
         let window = window.viewport_size().width;
         let beside = self.board_area.read(cx).beside();
         let left = window - self.sidebar_width(cx) - beside - BOARD;
@@ -1525,6 +1572,9 @@ impl Shell {
         if let Some((id, failed)) = of_board {
             for list in self.screens.lists() {
                 list.update(cx, |list, cx| list.board_news(id, failed, cx));
+            }
+            for plan in self.screens.plans() {
+                plan.update(cx, |plan, cx| plan.board_news(id, failed, cx));
             }
         }
         self.board_area
@@ -2087,7 +2137,7 @@ impl Shell {
         let entry = self.screens.entry().map(|it| it.name.into());
         let space = self.current_space().and_then(|id| self.space(id));
         let space = space.map(|it| it.name.clone().into());
-        let title = board.map(|it| it.name.clone());
+        let title = self.plan_title(cx).or(board.map(|it| it.name.clone()));
         let title = title.or_else(|| self.dashboard_name(cx));
         let title = title.or(entry).or(space);
         let area = area.when(!self.is_full, |area| {
@@ -2269,6 +2319,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PreviousColumn, window, cx| {
                 this.step(Step::PreviousColumn, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &UndoPlan, _, cx| this.undo_in_plan(cx)))
             .on_action(cx.listener(|this, _: &ShowToday, _, cx| {
                 this.on_chart(|chart, cx| chart.go_to_today(cx), cx);
             }))
@@ -2316,12 +2367,21 @@ impl Render for Shell {
                 this.with_selected(one, several, window, cx);
             }))
             .on_action(cx.listener(|this, _: &EditLabels, window, cx| {
+                if this.refuses_in_plan(cx) {
+                    return;
+                }
                 this.with_selected(Shell::edit_labels, Shell::edit_labels_of, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Comment, window, cx| {
+                if this.refuses_in_plan(cx) {
+                    return;
+                }
                 this.with_selected(Shell::comment, Shell::comment_on, window, cx);
             }))
             .on_action(cx.listener(|this, _: &LogTime, window, cx| {
+                if this.refuses_in_plan(cx) {
+                    return;
+                }
                 if let Some(item) = this.selected_item(window, cx) {
                     this.log_time(item, window, cx);
                 }
@@ -2333,6 +2393,9 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &EditDescription, window, cx| {
+                if this.refuses_in_plan(cx) {
+                    return;
+                }
                 if let Some(item) = this.selected_item(window, cx) {
                     this.edit_description(item, window, cx);
                 }
@@ -2356,7 +2419,7 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &ShowFilters, window, cx| {
                 // Its filters are always in view.
-                if this.calendar().is_some() {
+                if this.calendar().is_some() || this.screens.plan().is_some() {
                     return;
                 }
                 this.board_area
@@ -2649,6 +2712,8 @@ mod tests {
         press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Dashboards", false));
         press(&mut app, "down");
+        assert_eq!(cursor(&mut app), row("Plans", false));
+        press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Alpha board", false));
         press(&mut app, "down");
         press(&mut app, "down");
@@ -2658,6 +2723,7 @@ mod tests {
         press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Zoo 98", false));
         press(&mut app, "home");
+        press(&mut app, "down");
         press(&mut app, "down");
         press(&mut app, "down");
         press(&mut app, "down");
@@ -2672,6 +2738,7 @@ mod tests {
         assert_eq!(cursor(&mut app), row("Bugs, starred", false));
         assert_eq!(sidebar(&mut app)[..2], ["STARRED", "  Bugs"]);
         press(&mut app, "home");
+        press(&mut app, "down");
         press(&mut app, "down");
         press(&mut app, "down");
         press(&mut app, "down");
