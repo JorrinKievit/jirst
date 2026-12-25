@@ -25,7 +25,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B19 | 1 | Change status and assignee: task 5 of the same plan. Skills are listed there | F008, F035, F036 | B17 | done | base B14, B17, B23 (all merged) |
 | B20 | 1 | Comments and mentions: task 6 of the same plan. Skills are listed there | F038 | B18, B19 | todo | |
 | B21 | 1 | Dragging cards: task 7 of the same plan. Skills are listed there | F023, F024 | B14, B19 | review | base B19 (merged) |
-| B22 | 1 | Command palette: the rest of task 8 of the same plan. Skills are listed there | F011, F068, F069 | B18, B19, B68 | todo | |
+| B22 | 1 | Command palette: the rest of task 8 of the same plan. Skills are listed there | F011, F068, F069 | B18, B19, B68 | busy | base B18 |
 | B23 | 1 | Keyboard shortcuts, and the sidebar as one tab stop: task 9 of the same plan. It makes the list, and every block after it adds its own keys. Skills are listed there | F012 | B14 | done |  |
 | B24 | 1 | Polish all part 1 screens, and the end of part 1: task 10 of the same plan. Skills are listed there | none | B18-B23 | todo | |
 | B66 | 1 | Details and files: steps 1 and 2 of task 4 of [work items and edits](superpowers/plans/2026-12-24-3-work-items-and-edits.md) | part of F034, F044 | B12 | done |  |
