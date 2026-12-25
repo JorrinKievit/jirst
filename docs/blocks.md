@@ -103,7 +103,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B206 | 5 | Goals and Atlassian projects: task 7 of the same plan. Skills are listed there | F064, F204 | B28, B202 | todo | Goals and Projects are on since 2026-12-25, with "B206 goal" (NTJBTROF-2) and "B206 project" (NTJBTROF-1) |
 | B207 | 5 | Bars, dependencies and drags: task 1 of [timeline](superpowers/plans/2026-12-24-31-timeline.md) | part of F112, F113 | B30, B57, B200 | done |  |
 | B208 | 5 | The timeline on screen: task 2 of the same plan. Skills are listed there | F112, part of F200 | B46, B202, B207 | done | base B202 (merged) |
-| B209 | 5 | Dependencies and pictures: task 3 of the same plan. Skills are listed there | F113, part of F201 | B208 | busy |  |
+| B209 | 5 | Dependencies and pictures: task 3 of the same plan. Skills are listed there | F113, part of F201 | B208 | review |  |
 | B210 | 5 | What is in a plan: task 1 of [plans](superpowers/plans/2026-12-24-32-plans.md). Copying a plan from Jira is tested against the fake Jira only, as the design says. `plan::open` for 10,000 work items and 500 steps took 125 to 145 ms with other builds running, over its 100 ms. Measure it again at the end of the part | part of F114, F115 | B207 | done |  |
 | B211 | 5 | Teams, capacity and the schedule: task 2 of the same plan. With it, `plan::open` for 10,000 work items took 116 to 285 ms while the computer was busy, of which 17 ms or more is new. Measure it again at the end of the part, with B210 | part of F115, F116 | B210 | done |  |
 | B212 | 5 | A plan on screen: task 3 of the same plan. Skills are listed there | part of F114, F115 | B32, B208, B210 | busy |  |
