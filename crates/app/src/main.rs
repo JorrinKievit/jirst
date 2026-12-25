@@ -14,6 +14,7 @@ mod panel;
 mod sample;
 mod sample_charts;
 mod sample_fields;
+mod screens;
 mod shell;
 mod shortcuts;
 mod sign_in;
@@ -21,6 +22,7 @@ mod sign_in;
 mod testing;
 mod theme;
 mod ui;
+mod waiting_dialog;
 
 use std::{
     env,

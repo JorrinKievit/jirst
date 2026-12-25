@@ -52,6 +52,7 @@ use crate::{
         card::{browse_url, summary, work_type},
     },
     edit::{Moves, People, ask, assignee, note, status, why},
+    screens::Screen,
     shell::{Board, LocalCopy, Places, Shell},
     shortcuts::{self, Assign, AssignToMe, ShowShortcuts, ToggleSidebar},
     theme::ActiveRoles,
@@ -165,6 +166,8 @@ enum Row {
     /// A work item that isn't in the local copy, as far as we know.
     Key(String),
     Act(Act),
+    /// Another tab, or an entry of the sidebar.
+    Go(Screen),
     Board(String),
     Space(String),
     Filter(String),
@@ -630,7 +633,12 @@ impl Palette {
             }
             Some(line)
         });
-        sorted(lines.collect(), max)
+        let screens = self.places.screens.iter().filter_map(|(label, screen)| {
+            let fit = fit_any(text, &[label])?;
+            let icon = Some(IconName::ArrowRight);
+            Some(plain(Row::Go(screen.clone()), label.clone(), icon, fit))
+        });
+        sorted(lines.chain(screens).collect(), max)
     }
 
     fn items(&self, text: &str, max: usize, cx: &App) -> Vec<Line> {
@@ -1056,7 +1064,12 @@ impl Palette {
                 _ => self.browse(&browse_url(&self.site, &key), window, cx),
             },
             Row::Board(id) => {
-                self.close_and(window, cx, |shell, _, cx| shell.open_board(&id, cx));
+                self.close_and(window, cx, |shell, window, cx| {
+                    shell.open_board(&id, window, cx);
+                });
+            }
+            Row::Go(screen) => {
+                self.close_and(window, cx, |shell, window, cx| shell.go(screen, window, cx));
             }
             Row::Browser(url) => self.browse(&url, window, cx),
             Row::Space(id) => self.go(Page::Space(id), window, cx),

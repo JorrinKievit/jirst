@@ -4166,6 +4166,7 @@ dependencies = [
  "imagesize",
  "jiff 1.1.1",
  "jirst-core",
+ "serde",
  "serde_json",
  "sys-locale",
  "tempfile",

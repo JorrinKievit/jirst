@@ -69,6 +69,8 @@ pub use moves::Step;
 
 /// Changes come in bursts, and a large board takes a while to work out.
 const REST: Duration = Duration::from_millis(100);
+/// How many boards keep where someone was, next to the open one.
+const KEPT: usize = 9;
 /// Queries such as "the last 24 hours" move with the clock.
 const EVERY_MINUTE: Duration = Duration::from_secs(60);
 /// A card with a summary of two lines. Only the scrollbar uses it, for cards not seen yet.
@@ -308,6 +310,8 @@ pub struct BoardArea {
     is_copying: bool,
     connection: Connection,
     open: Option<Open>,
+    /// Boards that were open, the last one at the end. They are worked out again when they open.
+    kept: Vec<Open>,
     /// Set for a short while after each refresh.
     resting: Option<Task<()>>,
     changed_meanwhile: bool,
@@ -390,6 +394,7 @@ impl BoardArea {
             is_copying: !matches!(copied, Some(Ok(true))),
             connection: Connection::Fine,
             open: None,
+            kept: Vec::new(),
             resting: None,
             changed_meanwhile: false,
             search,
@@ -446,38 +451,59 @@ impl BoardArea {
         if self.open.as_ref().is_some_and(|open| open.id == board_id) {
             return;
         }
-        self.save_queries(cx);
-        self.menu = None;
-        self.let_go();
-        self.open = Some(Open {
-            id: board_id.into(),
-            is_stale: true,
-            settings: None,
-            view: BoardView::default(),
-            answers: Answers::default(),
-            board: None,
-            columns: Vec::new(),
-            lanes: lanes::Lanes::new(),
-            scroll: ScrollHandle::new(),
-            watched: None,
-            cards: None,
-            failed: None,
-            selected: None,
-            expanded: HashSet::new(),
-            opened: Some(Instant::now()),
+        self.put_away(cx);
+        let kept = self.kept.iter().position(|open| open.id == board_id);
+        self.open = Some(match kept.map(|at| self.kept.remove(at)) {
+            Some(open) => Open {
+                is_stale: true,
+                watched: None,
+                cards: None,
+                failed: None,
+                opened: Some(Instant::now()),
+                ..open
+            },
+            None => Open {
+                id: board_id.into(),
+                is_stale: true,
+                settings: None,
+                view: BoardView::default(),
+                answers: Answers::default(),
+                board: None,
+                columns: Vec::new(),
+                lanes: lanes::Lanes::new(),
+                scroll: ScrollHandle::new(),
+                watched: None,
+                cards: None,
+                failed: None,
+                selected: None,
+                expanded: HashSet::new(),
+                opened: Some(Instant::now()),
+            },
         });
         self.refresh(cx);
     }
 
-    /// For when there is no board to show any more.
+    /// For when another screen is open, or there is no board to show any more.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.save_queries(cx);
-        self.menu = None;
-        self.let_go();
-        if self.open.take().is_some() {
+        if self.put_away(cx) {
             cx.emit(BoardEvent::Watch(None));
             cx.notify();
         }
+    }
+
+    /// Keeps where someone is on the open board. Tells whether there was one.
+    fn put_away(&mut self, cx: &mut Context<Self>) -> bool {
+        self.save_queries(cx);
+        self.menu = None;
+        self.let_go();
+        let Some(open) = self.open.take() else {
+            return false;
+        };
+        if self.kept.len() == KEPT {
+            self.kept.remove(0);
+        }
+        self.kept.push(open);
+        true
     }
 
     /// The facts of all work items. `None` until they are read.

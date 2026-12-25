@@ -1,7 +1,8 @@
 //! Components that several screens share. `jirst gallery` shows them all.
 
 use gpui_kit::{
-    AnyElement, App, FontWeight, Hsla, IntoElement, RenderOnce, Role, SharedString, Window,
+    AnyElement, App, Div, FontWeight, Hsla, IntoElement, RenderOnce, Role, SharedString, Stateful,
+    Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -39,6 +40,21 @@ pub fn name(id: &'static str, name: impl Into<SharedString>) -> AnyElement {
     line.id(id)
         .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
         .into_any_element()
+}
+
+/// A text of at most this many lines, with all of it in a tooltip when it can be cut off.
+pub fn clamped(id: &'static str, text: String, lines: usize) -> Stateful<Div> {
+    let is_long = text.len() > lines * LONG_NAME || text.lines().count() > lines;
+    let all = SharedString::from(text);
+    div()
+        .id(id)
+        .min_w_0()
+        .line_clamp(lines)
+        .text_ellipsis()
+        .child(all.clone())
+        .when(is_long, |line| {
+            line.tooltip(move |window, cx| Tooltip::new(all.clone()).build(window, cx))
+        })
 }
 
 /// A button that is on or off, such as a filter or a tab.

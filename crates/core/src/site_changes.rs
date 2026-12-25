@@ -418,6 +418,28 @@ impl SiteChange {
         })
     }
 
+    /// What someone filled in, for an edit. The names are those of the form.
+    pub fn wanted(&self) -> Value {
+        let json = serde_json::to_value(self).unwrap_or_default();
+        let mut edits = json.as_object().into_iter().flat_map(Map::values);
+        edits
+            .find_map(|edit| edit.get("to").filter(|_| edit.get("from").is_some()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The same edit after someone saw `theirs` of [`ChangeError::Changed`], so it may replace those.
+    pub fn settled(&self, theirs: &Value) -> SiteChange {
+        let mut json = serde_json::to_value(self).unwrap_or_default();
+        let edit = json.as_object_mut().and_then(|it| it.values_mut().next());
+        if let Some(edit) = edit.filter(|edit| edit.get("from").is_some()) {
+            for (name, value) in theirs.as_object().into_iter().flatten() {
+                edit["from"][name] = value.clone();
+            }
+        }
+        serde_json::from_value(json).unwrap_or_else(|_| self.clone())
+    }
+
     fn deletes(&self) -> bool {
         matches!(
             self,

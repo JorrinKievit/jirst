@@ -376,6 +376,8 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Search and commands: / or Ctrl+K",
         "Show or hide the sidebar: [",
         "Keyboard shortcuts: ?",
+        "Back: Alt+Left",
+        "Forward: Alt+Right",
         "Close what is on top: Esc",
         "Next board: Down",
         "Previous board: Up",
@@ -386,7 +388,6 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Next card: J or Down",
         "Previous card: K or Up",
         "Open the selected work item: O or Enter",
-        "Back in the work item panel: Alt+Left",
         "Next column: N or Right",
         "Previous column: P or Left",
         "Assign: A",
@@ -404,7 +405,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 15 + editor);
+    assert_eq!(labels(&mut app).len(), 16 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {

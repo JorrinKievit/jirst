@@ -2,9 +2,10 @@
 
 use std::{rc::Rc, sync::Arc, time::Duration};
 
+use chrono::{NaiveDate, TimeDelta, Utc};
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, IntoElement,
-    Pixels, Render, SharedString, Subscription, Window,
+    Animation, AnimationExt, AnyElement, App, Context, Div, Entity, Focusable, FontWeight, Hsla,
+    IntoElement, Pixels, Render, ScrollHandle, SharedString, Subscription, WeakEntity, Window,
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Theme, ThemeMode, WindowExt,
@@ -28,7 +29,9 @@ use gpui_kit::{
 use jirst_core::{
     adf::{self, Block, Media},
     edits::Person,
+    site_changes::{ChangeError, SiteChange, VersionForm},
 };
+use serde_json::{Value, json};
 
 use jirst_core::board::CardColour;
 
@@ -41,12 +44,14 @@ use crate::{
     sample::{PEOPLE, SampleBoard},
     sample_charts::SampleCharts,
     sample_fields::SampleFields,
+    screens::tab_row,
     sign_in::title,
     theme::{ActiveRoles, contrast, lifted_shadow, raised_shadow},
     ui::{
         ColumnHeader, Limit, Lozenge, Priority, READING, StatusCategory, TIGHT, WorkType, chosen,
         column, person, problem, section, wrong,
     },
+    waiting_dialog::WaitingDialog,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,6 +105,9 @@ pub struct Gallery {
     filled_input: Entity<InputState>,
     wrong_input: Entity<InputState>,
     checked: bool,
+    /// The tab that is open in the row of tabs.
+    tab: usize,
+    tab_scroll: ScrollHandle,
     /// How often each motion tile was pressed.
     played: [usize; 3],
     _appearance: Subscription,
@@ -171,6 +179,8 @@ impl Gallery {
             fields: cx.new(|cx| SampleFields::new(window, cx)),
             charts: cx.new(SampleCharts::new),
             checked: true,
+            tab: 1,
+            tab_scroll: ScrollHandle::new(),
             played: [0; 3],
         }
     }
@@ -536,6 +546,37 @@ impl Gallery {
                         .show_cancel(true)
                 });
             });
+        let name = self.filled_input.clone();
+        let waiting_dialog = Button::new("waiting-dialog")
+            .label("Open one that waits")
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                troubles().into_iter().fold(menu, |menu, (label, trouble)| {
+                    let name = name.clone();
+                    menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        sample_dialog(&name, trouble, window, cx);
+                    }))
+                })
+            });
+        let gallery = cx.weak_entity();
+        let names = [
+            "Backlog",
+            "Board",
+            "Timeline",
+            "Calendar",
+            "List",
+            "Releases",
+            "Components",
+            "Reports",
+        ]
+        .into_iter();
+        let open = move |at, _: &mut Window, cx: &mut App| {
+            let _ = gallery.update(cx, |this, cx| {
+                this.tab = at;
+                cx.notify();
+            });
+        };
+        let tabs = tab_row(names, Some(self.tab), open, &self.tab_scroll, cx);
         let notify = Button::new("notify")
             .label("Show an error")
             .on_click(|_, window, cx| {
@@ -666,7 +707,9 @@ impl Gallery {
                     cell("Checkboxes", cx).w(px(420.)).child(checks),
                     cell("Things that open", cx)
                         .w(px(420.))
-                        .child(h_flex().gap_2().child(menu).child(dialog).child(notify)),
+                        .child(h_flex().gap_2().child(menu).child(dialog).child(notify))
+                        .child(h_flex().child(waiting_dialog)),
+                    cell("Tabs of a board", cx).w(px(420.)).child(tabs),
                 ])),
             )
             .child(
@@ -699,6 +742,84 @@ impl Gallery {
             .child(group("Column headers", cx).child(wrap(headers)))
             .text_color(roles.text)
     }
+}
+
+fn fill_name(name: &Entity<InputState>, theirs: &Value, window: &mut Window, cx: &mut App) {
+    if let Some(theirs) = theirs["name"].as_str() {
+        let theirs = theirs.to_string();
+        name.update(cx, |name, cx| name.set_value(theirs, window, cx));
+    }
+}
+
+type Trouble = fn() -> ChangeError;
+
+/// What a dialog that waits can say. A list of work items needs a board, so that isn't here.
+fn troubles() -> [(&'static str, Trouble); 6] {
+    [
+        ("Refused at a field", || ChangeError::Refused {
+            reason: String::new(),
+            fields: vec![("name".into(), "A version with this name exists".into())],
+        }),
+        ("Refused", || ChangeError::Refused {
+            reason: "You don't have permission to change versions in this space.".into(),
+            fields: Vec::new(),
+        }),
+        ("Someone else changed it", || ChangeError::Changed {
+            theirs: json!({"name": "Summer timetable", "release": "2026-06-01"}),
+        }),
+        ("No answer", || ChangeError::Unsure {
+            again_at: Utc::now() + TimeDelta::seconds(100),
+        }),
+        ("Sign in again", || ChangeError::SignIn),
+        ("Offline", || ChangeError::Offline),
+    ]
+}
+
+/// Nothing is behind it, so every press of "Save" says that it needs a connection.
+fn sample_dialog(name: &Entity<InputState>, trouble: Trouble, window: &mut Window, cx: &mut App) {
+    let (shown, sent) = (name.clone(), name.clone());
+    let version = |name: &str| VersionForm {
+        name: name.into(),
+        release: NaiveDate::from_ymd_opt(2026, 5, 1),
+        ..VersionForm::default()
+    };
+    let change = move |cx: &App| SiteChange::EditVersion {
+        id: "7".into(),
+        from: version("Timetable"),
+        to: version(&sent.read(cx).value()),
+    };
+    let sample = change(cx);
+    let content = move |dialog: &WaitingDialog, window: &Window, cx: &mut Context<_>| {
+        let input = Input::new(&shown).disabled(dialog.is_locked());
+        let field = form::field().label("Name");
+        let field = match dialog.wrong("name") {
+            Some(text) => {
+                let is_focused = shown.focus_handle(cx).is_focused(window);
+                field.child(wrong(input, is_focused, cx)).error(text)
+            }
+            None => field.child(input),
+        };
+        form::v_form().child(field).into_any_element()
+    };
+    let press = move |dialog: &mut WaitingDialog, window: &mut Window, cx: &mut Context<_>| {
+        if let SiteChange::EditVersion { to, .. } = &change(cx)
+            && to.name.trim().is_empty()
+        {
+            return dialog.set_wrong("name", Some("Give it a name".into()), cx);
+        }
+        dialog.send(change(cx), |_, _, _, _| {}, window, cx);
+    };
+    let (focus, typed, filled) = (name.focus_handle(cx), name.clone(), name.clone());
+    let before = name.read(cx).value();
+    let dialog = cx.new(|cx| {
+        let shell = WeakEntity::new_invalid();
+        WaitingDialog::new(shell, "Edit version", "Save", content, press, cx)
+            .field("name", focus)
+            .changed_when(move |cx| typed.read(cx).value() != before)
+            .fill(move |theirs, window, cx| fill_name(&filled, theirs, window, cx))
+    });
+    WaitingDialog::open(&dialog, window, cx);
+    dialog.update(cx, |dialog, cx| dialog.fail(trouble(), sample, window, cx));
 }
 
 /// Two people that Jirst knows, and two that only Jira does, half a second later.

@@ -345,23 +345,28 @@ pub struct Dropped { pub steps: Vec<Step>, pub to_status: Vec<(u64, Vec<String>)
 - Produces, for this plan, plan 8 and parts 4 and 5:
 
 ```rust
+// Each block adds its own variant. B49 has only `Board`.
 pub enum Screen { Board(String), Backlog(String), Releases { space: String, version: Option<String> }, Components { space: String },
     AllWork(Search), Filters, ForYou }
 impl Shell { pub fn go(&mut self, to: Screen, window: &mut Window, cx: &mut Context<Self>); pub fn back(&mut self, ..); pub fn forward(&mut self, ..); }
 /// One line per tab. A later part adds its tab here.
 pub struct Tab { pub name: &'static str, pub shown: fn(&BoardSettings, &Features) -> bool, pub screen: fn(&BoardSettings, &str) -> Screen }
 /// One line per entry at the top of the sidebar.
-pub struct TopEntry { pub name: &'static str, pub icon: Icon, pub screen: fn() -> Screen }
+pub struct TopEntry { pub name: &'static str, pub icon: IconName, pub screen: fn() -> Screen }
 pub struct Search { pub filter: Option<String>, pub jql: String }
 
 // waiting_dialog.rs
 pub struct WaitingDialog { /* title, content, button, what went wrong */ }
+impl WaitingDialog { pub fn new(shell: WeakEntity<Shell>, title, button, content /* draws the fields */, press /* calls `send` */, cx) -> Self;
+    pub fn field(self, name: &'static str /* as Jira calls it */, focus: FocusHandle) -> Self; pub fn open(this: &Entity<Self>, ..);
+    pub fn wrong(&self, field: &str) -> Option<SharedString>; pub fn set_wrong(..); pub fn is_locked(&self) -> bool; /* the fields are off then */
+    pub fn changed_when(self, impl Fn(&App) -> bool) -> Self; pub fn fill(self, /* puts `theirs` in the inputs */ impl Fn(&Value, &mut Window, &mut App)) -> Self; }
 impl WaitingDialog { pub fn send(&mut self, change: SiteChange, done: impl FnOnce(&mut Shell, Option<String>, &mut Window, &mut Context<Shell>) + 'static, window: &mut Window, cx: &mut Context<Self>); }
 ```
 
 Skills: `emil-design-foundations`, `emil-ui-polish`, `emil-forms-and-inputs`, `emil-touch-and-accessibility`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -370,11 +375,13 @@ Skills: `emil-design-foundations`, `emil-ui-polish`, `emil-forms-and-inputs`, `e
 | `back_and_forward` | Alt+left and Alt+right, and the side buttons of a mouse; the scroll position and selection are as you left them. With the work item panel open, Alt+left first goes back in the panel, as in plan 3 |
 | `opens_where_you_left` | the last screen after a restart, with its first frame from the store. A board that is gone opens the first board |
 | `dialog_waits` | the button shows that it is busy and can't be pressed twice; Escape closes and the answer still comes as a message; what you typed stays after an error |
-| `dialog_errors` | `Refused` at the field, `Changed` with both values and "Use mine" or "Use theirs", `Unsure` with "Jira hasn't answered. You can try again in 1:40", `EditsFirst` with "These changes aren't in Jira yet" and the work items, which each open, and `Offline` with "This needs a connection" |
+| `dialog_errors` | `Refused` at the field, `Changed` with both values and "Keep mine" or "Use theirs", `Unsure` with "Jira hasn't answered. It may still happen. You can try again in 1:40", `EditsFirst` with "These changes aren't in Jira yet" and the work items, which each open, and `Offline` with "This needs a connection" |
 
-- [ ] **Step 2: Build it.** In this block the only screen is the board. The blocks that build the other screens add their line to `Tab` or `TopEntry`, and test it there. `Shell` keeps one entity per screen that was opened, at most ten. Only the one on screen rebuilds. The others do so when you open them.
+- [x] **Step 2: Build it.** In this block the only screen is the board. The blocks that build the other screens add their line to `Tab` or `TopEntry`, and test it there. `Shell` keeps one entity per screen that was opened, at most ten. Only the one on screen rebuilds. The others do so when you open them.
 
-- [ ] **Step 3: Try it on Windows. Commit:** `feat: tabs, back and forward`.
+  What later blocks have to know: `screens.rs` says at its top where a new screen goes, and the compiler points at the rest. `Shell` keeps the views of ten screens. Boards are one view, `BoardArea`, which has the index of all work items: it keeps the cards, selection and scroll position of ten boards itself, and works a board out again when it opens. The panel stays open between the tabs of a board and closes on the way to another one. `done` of `WaitingDialog::send` doesn't run when someone closed the dialog before the answer, so what has to happen anyway belongs in the change. A dialog that edits something needs `fill`, or "Use theirs" isn't there. The first dialog with a person or sharing should give `said` their names, because Jira gives only ids. There are no real tabs yet, so the tabs and every state of the dialog are in the gallery, under "Components".
+
+- [x] **Step 3: Try it on Windows. Commit:** `feat: tabs, back and forward`.
 
 ---
 

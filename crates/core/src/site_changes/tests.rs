@@ -1322,3 +1322,25 @@ fn moving_a_sprint_back_later() {
     s.change(swap()).unwrap();
     assert_eq!(s.order(RefKind::Sprint), ["11", "12", "13", "14", "15"]);
 }
+
+#[test]
+fn settle_a_conflict() {
+    let form = |name: &str, goal: &str| SprintForm {
+        name: name.into(),
+        goal: goal.into(),
+        ..SprintForm::default()
+    };
+    let edit = |from, to| SiteChange::EditSprint { id: 11, from, to };
+    let change = edit(form("Old", "Old goal"), form("Mine", "My goal"));
+    let theirs = json!({"name": "Theirs"});
+    let wanted = change.wanted();
+    assert_eq!(wanted["name"], "Mine");
+
+    let mine = change.settled(&theirs);
+    assert!(mine == edit(form("Theirs", "Old goal"), form("Mine", "My goal")));
+
+    // There is nothing to settle for something new.
+    let new = new_sprint("Sprint 9");
+    assert!(new.settled(&theirs) == new);
+    assert_eq!(new.wanted(), Value::Null);
+}

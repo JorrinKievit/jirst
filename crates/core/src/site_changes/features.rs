@@ -43,6 +43,13 @@ impl Store {
         Ok(Features(names.unwrap_or_default()))
     }
 
+    /// For tests of the app.
+    #[doc(hidden)]
+    pub fn set_features(&mut self, space: &str, names: &[&str]) -> Result<(), StoreError> {
+        let names = names.iter().map(ToString::to_string).collect();
+        self.save_features(space, names, Utc::now()).map(|_| ())
+    }
+
     /// Tells whether that changed anything.
     fn save_features(
         &mut self,

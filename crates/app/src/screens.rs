@@ -1,0 +1,434 @@
+//! Which screen is open, the tabs above it, and the way back.
+//!
+//! A new screen gets a line in [`Screen`], says in [`Shell::board_of`] whether the tabs of a board
+//! are above it, and gets its view in [`make`]. Then it gets a line in [`TABS`] or [`ENTRIES`],
+//! and the palette and the sidebar follow.
+
+#[cfg(test)]
+mod tests;
+
+use std::mem::discriminant;
+
+use gpui_kit::{
+    AnyElement, AnyView, App, Context, IntoElement, ScrollHandle, SharedString, Window,
+    assets::IconName,
+    base::{self, TestSupportExt},
+    component::{
+        ActiveTheme,
+        scroll::{Scrollbar, ScrollbarMode},
+    },
+    div,
+    prelude::*,
+    px,
+};
+use jirst_core::{
+    board::BoardSettings,
+    site_changes::Features,
+    store::{Store, StoreError},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    shell::Shell,
+    shortcuts,
+    theme::{ActiveRoles, ring},
+};
+
+/// The setting with the [`Spot`] that was open last.
+const LAST: &str = "app.screen";
+/// How many screens "Back" remembers.
+const STEPS: usize = 50;
+/// How many screens keep their view, next to the boards, which [`BoardArea`] keeps.
+///
+/// [`BoardArea`]: crate::board::BoardArea
+const KEPT: usize = 10;
+
+/// Spaces and boards go by their id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Screen {
+    Board(String),
+    #[cfg(test)]
+    MadeUp(String),
+}
+
+/// A screen, and the board whose tabs are above it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spot {
+    pub screen: Screen,
+    pub board: Option<String>,
+}
+
+/// A screen that belongs to a board.
+pub struct Tab {
+    pub name: &'static str,
+    /// Whether this board has it, by what is turned on in its space.
+    pub shown: fn(&BoardSettings, &Features) -> bool,
+    /// Gets the id of the space too. That is empty for a board outside a space.
+    pub screen: fn(&BoardSettings, &str) -> Screen,
+}
+
+/// In the order on screen. A later screen adds its line here.
+const TABS: &[Tab] = &[Tab {
+    name: "Board",
+    shown: |_, _| true,
+    screen: |board, _| Screen::Board(board.id.clone()),
+}];
+
+/// A screen that belongs to no board. It is at the top of the sidebar.
+pub struct TopEntry {
+    pub name: &'static str,
+    pub icon: IconName,
+    pub screen: fn() -> Screen,
+}
+
+/// In the order on screen. A later screen adds its line here.
+const ENTRIES: &[TopEntry] = &[];
+
+/// Where someone is, and where they were.
+pub struct Screens {
+    pub here: Option<Spot>,
+    before: Vec<Spot>,
+    after: Vec<Spot>,
+    /// The views of screens that aren't a board. The one that was open last is at the end.
+    views: Vec<(Screen, AnyView)>,
+    pub tabs: &'static [Tab],
+    pub entries: &'static [TopEntry],
+    /// The tabs of the open board. None when it has only one.
+    pub shown: Vec<(&'static str, Screen)>,
+    /// Of the row of tabs, which can be wider than the board.
+    scroll: ScrollHandle,
+}
+
+impl Screens {
+    pub fn new() -> Screens {
+        Screens {
+            here: None,
+            before: Vec::new(),
+            after: Vec::new(),
+            views: Vec::new(),
+            tabs: TABS,
+            entries: ENTRIES,
+            shown: Vec::new(),
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    /// The board whose tabs show, which isn't always the screen itself.
+    pub fn board(&self) -> Option<&str> {
+        self.here.as_ref()?.board.as_deref()
+    }
+
+    pub fn is_board(&self) -> bool {
+        let here = self.here.as_ref();
+        here.is_some_and(|it| matches!(it.screen, Screen::Board(_)))
+    }
+
+    /// The view of the open screen, unless that is a board.
+    pub fn view(&self) -> Option<AnyView> {
+        let here = &self.here.as_ref()?.screen;
+        let mut views = self.views.iter();
+        views
+            .find(|(it, _)| it == here)
+            .map(|(_, view)| view.clone())
+    }
+
+    /// The entry of the sidebar that is open.
+    pub fn entry(&self) -> Option<&'static TopEntry> {
+        let here = &self.here.as_ref()?.screen;
+        self.entries.iter().find(|it| (it.screen)() == *here)
+    }
+
+    /// The tab that is open. Something in a tab, such as one release, is in that tab too.
+    fn on(&self) -> Option<usize> {
+        let here = discriminant(&self.here.as_ref()?.screen);
+        let mut shown = self.shown.iter();
+        shown.position(|(_, screen)| discriminant(screen) == here)
+    }
+
+    /// Where the palette can go: the tabs and entries, without the one that is open.
+    pub fn others(&self) -> Vec<(SharedString, Screen)> {
+        let on = self.on();
+        let tabs = self.shown.iter().enumerate();
+        let tabs = tabs.filter(|(at, _)| Some(*at) != on);
+        let tabs = tabs.map(|(_, (name, screen))| {
+            let label = format!("Go to {}", name.to_lowercase());
+            (label.into(), screen.clone())
+        });
+        let here = self.here.as_ref().map(|it| &it.screen);
+        let entries = self.entries.iter().map(|it| (it.name, (it.screen)()));
+        let entries = entries.filter(|(_, screen)| Some(screen) != here);
+        let entries = entries.map(|(name, screen)| (format!("Go to {name}").into(), screen));
+        tabs.chain(entries).collect()
+    }
+}
+
+/// `None` for a board, because [`BoardArea`](crate::board::BoardArea) shows those.
+fn make(screen: &Screen, _window: &mut Window, _cx: &mut Context<Shell>) -> Option<AnyView> {
+    match screen {
+        Screen::Board(_) => None,
+        #[cfg(test)]
+        Screen::MadeUp(name) => Some(_cx.new(|_| tests::MadeUp::new(name)).into()),
+    }
+}
+
+/// Without an answer from the local copy, a board has no tabs.
+fn shown(
+    store: &Store,
+    tabs: &[Tab],
+    board: &str,
+    space: Option<&str>,
+) -> Result<Vec<(&'static str, Screen)>, StoreError> {
+    let Some(settings) = store.board_settings(board)? else {
+        return Ok(Vec::new());
+    };
+    let features = match space {
+        Some(space) => store.features(space)?,
+        None => Features::default(),
+    };
+    let tabs = tabs.iter().filter(|tab| (tab.shown)(&settings, &features));
+    let screen = |tab: &Tab| (tab.screen)(&settings, space.unwrap_or_default());
+    let tabs: Vec<_> = tabs.map(|tab| (tab.name, screen(tab))).collect();
+    Ok(if tabs.len() > 1 { tabs } else { Vec::new() })
+}
+
+impl Shell {
+    /// Opens a screen. "Back" returns to the one that is open now.
+    pub fn go(&mut self, to: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        let board = self.board_of(&to);
+        let to = Spot { screen: to, board };
+        if self.screens.here.as_ref() == Some(&to) {
+            return;
+        }
+        if let Some(here) = self.screens.here.clone() {
+            self.screens.before.push(here);
+            let extra = self.screens.before.len().saturating_sub(STEPS);
+            self.screens.before.drain(..extra);
+        }
+        self.screens.after.clear();
+        self.show(to, window, cx);
+    }
+
+    /// The board whose tabs are above a screen that someone opens now.
+    fn board_of(&self, screen: &Screen) -> Option<String> {
+        match screen {
+            Screen::Board(id) => Some(id.clone()),
+            #[cfg(test)]
+            Screen::MadeUp(name) if name == "Alone" => None,
+            #[cfg(test)]
+            Screen::MadeUp(_) => self.current_board().map(String::from),
+        }
+    }
+
+    /// Goes back in the work item panel, and otherwise to the screen before this one.
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel.read(cx).can_go_back() {
+            return self.panel.update(cx, |panel, cx| panel.back(cx));
+        }
+        if let Some(to) = self.next_spot(|screens| &mut screens.before) {
+            self.screens.after.extend(self.screens.here.clone());
+            self.show(to, window, cx);
+        }
+    }
+
+    pub fn forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(to) = self.next_spot(|screens| &mut screens.after) {
+            self.screens.before.extend(self.screens.here.clone());
+            self.show(to, window, cx);
+        }
+    }
+
+    /// Takes the last one that is still there. A board can be gone by now.
+    fn next_spot(&mut self, list: fn(&mut Screens) -> &mut Vec<Spot>) -> Option<Spot> {
+        while let Some(to) = list(&mut self.screens).pop() {
+            if self.is_there(&to) && self.screens.here.as_ref() != Some(&to) {
+                return Some(to);
+            }
+        }
+        None
+    }
+
+    fn is_there(&self, spot: &Spot) -> bool {
+        let board = spot.board.as_deref();
+        board.is_none_or(|id| self.board(id).is_some_and(|board| board.is_software))
+    }
+
+    fn show(&mut self, to: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let is_other = self.current_board() != to.board.as_deref();
+        // It is about a card of that board, or it would hide the new screen.
+        if self.panel.read(cx).item().is_some() && (is_other || self.panel_covers(window, cx)) {
+            let had_keyboard = self.panel.read(cx).focus.contains_focused(window, cx);
+            self.panel.update(cx, |panel, cx| panel.close(cx));
+            if had_keyboard {
+                let focus = match to.screen {
+                    Screen::Board(_) => self.board_area.read(cx).focus.clone(),
+                    #[cfg(test)]
+                    _ => self.focus.clone(),
+                };
+                focus.focus(window, cx);
+            }
+        }
+        if let Some(board) = to.board.clone().filter(|_| is_other) {
+            self.used(board, cx);
+        }
+        // Without it, only the next start is different.
+        if let Ok(spot) = serde_json::to_string(&to) {
+            self.set(LAST, &spot, cx);
+        }
+        self.screens.here = Some(to);
+        self.show_screen(window, cx);
+    }
+
+    /// Makes the view of the open screen when it has none yet.
+    pub(crate) fn show_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(spot) = &self.screens.here {
+            let screen = spot.screen.clone();
+            let views = &mut self.screens.views;
+            let old = views.iter().position(|(it, _)| *it == screen);
+            let view = match old.map(|at| views.remove(at)) {
+                Some((_, view)) => Some(view),
+                None => make(&screen, window, cx),
+            };
+            if let Some(view) = view {
+                let views = &mut self.screens.views;
+                if views.len() == KEPT {
+                    views.remove(0);
+                }
+                views.push((screen, view));
+            }
+        }
+        self.show_board(cx);
+        if let Some(on) = self.screens.on() {
+            self.screens.scroll.scroll_to_item(on);
+        }
+        cx.notify();
+    }
+
+    /// The screen that was open last, for the start. When its board is gone, that is the first
+    /// board.
+    pub(crate) fn last_spot(&self) -> Option<Spot> {
+        let store = self.copy.store.borrow();
+        let spot = store.as_ref()?.setting(LAST).ok().flatten();
+        // Another version of Jirst can have screens that this one doesn't know.
+        let spot = spot.and_then(|spot| serde_json::from_str(&spot).ok());
+        let of = |id: String| Spot {
+            screen: Screen::Board(id.clone()),
+            board: Some(id),
+        };
+        let spot: Spot = spot.or_else(|| self.last_board().map(of))?;
+        match self.is_there(&spot) {
+            true => Some(spot),
+            false => self.first_board().map(of),
+        }
+    }
+
+    /// Reads which tabs the open board has.
+    pub(crate) fn read_tabs(&mut self) {
+        let tabs = self.current_board().and_then(|id| {
+            let store = self.copy.store.borrow();
+            let space = self.board(id)?.space_id.as_deref();
+            // An unreadable copy says so on the board.
+            shown(store.as_ref()?, self.screens.tabs, id, space).ok()
+        });
+        self.screens.shown = tabs.unwrap_or_default();
+    }
+
+    /// The tabs of the open board. `None` when there is nothing to choose.
+    pub(crate) fn tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.screens.shown.is_empty() {
+            return None;
+        }
+        let names = self.screens.shown.iter().map(|(name, _)| *name);
+        let shell = cx.weak_entity();
+        let open = move |at: usize, window: &mut Window, cx: &mut App| {
+            let _ = shell.update(cx, |shell, cx| {
+                if let Some((_, screen)) = shell.screens.shown.get(at).cloned() {
+                    shell.go(screen, window, cx);
+                }
+            });
+        };
+        let on = self.screens.on();
+        Some(tab_row(names, on, open, &self.screens.scroll, cx))
+    }
+}
+
+/// A row of tabs. It is one tab stop: the arrow keys go along it, and Enter opens one.
+pub fn tab_row(
+    names: impl Iterator<Item = &'static str>,
+    on: Option<usize>,
+    open: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
+    scroll: &ScrollHandle,
+    cx: &App,
+) -> AnyElement {
+    let roles = cx.roles();
+    let names: Vec<_> = names.collect();
+    let count = names.len();
+    let tabs = names.into_iter().enumerate().map(|(at, name)| {
+        let (is_on, open) = (on == Some(at), open.clone());
+        let scroll = scroll.clone();
+        let line = div().absolute().left_2().right_2().bottom_0().h(px(2.));
+        base::Tab::new(SharedString::from(format!("tab-{}", name.to_lowercase())))
+            .accessibility_label(name)
+            .selected(is_on)
+            .set_position(at + 1, count)
+            .on_click(move |_, window, cx| open(at, window, cx))
+            // An arrow key brought the keyboard here, and this tab can be out of view.
+            .on_key_up(move |_, window, _| {
+                scroll.scroll_to_item(at);
+                window.refresh();
+            })
+            .relative()
+            .flex_shrink_0()
+            .h_8()
+            .px_2()
+            .rounded(cx.theme().radius)
+            .text_color(if is_on {
+                roles.accent_text
+            } else {
+                roles.text_muted
+            })
+            .when(!is_on, |tab| {
+                tab.hover(|tab| tab.bg(roles.hover).text_color(roles.text))
+                    .active(|tab| tab.bg(roles.pressed))
+            })
+            // The shadow fills what is see-through, so it needs a background.
+            .focus_visible(|tab| tab.bg(roles.page).shadow(vec![ring(roles.accent_text, 2.)]))
+            .child(name)
+            .when(is_on, |tab| tab.child(line.bg(roles.accent_text)))
+    });
+    let row = base::Tabs::new("tabs")
+        .aria_label("Screens of this board")
+        .flex()
+        .gap_1()
+        // Room for the ring, which would be cut off.
+        .p_0p5()
+        // Room for the scrollbar, below the line of the open tab.
+        .pb(px(10.))
+        .overflow_x_scroll()
+        .track_scroll(scroll)
+        .children(tabs);
+    // Without it, nothing says that there are more tabs.
+    // It stays in the room below the tabs, or it would take the clicks on their lower edge.
+    let scrollbar = Scrollbar::horizontal(scroll)
+        .mode(ScrollbarMode::Always)
+        .styles(|styles| {
+            styles
+                .track(|track| track.width(px(8.)))
+                .track_hover(|track| track.width(px(8.)))
+                .track_active(|track| track.width(px(8.)))
+                .thumb(|thumb| thumb.width(px(6.)).inset(px(1.)))
+                .thumb_hover(|thumb| thumb.width(px(6.)).inset(px(1.)))
+                .thumb_active(|thumb| thumb.width(px(6.)).inset(px(1.)))
+        });
+    div()
+        .id("tab-row")
+        .relative()
+        .flex_shrink_0()
+        // The names line up with the filters below.
+        .px_1p5()
+        .text_sm()
+        .key_context(shortcuts::TABS)
+        .child(row)
+        .child(div().absolute().inset_0().child(scrollbar))
+        .test_support()
+        .into_any_element()
+}

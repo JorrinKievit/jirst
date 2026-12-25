@@ -169,6 +169,13 @@ pub(crate) fn start<'a>(
     app
 }
 
+/// As a link would, so the keyboard stays where it is.
+pub(crate) fn open_board(app: &mut TestApp, id: &str) {
+    let shell = app.shell();
+    app.window(|window, cx| shell.update(cx, |shell, cx| shell.open_board(id, window, cx)));
+    app.settle();
+}
+
 pub(crate) fn area(app: &mut TestApp) -> Entity<BoardArea> {
     let shell = app.shell();
     app.cx.read(|cx| shell.read(cx).board_area().clone())
@@ -669,7 +676,12 @@ fn limits_are_not_only_colour(cx: &mut TestAppContext) {
         let labels: Vec<_> = headings.iter().filter_map(ElementSnapshot::label).collect();
         assert_eq!(
             labels,
-            ["To do: 0, min 2", "In progress: 5, max 4", "Done: 0"]
+            [
+                "Alpha board",
+                "To do: 0, min 2",
+                "In progress: 5, max 4",
+                "Done: 0"
+            ]
         );
     });
 }
@@ -726,9 +738,11 @@ fn switching_twice_fast(cx: &mut TestAppContext) {
     store(&mut app, |store| store.save_board(&other, &[]).unwrap());
     let told = watch(&mut app);
     let shell = app.shell();
-    for id in ["20", "10", "20", "10"] {
-        shell.update(app.cx, |shell, cx| shell.open_board(id, cx));
-    }
+    app.window(|window, cx| {
+        for id in ["20", "10", "20", "10"] {
+            shell.update(cx, |shell, cx| shell.open_board(id, window, cx));
+        }
+    });
     app.settle();
     let ids: Vec<_> = told
         .borrow()
@@ -1067,7 +1081,7 @@ fn filter_bar(cx: &mut TestAppContext) {
         let labels: Vec<_> = labels.iter().filter_map(ElementSnapshot::label).collect();
         assert_eq!(
             labels,
-            ["To do: 1", "In progress: 0 of 1", "Done: 0"],
+            ["Alpha board", "To do: 1", "In progress: 0 of 1", "Done: 0"],
             "how many a filter hides"
         );
     });
@@ -1322,7 +1336,10 @@ fn lanes_collapse(cx: &mut TestAppContext) {
         // The titles of the columns are above the lanes, once.
         let titles = window.find_all_by_role(Role::Heading);
         let labels: Vec<_> = titles.iter().filter_map(ElementSnapshot::label).collect();
-        assert_eq!(labels, ["To do: 3", "In progress: 1", "Done: 1"]);
+        assert_eq!(
+            labels,
+            ["Alpha board", "To do: 3", "In progress: 1", "Done: 1"]
+        );
         let card = window.find("card-AB-2").bounds();
         let title = window.find(("column", DOING)).bounds();
         assert!(title.bottom() < card.top());
@@ -1770,13 +1787,10 @@ fn queries_stay_with_their_board(cx: &mut TestAppContext) {
     click_label(&mut app, "Queries");
     fill(&mut app, "JQL of swimlane 1", "assignee = a");
     // Opened from the keyboard or by a link, so the field keeps the focus.
-    let shell = app.shell();
-    shell.update(app.cx, |shell, cx| shell.open_board("20", cx));
-    app.settle();
+    open_board(&mut app, "20");
     assert!(view(&mut app).queries.is_empty());
     assert!(!has_label(&mut app, "JQL of swimlane 1"));
-    shell.update(app.cx, |shell, cx| shell.open_board("10", cx));
-    app.settle();
+    open_board(&mut app, "10");
     assert_eq!(view(&mut app).queries[0].jql, "assignee = a");
     assert!(has_label(&mut app, "JQL of swimlane 1"));
 }

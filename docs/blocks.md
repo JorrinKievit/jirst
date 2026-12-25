@@ -60,7 +60,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B73 | 3 | Change sprints, versions, components, filters and boards: steps 1 to 3 of task 2 of the same plan | part of F032, F073-F075, F079, F080, F082, F083, F088-F090, F139, F141 | B26 | done |  |
 | B47 | 3 | Changes that wait for edits, and names and dates of sprints: the rest of task 2 of the same plan | part of F079-F081, F089, F090 | B45, B73 | busy |  |
 | B48 | 3 | What is in a backlog: task 3 of the same plan | part of F077, F078, F083, F085, F086 | B45, B71 | todo | |
-| B49 | 3 | Screens and tabs: task 4 of the same plan. Skills are listed there | part of F014, F070, F077, F088, F090 | B22, B23, B73 | review | base B22, B73 (both merged) |
+| B49 | 3 | Screens and tabs: task 4 of the same plan. Skills are listed there | part of F014, F070, F077, F088, F090 | B22, B23, B73 | done | base B22, B73 (both merged) |
 | B50 | 3 | The backlog on screen: task 5 of the same plan. Skills are listed there | F077, F078, F084 | B28, B29, B38, B40, B48, B49 | todo | |
 | B51 | 3 | Sprints: task 6 of the same plan. Skills are listed there | F079-F083 | B47, B50 | todo | |
 | B52 | 3 | Epics and versions next to the backlog: task 7 of the same plan. Skills are listed there | F085, F086, F145 | B46, B50, B73 | todo | |

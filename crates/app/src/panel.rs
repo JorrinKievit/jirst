@@ -257,6 +257,10 @@ impl Panel {
         }
     }
 
+    pub fn can_go_back(&self) -> bool {
+        self.open.is_some() && !self.before.is_empty()
+    }
+
     pub fn back(&mut self, cx: &mut Context<Self>) {
         if self.open.is_some()
             && let Some(view) = self.before.pop()

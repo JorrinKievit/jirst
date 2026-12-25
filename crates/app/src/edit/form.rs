@@ -39,13 +39,13 @@ use jirst_core::{
 };
 use serde_json::{Value, json};
 
-use super::{LIST, ask, assignee, assignee::People, pending::clamped, status, status_change, why};
+use super::{LIST, ask, assignee, assignee::People, status, status_change, why};
 use crate::{
     board::{BoardArea, card::browse_url},
     fields::number,
     shell::Shell,
     theme::ActiveRoles,
-    ui::{name as cut_off, person, problem, wrong, wrong_control},
+    ui::{clamped, name as cut_off, person, problem, wrong, wrong_control},
 };
 
 /// From this many choices, there is a field to search them.

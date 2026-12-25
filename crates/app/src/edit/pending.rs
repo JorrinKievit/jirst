@@ -4,7 +4,7 @@ use std::{mem, rc::Rc};
 
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, IntoElement, Role, SharedString, Stateful, Window,
+    AnyElement, Context, FontWeight, IntoElement, Role, SharedString, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -15,7 +15,6 @@ use gpui_kit::{
         link::Link,
         notification::Notification,
         scroll::ScrollableElement,
-        tooltip::Tooltip,
         v_flex,
     },
     div,
@@ -34,7 +33,7 @@ use crate::{
     board::card::browse_url,
     shell::{Shell, Status, ago},
     theme::ActiveRoles,
-    ui::{LONG_NAME, name},
+    ui::{clamped, name},
 };
 
 /// Most edits are in Jira before this. The status bar says nothing about those.
@@ -142,21 +141,6 @@ fn refused_title(edit: &Edit) -> String {
         Change::AddFile { name, .. } => format!("{name} isn't attached to {key}"),
         Change::RemoveFile { name, .. } => format!("{name} isn't deleted from {key}"),
     }
-}
-
-/// A text of at most this many lines, with all of it in a tooltip when it can be cut off.
-pub(super) fn clamped(id: &'static str, text: String, lines: usize) -> Stateful<Div> {
-    let is_long = text.len() > lines * LONG_NAME;
-    let all = SharedString::from(text);
-    div()
-        .id(id)
-        .min_w_0()
-        .line_clamp(lines)
-        .text_ellipsis()
-        .child(all.clone())
-        .when(is_long, |line| {
-            line.tooltip(move |window, cx| Tooltip::new(all.clone()).build(window, cx))
-        })
 }
 
 /// How it is going with an edit.

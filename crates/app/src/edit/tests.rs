@@ -1,6 +1,6 @@
 mod drag;
 
-use std::sync::Mutex;
+use std::{collections::VecDeque, sync::Mutex};
 
 use chrono::{DateTime, Local, TimeDelta};
 use gpui_kit::{
@@ -13,6 +13,7 @@ use jirst_core::{
     facts::Named,
     model::{RefKind, Reference},
     query::{Columns, Suggestion},
+    site_changes::{ChangeError, SiteChange},
     store::Store,
     sync::SyncEvent,
 };
@@ -41,6 +42,10 @@ pub(crate) struct Fake {
     pub keys: Mutex<HashMap<String, u64>>,
     /// The next answer to a query. Without one, Jira is offline.
     pub answer: Mutex<Option<Answer<Vec<u64>>>>,
+    /// The next answers to changes, the first one first. Without one, Jira is offline.
+    pub changing: Mutex<VecDeque<Result<Option<String>, ChangeError>>>,
+    /// What was sent.
+    pub changes: Mutex<Vec<SiteChange>>,
 }
 
 impl Questions for Fake {
@@ -88,6 +93,11 @@ impl Questions for Fake {
     }
     fn file(&self, _: &str, _: bool) -> Answer<Vec<u8>> {
         unreachable!()
+    }
+    fn change(&self, change: &SiteChange) -> Result<Option<String>, ChangeError> {
+        self.changes.lock().unwrap().push(change.clone());
+        let answer = self.changing.lock().unwrap().pop_front();
+        answer.unwrap_or(Err(ChangeError::Offline))
     }
 }
 

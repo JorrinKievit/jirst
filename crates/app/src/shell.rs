@@ -13,8 +13,8 @@ use async_channel::Receiver;
 use chrono::{DateTime, Utc};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    FontWeight, IntoElement, Pixels, Render, Role, ScrollStrategy, SharedString, Subscription,
-    Task, Window,
+    FontWeight, IntoElement, MouseButton, NavigationDirection, Pixels, Render, Role,
+    ScrollStrategy, SharedString, Subscription, Task, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Icon, IconName, Sizable, VirtualListScrollHandle, WindowExt,
@@ -45,8 +45,9 @@ use crate::{
     board::{BoardArea, BoardEvent, End, Step, board_url},
     edit::Editing,
     panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST},
+    screens::{Screen, Screens},
     shortcuts::{
-        self, Assign, AssignToMe, Back, CardMenu, Close, FirstRow, LastRow, MoveToBottom,
+        self, Assign, AssignToMe, Back, CardMenu, Close, FirstRow, Forward, LastRow, MoveToBottom,
         MoveToTop, NextCard, NextColumn, OpenCard, OpenRow, PreviousCard, PreviousColumn, RowDown,
         RowUp, SIDEBAR, ShowPalette, ShowShortcuts, StarBoard, ToggleSidebar,
     },
@@ -56,9 +57,11 @@ use crate::{
 
 // Settings the app keeps in the local copy, as JSON lists of board ids.
 const STARRED: &str = "app.starred_boards";
-/// Newest first. The first one is the open board.
+/// Newest first.
 const RECENT: &str = "app.recent_boards";
 const RECENT_COUNT: usize = 5;
+/// The section of the rows for screens without a board.
+const ENTRY: &str = "entry";
 /// These two are "true" or "false".
 const SIDEBAR_HIDDEN: &str = "app.sidebar_hidden";
 const SHORTCUTS_OFF: &str = "app.shortcuts_off";
@@ -129,6 +132,8 @@ pub(crate) struct Places {
     pub filters: Vec<Reference>,
     /// The open board, and whether it has a star.
     pub current: Option<(String, bool)>,
+    /// The other tabs and entries of the sidebar, with "Go to" before their name.
+    pub screens: Vec<(SharedString, Screen)>,
     pub can_sync: bool,
     pub has_shortcuts: bool,
 }
@@ -136,6 +141,8 @@ pub(crate) struct Places {
 /// One line of the sidebar.
 #[derive(Clone)]
 pub(crate) enum Row {
+    /// Its place in `Screens::entries`.
+    Entry(usize),
     Section(&'static str),
     Space(SharedString),
     Board {
@@ -152,7 +159,7 @@ impl Row {
         match self {
             Row::Section(_) => px(40.),
             Row::Space(_) => px(38.),
-            Row::Board { .. } => px(28.),
+            Row::Entry(_) | Row::Board { .. } => px(28.),
         }
     }
 }
@@ -246,7 +253,7 @@ pub struct Shell {
     recent: Vec<String>,
     /// The same boards in the order on screen. Opening one of them again doesn't move it.
     shown_recent: Vec<String>,
-    current: Option<String>,
+    pub(crate) screens: Screens,
     rows: Vec<Row>,
     /// Ids of the spaces the local copy is limited to, if it is.
     chosen_spaces: Option<Vec<String>>,
@@ -256,7 +263,7 @@ pub struct Shell {
     scroll: VirtualListScrollHandle,
     /// Anywhere in the window. It has the keyboard when nothing else does, because otherwise no
     /// shortcut works.
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     /// The list of boards, which is one tab stop.
     list_focus: FocusHandle,
     account_focus: FocusHandle,
@@ -385,7 +392,7 @@ impl Shell {
             sync,
             spaces: Vec::new(),
             boards: Vec::new(),
-            current: None,
+            screens: Screens::new(),
             rows: Vec::new(),
             chosen_spaces: None,
             status: Status::Starting,
@@ -403,9 +410,8 @@ impl Shell {
             _subscriptions: [active, watching, quitting, lost, entering],
         };
         shell.load();
-        let last = shell.recent.first();
-        shell.current = last.filter(|id| shell.board(id).is_some()).cloned();
-        shell.show_board(cx);
+        shell.screens.here = shell.last_spot();
+        shell.show_screen(window, cx);
         shell.read_edits(cx);
         shell
     }
@@ -454,16 +460,32 @@ impl Shell {
         &self.focus
     }
 
-    /// Has the board area show the current board.
-    fn show_board(&self, cx: &mut Context<Self>) {
-        self.board_area.update(cx, |area, cx| match &self.current {
+    /// Has the board area show the open board, and reads its tabs.
+    pub(crate) fn show_board(&mut self, cx: &mut Context<Self>) {
+        self.read_tabs();
+        let board = self.current_board().filter(|_| self.screens.is_board());
+        self.board_area.update(cx, |area, cx| match board {
             Some(id) => area.open(id, cx),
             None => area.close(cx),
         });
     }
 
+    /// The board that is open, or whose tabs are above the open screen.
     pub fn current_board(&self) -> Option<&str> {
-        self.current.as_deref()
+        self.screens.board()
+    }
+
+    pub(crate) fn last_board(&self) -> Option<String> {
+        self.recent.first().cloned()
+    }
+
+    /// The first one in the sidebar that Jirst can show.
+    pub(crate) fn first_board(&self) -> Option<String> {
+        let mut boards = self.rows.iter().filter_map(|row| match row {
+            Row::Board { index, .. } => Some(&self.boards[*index]),
+            _ => None,
+        });
+        boards.find(|it| it.is_software).map(|it| it.id.clone())
     }
 
     #[cfg(test)]
@@ -472,7 +494,7 @@ impl Shell {
     }
 
     /// Opens a board here, or in the browser when Jirst can't show it.
-    pub fn open_board(&mut self, board_id: &str, cx: &mut Context<Self>) {
+    pub fn open_board(&mut self, board_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(board) = self.board(board_id) else {
             return;
         };
@@ -480,22 +502,25 @@ impl Shell {
             cx.open_url(&board_url(&self.session.credentials.site, board_id));
             return;
         }
-        self.recent.retain(|id| id != board_id);
-        self.recent.insert(0, board_id.into());
+        self.go(Screen::Board(board_id.into()), window, cx);
+    }
+
+    /// Puts a board in front of the recent ones.
+    pub(crate) fn used(&mut self, board_id: String, cx: &mut Context<Self>) {
+        self.recent.retain(|id| *id != board_id);
+        self.recent.insert(0, board_id.clone());
         self.recent.truncate(RECENT_COUNT);
-        if !self.shown_recent.iter().any(|id| id == board_id) {
-            self.shown_recent.insert(0, board_id.into());
+        if !self.shown_recent.contains(&board_id) {
+            self.shown_recent.insert(0, board_id);
             self.shown_recent.retain(|id| self.recent.contains(id));
         }
-        if self.current.as_deref() != Some(board_id) {
-            self.panel.update(cx, |panel, cx| panel.close(cx));
-        }
-        self.current = Some(board_id.into());
-        self.show_board(cx);
         self.save(RECENT, cx);
     }
 
     pub(crate) fn star(&mut self, board_id: &str, cx: &mut Context<Self>) {
+        if self.board(board_id).is_none() {
+            return;
+        }
         match self.starred.iter().position(|id| id == board_id) {
             Some(index) => drop(self.starred.remove(index)),
             None => self.starred.push(board_id.into()),
@@ -543,13 +568,14 @@ impl Shell {
         boards.sort_by_key(|board| last(board).unwrap_or(usize::MAX));
         let filters = |store: &Store| store.references(RefKind::Filter).ok();
         let filters = self.copy.store.borrow().as_ref().and_then(filters);
-        let current = self.current.clone();
+        let current = self.current_board().map(String::from);
         Places {
             boards,
             spaces: spaces.cloned().collect(),
             space_keys: keys.map(String::from).collect(),
             filters: filters.unwrap_or_default(),
             current: current.map(|id| (id.clone(), self.starred.contains(&id))),
+            screens: self.screens.others(),
             can_sync: self.can_sync(),
             has_shortcuts: self.has_shortcuts,
         }
@@ -582,7 +608,7 @@ impl Shell {
         self.rows = self.make_rows();
     }
 
-    fn set(&mut self, setting: &str, value: &str, cx: &mut Context<Self>) {
+    pub(crate) fn set(&mut self, setting: &str, value: &str, cx: &mut Context<Self>) {
         let saved = match self.copy.store.borrow_mut().as_mut() {
             Some(store) => store.set_setting(setting, value),
             None => Ok(()),
@@ -690,7 +716,7 @@ impl Shell {
     }
 
     /// Whether the panel is in the place of the board.
-    fn panel_covers(&self, window: &Window, cx: &App) -> bool {
+    pub(crate) fn panel_covers(&self, window: &Window, cx: &App) -> bool {
         let panel = self.panel.read(cx);
         panel.item().is_some() && (panel.is_full() || self.widest_panel(window, cx).is_none())
     }
@@ -711,16 +737,17 @@ impl Shell {
         (window >= SMALL_WINDOW && left >= NARROWEST).then(|| left.min(WIDEST))
     }
 
-    /// The places of boards in `rows`.
+    /// The places in `rows` that the keyboard goes to.
     fn board_rows(&self) -> Vec<usize> {
         let rows = self.rows.iter().enumerate();
-        let boards = rows.filter(|(_, row)| matches!(row, Row::Board { .. }));
+        let boards = rows.filter(|(_, row)| matches!(row, Row::Entry(_) | Row::Board { .. }));
         boards.map(|(at, _)| at).collect()
     }
 
-    /// The section and id of the board in this row.
+    /// The section and id of the board in this row, or [`ENTRY`] and the name of the entry.
     fn board_in(&self, row: usize) -> Option<(&'static str, String)> {
         match self.rows.get(row)? {
+            Row::Entry(at) => Some((ENTRY, self.screens.entries[*at].name.into())),
             Row::Board { section, index } => Some((section, self.boards[*index].id.clone())),
             _ => None,
         }
@@ -738,7 +765,13 @@ impl Shell {
         };
         let cursor = self.cursor.as_ref();
         let cursor = cursor.and_then(|(at, it)| find(&|section, id| section == *at && id == it));
-        let open = || find(&|_, id| self.current.as_deref() == Some(id));
+        let entry = self.screens.entry().map(|it| it.name);
+        let open = || {
+            find(&|section, id| match section {
+                ENTRY => entry == Some(id),
+                _ => self.current_board() == Some(id),
+            })
+        };
         cursor.or_else(open).or_else(|| boards.first().copied())
     }
 
@@ -767,7 +800,7 @@ impl Shell {
     /// Does something with the board that the keyboard is on.
     fn with_cursor(
         &mut self,
-        act: fn(&mut Self, &str, &mut Context<Self>),
+        act: impl FnOnce(&mut Self, &str, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) {
         let Some(row) = self.cursor_row() else { return };
@@ -786,7 +819,16 @@ impl Shell {
         self.scroll_to_cursor(cx);
     }
 
-    fn board(&self, id: &str) -> Option<&Board> {
+    /// Opens what the keyboard is on in the sidebar.
+    fn open_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.cursor_row().and_then(|row| self.rows.get(row));
+        match row {
+            Some(Row::Entry(at)) => self.go((self.screens.entries[*at].screen)(), window, cx),
+            _ => self.with_cursor(|this, id, cx| this.open_board(id, window, cx), cx),
+        }
+    }
+
+    pub(crate) fn board(&self, id: &str) -> Option<&Board> {
         self.boards.iter().find(|board| board.id == id)
     }
 
@@ -832,18 +874,18 @@ impl Shell {
             })
             .collect();
         if self
-            .current
-            .as_deref()
+            .current_board()
             .is_some_and(|id| self.board(id).is_none())
         {
-            self.current = None;
+            self.screens.here = None;
         }
         self.rows = self.make_rows();
         Ok(())
     }
 
     fn make_rows(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
+        let entries = 0..self.screens.entries.len();
+        let mut rows: Vec<Row> = entries.map(Row::Entry).collect();
         let places: HashMap<&str, usize> = self
             .boards
             .iter()
@@ -916,9 +958,12 @@ impl Shell {
             // It has no event of its own when an edit goes on.
             SyncEvent::WorkItemsChanged { .. } => return self.read_edits(cx),
             // Only the board area shows these.
-            SyncEvent::Created { .. }
-            | SyncEvent::BoardChanged { .. }
-            | SyncEvent::BoardFailed { .. } => return,
+            SyncEvent::Created { .. } | SyncEvent::BoardFailed { .. } => return,
+            // A tab can depend on the settings.
+            SyncEvent::BoardChanged { .. } => {
+                self.read_tabs();
+                return cx.notify();
+            }
             SyncEvent::ChooseSpaces => return cx.emit(ShellEvent::ChooseSpaces),
             SyncEvent::Progress { done, total } => Status::Copying { done, total },
             SyncEvent::PreparingSearch => Status::PreparingSearch,
@@ -945,6 +990,46 @@ impl Shell {
         let roles = cx.roles();
         let line = h_flex().w_full().h(row.height()).px_2();
         match row {
+            Row::Entry(at) => {
+                let entry = &self.screens.entries[at];
+                let is_open = self.screens.entry().is_some_and(|it| it.name == entry.name);
+                let open = Button::new(SharedString::from(format!("entry-{}", entry.name)))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .justify_start()
+                    .tab_stop(false)
+                    .accessibility_label(entry.name)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .child(Icon::new(entry.icon).small())
+                            .child(entry.name),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let entry = &this.screens.entries[at];
+                        this.point_at(ENTRY, entry.name, window, cx);
+                        this.go((entry.screen)(), window, cx);
+                    }));
+                line.id(SharedString::from(format!("row-{ENTRY}-{}", entry.name)))
+                    .role(Role::ListBoxOption)
+                    .aria_label(entry.name)
+                    .aria_selected(is_open)
+                    .when(has_cursor, |line| line.aria_active_descendant())
+                    .child(
+                        div()
+                            .w_full()
+                            .rounded(cx.theme().radius)
+                            .when(has_cursor, |row| {
+                                row.shadow(vec![ring(roles.accent_text, 2.)])
+                                    .bg(roles.chrome)
+                            })
+                            .child(chosen(open, is_open, cx)),
+                    )
+                    .test_support()
+                    .into_any_element()
+            }
             Row::Section(name) => line
                 .items_end()
                 .pb_1()
@@ -1005,7 +1090,7 @@ impl Shell {
                         // The second click of a double-click belongs to the first.
                         if click.click_count() == 1 {
                             this.keep_in_place(section, &to_open, |this| {
-                                this.open_board(&to_open, cx)
+                                this.open_board(&to_open, window, cx)
                             });
                         }
                     }));
@@ -1142,7 +1227,7 @@ impl Shell {
                 div()
                     .id("boards")
                     .role(Role::ListBox)
-                    .aria_label("Boards")
+                    .aria_label("Screens and boards")
                     .key_context(SIDEBAR)
                     .test_support()
                     .track_focus(&self.list_focus)
@@ -1160,9 +1245,9 @@ impl Shell {
                             this.move_cursor(|_, last| last, cx)
                         }),
                     )
-                    .on_action(cx.listener(|this, _: &OpenRow, _, cx| {
-                        this.with_cursor(Shell::open_board, cx)
-                    }))
+                    .on_action(
+                        cx.listener(|this, _: &OpenRow, window, cx| this.open_row(window, cx)),
+                    )
                     .on_action(
                         cx.listener(|this, _: &StarBoard, _, cx| this.with_cursor(Shell::star, cx)),
                     )
@@ -1173,8 +1258,12 @@ impl Shell {
             )
     }
 
-    /// The top of the area next to the sidebar, with the name of the board.
-    fn header(&self, board: Option<&Board>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The top of the area next to the sidebar, with the name of the board or screen.
+    fn header(
+        &self,
+        title: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let (icon, label) = match self.is_sidebar_hidden {
             true => (IconName::PanelLeftOpen, "Show sidebar"),
             false => (IconName::PanelLeftClose, "Hide sidebar"),
@@ -1190,13 +1279,15 @@ impl Shell {
             })
             .track_focus(&self.toggle_focus)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
-        let title = board.map(|board| {
-            let name = board.name.clone();
+        let title = title.map(|name| {
             div()
                 .id("board-title")
+                .role(Role::Heading)
+                .aria_label(name.clone())
                 .truncate()
                 .child(name.clone())
                 .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                .test_support()
         });
         let search = Button::new("search")
             .small()
@@ -1221,9 +1312,13 @@ impl Shell {
         let roles = cx.roles();
         let board = self.current_board().and_then(|id| self.board(id));
         let area = v_flex().size_full().bg(roles.page);
-        let area = area.child(self.header(board, cx));
-        match board {
-            Some(_) => area.child(div().flex_1().min_h_0().child(self.board_area.clone())),
+        let entry = self.screens.entry().map(|it| it.name.into());
+        let title = board.map(|it| it.name.clone()).or(entry);
+        let area = area.child(self.header(title, cx)).children(self.tabs(cx));
+        let view = self.screens.view();
+        let view = view.or_else(|| board.map(|_| self.board_area.clone().into()));
+        match view {
+            Some(view) => area.child(div().flex_1().min_h_0().child(view)),
             None => {
                 let (title, text) = self.nothing_open();
                 let header = EmptyHeader::new()
@@ -1416,9 +1511,16 @@ impl Render for Shell {
                     this.panel.read(cx).focus.clone().focus(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &Back, _, cx| {
-                this.panel.update(cx, |panel, cx| panel.back(cx));
-            }))
+            .on_action(cx.listener(|this, _: &Back, window, cx| this.back(window, cx)))
+            .on_action(cx.listener(|this, _: &Forward, window, cx| this.forward(window, cx)))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| this.back(window, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, window, cx| this.forward(window, cx)),
+            )
             .child(div().flex_1().min_h_0().child(panels))
             .child(self.status_bar(cx))
             .children(self.floating(window, cx))
@@ -1451,6 +1553,7 @@ mod tests {
         let shell = app.shell();
         app.cx.read(|cx| {
             let rows = shell.read(cx).rows().iter().map(|row| match row {
+                Row::Entry(at) => shell.read(cx).screens.entries[*at].name.into(),
                 Row::Section(name) => name.to_uppercase(),
                 Row::Space(name) => name.to_string(),
                 Row::Board { index, .. } => format!("  {}", shell.read(cx).boards[*index].name),
@@ -1467,9 +1570,12 @@ mod tests {
 
     fn open(app: &mut TestApp, ids: &[&str]) {
         let shell: Entity<Shell> = app.shell();
-        for id in ids {
-            shell.update(app.cx, |shell, cx| shell.open_board(id, cx));
-        }
+        app.window(|window, cx| {
+            for id in ids {
+                shell.update(cx, |shell, cx| shell.open_board(id, window, cx));
+            }
+        });
+        app.settle();
     }
 
     #[gpui_kit::test]
@@ -1542,7 +1648,7 @@ mod tests {
             ["RECENT", "  Alpha board", "SPACES"]
         );
         app.restart();
-        assert_eq!(current(&mut app), None);
+        assert_eq!(current(&mut app).as_deref(), Some("10"));
     }
 
     #[gpui_kit::test]

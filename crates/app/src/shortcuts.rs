@@ -37,6 +37,7 @@ actions!(
         MoveToBottom,
         OpenCard,
         Back,
+        Forward,
         ShowPalette,
     ]
 );
@@ -49,6 +50,8 @@ const ON: &str = "Shortcuts";
 pub const PANEL: &str = "WorkItem";
 /// The key context of the cards, while the keyboard is on them and not on a button there.
 pub const CARDS: &str = "Cards";
+/// The key context of the tabs above a screen.
+pub const TABS: &str = "Tabs";
 /// The key context of the list of boards.
 pub const SIDEBAR: &str = "Sidebar";
 
@@ -122,6 +125,20 @@ pub fn shortcuts() -> &'static [Shortcut] {
             action: || Box::new(ShowShortcuts),
         },
         Shortcut {
+            name: "Back",
+            group: Everywhere,
+            place: Place::Main,
+            keys: &["alt-left"],
+            action: || Box::new(Back),
+        },
+        Shortcut {
+            name: "Forward",
+            group: Everywhere,
+            place: Place::Main,
+            keys: &["alt-right"],
+            action: || Box::new(Forward),
+        },
+        Shortcut {
             name: "Close what is on top",
             group: Everywhere,
             place: Place::AlsoWhileTyping,
@@ -190,13 +207,6 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Main,
             keys: &["o", "enter"],
             action: || Box::new(OpenCard),
-        },
-        Shortcut {
-            name: "Back in the work item panel",
-            group: Board,
-            place: Place::Main,
-            keys: &["alt-left"],
-            action: || Box::new(Back),
         },
         Shortcut {
             name: "Next column",
@@ -301,6 +311,10 @@ pub fn init(cx: &mut App) {
     // There, these scroll what is under the keyboard.
     for key in ["up", "down", "left", "right"] {
         bindings.push(KeyBinding::new(key, NoAction, Some(PANEL)));
+    }
+    // The tabs do these themselves.
+    for key in ["left", "right"] {
+        bindings.push(KeyBinding::new(key, NoAction, Some(TABS)));
     }
     cx.bind_keys(bindings);
 }
