@@ -69,7 +69,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B55 | 3 | Split a work item: task 10 of the same plan. Skills are listed there | F133 | B30, B43, B50 | todo | |
 | B56 | 3 | Stand-up and full screen: task 11 of the same plan. Skills are listed there | F031, F138 | B14, B22, B23 | done | F138 is done on the board. B50 builds it on the backlog, and sets the row to `done` |
 | B57 | 3 | Queries, choices and columns: task 1 of [search and filters](superpowers/plans/2026-12-24-8-search-and-filters.md) | part of F014, F070-F074, F076, F128 | B17, B66 | done |  |
-| B58 | 3 | All work: task 2 of the same plan. Skills are listed there | F070, F073 | B28, B40, B49, B57 | busy | base B40 (merged) |
+| B58 | 3 | All work: task 2 of the same plan. Skills are listed there | F070, F073 | B28, B40, B49, B57 | review | base B40 (merged). The "With B58" parts of tasks 3 and 4 are in it, so F071 and F072 become `done` with it |
 | B59 | 3 | JQL editor: task 3 of the same plan. Skills are listed there | F071 | B14, B57 | done | base B57 (merged) |
 | B60 | 3 | Choose filters: task 4 of the same plan. Skills are listed there | F072, F128 | B14, B57, B72 | done | F072 is done on the board. B58 builds it in "All work", and sets the row to `done` |
 | B61 | 3 | Filters: task 5 of the same plan. Skills are listed there | F074, F075 | B58, B59 | todo | |
