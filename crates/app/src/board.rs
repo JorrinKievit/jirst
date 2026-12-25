@@ -1,20 +1,26 @@
 //! The open board: its columns and cards, and what there is to say about them.
 
 pub mod card;
+mod filters;
+mod lanes;
 #[cfg(test)]
 mod tests;
+mod view_settings;
 
 use std::{
     collections::{HashMap, HashSet},
-    env, iter, mem,
+    env,
+    hash::Hash,
+    iter, mem,
     path::PathBuf,
     time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use gpui_kit::{
-    AnyElement, Context, EventEmitter, FontWeight, IntoElement, ListAlignment, ListOffset,
-    ListState, MouseButton, Render, Role, ScrollHandle, SharedString, Task, Window,
+    AnyElement, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    IntoElement, ListAlignment, ListOffset, ListState, MouseButton, Render, Role, ScrollHandle,
+    SharedString, Stateful, Subscription, Task, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -22,6 +28,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
+        input::{InputEvent, InputState},
         scroll::{ScrollableElement, Scrollbar, ScrollbarMode},
         tooltip::Tooltip,
         v_flex,
@@ -31,7 +38,7 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
-    board::{self, Answers, Board, BoardSettings, BoardView, HideDone, Note},
+    board::{self, Answers, Board, BoardSettings, BoardView, Filters, HideDone, Note, Swimlanes},
     facts::Index,
     jql::Names,
     session::Session,
@@ -56,6 +63,7 @@ const USUAL_HEIGHT: f32 = 100.;
 const BEYOND_VIEW: f32 = 200.;
 /// Wide enough to read the name of a collapsed column.
 const COLLAPSED: f32 = 104.;
+const NARROWEST: f32 = 240.;
 
 pub enum BoardEvent {
     /// Someone chose this work item, which can be a sub-task in a card.
@@ -83,6 +91,7 @@ enum Action {
     OpenInBrowser,
     ShowEpics,
     ShowFinished,
+    ClearFilters,
 }
 
 /// Something about the board that isn't as in Jira, on one line.
@@ -120,60 +129,81 @@ impl Column {
 
     /// Takes over the new cards. What someone is looking at stays where it is.
     fn show(&mut self, cards: Vec<board::Card>) {
-        let old = mem::replace(&mut self.cards, cards);
-        let stayed = stayed(&old, &self.cards);
-        if stayed.len() == old.len() && stayed.len() == self.cards.len() {
-            return;
-        }
-        let top = self.list.logical_scroll_top();
-        let is_scrolled = top.item_ix > 0 || top.offset_in_item > px(0.);
-        let anchor = stayed.iter().find(|(before, _)| *before >= top.item_ix);
-        let anchor = anchor.filter(|_| is_scrolled).map(|&(before, now)| {
-            // How far below the top of the column that card is. The list knows where a card is on
-            // screen only after a frame, and this can be the second change since the last one.
-            let from_top = || -self.list.scroll_px_offset_for_scrollbar().y;
-            let was = from_top();
-            self.list.scroll_to(ListOffset {
-                item_ix: before,
-                offset_in_item: px(0.),
-            });
-            (now, from_top() - was)
-        });
-        // From the bottom up, so the places above stay right. Cards that stayed keep the height
-        // the list measured.
-        let mut below = (old.len(), self.cards.len());
-        let ends = stayed
-            .iter()
-            .rev()
-            .map(|(before, now)| (before + 1, now + 1));
-        for end in ends.chain([(0, 0)]) {
-            if end != below {
-                self.list.splice(end.0..below.0, below.1 - end.1);
-            }
-            below = (end.0.saturating_sub(1), end.1.saturating_sub(1));
-        }
-        // Without this the scrollbar counts nothing for cards that weren't in view yet.
-        let hinted = self.list.clone();
-        self.list = hinted.with_uniform_item_height(px(USUAL_HEIGHT));
-        // At the top it stays at the top, so a new first card is in view.
-        let first = (!is_scrolled).then_some((0, px(0.)));
-        if let Some((item_ix, below)) = anchor.or(first) {
-            self.list.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item: (-below).max(px(0.)),
-            });
-            self.list.scroll_by((-below).min(px(0.)));
-        }
+        follow(&mut self.list, &self.cards, &cards, |card| &card.id);
+        self.cards = cards;
     }
 }
 
-/// Where the cards that didn't change place were and are now: the longest row of cards that is in
+/// Has a list take over new rows. What someone is looking at stays where it is. `id` says what a
+/// row is about.
+fn follow<T, K: Eq + Hash>(list: &mut ListState, old: &[T], new: &[T], id: impl Fn(&T) -> &K) {
+    let stayed = stayed(old, new, id);
+    if stayed.len() == old.len() && stayed.len() == new.len() {
+        return;
+    }
+    let top = list.logical_scroll_top();
+    let is_scrolled = top.item_ix > 0 || top.offset_in_item > px(0.);
+    let anchor = stayed.iter().find(|(before, _)| *before >= top.item_ix);
+    let anchor = anchor.filter(|_| is_scrolled).map(|&(before, now)| {
+        // How far below the top of the column that card is. The list knows where a card is on
+        // screen only after a frame, and this can be the second change since the last one.
+        let from_top = || -list.scroll_px_offset_for_scrollbar().y;
+        let was = from_top();
+        list.scroll_to(ListOffset {
+            item_ix: before,
+            offset_in_item: px(0.),
+        });
+        (now, from_top() - was)
+    });
+    // From the bottom up, so the places above stay right. Cards that stayed keep the height
+    // the list measured.
+    let mut below = (old.len(), new.len());
+    let ends = stayed
+        .iter()
+        .rev()
+        .map(|(before, now)| (before + 1, now + 1));
+    for end in ends.chain([(0, 0)]) {
+        if end != below {
+            list.splice(end.0..below.0, below.1 - end.1);
+        }
+        below = (end.0.saturating_sub(1), end.1.saturating_sub(1));
+    }
+    // Without this the scrollbar counts nothing for cards that weren't in view yet.
+    *list = list.clone().with_uniform_item_height(px(USUAL_HEIGHT));
+    // At the top it stays at the top, so a new first card is in view.
+    let first = (!is_scrolled).then_some((0, px(0.)));
+    if let Some((item_ix, below)) = anchor.or(first) {
+        list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: (-below).max(px(0.)),
+        });
+        list.scroll_by((-below).min(px(0.)));
+    }
+}
+
+/// Takes something out of a list, or adds it when it isn't in there.
+fn flip<T: PartialEq>(list: &mut Vec<T>, one: T) {
+    match list.iter().position(|it| *it == one) {
+        Some(at) => drop(list.remove(at)),
+        None => list.push(one),
+    }
+}
+
+/// As wide as its column, which is the same in every lane.
+fn sized(trough: Div, is_collapsed: bool) -> Div {
+    match is_collapsed {
+        true => trough.w(px(COLLAPSED)).flex_shrink_0(),
+        false => trough.flex_1().min_w(px(NARROWEST)).max_w(px(320.)),
+    }
+}
+
+/// Where the rows that didn't change place were and are now: the longest series of them that is in
 /// the same order in both.
-fn stayed(old: &[board::Card], new: &[board::Card]) -> Vec<(usize, usize)> {
-    let places = new.iter().enumerate().map(|(at, card)| (card.id, at));
-    let places: HashMap<u64, usize> = places.collect();
+fn stayed<T, K: Eq + Hash>(old: &[T], new: &[T], id: impl Fn(&T) -> &K) -> Vec<(usize, usize)> {
+    let places = new.iter().enumerate().map(|(at, row)| (id(row), at));
+    let places: HashMap<&K, usize> = places.collect();
     let both = old.iter().enumerate();
-    let both = both.filter_map(|(at, card)| Some((at, *places.get(&card.id)?)));
+    let both = both.filter_map(|(at, card)| Some((at, *places.get(id(card))?)));
     let both: Vec<(usize, usize)> = both.collect();
     // For every length, the last card of the row of that length that ends highest.
     let mut rows: Vec<usize> = Vec::new();
@@ -202,7 +232,9 @@ struct Open {
     view: BoardView,
     answers: Answers,
     board: Option<Board>,
+    /// Without swimlanes.
     columns: Vec<Column>,
+    lanes: lanes::Lanes,
     /// Sideways.
     scroll: ScrollHandle,
     /// What sync was told.
@@ -216,8 +248,16 @@ struct Open {
     opened: Option<Instant>,
 }
 
+impl Open {
+    fn is_filtered(&self) -> bool {
+        self.view.filters != Filters::default()
+    }
+}
+
 pub struct BoardArea {
     copy: LocalCopy,
+    /// Tests put it ahead.
+    clock: fn() -> DateTime<Utc>,
     db_path: PathBuf,
     db_key: DbKey,
     site: SiteUrl,
@@ -236,14 +276,38 @@ pub struct BoardArea {
     /// Set for a short while after each refresh.
     resting: Option<Task<()>>,
     changed_meanwhile: bool,
+    /// The text of the filters of the open board.
+    search: Entity<InputState>,
+    /// What the view had there last. When it has something else, the field follows.
+    search_text: String,
+    /// The list of a filter, while it is open.
+    menu: Option<filters::Menu>,
+    /// While the panel is open.
+    panel: Option<view_settings::Panel>,
+    /// The focus of the button that opens it.
+    opens_panel: FocusHandle,
     _reading: Task<()>,
     _ticking: Task<()>,
+    _typing: Subscription,
 }
 
 impl EventEmitter<BoardEvent> for BoardArea {}
 
 impl BoardArea {
-    pub fn new(session: &Session, copy: LocalCopy, cx: &mut Context<Self>) -> BoardArea {
+    pub fn new(
+        session: &Session,
+        copy: LocalCopy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> BoardArea {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search board"));
+        let typing = cx.subscribe(&search, |this, search, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = search.read(cx).value().to_string();
+                this.search_text = text.clone();
+                this.change_view(|view| view.filters.text = text, cx);
+            }
+        });
         let ticking = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(EVERY_MINUTE).await;
@@ -255,6 +319,7 @@ impl BoardArea {
         let copied = copy.store.borrow().as_ref().map(is_copied);
         let mut area = BoardArea {
             copy,
+            clock: Utc::now,
             db_path: session.db_path.clone(),
             db_key: session.db_key.clone(),
             site: session.credentials.site.clone(),
@@ -269,8 +334,14 @@ impl BoardArea {
             open: None,
             resting: None,
             changed_meanwhile: false,
+            search,
+            search_text: String::new(),
+            menu: None,
+            panel: None,
+            opens_panel: cx.focus_handle(),
             _reading: Task::ready(()),
             _ticking: ticking,
+            _typing: typing,
         };
         area.read_index(cx);
         area
@@ -309,6 +380,8 @@ impl BoardArea {
         if self.open.as_ref().is_some_and(|open| open.id == board_id) {
             return;
         }
+        self.save_queries(cx);
+        self.menu = None;
         self.open = Some(Open {
             id: board_id.into(),
             is_stale: true,
@@ -317,6 +390,7 @@ impl BoardArea {
             answers: Answers::default(),
             board: None,
             columns: Vec::new(),
+            lanes: lanes::Lanes::new(),
             scroll: ScrollHandle::new(),
             watched: None,
             failed: None,
@@ -329,13 +403,14 @@ impl BoardArea {
 
     /// For when there is no board to show any more.
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.save_queries(cx);
+        self.menu = None;
         if self.open.take().is_some() {
             cx.emit(BoardEvent::Watch(None));
             cx.notify();
         }
     }
 
-    #[allow(dead_code, reason = "for the panel and dragging")]
     pub fn board(&self) -> Option<&Board> {
         self.open.as_ref()?.board.as_ref()
     }
@@ -472,15 +547,14 @@ impl BoardArea {
                 // Not telling sync yet: it deletes the answers to queries that nobody asks.
                 return Ok(());
             };
-            let now = Utc::now();
-            let mut board = board::build(settings, &open.view, index, names, &open.answers, now);
+            let now = (self.clock)();
+            let board = board::build(settings, &open.view, index, names, &open.answers, now);
             (asks, spaces) = (board.asks.clone(), board.spaces.clone());
-            let mut columns: Vec<Vec<board::Card>> = vec![Vec::new(); board.columns.len()];
-            for lane in &mut board.lanes {
-                for (column, cards) in columns.iter_mut().zip(&mut lane.cells) {
-                    column.extend(cards.iter().cloned());
-                }
-            }
+            // Without swimlanes there is one lane, or none.
+            let columns = match (open.view.swimlanes, board.lanes.as_slice()) {
+                (Swimlanes::None, [lane]) => lane.cells.clone(),
+                _ => vec![Vec::new(); board.columns.len()],
+            };
             let names = |board: &Board| -> Vec<String> {
                 board.columns.iter().map(|it| it.name.clone()).collect()
             };
@@ -490,6 +564,7 @@ impl BoardArea {
             for (column, cards) in open.columns.iter_mut().zip(columns) {
                 column.show(cards);
             }
+            open.lanes.show(open.board.as_ref(), &board, &open.view);
             open.board = Some(board);
         }
         let watch = OpenBoard {
@@ -530,6 +605,7 @@ impl BoardArea {
             Action::ShowFinished => {
                 self.change_view(|view| view.hide_done_after = HideDone::Never, cx)
             }
+            Action::ClearFilters => self.change_view(|view| view.filters = Filters::default(), cx),
         }
         cx.notify();
     }
@@ -591,7 +667,22 @@ impl BoardArea {
                 _ => {}
             }
         }
-        if board.columns.iter().any(|column| column.total > 0) || board.hidden_done > 0 {
+        let sum = |count: fn(&board::ColumnHead) -> usize| -> usize {
+            board.columns.iter().map(count).sum()
+        };
+        let total = sum(|column| column.total);
+        if total > 0 && sum(|column| column.shown) == 0 {
+            let text = match total {
+                1 => "There is 1 card without them.".into(),
+                total => format!("There are {} cards without them.", thousands(total as u64)),
+            };
+            return nothing(
+                "No cards match your filters",
+                &text,
+                &[Action::ClearFilters],
+            );
+        }
+        if total > 0 || board.hidden_done > 0 {
             return None;
         }
         if self.is_copying {
@@ -652,9 +743,10 @@ impl BoardArea {
                 add(text.clone(), part, false, None);
             }
         }
-        // Otherwise the last column says this itself.
+        // Otherwise the last column or the end of the swimlanes says this.
         let last = board.columns.last();
         if board.hidden_done > 0
+            && open.view.swimlanes == Swimlanes::None
             && last.is_some_and(|it| open.view.collapsed_columns.contains(&it.name))
         {
             let text = hidden_text(board.hidden_done);
@@ -709,16 +801,20 @@ impl BoardArea {
     }
 
     fn toggle_column(&mut self, name: &str, cx: &mut Context<Self>) {
-        self.change_view(
-            |view| {
-                let collapsed = &mut view.collapsed_columns;
-                match collapsed.iter().position(|it| it == name) {
-                    Some(at) => drop(collapsed.remove(at)),
-                    None => collapsed.push(name.into()),
-                }
-            },
-            cx,
-        );
+        self.change_view(|view| flip(&mut view.collapsed_columns, name.into()), cx);
+    }
+
+    /// A collapsed column opens wherever you click it.
+    fn opens_column(
+        &self,
+        part: Stateful<Div>,
+        at: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let head = self.board().and_then(|board| board.columns.get(at));
+        let name = head.map(|head| head.name.clone()).unwrap_or_default();
+        part.hover(|part| part.bg(cx.roles().hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_column(&name, cx)))
     }
 
     fn button(&self, action: Action, cx: &mut Context<Self>) -> Button {
@@ -728,8 +824,15 @@ impl BoardArea {
             Action::OpenInBrowser => ("open-in-browser", "Open in browser", "Open in browser"),
             Action::ShowEpics => ("show-epics", "Show them", "Show epics"),
             Action::ShowFinished => ("show-finished", "Show", "Show finished work items"),
+            Action::ClearFilters => ("clear-filters", "Clear filters", "Clear filters"),
         };
-        let act = cx.listener(move |this, _, _, cx| this.act(action, cx));
+        let act = cx.listener(move |this, _, window: &mut Window, cx| {
+            this.act(action, cx);
+            // The button is gone, and Tab would start again at the top of the window.
+            if action == Action::ClearFilters && window.last_input_was_keyboard() {
+                this.search.focus_handle(cx).focus(window, cx);
+            }
+        });
         let button = Button::new(id).label(label);
         button.accessibility_label(name).on_click(act)
     }
@@ -802,7 +905,7 @@ impl BoardArea {
 
     /// Below the cards, because lines come and go, and a card must not move under the pointer.
     fn note_lines(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let notes = self.notes(Utc::now());
+        let notes = self.notes((self.clock)());
         if notes.is_empty() {
             return None;
         }
@@ -850,21 +953,33 @@ impl BoardArea {
 
     fn columns(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.open.as_ref()?;
-        let count = open.board.as_ref()?.columns.len();
-        let columns = (0..count).filter_map(|at| self.column(at, cx));
-        let columns: Vec<_> = columns.collect();
+        let has_lanes = open.view.swimlanes != Swimlanes::None;
+        let columns = &open.board.as_ref()?.columns;
+        let content = if has_lanes {
+            self.swimlanes(cx)?
+        } else {
+            let columns = (0..columns.len()).filter_map(|at| self.column(at, cx));
+            let columns: Vec<_> = columns.collect();
+            let row = h_flex().size_full().items_stretch().gap_2();
+            row.children(columns).into_any_element()
+        };
+        let widths = columns.iter().map(|column| {
+            let is_collapsed = open.view.collapsed_columns.contains(&column.name);
+            if is_collapsed { COLLAPSED } else { NARROWEST }
+        });
+        let gaps = 8. * columns.len().saturating_sub(1) as f32;
+        let narrowest = px(widths.sum::<f32>() + gaps);
         let row = h_flex()
             .id("columns")
             .size_full()
             .items_stretch()
             .overflow_x_scroll()
-            // The wheel belongs to the column under the pointer. Shift turns it sideways.
+            // The wheel belongs to what is under the pointer. Shift turns it sideways.
             .restrict_scroll_to_axis()
             .track_scroll(&open.scroll)
             .px_4()
             .pb_4()
-            .gap_2()
-            .children(columns);
+            .child(div().flex_1().min_w(narrowest).h_full().child(content));
         // Always there, because at rest nothing else shows that there are more columns.
         let scrollbar = Scrollbar::horizontal(&open.scroll)
             .id("sideways")
@@ -873,13 +988,18 @@ impl BoardArea {
         let area = div()
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .relative()
             .child(row)
             .child(div().absolute().inset_0().child(scrollbar));
-        Some(area.into_any_element())
+        Some(match has_lanes {
+            true => area.vertical_scrollbar(&open.lanes.list).into_any_element(),
+            false => area.into_any_element(),
+        })
     }
 
-    fn column(&self, at: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The top of a column, and whether it is collapsed.
+    fn column_header(&self, at: usize, cx: &mut Context<Self>) -> Option<(bool, AnyElement)> {
         let open = self.open.as_ref()?;
         let board = open.board.as_ref()?;
         let (head, settings) = (&board.columns[at], open.settings.as_ref()?.columns.get(at)?);
@@ -914,7 +1034,6 @@ impl BoardArea {
             .tooltip(label)
             .accessibility_label(format!("{label} {title}"))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_column(&to_toggle, cx)));
-        let trough = column(cx).id(("column", at)).h_full();
         if is_collapsed {
             let count = count_text(count, total, broken.as_deref());
             let header = v_flex()
@@ -953,84 +1072,103 @@ impl BoardArea {
                         .child(div().min_w_0().child(count)),
                 )
                 .test_support();
-            let name = head.name.clone();
-            let trough = trough
-                .w(px(COLLAPSED))
-                .flex_shrink_0()
-                .hover(|trough| trough.bg(cx.roles().hover))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_column(&name, cx)))
-                .child(header);
-            return Some(trough.test_support().into_any_element());
+            return Some((true, header.into_any_element()));
         }
         let header = ColumnHeader::new(title.clone(), count)
             .total(total)
             .broken(broken)
             .action(toggle);
+        Some((false, header.into_any_element()))
+    }
+
+    fn column(&self, at: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.open.as_ref()?;
+        let (is_collapsed, header) = self.column_header(at, cx)?;
+        let trough = sized(column(cx), is_collapsed).id(("column", at));
+        let trough = trough.h_full().child(header);
+        if is_collapsed {
+            let trough = self.opens_column(trough, at, cx);
+            return Some(trough.test_support().into_any_element());
+        }
         let state = open.columns.get(at)?.list.clone();
         let cards = list(
             state.clone(),
-            cx.processor(move |this, card: usize, _, cx| this.card(at, card, cx)),
+            cx.processor(move |this, card: usize, _, cx| {
+                let open = this.open.as_ref();
+                let card = open.and_then(|open| open.columns.get(at)?.cards.get(card));
+                match card {
+                    Some(card) => this.card(card, None, cx),
+                    None => div().into_any_element(),
+                }
+            }),
         );
-        let is_last = at + 1 == board.columns.len();
-        let hidden = (is_last && board.hidden_done > 0).then(|| {
-            let text = hidden_text(board.hidden_done);
-            h_flex()
-                .flex_shrink_0()
-                .px_2p5()
-                .py_1()
-                .gap_1p5()
-                .text_xs()
-                .text_color(cx.roles().text_muted)
-                .child(
-                    div()
-                        .id("hidden")
-                        .role(Role::Note)
-                        .aria_label(text.clone())
-                        .child(text)
-                        .test_support(),
-                )
-                .child(self.small_button(Action::ShowFinished, cx))
-        });
+        let is_last = at + 1 == open.columns.len();
         let trough = trough
-            .flex_1()
-            .min_w(px(240.))
-            .max_w(px(320.))
-            .child(header)
             .child(
                 div()
                     .id("cards")
                     .role(Role::List)
-                    .aria_label(title)
+                    .aria_label(open.board.as_ref()?.columns[at].name.clone())
                     .flex_1()
                     .min_h_0()
                     .child(cards.size_full().p_0p5())
                     .vertical_scrollbar(&state),
             )
-            .children(hidden)
+            .children(is_last.then(|| self.hidden_line(cx)).flatten())
             .test_support();
         Some(trough.into_any_element())
     }
 
-    fn card(&self, column: usize, at: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// How many cards aren't here because they were finished a while ago.
+    fn hidden_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = match self.board()?.hidden_done {
+            0 => return None,
+            1 => "1 finished item hidden".into(),
+            count => format!("{} finished items hidden", thousands(count as u64)),
+        };
+        let line = h_flex()
+            .flex_shrink_0()
+            .px_2p5()
+            .py_1()
+            .gap_1p5()
+            .text_xs()
+            .text_color(cx.roles().text_muted)
+            .child(
+                div()
+                    .id("hidden")
+                    .role(Role::Note)
+                    .aria_label(text.clone())
+                    .child(text)
+                    .test_support(),
+            )
+            .child(self.small_button(Action::ShowFinished, cx));
+        Some(line.into_any_element())
+    }
+
+    /// `lane` is the work item that the lane of this card is about.
+    fn card(&self, card: &board::Card, lane: Option<u64>, cx: &mut Context<Self>) -> AnyElement {
         let found = self.open.as_ref().and_then(|open| {
-            let card = open.columns.get(column)?.cards.get(at)?;
             let (index, names) = (self.index.as_ref()?, self.names.as_ref()?);
-            Some((
-                open,
-                card.id,
-                card::content(card, index, names, &self.site)?,
-            ))
+            let mut content = card::content(card, index, names, &self.site)?;
+            let parent = index.item(card.id)?.first("parent");
+            // The title of the lane says it already.
+            if lane.is_some() && parent.and_then(|parent| parent.id.parse().ok()) == lane {
+                content.parent = None;
+            }
+            Some((open, content))
         });
         // Gone from the index a moment before the board is worked out again.
-        let Some((open, id, content)) = found else {
+        let Some((open, content)) = found else {
             return div().into_any_element();
         };
+        let id = card.id;
         let state = match open.selected == Some(id) {
             true => CardState::Open,
             false => CardState::Rest,
         };
         let card = Card::new(content)
             .state(state)
+            .colour(card.colour)
             .expanded(open.expanded.contains(&id))
             .selected_subtask(open.selected)
             .on_click(cx.listener(move |this, _, _, cx| this.select(Some(id), cx)))
@@ -1076,14 +1214,28 @@ impl Render for BoardArea {
                 println!("board drawn after {} ms", opened.elapsed().as_millis());
             });
         }
-        let body = match self.nothing() {
+        self.follow_view(window, cx);
+        let nothing = self.nothing();
+        let is_filtered = self.open.as_ref().is_some_and(|open| open.is_filtered());
+        let has_bar = nothing.is_none() || is_filtered;
+        let bar = has_bar.then(|| self.filter_bar(cx)).flatten();
+        let body = match nothing {
             Some(nothing) => Some(self.empty(nothing, cx)),
             None => self.columns(cx),
         };
+        let body = v_flex().flex_1().min_w_0().min_h_0().children(body);
         v_flex()
             .size_full()
             .children(self.sprints(cx))
-            .child(v_flex().flex_1().min_h_0().children(body))
+            .children(bar)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(body)
+                    .children(self.view_settings(window, cx)),
+            )
             .children(self.note_lines(cx))
     }
 }

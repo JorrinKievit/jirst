@@ -80,6 +80,22 @@ Values are OKLCH: lightness, chroma, hue. To repair contrast, change only the li
 | `task` | 0.56 0.15 250 | 0.72 0.13 250 | Task and Sub-task |
 | `bug` | 0.57 0.19 25 | 0.7 0.17 25 | Bug |
 
+### Card colours. Someone chooses what they mean, in "View settings"
+
+| Role | Light | Dark | Job |
+|---|---|---|---|
+| `card_red` | 0.58 0.2 25 | 0.68 0.18 25 | Red |
+| `card_orange` | 0.61 0.16 50 | 0.75 0.15 55 | Orange |
+| `card_yellow` | 0.61 0.12 90 | 0.84 0.15 95 | Yellow |
+| `card_green` | 0.56 0.14 150 | 0.74 0.15 150 | Green |
+| `card_teal` | 0.56 0.095 190 | 0.76 0.11 190 | Teal |
+| `card_blue` | 0.5 0.17 258 | 0.64 0.17 258 | Blue |
+| `card_light_blue` | 0.61 0.12 235 | 0.81 0.1 232 | Light blue |
+| `card_purple` | 0.52 0.2 305 | 0.68 0.17 305 | Purple |
+| `card_grey` | 0.58 0.01 215 | 0.66 0.01 215 | Grey, for cards that match nothing |
+
+Only for the strip on a card and the square that explains it. At least 3:1 on a card.
+
 ## Text
 
 The font of the system: Segoe UI on Windows. It has every script Jira users write in, costs no start-up time, and its digits have one width, so numbers line up. Only two weights, normal and semibold. Medium doesn't exist in Segoe UI and would look like one of the other two.
@@ -111,6 +127,10 @@ Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
 - **Button**: one `primary` per screen. Next to it the default one. `ghost` for tools and filters, with `chosen()` for one that can be on, `danger` only to confirm deleting. An icon alone gets a tooltip. Not for opening a web page, because it looks like something will change: use GPUI Kit's `Link`.
 - **Input**: always a label above it, or `aria_label` in a toolbar. Wrong: `wrong()` for the edge, and a sentence that says how to fix it. Off: `sunken` background, `line` edge and `text_muted`, because GPUI Kit's own looks like another kind of input.
 - **Card**: in [card.rs](crates/app/src/board/card.rs). The summary first, at most 4 lines, then the parent, the sub-tasks behind "1 of 3 done", and work type, key, priority and assignee, as in Jira. The key is a link to Jira, without the colour of a link, because every card has one. `Open` is the one in the panel, `Lifted` is in the hand, and `focused` is the keyboard, which can be on an open card too. Not for things outside a board, because it looks like something you can drag: use a row, as for child items.
+- **The strip on a card**: 2 pixels, inside its left edge, in the colour someone chose in "View settings". A screen reader gets "Card colour: Red".
+- **Swimlane**: a chevron, the icon of what it is about, its title and "3 work items", with a link to the work item if it's about one. The titles of the columns stay above the lanes. Each lane has troughs of its own.
+- **Filter bar**: search first, then people, lists, custom filters and "Clear filters". A list says how many are chosen: "Label: 2". It stays open while you choose, and a filter that is on has the look of `chosen()`. Someone who is chosen gets a ring. "Clear filters" has its own room on the right, so the first filter doesn't move the board. The search is 200 pixels wide, a custom filter at most 240, and a list 280 by at most 320.
+- **View settings**: a panel on the right, 320 pixels, beside the columns so you see what a choice does. A choice is a button with a menu, because a board can have six of them. What belongs to a choice, such as its queries, is 8 pixels below it, and the next choice 16. A colour that can be changed has a small arrow. Something wrong in a query is said below that query, when you leave it, and goes as soon as it is right.
 - **ColumnHeader**: name and count: "7", or "3 of 7" while a filter hides some. The limit only shows when it is broken, with an icon: "5, max 4". Not for other headings: use `section`.
 - **A line about the board**: small muted text with an icon, below the columns. What differs from Jira gets `Info`, what is wrong gets `TriangleAlert` in `warning`. A tooltip explains, and a link button at the end solves it. Below, because lines come and go while you work, and a card must not move under the pointer.
 - **Nothing to show**: a title that says what is going on, one sentence about what happens next, and a button only if it helps.
@@ -130,7 +150,7 @@ A J made of cards on a board. The light card is the one being moved. The source 
   - Chosen: cards in troughs, with petrol as accent.
   - Rejected: no cards, only lines between work items, with rust as accent. It read as a list, nothing looked draggable, and rust next to red bugs and high priorities looked like an error.
   - Rejected: the key first, no parent, black as accent. It fits a third more on the screen, but Jira puts the summary first, and the open card was hard to find.
-- **Collapsed column**: 96 pixels wide with its name on up to 4 lines. Jira turns the name on its side, which GPUI can't draw and which is hard to read.
+- **Collapsed column**: 104 pixels wide with its name on up to 4 lines. Jira turns the name on its side, which GPUI can't draw and which is hard to read.
 - **Sideways scrollbar of the board**: always visible. Every other scrollbar only shows while scrolling, but nothing else says that there are more columns.
 - **Petrol**: the only hue that stays away from all colours with a meaning: red, amber, green, blue and purple. It is also not Jira's blue.
 - **Native title bar**: windows behave as people expect. The app starts below it.

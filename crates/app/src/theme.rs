@@ -82,6 +82,16 @@ roles! {
     story: (0.56, 0.13, 150.), (0.74, 0.14, 152.);
     task: (0.56, 0.15, 250.), (0.72, 0.13, 250.);
     bug: (0.57, 0.19, 25.), (0.70, 0.17, 25.);
+
+    card_red: (0.58, 0.2, 25.), (0.68, 0.18, 25.);
+    card_orange: (0.61, 0.16, 50.), (0.75, 0.15, 55.);
+    card_yellow: (0.61, 0.12, 90.), (0.84, 0.15, 95.);
+    card_green: (0.56, 0.14, 150.), (0.74, 0.15, 150.);
+    card_teal: (0.56, 0.095, 190.), (0.76, 0.11, 190.);
+    card_blue: (0.5, 0.17, 258.), (0.64, 0.17, 258.);
+    card_light_blue: (0.61, 0.12, 235.), (0.81, 0.1, 232.);
+    card_purple: (0.52, 0.2, 305.), (0.68, 0.17, 305.);
+    card_grey: (0.58, 0.01, 215.), (0.66, 0.01, 215.);
 }
 
 static LIGHT: LazyLock<Roles> = LazyLock::new(|| Roles::new(false));
@@ -291,6 +301,13 @@ mod tests {
             // Icons and the edges of inputs.
             at_least(3., &["epic", "story", "task", "bug"], &surfaces);
             at_least(3., &["star"], &["chrome"]);
+            let cards: Vec<_> = roles.all().into_iter().map(|(name, _)| name).collect();
+            let cards: Vec<_> = cards
+                .into_iter()
+                .filter(|it| it.starts_with("card_"))
+                .collect();
+            assert_eq!(cards.len(), 9);
+            at_least(3., &cards, &["raised", "raised_hover", "selected", "menu"]);
             at_least(
                 3.,
                 &["line_input"],

@@ -9,7 +9,7 @@ use std::{
 };
 
 use chrono::{DateTime, Duration, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
 use crate::{
     facts::{Basics, Fact, Facts, Index, Named},
@@ -96,22 +96,49 @@ pub struct BoardSettings {
     pub rank_field: String,
 }
 
+/// So a view of another version of Jirst loses only what this one can't read.
+fn or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
+    from: D,
+) -> Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 /// How this person looks at this board. Jira doesn't share its own version of this.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoardView {
+    #[serde(deserialize_with = "or_default")]
     pub filters: Filters,
+    #[serde(deserialize_with = "or_default")]
     pub swimlanes: Swimlanes,
     /// For [`Swimlanes::Queries`].
+    #[serde(deserialize_with = "or_default")]
     pub queries: Vec<NamedQuery>,
+    #[serde(deserialize_with = "or_default")]
     pub colours: Colours,
+    #[serde(deserialize_with = "or_default")]
     pub hide_done_after: HideDone,
     /// `None` leaves it to the board: in their parent when it has one space.
+    #[serde(deserialize_with = "or_default")]
     pub subtasks: Option<Subtasks>,
     /// Whether epics are cards on a kanban board. `None` guesses.
+    #[serde(deserialize_with = "or_default")]
     pub epics: Option<bool>,
+    #[serde(deserialize_with = "or_default")]
     pub collapsed_columns: Vec<String>,
+    #[serde(deserialize_with = "or_default")]
     pub collapsed_lanes: Vec<String>,
+}
+
+impl BoardView {
+    /// Where sub-tasks go on a board with work items of this many spaces.
+    pub fn subtasks_on(&self, spaces: usize) -> Subtasks {
+        self.subtasks.unwrap_or(match spaces {
+            0 | 1 => Subtasks::InParent,
+            _ => Subtasks::AsCards,
+        })
+    }
 }
 
 /// Any value within a field, and all fields together. Empty ones don't filter.
@@ -171,10 +198,42 @@ pub enum Subtasks {
     AsCards,
 }
 
+/// What the colour of a card says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Colours {
+pub enum ColourBy {
     #[default]
     Off,
+    WorkType,
+    Priority,
+    Assignee,
+    Queries,
+}
+
+/// The colours of the cards. Keeps what was chosen for each way, as Jira does. The maps hold
+/// only what differs from [`Colours::of_work_type`] and the others.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Colours {
+    #[serde(deserialize_with = "or_default")]
+    pub by: ColourBy,
+    /// By name, as in [`Filters::work_types`].
+    #[serde(deserialize_with = "or_default")]
+    pub work_types: BTreeMap<String, CardColour>,
+    /// By id.
+    #[serde(deserialize_with = "or_default")]
+    pub priorities: BTreeMap<String, CardColour>,
+    /// By account id.
+    #[serde(deserialize_with = "or_default")]
+    pub assignees: BTreeMap<String, CardColour>,
+    /// The first that matches gives the colour.
+    #[serde(deserialize_with = "or_default")]
+    pub queries: Vec<ColourQuery>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColourQuery {
+    pub jql: String,
+    pub colour: CardColour,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +247,102 @@ pub enum CardColour {
     LightBlue,
     Purple,
     Grey,
+}
+
+impl CardColour {
+    pub const ALL: [CardColour; 9] = [
+        CardColour::Red,
+        CardColour::Orange,
+        CardColour::Yellow,
+        CardColour::Green,
+        CardColour::Teal,
+        CardColour::Blue,
+        CardColour::LightBlue,
+        CardColour::Purple,
+        CardColour::Grey,
+    ];
+
+    /// About how it looks, to find the one nearest to a colour of Jira.
+    fn rgb(self) -> [i32; 3] {
+        match self {
+            CardColour::Red => [0xd0, 0x44, 0x37],
+            CardColour::Orange => [0xf7, 0x92, 0x32],
+            CardColour::Yellow => [0xf6, 0xc3, 0x42],
+            CardColour::Green => [0x4b, 0xa8, 0x5c],
+            CardColour::Teal => [0x2a, 0xa5, 0xa0],
+            CardColour::Blue => [0x2f, 0x6f, 0xd0],
+            CardColour::LightBlue => [0x7a, 0xb8, 0xf0],
+            CardColour::Purple => [0x8a, 0x55, 0xc8],
+            CardColour::Grey => [0x88, 0x88, 0x88],
+        }
+    }
+
+    /// The one of these that is nearest to a colour such as `#d04437`.
+    fn nearest(hex: &str, all: &[CardColour]) -> Option<CardColour> {
+        let hex = hex.strip_prefix('#').filter(|hex| hex.len() == 6)?;
+        let hex = i32::from_str_radix(hex, 16).ok()?;
+        let distance = |colour: &CardColour| -> i32 {
+            let theirs = [hex >> 16, hex >> 8 & 0xff, hex & 0xff];
+            let parts = theirs.into_iter().zip(colour.rgb());
+            parts.map(|(one, other)| (one - other).pow(2)).sum()
+        };
+        all.iter().copied().min_by_key(distance)
+    }
+
+    /// One that is always the same for this text, on every computer and in every version.
+    /// Never grey, which is for the rest.
+    fn steady(text: &str) -> CardColour {
+        let mix = |hash: u32, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+        let hash = text.bytes().fold(0x811c_9dc5, mix);
+        // The last bytes barely reach the high bits, and the modulo sees only the low ones.
+        let hash = hash ^ hash >> 15;
+        CardColour::ALL[hash as usize % (CardColour::ALL.len() - 1)]
+    }
+}
+
+impl Colours {
+    /// Those of Jira's own types are as in Jira, whatever language the site is in.
+    pub fn of_work_type(&self, id: &str, name: &str, names: &Names) -> CardColour {
+        if let Some(changed) = self.work_types.get(name) {
+            return *changed;
+        }
+        let kind = names.work_type(id);
+        if kind.is_some_and(|kind| kind.is_subtask) {
+            return CardColour::LightBlue;
+        }
+        match kind.map(|kind| kind.jql_name.to_lowercase()).as_deref() {
+            Some("task") => CardColour::Blue,
+            Some("bug") => CardColour::Red,
+            Some("story") => CardColour::Purple,
+            // Jira picks any. Without this it is the blue of tasks.
+            Some("epic") => CardColour::Orange,
+            _ => CardColour::steady(name),
+        }
+    }
+
+    pub fn of_priority(&self, id: &str, names: &Names) -> CardColour {
+        if let Some(changed) = self.priorities.get(id) {
+            return *changed;
+        }
+        // Jira's own are two reds and two greys, which look the same here. So each gets the
+        // nearest one that a higher priority doesn't have, and grey stays for the rest.
+        let [all @ .., _] = CardColour::ALL;
+        let mut free = all.to_vec();
+        for (other, _) in names.priorities() {
+            let colour = names.priority_colour(other);
+            let colour = colour.and_then(|hex| CardColour::nearest(hex, &free));
+            if other == id {
+                return colour.unwrap_or(CardColour::Grey);
+            }
+            free.retain(|it| Some(*it) != colour);
+        }
+        CardColour::Grey
+    }
+
+    pub fn of_assignee(&self, id: &str) -> CardColour {
+        let changed = self.assignees.get(id).copied();
+        changed.unwrap_or_else(|| CardColour::steady(id))
+    }
 }
 
 /// What Jira said about a query that Jirst can't answer.
@@ -427,6 +582,7 @@ struct Seen<'a> {
     accepted: bool,
     /// What its lane is about. `None` is the rest.
     lane: Option<Ref<'a>>,
+    colour: Option<CardColour>,
 }
 
 impl Seen<'_> {
@@ -483,11 +639,7 @@ pub fn build(
         }
     }
     let stories = view.swimlanes == Swimlanes::Stories;
-    let in_parent = !stories
-        && match view.subtasks {
-            Some(subtasks) => subtasks == Subtasks::InParent,
-            None => spaces.len() < 2,
-        };
+    let in_parent = !stories && view.subtasks_on(spaces.len()) == Subtasks::InParent;
     let (mut cards, hidden_done) = cards(seen, in_parent);
     let options = options(&cards, &view.filters, index);
     if stories {
@@ -594,6 +746,11 @@ struct Reader<'a> {
     custom: Vec<Found<'a>>,
     swimlanes: Swimlanes,
     lane_queries: Vec<(Ref<'a>, Found<'a>)>,
+    colours: &'a Colours,
+    /// By the id of a work type, priority or person.
+    known_colours: HashMap<&'a str, CardColour>,
+    colour_queries: Vec<(CardColour, Found<'a>)>,
+    names: &'a Names,
     spaces: HashSet<&'a str>,
     epics_left_out: usize,
 }
@@ -620,13 +777,23 @@ impl<'a> Reader<'a> {
         let lane_queries = lane_queries.iter();
         let lane_queries = lane_queries.filter(|query| !query.jql.trim().is_empty());
         let lane_queries = lane_queries.filter_map(|query| {
-            let about = Ref {
-                id: &query.jql,
-                name: &query.name,
+            let name = match query.name.trim() {
+                "" => &query.jql,
+                name => name,
             };
+            let id = &query.jql;
+            let about = Ref { id, name };
             Some((about, run(&query.jql)?))
         });
         let lane_queries = lane_queries.collect();
+        let colour_queries = match view.colours.by {
+            ColourBy::Queries => view.colours.queries.as_slice(),
+            _ => &[],
+        };
+        let colour_queries = colour_queries.iter();
+        let colour_queries = colour_queries.filter(|query| !query.jql.trim().is_empty());
+        let colour_queries = colour_queries.filter_map(|it| Some((it.colour, run(&it.jql)?)));
+        let colour_queries = colour_queries.collect();
 
         let mut columns = HashMap::new();
         for (at, column) in settings.columns.iter().enumerate() {
@@ -670,6 +837,10 @@ impl<'a> Reader<'a> {
             custom,
             swimlanes: view.swimlanes,
             lane_queries,
+            colours: &view.colours,
+            known_colours: HashMap::new(),
+            colour_queries,
+            names,
             spaces: HashSet::new(),
             epics_left_out: 0,
         }
@@ -734,6 +905,7 @@ impl<'a> Reader<'a> {
             labels,
             accepted: false,
             lane: None,
+            colour: None,
         };
         seen.accepted = self.lets_through(&seen, holder);
         seen.lane = match self.swimlanes {
@@ -750,7 +922,32 @@ impl<'a> Reader<'a> {
                     .map(|(about, _)| *about)
             }
         };
+        seen.colour = self.colour(&seen, priority.map(Ref::from));
         Some(seen)
+    }
+
+    fn colour(&mut self, seen: &Seen<'a>, priority: Option<Ref<'a>>) -> Option<CardColour> {
+        let (colours, names) = (self.colours, self.names);
+        let about = match colours.by {
+            ColourBy::Off => return None,
+            ColourBy::WorkType => seen.work_type,
+            ColourBy::Priority => priority,
+            ColourBy::Assignee => seen.assignee,
+            ColourBy::Queries => {
+                let mut queries = self.colour_queries.iter();
+                let first = queries.find(|(_, found)| found.has(seen.item));
+                return Some(first.map_or(CardColour::Grey, |(colour, _)| *colour));
+            }
+        };
+        let Some(about) = about else {
+            return Some(CardColour::Grey);
+        };
+        let known = self.known_colours.entry(about.id);
+        Some(*known.or_insert_with(|| match colours.by {
+            ColourBy::WorkType => colours.of_work_type(about.id, about.name, names),
+            ColourBy::Priority => colours.of_priority(about.id, names),
+            _ => colours.of_assignee(about.id),
+        }))
     }
 
     /// Whether the filters of this person let this work item through. Not when it's in another
@@ -934,7 +1131,7 @@ fn lanes(
             id: card.item.id,
             subtasks: subtasks.iter().map(|subtask| subtask.item.id).collect(),
             parent_key: card.parent.map(|parent| parent.name.into()),
-            colour: None,
+            colour: card.colour,
         });
     }
     let mut lanes: Vec<_> = lanes.into_values().collect();

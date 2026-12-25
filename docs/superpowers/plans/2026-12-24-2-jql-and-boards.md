@@ -512,32 +512,36 @@ Skills: `emil-design-foundations`, `emil-surfaces`, `emil-performance`, `emil-ui
 
 ### Task 5: Filters, swimlanes and card colours (B14)
 
-**Files:** Create `crates/app/src/board/filters.rs`, `crates/app/src/board/view_settings.rs`. Modify `crates/core/src/board.rs`, `crates/app/src/board.rs`, `crates/app/src/board/card.rs`
+**Files:** Create `crates/app/src/board/{filters,lanes,view_settings}.rs`. Modify `crates/core/src/{board,jql/bind}.rs`, `crates/app/src/{board,theme,ui}.rs`, `crates/app/src/board/card.rs`, `DESIGN.md`
 
 **Interfaces:**
 - Consumes: `BoardArea::change_view`, `FilterOptions`, `Swimlanes`, `parse`, `Query::bind`.
 - Produces:
 
 ```rust
-pub enum Colours { Off, WorkType(BTreeMap<String, CardColour>), Priority(BTreeMap<String, CardColour>),
-    Assignee(BTreeMap<String, CardColour>), Queries(Vec<(NamedQuery, CardColour)>) }   // maps hold only what was changed
+pub enum ColourBy { Off, WorkType, Priority, Assignee, Queries }
+pub struct Colours { pub by: ColourBy, pub work_types: BTreeMap<String, CardColour>, pub priorities: BTreeMap<String, CardColour>,
+    pub assignees: BTreeMap<String, CardColour>, pub queries: Vec<ColourQuery> }   // maps hold only what was changed
+pub struct ColourQuery { pub jql: String, pub colour: CardColour }
 ```
+
+A struct, because Jira keeps the colours of each way when you switch between them.
 
 Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-details`, `emil-touch-and-accessibility`, `emil-unslop-design`.
 
-- [ ] **Step 1: Write the failing core tests**
+- [x] **Step 1: Write the failing core tests**
 
 | Test | Asserts |
 |---|---|
-| `default_colours` | tasks blue, sub-tasks light blue, bugs red, stories purple; priorities take the nearest colour to Jira's `statusColor`; people get one that stays the same between starts |
+| `default_colours` | tasks blue, sub-tasks light blue, bugs red, stories purple, epics orange; priorities take the nearest colour to Jira's `statusColor` that a higher one doesn't have, because Jira's are two reds and two greys; people get one that stays the same between starts |
 | `first_matching_query_gives_the_colour` | `type = Bug` red before `assignee = x` green: that person's bugs are red; no match is grey |
 | `old_view_still_loads` | JSON without the new fields or with unknown fields loads the rest |
 
-- [ ] **Step 2: Write the failing screen tests**
+- [x] **Step 2: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
-| `filter_bar` | text field, assignee circles, then Parent, Label and Work type only when the board has any, and Sprint only with two or more active sprints |
+| `filter_bar` | text field, assignee circles, then Parent and Label only when the board has any, Work type with two or more as in Jira, and Sprint only with two or more active sprints |
 | `more_people_than_fit` | six circles, then "+7" with a searchable list |
 | `filters_stay_after_a_restart` | the same filters and cards |
 | `custom_filters_are_buttons` | in Jira's order, the first five as buttons and the rest under "More filters"; two on at once show cards that match both |
@@ -548,12 +552,12 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 | `lane_query_for_jira` | "Jira answers this one" next to the field; the cards come after the answer; `Refused` shows Jira's message under the field |
 | `settings_are_only_mine` | the panel says "Only you see these settings. Jira doesn't share its own with other apps." |
 
-- [ ] **Step 3: Build the filter bar** above the columns. Typing filters on each keypress. Choosing a value applies at once. "Clear filters" shows while any filter is on.
+- [x] **Step 3: Build the filter bar** above the columns. Typing filters on each keypress. Choosing a value applies at once. "Clear filters" shows while any filter is on.
 
-- [ ] **Step 4: Build "View settings"**, a panel on the right: group by (None, Assignee, Epic, Sub-task, Priority, Queries, Space), hide finished work after (1, 7, 14, 28 or 60 days, or never), sub-tasks in their parent or as cards, epics as cards (kanban with backlog only), card colours. Queries can be added, renamed, reordered and removed. The first time you choose Queries, the list holds "Expedite" with the site's highest priority. Jira starts with `priority = Blocker`, which most sites don't have.
+- [x] **Step 4: Build "View settings"**, a panel on the right: group by (None, Assignee, Epic, Sub-task, Priority, Queries, Space), hide finished work after (1, 7, 14, 28 or 60 days, or never), sub-tasks in their parent or as cards, epics as cards (kanban with backlog only), card colours. Queries can be added, renamed, reordered and removed. The first time you choose Queries, the list holds "Expedite" with the site's highest priority. Jira starts with `priority = Blocker`, which most sites don't have.
 
-- [ ] **Step 5: Draw swimlanes and colours.** A lane has its title, its count and a button to collapse it. The titles of the columns stay in view above the lanes. Lanes are part of one virtual list, so 500 lanes scroll as smoothly as one. The colour is a thin strip on the left of the card, never the only sign of something.
+- [x] **Step 5: Draw swimlanes and colours.** A lane has its title, its count and a button to collapse it. The titles of the columns stay in view above the lanes. Lanes are part of one virtual list, so 500 lanes scroll as smoothly as one. A lane draws only its cards in view. The colour is a thin strip on the left of the card, never the only sign of something.
 
-- [ ] **Step 6: Try it on Windows** as in task 4, for each kind of swimlane and colour, with the keyboard alone as well.
+- [x] **Step 6: Try it on Windows** as in task 4, for each kind of swimlane and colour, with the keyboard alone as well.
 
-- [ ] **Step 7: Commit:** `feat: board filters, swimlanes and card colours`. Set F019 to F022 and F126 to `done`.
+- [x] **Step 7: Commit:** `feat: board filters, swimlanes and card colours`. Set F019 to F022 and F126 to `done`.

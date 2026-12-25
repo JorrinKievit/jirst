@@ -1,12 +1,15 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc};
 
 use chrono::{NaiveDate, TimeDelta, Utc};
 use gpui_kit::{
-    Entity, ListOffset, Role, ScrollDelta, TestAppContext, point, px, size,
-    test::{ElementSnapshot, TestQueryExt, TestWindowExt},
+    Entity, ListOffset, ListState, Pixels, Role, ScrollDelta, TestAppContext, point, px, size,
+    test::{ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt},
 };
 use jirst_core::{
-    board::{Answer, Backlog, BoardKind, BoardSettings, Column, LimitCounts, Sprint},
+    board::{
+        Answer, Backlog, BoardKind, BoardSettings, CardColour, ColourBy, Column, CustomFilter,
+        LimitCounts, NamedQuery, Sprint,
+    },
     model::{RefKind, Reference, WorkItem},
     store::Store,
     sync::{OpenBoard, SyncEvent},
@@ -14,7 +17,10 @@ use jirst_core::{
 use serde_json::{Value, json};
 
 use super::*;
-use crate::testing::{TestApp, board, space};
+use crate::{
+    testing::{TestApp, board, space},
+    ui::card_colour,
+};
 
 const TO_DO: usize = 0;
 const DOING: usize = 1;
@@ -787,11 +793,14 @@ fn changes_come_at_most_every_100_ms(cx: &mut TestAppContext) {
 /// "Finished in the last 14 days" changes without any news.
 #[gpui_kit::test]
 fn follows_the_clock(cx: &mut TestAppContext) {
-    let almost = Utc::now() - TimeDelta::days(14) + TimeDelta::milliseconds(1500);
-    let items = vec![item(1, DONE, json!({"updated": almost.to_rfc3339()}))];
+    let items = vec![item(1, DONE, json!({"updated": Utc::now().to_rfc3339()}))];
     let mut app = start(cx, settings("10"), items);
     assert_eq!(cards(&mut app)[DONE], [1]);
-    std::thread::sleep(Duration::from_millis(1600));
+    let area = area(&mut app);
+    area.update(app.cx, |area, _| {
+        area.clock = || Utc::now() + TimeDelta::days(14);
+    });
+    assert_eq!(cards(&mut app)[DONE], [1]);
     app.wait(EVERY_MINUTE);
     assert_eq!(cards(&mut app)[DONE], Vec::<u64>::new());
 }
@@ -936,5 +945,1066 @@ fn sprint_above_the_board(cx: &mut TestAppContext) {
         (27, "Should have ended 3 days ago"),
     ] {
         assert_eq!(days_left(day(24), day(today)), text);
+    }
+}
+
+fn person(id: &str, name: &str) -> Value {
+    json!({"assignee": {"accountId": id, "displayName": name}})
+}
+
+fn custom_filter(id: u64, name: &str, jql: &str) -> CustomFilter {
+    CustomFilter {
+        id,
+        name: name.into(),
+        jql: jql.into(),
+    }
+}
+
+/// Types in the field that has the focus.
+fn type_text(app: &mut TestApp, text: &str) {
+    app.window(|window, cx| window.input(text, cx));
+    app.settle();
+}
+
+fn press(app: &mut TestApp, key: &str) {
+    app.window(|window, cx| window.press(key, cx));
+    app.settle();
+}
+
+/// Types in the field with this label, instead of what was there.
+fn fill(app: &mut TestApp, label: &str, text: &str) {
+    click_label(app, label);
+    press(app, "ctrl-a");
+    type_text(app, text);
+}
+
+fn is_on_screen(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>) -> bool {
+    let id = id.into();
+    app.window(|window, _| window.try_find(id).is_some())
+}
+
+fn has_label(app: &mut TestApp, label: &str) -> bool {
+    app.window(|window, _| !window.find_all_by_label(label).is_empty())
+}
+
+fn click_label(app: &mut TestApp, label: &str) {
+    app.window(|window, cx| {
+        let at = window.find_by_label(label).bounds().center();
+        window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+    });
+    app.settle();
+}
+
+fn view(app: &mut TestApp) -> BoardView {
+    let area = area(app);
+    app.cx
+        .read(|cx| area.read(cx).open.as_ref().unwrap().view.clone())
+}
+
+fn change_view(app: &mut TestApp, change: impl FnOnce(&mut BoardView)) {
+    area(app).update(app.cx, |area, cx| area.change_view(change, cx));
+    app.settle();
+}
+
+/// Title and count of each lane, and whether its cards show.
+fn lanes(app: &mut TestApp) -> Vec<(String, bool)> {
+    app.window(|window, _| {
+        let is_lane = |it: &ElementSnapshot| {
+            let path = it.path();
+            let mut path = path.iter().rev().map(ToString::to_string);
+            path.next().as_deref() == Some("toggle")
+        };
+        let lanes = window.elements().into_iter().filter(is_lane);
+        let lanes = lanes.map(|it| (it.label().unwrap().into(), it.expanded().unwrap()));
+        lanes.collect()
+    })
+}
+
+#[gpui_kit::test]
+fn filter_bar(cx: &mut TestAppContext) {
+    let items = vec![
+        item(1, TO_DO, person("a", "Ann")),
+        item(2, DOING, json!({"summary": "Buy a ferry"})),
+    ];
+    let mut app = start(cx, settings("10"), items);
+    for (id, shows) in [
+        ("search-board", true),
+        ("person-a", true),
+        ("person-", true),
+        ("more-people", false),
+        // Nothing to choose from.
+        ("Parent", false),
+        ("Label", false),
+        ("WorkType", false),
+        ("Sprint", false),
+        ("Custom", false),
+        ("clear-filters", false),
+    ] {
+        assert_eq!(is_on_screen(&mut app, id), shows, "{id}");
+    }
+
+    // Each key counts.
+    app.click("search-board");
+    type_text(&mut app, "fer");
+    assert_eq!(cards(&mut app), [vec![], vec![2], vec![]]);
+    app.click("clear-filters");
+    assert_eq!(cards(&mut app), [vec![1], vec![2], vec![]]);
+    app.click("search-board");
+    type_text(&mut app, "ab-1");
+    assert_eq!(cards(&mut app), [vec![1], vec![], vec![]]);
+    app.click("clear-filters");
+
+    app.click("person-a");
+    app.window(|window, _| {
+        let labels = window.find_all_by_role(Role::Heading);
+        let labels: Vec<_> = labels.iter().filter_map(ElementSnapshot::label).collect();
+        assert_eq!(
+            labels,
+            ["To do: 1", "In progress: 0 of 1", "Done: 0"],
+            "how many a filter hides"
+        );
+    });
+    app.click("person-");
+    assert_eq!(cards(&mut app), [vec![1], vec![2], vec![]]);
+    app.click("person-a");
+    assert_eq!(cards(&mut app), [vec![], vec![2], vec![]]);
+    app.click("clear-filters");
+
+    // An epic, a label and another work type.
+    let epic = item(5, 9, json!({"issuetype": {"id": "10", "name": "Epic"}}));
+    let parent = json!({"id": "5", "key": "AB-5"});
+    let kind = json!({"id": "13", "name": "Sub-task"});
+    let labelled = item(3, DONE, json!({"parent": parent, "labels": ["quay"]}));
+    let other = item(4, DONE, json!({"issuetype": kind}));
+    let all = [epic, labelled, other];
+    store(&mut app, |store| store.save_work_items(&all).unwrap());
+    news(&mut app, changed(&[3, 4, 5]));
+    for id in ["Parent", "Label", "WorkType"] {
+        assert!(is_on_screen(&mut app, id), "{id}");
+    }
+    app.click("Label");
+    click_label(&mut app, "quay");
+    assert_eq!(cards(&mut app), [vec![], vec![], vec![3]]);
+    // The list stays open for the next one.
+    click_label(&mut app, "No label");
+    assert_eq!(cards(&mut app), [vec![1], vec![2], vec![3, 4]]);
+    click_label(&mut app, "quay, chosen");
+    assert_eq!(cards(&mut app), [vec![1], vec![2], vec![4]]);
+}
+
+#[gpui_kit::test]
+fn sprints_to_filter_on(cx: &mut TestAppContext) {
+    let sprint = |id| Sprint {
+        id,
+        name: format!("Sprint {id}"),
+        goal: None,
+        end: None,
+    };
+    let mut on_board = settings("10");
+    on_board.kind = BoardKind::Scrum;
+    on_board.active_sprints = vec![sprint(7)];
+    let in_sprint =
+        |id| json!({"customfield_2": [{"id": id, "name": "x", "state": "active", "boardId": 10}]});
+    let items = vec![item(1, TO_DO, in_sprint(7)), item(2, TO_DO, in_sprint(8))];
+    let mut app = start(cx, on_board.clone(), items);
+    store(&mut app, |store| {
+        let custom = "com.pyxis.greenhopper.jira:gh-sprint";
+        let json = json!({"id": "customfield_2", "name": "Sprint", "clauseNames": ["Sprint"], "schema": {"custom": custom}});
+        let field = Reference {
+            kind: RefKind::Field,
+            id: "customfield_2".into(),
+            name: "Sprint".into(),
+            json,
+        };
+        store.save_references(&[field]).unwrap();
+    });
+    news(&mut app, SyncEvent::ReferencesChanged);
+    assert_eq!(cards(&mut app)[TO_DO], [1]);
+    assert!(!is_on_screen(&mut app, "Sprint"));
+
+    on_board.active_sprints.push(sprint(8));
+    store(&mut app, |store| store.save_board(&on_board, &[]).unwrap());
+    news(&mut app, SyncEvent::BoardChanged { id: "10".into() });
+    assert_eq!(cards(&mut app)[TO_DO], [1, 2]);
+    app.click("Sprint");
+    click_label(&mut app, "Sprint 8");
+    assert_eq!(cards(&mut app)[TO_DO], [2]);
+}
+
+#[gpui_kit::test]
+fn more_people_than_fit(cx: &mut TestAppContext) {
+    let items = (1..=13).map(|id| {
+        let name = format!("Person {id:02}");
+        item(id, TO_DO, person(&format!("p{id:02}"), &name))
+    });
+    let mut items: Vec<_> = items.collect();
+    // Whoever is signed in comes first.
+    items.push(item(14, TO_DO, person("70121:sam", "Zoë")));
+    let mut app = start(cx, settings("10"), items);
+    app.window(|window, _| {
+        let circles = window.elements().into_iter().filter(|it| {
+            let last = it.path().last().map(ToString::to_string);
+            last.is_some_and(|id| id.starts_with("person-"))
+        });
+        let mut circles: Vec<_> = circles.collect();
+        circles.sort_by_key(|it| it.bounds().left());
+        let names: Vec<_> = circles.iter().filter_map(ElementSnapshot::label).collect();
+        let expected = [
+            "Zoë",
+            "Person 01",
+            "Person 02",
+            "Person 03",
+            "Person 04",
+            "Person 05",
+        ];
+        assert_eq!(names, expected);
+        assert!(window.try_find_by_label("8 more people").is_some());
+    });
+
+    // The keyboard alone is enough: search, down, enter.
+    app.click("more-people");
+    type_text(&mut app, "son 1");
+    press(&mut app, "down");
+    press(&mut app, "enter");
+    assert_eq!(cards(&mut app)[TO_DO], [11]);
+    assert!(has_label(&mut app, "Person 11, chosen"));
+    assert!(!has_label(&mut app, "Person 09"));
+    press(&mut app, "escape");
+    assert!(!has_label(&mut app, "Person 11, chosen"));
+    assert_eq!(cards(&mut app)[TO_DO], [11]);
+}
+
+#[gpui_kit::test]
+fn filters_stay_after_a_restart(cx: &mut TestAppContext) {
+    let items = vec![
+        item(1, TO_DO, person("a", "Ann")),
+        item(2, TO_DO, json!({})),
+        item(3, TO_DO, json!({"summary": "Other"})),
+    ];
+    let mut app = start(cx, settings("10"), items);
+    app.click("person-");
+    app.click("search-board");
+    type_text(&mut app, "work");
+    assert_eq!(cards(&mut app)[TO_DO], [2]);
+    app.restart();
+    assert_eq!(cards(&mut app)[TO_DO], [2]);
+    let text = |app: &mut TestApp| {
+        app.window(|window, _| {
+            let search = window.find_by_label("Search board");
+            search.value().unwrap_or_default().to_string()
+        })
+    };
+    assert_eq!(text(&mut app), "work");
+
+    // Each board has its own.
+    store(&mut app, |store| {
+        store.save_board(&settings("20"), &[]).unwrap()
+    });
+    app.click("board-spaces-20");
+    assert_eq!(cards(&mut app)[TO_DO], [1, 2, 3]);
+    assert_eq!(text(&mut app), "");
+    app.click("board-spaces-10");
+    assert_eq!(cards(&mut app)[TO_DO], [2]);
+    assert_eq!(text(&mut app), "work");
+}
+
+#[gpui_kit::test]
+fn custom_filters_are_buttons(cx: &mut TestAppContext) {
+    let items = vec![
+        item(1, TO_DO, person("a", "Ann")),
+        item(2, DOING, person("a", "Ann")),
+        item(3, DOING, json!({})),
+    ];
+    let mut on_board = settings("10");
+    on_board.custom_filters = (1..=7)
+        .map(|id| custom_filter(id, &format!("Filter {id}"), "status = x"))
+        .collect();
+    on_board.custom_filters[0] = custom_filter(9, "Only Ann", "assignee = a");
+    on_board.custom_filters[1].jql = format!("status = {DOING}");
+    on_board.custom_filters[6].jql = format!("status != {DOING}");
+    let mut app = start(cx, on_board, items);
+    let shown =
+        |app: &mut TestApp| [9u64, 2, 3, 4, 5, 6, 7].map(|id| is_on_screen(app, ("custom", id)));
+    let expected = [true, true, true, true, true, false, false];
+    assert_eq!(shown(&mut app), expected);
+    let click = |app: &mut TestApp, id: u64| {
+        app.window(|window, cx| window.click(("custom", id), cx));
+        app.settle();
+    };
+    click(&mut app, 9);
+    assert_eq!(cards(&mut app), [vec![1], vec![2], vec![]]);
+    click(&mut app, 2);
+    assert_eq!(cards(&mut app), [vec![], vec![2], vec![]]);
+    click(&mut app, 2);
+    app.click("Custom");
+    assert!(has_label(&mut app, "Filter 6") && !has_label(&mut app, "Filter 5, chosen"));
+    click_label(&mut app, "Filter 7");
+    assert_eq!(cards(&mut app), [vec![1], vec![], vec![]]);
+}
+
+#[gpui_kit::test]
+fn nothing_matches(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), vec![item(1, TO_DO, json!({}))]);
+    app.click("search-board");
+    type_text(&mut app, "no such card");
+    assert_eq!(nothing(&mut app).unwrap().0, "No cards match your filters");
+    // The field is still there, with the focus on it.
+    press(&mut app, "backspace");
+    assert_eq!(view(&mut app).filters.text, "no such car");
+    app.window(|window, cx| {
+        let buttons = window.find_all("clear-filters");
+        assert_eq!(buttons.len(), 1, "one is enough");
+        window.click("clear-filters", cx);
+    });
+    app.settle();
+    assert_eq!(nothing(&mut app), None);
+    assert_eq!(cards(&mut app)[TO_DO], [1]);
+}
+
+#[gpui_kit::test]
+fn gone_label_can_be_cleared(cx: &mut TestAppContext) {
+    let items = vec![
+        item(1, TO_DO, json!({"labels": ["quay"]})),
+        item(2, TO_DO, json!({})),
+    ];
+    let mut app = start(cx, settings("10"), items);
+    change_view(&mut app, |view| {
+        view.filters.labels = vec![Some("quay".into())]
+    });
+    let mut without = item(1, TO_DO, json!({}));
+    without.updated += TimeDelta::seconds(5);
+    store(&mut app, |store| store.save_work_items(&[without]).unwrap());
+    news(&mut app, changed(&[1]));
+    assert_eq!(nothing(&mut app).unwrap().0, "No cards match your filters");
+    app.click("Label");
+    click_label(&mut app, "quay, chosen");
+    assert_eq!(cards(&mut app)[TO_DO], [1, 2]);
+}
+
+/// Two people with two cards each, and one card of nobody.
+fn people_items() -> Vec<WorkItem> {
+    vec![
+        item(1, TO_DO, person("a", "Ann")),
+        item(2, DOING, person("a", "Ann")),
+        item(3, TO_DO, person("b", "Bo")),
+        item(4, DONE, person("b", "Bo")),
+        item(5, TO_DO, json!({})),
+    ]
+}
+
+#[gpui_kit::test]
+fn lanes_collapse(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    app.click("view-settings");
+    app.click("group-by");
+    click_label(&mut app, "Assignee");
+    let lane = |name: &str, count: &str, is_open| (format!("{name}, {count}"), is_open);
+    let all = |a, b, c| {
+        [
+            lane("Ann", "2 work items", a),
+            lane("Bo", "2 work items", b),
+            lane("Unassigned", "1 work item", c),
+        ]
+    };
+    assert_eq!(lanes(&mut app), all(true, true, true));
+    assert_eq!(drawn(&mut app).len(), 5);
+    app.window(|window, _| {
+        // The titles of the columns are above the lanes, once.
+        let titles = window.find_all_by_role(Role::Heading);
+        let labels: Vec<_> = titles.iter().filter_map(ElementSnapshot::label).collect();
+        assert_eq!(labels, ["To do: 3", "In progress: 1", "Done: 1"]);
+        let card = window.find("card-AB-2").bounds();
+        let title = window.find(("column", DOING)).bounds();
+        assert!(title.bottom() < card.top());
+        assert!(title.left() < card.left() && card.right() < title.right());
+    });
+
+    click_label(&mut app, "Ann, 2 work items");
+    for _ in 0..2 {
+        assert_eq!(lanes(&mut app), all(false, true, true));
+        assert_eq!(drawn(&mut app).len(), 3);
+        app.restart();
+    }
+    app.click("all-lanes");
+    assert_eq!(lanes(&mut app), all(false, false, false));
+    app.restart();
+    assert_eq!(lanes(&mut app), all(false, false, false));
+    // Other lanes have their own, also the one for the rest.
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Priority);
+    assert_eq!(lanes(&mut app), [lane("Hoog", "5 work items", true)]);
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Epic);
+    let rest = lane("Work items without parent", "5 work items", true);
+    assert_eq!(lanes(&mut app), [rest]);
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Assignee);
+    app.click("all-lanes");
+    assert_eq!(lanes(&mut app), all(true, true, true));
+    assert_eq!(view(&mut app).collapsed_lanes, Vec::<String>::new());
+}
+
+/// Where the highest card in view starts and the lowest ends, in the frame that is on the screen.
+fn span(app: &mut TestApp) -> (Pixels, Pixels) {
+    let cards = app.peek(|window, _| window.find_all_by_role(Role::ListItem));
+    let cards = cards.iter().map(ElementSnapshot::bounds);
+    let in_view = cards.filter(|it| it.bottom() > px(120.) && it.top() < px(770.));
+    let cards: Vec<_> = in_view.collect();
+    assert!(!cards.is_empty(), "nothing in view");
+    let top = cards.iter().map(|it| it.top()).min().unwrap();
+    (top, cards.iter().map(|it| it.bottom()).max().unwrap())
+}
+
+/// Fails when a column of a lane misses cards in the middle.
+fn check_gaps(app: &mut TestApp) {
+    let mut cards: Vec<_> = drawn(app).iter().map(|it| it.bounds()).collect();
+    cards.sort_by_key(|it| (it.left(), it.top()));
+    for pair in cards.windows(2) {
+        let gap = pair[1].top() - pair[0].bottom();
+        let is_next = pair[0].left() == pair[1].left();
+        assert!(!is_next || gap < px(20.), "a gap of {gap}");
+    }
+}
+
+/// 1,000 cards of Ann and 1,000 of Bo in one column. The filter "keep" leaves five of Ann.
+fn two_big_lanes(cx: &mut TestAppContext) -> (TestApp<'_>, ListState) {
+    let items = (1..=2000).map(|id| {
+        let mut fields = match id {
+            ..=1000 => person("a", "Ann"),
+            _ => person("b", "Bo"),
+        };
+        let stays = id <= 5 || id > 1000;
+        fields["summary"] = json!(if stays { "keep" } else { "drop" });
+        item(id, TO_DO, fields)
+    });
+    let mut app = start(cx, settings("10"), items.collect());
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Assignee);
+    let area = area(&mut app);
+    let list = app.cx.read(|cx| {
+        let open = area.read(cx).open.as_ref().unwrap();
+        open.lanes.list.clone()
+    });
+    (app, list)
+}
+
+#[gpui_kit::test]
+fn filter_deep_in_a_lane(cx: &mut TestAppContext) {
+    let (mut app, list) = two_big_lanes(cx);
+    let deep = ListOffset {
+        item_ix: 1,
+        offset_in_item: px(50_000.),
+    };
+    list.scroll_to(deep);
+    app.window(|_, _| {});
+    app.settle();
+    change_view(&mut app, |view| view.filters.text = "keep".into());
+    let (top, bottom) = span(&mut app);
+    assert!(top < px(250.) && bottom > px(740.), "{top} {bottom}");
+}
+
+/// Cards 1 to 60 are Ann's, 101 to 160 Bo's and 201 to 300 Cy's. The label "keep" is on those
+/// that `keeps` says.
+fn three_lanes(cx: &mut TestAppContext, keeps: impl Fn(u64) -> bool) -> (TestApp<'_>, ListState) {
+    let ids = (1..=60).chain(101..=160).chain(201..=300);
+    let items = ids.map(|id| {
+        let mut fields = match id / 100 {
+            0 => person("a", "Ann"),
+            1 => person("b", "Bo"),
+            _ => person("c", "Cy"),
+        };
+        fields["labels"] = json!(if keeps(id) { vec!["keep"] } else { vec![] });
+        item(id, TO_DO, fields)
+    });
+    let mut app = start(cx, settings("10"), items.collect());
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Assignee);
+    let area = area(&mut app);
+    let list = app.cx.read(|cx| {
+        let open = area.read(cx).open.as_ref().unwrap();
+        open.lanes.list.clone()
+    });
+    (app, list)
+}
+
+/// Not by text, because then the field draws the board a second time.
+fn keep() -> Vec<Option<String>> {
+    vec![Some("keep".into())]
+}
+
+fn go_to(app: &mut TestApp, list: &ListState, item_ix: usize, offset: f32) {
+    let offset_in_item = px(offset);
+    list.scroll_to(ListOffset {
+        item_ix,
+        offset_in_item,
+    });
+    app.window(|_, _| {});
+    app.settle();
+}
+
+/// Filters, and gives where something on the screen was and is now.
+fn filter_and_find(app: &mut TestApp, id: &'static str) -> (Pixels, Pixels) {
+    let mut top = || app.peek(|window, _| window.find(id).bounds().top());
+    let before = top();
+    change_view(app, |view| view.filters.labels = keep());
+    app.settle();
+    let after = app.peek(|window, _| window.find(id).bounds().top());
+    (before, after)
+}
+
+#[gpui_kit::test]
+fn lane_above_shrinks_too(cx: &mut TestAppContext) {
+    let (mut app, list) = three_lanes(cx, |id| id <= 5 || id > 107);
+    // All of Ann's cards are drawn once.
+    for at in 0..12 {
+        go_to(&mut app, &list, 1, at as f32 * 400.);
+    }
+    go_to(&mut app, &list, 3, 250.);
+    let (before, after) = filter_and_find(&mut app, "card-AB-108");
+    assert_eq!(before, after);
+    assert!(span(&mut app).0 < px(250.));
+}
+
+#[gpui_kit::test]
+fn lane_above_was_never_drawn(cx: &mut TestAppContext) {
+    let (mut app, list) = three_lanes(cx, |id| id <= 60 || id > 107);
+    go_to(&mut app, &list, 3, 250.);
+    change_view(&mut app, |view| view.filters.labels = keep());
+    app.settle();
+    let (top, bottom) = span(&mut app);
+    assert!(top < px(250.) && bottom > px(740.), "{top} {bottom}");
+}
+
+#[gpui_kit::test]
+fn end_of_a_board_that_shrinks(cx: &mut TestAppContext) {
+    let (mut app, list) = three_lanes(cx, |id| id <= 60);
+    go_to(&mut app, &list, 5, 50_000.);
+    go_to(&mut app, &list, 5, 6_000.);
+    change_view(&mut app, |view| view.filters.labels = keep());
+    app.settle();
+    let (top, bottom) = span(&mut app);
+    assert!(top < px(250.) && bottom > px(690.), "{top} {bottom}");
+}
+
+#[gpui_kit::test]
+fn lane_in_view_goes_away(cx: &mut TestAppContext) {
+    let (mut app, list) = three_lanes(cx, |id| id <= 5 || id > 200);
+    for at in 0..12 {
+        go_to(&mut app, &list, 1, at as f32 * 400.);
+    }
+    // The end of Bo's cards, with the title of the next lane in view.
+    list.scroll_to(ListOffset {
+        item_ix: 4,
+        offset_in_item: px(0.),
+    });
+    list.scroll_by(px(-300.));
+    app.window(|_, _| {});
+    app.settle();
+    let (before, after) = filter_and_find(&mut app, "lane-c");
+    assert_eq!(before, after);
+    // From the middle, where that title is far below, it comes to the top.
+    change_view(&mut app, |view| view.filters.labels.clear());
+    app.settle();
+    go_to(&mut app, &list, 3, 2_000.);
+    change_view(&mut app, |view| view.filters.labels = keep());
+    app.settle();
+    let (top, bottom) = span(&mut app);
+    assert!(top < px(250.) && bottom > px(740.), "{top} {bottom}");
+}
+
+#[gpui_kit::test]
+fn changes_above_dont_move_a_lane(cx: &mut TestAppContext) {
+    let (mut app, list) = two_big_lanes(cx);
+    let deep = ListOffset {
+        item_ix: 1,
+        offset_in_item: px(20_000.),
+    };
+    list.scroll_to(deep);
+    app.window(|_, _| {});
+    app.settle();
+    let before = drawn(&mut app)[4].clone();
+    let moved = [2, 3].map(|id| {
+        let mut item = item(id, DONE, person("a", "Ann"));
+        item.updated += TimeDelta::seconds(5);
+        item
+    });
+    store(&mut app, |store| store.save_work_items(&moved).unwrap());
+    news(&mut app, changed(&[2, 3]));
+    let mut after = drawn(&mut app).into_iter();
+    let after = after.find(|it| it.path() == before.path()).unwrap();
+    assert_eq!(after.bounds().top(), before.bounds().top());
+}
+
+#[gpui_kit::test]
+fn cards_in_lanes_get_lower(cx: &mut TestAppContext) {
+    let mut items: Vec<_> = (1..=40)
+        .map(|id| item(id, TO_DO, person("a", "Ann")))
+        .collect();
+    let subtasks = (1..=6).flat_map(|parent| {
+        let all = (0..30).map(move |nth| subtask(100 * parent + nth, parent, DOING));
+        all.collect::<Vec<_>>()
+    });
+    items.extend(subtasks);
+    let mut app = start(cx, settings("10"), items);
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Assignee);
+    let area = area(&mut app);
+    for expanded in [1..7, 0..0] {
+        area.update(app.cx, |area, cx| {
+            area.open.as_mut().unwrap().expanded = expanded.collect();
+            cx.notify();
+        });
+        app.settle();
+        // Only frames that the app asks for itself.
+        let (_, bottom) = span(&mut app);
+        assert!(bottom > px(740.), "{bottom}");
+        check_gaps(&mut app);
+    }
+}
+
+#[gpui_kit::test]
+fn thousands_of_cards_in_lanes(cx: &mut TestAppContext) {
+    // One huge lane, and 500 small ones after it.
+    let items = (1..=10_000).map(|id| {
+        let who = match id {
+            ..=9000 => json!({"assignee": {"accountId": "0", "displayName": "0 Everyone"}}),
+            _ => person(
+                &format!("{}", id % 500 + 1),
+                &format!("Person {:03}", id % 500),
+            ),
+        };
+        item(id, id as usize % 3, who)
+    });
+    let mut app = start(cx, settings("10"), items.collect());
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Assignee);
+    let area = area(&mut app);
+    let list = app.cx.read(|cx| {
+        let open = area.read(cx).open.as_ref().unwrap();
+        open.lanes.list.clone()
+    });
+    let check = |app: &mut TestApp| {
+        app.window(|_, _| {});
+        let count = drawn(app).len();
+        assert!((9..=90).contains(&count), "{count}");
+        // Nothing but cards from the top of the columns to the bottom.
+        span(app)
+    };
+    let (_, bottom) = check(&mut app);
+    assert!(bottom > px(740.), "{bottom}");
+    // Deep in the huge lane.
+    for offset in [5_000., 150_000.] {
+        list.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(offset),
+        });
+        let (top, bottom) = check(&mut app);
+        check_gaps(&mut app);
+        assert!(top < px(160.) && bottom > px(740.), "{top} {bottom}");
+    }
+    // Among the small ones.
+    list.scroll_to(ListOffset {
+        item_ix: 601,
+        offset_in_item: px(0.),
+    });
+    let (top, bottom) = check(&mut app);
+    // The title of the next lane can be below the last card.
+    assert!(top < px(250.) && bottom > px(690.), "{top} {bottom}");
+    // Collapsing the lane at the top while far down in it.
+    list.scroll_to(ListOffset {
+        item_ix: 1,
+        offset_in_item: px(150_000.),
+    });
+    app.window(|_, _| {});
+    app.click("all-lanes");
+    assert_eq!(drawn(&mut app).len(), 0);
+    assert!(lanes(&mut app).len() > 10);
+}
+
+#[gpui_kit::test]
+fn lane_query_with_a_mistake(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    app.click("view-settings");
+    app.click("group-by");
+    click_label(&mut app, "Queries");
+    // The highest priority of this site, and nothing has it.
+    let queries = view(&mut app).queries;
+    assert_eq!(queries[0].name, "Expedite");
+    assert_eq!(queries[0].jql, "priority = \"x\"");
+    let expected = |name: &str| {
+        [
+            (format!("{name}, 2 work items"), true),
+            ("Everything else, 3 work items".to_string(), true),
+        ]
+    };
+    fill(&mut app, "Name of swimlane 1", "Of Ann");
+    fill(&mut app, "JQL of swimlane 1", "assignee = a");
+    // Not while typing: half a query is another query.
+    assert_eq!(lanes(&mut app).len(), 1);
+    press(&mut app, "enter");
+    assert_eq!(lanes(&mut app), expected("Of Ann"));
+
+    let about = |app: &mut TestApp| {
+        app.window(|window, _| {
+            let about = window.within("settings").try_find("about");
+            about.and_then(|it| it.label().map(String::from))
+        })
+    };
+    assert_eq!(about(&mut app), None);
+    fill(&mut app, "JQL of swimlane 1", "assignee = (");
+    press(&mut app, "enter");
+    let message = jirst_core::jql::parse("assignee = (")
+        .err()
+        .unwrap()
+        .message;
+    assert_eq!(about(&mut app).as_deref(), Some(message));
+    assert_eq!(lanes(&mut app), expected("Of Ann"));
+    // It goes as soon as the mistake is gone.
+    fill(&mut app, "JQL of swimlane 1", "assignee = b");
+    assert_eq!(about(&mut app), None);
+    // Closing the panel is also a way to be done.
+    app.click("close-settings");
+    assert_eq!(view(&mut app).queries[0].jql, "assignee = b");
+
+    app.click("view-settings");
+    app.click("add-Lanes");
+    type_text(&mut app, "Nobody");
+    fill(&mut app, "JQL of swimlane 2", "assignee is EMPTY");
+    press(&mut app, "enter");
+    let titles = |app: &mut TestApp| -> Vec<String> {
+        let lanes = lanes(app).into_iter();
+        lanes
+            .map(|(title, _)| title.split(',').next().unwrap().into())
+            .collect()
+    };
+    assert_eq!(titles(&mut app), ["Of Ann", "Nobody", "Everything else"]);
+    click_label(&mut app, "Move up: swimlane 2");
+    assert_eq!(titles(&mut app), ["Nobody", "Of Ann", "Everything else"]);
+    app.window(|window, _| {
+        let name = window.find_by_label("Name of swimlane 1");
+        assert_eq!(name.value(), Some("Nobody"));
+    });
+    click_label(&mut app, "Remove: swimlane 2");
+    assert_eq!(titles(&mut app), ["Nobody", "Everything else"]);
+}
+
+#[gpui_kit::test]
+fn typed_query_survives_quitting(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    app.click("view-settings");
+    app.click("group-by");
+    click_label(&mut app, "Queries");
+    fill(&mut app, "JQL of swimlane 1", "assignee = a");
+    app.restart();
+    assert_eq!(view(&mut app).queries[0].jql, "assignee = a");
+    // Its lane stays collapsed when the query changes.
+    click_label(&mut app, "Expedite, 2 work items");
+    app.click("view-settings");
+    fill(&mut app, "JQL of swimlane 1", "assignee = b");
+    press(&mut app, "enter");
+    assert_eq!(
+        lanes(&mut app)[0],
+        ("Expedite, 2 work items".to_string(), false)
+    );
+    // An empty query has no lane, so it takes nothing over from "Everything else".
+    click_label(&mut app, "Everything else, 3 work items");
+    app.click("add-Lanes");
+    fill(&mut app, "JQL of swimlane 2", "assignee = a");
+    press(&mut app, "enter");
+    let expected = [
+        ("Expedite, 2 work items", false),
+        ("assignee = a, 2 work items", true),
+        ("Everything else, 1 work item", false),
+    ];
+    let expected = expected.map(|(title, is_open)| (title.to_string(), is_open));
+    assert_eq!(lanes(&mut app), expected);
+}
+
+#[gpui_kit::test]
+fn queries_stay_with_their_board(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    store(&mut app, |store| {
+        store.save_board(&settings("20"), &[]).unwrap()
+    });
+    app.click("view-settings");
+    app.click("group-by");
+    click_label(&mut app, "Queries");
+    fill(&mut app, "JQL of swimlane 1", "assignee = a");
+    // Opened from the keyboard or by a link, so the field keeps the focus.
+    let shell = app.shell();
+    shell.update(app.cx, |shell, cx| shell.open_board("20", cx));
+    app.settle();
+    assert!(view(&mut app).queries.is_empty());
+    assert!(!has_label(&mut app, "JQL of swimlane 1"));
+    shell.update(app.cx, |shell, cx| shell.open_board("10", cx));
+    app.settle();
+    assert_eq!(view(&mut app).queries[0].jql, "assignee = a");
+    assert!(has_label(&mut app, "JQL of swimlane 1"));
+}
+
+#[gpui_kit::test]
+fn lane_query_for_jira(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    let told = watch(&mut app);
+    app.click("view-settings");
+    app.click("group-by");
+    click_label(&mut app, "Queries");
+    let query = "summary ~ item";
+    fill(&mut app, "JQL of swimlane 1", query);
+    press(&mut app, "enter");
+    assert!(has_label(&mut app, "Jira answers this one"));
+    let asks = told.borrow().last().unwrap().as_ref().unwrap().asks.clone();
+    assert_eq!(asks, [query]);
+    assert_eq!(lanes(&mut app).len(), 1);
+
+    let answer = |app: &mut TestApp, answer: Answer| {
+        store(app, |store| {
+            store.save_answers("10", &[(query.into(), answer)]).unwrap()
+        });
+        news(app, SyncEvent::BoardChanged { id: "10".into() });
+    };
+    let (ids, at) = (vec![2, 3], Utc::now());
+    answer(&mut app, Answer::Ids { ids, at });
+    let first = ("Expedite, 2 work items".to_string(), true);
+    assert_eq!(lanes(&mut app)[0], first);
+    assert!(has_label(&mut app, "Jira answers this one"));
+
+    let message = "The field 'summary' is off today.".to_string();
+    answer(
+        &mut app,
+        Answer::Refused {
+            message: message.clone(),
+        },
+    );
+    assert!(has_label(&mut app, &message));
+    assert!(!has_label(&mut app, "Jira answers this one"));
+}
+
+#[gpui_kit::test]
+fn settings_are_only_mine(cx: &mut TestAppContext) {
+    let old = (Utc::now() - TimeDelta::days(20)).to_rfc3339();
+    let mut items = people_items();
+    items.push(item(6, DONE, json!({"updated": old})));
+    items.push(subtask(7, 1, DOING));
+    let mut app = start(cx, settings("10"), items);
+    app.click("view-settings");
+    let mine = "Only you see these settings. Jira doesn't share its own with other apps.";
+    assert!(has_label(&mut app, mine));
+    // Only a kanban board with a backlog guesses about epics.
+    assert!(!is_on_screen(&mut app, "epics"));
+
+    assert!(has_label(&mut app, "Hide finished work after: 14 days"));
+    app.click("hide-done");
+    click_label(&mut app, "28 days");
+    assert_eq!(cards(&mut app)[DONE], [4, 6]);
+    assert!(has_label(&mut app, "Show sub-tasks: In their parent"));
+    app.click("show-subtasks");
+    click_label(&mut app, "As cards");
+    // By rank, in which a sub-task comes right after its parent.
+    assert_eq!(cards(&mut app)[DOING], [7, 2]);
+
+    let mut on_board = settings("10");
+    on_board.backlog = Backlog::Statuses(vec!["9".into()]);
+    store(&mut app, |store| store.save_board(&on_board, &[]).unwrap());
+    news(&mut app, SyncEvent::BoardChanged { id: "10".into() });
+    app.click("epics");
+    assert_eq!(view(&mut app).epics, Some(true));
+    // A sprint board keeps finished work until the sprint ends.
+    on_board.kind = BoardKind::Scrum;
+    on_board.active_sprints = vec![];
+    store(&mut app, |store| store.save_board(&on_board, &[]).unwrap());
+    news(&mut app, SyncEvent::BoardChanged { id: "10".into() });
+    assert!(!is_on_screen(&mut app, "hide-done"));
+}
+
+#[gpui_kit::test]
+fn colours_on_cards(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    let colour = |app: &mut TestApp, id: u64| {
+        let area = area(app);
+        app.cx.read(|cx| {
+            let columns = &area.read(cx).open.as_ref().unwrap().columns;
+            let mut cards = columns.iter().flat_map(|it| &it.cards);
+            cards.find(|it| it.id == id).unwrap().colour
+        })
+    };
+    assert_eq!(colour(&mut app, 1), None);
+    app.click("view-settings");
+    app.click("colours");
+    click_label(&mut app, "Assignee");
+    assert_eq!(colour(&mut app, 1), colour(&mut app, 2));
+    assert_eq!(colour(&mut app, 5), Some(CardColour::Grey));
+
+    let first = colour(&mut app, 1).unwrap();
+    assert_ne!(first, CardColour::Yellow);
+    let pick = |app: &mut TestApp, colour: CardColour| {
+        app.click("colour-a");
+        let name = app.cx.read(|cx| card_colour(colour, cx).0);
+        click_label(app, name);
+    };
+    pick(&mut app, CardColour::Yellow);
+    assert_eq!(colour(&mut app, 1), Some(CardColour::Yellow));
+    assert_eq!(view(&mut app).colours.assignees.len(), 1);
+    // The usual one isn't stored, so it can change with a later version.
+    pick(&mut app, first);
+    assert_eq!(colour(&mut app, 1), Some(first));
+    assert!(view(&mut app).colours.assignees.is_empty());
+    pick(&mut app, CardColour::Yellow);
+
+    app.click("colours");
+    click_label(&mut app, "Queries");
+    assert_eq!(view(&mut app).colours.queries.len(), 1);
+    // The first one is ready to be filled in.
+    type_text(&mut app, "assignee = b");
+    press(&mut app, "enter");
+    assert_eq!(colour(&mut app, 3), Some(CardColour::Red));
+    assert_eq!(colour(&mut app, 1), Some(CardColour::Grey));
+    // What was chosen for people is still there.
+    change_view(&mut app, |view| view.colours.by = ColourBy::Assignee);
+    assert_eq!(colour(&mut app, 1), Some(CardColour::Yellow));
+}
+
+#[gpui_kit::test]
+fn new_queries_are_in_view(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    change_view(&mut app, |view| view.colours.by = ColourBy::Queries);
+    app.click("view-settings");
+    for count in 1..=12 {
+        app.click("add-Colours");
+        app.window(|window, _| {
+            let panel = window.find("settings-panel").bounds();
+            let field = window.find_by_label(&format!("JQL of colour {count}"));
+            let field = field.bounds();
+            assert!(field.top() > panel.top() && field.bottom() < panel.bottom());
+        });
+        type_text(&mut app, "assignee = a");
+    }
+    assert_eq!(view(&mut app).colours.queries.len(), 12);
+}
+
+#[gpui_kit::test]
+fn lane_says_the_parent_once(cx: &mut TestAppContext) {
+    let parent = json!({"parent": {"id": "1", "key": "AB-1"}});
+    let items = vec![item(1, DONE, json!({})), item(2, TO_DO, parent)];
+    let mut app = start(cx, settings("10"), items);
+    let says_parent = |app: &mut TestApp| {
+        app.window(|window, _| {
+            let card = window.find("card-AB-2");
+            card.description().unwrap().contains("Parent")
+        })
+    };
+    assert!(says_parent(&mut app));
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Epic);
+    assert!(!says_parent(&mut app));
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Priority);
+    assert!(says_parent(&mut app));
+}
+
+#[gpui_kit::test]
+fn titles_are_as_wide_as_their_lanes(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Assignee);
+    app.window(|window, _| {
+        for at in 0..3usize {
+            let title = window.find(("column", at)).bounds();
+            for cell in window.find_all(("cell", at)) {
+                let cell = cell.bounds();
+                assert_eq!((cell.left(), cell.right()), (title.left(), title.right()));
+            }
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn keyboard_keeps_its_place(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    app.click("search-board");
+    type_text(&mut app, "item 1");
+    let is_focused = |app: &mut TestApp, id: &'static str| {
+        app.window(|window, _| window.find(id).focused() == Some(true))
+    };
+    for _ in 0..12 {
+        if !is_focused(&mut app, "clear-filters") {
+            press(&mut app, "tab");
+        }
+    }
+    press(&mut app, "enter");
+    type_text(&mut app, "item 2");
+    assert_eq!(view(&mut app).filters.text, "item 2");
+
+    let query = |name: &str| NamedQuery {
+        name: name.into(),
+        jql: "assignee = a".into(),
+    };
+    change_view(&mut app, |view| {
+        view.swimlanes = Swimlanes::Queries;
+        view.queries = ["One", "Two", "Three"].map(query).into();
+    });
+    app.click("view-settings");
+    let names = |app: &mut TestApp| -> Vec<String> {
+        let queries = view(app).queries;
+        queries.into_iter().map(|query| query.name).collect()
+    };
+    // Goes down twice, instead of down and up again.
+    click_label(&mut app, "Name of swimlane 1");
+    for key in ["tab", "enter", "enter"] {
+        press(&mut app, key);
+    }
+    assert_eq!(names(&mut app), ["Two", "Three", "One"]);
+    // Removing one goes to the query that is next to it.
+    for key in ["tab", "enter", "ctrl-a"] {
+        press(&mut app, key);
+    }
+    type_text(&mut app, "assignee = b");
+    press(&mut app, "enter");
+    assert_eq!(names(&mut app), ["Two", "Three"]);
+    assert_eq!(view(&mut app).queries[1].jql, "assignee = b");
+
+    // Escape closes an open menu, then the panel. Enter opens it again, at its first control.
+    app.click("show-subtasks");
+    press(&mut app, "escape");
+    assert!(is_on_screen(&mut app, "settings-panel"));
+    press(&mut app, "escape");
+    assert!(!is_on_screen(&mut app, "settings-panel"));
+    assert!(is_focused(&mut app, "view-settings"));
+    press(&mut app, "enter");
+    assert!(is_focused(&mut app, "group-by"));
+}
+
+#[gpui_kit::test]
+fn filtering_doesnt_move_the_board(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    let top = |app: &mut TestApp| {
+        app.window(|window, _| {
+            let title = window.find(("column", TO_DO)).bounds();
+            (title.top(), window.find("view-settings").bounds().left())
+        })
+    };
+    let before = top(&mut app);
+    app.click("search-board");
+    type_text(&mut app, "item");
+    assert!(is_on_screen(&mut app, "clear-filters"));
+    assert_eq!(top(&mut app), before);
+}
+
+#[gpui_kit::test]
+fn long_lane_title_fits(cx: &mut TestAppContext) {
+    let title = "A long title ".repeat(20);
+    let parent = json!({"parent": {"id": "1", "key": "AB-1"}});
+    let items = vec![
+        item(1, DONE, json!({"summary": title})),
+        item(2, TO_DO, parent),
+    ];
+    let mut app = start(cx, settings("10"), items);
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Epic);
+    app.cx
+        .simulate_window_resize(app.handle, size(px(720.), px(480.)));
+    app.settle();
+    for _ in 0..2 {
+        // With the panel next to the board there is even less room.
+        app.peek(|window, _| {
+            let panel = window.try_find("settings-panel");
+            let end = panel.map_or(px(720.), |panel| panel.bounds().left());
+            let link = window.within("lane-1").find("key").bounds();
+            let lane = window.find("lane-1").bounds();
+            assert!(link.right() <= end, "{link:?} {lane:?} {end}");
+        });
+        let area = area(&mut app);
+        app.peek(|window, cx| area.update(cx, |area, cx| area.toggle_panel(window, cx)));
+        app.settle();
     }
 }

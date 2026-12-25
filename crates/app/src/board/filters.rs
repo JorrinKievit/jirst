@@ -1,0 +1,480 @@
+//! The bar above the columns, that narrows down which cards show.
+
+use std::rc::Rc;
+
+use gpui_kit::{
+    AnyElement, App, Context, Entity, Focusable, IntoElement, SharedString, Task, WeakEntity,
+    Window,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{
+        Icon, IndexPath, Sizable,
+        button::{Button, ButtonVariants},
+        h_flex,
+        input::Input,
+        list::{List, ListDelegate, ListItem, ListState},
+        popover::Popover,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use jirst_core::{board::Filters, facts::Named};
+
+use super::{Action, BoardArea, flip};
+use crate::{
+    theme::{ActiveRoles, ring},
+    ui::{chosen, name, person},
+};
+
+/// More people than this are in a list behind "+7".
+const PEOPLE: usize = 6;
+/// More custom filters than this are under "More filters".
+const BUTTONS: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Assignee,
+    Parent,
+    Label,
+    WorkType,
+    Sprint,
+    Custom,
+}
+
+impl Field {
+    /// What the button says, and what the list says about nothing being filled in.
+    fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Field::Assignee => ("Assignee", "Unassigned"),
+            Field::Parent => ("Parent", "No parent"),
+            Field::Label => ("Label", "No label"),
+            Field::WorkType => ("Work type", ""),
+            Field::Sprint => ("Sprint", ""),
+            Field::Custom => ("More filters", ""),
+        }
+    }
+}
+
+/// Something to filter on. `None` is for an empty field.
+#[derive(Clone)]
+struct Choice {
+    id: Option<String>,
+    name: SharedString,
+}
+
+fn is_chosen(filters: &Filters, field: Field, id: &Option<String>) -> bool {
+    let number = || id.as_ref()?.parse::<u64>().ok();
+    match field {
+        Field::Assignee => filters.assignees.contains(id),
+        Field::Parent => filters.parents.contains(id),
+        Field::Label => filters.labels.contains(id),
+        Field::WorkType => id
+            .as_ref()
+            .is_some_and(|id| filters.work_types.contains(id)),
+        Field::Sprint => number().is_some_and(|id| filters.sprints.contains(&id)),
+        Field::Custom => number().is_some_and(|id| filters.custom.contains(&id)),
+    }
+}
+
+fn choose(filters: &mut Filters, field: Field, id: Option<String>) {
+    let number = id.as_ref().and_then(|id| id.parse::<u64>().ok());
+    match (field, id, number) {
+        (Field::Assignee, id, _) => flip(&mut filters.assignees, id),
+        (Field::Parent, id, _) => flip(&mut filters.parents, id),
+        (Field::Label, id, _) => flip(&mut filters.labels, id),
+        (Field::WorkType, Some(name), _) => flip(&mut filters.work_types, name),
+        (Field::Sprint, _, Some(id)) => flip(&mut filters.sprints, id),
+        (Field::Custom, _, Some(id)) => flip(&mut filters.custom, id),
+        _ => {}
+    }
+}
+
+/// The open list of one filter.
+pub struct Menu {
+    field: Field,
+    list: Entity<ListState<Choices>>,
+}
+
+/// What is in that list. It stays the same while the list is open, so nothing moves under the
+/// pointer.
+struct Choices {
+    area: WeakEntity<BoardArea>,
+    field: Field,
+    all: Rc<[Choice]>,
+    /// The places in `all` of the ones that match the search.
+    found: Vec<usize>,
+    selected: Option<IndexPath>,
+}
+
+impl ListDelegate for Choices {
+    type Item = ListItem;
+
+    fn items_count(&self, _: usize, _: &App) -> usize {
+        self.found.len()
+    }
+
+    fn perform_search(
+        &mut self,
+        query: &str,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) -> Task<()> {
+        let query = query.to_lowercase();
+        let all = self.all.iter().enumerate();
+        let found = all.filter(|(_, it)| it.name.to_lowercase().contains(&query));
+        self.found = found.map(|(at, _)| at).collect();
+        Task::ready(())
+    }
+
+    fn render_item(
+        &mut self,
+        at: IndexPath,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Option<ListItem> {
+        let choice = &self.all[*self.found.get(at.row)?];
+        let is_on = self.is_on(choice, cx);
+        let icon = match (self.field, &choice.id) {
+            (Field::Assignee, None) => Some(person(None, cx)),
+            (Field::Assignee, _) => Some(person(Some(choice.name.clone()), cx)),
+            _ => None,
+        };
+        let line = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .text_sm()
+            .children(icon)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(name("name", choice.name.clone())),
+            );
+        let item = ListItem::new(at).h_8().px_2().confirmed(is_on);
+        Some(item.check_icon(IconName::Check).child(line))
+    }
+
+    fn item_accessibility_label(&self, at: IndexPath, cx: &App) -> Option<SharedString> {
+        let choice = &self.all[*self.found.get(at.row)?];
+        Some(match self.is_on(choice, cx) {
+            true => format!("{}, chosen", choice.name).into(),
+            false => choice.name.clone(),
+        })
+    }
+
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> impl IntoElement {
+        let line = div().py_3().px_2().text_sm();
+        line.text_color(cx.roles().text_muted)
+            .child("Nothing found")
+    }
+
+    fn set_selected_index(
+        &mut self,
+        at: Option<IndexPath>,
+        _: &mut Window,
+        _: &mut Context<ListState<Self>>,
+    ) {
+        self.selected = at;
+    }
+
+    fn confirm(&mut self, _: bool, _: &mut Window, cx: &mut Context<ListState<Self>>) {
+        let at = self.selected.and_then(|at| self.found.get(at.row));
+        let Some(at) = at else { return };
+        let (field, id) = (self.field, self.all[*at].id.clone());
+        let _ = self.area.update(cx, |area, cx| {
+            area.change_view(|view| choose(&mut view.filters, field, id), cx);
+        });
+    }
+}
+
+impl Choices {
+    fn is_on(&self, choice: &Choice, cx: &App) -> bool {
+        let area = self.area.upgrade();
+        area.is_some_and(|area| {
+            let open = area.read(cx).open.as_ref();
+            open.is_some_and(|open| is_chosen(&open.view.filters, self.field, &choice.id))
+        })
+    }
+}
+
+impl BoardArea {
+    /// All there is to choose from.
+    fn choices(&self, field: Field) -> Vec<Choice> {
+        let Some((open, board)) = self.open.as_ref().zip(self.board()) else {
+            return Vec::new();
+        };
+        let numbered = |id: u64, name: &str| Choice {
+            id: Some(id.to_string()),
+            name: name.to_string().into(),
+        };
+        let settings = open.settings.as_ref();
+        let named = |all: &[Option<Named>]| -> Vec<Choice> {
+            let all = all.iter().map(|one| Choice {
+                id: one.as_ref().map(|one| one.id.to_string()),
+                name: match one {
+                    Some(one) => one.name.to_string().into(),
+                    None => field.names().1.into(),
+                },
+            });
+            all.collect()
+        };
+        match field {
+            Field::Assignee => {
+                let mut all = named(&board.options.assignees);
+                // "Only mine" is what people look for most.
+                all.sort_by_key(|it| it.id.as_deref() != Some(&*self.account_id));
+                all
+            }
+            Field::Parent => named(&board.options.parents),
+            Field::Label => named(&board.options.labels),
+            Field::WorkType => {
+                let all = board.options.work_types.iter().map(|it| Choice {
+                    id: Some(it.name.to_string()),
+                    name: it.name.to_string().into(),
+                });
+                all.collect()
+            }
+            Field::Sprint => {
+                let all = settings.into_iter().flat_map(|it| &it.active_sprints);
+                all.map(|it| numbered(it.id, &it.name)).collect()
+            }
+            Field::Custom => {
+                let all = settings.into_iter().flat_map(|it| &it.custom_filters);
+                all.map(|it| numbered(it.id, &it.name)).collect()
+            }
+        }
+    }
+
+    fn open_menu(&mut self, field: Field, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !open {
+            // Another one can be open already.
+            self.menu.take_if(|menu| menu.field == field);
+            return cx.notify();
+        }
+        let mut all = self.choices(field);
+        if field == Field::Custom {
+            all.drain(..BUTTONS.min(all.len()));
+        }
+        let choices = Choices {
+            area: cx.weak_entity(),
+            field,
+            found: (0..all.len()).collect(),
+            all: all.into(),
+            selected: None,
+        };
+        let list = cx.new(|cx| ListState::new(choices, window, cx).searchable(true));
+        list.focus_handle(cx).focus(window, cx);
+        self.menu = Some(Menu { field, list });
+        cx.notify();
+    }
+
+    /// A button that opens the list of one filter.
+    fn menu(&self, field: Field, button: Button, cx: &mut Context<Self>) -> AnyElement {
+        let menu = self.menu.as_ref().filter(|menu| menu.field == field);
+        let id = SharedString::from(format!("filter-{field:?}"));
+        let popover = Popover::new(id)
+            .p_0()
+            .open(menu.is_some())
+            .on_open_change(cx.listener(move |this, open: &bool, window, cx| {
+                this.open_menu(field, *open, window, cx);
+            }))
+            .trigger(button);
+        let Some(menu) = menu else {
+            return popover.into_any_element();
+        };
+        let list = menu.list.clone();
+        let popover = popover.track_focus(&menu.list.focus_handle(cx));
+        popover
+            .content(move |_, _, _| {
+                List::new(&list)
+                    .search_placeholder("Search")
+                    .w(px(280.))
+                    .max_h(px(320.))
+                    .p_1()
+            })
+            .into_any_element()
+    }
+
+    /// Such as "Label", or "Label: 2" when two are chosen.
+    fn list_filter(&self, field: Field, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let filters = &self.open.as_ref()?.view.filters;
+        let mut all = self.choices(field);
+        if field == Field::Custom {
+            all.drain(..BUTTONS.min(all.len()));
+        }
+        let count = all.iter().filter(|it| is_chosen(filters, field, &it.id));
+        let count = count.count();
+        let is_useful = match field {
+            Field::Parent | Field::Label => all.iter().any(|it| it.id.is_some()),
+            Field::Custom => !all.is_empty(),
+            _ => all.len() > 1,
+        };
+        if !is_useful && count == 0 {
+            return None;
+        }
+        let name = field.names().0;
+        let label = match count {
+            0 => name.to_string(),
+            count => format!("{name}: {count}"),
+        };
+        let id = SharedString::from(format!("{field:?}"));
+        let button = chosen(Button::new(id), count > 0, cx)
+            .ghost()
+            .label(label)
+            .dropdown_caret(true);
+        Some(self.menu(field, button, cx))
+    }
+
+    /// A circle per person, and "+7" for the rest.
+    fn people(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let filters = &self.open.as_ref()?.view.filters;
+        let all = self.choices(Field::Assignee);
+        let ring = ring(cx.roles().accent_text, 2.);
+        let circle = |choice: &Choice, cx: &mut Context<Self>| {
+            let id = choice.id.clone();
+            let is_on = is_chosen(filters, Field::Assignee, &id);
+            let who = id.is_some().then(|| choice.name.clone());
+            let key = id.clone().unwrap_or_default();
+            Button::new(SharedString::from(format!("person-{key}")))
+                .ghost()
+                .size_7()
+                .p_0()
+                .rounded_full()
+                .toggled(is_on)
+                .accessibility_label(choice.name.clone())
+                .tooltip(choice.name.clone())
+                .child(
+                    div()
+                        .rounded_full()
+                        .when(is_on, |it| it.shadow(vec![ring.clone()]))
+                        .child(person(who, cx)),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let id = id.clone();
+                    this.change_view(|view| choose(&mut view.filters, Field::Assignee, id), cx);
+                }))
+        };
+        let circles: Vec<_> = all.iter().take(PEOPLE).map(|it| circle(it, cx)).collect();
+        let more = all.get(PEOPLE..).filter(|rest| !rest.is_empty());
+        let more = more.map(|rest| {
+            let is_on = rest
+                .iter()
+                .any(|it| is_chosen(filters, Field::Assignee, &it.id));
+            let button = chosen(Button::new("more-people"), is_on, cx)
+                .ghost()
+                .small()
+                .rounded_full()
+                .label(format!("+{}", rest.len()))
+                .accessibility_label(format!("{} more people", rest.len()))
+                .tooltip("More people");
+            self.menu(Field::Assignee, button, cx)
+        });
+        let group = h_flex().gap_0p5().children(circles).children(more);
+        Some(group.into_any_element())
+    }
+
+    fn custom_filters(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(open) = &self.open else {
+            return Vec::new();
+        };
+        let filters = &open.view.filters;
+        let queries = open.settings.iter().flat_map(|it| &it.custom_filters);
+        let buttons = self.choices(Field::Custom).into_iter().zip(queries);
+        let buttons = buttons.take(BUTTONS).map(|(Choice { id, name }, filter)| {
+            let is_on = is_chosen(filters, Field::Custom, &id);
+            chosen(Button::new(("custom", filter.id)), is_on, cx)
+                .ghost()
+                .toggled(is_on)
+                .max_w(px(240.))
+                .accessibility_label(name.clone())
+                .tooltip(format!("{name}\n{}", filter.jql))
+                .child(div().min_w_0().truncate().line_height(px(20.)).child(name))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let id = id.clone();
+                    this.change_view(|view| choose(&mut view.filters, Field::Custom, id), cx);
+                }))
+                .into_any_element()
+        });
+        buttons.collect()
+    }
+
+    pub(super) fn filter_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.open.as_ref()?;
+        open.board.as_ref()?;
+        let roles = cx.roles();
+        let search = Input::new(&self.search)
+            .id("search-board")
+            .aria_label("Search board")
+            .w(px(200.))
+            .cleanable(true)
+            .prefix(
+                Icon::new(IconName::Search)
+                    .small()
+                    .text_color(roles.text_muted),
+            );
+        let fields = [Field::Parent, Field::Label, Field::WorkType, Field::Sprint];
+        let lists: Vec<_> = fields
+            .into_iter()
+            .filter_map(|field| self.list_filter(field, cx))
+            .collect();
+        let custom = self.custom_filters(cx);
+        let divider = || div().w_px().h_4().mx_1().bg(roles.line);
+        // Without any cards it is in their place.
+        let clear = open.is_filtered() && self.nothing().is_none();
+        let clear = clear.then(|| self.button(Action::ClearFilters, cx).link());
+        // Always takes its room, or the first filter would move the board down.
+        let clear = h_flex().w(px(96.)).h_8().justify_end().children(clear);
+        let lanes = self.all_lanes_collapsed().map(|is_collapsed| {
+            let (icon, label) = match is_collapsed {
+                true => (IconName::ChevronsUpDown, "Expand all swimlanes"),
+                false => (IconName::ChevronsDownUp, "Collapse all swimlanes"),
+            };
+            Button::new("all-lanes")
+                .ghost()
+                .icon(icon)
+                .tooltip(label)
+                .accessibility_label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.collapse_all_lanes(!is_collapsed, cx);
+                }))
+        });
+        let has_panel = self.panel.is_some();
+        let settings = chosen(Button::new("view-settings"), has_panel, cx)
+            .ghost()
+            .track_focus(&self.opens_panel)
+            .toggled(has_panel)
+            .icon(IconName::SlidersHorizontal)
+            .label("View settings")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)));
+        let filters = h_flex()
+            .flex_1()
+            .min_w_0()
+            .flex_wrap()
+            .gap_1()
+            .child(search)
+            .child(h_flex().mx_2().children(self.people(cx)))
+            .children(lists)
+            .when(!custom.is_empty(), |bar| bar.child(divider()))
+            .children(custom)
+            .children(self.list_filter(Field::Custom, cx));
+        let bar = h_flex()
+            .id("filters")
+            .flex_shrink_0()
+            .items_start()
+            .px_4()
+            .pb_2()
+            .gap_1()
+            .child(filters)
+            .child(clear.flex_shrink_0())
+            .children(lanes)
+            .child(settings)
+            .test_support();
+        Some(bar.into_any_element())
+    }
+}

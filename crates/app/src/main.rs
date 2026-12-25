@@ -175,7 +175,7 @@ impl Jirst {
 
     /// Closes the main window. Its sync goes on until its last request is done.
     fn close(&mut self, shell: &Entity<Shell>, cx: &mut Context<Self>) {
-        let sync = shell.update(cx, |shell, _| shell.close());
+        let sync = shell.update(cx, |shell, cx| shell.close(cx));
         self.closing = sync.or(self.closing.take());
     }
 

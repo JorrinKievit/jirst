@@ -481,7 +481,7 @@ impl Store {
         Ok(())
     }
 
-    /// How this person looks at a board. Something unreadable gives the default.
+    /// How this person looks at a board. A part that can't be read is as when nobody chose it.
     pub fn board_view(&self, id: &str) -> Result<BoardView, StoreError> {
         let view = self.setting(&format!("app.board.{id}"))?;
         let view = view.and_then(|json| serde_json::from_str(&json).ok());

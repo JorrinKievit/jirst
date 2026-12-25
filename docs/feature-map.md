@@ -50,10 +50,10 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F016 | Kanban board with columns and statuses | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-jira-software-board/) |
 | F017 | Active sprints on a scrum board | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-active-sprints/) |
 | F018 | Column limits | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-columns/) |
-| F019 | Custom filters | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-quick-filters/) |
-| F020 | Assignee, epic, label and work type filters | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/show-or-hide-issues-on-your-board/) |
-| F021 | Swimlanes, including JQL | 1 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-swimlanes/) |
-| F022 | Card colours | 1 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
+| F019 | Custom filters | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-quick-filters/) |
+| F020 | Assignee, epic, label and work type filters | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/show-or-hide-issues-on-your-board/) |
+| F021 | Swimlanes, including JQL | 1 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-swimlanes/) |
+| F022 | Card colours | 1 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
 | F023 | Drag to another status | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/transition-an-issue/) |
 | F024 | Drag to change rank | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/rank-an-issue/) |
 | F025 | Extra fields on cards | 2 | Jirst setting | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
@@ -64,7 +64,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F030 | Create a card on the board | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-edit-and-delete-work-items-on-the-board/) |
 | F031 | Stand-up mode | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/run-a-standup-meeting-in-jira/) |
 | F032 | Create a board from a filter | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-board-based-on-filters/) |
-| F126 | Search on the board | 1 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/show-or-hide-issues-on-your-board/) |
+| F126 | Search on the board | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/show-or-hide-issues-on-your-board/) |
 | F132 | Linked work items on cards | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
 | F127 | Profile pictures | 2 | API | todo |  |
 | F128 | Filter panel with every field | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-custom-filters-in-team-managed-projects/) |

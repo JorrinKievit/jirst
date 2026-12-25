@@ -26,6 +26,8 @@ use gpui_kit::{
     px, relative,
 };
 
+use jirst_core::board::CardColour;
+
 use crate::{
     assets::LOGO,
     board::card::{Card, CardContent, CardState, Subtask},
@@ -462,6 +464,10 @@ impl Gallery {
             (
                 "In the hand",
                 Card::new(short("FERRY-4")).state(CardState::Lifted),
+            ),
+            (
+                "With a colour",
+                Card::new(short("FERRY-10")).colour(Some(CardColour::Purple)),
             ),
             ("Done", Card::new(done)),
             ("Nothing filled in", Card::new(bare)),

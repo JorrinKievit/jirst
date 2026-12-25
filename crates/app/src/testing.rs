@@ -8,8 +8,8 @@ use std::{
 
 use async_channel::Sender;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Entity, SharedString, TestAppContext, Window, base::Root, px,
-    size, test::TestWindowExt,
+    AnyWindowHandle, App, AppContext, Entity, SharedString, TestAppContext, WeakEntity, Window,
+    base::Root, px, size, test::TestWindowExt,
 };
 use jirst_core::{
     api::ApiError,
@@ -71,7 +71,8 @@ pub fn session() -> Session {
 pub struct TestApp<'a> {
     pub cx: &'a mut TestAppContext,
     pub handle: AnyWindowHandle,
-    pub jirst: Entity<Jirst>,
+    /// Only the window keeps it, as in the real app.
+    jirst: WeakEntity<Jirst>,
     services: Services,
     /// Sends events as sync would.
     pub events: Arc<Mutex<Option<Sender<SyncEvent>>>>,
@@ -166,9 +167,8 @@ impl<'a> TestApp<'a> {
         }
     }
 
-    /// Closes the window and the local copy, as quitting does.
+    /// Closes the window, and with it everything in it.
     pub fn quit(&mut self) {
-        self.shell().update(self.cx, |shell, _| shell.close());
         self.window(|window, _| window.remove_window());
         self.settle();
     }
@@ -194,6 +194,16 @@ impl<'a> TestApp<'a> {
             window.render_frame(cx);
             act(window, cx)
         };
+        self.cx.update_window(self.handle, act).unwrap()
+    }
+
+    /// Looks at what is on the screen, without asking for another frame, unless the app did.
+    pub fn peek<R>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let next = |_, window: &mut Window, cx: &mut App| window.simulate_next_frame(cx);
+        while self.cx.update_window(self.handle, next).unwrap() > 0 {
+            self.settle();
+        }
+        let act = |_, window: &mut Window, cx: &mut App| act(window, cx);
         self.cx.update_window(self.handle, act).unwrap()
     }
 
@@ -224,8 +234,13 @@ impl<'a> TestApp<'a> {
         self.settle();
     }
 
+    fn jirst(&self) -> Entity<Jirst> {
+        self.jirst.upgrade().expect("the window is closed")
+    }
+
     pub fn screen(&mut self) -> Screen {
-        self.cx.read(|cx| self.jirst.read(cx).screen())
+        let jirst = self.jirst();
+        self.cx.read(|cx| jirst.read(cx).screen())
     }
 
     pub fn sign_in_error(&mut self) -> Option<Problem> {
@@ -234,14 +249,16 @@ impl<'a> TestApp<'a> {
     }
 
     pub fn sign_in(&mut self) -> Entity<SignIn> {
-        self.cx.read(|cx| match &self.jirst.read(cx).state {
+        let jirst = self.jirst();
+        self.cx.read(|cx| match &jirst.read(cx).state {
             State::SignIn(view) => view.clone(),
             _ => panic!("not on the sign-in screen"),
         })
     }
 
     pub fn shell(&mut self) -> Entity<Shell> {
-        self.cx.read(|cx| match &self.jirst.read(cx).state {
+        let jirst = self.jirst();
+        self.cx.read(|cx| match &jirst.read(cx).state {
             State::Main(shell) => shell.clone(),
             _ => panic!("not on the main screen"),
         })
@@ -253,11 +270,11 @@ impl<'a> TestApp<'a> {
     }
 }
 
-fn open(cx: &mut TestAppContext, services: &Services) -> (AnyWindowHandle, Entity<Jirst>) {
+fn open(cx: &mut TestAppContext, services: &Services) -> (AnyWindowHandle, WeakEntity<Jirst>) {
     let mut jirst = None;
     let window = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
         let view = cx.new(|cx| Jirst::new(services.clone(), window, cx));
-        jirst = Some(view.clone());
+        jirst = Some(view.downgrade());
         Root::new(view, window, cx)
     });
     (window.into(), jirst.unwrap())

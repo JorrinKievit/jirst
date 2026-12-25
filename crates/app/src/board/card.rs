@@ -18,7 +18,7 @@ use gpui_kit::{
     relative,
 };
 use jirst_core::{
-    board,
+    board::{self, CardColour},
     facts::{Fact, Facts, Index},
     jql::Names,
     site::SiteUrl,
@@ -26,7 +26,7 @@ use jirst_core::{
 
 use crate::{
     theme::{ActiveRoles, lifted_shadow, raised_shadow, ring},
-    ui::{Priority, TIGHT, WorkType, name, person},
+    ui::{Priority, TIGHT, WorkType, card_colour, name, person},
 };
 
 /// What a card shows.
@@ -60,7 +60,7 @@ pub fn browse_url(site: &SiteUrl, key: &str) -> SharedString {
 }
 
 /// The icon of a work type. Unknown ones get the grey square.
-fn work_type(item: &Facts, names: &Names) -> WorkType {
+pub fn work_type(item: &Facts, names: &Names) -> WorkType {
     let kind = item.first("issuetype");
     let Some(kind) = kind.and_then(|kind| names.work_type(&kind.id)) else {
         return WorkType::Other;
@@ -151,6 +151,7 @@ pub struct Card {
     is_focused: bool,
     is_expanded: bool,
     selected_subtask: Option<u64>,
+    colour: Option<CardColour>,
     on_click: Option<Act<ClickEvent>>,
     on_expand: Option<Act<ClickEvent>>,
     on_subtask: Option<Act<u64>>,
@@ -165,6 +166,7 @@ impl Card {
             is_focused: false,
             is_expanded: false,
             selected_subtask: None,
+            colour: None,
             on_click: None,
             on_expand: None,
             on_subtask: None,
@@ -191,6 +193,12 @@ impl Card {
     /// The one that is open in the work item panel, if it is in this card.
     pub fn selected_subtask(mut self, id: Option<u64>) -> Card {
         self.selected_subtask = id;
+        self
+    }
+
+    /// Of the strip on the left. What it means is up to the person who chose it.
+    pub fn colour(mut self, colour: Option<CardColour>) -> Card {
+        self.colour = colour;
         self
     }
 
@@ -344,6 +352,8 @@ impl RenderOnce for Card {
         description.push(who.to_string());
         description.extend(parent.iter().map(|(_, parent)| format!("Parent {parent}")));
         description.extend(is_done.then(|| "Done".into()));
+        let strip = self.colour.map(|colour| card_colour(colour, cx));
+        description.extend(strip.map(|(name, _)| format!("Card colour: {name}")));
         let key_text = Link::new("link")
             .min_w_0()
             .truncate()
@@ -361,6 +371,10 @@ impl RenderOnce for Card {
             .aria_label(label)
             .aria_description(description.join(", "))
             .aria_selected(state == CardState::Open)
+            .when_some(strip, |card, (_, colour)| {
+                let strip = div().absolute().left_1().top_2p5().bottom_2p5().w_0p5();
+                card.relative().child(strip.rounded_full().bg(colour))
+            })
             .w_full()
             .p_2p5()
             .gap_1p5()

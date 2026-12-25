@@ -36,7 +36,7 @@ pub fn parse(text: &str) -> Result<Query, JqlError> {
     let order = parser.order()?;
     match parser.peek() {
         Token::End => Ok(Query { clause, order }),
-        _ => Err(parser.error("this doesn't belong here")),
+        _ => Err(parser.error("This doesn't belong here")),
     }
 }
 
@@ -64,14 +64,14 @@ fn tokens(text: &str) -> Result<Vec<(usize, Token)>, JqlError> {
         } else if matches!(first, '"' | '\'') {
             let (value, length, _) = characters(&rest[1..], at + 1, |c| c != first)?;
             if rest[1 + length..].is_empty() {
-                let message = "this quote isn't closed";
+                let message = "This quote isn't closed";
                 return Err(JqlError { at, message });
             }
             (Token::Quoted(value), length + 2)
         } else {
             let (value, length, escaped) = characters(rest, at, in_word)?;
             if length == 0 {
-                let message = "this character needs quotes";
+                let message = "This character needs quotes";
                 return Err(JqlError { at, message });
             }
             let word = if escaped { Token::Quoted } else { Token::Word };
@@ -121,7 +121,7 @@ fn characters(
         };
         value.push(real.ok_or(JqlError {
             at: start + at,
-            message: "this isn't a known escape",
+            message: "This isn't a known escape",
         })?);
     }
     Ok((value, text.len(), escaped))
@@ -181,7 +181,7 @@ impl Parser {
         read: impl FnOnce(&mut Parser) -> Result<T, JqlError>,
     ) -> Result<T, JqlError> {
         if self.depth == DEEPEST {
-            return Err(self.error("this is nested too deep"));
+            return Err(self.error("This is nested too deep"));
         }
         self.depth += 1;
         let result = read(self);
@@ -212,7 +212,7 @@ impl Parser {
         }
         if self.symbol("(") {
             let inside = self.deeper(Parser::any)?;
-            self.expect(")", "a ) is missing")?;
+            self.expect(")", "A ) is missing")?;
             return Ok(inside);
         }
         self.term()
@@ -259,7 +259,7 @@ impl Parser {
             Token::Symbol(">=") => Op::AtLeast,
             Token::Symbol("~") => Op::Like,
             Token::Symbol("!~") => Op::NotLike,
-            _ => return Err(self.error("an operator is missing, such as =")),
+            _ => return Err(self.error("An operator is missing, such as =")),
         };
         self.next += 1;
         Ok(op)
@@ -275,7 +275,7 @@ impl Parser {
     }
 
     fn field(&mut self) -> Result<String, JqlError> {
-        const MISSING: &str = "a field is missing";
+        const MISSING: &str = "A field is missing";
         let mut field = match self.peek() {
             Token::Quoted(name) if !name.is_empty() => {
                 let name = name.clone();
@@ -293,11 +293,11 @@ impl Parser {
             match self.take() {
                 Token::Word(inside) => field += &format!("[{inside}]"),
                 Token::Quoted(inside) if !is_cf => field += &format!("[{inside}]"),
-                _ => return Err(self.error("a name is missing between [ and ]")),
+                _ => return Err(self.error("A name is missing between [ and ]")),
             }
-            self.expect("]", "a ] is missing")?;
+            self.expect("]", "A ] is missing")?;
         } else if is_cf {
-            return Err(self.error("a number between [ and ] is missing"));
+            return Err(self.error("A number between [ and ] is missing"));
         }
         Ok(field)
     }
@@ -311,14 +311,14 @@ impl Parser {
                 }
                 Ok(list)
             })?;
-            self.expect(")", "a ) is missing")?;
+            self.expect(")", "A ) is missing")?;
             return Ok(Value::List(list));
         }
         let value = match self.peek().clone() {
             Token::Quoted(text) => Value::Quoted(text),
             Token::Word(text) if is_empty(&text) => Value::Empty,
             Token::Word(text) if !reserved(&text) => Value::Word(text),
-            _ => return Err(self.error("a value is missing, or needs quotes")),
+            _ => return Err(self.error("A value is missing, or needs quotes")),
         };
         self.next += 1;
         match value {
@@ -339,13 +339,13 @@ impl Parser {
             match self.peek().clone() {
                 Token::Quoted(text) => args.push(text),
                 Token::Word(text) if !is_empty(&text) && !reserved(&text) => args.push(text),
-                _ => return Err(self.error("a value is missing, or needs quotes")),
+                _ => return Err(self.error("A value is missing, or needs quotes")),
             }
             self.next += 1;
             if self.symbol(")") {
                 return Ok(args);
             }
-            self.expect(",", "a ) is missing")?;
+            self.expect(",", "A ) is missing")?;
         }
     }
 

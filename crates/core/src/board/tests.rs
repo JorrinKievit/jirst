@@ -18,6 +18,7 @@ const EPIC: u64 = 10;
 const TASK: u64 = 11;
 const BUG: u64 = 12;
 const SUBTASK: u64 = 13;
+const STORY: u64 = 14;
 
 const RANK: &str = "customfield_1";
 const SPRINT: &str = "customfield_2";
@@ -112,6 +113,7 @@ fn store_at(dir: &Path) -> Store {
                 kind(TASK, "Task", 0),
                 kind(BUG, "Bug", 0),
                 kind(SUBTASK, "Sub-task", -1),
+                kind(STORY, "Story", 0),
             ],
         ),
         (
@@ -729,6 +731,9 @@ fn empty_lane_query_takes_nothing() {
         })
         .into();
     assert_eq!(s.cards(), "Lane type = Task: 1 |  |");
+    // Without a name, the query says what the lane is about.
+    s.view.queries[1].name = " ".into();
+    assert_eq!(s.cards(), "type = Task: 1 |  |");
 }
 
 #[test]
@@ -900,6 +905,147 @@ fn damaged_view_gives_the_default() {
         s.store.set_setting("app.board.3", damaged).unwrap();
         assert!(s.store.board_view("3").unwrap() == BoardView::default());
     }
+}
+
+/// The colour of each card, by id.
+fn colours(board: &Board) -> BTreeMap<u64, CardColour> {
+    let cards = board.lanes.iter().flat_map(|lane| lane.cells.concat());
+    cards.filter_map(|it| Some((it.id, it.colour?))).collect()
+}
+
+#[test]
+fn default_colours() {
+    let priority = |id: &str| json!({"priority": {"id": id, "name": id}});
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, and(person("a"), priority("1"))),
+        item(2, TO_DO, SUBTASK, and(person("b"), priority("2"))),
+        item(3, TO_DO, BUG, and(person("a"), priority("3"))),
+        item(4, TO_DO, STORY, priority("4")),
+        item(5, TO_DO, TASK, json!({})),
+    ]);
+    // As Jira gives them on a new site, with a second red, and one that isn't a colour.
+    let all = ["#d04437", "#f15C75", "#999999", "red-ish"];
+    let all = all.iter().enumerate().map(|(at, colour)| Reference {
+        kind: RefKind::Priority,
+        id: (at + 1).to_string(),
+        name: "x".into(),
+        json: json!({"statusColor": colour}),
+    });
+    let all: Vec<_> = all.collect();
+    s.store.replace_references(RefKind::Priority, &all).unwrap();
+    s.names = Names::load(&s.store, "me").unwrap();
+    assert!(colours(&s.build()).is_empty());
+
+    use CardColour::*;
+    s.view.colours.by = ColourBy::WorkType;
+    let expected = [(1, Blue), (2, LightBlue), (3, Red), (4, Purple), (5, Blue)];
+    assert_eq!(colours(&s.build()), expected.into());
+    // The site is in Dutch. The names that people see change, and the colours don't.
+    let taak = json!({"id": TASK.to_string(), "name": "Taak", "untranslatedName": "Task"});
+    let taak = Reference {
+        kind: RefKind::WorkType,
+        id: TASK.to_string(),
+        name: "Taak".into(),
+        json: taak,
+    };
+    s.store.save_references(&[taak]).unwrap();
+    s.names = Names::load(&s.store, "me").unwrap();
+    assert_eq!(colours(&s.build()), expected.into());
+    let changed = [("Taak".to_string(), Teal)];
+    s.view.colours.work_types = changed.into();
+    let expected = [(1, Teal), (2, LightBlue), (3, Red), (4, Purple), (5, Teal)];
+    assert_eq!(colours(&s.build()), expected.into());
+
+    s.view.colours.by = ColourBy::Priority;
+    let expected = [(1, Red), (2, Orange), (3, Purple), (4, Grey), (5, Grey)];
+    assert_eq!(colours(&s.build()), expected.into());
+    s.view.colours.priorities = [("3".to_string(), Green)].into();
+    assert_eq!(colours(&s.build())[&3], Green);
+
+    s.view.colours.by = ColourBy::Assignee;
+    let by_person = colours(&s.build());
+    assert_eq!(by_person[&1], by_person[&3]);
+    assert_eq!((by_person[&4], by_person[&5]), (Grey, Grey));
+    // Written down, because another start or a new version must give the same.
+    assert_eq!((by_person[&1], by_person[&2]), (Teal, Blue));
+    s.view.colours.assignees = [("a".to_string(), Yellow)].into();
+    assert_eq!(colours(&s.build())[&1], Yellow);
+}
+
+#[test]
+fn first_matching_query_gives_the_colour() {
+    let mut s = setup(vec![
+        item(1, TO_DO, BUG, person("x")),
+        item(2, TO_DO, TASK, person("x")),
+        item(3, TO_DO, TASK, json!({})),
+    ]);
+    let query = |jql: &str, colour| ColourQuery {
+        jql: jql.into(),
+        colour,
+    };
+    s.view.colours.by = ColourBy::Queries;
+    s.view.colours.queries = vec![
+        // Not filled in yet, and it would take every card.
+        query(" ", CardColour::Teal),
+        query("type = Bug", CardColour::Red),
+        query("assignee = x", CardColour::Green),
+    ];
+    let expected = [
+        (1, CardColour::Red),
+        (2, CardColour::Green),
+        (3, CardColour::Grey),
+    ];
+    assert_eq!(colours(&s.build()), expected.into());
+
+    // One for Jira. The next ones don't wait for it.
+    let jql = "summary ~ item";
+    s.view
+        .colours
+        .queries
+        .insert(0, query(jql, CardColour::Purple));
+    let board = s.build();
+    assert_eq!(colours(&board), expected.into());
+    assert_eq!(board.asks, [jql]);
+    s.answer(jql, &[2]);
+    assert_eq!(colours(&s.build())[&2], CardColour::Purple);
+    // It isn't asked for while colours follow something else.
+    s.view.colours.by = ColourBy::Off;
+    assert!(s.build().asks.is_empty());
+}
+
+#[test]
+fn old_view_still_loads() {
+    let mut s = setup(vec![]);
+    for old in [
+        r#"{"swimlanes": "Epic"}"#,
+        r#"{"swimlanes": "Epic", "colours": {"by": "Priority"}}"#,
+        r#"{"swimlanes": "Epic", "colours": {"by": "Priority", "new": 1}, "newer": []}"#,
+    ] {
+        s.store.set_setting("app.board.3", old).unwrap();
+        let view = s.store.board_view("3").unwrap();
+        assert!(view.swimlanes == Swimlanes::Epic);
+        let coloured = old.contains("Priority");
+        assert_eq!(view.colours.by == ColourBy::Priority, coloured);
+        assert!(view.hide_done_after == HideDone::After(14));
+    }
+    // What can't be read, such as the colours of the first version, doesn't take the rest along.
+    let old =
+        r#"{"swimlanes": "Moon", "colours": "Off", "epics": true, "collapsed_columns": ["Done"]}"#;
+    s.store.set_setting("app.board.3", old).unwrap();
+    let view = s.store.board_view("3").unwrap();
+    assert_eq!(view.collapsed_columns, ["Done"]);
+    assert_eq!(view.epics, Some(true));
+    assert!(view.swimlanes == Swimlanes::None && view.colours == Colours::default());
+    let old = r#"{"colours": {"by": "Queries", "assignees": {"a": "Pink"}, "work_types": {"Bug": "Teal"}}}"#;
+    s.store.set_setting("app.board.3", old).unwrap();
+    let view = s.store.board_view("3").unwrap();
+    assert!(view.colours.by == ColourBy::Queries && view.colours.work_types.len() == 1);
+}
+
+#[test]
+fn highest_priority() {
+    let s = setup(vec![]);
+    assert_eq!(s.names.highest_priority(), Some("High"));
 }
 
 /// Run with `--release -- --ignored`.

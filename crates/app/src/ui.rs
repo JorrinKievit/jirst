@@ -13,6 +13,8 @@ use gpui_kit::{
     px,
 };
 
+use jirst_core::board::CardColour;
+
 use crate::{
     shell::thousands,
     theme::{ActiveRoles, Roles, focus_ring},
@@ -185,6 +187,22 @@ impl Priority {
             Priority::Lowest => (IconName::ChevronsDown, roles.text_muted),
         };
         Icon::new(icon).size_4().text_color(color)
+    }
+}
+
+/// What to call a colour of a card, and how it looks.
+pub fn card_colour(colour: CardColour, cx: &App) -> (&'static str, Hsla) {
+    let roles = cx.roles();
+    match colour {
+        CardColour::Red => ("Red", roles.card_red),
+        CardColour::Orange => ("Orange", roles.card_orange),
+        CardColour::Yellow => ("Yellow", roles.card_yellow),
+        CardColour::Green => ("Green", roles.card_green),
+        CardColour::Teal => ("Teal", roles.card_teal),
+        CardColour::Blue => ("Blue", roles.card_blue),
+        CardColour::LightBlue => ("Light blue", roles.card_light_blue),
+        CardColour::Purple => ("Purple", roles.card_purple),
+        CardColour::Grey => ("Grey", roles.card_grey),
     }
 }
 

@@ -12,8 +12,8 @@ use std::{
 use async_channel::Receiver;
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, Entity, EventEmitter, FontWeight, IntoElement, Pixels, Render,
-    SharedString, Subscription, Task, Window,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FontWeight, IntoElement, Pixels,
+    Render, SharedString, Subscription, Task, Window,
     component::{
         Icon, IconName, Sizable, VirtualListScrollHandle,
         button::{Button, ButtonVariants},
@@ -218,7 +218,7 @@ pub struct Shell {
     status_text: String,
     scroll: VirtualListScrollHandle,
     _tasks: [Task<()>; 2],
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<ShellEvent> for Shell {}
@@ -254,7 +254,7 @@ impl Shell {
         });
         let (starred, recent) = (ids(&store, STARRED), ids(&store, RECENT));
         let copy = LocalCopy::new(store);
-        let board_area = cx.new(|cx| BoardArea::new(&session, copy.clone(), cx));
+        let board_area = cx.new(|cx| BoardArea::new(&session, copy.clone(), window, cx));
         let watching = cx.subscribe(&board_area, |this, _, event, _| match event {
             BoardEvent::Watch(board) => {
                 if let Some(sync) = &this.sync {
@@ -264,6 +264,8 @@ impl Shell {
             // For the work item panel.
             BoardEvent::Selected(_) => {}
         });
+        // Closing the window drops everything in it, with what someone was still typing.
+        let quitting = cx.on_release(|shell, cx| shell.save_queries(cx));
         let mut shell = Shell {
             session,
             starred,
@@ -281,7 +283,7 @@ impl Shell {
             status_text: Status::Starting.text(Utc::now()),
             scroll: VirtualListScrollHandle::new(),
             _tasks: [listening, ticking],
-            _subscriptions: [focus, watching],
+            _subscriptions: [focus, watching, quitting],
         };
         shell.load();
         let last = shell.recent.first();
@@ -291,13 +293,19 @@ impl Shell {
     }
 
     /// Closes the local copy and gives back sync, so the caller can wait until it stops.
-    pub fn close(&mut self) -> Option<SyncHandle> {
+    pub fn close(&mut self, cx: &mut App) -> Option<SyncHandle> {
+        self.save_queries(cx);
         self.copy.close();
         let sync = self.sync.take();
         if let Some(sync) = &sync {
             sync.send(Command::Stop);
         }
         sync
+    }
+
+    fn save_queries(&self, cx: &mut App) {
+        self.board_area
+            .update(cx, |board_area, cx| board_area.save_queries(cx));
     }
 
     pub fn session(&self) -> &Session {

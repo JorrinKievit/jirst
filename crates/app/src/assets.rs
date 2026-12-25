@@ -14,11 +14,14 @@ icon_assets!(
         Bookmark,
         Bug,
         ChevronsDown,
+        ChevronsDownUp,
         ChevronsLeftRight,
         ChevronsRightLeft,
         ChevronsUp,
+        ChevronsUpDown,
         CornerDownRight,
         Equal,
+        SlidersHorizontal,
         SquareCheck,
         X,
         Zap
@@ -56,15 +59,19 @@ mod tests {
     /// A missing icon draws nothing, without an error.
     #[test]
     fn every_icon_is_there() {
-        for source in [
-            include_str!("board.rs"),
-            include_str!("board/card.rs"),
-            include_str!("sample.rs"),
-            include_str!("shell.rs"),
-            include_str!("ui.rs"),
-        ] {
+        let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        let files = [src.to_string(), format!("{src}/board")].map(|dir| {
+            let files = std::fs::read_dir(dir).unwrap();
+            files.map(|file| file.unwrap().path()).collect::<Vec<_>>()
+        });
+        let files = files.concat().into_iter().filter(|path| path.is_file());
+        for source in files.map(|path| std::fs::read_to_string(path).unwrap()) {
             for rest in source.split("IconName::").skip(1) {
                 let end = rest.find(|c: char| !c.is_alphanumeric());
+                // The text above, and imports.
+                if end == Some(0) {
+                    continue;
+                }
                 let mut path = String::from("icons/");
                 for (at, c) in rest[..end.unwrap()].char_indices() {
                     if at > 0 && (c.is_uppercase() || c.is_numeric()) {

@@ -213,6 +213,21 @@ impl Names {
         self.priorities.by_id.get(id).copied()
     }
 
+    /// Its name in JQL.
+    pub fn highest_priority(&self) -> Option<&str> {
+        Some(&self.priorities.all.first()?.name)
+    }
+
+    /// As a site sets it, such as `#d04437`.
+    pub(crate) fn priority_colour(&self, id: &str) -> Option<&str> {
+        self.priorities.by_id(id)?.json["statusColor"].as_str()
+    }
+
+    /// Id and name of every priority, the highest first.
+    pub fn priorities(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.priorities.all.iter().map(|it| (&*it.id, &*it.shown))
+    }
+
     /// The id of the field that holds the sprints.
     pub(crate) fn sprint_field(&self) -> Option<&str> {
         let is_sprint = |it: &&Thing| {
