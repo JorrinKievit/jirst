@@ -1,3 +1,5 @@
+mod pages;
+
 use gpui_kit::{
     Modifiers, MouseButton, TestAppContext,
     component::WindowExt,

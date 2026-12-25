@@ -36,8 +36,8 @@ use std::{
 
 use chrono::{NaiveDate, Utc};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, Focusable, IntoElement, Pixels, Render, Role, ScrollHandle,
-    SharedString, Subscription, Task, WeakEntity, Window,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Point, Render,
+    Role, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -57,6 +57,7 @@ use jirst_core::{
     facts::Named,
     jql::parse,
     model::{RefKind, Reference},
+    month::CalendarView,
     plan::{self, Opened, Plan, PlanChange, PlanError, PlanState, Scenario, Source, review},
     query::{Choice, ask_jira},
     rows::{self, Column, Row, RowsView, Sort},
@@ -68,7 +69,9 @@ use jirst_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, json};
 
-use self::card::Card;
+use self::{
+    card::Card, dependencies::DependenciesPage, overview::Overview, releases::ReleasesPage,
+};
 pub use self::{
     file::{Kept, kept, lost},
     marks::Marks,
@@ -89,13 +92,16 @@ use crate::{
     panel::menu::{Entry, Group},
     screens::{Screen, tab_row},
     shell::{LocalCopy, Over, Shell, thousands},
-    space::list::{
-        change::{Order, end_of, landed, why_not},
-        new_row::{NewRow, NewRowEvent},
-        timeline::{SPLIT, WIDTH, refused_spaces, versions_on_top},
+    space::{
+        calendar::{Calendar, InPlan, ViewChanged},
+        list::{
+            change::{Order, end_of, landed, why_not},
+            new_row::{NewRow, NewRowEvent},
+            timeline::{SPLIT, WIDTH, refused_spaces, versions_on_top},
+        },
     },
     theme::ActiveRoles,
-    timeline::{Timeline, TimelineData, TimelineEvent},
+    timeline::{OnTop, State, Timeline, TimelineData, TimelineEvent},
     ui::{Note, notes_below},
 };
 
@@ -107,14 +113,22 @@ const VIEW: &str = "app.plan_view.";
 /// How many changes can be undone.
 const STEPS_BACK: usize = 50;
 
+const OVERVIEW: &str = "Summary";
+const TIMELINE: &str = "Timeline";
+const CALENDAR: &str = "Calendar";
+const DEPENDENCIES: &str = "Dependencies";
+const RELEASES: &str = "Releases";
+/// Why some work has no row.
+const HIDDEN: &str = "on the timeline now, because of its filters or levels";
+
 /// The tabs of a plan, and whether they are there yet. The timeline is the plan itself.
 const TABS: [(&str, bool); 7] = [
-    ("Summary", overview::READY),
-    ("Timeline", true),
+    (OVERVIEW, overview::READY),
+    (TIMELINE, true),
     ("Program board", program::READY),
-    ("Calendar", calendar::READY),
-    ("Dependencies", dependencies::READY),
-    ("Releases", releases::READY),
+    (CALENDAR, calendar::READY),
+    (DEPENDENCIES, dependencies::READY),
+    (RELEASES, releases::READY),
     ("Teams", teams::READY),
 ];
 
@@ -134,6 +148,7 @@ pub struct PlanView {
     pub full_hierarchy: bool,
     pub capacity: bool,
     pub warnings_off: Vec<WarningKind>,
+    pub calendar: CalendarView,
 }
 
 impl Default for PlanView {
@@ -156,6 +171,7 @@ impl Default for PlanView {
             full_hierarchy: false,
             capacity: false,
             warnings_off: Vec::new(),
+            calendar: CalendarView::default(),
         }
     }
 }
@@ -243,6 +259,15 @@ fn change_stored(
     }
 }
 
+/// The other parts of a plan, once someone opened them.
+#[derive(Default)]
+struct Pages {
+    overview: Option<Entity<Overview>>,
+    calendar: Option<Entity<Calendar>>,
+    dependencies: Option<Entity<DependenciesPage>>,
+    releases: Option<Entity<ReleasesPage>>,
+}
+
 pub struct PlanScreen {
     shell: WeakEntity<Shell>,
     area: Entity<BoardArea>,
@@ -251,6 +276,10 @@ pub struct PlanScreen {
     /// The name of the one in [`TABS`].
     tab: &'static str,
     tab_scroll: ScrollHandle,
+    pages: Pages,
+    /// What the calendar has to know.
+    in_plan: Option<InPlan>,
+    focus: FocusHandle,
     /// As it is stored.
     plan: Option<Plan>,
     /// Why it doesn't show.
@@ -333,8 +362,11 @@ impl PlanScreen {
             area,
             copy,
             id: id.into(),
-            tab: "Timeline",
+            tab: TIMELINE,
             tab_scroll: ScrollHandle::new(),
+            pages: Pages::default(),
+            in_plan: None,
+            focus: cx.focus_handle(),
             plan: None,
             trouble: None,
             opened: None,
@@ -403,33 +435,208 @@ impl PlanScreen {
         cx.notify();
     }
 
-    /// Chooses the row of a work item, and opens the rows that hide it.
+    /// Chooses the row of a work item on the timeline, and opens the rows that hide it.
     fn go_to(&mut self, item: u64, cx: &mut Context<Self>) {
-        let place = |this: &Self| {
-            let mut rows = this.shown.iter();
-            rows.position(|row| matches!(row, Row::Item { id, .. } if *id == item))
+        self.tab = TIMELINE;
+        self.open_above(&[item], cx);
+        // A level that doesn't show stays away.
+        if let Some(row) = self.row_of(item) {
+            self.table.update(cx, |table, cx| table.choose_row(row, cx));
+        }
+        cx.notify();
+    }
+
+    fn row_of(&self, item: u64) -> Option<usize> {
+        let mut rows = self.shown.iter();
+        rows.position(|row| matches!(row, Row::Item { id, .. } if *id == item))
+    }
+
+    /// Opens the closed rows that hide these.
+    fn open_above(&mut self, items: &[u64], cx: &mut Context<Self>) {
+        let Some(opened) = &self.opened else { return };
+        if self.view.timeline.rows.closed.is_empty() {
+            return;
+        }
+        let parent = |id: u64| {
+            let parent = opened.index.item(id)?.first("parent")?;
+            parent.id.parse::<u64>().ok()
         };
-        if place(self).is_none()
-            && let Some(opened) = &self.opened
-        {
-            let parent = |id: u64| {
-                let parent = opened.index.item(id)?.first("parent")?;
-                parent.id.parse::<u64>().ok()
-            };
-            // As `rows::closing` names them. The first is work without a parent.
-            let mut above = vec!["/".to_string()];
-            let mut next = parent(item);
-            while let Some(id) = next.filter(|id| !above.contains(&format!("{id}/"))) {
-                above.push(format!("{id}/"));
+        let shown = self.shown.iter().filter_map(|row| match row {
+            Row::Item { id, .. } => Some(*id),
+            _ => None,
+        });
+        let shown: HashSet<u64> = shown.collect();
+        // As `rows::closing` names them. The first is work without a parent.
+        let mut above = HashSet::from(["/".to_string()]);
+        for item in items.iter().filter(|it| !shown.contains(it)) {
+            let mut next = parent(*item);
+            while let Some(id) = next.filter(|id| above.insert(format!("{id}/"))) {
                 next = parent(id);
             }
-            let closed = &mut self.view.timeline.rows.closed;
-            closed.retain(|it| !above.contains(it));
+        }
+        let closed = &mut self.view.timeline.rows.closed;
+        let was = closed.len();
+        closed.retain(|it| !above.contains(it));
+        if (above.len() > 1 || shown.is_empty()) && closed.len() != was {
             self.view_changed(cx);
         }
-        // A level that doesn't show stays away.
-        if let Some(row) = place(self) {
-            self.table.update(cx, |table, cx| table.choose_row(row, cx));
+    }
+
+    /// Opens the timeline at these work items, and selects them.
+    pub fn show_on_timeline(&mut self, items: &[u64], window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = TIMELINE;
+        self.open_above(items, cx);
+        let wanted: HashSet<u64> = items.iter().copied().collect();
+        let found = self.shown.iter().filter_map(|row| match row {
+            Row::Item { id, .. } if wanted.contains(id) => Some(*id),
+            _ => None,
+        });
+        let found: Vec<u64> = found.collect();
+        let first = found.first().copied();
+        let row = first.and_then(|it| self.row_of(it));
+        self.table.update(cx, |table, cx| {
+            // One is chosen, and more have a tick.
+            table.tick_only(if found.len() > 1 { &found } else { &[] }, cx);
+            if let Some(row) = row {
+                table.choose_row(row, cx);
+            }
+        });
+        if let Some(first) = first {
+            self.chart.update(cx, |chart, cx| chart.bring(first, cx));
+        }
+        self.table.focus_handle(cx).focus(window, cx);
+        let outside = |plan: &Opened| {
+            let inside = plan.items.iter().filter(|it| wanted.contains(it));
+            wanted.len() - inside.count()
+        };
+        let outside = self.opened.as_ref().map_or(0, |it| outside(it));
+        match wanted.len() - found.len() {
+            0 => {}
+            // Work of others can hold up what is in the plan.
+            missing if missing == outside => {
+                let count = thousands(missing as u64);
+                let what = match (wanted.len(), missing) {
+                    (1, _) => "It isn't".to_string(),
+                    (_, 1) => "1 of them isn't".into(),
+                    _ => format!("{count} of them aren't"),
+                };
+                self.say(format!("{what} in this plan"), cx);
+            }
+            missing if found.is_empty() => {
+                let what = if missing == 1 {
+                    "It isn't"
+                } else {
+                    "They aren't"
+                };
+                self.say(format!("{what} {HIDDEN}"), cx);
+            }
+            missing => {
+                let count = thousands(missing as u64);
+                let what = if missing == 1 { "isn't" } else { "aren't" };
+                let why = match outside {
+                    0 => HIDDEN,
+                    _ => {
+                        "on the timeline now, because of its filters or levels, or because the \
+                         plan doesn't have them"
+                    }
+                };
+                self.say(format!("{count} of them {what} {why}"), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn is_on_timeline(&self) -> bool {
+        self.tab == TIMELINE
+    }
+
+    /// The calendar, when that is what shows.
+    pub fn calendar(&self) -> Option<Entity<Calendar>> {
+        self.pages.calendar.clone().filter(|_| self.tab == CALENDAR)
+    }
+
+    /// The work item that the shortcuts are about.
+    pub fn current(&self, cx: &App) -> Option<u64> {
+        match self.tab {
+            TIMELINE => self.table.read(cx).current(cx),
+            CALENDAR => self.pages.calendar.as_ref()?.read(cx).current(),
+            DEPENDENCIES => self.pages.dependencies.as_ref()?.read(cx).current(),
+            _ => None,
+        }
+    }
+
+    /// Where a menu opens that someone asked for with the keyboard.
+    pub fn spot(&self, cx: &App) -> Option<Point<Pixels>> {
+        let page = self.pages.dependencies.as_ref();
+        let page = page.filter(|_| self.tab == DEPENDENCIES)?;
+        page.read(cx).spot()
+    }
+
+    /// Where the keyboard goes when something over this part closes.
+    pub fn focus_now(&self, cx: &App) -> FocusHandle {
+        let pages = &self.pages;
+        let focus = match self.tab {
+            TIMELINE => Some(self.table.focus_handle(cx)),
+            CALENDAR => pages.calendar.as_ref().map(|it| it.focus_handle(cx)),
+            DEPENDENCIES => pages.dependencies.as_ref().map(|it| it.focus_handle(cx)),
+            _ => None,
+        };
+        focus.unwrap_or_else(|| self.focus.clone())
+    }
+
+    /// The names of teams by their id. Jira can give only the id of one, and then work has it.
+    fn team_names(&self, cx: &App) -> HashMap<String, SharedString> {
+        let mut all = HashMap::new();
+        let names = self.area.read(cx).names();
+        let field = names.and_then(|it| it.field_of_type("atlassian-team"));
+        if let Some((opened, field)) = self.opened.as_ref().zip(field) {
+            let items = opened.items.iter();
+            let items = items.filter_map(|id| opened.index.item(*id)?.first(field));
+            all.extend(items.map(|it| (it.id.to_string(), it.name.to_string().into())));
+        }
+        let teams = self.plan.iter().flat_map(|it| &it.teams);
+        let named = teams.filter(|it| !it.name.is_empty());
+        all.extend(named.map(|it| (it.id.clone(), it.name.clone().into())));
+        all
+    }
+
+    /// The part of the plan that someone chose, which is made when it shows for the first time.
+    fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        match self.tab {
+            OVERVIEW => {
+                let page = self.pages.overview.take();
+                let page = page.unwrap_or_else(|| Overview::new(self, this, window, cx));
+                self.pages.overview.insert(page).clone().into_any_element()
+            }
+            DEPENDENCIES => {
+                let page = self.pages.dependencies.take();
+                let page = page.unwrap_or_else(|| DependenciesPage::new(self, this, window, cx));
+                let page = self.pages.dependencies.insert(page);
+                page.clone().into_any_element()
+            }
+            RELEASES => {
+                let page = self.pages.releases.take();
+                let page = page.unwrap_or_else(|| ReleasesPage::new(this, cx));
+                self.pages.releases.insert(page).clone().into_any_element()
+            }
+            CALENDAR => {
+                if let (None, Some(plan)) = (&self.pages.calendar, self.in_plan.clone()) {
+                    let place = (self.shell.clone(), self.area.clone(), self.copy.clone());
+                    let view = self.view.calendar.clone();
+                    let calendar = Calendar::of_plan(place, view, plan, window, cx);
+                    let changing = cx.subscribe(&calendar, |this, _, event, _| {
+                        let ViewChanged(view) = event;
+                        this.view.calendar = view.clone();
+                        this.save_view();
+                    });
+                    changing.detach();
+                    self.pages.calendar = Some(calendar);
+                }
+                let page = self.pages.calendar.clone();
+                div().size_full().children(page).into_any_element()
+            }
+            _ => self.chart.clone().into_any_element(),
         }
     }
 
@@ -608,16 +815,44 @@ impl PlanScreen {
         }
         let spaces: HashSet<String> = in_order.iter().cloned().collect();
         let today = now.with_timezone(&names.zone()).date_naive();
-        let versions = versions_on_top(&spaces, names, today);
+        let mut versions = versions_on_top(&spaces, names, today);
+        let crossed = plan.releases.iter().enumerate();
+        versions.extend(crossed.filter_map(|(at, release)| {
+            let last = release.dates(names).1?;
+            Some(OnTop {
+                id: format!("release-{at}"),
+                field: "fixVersions".into(),
+                values: release.versions.clone(),
+                name: release.name.clone(),
+                about: "Cross-space release, only in this plan".into(),
+                first: None,
+                last,
+                state: match release.is_released(names) {
+                    true => State::Released,
+                    false if last < today => State::Overdue,
+                    false => State::Unreleased,
+                },
+            })
+        }));
+        versions.sort_by(|a, b| (a.last, &a.id).cmp(&(b.last, &b.id)));
+        let rules = plan.dates.rules(names);
+        let dated_by = [&rules.start, &rules.end, sprint_field, "fixVersions"];
+        let dated_by = dated_by.map(String::from).to_vec();
+        let in_plan = InPlan {
+            id: self.id.clone(),
+            opened: opened.clone(),
+            rules: rules.clone(),
+            dated_by: dated_by.clone(),
+            sprints: Rc::new(sprints.iter().map(|(it, _)| it.id).collect()),
+            spaces: plan::spaces(plan, &opened, names).into(),
+            marks: self.marks.clone(),
+        };
         let kinds = view.kinds(names);
         let others = linked(&opened.items, &kinds, index);
         let (fixed, unlinkable) = {
             let store = self.copy.store.borrow();
             refused_spaces(&spaces, &others, index, store.as_ref())
         };
-        let rules = plan.dates.rules(names);
-        let dated_by = [&rules.start, &rules.end, sprint_field, "fixVersions"];
-        let dated_by = dated_by.map(String::from).to_vec();
         let mut marks = (*self.marks).clone();
         marks.places = places;
         self.marks = Rc::new(marks);
@@ -656,6 +891,11 @@ impl PlanScreen {
             dated_by,
         };
         self.scope = items;
+        if let Some(calendar) = &self.pages.calendar {
+            let plan = in_plan.clone();
+            calendar.update(cx, |calendar, cx| calendar.set_plan(plan, cx));
+        }
+        self.in_plan = Some(in_plan);
         if self.spaces != in_order {
             self.spaces = in_order;
             let shell = self.shell.clone();
@@ -806,6 +1046,12 @@ impl PlanScreen {
             .update(cx, |chart, cx| chart.is_real(was, id, cx));
         if let Some((card, _)) = &self.card {
             card.update(cx, |card, _| card.is_real(was, id));
+        }
+        if let Some(calendar) = &self.pages.calendar {
+            calendar.update(cx, |calendar, cx| calendar.is_real(was, id, cx));
+        }
+        if let Some(page) = &self.pages.dependencies {
+            page.update(cx, |page, _| page.is_real(was, id));
         }
         self.is_stale = true;
         cx.notify();
@@ -1293,8 +1539,12 @@ impl PlanScreen {
                 count => format!("Review changes ({})", thousands(count as u64)),
             })
             .on_click(cx.listener(|this, _, window, cx| this.review(window, cx)));
-        let settings = self.chart.update(cx, |chart, cx| {
-            chart.settings_button(false, true, cx).into_any_element()
+        let of_timeline = self.is_on_timeline().then(|| {
+            let settings = self.chart.update(cx, |chart, cx| {
+                chart.settings_button(false, true, cx).into_any_element()
+            });
+            let levels = self.levels_button(cx).into_any_element();
+            [settings, levels, self.columns_button(cx)]
         });
         let left = h_flex()
             .gap_1()
@@ -1304,9 +1554,7 @@ impl PlanScreen {
         let right = h_flex()
             .gap_1()
             .flex_wrap()
-            .child(settings)
-            .child(self.levels_button(cx))
-            .child(self.columns_button(cx))
+            .children(of_timeline.into_iter().flatten())
             .child(self.settings_button(cx))
             .child(page::more_button(plan, self.shell.clone(), cx))
             .child(review);
@@ -1356,8 +1604,8 @@ impl PlanScreen {
         ))
     }
 
-    /// Which levels show, by the names of their work types.
-    fn levels_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The levels with the names of their work types, the highest first.
+    fn level_names(&self, cx: &App) -> Vec<(i8, String)> {
         let names = self.area.read(cx).names();
         let mut levels: BTreeMap<i8, Vec<String>> = BTreeMap::new();
         for (id, level) in names.map(|it| it.levels()).unwrap_or_default() {
@@ -1373,7 +1621,12 @@ impl PlanScreen {
             all.sort();
             (level, all.join(", "))
         });
-        let levels: Vec<(i8, String)> = levels.collect();
+        levels.collect()
+    }
+
+    /// Which levels show.
+    fn levels_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let levels = self.level_names(cx);
         let (now, this) = (self.view.levels, cx.weak_entity());
         let button = Button::new("plan-levels")
             .ghost()
@@ -1502,6 +1755,8 @@ impl PlanScreen {
             (Some(why), _) => ("This plan can't be shown", why.clone()),
             (None, None) => return Some(div().into_any_element()),
             (None, Some(opened)) if !opened.items.is_empty() => return None,
+            // What someone left out has to come back somewhere.
+            (None, Some(_)) if self.tab == RELEASES => return None,
             (None, Some(opened)) if !opened.waits.is_empty() => match self.failed.is_empty() {
                 true => ("Waiting for Jira", "This takes a moment.".into()),
                 false => (
@@ -1553,7 +1808,7 @@ impl Render for PlanScreen {
         }
         let content = match self.empty(cx) {
             Some(nothing) => nothing,
-            None => self.chart.clone().into_any_element(),
+            None => self.page(window, cx),
         };
         let notes = notes_below(self.notes(cx), cx);
         let card = self.card.as_ref().map(|(card, _)| card.clone());
@@ -1564,6 +1819,7 @@ impl Render for PlanScreen {
         v_flex()
             .id("plan")
             .aria_label("Plan")
+            .track_focus(&self.focus)
             .size_full()
             .bg(cx.roles().page)
             .children(self.tabs(cx))
@@ -1595,6 +1851,7 @@ impl Render for PlanScreen {
 
 /// What a plan does more with a work item. The palette and the menus show these too.
 pub(crate) const REMOVE: &str = "Remove from plan";
+const SHOW: &str = "Show on the timeline";
 const OPEN_OUTSIDE: &str = "Open outside the plan";
 /// Those of every work item that a plan can keep.
 const IN_A_PLAN: [&str; 9] = [
@@ -1629,6 +1886,15 @@ fn own_entries() -> Vec<Entry> {
             shown: |_, may| may.edit,
             run: |shell, item, window, cx| shell.choose_team(vec![item], window, cx),
             several: Some(Shell::choose_team),
+        },
+        Entry {
+            name: SHOW,
+            group: Group::Whole,
+            icon: IconName::ChartGantt,
+            key: None,
+            shown: |_, _| true,
+            run: |shell, item, window, cx| shell.show_on_timeline(vec![item], window, cx),
+            several: Some(Shell::show_on_timeline),
         },
         Entry {
             name: REMOVE,
@@ -1774,6 +2040,12 @@ impl Shell {
         }
         plan.update(cx, |plan, cx| plan.open_card(item, false, window, cx));
         true
+    }
+
+    fn show_on_timeline(&mut self, items: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(plan) = self.screens.plan() {
+            plan.update(cx, |plan, cx| plan.show_on_timeline(&items, window, cx));
+        }
     }
 
     fn open_estimate(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {

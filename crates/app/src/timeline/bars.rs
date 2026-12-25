@@ -78,7 +78,7 @@ pub(super) fn done_of(items: &[u64], index: &Index, names: &Names) -> (usize, us
     (items.iter().filter(is_done).count(), items.len())
 }
 
-pub(super) fn category(item: &Facts, names: &Names) -> StatusCategory {
+pub(crate) fn category(item: &Facts, names: &Names) -> StatusCategory {
     let status = item.first("status");
     StatusCategory::of(status.and_then(|it| names.status_category(&it.id)))
 }
@@ -102,7 +102,7 @@ pub(super) fn card_paint(colour: CardColour, cx: &App) -> Paint {
 }
 
 /// The dates in words. Empty without any.
-pub(super) fn dates(span: &Span, today: NaiveDate) -> String {
+pub(crate) fn dates(span: &Span, today: NaiveDate) -> String {
     let day = |side: Option<(NaiveDate, From)>| side.map(|(day, _)| long_day(day, today));
     match (day(span.start), day(span.end)) {
         (Some(start), Some(end)) => format!("{start} to {end}"),
@@ -897,7 +897,7 @@ impl Timeline {
         let done = area.index().zip(area.names()).map(|(index, names)| {
             let items = self.data.scope.iter().copied().filter(|id| {
                 let facts = index.item(*id);
-                facts.is_some_and(|facts| facts.has(&it.field, &it.value))
+                facts.is_some_and(|facts| it.values.iter().any(|id| facts.has(&it.field, id)))
             });
             let items: Vec<u64> = items.collect();
             let (done, all) = done_of(&items, index, names);

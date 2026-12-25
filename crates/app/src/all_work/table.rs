@@ -1237,6 +1237,16 @@ impl WorkTable {
         self.ticked(fits, cx);
     }
 
+    /// Ticks these, and nothing else.
+    pub fn tick_only(&mut self, ids: &[u64], cx: &mut Context<Self>) {
+        let act = |rows: &mut Rows| {
+            rows.ticked.only(None);
+            ids.iter().all(|id| rows.ticked.flip(*id))
+        };
+        let fits = self.change(act, cx);
+        self.ticked(fits, cx);
+    }
+
     pub fn clear_ticks(&mut self, cx: &mut Context<Self>) {
         self.change(|rows| rows.ticked.only(None), cx);
         self.ticked(true, cx);

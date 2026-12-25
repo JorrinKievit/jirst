@@ -5,7 +5,7 @@
 mod axis;
 mod bars;
 mod drag;
-mod lines;
+pub(crate) mod lines;
 mod picture;
 mod settings;
 
@@ -39,6 +39,7 @@ use jirst_core::{
     timeline::{Dependencies, DragFrom, TimelineView, Zoom, drag as steps_of, next_sprint},
 };
 
+pub(crate) use self::bars::category;
 pub use self::bars::progress;
 #[cfg(test)]
 pub use self::picture::{Wanted, png};
@@ -104,9 +105,10 @@ pub struct TimelineData {
 pub struct OnTop {
     /// Different for each.
     pub id: String,
-    /// The field that says whether a work item is in it, and the id there.
+    /// The field that says whether a work item is in it, and the ids there. A release over several
+    /// spaces has one for each.
     pub field: String,
-    pub value: String,
+    pub values: Vec<String>,
     pub name: String,
     pub about: String,
     pub first: Option<NaiveDate>,
@@ -325,6 +327,17 @@ impl Timeline {
         self.go_to(self.today(cx), cx);
     }
 
+    #[cfg(test)]
+    pub fn versions_now(&self) -> Vec<(String, NaiveDate)> {
+        let all = self.data.versions.iter();
+        all.map(|it| (it.name.clone(), it.last)).collect()
+    }
+
+    /// Scrolls to the bar of a work item.
+    pub fn bring(&mut self, item: u64, cx: &mut Context<Self>) {
+        self.show_bar(item, Grip::Whole, cx);
+    }
+
     fn go_to(&mut self, day: NaiveDate, cx: &mut Context<Self>) {
         let third = f64::from(self.width()) / 3. / self.day_width();
         self.left = Some(number(day) as f64 - third);
@@ -452,7 +465,7 @@ impl Timeline {
             Some(OnTop {
                 id: format!("sprint-{}", sprint.id),
                 field: field.into(),
-                value: sprint.id.to_string(),
+                values: vec![sprint.id.to_string()],
                 name: sprint.name.clone(),
                 about: sprint.goal.clone().unwrap_or_default(),
                 first: Some(*first),

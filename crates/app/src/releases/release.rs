@@ -138,7 +138,12 @@ impl Shell {
         );
     }
 
-    fn edit_version(&mut self, version: &Version, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn edit_version(
+        &mut self,
+        version: &Version,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut from = version.form.clone();
         if let Some(driver) = &mut from.driver {
             driver.name = self.person_name(&driver.id, cx).to_string();

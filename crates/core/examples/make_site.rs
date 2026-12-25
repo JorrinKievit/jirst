@@ -4,9 +4,10 @@
 //! the same `JIRST_DIR`.
 //!
 //! Epics and most of their children have a start and due date. So have the sprints, three
-//! of which are still to come, and four versions. 300 pairs of work items have a "blocks" link.
-//! There are 60 notices of every kind over the last two weeks. About 50 work items are for the page
-//! "For you": they are assigned to you, and others wrote on them or mention you.
+//! of which are still to come, and four versions. 300 pairs of work items have a "blocks" link,
+//! and the work of the plan below has chains of them. There are 60 notices of
+//! every kind over the last two weeks. About 50 work items are for the page "For you": they are
+//! assigned to you, and others wrote on them or mention you.
 //!
 //! The plan "Made-up plan" has the first and fifth space, each with a team. One goes by the sprints
 //! of board 1 and the other by those of board 4.
@@ -373,6 +374,27 @@ fn work_item(id: u64, now: DateTime<Utc>) -> (WorkItem, Vec<Entry>) {
             };
         }
         _ => {}
+    }
+    // In the spaces of the plan each one blocks the next, in chains of five.
+    let row = id / SPACES;
+    if [1, 5].contains(&space) && row > 0 {
+        let link = 10_000 + id;
+        let mut all = Vec::new();
+        if row % 5 != 4 && id + SPACES <= WORK_ITEMS {
+            all.extend(
+                blocks("outwardIssue", link, id + SPACES)
+                    .as_array()
+                    .cloned(),
+            );
+        }
+        if row > 1 && !row.is_multiple_of(5) {
+            all.extend(
+                blocks("inwardIssue", link - SPACES, id - SPACES)
+                    .as_array()
+                    .cloned(),
+            );
+        }
+        fields["issuelinks"] = all.into_iter().flatten().collect();
     }
     if id <= 10 {
         add_a_lot(&mut fields, id, now);
@@ -753,12 +775,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             "schema": {"type": kind, "custom": custom}})
     });
     let now = Utc::now();
-    let lists: [(RefKind, Vec<Value>); 6] = [
+    let lists: [(RefKind, Vec<Value>); 7] = [
         (
             RefKind::Version,
             (1..=VERSIONS).map(|id| version(id, now)).collect(),
         ),
         (RefKind::Filter, vec![everything]),
+        (
+            RefKind::LinkType,
+            vec![
+                json!({"id": "1", "name": "Blocks", "inward": "is blocked by",
+                "outward": "blocks"}),
+            ],
+        ),
         (RefKind::Field, fields.to_vec()),
         (RefKind::Status, (0..STATUSES.len()).map(status).collect()),
         (

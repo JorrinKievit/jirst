@@ -49,7 +49,7 @@ pub(super) const STUB: f32 = 18.;
 /// The corners of a line.
 const BEND: f32 = 4.;
 const ARROW: f32 = 6.;
-const DASHES: [Pixels; 2] = [px(5.), px(3.)];
+pub(crate) const DASHES: [Pixels; 2] = [px(5.), px(3.)];
 /// How close to a line a click has to be.
 const NEAR: f32 = 5.;
 /// How far a line goes on out of view.
@@ -61,7 +61,7 @@ const HANDLE: f32 = 16.;
 /// How far the pointer goes before a press is a drag.
 const WOBBLE: f32 = 4.;
 
-type Place = (f32, f32);
+pub(crate) type Place = (f32, f32);
 
 /// Which rows the links are between. Worked out once, until the rows or the dates change.
 #[derive(Default)]
@@ -127,7 +127,7 @@ pub(super) fn sides(span: &Span, x: impl Fn(i64) -> f32) -> Option<(f32, f32, bo
 
 /// The corners of a line from the end of one bar to the start of another. When that one starts too
 /// early, the line goes back between the two rows.
-pub(super) fn route(from: Place, to: Place, row: f32) -> Vec<Place> {
+pub(crate) fn route(from: Place, to: Place, row: f32) -> Vec<Place> {
     let out = from.0 + STUB;
     if to.0 - from.0 >= 2. * STUB {
         return vec![from, (out, from.1), (out, to.1), to];
@@ -214,8 +214,65 @@ fn add_arrow(path: &mut PathBuilder, (x, y): Place, origin: Point<Pixels>) {
     path.close();
 }
 
+/// How lines look.
+pub(crate) struct Look {
+    pub width: f32,
+    pub dashes: &'static [Pixels],
+    pub colour: Hsla,
+}
+
+/// Paints lines that look the same, each with whether it has an arrow. They are one path, so
+/// hundreds stay fast. `area` is what is in view, from `origin`.
+pub(crate) fn paint<'a>(
+    lines: impl Iterator<Item = (&'a [Place], bool)>,
+    look: Look,
+    area: (f32, f32),
+    origin: Point<Pixels>,
+    window: &mut Window,
+) {
+    let mut path = PathBuilder::stroke(px(look.width));
+    if !look.dashes.is_empty() {
+        path = path.dash_array(look.dashes);
+    }
+    let mut arrows = PathBuilder::fill();
+    // Two arrows on the same place would erase each other.
+    let mut tips = HashSet::new();
+    let mut count = 0;
+    for (corners, has_arrow) in lines {
+        let Some((x, y)) = corners.last().copied() else {
+            continue;
+        };
+        count += 1;
+        let corners = corners.iter();
+        let corners = corners.map(|(x, y)| (closer(*x, area.0), closer(*y, area.1)));
+        let mut corners: Vec<Place> = corners.collect();
+        if has_arrow {
+            if tips.insert((x.to_bits(), y.to_bits())) {
+                add_arrow(&mut arrows, (x, y), origin);
+            }
+            if let Some(last) = corners.last_mut() {
+                last.0 -= ARROW / 2.;
+            }
+        }
+        add_line(&mut path, &corners, origin);
+    }
+    if count == 0 {
+        return;
+    }
+    for path in [path, arrows] {
+        if let Ok(path) = path.build() {
+            window.paint_path(path, look.colour);
+        }
+    }
+}
+
 /// A line for the legend.
-pub(super) fn sample(late: bool, has_arrow: bool, cx: &App) -> AnyElement {
+pub(crate) fn sample(
+    dashes: &'static [Pixels],
+    late: bool,
+    has_arrow: bool,
+    cx: &App,
+) -> AnyElement {
     let colour = line_colour(late, cx.roles());
     let line = canvas(
         |_, _, _| {},
@@ -226,8 +283,8 @@ pub(super) fn sample(late: bool, has_arrow: bool, cx: &App) -> AnyElement {
             );
             let end = if has_arrow { width - ARROW } else { width };
             let mut path = PathBuilder::stroke(px(1.5));
-            if late {
-                path = path.dash_array(&DASHES);
+            if !dashes.is_empty() {
+                path = path.dash_array(dashes);
             }
             path.move_to(bounds.origin + point(px(0.), px(y)));
             path.line_to(bounds.origin + point(px(end), px(y)));
@@ -246,13 +303,13 @@ pub(super) fn sample(late: bool, has_arrow: bool, cx: &App) -> AnyElement {
 }
 
 /// What the lines mean, for a legend: late, with an arrow, and the words.
-const MEANINGS: [(bool, bool, &str); 3] = [
+pub(crate) const MEANINGS: [(bool, bool, &str); 3] = [
     (false, true, "The second waits for the first"),
     (true, true, "The second starts too early"),
     (false, false, "Linked, without an order"),
 ];
 
-pub(super) fn line_colour(late: bool, roles: &Roles) -> Hsla {
+pub(crate) fn line_colour(late: bool, roles: &Roles) -> Hsla {
     match late {
         true => roles.danger,
         false => roles.text_muted,
@@ -427,46 +484,18 @@ impl Timeline {
         let painting = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                // Those that look the same are one path, so hundreds stay fast.
                 for late in [false, true] {
                     for is_bold in [false, true] {
-                        let width = if is_bold { 3. } else { 1.5 };
-                        let mut path = PathBuilder::stroke(px(width));
-                        if late {
-                            path = path.dash_array(&DASHES);
-                        }
-                        let mut arrows = PathBuilder::fill();
-                        // Two arrows on the same place would erase each other.
-                        let mut tips = HashSet::new();
-                        let mut count = 0;
-                        for (_, line) in lines
+                        let alike = lines
                             .iter()
-                            .filter(|(bold, it)| it.late == late && *bold == is_bold)
-                        {
-                            count += 1;
-                            let corners = line.corners.iter();
-                            let corners =
-                                corners.map(|(x, y)| (closer(*x, area.0), closer(*y, area.1)));
-                            let mut corners: Vec<Place> = corners.collect();
-                            let (x, y) = line.corners[line.corners.len() - 1];
-                            if line.arrow {
-                                if tips.insert((x.to_bits(), y.to_bits())) {
-                                    add_arrow(&mut arrows, (x, y), bounds.origin);
-                                }
-                                if let Some(last) = corners.last_mut() {
-                                    last.0 -= ARROW / 2.;
-                                }
-                            }
-                            add_line(&mut path, &corners, bounds.origin);
-                        }
-                        if count == 0 {
-                            continue;
-                        }
-                        for path in [path, arrows] {
-                            if let Ok(path) = path.build() {
-                                window.paint_path(path, line_colour(late, roles));
-                            }
-                        }
+                            .filter(|(bold, it)| it.late == late && *bold == is_bold);
+                        let alike = alike.map(|(_, it)| (&*it.corners, it.arrow));
+                        let look = Look {
+                            width: if is_bold { 3. } else { 1.5 },
+                            dashes: if late { &DASHES } else { &[] },
+                            colour: line_colour(late, roles),
+                        };
+                        paint(alike, look, area, bounds.origin, window);
                     }
                 }
             },
@@ -582,7 +611,7 @@ impl Timeline {
     }
 
     /// Such as "blocks".
-    fn relation(&self, kind: &str, cx: &App) -> String {
+    pub(crate) fn relation(&self, kind: &str, cx: &App) -> String {
         let names = self.area.read(cx).names();
         let mut kinds = names.into_iter().flat_map(|names| names.link_types());
         let name = kinds.find(|(id, _)| *id == kind);
@@ -595,7 +624,12 @@ impl Timeline {
     }
 
     /// What Jira says about one end in the link of the other one. Jirst can have no copy of it.
-    fn end_of(&self, item: u64, link: &Dependency, cx: &App) -> Option<serde_json::Value> {
+    pub(crate) fn end_of(
+        &self,
+        item: u64,
+        link: &Dependency,
+        cx: &App,
+    ) -> Option<serde_json::Value> {
         let known = if item == link.from {
             link.to
         } else {
@@ -608,7 +642,7 @@ impl Timeline {
         ends.into_iter().find(|it| it["id"] == id).cloned()
     }
 
-    fn key_of(&self, item: u64, link: &Dependency, cx: &App) -> String {
+    pub(crate) fn key_of(&self, item: u64, link: &Dependency, cx: &App) -> String {
         if let Some(facts) = self.facts(item, cx) {
             return shown_key(&facts.key).to_string();
         }

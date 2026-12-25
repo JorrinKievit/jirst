@@ -159,8 +159,10 @@ pub fn chosen(list: &Choices, cx: &App) -> Vec<Source> {
     ids.collect()
 }
 
+pub const SEARCH: &str = "Search boards, spaces and filters";
+
 /// The list in a dialog, with what is chosen above it: a list with headings doesn't move that up.
-pub fn field(list: &Choices, cx: &App) -> impl IntoElement + use<> {
+pub fn field(list: &Choices, search: &'static str, cx: &App) -> impl IntoElement + use<> {
     let names = list.read(cx).delegate().chosen.iter().map(|it| &*it.name);
     let names: Vec<&str> = names.collect();
     let names = match names.is_empty() {
@@ -181,11 +183,6 @@ pub fn field(list: &Choices, cx: &App) -> impl IntoElement + use<> {
                 .border_1()
                 .border_color(roles.line_input)
                 .rounded_md()
-                .child(
-                    List::new(list)
-                        .search_placeholder("Search boards, spaces and filters")
-                        .size_full()
-                        .p_1(),
-                ),
+                .child(List::new(list).search_placeholder(search).size_full().p_1()),
         )
 }

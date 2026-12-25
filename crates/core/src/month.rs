@@ -1,6 +1,9 @@
 //! Work items, sprints and versions to the weeks of a month.
 
-use std::{cmp::Reverse, collections::HashMap};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
 
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, TimeDelta, Utc, Weekday};
 use chrono_tz::Tz;
@@ -8,13 +11,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    board::Sprint,
     facts::{Fact, Facts, Index},
     jql::Names,
     model::RefKind,
     query::Basic,
     rows::{Row, RowsView, rows},
     site_changes::{SprintForm, VersionForm},
-    spans::{DateRules, From, Grip, spans, sprint_days, start_field},
+    spans::{DateRules, From, Grip, Span, spans, sprint_days, start_field},
     sprints::on_the_clock,
 };
 
@@ -276,59 +280,59 @@ pub fn contents(
     };
     let here = index.iter().filter(|it| it.has("project", space));
     let items: Vec<u64> = here.map(|it| it.id).collect();
-    let flat = RowsView {
-        nested: false,
-        ..RowsView::default()
-    };
-    let by_rank = rows(&items, None, &flat, false, index, names).rows;
     let spans = spans(&items, &rules, index, names, names.zone());
-
+    let is_its = |sprint: &Sprint| names.space_of_board(sprint.board).as_deref() == Some(space);
+    let own = view.versions.then_some(space);
+    let others = view.spaces.iter().map(String::as_str);
+    let spaces = own.into_iter().chain(others.filter(|it| *it != space));
     let mut found = Contents {
         start_field: start,
         ..Contents::default()
     };
-    if view.sprints {
-        let all = names.sprints();
-        let sprints: Vec<_> = all.into_iter().map(|(sprint, _)| sprint).collect();
-        // By all of them, because one of another board can be the next one.
-        let days = sprint_days(&sprints, names.zone());
-        for sprint in &sprints {
-            if names.space_of_board(sprint.board).as_deref() == Some(space)
-                && let Some((start, end)) = days.get(&sprint.id)
-            {
-                found.add(Entry::Sprint(sprint.id), Some(*start), *end);
-            }
-        }
-    }
-    let own = view.versions.then_some(space);
-    let others = view.spaces.iter().map(String::as_str);
-    for space in own.into_iter().chain(others.filter(|it| *it != space)) {
-        for (id, json) in names.versions_of(space) {
-            let (start, release) = names.version_dates(id);
-            if let Some(release) = release.filter(|_| json["archived"] != true) {
-                found.add(Entry::Version(id.into()), start, release);
-            }
-        }
-    }
-    for row in by_rank {
-        let Row::Item { id, .. } = row else { continue };
-        let Some((item, span)) = index.item(id).zip(spans.get(&id)) else {
-            continue;
+    found.add_sprints(view, is_its, names);
+    found.add_versions(spaces, names);
+    found.add_items(&items, &spans, view, index, names, now);
+    found
+}
+
+/// What the calendar of a plan shows.
+pub struct OfPlan<'a> {
+    pub items: &'a [u64],
+    pub rules: &'a DateRules,
+    /// Dates that come from children don't count, because nobody chose those.
+    pub spans: &'a HashMap<u64, Span>,
+    pub sprints: &'a HashSet<u64>,
+    /// Those whose versions show.
+    pub spaces: &'a [String],
+}
+
+/// The calendar of a plan.
+pub fn contents_of_plan(
+    plan: &OfPlan,
+    view: &CalendarView,
+    index: &Index,
+    names: &Names,
+    now: DateTime<Utc>,
+) -> Contents {
+    let start = plan.rules.start.clone();
+    let mut found = Contents {
+        start_field: (!start.is_empty()).then_some(start),
+        ..Contents::default()
+    };
+    found.add_sprints(view, |sprint| plan.sprints.contains(&sprint.id), names);
+    let spaces = plan.spaces.iter().filter(|_| view.versions);
+    found.add_versions(spaces.map(String::as_str), names);
+    let chosen = |side: Option<(NaiveDate, From)>| side.filter(|it| it.1 != From::Children);
+    let spans = plan.items.iter().filter_map(|id| {
+        let span = plan.spans.get(id)?;
+        let span = Span {
+            start: chosen(span.start),
+            end: chosen(span.end),
+            ..Span::default()
         };
-        let start = span.start.map(|it| it.0);
-        match span.end {
-            None => {
-                found.unscheduled.push(id);
-                found.starts.extend(start.map(|start| (id, start)));
-            }
-            Some((end, _)) if fits(item, &view.filter, names, now) => {
-                found.add(Entry::Item(id), start, end);
-            }
-            Some((end, _)) => {
-                found.dates.insert(Entry::Item(id), (start, end));
-            }
-        }
-    }
+        Some((*id, span))
+    });
+    found.add_items(plan.items, &spans.collect(), view, index, names, now);
     found
 }
 
@@ -337,6 +341,73 @@ impl Contents {
         let first = start.filter(|start| *start <= end).unwrap_or(end);
         self.entries.push((entry.clone(), first, end));
         self.dates.insert(entry, (start, end));
+    }
+
+    fn add_sprints(
+        &mut self,
+        view: &CalendarView,
+        is_its: impl Fn(&Sprint) -> bool,
+        names: &Names,
+    ) {
+        if !view.sprints {
+            return;
+        }
+        let all = names.sprints();
+        let sprints: Vec<_> = all.into_iter().map(|(sprint, _)| sprint).collect();
+        // By all of them, because one of another board can be the next one.
+        let days = sprint_days(&sprints, names.zone());
+        for sprint in &sprints {
+            if is_its(sprint)
+                && let Some((start, end)) = days.get(&sprint.id)
+            {
+                self.add(Entry::Sprint(sprint.id), Some(*start), *end);
+            }
+        }
+    }
+
+    fn add_versions<'a>(&mut self, spaces: impl Iterator<Item = &'a str>, names: &Names) {
+        for space in spaces {
+            for (id, json) in names.versions_of(space) {
+                let (start, release) = names.version_dates(id);
+                if let Some(release) = release.filter(|_| json["archived"] != true) {
+                    self.add(Entry::Version(id.into()), start, release);
+                }
+            }
+        }
+    }
+
+    fn add_items(
+        &mut self,
+        items: &[u64],
+        spans: &HashMap<u64, Span>,
+        view: &CalendarView,
+        index: &Index,
+        names: &Names,
+        now: DateTime<Utc>,
+    ) {
+        let flat = RowsView {
+            nested: false,
+            ..RowsView::default()
+        };
+        for row in rows(items, None, &flat, false, index, names).rows {
+            let Row::Item { id, .. } = row else { continue };
+            let Some((item, span)) = index.item(id).zip(spans.get(&id)) else {
+                continue;
+            };
+            let start = span.start.map(|it| it.0);
+            match span.end {
+                None => {
+                    self.unscheduled.push(id);
+                    self.starts.extend(start.map(|start| (id, start)));
+                }
+                Some((end, _)) if fits(item, &view.filter, names, now) => {
+                    self.add(Entry::Item(id), start, end);
+                }
+                Some((end, _)) => {
+                    self.dates.insert(Entry::Item(id), (start, end));
+                }
+            }
+        }
     }
 }
 

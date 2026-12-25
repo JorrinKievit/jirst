@@ -1,4 +1,4 @@
-//! The calendar of a space: its work items, sprints and versions on the days of a month.
+//! The calendar of a space or a plan: work items, sprints and versions on the days of a month.
 
 mod draw;
 mod popup;
@@ -18,8 +18,8 @@ use std::{
 
 use chrono::{Datelike, Days, Months, NaiveDate, TimeDelta, Utc, Weekday};
 use gpui_kit::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Pixels, Point, Render,
-    ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Pixels, Point,
+    Render, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
     assets::IconName,
     component::{
         ElementExt,
@@ -32,16 +32,18 @@ use gpui_kit::{
 use jirst_core::{
     ask::FormField,
     edits::{Change, is_new},
-    facts::Facts,
+    facts::{Facts, Index},
     forms::Purpose,
     model::{RefKind, Reference},
     month::{
-        CalendarView, Contents, Entry, Week, allowed, contents, landed_sprint, month, moved,
-        moved_version,
+        CalendarView, Contents, Entry, OfPlan, Week, allowed, contents, contents_of_plan,
+        landed_sprint, month, moved, moved_version,
     },
+    plan::Opened,
     query::{Choice, FieldFilter, Test},
     site_changes::{SiteChange, SprintForm, VersionForm},
-    spans::Grip,
+    spans::{DateRules, From, Grip},
+    timeline::{By, DragFrom, clear},
 };
 use serde_json::{Value, json};
 
@@ -52,6 +54,7 @@ use crate::{
     edit::{self, ask},
     filter_bar::{FilterBar, FilterChanged},
     panel::menu,
+    plan::Marks,
     releases::OFFLINE,
     shell::{LocalCopy, Shell},
     theme::ActiveRoles,
@@ -78,6 +81,7 @@ const START_NOT_ON_FORM: &str = "This work type has no start date here";
 const DUE_NOT_ON_FORM: &str = "This work type has no due date here";
 const NOT_ALLOWED: &str = "You can't change this here";
 const IS_CLOSED: &str = "This sprint is closed";
+const NOT_IN_A_PLAN: &str = "The calendar of a plan only moves work";
 
 type Dates = (Option<NaiveDate>, NaiveDate);
 /// Whether someone can change a date, or why not.
@@ -145,12 +149,37 @@ struct Known {
     with_versions: HashSet<String>,
 }
 
+/// The plan that a calendar is about.
+#[derive(Clone)]
+pub struct InPlan {
+    pub id: String,
+    pub opened: Arc<Opened>,
+    pub rules: DateRules,
+    /// The fields that a date can come from.
+    pub dated_by: Vec<String>,
+    /// The sprints and the spaces that belong to it.
+    pub sprints: Rc<HashSet<u64>>,
+    pub spaces: Rc<[String]>,
+    /// What the scenario changes.
+    pub marks: Rc<Marks>,
+}
+
+/// Someone wants to see the calendar of a plan in another way. The plan keeps that.
+pub struct ViewChanged(pub CalendarView);
+
+impl EventEmitter<ViewChanged> for Calendar {}
+
+/// The id of a space and of a work type.
+type Kind = (Arc<str>, Arc<str>);
+
 pub struct Calendar {
     this: WeakEntity<Calendar>,
     shell: WeakEntity<Shell>,
     area: Entity<BoardArea>,
     copy: LocalCopy,
+    /// Empty in a plan, which can have several.
     space: String,
+    plan: Option<InPlan>,
     board: Option<String>,
     is_business: bool,
     view: CalendarView,
@@ -163,12 +192,11 @@ pub struct Calendar {
     known: Option<Known>,
     /// Of the month on the screen.
     weeks: Option<Rc<[Week]>>,
-    /// By the id of the work type.
-    rights: HashMap<Arc<str>, Rights>,
+    rights: HashMap<Kind, Rights>,
     /// The forms of work types that weren't in the local copy. `None` while Jira is asked.
-    forms: HashMap<Arc<str>, Option<Vec<FormField>>>,
+    forms: HashMap<Kind, Option<Vec<FormField>>>,
     /// A work item of each work type to ask about.
-    to_ask: Vec<(Arc<str>, u64)>,
+    to_ask: Vec<(Kind, u64)>,
     /// The sprints and versions that were looked at.
     movable: HashMap<Entry, Can>,
     search: Entity<InputState>,
@@ -223,7 +251,10 @@ fn first_of(day: NaiveDate) -> NaiveDate {
 
 impl Shell {
     /// The calendar, when that is open.
-    pub(crate) fn calendar(&self) -> Option<Entity<Calendar>> {
+    pub(crate) fn calendar(&self, cx: &App) -> Option<Entity<Calendar>> {
+        if let Some(plan) = self.screens.plan() {
+            return plan.read(cx).calendar();
+        }
         self.screens.view()?.downcast().ok()
     }
 }
@@ -243,18 +274,63 @@ impl Calendar {
         let known = shell.space(&space);
         let is_business = known.is_some_and(|it| it.json["projectTypeKey"] == "business");
         let name = known.map_or(String::new(), |it| it.name.clone());
+        let saved = copy.store.borrow().as_ref().and_then(|store| {
+            let saved = store.setting(&format!("app.calendar.{space}")).ok()??;
+            serde_json::from_str(&saved).ok()
+        });
+        let about = Choice {
+            name,
+            ids: vec![space.clone()],
+        };
         cx.new(|cx| {
-            let saved = copy.store.borrow().as_ref().and_then(|store| {
-                let saved = store.setting(&format!("app.calendar.{space}")).ok()??;
-                serde_json::from_str(&saved).ok()
-            });
-            let view: CalendarView = saved.unwrap_or_default();
+            let place = (this, area, copy);
+            let mut calendar = Calendar::make(place, saved.unwrap_or_default(), about, window, cx);
+            (calendar.space, calendar.board) = (space, board);
+            calendar.is_business = is_business;
+            calendar.start(window, cx);
+            calendar
+        })
+    }
+
+    /// The calendar of a plan. [`Calendar::set_plan`] gives it what changes.
+    pub fn of_plan(
+        place: (WeakEntity<Shell>, Entity<BoardArea>, LocalCopy),
+        view: CalendarView,
+        plan: InPlan,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Calendar> {
+        let everywhere = Choice {
+            name: String::new(),
+            ids: Vec::new(),
+        };
+        cx.new(|cx| {
+            let mut calendar = Calendar::make(place, view, everywhere, window, cx);
+            calendar.plan = Some(plan);
+            calendar.start(window, cx);
+            calendar
+        })
+    }
+
+    pub fn set_plan(&mut self, plan: InPlan, cx: &mut Context<Self>) {
+        self.plan = Some(plan);
+        self.known = None;
+        self.rights.clear();
+        cx.notify();
+    }
+
+    /// Without what it is about. [`Calendar::start`] follows.
+    fn make(
+        (this, area, copy): (WeakEntity<Shell>, Entity<BoardArea>, LocalCopy),
+        view: CalendarView,
+        about: Choice,
+        window: &mut Window,
+        cx: &mut Context<Calendar>,
+    ) -> Calendar {
+        {
             let of_space = FieldFilter {
                 field: "project".into(),
-                test: Test::Any(vec![Some(Choice {
-                    name,
-                    ids: vec![space.clone()],
-                })]),
+                test: Test::Any(vec![Some(about)]),
             };
             let bar = |adds: bool, cx: &mut Context<Self>| {
                 let offers = InSpaces {
@@ -298,14 +374,15 @@ impl Calendar {
             ];
             let unscheduled = side::Unscheduled::new(of_list, window, cx);
             let today = Utc::now().date_naive();
-            let mut calendar = Calendar {
+            Calendar {
                 this: cx.weak_entity(),
                 shell: this,
                 area,
                 copy,
-                space,
-                board,
-                is_business,
+                space: String::new(),
+                plan: None,
+                board: None,
+                is_business: false,
                 view,
                 month: first_of(today),
                 cursor: today,
@@ -340,15 +417,31 @@ impl Calendar {
                 })),
                 scroll: ScrollHandle::new(),
                 _listening: listening,
-            };
-            calendar.refresh(cx);
-            // Today is only known in the time zone of the account.
-            let today = calendar.today();
-            (calendar.month, calendar.cursor) = (first_of(today), today);
-            calendar.weeks = None;
-            calendar.show_filters(window, cx);
-            calendar
-        })
+            }
+        }
+    }
+
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        // Today is only known in the time zone of the account.
+        let today = self.today();
+        (self.month, self.cursor) = (first_of(today), today);
+        self.weeks = None;
+        self.show_filters(window, cx);
+    }
+
+    /// The work items that it shows. Those of a plan have its changes, also while something else
+    /// is open over the plan.
+    fn index<'a>(&'a self, cx: &'a App) -> Option<&'a Index> {
+        match &self.plan {
+            Some(plan) => Some(&plan.opened.index),
+            None => self.area.read(cx).index(),
+        }
+    }
+
+    /// The field with the last day. A plan can take another one.
+    fn due_field(&self) -> &str {
+        self.plan.as_ref().map_or(DUE, |plan| &plan.rules.end)
     }
 
     fn today(&self) -> NaiveDate {
@@ -359,7 +452,7 @@ impl Calendar {
     /// Brings what is on the calendar up to date with the work items and the choices.
     fn refresh(&mut self, cx: &App) {
         let area = self.area.read(cx);
-        let (Some(index), Some(names)) = (area.index(), area.names()) else {
+        let (Some(index), Some(names)) = (self.index(cx), area.names()) else {
             return;
         };
         let now = Utc::now();
@@ -381,15 +474,28 @@ impl Calendar {
             drop(store);
             let of = versions.iter().map(|it| id_of(&it.json["projectId"]));
             let with_versions = of.collect();
-            self.known = Some(Known {
+            let known = Known {
                 with_versions,
                 sprints,
                 versions,
                 version,
-                contents: contents(&self.space, &self.view, index, names, now),
+                contents: match &self.plan {
+                    None => contents(&self.space, &self.view, index, names, now),
+                    Some(plan) => {
+                        let of = OfPlan {
+                            items: &plan.opened.items,
+                            rules: &plan.rules,
+                            spans: &plan.opened.spans,
+                            sprints: &plan.sprints,
+                            spaces: &plan.spaces,
+                        };
+                        contents_of_plan(&of, &self.view, index, names, now)
+                    }
+                },
                 today: now.with_timezone(&names.zone()).date_naive(),
                 first_day: self.view.first_day.unwrap_or(names.week_start()),
-            });
+            };
+            self.known = Some(known);
             self.weeks = None;
             if is_news {
                 self.end_move();
@@ -421,8 +527,10 @@ impl Calendar {
     fn change_view(&mut self, change: impl FnOnce(&mut CalendarView), cx: &mut Context<Self>) {
         change(&mut self.view);
         self.known = None;
-        // Without it, only the next start is different.
-        if let Ok(view) = serde_json::to_string(&self.view) {
+        if self.plan.is_some() {
+            cx.emit(ViewChanged(self.view.clone()));
+        } else if let Ok(view) = serde_json::to_string(&self.view) {
+            // Without it, only the next start is different.
             let setting = format!("app.calendar.{}", self.space);
             let _ = self
                 .shell
@@ -639,8 +747,8 @@ impl Calendar {
         });
     }
 
-    fn item<'a>(&self, id: u64, cx: &'a App) -> Option<&'a Facts> {
-        self.area.read(cx).index()?.item(id)
+    fn item<'a>(&'a self, id: u64, cx: &'a App) -> Option<&'a Facts> {
+        self.index(cx)?.item(id)
     }
 
     /// A sprint or version as Jira gives it.
@@ -658,8 +766,7 @@ impl Calendar {
 
     /// Which dates of a work item someone can change.
     fn rights(&mut self, item: u64, cx: &App) -> Rights {
-        let kind = self.item(item, cx).and_then(|it| it.first("issuetype"));
-        let kind = kind.map(|it| it.id.clone()).unwrap_or_default();
+        let kind = self.kind_of(item, cx);
         if let Some(rights) = self.rights.get(&kind) {
             return *rights;
         }
@@ -669,13 +776,20 @@ impl Calendar {
         rights
     }
 
+    fn kind_of(&self, item: u64, cx: &App) -> Kind {
+        let item = self.item(item, cx);
+        let id = |field: &str| Some(item?.first(field)?.id.clone());
+        let [space, kind] = ["project", "issuetype"].map(|it| id(it).unwrap_or_default());
+        (space, kind)
+    }
+
     /// Asks Jira for the forms that aren't in the local copy, each one once.
     fn ask_forms(&mut self, cx: &mut Context<Self>) {
         for (kind, item) in mem::take(&mut self.to_ask) {
             let is_known = {
                 let store = self.copy.store.borrow();
                 let form = store.as_ref();
-                form.and_then(|it| it.form(&self.space, &kind, Purpose::Edit).ok()?)
+                form.and_then(|it| it.form(&kind.0, &kind.1, Purpose::Edit).ok()?)
                     .is_some()
             };
             if is_known || is_new(item) || self.forms.contains_key(&kind) {
@@ -701,11 +815,11 @@ impl Calendar {
     }
 
     /// Until the form is known, Jira refuses what isn't on it.
-    fn rights_of(&self, kind: &str, purpose: Purpose) -> Rights {
+    fn rights_of(&self, kind: &Kind, purpose: Purpose) -> Rights {
         let store = self.copy.store.borrow();
         let store = store.as_ref();
-        let may = store.and_then(|it| it.may(&self.space).ok()?);
-        let form = store.and_then(|it| it.form(&self.space, kind, purpose).ok()?);
+        let may = store.and_then(|it| it.may(&kind.0).ok()?);
+        let form = store.and_then(|it| it.form(&kind.0, &kind.1, purpose).ok()?);
         let heard = || self.forms.get(kind)?.as_deref();
         let form = form.as_ref().map(|it| &it.fields[..]).or_else(heard);
         let has = |field: &str| form.is_none_or(|form| form.iter().any(|it| it.id == field));
@@ -719,7 +833,7 @@ impl Calendar {
                 None => Err(NO_START),
                 Some(field) => can(may_edit, NOT_ALLOWED).and(can(has(field), START_NOT_ON_FORM)),
             },
-            due: can(may_schedule, NOT_ALLOWED).and(can(has(DUE), DUE_NOT_ON_FORM)),
+            due: can(may_schedule, NOT_ALLOWED).and(can(has(self.due_field()), DUE_NOT_ON_FORM)),
         }
     }
 
@@ -754,6 +868,8 @@ impl Calendar {
 
     fn may_move(&self, entry: &Entry, shell: &Shell) -> Can {
         match entry {
+            // As in Jira. Its own screens change them, and that goes to Jira at once.
+            Entry::Sprint(_) | Entry::Version(_) if self.plan.is_some() => Err(NOT_IN_A_PLAN),
             Entry::Sprint(_) if !shell.may_in(&self.space).sprints => Err(NOT_ALLOWED),
             Entry::Sprint(_) => match self.reference(entry) {
                 Some(it) if it.json["state"] != "closed" => Ok(()),
@@ -780,12 +896,10 @@ impl Calendar {
     /// date before it.
     fn after(&self, entry: &Entry, dates: Dates, grip: Grip, days: i64, cx: &App) -> Dates {
         if let (Entry::Item(id), Grip::Whole, (Some(start), end)) = (entry, grip, dates) {
-            let kind = self.item(*id, cx).and_then(|it| it.first("issuetype"));
-            let known = |kind: &str| self.rights.get(kind).copied();
-            let rights = kind.map(|kind| {
-                known(&kind.id).unwrap_or_else(|| self.rights_of(&kind.id, Purpose::Edit))
-            });
-            if rights.is_some_and(|it| it.start.is_err()) {
+            let kind = self.kind_of(*id, cx);
+            let rights = self.rights.get(&kind).copied();
+            let rights = rights.unwrap_or_else(|| self.rights_of(&kind, Purpose::Edit));
+            if rights.start.is_err() {
                 let days = TimeDelta::try_days(days).unwrap_or_default();
                 return (Some(start), end.checked_add_signed(days).unwrap_or(end));
             }
@@ -856,11 +970,20 @@ impl Calendar {
                     return;
                 }
                 let (to_start, to_end) = self.after(entry, dates, grip, days, cx);
-                if to_end != end {
-                    self.set_date(*id, DUE, Some(end), Some(to_end), cx);
-                }
+                let due = self.due_field().to_string();
                 let known = self.known.as_ref();
                 let field = known.and_then(|it| it.contents.start_field.clone());
+                if self.plan.is_some() {
+                    // Both together, so that one "Undo" puts it back.
+                    let due = (to_end != end).then_some((due, Some(to_end)));
+                    let start = field.filter(|_| to_start != start);
+                    let start = start.map(|field| (field, to_start));
+                    let to: Vec<_> = due.into_iter().chain(start).collect();
+                    return self.set_in_plan(*id, &to, cx);
+                }
+                if to_end != end {
+                    self.set_date(*id, &due, Some(end), Some(to_end), cx);
+                }
                 if let Some(field) = field.filter(|_| to_start != start) {
                     self.set_date(*id, &field, start, to_start, cx);
                 }
@@ -953,6 +1076,9 @@ impl Calendar {
         to: Option<NaiveDate>,
         cx: &mut Context<Self>,
     ) {
+        if self.plan.is_some() {
+            return self.set_in_plan(item, &[(field.into(), to)], cx);
+        }
         let names = self.area.read(cx).names();
         let name = names.map_or(field, |names| names.field_name(field));
         let change = Change::Field {
@@ -967,21 +1093,87 @@ impl Calendar {
         cx.notify();
     }
 
+    /// The date that shows can come from a sprint or version, so this goes by what the field has.
+    fn set_in_plan(
+        &mut self,
+        item: u64,
+        dates: &[(String, Option<NaiveDate>)],
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(plan), Some(names)) = (&self.plan, self.area.read(cx).names()) else {
+            return;
+        };
+        let steps = dates.iter().filter_map(|(field, to)| {
+            let index = &*plan.opened.index;
+            let from = DragFrom {
+                spans: &plan.opened.spans,
+                rules: &plan.rules,
+                index,
+                names,
+                sprints: &HashMap::new(),
+                by: By::Dates,
+            };
+            match to {
+                Some(day) => from.to_day(index.item(item)?, field, *day),
+                None => clear(
+                    item,
+                    *field == plan.rules.start,
+                    *field == plan.rules.end,
+                    &from,
+                )
+                .into_iter()
+                .next(),
+            }
+        });
+        let steps: Vec<_> = steps.collect();
+        if steps.is_empty() {
+            return;
+        }
+        let (plan, shell) = (plan.id.clone(), self.shell.clone());
+        // The plan tells this calendar what it is then, and this is busy now.
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                if let Err(why) = shell.steps_to(&plan, steps, cx) {
+                    shell.say(why, cx);
+                }
+            });
+        });
+        cx.notify();
+    }
+
     /// Takes the due date away.
     fn unschedule(&mut self, item: u64, cx: &mut Context<Self>) {
+        let span = self.plan.as_ref().and_then(|it| it.opened.spans.get(&item));
+        let of = match span.and_then(|it| it.end) {
+            Some((_, From::Sprint)) => Some("its sprint"),
+            Some((_, From::Version)) => Some("its version"),
+            Some((_, From::Children)) => Some("the work below it"),
+            _ => None,
+        };
+        if let Some(of) = of {
+            let why = format!("This date comes from {of}, so it can't be removed here");
+            // The menu that asked is still busy with the shell.
+            let shell = self.shell.clone();
+            return cx.defer(move |cx| {
+                let _ = shell.update(cx, |shell, cx| shell.say(why, cx));
+            });
+        }
         let dates = self.dates(&Entry::Item(item));
         if let (Some((_, due)), Ok(())) = (dates, self.rights(item, cx).due) {
-            self.set_date(item, DUE, Some(due), None, cx);
+            let field = self.due_field().to_string();
+            self.set_date(item, &field, Some(due), None, cx);
         }
     }
 
     /// What the menu of a work item has on a calendar, before the rest.
     pub(crate) fn actions(&self, item: u64, cx: &Context<Shell>) -> Vec<(menu::Entry, edit::Act)> {
         let is_here = self.item(item, cx);
-        let is_here = is_here.is_some_and(|it| it.has("project", &self.space));
-        let kind = self.item(item, cx).and_then(|it| it.first("issuetype"));
-        let can = kind.map(|kind| self.rights_of(&kind.id, Purpose::Edit).due);
-        if !is_here || can != Some(Ok(())) {
+        let is_here = match &self.plan {
+            Some(plan) => plan.opened.items.contains(&item),
+            None => is_here.is_some_and(|it| it.has("project", &self.space)),
+        };
+        let can = self.rights_of(&self.kind_of(item, cx), Purpose::Edit).due;
+        if !is_here || can.is_err() {
             return Vec::new();
         }
         let entry = |name, icon| menu::Entry {
@@ -1175,7 +1367,8 @@ impl Calendar {
                 self.selected = Some(entry);
             }
             Held::Unscheduled(item) => {
-                self.set_date(item, DUE, None, Some(over), cx);
+                let due = self.due_field().to_string();
+                self.set_date(item, &due, None, Some(over), cx);
                 self.cursor = over;
                 self.selected = Some(Entry::Item(item));
             }

@@ -28,6 +28,7 @@ use super::side::SIDE;
 use super::{Calendar, Dates, Held, Rights, Side, is_weekend, popup::Popup, range};
 use crate::{
     board::card::{is_new_key, shown_key, summary, work_type_of},
+    plan::Marks,
     shortcuts::CARDS,
     theme::{ActiveRoles, left_behind, lifted_shadow, ring},
     ui::{StatusCategory, chosen},
@@ -169,7 +170,7 @@ impl Calendar {
         let mut shown = match entry {
             Entry::Item(id) => {
                 let area = self.area.read(cx);
-                let (item, names) = (area.index()?.item(*id)?, area.names()?);
+                let (item, names) = (self.item(*id, cx)?, area.names()?);
                 let kind = item.first("issuetype")?;
                 let status = item.first("status")?;
                 let category = StatusCategory::of(names.status_category(&status.id));
@@ -184,6 +185,7 @@ impl Calendar {
                 let title = format!("{} {}", shown_key(&item.key), summary(item));
                 let mark = area.mark(*id);
                 about.extend(mark.map(ToString::to_string));
+                about.extend(self.changed(entry).map(|(was, _)| was.to_string()));
                 Shown {
                     icon: work_type_of(&kind.id, names).icon(cx),
                     needs_someone: mark.is_some(),
@@ -252,6 +254,14 @@ impl Calendar {
             shown.short = format!("Saving… {}", shown.short).into();
         }
         Some(shown)
+    }
+
+    /// What the scenario of a plan changed about the dates of a work item.
+    fn changed(&self, entry: &Entry) -> Option<(SharedString, &Marks)> {
+        let (Some(plan), Entry::Item(id)) = (&self.plan, entry) else {
+            return None;
+        };
+        Some((plan.marks.on_bar(*id, &plan.dated_by)?, &plan.marks))
     }
 
     pub(super) fn space_name(&self, id: &str, cx: &App) -> String {
@@ -842,6 +852,7 @@ impl Calendar {
                 .flex_shrink_0(),
             )
             .child(div().min_w_0().truncate().child(shown.short))
+            .children(self.changed(entry).map(|(_, marks)| marks.corner(cx)))
     }
 
     /// Opens a work item in the panel, and says more about the others.

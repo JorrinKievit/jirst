@@ -459,7 +459,7 @@ impl Shell {
             let nearest = window.focus_lost_restore_target(cx);
             let nearest = nearest.filter(|it| *it != this.focus);
             // Enter does something on the days.
-            let days = this.calendar().map(|it| it.read(cx));
+            let days = this.calendar(cx).map(|it| it.read(cx));
             let days = days.filter(|it| !it.is_covered());
             let days = days.map(|it| it.focus_handle(cx));
             let to = nearest.or(days);
@@ -1043,7 +1043,9 @@ impl Shell {
         {
             return table.update(cx, |table, cx| table.clear_ticks(cx));
         }
-        let is_several = self.board_area.read(cx).selected().len() > 1;
+        // The board under a plan keeps what is selected there.
+        let has_board = self.screens.plan().is_none();
+        let is_several = has_board && self.board_area.read(cx).selected().len() > 1;
         if is_several && !is_typing && !in_panel && !is_in("ViewSettings") {
             let has_panel = self.panel.read(cx).item().is_some();
             return self
@@ -1064,8 +1066,7 @@ impl Shell {
             && let Some(plan) = self.screens.plan()
             && plan.update(cx, |plan, cx| plan.close_card(cx))
         {
-            let table = plan.read(cx).table().focus_handle(cx);
-            return table.focus(window, cx);
+            return plan.read(cx).focus_now(cx).focus(window, cx);
         }
         if self.is_full && !is_typing && !self.board_area.read(cx).has_panel() {
             return self.full_screen(false, window, cx);
@@ -1076,6 +1077,9 @@ impl Shell {
                 false => _ = table.update(cx, |table, cx| table.leave_cell(cx)),
             };
         }
+        if let Some(plan) = self.screens.plan() {
+            return plan.read(cx).focus_now(cx).focus(window, cx);
+        }
         self.board_area.update(cx, |area, cx| match is_typing {
             true => area.leave_field(window, cx),
             false => area.close_top(window, cx),
@@ -1085,7 +1089,8 @@ impl Shell {
     /// The timeline that is open.
     pub(crate) fn chart(&self, cx: &App) -> Option<Entity<Timeline>> {
         if let Some(plan) = self.screens.plan() {
-            return Some(plan.read(cx).chart().clone());
+            let plan = plan.read(cx);
+            return plan.is_on_timeline().then(|| plan.chart().clone());
         }
         self.screens.list()?.read(cx).chart().cloned()
     }
@@ -1103,7 +1108,8 @@ impl Shell {
     /// The table of the open screen, if it has one.
     pub(crate) fn work_table(&self, cx: &App) -> Option<Entity<WorkTable>> {
         if let Some(plan) = self.screens.plan() {
-            return Some(plan.read(cx).table().clone());
+            let plan = plan.read(cx);
+            return plan.is_on_timeline().then(|| plan.table().clone());
         }
         if let Some(list) = self.screens.list() {
             return Some(list.read(cx).table().clone());
@@ -1144,9 +1150,17 @@ impl Shell {
         {
             return self.screens.for_you()?.read(cx).current(window);
         }
+        self.current(cx)
+    }
+
+    /// The work item that is chosen on the screen.
+    fn current(&self, cx: &App) -> Option<u64> {
+        if let Some(plan) = self.screens.plan() {
+            return plan.read(cx).current(cx);
+        }
         match self.work_table(cx) {
             Some(table) => table.read(cx).current(cx),
-            None => match self.calendar() {
+            None => match self.calendar(cx) {
                 Some(calendar) => calendar.read(cx).current(),
                 None if let Some(list) = self.screens.notifications() => list.read(cx).current(),
                 None => self.board_area.read(cx).current(),
@@ -1174,11 +1188,16 @@ impl Shell {
         let area = self.board_area.read(cx);
         match self.work_table(cx) {
             Some(table) => table.read(cx).selected(cx),
-            None if self.calendar().is_none() && area.selected().len() > 1 => {
-                area.selected_in_order()
-            }
+            None if self.has_board(cx) && area.selected().len() > 1 => area.selected_in_order(),
             None => Vec::new(),
         }
+    }
+
+    /// Whether the keys for cards are about the board.
+    fn has_board(&self, cx: &App) -> bool {
+        self.calendar(cx).is_none()
+            && self.screens.plan().is_none()
+            && self.screens.notifications().is_none()
     }
 
     /// Does something with what is selected, however much that is.
@@ -1201,7 +1220,7 @@ impl Shell {
         if let Some(table) = self.work_table(cx) {
             return table.update(cx, |table, cx| table.rank(to, cx));
         }
-        if self.calendar().is_some() {
+        if !self.has_board(cx) {
             return;
         }
         self.board_area.update(cx, |area, cx| {
@@ -1222,7 +1241,7 @@ impl Shell {
         if self.step_row(step, false, window, cx) {
             return;
         }
-        if let Some(calendar) = self.calendar() {
+        if let Some(calendar) = self.calendar(cx) {
             return calendar.update(cx, |calendar, cx| calendar.step(step, window, cx));
         }
         if let Some(list) = self.screens.notifications() {
@@ -1232,6 +1251,9 @@ impl Shell {
             if let Some(item) = item.filter(|_| self.panel.read(cx).item().is_some()) {
                 self.open_item(item, window, cx);
             }
+            return;
+        }
+        if !self.has_board(cx) {
             return;
         }
         self.board_area
@@ -1261,7 +1283,7 @@ impl Shell {
     }
 
     fn turn_page(&mut self, forward: bool, cx: &mut Context<Self>) {
-        match self.calendar() {
+        match self.calendar(cx) {
             Some(calendar) => {
                 calendar.update(cx, |calendar, cx| calendar.turn_page(forward, cx));
             }
@@ -1271,10 +1293,7 @@ impl Shell {
     }
 
     fn step_more(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
-        if self.step_row(step, true, window, cx)
-            || self.calendar().is_some()
-            || self.screens.notifications().is_some()
-        {
+        if self.step_row(step, true, window, cx) || !self.has_board(cx) {
             return;
         }
         self.board_area
@@ -1289,11 +1308,7 @@ impl Shell {
         if let Some(list) = self.screens.notifications() {
             return list.update(cx, |list, cx| list.open_current(window, cx));
         }
-        let current = match self.work_table(cx) {
-            Some(table) => table.read(cx).current(cx),
-            None => self.board_area.read(cx).current(),
-        };
-        if let Some(item) = current {
+        if let Some(item) = self.current(cx) {
             self.open_item(item, window, cx);
         }
     }
@@ -1361,7 +1376,10 @@ impl Shell {
     pub(crate) fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel.update(cx, |panel, cx| panel.close(cx));
         self.follow_plan(cx);
-        let focus = match (self.work_table(cx), self.calendar()) {
+        if let Some(plan) = self.screens.plan() {
+            return plan.read(cx).focus_now(cx).focus(window, cx);
+        }
+        let focus = match (self.work_table(cx), self.calendar(cx)) {
             (Some(table), _) => table.focus_handle(cx),
             (_, Some(calendar)) => calendar.focus_handle(cx),
             // They are in the place of the board again.
@@ -2677,13 +2695,13 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CardMenu, window, cx| {
                 if let Some(item) = this.selected_item(window, cx) {
                     this.open_card_menu(item, window, cx);
-                } else if let Some(calendar) = this.calendar() {
+                } else if let Some(calendar) = this.calendar(cx) {
                     calendar.update(cx, |it, cx| it.open_about(window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &ShowFilters, window, cx| {
                 // Its filters are always in view.
-                if this.calendar().is_some() || this.screens.plan().is_some() {
+                if this.calendar(cx).is_some() || this.screens.plan().is_some() {
                     return;
                 }
                 this.board_area
@@ -2711,7 +2729,7 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &Today, _, cx| {
-                if let Some(calendar) = this.calendar() {
+                if let Some(calendar) = this.calendar(cx) {
                     calendar.update(cx, |calendar, cx| calendar.go_to_today(cx));
                 }
             }))

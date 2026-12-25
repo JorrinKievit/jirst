@@ -481,7 +481,7 @@ impl Render for Settings {
         let muted = |text: &'static str| div().text_sm().text_color(grey).child(text);
         let part = |title: &'static str| part(title, grey);
         let work = part("Work from");
-        let work = work.child(sources::field(&self.sources, cx));
+        let work = work.child(sources::field(&self.sources, sources::SEARCH, cx));
         let missed = part("Can't find a work item?");
         let without = muted("Work without dates of its own uses, in this order:");
         let content = v_flex()

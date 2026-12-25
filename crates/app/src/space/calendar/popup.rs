@@ -1,6 +1,8 @@
 //! What opens over the calendar: the list of a day, more about a sprint or version, the field for
 //! a new work item, and the question for a date.
 
+use std::sync::Arc;
+
 use chrono::NaiveDate;
 use gpui_kit::{
     AnyElement, Context, Entity, FocusHandle, Focusable, IntoElement, MouseDownEvent, Pixels,
@@ -28,10 +30,11 @@ use jirst_core::{
     forms::Purpose,
     month::{Entry, fits, sprint_counts},
     spans::Grip,
+    timeline::day_in,
 };
 use serde_json::{Map, json};
 
-use super::{Calendar, DUE, draw::spoken, range};
+use super::{Calendar, draw::spoken, range};
 use crate::{
     board::{card::work_type_of, create::needs_more},
     create::{Start, first_status, last_type},
@@ -67,6 +70,11 @@ pub(super) struct Adding {
 }
 
 impl Calendar {
+    /// A work type of this space.
+    fn here(&self, kind: &str) -> (Arc<str>, Arc<str>) {
+        (self.space.as_str().into(), kind.into())
+    }
+
     pub(super) fn can_create(&self) -> bool {
         self.creates.unwrap_or_else(|| self.may_create())
     }
@@ -75,7 +83,8 @@ impl Calendar {
     pub(super) fn may_create(&self) -> bool {
         let store = self.copy.store.borrow();
         let may = store.as_ref().and_then(|it| it.may(&self.space).ok()?);
-        may.is_none_or(|may| may.create)
+        // A plan can have several spaces, and its dialog says which ones take something new.
+        self.plan.is_some() || may.is_none_or(|may| may.create)
     }
 
     pub(super) fn show_popup(&mut self, popup: Popup, window: &mut Window, cx: &mut Context<Self>) {
@@ -162,7 +171,7 @@ impl Calendar {
         };
         let names = self.area.read(cx).names();
         let Some((mut types, last)) = found else {
-            // The dialog asks Jira.
+            // The dialog asks Jira, and in a plan for the space.
             return self.open_dialog(String::new(), String::new(), (start, due), window, cx);
         };
         // A sub-task needs a parent.
@@ -219,19 +228,24 @@ impl Calendar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(names) = self.area.read(cx).names() else {
+            return;
+        };
         let mut fields = Map::new();
-        fields.insert(DUE.into(), json!(due));
+        let field = self.due_field();
+        fields.insert(field.into(), day_in(field, due, names));
         let field = self.known.as_ref();
         let field = field.and_then(|it| it.contents.start_field.clone());
         if let Some((field, start)) = field.zip(start) {
-            fields.insert(field, json!(start));
+            let start = day_in(&field, start, names);
+            fields.insert(field, start);
         }
         let has_text = !summary.is_empty();
         if has_text {
             fields.insert("summary".into(), summary.into());
         }
         let start = Start {
-            space: Some(self.space.clone()),
+            space: self.plan.is_none().then(|| self.space.clone()),
             work_type: (!work_type.is_empty()).then_some(work_type),
             fields,
             ..Start::default()
@@ -279,9 +293,9 @@ impl Calendar {
         };
         let mut fields = Map::new();
         fields.insert("summary".into(), json!(summary));
-        let rights = self.rights_of(&kind.id, Purpose::Edit);
+        let rights = self.rights_of(&self.here(&kind.id), Purpose::Edit);
         if rights.due.is_ok() {
-            fields.insert(DUE.into(), json!(due));
+            fields.insert(self.due_field().into(), json!(due));
         }
         let can_start = rights.start.is_ok();
         if let Some((field, start)) = start_field.zip(start).filter(|_| can_start) {
@@ -459,9 +473,17 @@ impl Calendar {
         let muted = cx.roles().text_muted;
         let (counts, space) = {
             let area = self.area.read(cx);
-            let (index, names) = (area.index()?, area.names()?);
+            let (index, names) = (self.index(cx)?, area.names()?);
             match entry {
-                Entry::Sprint(id) => (sprint_counts(*id, index, names), self.space.clone()),
+                Entry::Sprint(id) => {
+                    let board = self.reference(entry)?.json["originBoardId"].as_u64();
+                    let space = match &self.plan {
+                        Some(_) => board.and_then(|board| names.space_of_board(board)),
+                        None => Some(self.space.clone()),
+                    };
+                    let counts = sprint_counts(*id, index, names);
+                    (counts, space.unwrap_or_default())
+                }
                 Entry::Version(id) => {
                     let mut counts = [0; 3];
                     for item in jirst_core::releases::items_in(index, id) {
@@ -572,7 +594,7 @@ impl Calendar {
                     }))
                 })
             });
-        let rights = self.rights_of(&adding.work_type, Purpose::Edit);
+        let rights = self.rights_of(&self.here(&adding.work_type), Purpose::Edit);
         let no_start = rights.start.err().filter(|_| adding.start.is_some());
         let why = match rights.due {
             Err(why) => Some(format!("{why}, so it won't show on the calendar.")),
@@ -735,7 +757,10 @@ impl Calendar {
             (Some((_, end)), _) => {
                 self.move_by(entry, Grip::Whole, (day - end).num_days(), cx);
             }
-            (None, Entry::Item(id)) => self.set_date(*id, DUE, None, Some(day), cx),
+            (None, Entry::Item(id)) => {
+                let due = self.due_field().to_string();
+                self.set_date(*id, &due, None, Some(day), cx);
+            }
             _ => {}
         }
         self.point_at(day, cx);
@@ -807,7 +832,7 @@ impl Render for MoveTo {
 impl Shell {
     /// Opens what the keyboard is on in the calendar. `false` when that isn't open.
     pub(crate) fn open_on_calendar(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let calendar = self.calendar();
+        let calendar = self.calendar(cx);
         if let Some(calendar) = &calendar {
             calendar.update(cx, |it, cx| it.open_cursor(window, cx));
         }

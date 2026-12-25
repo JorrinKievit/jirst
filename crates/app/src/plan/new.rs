@@ -110,7 +110,7 @@ pub(super) fn label(text: &'static str) -> impl IntoElement {
     label.child(text)
 }
 
-fn trouble(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement + use<> {
+pub(super) fn trouble(id: &'static str, text: SharedString, cx: &App) -> impl IntoElement + use<> {
     let line = problem(text.clone(), cx).id(id).role(Role::Alert);
     line.aria_label(text).test_support()
 }
@@ -141,7 +141,7 @@ impl Render for NewPlan {
                 v_flex()
                     .gap_1()
                     .child(label("Work from"))
-                    .child(sources::field(&self.sources, cx))
+                    .child(sources::field(&self.sources, sources::SEARCH, cx))
                     .children(of_sources.map(|it| trouble("sources-problem", it.into(), cx))),
             )
             .child(muted.child("Only you see this plan. It is on this computer."))

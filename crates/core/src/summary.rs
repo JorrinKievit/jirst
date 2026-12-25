@@ -362,6 +362,12 @@ fn related(here: &[Row], space: &str, index: &Index, now: DateTime<Utc>) -> Vec<
     counts
 }
 
+/// The days that a filter on dates is about. `None` for all of them.
+pub fn period(test: &Test, names: &Names, today: NaiveDate) -> Option<RangeInclusive<NaiveDate>> {
+    let zone = names.zone();
+    Calendar { zone, today, names }.period(test)
+}
+
 struct Calendar<'a> {
     zone: Tz,
     today: NaiveDate,

@@ -131,7 +131,7 @@ pub(crate) fn versions_on_top(
         Some(OnTop {
             id: format!("version-{id}"),
             field: "fixVersions".into(),
-            value: id.into(),
+            values: vec![id.into()],
             name: json["name"].as_str().unwrap_or_default().into(),
             about: json["description"].as_str().unwrap_or_default().into(),
             first: None,

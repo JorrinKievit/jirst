@@ -93,6 +93,8 @@ pub const CARDS: &str = "Cards";
 pub const TABS: &str = "Tabs";
 /// The key context of a list where the arrows go through the rows.
 pub const LIST: &str = "RowList";
+/// The key context of tiles where the arrows go every way.
+pub const TILES: &str = "Tiles";
 /// The key context of the line between two lists of the backlog.
 pub const LINE: &str = "Line";
 /// A chart, and one where the keyboard is at a point.
@@ -419,7 +421,8 @@ pub fn shortcuts() -> &'static [Shortcut] {
         Shortcut {
             name: "Undo a change in a plan",
             group: Timeline,
-            place: Place::OnTimeline,
+            // On every tab of the plan. Elsewhere it does nothing.
+            place: Place::Main,
             keys: &["ctrl-z"],
             action: || Box::new(UndoPlan),
         },
@@ -688,6 +691,9 @@ pub fn init(cx: &mut App) {
     // And so does the line between two lists.
     for key in ["up", "down", "enter", "escape"] {
         bindings.push(KeyBinding::new(key, NoAction, Some(LINE)));
+    }
+    for key in ["up", "down", "left", "right"] {
+        bindings.push(KeyBinding::new(key, NoAction, Some(TILES)));
     }
     // A chart goes to another point with these, and Escape leaves the point.
     for key in ["up", "down", "left", "right"] {

@@ -164,7 +164,7 @@ impl Calendar {
         }
         let area = self.area.read(cx);
         let all = self.known.as_ref().map(|it| &it.contents.unscheduled);
-        let known = area.index().zip(area.names());
+        let known = self.index(cx).zip(area.names());
         let found: Rc<[u64]> = match all.zip(known) {
             None => Rc::new([]),
             Some((all, (index, names))) => {
@@ -348,7 +348,7 @@ impl Calendar {
         let is_here = has_keyboard && self.unscheduled.at == Some(id);
         let can = self.rights(id, cx).due;
         let area = self.area.read(cx);
-        let known = area.index().and_then(|it| it.item(id)).zip(area.names());
+        let known = self.item(id, cx).zip(area.names());
         let Some((item, names)) = known else {
             return div().h(px(ROW)).into_any_element();
         };

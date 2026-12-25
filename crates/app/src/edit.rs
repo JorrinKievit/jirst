@@ -309,7 +309,7 @@ impl Shell {
         for plan in self.screens.plans() {
             plan.update(cx, |plan, cx| plan.is_real(was, id, cx));
         }
-        if let Some(calendar) = self.calendar() {
+        if let Some(calendar) = self.calendar(cx) {
             calendar.update(cx, |calendar, cx| calendar.is_real(was, id, cx));
         }
         if let Some(palette) = self.palette().cloned() {
@@ -729,6 +729,12 @@ impl Shell {
         {
             return row.origin + point(px(40.), px(32.));
         }
+        if window.last_input_was_keyboard()
+            && let Some(plan) = self.screens.plan()
+            && let Some(at) = plan.read(cx).spot(cx)
+        {
+            return at;
+        }
         let card = self.board_area.read(cx).selected_bounds();
         match card.filter(|_| window.last_input_was_keyboard()) {
             Some(card) => card.origin + point(px(8.), px(24.)),
@@ -812,7 +818,7 @@ impl Shell {
             };
             (action, Rc::new(run) as Act)
         });
-        let own = self.calendar().map(|it| it.read(cx).actions(item, cx));
+        let own = self.calendar(cx).map(|it| it.read(cx).actions(item, cx));
         let actions = own.into_iter().flatten().chain(actions).collect();
         let needs_you = self.marks().contains_key(&item);
         self.open_actions(

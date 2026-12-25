@@ -3,8 +3,8 @@ use jirst_core::timeline::LinksAs;
 use super::*;
 use crate::timeline::Wanted;
 
-const BLOCKS: &str = "20";
-const RELATES: &str = "21";
+pub(crate) const BLOCKS: &str = "20";
+pub(crate) const RELATES: &str = "21";
 
 fn kind(id: &str) -> Value {
     match id {
@@ -16,7 +16,7 @@ fn kind(id: &str) -> Value {
 }
 
 /// Adds a link to both of its ends, or to the one that is here.
-fn link(items: &mut [WorkItem], id: u64, of: &str, from: u64, to: u64) {
+pub(crate) fn link(items: &mut [WorkItem], id: u64, of: &str, from: u64, to: u64) {
     for (item, side, other) in [(from, "outwardIssue", to), (to, "inwardIssue", from)] {
         let Some(item) = items.iter_mut().find(|it| it.id == item) else {
             continue;
@@ -32,7 +32,7 @@ fn link(items: &mut [WorkItem], id: u64, of: &str, from: u64, to: u64) {
 }
 
 /// The plan with story 7 after story 2, and epic 8 with story 9.
-fn more() -> Vec<WorkItem> {
+pub(crate) fn more() -> Vec<WorkItem> {
     let mut items = plan();
     items.push(item(
         7,
@@ -48,7 +48,7 @@ fn more() -> Vec<WorkItem> {
     items
 }
 
-fn know_links(store: &mut Store) {
+pub(crate) fn know_links(store: &mut Store) {
     let all = [BLOCKS, RELATES].map(|id| Reference {
         kind: RefKind::LinkType,
         id: id.into(),

@@ -96,7 +96,7 @@ fn act<R>(
     act: impl FnOnce(&mut Calendar, &mut Window, &mut Context<Calendar>) -> R,
 ) -> R {
     let shell = app.shell();
-    let calendar = app.cx.read(|cx| shell.read(cx).calendar().unwrap());
+    let calendar = app.cx.read(|cx| shell.read(cx).calendar(cx).unwrap());
     let done = app.window(|window, cx| calendar.update(cx, |it, cx| act(it, window, cx)));
     app.settle();
     done

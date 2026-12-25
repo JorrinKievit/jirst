@@ -558,6 +558,14 @@ fn written(at: DateTime<Utc>) -> Value {
     json!(at.format("%Y-%m-%dT%H:%M:%S%.3f%z").to_string())
 }
 
+/// A day as a new value of this field, which can have a time as well.
+pub fn day_in(field: &str, day: NaiveDate, names: &Names) -> Value {
+    match names.kind_of(field) {
+        Some(Kind::Time) => written(on_the_clock(day.and_time(NaiveTime::MIN), names.zone())),
+        _ => json!(day),
+    }
+}
+
 fn later(day: NaiveDate, days: i64) -> Option<NaiveDate> {
     day.checked_add_signed(TimeDelta::try_days(days)?)
 }
@@ -588,7 +596,7 @@ impl DragFrom<'_> {
     }
 
     /// `None` when it has this date already, or the site doesn't have the field.
-    pub(crate) fn to_day(self, item: &Facts, field: &str, day: NaiveDate) -> Option<Step> {
+    pub fn to_day(self, item: &Facts, field: &str, day: NaiveDate) -> Option<Step> {
         if field.is_empty() {
             return None;
         }
@@ -602,11 +610,7 @@ impl DragFrom<'_> {
                 (written(*old), written(new))
             }
             Some(_) => return None,
-            None if self.names.kind_of(field) == Some(Kind::Time) => {
-                let new = on_the_clock(day.and_time(NaiveTime::MIN), zone);
-                (Value::Null, written(new))
-            }
-            None => (Value::Null, json!(day)),
+            None => (Value::Null, day_in(field, day, self.names)),
         };
         (from != to).then(|| self.step(item, field, from, to))
     }

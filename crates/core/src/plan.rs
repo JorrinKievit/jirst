@@ -5,7 +5,9 @@ mod capacity;
 mod estimates;
 mod file;
 mod import;
+mod overview;
 mod program;
+mod releases;
 mod schedule;
 mod scope;
 #[cfg(test)]
@@ -42,9 +44,12 @@ use crate::{
 pub use capacity::{Load, Period, PeriodState, PlanTeam, Style, loads, periods, spread};
 pub use estimates::{Estimate, Estimated, PointsIn};
 pub use file::{from_file, to_file};
+pub use overview::{AROUND_TODAY, Blocker, Holds, Overview, Top, overview};
 pub use program::ProgramBoard;
+pub use releases::{PlanVersion, spaces, versions};
 pub use schedule::{Allowed, Overwrite, Schedule, Why, schedule};
 pub use scope::{Outside, why_not};
+pub use tiles::{GroupBy, Lifted, Tile, tiles};
 pub use warnings::Warning;
 
 /// The most work items in a plan, as in Jira.
@@ -534,7 +539,7 @@ fn is_circle(
 
 /// A plan with its open scenario, ready to draw.
 pub struct Opened {
-    /// Each one once.
+    /// Each one once, by rank.
     pub items: Vec<u64>,
     /// Of the whole site, with the changes of the scenario.
     pub index: Arc<Index>,
@@ -558,6 +563,8 @@ pub struct Opened {
     sprint_days: HashMap<u64, (NaiveDate, NaiveDate)>,
     /// The place of the team whose source finds the work item.
     found_for: HashMap<u64, usize>,
+    /// The work that the scenario gives to a team of the plan only.
+    own_teams: BTreeMap<u64, String>,
 }
 
 impl Opened {
@@ -602,7 +609,16 @@ pub fn open(
     let changed = with_steps(store, &scenario.steps, last, now)?;
     let before = index;
     let index = before.with(changed.values().map(Facts::of));
-    let (items, outside) = scope::items(plan, &found, before, &index, names, now)?;
+    let (mut items, outside) = scope::items(plan, &found, before, &index, names, now)?;
+    // The index has no order, and tiles and lists would change places with every edit.
+    let rank_field = names.field_of_type("gh-lexo-rank").unwrap_or_default();
+    items.sort_by_cached_key(|id| {
+        let rank = match index.item(*id).and_then(|it| it.get(rank_field)) {
+            Some(Fact::Text(rank)) => Some(rank.clone()),
+            _ => None,
+        };
+        (rank.is_none(), rank, *id)
+    });
 
     let rules = plan.dates.rules(names);
     let mut all_spans = spans(&items, &rules, &index, names, zone);
@@ -664,6 +680,7 @@ pub fn open(
         work,
         sprint_days,
         found_for: found.teams,
+        own_teams: scenario.teams.clone(),
     })
 }
 

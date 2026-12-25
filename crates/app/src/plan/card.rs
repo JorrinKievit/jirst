@@ -566,12 +566,12 @@ impl Render for Card {
             .accessibility_label("Close")
             .on_click(cx.listener(|this, _, window, cx| {
                 let _ = this.plan.update(cx, |plan, cx| {
-                    let plan_table = plan.table().focus_handle(cx);
+                    let next = plan.focus_now(cx);
                     let this = cx.weak_entity();
                     // This card is busy now.
                     window.defer(cx, move |window, cx| {
                         let _ = this.update(cx, |plan, cx| plan.close_card(cx));
-                        plan_table.focus(window, cx);
+                        next.focus(window, cx);
                     });
                 });
             }));

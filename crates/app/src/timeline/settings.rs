@@ -29,7 +29,7 @@ use jirst_core::{
 use super::{
     State, Timeline, TimelineEvent,
     bars::{card_paint, release_mark},
-    lines::sample,
+    lines::{DASHES, sample},
 };
 use crate::{
     fields::DateStyle,
@@ -338,7 +338,10 @@ impl Timeline {
         lines.push(row(today.into_any_element(), "Today".into()));
         if self.view.links == LinksAs::Lines && self.has_link_types(cx) {
             for (late, has_arrow, name) in self.meanings() {
-                lines.push(row(sample(late, has_arrow, cx), name.into()));
+                lines.push(row(
+                    sample(if late { &DASHES } else { &[] }, late, has_arrow, cx),
+                    name.into(),
+                ));
             }
         }
         for (name, state) in [

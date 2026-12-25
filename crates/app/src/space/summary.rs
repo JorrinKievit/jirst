@@ -58,11 +58,11 @@ use crate::{
 pub const READY: bool = true;
 
 /// Narrower than this, the cards are two by two and the charts below each other.
-const WIDE: Pixels = px(760.);
+pub(crate) const WIDE: Pixels = px(760.);
 /// The slices of a pie: one per colour, and the last is "Other" when there are more.
 const SLICES: usize = 8;
 /// How many rows a part has before "Show all".
-const ROWS: usize = 8;
+pub(crate) const ROWS: usize = 8;
 /// How many work items "What happened lately" is about.
 const LATEST: usize = 50;
 /// How many changes it shows at a time.
@@ -99,7 +99,7 @@ struct Rows {
 
 /// Where the keyboard can be. Each part is one tab stop, and the arrow keys go through its rows.
 #[derive(Default)]
-struct Stops {
+pub(crate) struct Stops {
     parts: Rc<RefCell<HashMap<&'static str, Rows>>>,
     /// The part and row that the keyboard is on.
     here: Option<(&'static str, usize)>,
@@ -109,7 +109,7 @@ struct Stops {
 
 impl Stops {
     /// Before the rows are made, because the row with the focus is the tab stop of its part.
-    fn follow(&mut self, window: &Window, cx: &App) {
+    pub fn follow(&mut self, window: &Window, cx: &App) {
         let mut here = None;
         for (part, rows) in self.parts.borrow_mut().iter_mut() {
             let mut handles = rows.handles.iter();
@@ -133,6 +133,66 @@ impl Stops {
         rows.current = rows.current.min(count - 1);
         rows.handles[at].clone().tab_stop(at == rows.current)
     }
+
+    /// Something that opens with a click or Enter, as one of the rows of a part.
+    pub fn row(
+        &self,
+        element: Stateful<Div>,
+        part: &'static str,
+        (at, count): (usize, usize),
+        scroll: &ScrollHandle,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let handle = self.handle(part, (at, count), cx);
+        let parts = self.parts.clone();
+        let row = pressed(element, cx).track_focus(&handle).key_context(LIST);
+        let row = row.on_key_down(move |event, window, cx| {
+            let to = match event.keystroke.key.as_str() {
+                _ if event.keystroke.modifiers.modified() => return,
+                "up" => at.saturating_sub(1),
+                "down" => (at + 1).min(count - 1),
+                "home" => 0,
+                "end" => count - 1,
+                _ => return,
+            };
+            let to = parts.borrow()[part].handles[to].clone();
+            to.focus(window, cx);
+            cx.stop_propagation();
+        });
+        self.in_view(row, (part, at), scroll)
+    }
+
+    /// A chart, which has a focus of its own. It comes into view too. GPUI Kit does that only for
+    /// its own controls.
+    pub fn holder(
+        &self,
+        part: &'static str,
+        inside: impl IntoElement,
+        scroll: &ScrollHandle,
+        cx: &App,
+    ) -> Div {
+        let handle = self.handle(part, (0, 1), cx).tab_stop(false);
+        let holder = div().track_focus(&handle);
+        self.in_view(holder.child(inside), (part, 0), scroll)
+    }
+
+    fn in_view<E: ParentElement>(
+        &self,
+        element: E,
+        place: (&'static str, usize),
+        scroll: &ScrollHandle,
+    ) -> E {
+        if self.here != Some(place) {
+            return element;
+        }
+        let (is_new, scroll) = (self.is_new.clone(), scroll.clone());
+        element.on_prepaint(move |bounds, window, _| {
+            if is_new.take() {
+                // With room for the ring around it.
+                scroll_to(bounds.dilate(px(4.)), &scroll, window);
+            }
+        })
+    }
 }
 
 /// What the numbers were worked out from: another one means that they are old.
@@ -151,7 +211,7 @@ struct Shown {
 type Missing = (u64, Option<DateTime<Utc>>);
 
 /// What a filter on a space offers, and its dates.
-struct WithDates(InSpaces);
+pub(crate) struct WithDates(pub InSpaces);
 
 impl Offers for WithDates {
     fn fields(&self, cx: &App) -> Vec<FilterOn> {
@@ -400,52 +460,18 @@ impl Summary {
         });
     }
 
-    /// Something that opens with a click or Enter, as one of the rows of a part.
     fn row(
         &self,
         element: Stateful<Div>,
         part: &'static str,
-        (at, count): (usize, usize),
+        place: (usize, usize),
         cx: &App,
     ) -> Stateful<Div> {
-        let handle = self.stops.handle(part, (at, count), cx);
-        let parts = self.stops.parts.clone();
-        let row = pressed(element, cx).track_focus(&handle).key_context(LIST);
-        let row = row.on_key_down(move |event, window, cx| {
-            let to = match event.keystroke.key.as_str() {
-                _ if event.keystroke.modifiers.modified() => return,
-                "up" => at.saturating_sub(1),
-                "down" => (at + 1).min(count - 1),
-                "home" => 0,
-                "end" => count - 1,
-                _ => return,
-            };
-            let to = parts.borrow()[part].handles[to].clone();
-            to.focus(window, cx);
-            cx.stop_propagation();
-        });
-        self.in_view(row, (part, at))
+        self.stops.row(element, part, place, &self.scroll, cx)
     }
 
-    /// A chart, which has a focus of its own. It comes into view too. GPUI Kit does that only for
-    /// its own controls.
     fn holder(&self, part: &'static str, inside: impl IntoElement, cx: &App) -> Div {
-        let handle = self.stops.handle(part, (0, 1), cx).tab_stop(false);
-        let holder = div().track_focus(&handle);
-        self.in_view(holder.child(inside), (part, 0))
-    }
-
-    fn in_view<E: ParentElement>(&self, element: E, place: (&'static str, usize)) -> E {
-        if self.stops.here != Some(place) {
-            return element;
-        }
-        let (is_new, scroll) = (self.stops.is_new.clone(), self.scroll.clone());
-        element.on_prepaint(move |bounds, window, _| {
-            if is_new.take() {
-                // With room for the ring around it.
-                scroll_to(bounds.dilate(px(4.)), &scroll, window);
-            }
-        })
+        self.stops.holder(part, inside, &self.scroll, cx)
     }
 
     fn is_wide(&self) -> bool {
@@ -1122,7 +1148,7 @@ fn updated(item: &Facts) -> Option<DateTime<Utc>> {
 }
 
 /// Something that opens with a click or Enter.
-fn pressed(element: Stateful<Div>, cx: &App) -> Stateful<Div> {
+pub(crate) fn pressed(element: Stateful<Div>, cx: &App) -> Stateful<Div> {
     let roles = cx.roles();
     let (hover, down, line) = (roles.hover, roles.pressed, roles.accent_text);
     let raised = roles.raised;
@@ -1136,12 +1162,18 @@ fn pressed(element: Stateful<Div>, cx: &App) -> Stateful<Div> {
 }
 
 /// A part of the summary, with its heading.
-fn tile(id: &'static str, heading: &'static str, about: &'static str, cx: &App) -> Div {
+pub(crate) fn tile(
+    id: &'static str,
+    heading: &'static str,
+    about: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let about = about.into();
     let head = v_flex()
         .id(id)
         .role(Role::Heading)
         .aria_label(heading)
-        .when(!about.is_empty(), |it| it.aria_description(about))
+        .when(!about.is_empty(), |it| it.aria_description(about.clone()))
         .child(
             div()
                 .text_base()
@@ -1169,12 +1201,12 @@ fn bold() -> HighlightStyle {
     }
 }
 
-fn quiet(text: &'static str, cx: &App) -> Div {
+pub(crate) fn quiet(text: &'static str, cx: &App) -> Div {
     let text = div().text_sm().child(text);
     text.text_color(cx.roles().text_muted)
 }
 
-fn count(items: usize) -> String {
+pub(crate) fn count(items: usize) -> String {
     match items {
         1 => "1 work item".into(),
         items => format!("{} work items", thousands(items as u64)),
@@ -1186,7 +1218,7 @@ fn open_items(items: usize) -> String {
 }
 
 /// The numbers of a chart, for a screen reader.
-fn in_words(chart: &str, slices: &[(String, Vec<u64>)]) -> String {
+pub(crate) fn in_words(chart: &str, slices: &[(String, Vec<u64>)]) -> String {
     let parts = slices.iter();
     let parts = parts.map(|(name, items)| format!("{name} {}", thousands(items.len() as u64)));
     format!("{chart}: {}", parts.collect::<Vec<_>>().join(", "))

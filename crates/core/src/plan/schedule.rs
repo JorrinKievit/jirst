@@ -367,7 +367,7 @@ impl Graph {
 }
 
 /// Everything that these lead to, each one after what it leads to itself. Without what was seen.
-fn walk(from: &[usize], next: &[Vec<usize>], seen: &mut [bool]) -> Vec<usize> {
+pub(super) fn walk(from: &[usize], next: &[Vec<usize>], seen: &mut [bool]) -> Vec<usize> {
     let mut order = Vec::new();
     let mut path: Vec<(usize, usize)> = Vec::new();
     for at in from {
