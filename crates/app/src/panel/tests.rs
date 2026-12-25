@@ -1,3 +1,4 @@
+mod activity;
 mod fields;
 mod pins;
 mod writing;
@@ -16,6 +17,7 @@ use jirst_core::{
     api::ApiError,
     ask::{Among, FormField, Questions, Threads},
     edits::{Person, Transition},
+    history::Event,
     model::{RefKind, Reference, WorkItem},
     sync::SyncEvent,
 };
@@ -39,6 +41,7 @@ struct Fake {
     pictures: Mutex<Vec<String>>,
     threads: Mutex<Option<Threads>>,
     keys: Mutex<HashMap<String, u64>>,
+    history: Mutex<Option<Vec<Event>>>,
     /// What was asked.
     asked: Mutex<Vec<String>>,
 }
@@ -105,6 +108,11 @@ impl Questions for Fake {
             .clone()
             .ok_or(ApiError::Offline)
     }
+    fn history(&self, item: u64) -> Answer<Vec<Event>> {
+        self.note(format!("history {item}"));
+        let history = self.history.lock().unwrap();
+        history.clone().ok_or(ApiError::Offline)
+    }
     fn file(&self, attachment: &str, thumbnail: bool) -> Answer<Vec<u8>> {
         self.note(format!("file {attachment} {thumbnail}"));
         let files = self.files.lock().unwrap();
@@ -160,7 +168,8 @@ fn scroll_to(app: &mut TestApp, y: f32) {
 }
 
 /// Scrolls until this is in view.
-fn reveal(app: &mut TestApp, id: &'static str) {
+fn reveal(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
     let off = app.window(|window, _| {
         let (it, panel) = (window.find(id).bounds(), window.find("panel").bounds());
         it.center().y - panel.center().y

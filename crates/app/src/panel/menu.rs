@@ -15,7 +15,7 @@ use crate::{
     edit::comment::DESCRIPTION,
     shell::Shell,
     shortcuts::{
-        Assign, AssignToMe, Comment, EditDescription, EditLabels, MoveToBottom, MoveToTop,
+        Assign, AssignToMe, Comment, EditDescription, EditLabels, LogTime, MoveToBottom, MoveToTop,
     },
 };
 
@@ -55,6 +55,7 @@ const REMOVE_FLAG: &str = "Remove flag";
 const TO_TOP: &str = "Move to top";
 const TO_BOTTOM: &str = "Move to bottom";
 const REMOVE_COVER: &str = "Remove cover";
+pub const LOG_TIME: &str = "Log time";
 
 fn is_watched(item: &WorkItem) -> bool {
     item.fields["watches"]["isWatching"] == true
@@ -152,6 +153,15 @@ pub fn entries() -> Vec<Entry> {
             shown: |item, _| is_watched(item),
             run: |shell, item, _, cx| shell.watch_all(vec![item], false, cx),
             several: Some(|shell, items, _, cx| shell.watch_all(items, false, cx)),
+        },
+        Entry {
+            name: LOG_TIME,
+            group: Group::Change,
+            icon: IconName::Clock,
+            key: Some(|| Box::new(LogTime)),
+            shown: |_, may| may.log_work,
+            run: Shell::log_time,
+            several: None,
         },
         Entry {
             name: "Edit description",
@@ -318,6 +328,7 @@ impl Shell {
                     ADD_FLAG => has_flags && !area.is_flagged(id),
                     REMOVE_FLAG => has_flags && area.is_flagged(id),
                     REMOVE_COVER => self.has_cover(id, cx),
+                    LOG_TIME => self.has_time(&item),
                     TO_TOP => area.place_at(id, End::Top).is_some(),
                     TO_BOTTOM => area.place_at(id, End::Bottom).is_some(),
                     _ => true,
@@ -326,9 +337,14 @@ impl Shell {
         all
     }
 
-    fn copy_text(&self, text: String, said: String, cx: &mut Context<Self>) {
+    pub(crate) fn copy_text(&self, text: String, said: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.notify(Notification::success(said), cx);
+    }
+
+    /// Something to know that nobody has to do anything about.
+    pub(crate) fn inform(&self, text: String, cx: &mut Context<Self>) {
+        self.notify(Notification::info(text), cx);
     }
 
     /// Opens the labels in the panel, as `L` does in Jira.

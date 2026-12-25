@@ -791,6 +791,7 @@ fn history_reads() {
     item["changelog"] = json!(many);
     s.fake.put_item(item);
     assert_eq!(s.syncer.store.history(1).unwrap(), None);
+    assert_eq!(s.syncer.store.history_at(1).unwrap(), None);
     let ask = Ask::new(s.fake.client(), &account()).leaving(s.syncer.forms.learned.clone(), None);
     s.fake.forget_requests();
     assert_eq!(ask.history(1).unwrap().len(), 1209);
@@ -798,6 +799,7 @@ fn history_reads() {
     s.syncer.keep_learned().unwrap();
     let events = s.syncer.store.history(1).unwrap().unwrap();
     assert_eq!(events.len(), 1209);
+    assert!(s.syncer.store.history_at(1).unwrap().is_some());
     let lines: Vec<String> = events[..10]
         .iter()
         .map(|it| {
@@ -1040,4 +1042,25 @@ fn waiting_links_over_an_answer() {
     let shown = s.syncer.store.web_links_in(1, &answer).unwrap();
     let shown: Vec<_> = shown.iter().map(|it| (&*it.title, it.waiting)).collect();
     assert_eq!(shown, [("Renamed", true), ("Page 3", false), ("New", true)]);
+}
+
+/// What someone chose for the time that is left stays when they change an entry that waits.
+#[test]
+fn chosen_time_left_stays() {
+    for (left, expected) in [
+        (Left::Auto, Left::Auto),
+        (Left::Keep, Left::Keep),
+        (Left::Set(18000), Left::Set(16200)),
+    ] {
+        let mut s = setup();
+        s.add(1, log(60, left));
+        let (id, from) = s.entry(0);
+        let to = entry(90, None, Left::Auto);
+        s.add(1, Change::EditTime { id, from, to });
+        let edits = s.syncer.store.edits().unwrap();
+        let Change::LogTime(entry) = &edits[0].change else {
+            panic!()
+        };
+        assert_eq!((entry.seconds, entry.left), (5400, expected));
+    }
 }

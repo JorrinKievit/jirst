@@ -256,6 +256,26 @@ impl Shell {
         })
     }
 
+    /// For the fields of a form about this work item, with what the local copy knows about them.
+    pub(super) fn field_place(&self, item: &WorkItem, cx: &App) -> Option<FieldPlace> {
+        let form = FormOf::of(item)?;
+        let known = Known {
+            copy: &self.copy,
+            board_area: &self.board_area,
+            me: self.me(),
+            questions: self.editing.questions.clone(),
+        };
+        Some(FieldPlace {
+            help: Rc::new(Help::read(known, &form, Rc::default(), cx)),
+            is_subtask: form.is_subtask(self.board_area.read(cx)),
+            space: form.space,
+            space_key: form.space_key,
+            item: Some(item.key.clone()),
+            in_panel: false,
+            estimate_of: None,
+        })
+    }
+
     pub(crate) fn is_service_space(&self, key: &str) -> bool {
         let space = self.spaces().iter().find(|it| it.json["key"] == *key);
         // One we don't know can be a service space.
@@ -442,22 +462,7 @@ impl MoveForm {
     fn place(&self, cx: &App) -> Option<FieldPlace> {
         let shell = self.shell.upgrade()?;
         let shell = shell.read(cx);
-        let form = FormOf::of(&shell.item(self.first())?)?;
-        let known = Known {
-            copy: &shell.copy,
-            board_area: &shell.board_area,
-            me: shell.me(),
-            questions: shell.editing.questions.clone(),
-        };
-        Some(FieldPlace {
-            help: Rc::new(Help::read(known, &form, Rc::default(), cx)),
-            is_subtask: form.is_subtask(shell.board_area.read(cx)),
-            space: form.space,
-            space_key: form.space_key,
-            item: Some(self.key.clone()),
-            in_panel: false,
-            estimate_of: None,
-        })
+        shell.field_place(&shell.item(self.first())?, cx)
     }
 
     /// What the work items have now. `None` when that isn't the same for all of them.

@@ -293,7 +293,7 @@ fn not_found_as_a_key() {
     let mut s = setup();
     let id = s.create(new_one("Something"));
     let site = SiteUrl::parse("example").unwrap();
-    assert!(search::read("new-12", &site) == search::Typed::Key("NEW-12".into()));
+    assert!(search::read("new-12", &site) == search::Typed::Key("NEW-12".into(), None));
     let index = Index::load(&s.syncer.store).unwrap();
     for typed in ["new-12", "new", &id.to_string()[..5]] {
         let hits = search::find(typed, &index, &s.syncer.store, 10).unwrap();

@@ -90,8 +90,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F045 | Link work items | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
 | F046 | Web links | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues/) |
 | F047 | Change child items and parent | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-the-child-work-item-table/) |
-| F048 | History | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-the-different-types-of-activity-on-an-issue/) |
-| F049 | Log time | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/log-time-on-an-issue/) |
+| F048 | History | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-the-different-types-of-activity-on-an-issue/) |
+| F049 | Log time | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/log-time-on-an-issue/) |
 | F050 | Watch and vote | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F051 | Share by email | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F052 | Clone | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/clone-an-issue/) |
@@ -110,13 +110,13 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F064 | Goals | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues-to-goals-in-the-issue-view/) |
 | F204 | Atlassian project field | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-the-atlassian-project-field-in-jira/) |
 | F065 | Synced blocks and block templates | 5 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-manage-synced-blocks/) |
-| F129 | Reply in a comment's thread | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F129 | Reply in a comment's thread | 2 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F130 | Reactions on comments | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F131 | Download all attachments | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |
 | F133 | Split a work item | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-work-item-and-a-subtask/) |
 | F134 | Rename an attachment | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/add-an-attachment-to-an-issue/) |
-| F135 | Edit and delete comments of others | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
-| F136 | Copy a link to a comment or work log entry | 2 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F135 | Edit and delete comments of others | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F136 | Copy a link to a comment or work log entry | 2 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F137 | List of archived work items | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/archive-an-issue/) |
 | F066 | Approvals | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/what-are-approvals/) |
 | F067 | Live editing with others | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/collaborate-in-real-time/) |

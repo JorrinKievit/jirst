@@ -52,7 +52,7 @@ impl Panel {
 
     pub(super) fn open_by_key(&mut self, key: &str, cx: &mut Context<Self>) {
         let url = browse_url(&self.session.credentials.site, key);
-        self.open_key(key.into(), url, cx);
+        self.open_key(key.into(), None, url, cx);
     }
 
     /// A work item in the details, by its summary.

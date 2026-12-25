@@ -24,12 +24,17 @@ use gpui_kit::{
 use jirst_core::{
     adf::{self, Block},
     ask::Threads,
-    edits::{Change, Edit, EditState},
+    edits::{Change, Edit, EditState, Person},
     model::Account,
+    search::Part,
 };
 use serde_json::Value;
 
-use super::{Content, Open, Panel, ROWS, more, part, time_of, time_text, when};
+use super::{
+    Content, Open, Panel,
+    activity::{Tab, about, line, time},
+    time_of, time_text,
+};
 use crate::{
     edit::comment::{About, Before, CommentEditor, CommentEvent, Purpose, confirm, unfinished},
     theme::ActiveRoles,
@@ -37,12 +42,24 @@ use crate::{
 };
 
 pub(super) const ORDER: &str = "app.comment_order";
+pub(super) const NO_THREADS: &str =
+    "Jira doesn't let other apps reply in a thread, so this will be a comment of its own.";
+
+/// Something that has to come into view.
+#[derive(Clone, PartialEq)]
+pub(super) enum Goal {
+    /// The field for a new comment, or the link that is in its place.
+    New,
+    /// The field to change a comment.
+    Changing(EntityId),
+    Part(Part),
+}
 
 pub(super) struct Comment {
     pub id: String,
     author_id: Option<String>,
     author: SharedString,
-    created: Option<DateTime<Utc>>,
+    pub created: Option<DateTime<Utc>>,
     /// When it is another moment.
     edited: Option<DateTime<Utc>>,
     /// The role or group that can see it, if not everyone can.
@@ -55,9 +72,9 @@ pub(super) struct Comment {
 }
 
 impl Open {
-    /// Brings a field for a comment into view.
-    fn show(&mut self, field: Option<EntityId>) {
-        self.shows = Some(field);
+    /// Brings something into view.
+    pub(super) fn show(&mut self, goal: Goal) {
+        self.shows = Some(goal);
         self.field_at.set(Bounds::default());
     }
 }
@@ -125,7 +142,7 @@ pub(super) fn refused(edits: Vec<Edit>, item: u64, me: &Account) -> Vec<Comment>
 }
 
 /// Whether this comment waits to be sent. The local copy gives it an id of its own.
-pub(super) fn is_pending(id: &str) -> bool {
+pub(crate) fn is_pending(id: &str) -> bool {
     id.starts_with("edit-")
 }
 
@@ -138,9 +155,9 @@ pub(super) enum Order {
 }
 
 impl Order {
-    const ALL: [Order; 3] = [Order::Recent, Order::Newest, Order::Oldest];
+    pub const ALL: [Order; 3] = [Order::Recent, Order::Newest, Order::Oldest];
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Order::Recent => "Recent activity",
             Order::Newest => "Newest first",
@@ -164,23 +181,25 @@ impl Order {
     }
 }
 
-/// The comments to draw.
+/// What to draw.
 #[derive(Debug, PartialEq)]
-pub(super) struct Shown {
+pub(super) struct Shown<T = usize> {
     /// Places in the list, and whether each is a reply to the one above it.
-    pub rows: Vec<(usize, bool)>,
+    pub rows: Vec<(T, bool)>,
     /// How many aren't in there.
-    left: usize,
+    pub left: usize,
 }
 
 /// At least `most` comments when there are as many, in this order. A comment always has all of its
-/// replies with it. One that Jira doesn't have yet is always there, because it can need someone.
+/// replies with it. One that Jira doesn't have yet is always there, because it can need someone,
+/// and so is `goal`, the one that a link goes to.
 // ponytail: a comment with hundreds of replies draws them all. Then count replies too.
 pub(super) fn shown(
     all: &[Comment],
     threads: Option<&Threads>,
     order: Order,
     most: usize,
+    goal: Option<&str>,
 ) -> Shown {
     let places: HashMap<&str, usize> = all
         .iter()
@@ -226,9 +245,12 @@ pub(super) fn shown(
     }
     let mut rows = Vec::new();
     for (first, replies) in found {
-        let is_new =
-            is_pending(&all[first].id) || replies.iter().any(|at| is_pending(&all[*at].id));
-        if rows.len() >= most && !is_new {
+        let has_to_show = |at: &usize| {
+            let id = &*all[*at].id;
+            is_pending(id) || goal == Some(id)
+        };
+        let has_to_show = has_to_show(&first) || replies.iter().any(has_to_show);
+        if rows.len() >= most && !has_to_show {
             continue;
         }
         rows.push((first, false));
@@ -236,6 +258,41 @@ pub(super) fn shown(
     }
     let left = all.len() - rows.len();
     Shown { rows, left }
+}
+
+#[derive(Clone, Copy)]
+enum Reply {
+    Here,
+    /// Jirst can't choose yet whether a customer sees it.
+    InBrowser,
+    No,
+}
+
+/// What someone can do with a comment.
+#[derive(Clone, Copy)]
+struct Can {
+    edit: bool,
+    delete: bool,
+    reply: Reply,
+}
+
+impl Can {
+    /// `can_write` is false where a comment goes to a customer.
+    fn of(comment: &Comment, is_mine: bool, can_write: bool, content: &Content) -> Can {
+        let may = &content.may;
+        // Jira doesn't have this one yet, so nobody has to allow it.
+        let is_ours = is_pending(&comment.id);
+        let can = |own, all| can_write && (is_ours || all || is_mine && own);
+        Can {
+            edit: can(may.edit_own_comments, may.edit_all_comments),
+            delete: can(may.delete_own_comments, may.delete_all_comments),
+            reply: match (may.comment, can_write) {
+                (false, _) => Reply::No,
+                (true, true) => Reply::Here,
+                (true, false) => Reply::InBrowser,
+            },
+        }
+    }
 }
 
 impl Panel {
@@ -247,65 +304,15 @@ impl Panel {
         cx.notify();
     }
 
-    pub(super) fn comments(
+    /// The field for a new comment, and what else someone was writing.
+    pub(super) fn write_part(
         &self,
         open: &Open,
         content: &Content,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let threads = self.threads.get(&open.view.id);
-        let shown = shown(&content.comments, threads, self.order, open.view.comments);
-        let names = self.board_area.read(cx).names();
-        let is_service = names.is_some_and(|it| it.is_service_space(&content.item.space_key));
+    ) -> Vec<AnyElement> {
         let can_write = !self.goes_to_a_customer(content, cx);
-        let now = Utc::now();
-        let rows = shown.rows.iter().map(|(at, is_reply)| {
-            let comment = &content.comments[*at];
-            let row = self.comment(open, comment, is_service, can_write, now, cx);
-            div().when(*is_reply, |row| row.pl_8()).child(row)
-        });
-        let rows: Vec<_> = rows.collect();
-        let label = match self.order {
-            Order::Oldest => "Show newer comments",
-            _ => "Show older comments",
-        };
-        let more = (shown.left > 0).then(|| {
-            let more = more("more-comments", label);
-            h_flex()
-                .pt_2()
-                .child(more.on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(open) = &mut this.open {
-                        open.view.comments += ROWS;
-                    }
-                    this.load(cx);
-                    cx.notify();
-                })))
-        });
-        let (panel, now) = (cx.weak_entity(), self.order);
-        let order = Button::new("comment-order")
-            .ghost()
-            .xsmall()
-            .accessibility_label(format!("Order of comments: {}", now.name()))
-            .child(now.name())
-            .child(Icon::new(IconName::ChevronDown).xsmall())
-            .dropdown_menu(move |menu, _, _| {
-                Order::ALL.into_iter().fold(menu, |menu, order| {
-                    let panel = panel.clone();
-                    let item = PopupMenuItem::new(order.name()).checked(order == now);
-                    menu.item(item.on_click(move |_, _, cx| {
-                        let _ = panel.update(cx, |panel, cx| panel.set_order(order, cx));
-                    }))
-                })
-            });
-        let order = (content.comments.len() > 1).then(|| order.into_any_element());
-        let no_replies = open.no_replies.map(|why| {
-            let line = div().id("no-replies").role(Role::Status).aria_label(why);
-            line.text_xs()
-                .text_color(cx.roles().text_muted)
-                .child(why)
-                .test_support()
-        });
-        let place = (open.shows == Some(None)).then(|| open.field_at.clone());
+        let place = (open.shows == Some(Goal::New)).then(|| open.field_at.clone());
         let field = match (&open.new_comment, can_write) {
             (Some(field), true) => field.clone().into_any_element(),
             // Jirst can't choose yet whether a customer sees it.
@@ -317,47 +324,51 @@ impl Panel {
                 link.test_support().into_any_element()
             }
         };
-        let field = div()
+        let replies_to = open.replies_to.as_ref().filter(|_| can_write);
+        let reply = replies_to.map(|id| {
+            let to = content.comments.iter().find(|it| it.id == *id);
+            let to = to.map(|it| line("replies-to", format!("Replying to {}", it.author), cx));
+            let link = Part::Comment(id.clone()).link(&self.url());
+            let link = Link::new("link").href(link).child("Reply in browser");
+            h_flex()
+                .flex_wrap()
+                .gap_x_2()
+                .text_xs()
+                .children(to)
+                .child(line("reply-note", NO_THREADS, cx))
+                .child(div().id("reply-in-browser").child(link).test_support())
+        });
+        let field = v_flex()
             .pt_1()
+            .gap_2()
             .when_some(place, |it, place| {
                 it.on_prepaint(move |bounds, _, _| place.set(bounds))
             })
-            .child(field);
+            .child(field)
+            .children(reply);
         // Nobody may lose what they wrote because someone else deleted the comment.
         let gone = open.changing.iter().filter(|it| {
             let before = it.read(cx).before();
             before.is_some_and(|it| it.is_gone)
         });
-        let gone: Vec<_> = gone.cloned().collect();
-        let comments = part("Comments", order, cx)
-            .child(field)
-            .children(gone.into_iter().map(|it| div().pt_2().child(it)))
-            .children(no_replies)
-            .when(!rows.is_empty(), |part| {
-                part.child(v_flex().pt_3().gap_4().children(rows))
-            })
-            .children(more);
-        Some(comments.into_any_element())
+        let gone = gone.map(|it| div().pt_2().child(it.clone()).into_any_element());
+        let gone: Vec<_> = gone.collect();
+        [field.into_any_element()].into_iter().chain(gone).collect()
     }
 
-    fn comment(
+    pub(super) fn comment(
         &self,
         open: &Open,
         comment: &Comment,
-        is_service: bool,
-        can_write: bool,
+        content: &Content,
         now: DateTime<Utc>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.roles().text_muted;
-        let time = comment.created.map(|at| {
-            let whole = time_text(at);
-            div()
-                .id("time")
-                .flex_shrink_0()
-                .child(when(at, now))
-                .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
-        });
+        let names = self.board_area.read(cx).names();
+        let is_service = names.is_some_and(|it| it.is_service_space(&content.item.space_key));
+        let can_write = !self.goes_to_a_customer(content, cx);
+        let time = comment.created.map(|at| time(at, now));
         let edited = comment.edited.map(|at| {
             let whole = format!("Edited {}", time_text(at));
             div()
@@ -368,17 +379,6 @@ impl Panel {
                 .child("Edited")
                 .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
         });
-        let about = |id: &'static str, icon: IconName, text: SharedString| {
-            h_flex()
-                .id(id)
-                .min_w_0()
-                .gap_1()
-                .role(Role::Note)
-                .aria_label(text.clone())
-                .test_support()
-                .child(Icon::new(icon).size_3().flex_shrink_0())
-                .child(name("who", text))
-        };
         let only_for = comment.only_for.as_ref().map(|who| {
             let text = format!("Only {who} can see this");
             about("only-for", IconName::Lock, text.into())
@@ -400,7 +400,7 @@ impl Panel {
             true => {
                 let state = self
                     .shell
-                    .update(cx, |shell, cx| shell.comment_state(&comment.id, cx));
+                    .update(cx, |shell, cx| shell.waiting_state(&comment.id, cx));
                 state.ok().flatten()
             }
             false => None,
@@ -416,23 +416,25 @@ impl Panel {
         };
         let is_mine = is_pending(&comment.id)
             || comment.author_id.as_ref() == Some(&self.session.account.account_id);
-        let has_acts = is_mine && can_write && field.is_none();
+        let can = Can::of(comment, is_mine, can_write, content);
+        let has_acts = field.is_none();
         let acts = match can_change {
-            true => has_acts.then(|| self.comment_acts(comment, cx)),
+            true => has_acts.then(|| self.comment_acts(comment, is_mine, can, cx)),
             // As high as the buttons, which come back when Jira has it.
             false => (has_acts && is_quiet).then(|| div().h_5().into_any_element()),
         };
         // A refused one is only sent again by "Try again".
-        let tick = (has_acts && can_change && (is_quiet || !is_pending(&comment.id))).then(|| {
-            let (id, from) = (comment.id.clone(), comment.raw.clone());
-            self.tick(&comment.raw, move |to| Change::EditComment {
-                id: id.clone(),
-                from: from.clone(),
-                to,
-            })
-        });
+        let tick = (has_acts && can.edit && can_change && (is_quiet || !is_pending(&comment.id)))
+            .then(|| {
+                let (id, from) = (comment.id.clone(), comment.raw.clone());
+                self.tick(&comment.raw, move |to| Change::EditComment {
+                    id: id.clone(),
+                    from: from.clone(),
+                    to,
+                })
+            });
         let id = SharedString::from(format!("comment-{}", comment.id));
-        h_flex()
+        let row = h_flex()
             .id(id.clone())
             .role(Role::Article)
             .aria_label(format!("Comment by {}", comment.author))
@@ -473,7 +475,7 @@ impl Panel {
                     )
                     .map(|it| match field {
                         Some(field) => {
-                            let is_shown = open.shows == Some(Some(field.entity_id()));
+                            let is_shown = open.shows == Some(Goal::Changing(field.entity_id()));
                             let place = is_shown.then(|| open.field_at.clone());
                             it.child(
                                 div()
@@ -490,12 +492,17 @@ impl Panel {
                     })
                     .children(state)
                     .children(acts),
-            )
-            .into_any_element()
+            );
+        self.mark_goal(open, Part::Comment(comment.id.clone()), row, cx)
     }
 
-    /// What someone can do with a comment of their own.
-    fn comment_acts(&self, comment: &Comment, cx: &mut Context<Self>) -> AnyElement {
+    fn comment_acts(
+        &self,
+        comment: &Comment,
+        is_mine: bool,
+        can: Can,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = &comment.id;
         let button = |key: &str, text: &'static str| {
             Button::new(SharedString::from(format!("{key}-comment-{id}")))
@@ -504,15 +511,65 @@ impl Panel {
                 .label(text)
                 .text_color(cx.roles().text_muted)
         };
+        let whose = match is_mine {
+            true => "your comment".into(),
+            false => format!("the comment by {}", comment.author),
+        };
+        let is_here = !is_pending(id);
+        let in_browser = Part::Comment(id.clone()).link(&self.url());
+        let reply = match can.reply {
+            _ if !is_here => None,
+            Reply::Here => {
+                let to = comment.author_id.clone().filter(|_| !is_mine);
+                let to = to.map(|id| Person {
+                    id,
+                    name: comment.author.to_string(),
+                    email: None,
+                });
+                let id = id.clone();
+                let reply = button("reply", "Reply")
+                    .accessibility_label(format!("Reply to {whose}"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.reply(id.clone(), to.clone(), window, cx);
+                    }));
+                Some(reply.into_any_element())
+            }
+            Reply::InBrowser => {
+                let link = Link::new("link").href(in_browser.clone());
+                let link = link.child("Reply in browser");
+                let id = SharedString::from(format!("reply-{id}-in-browser"));
+                let link = div().id(id).px_1().text_xs().child(link).test_support();
+                Some(link.into_any_element())
+            }
+            Reply::No => None,
+        };
+        let more = is_here.then(|| {
+            let (panel, part) = (cx.weak_entity(), Part::Comment(id.clone()));
+            Button::new(SharedString::from(format!("more-comment-{id}")))
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Ellipsis).text_color(cx.roles().text_muted))
+                .tooltip("More actions")
+                .accessibility_label(format!("More actions for {whose}"))
+                .dropdown_menu(move |menu, _, _| {
+                    let (panel, part, url) = (panel.clone(), part.clone(), in_browser.clone());
+                    let copy = PopupMenuItem::new("Copy link to comment");
+                    let react = PopupMenuItem::new("React in browser");
+                    menu.item(copy.on_click(move |_, _, cx| {
+                        let _ = panel.update(cx, |panel, cx| panel.copy_link(&part, cx));
+                    }))
+                    .item(react.on_click(move |_, _, cx| cx.open_url(&url)))
+                })
+        });
         let before = comment.before();
         let change = button("change", "Edit")
-            .accessibility_label("Edit your comment")
+            .accessibility_label(format!("Edit {whose}"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.change_comment(before.clone(), window, cx);
             }));
         let gone = (comment.id.clone(), comment.raw.clone());
         let delete = button("delete", "Delete")
-            .accessibility_label("Delete your comment")
+            .accessibility_label(format!("Delete {whose}"))
             .on_click(cx.listener(move |_, _, window, cx| {
                 let (panel, (id, from)) = (cx.weak_entity(), gone.clone());
                 let act = move |window: &mut Window, cx: &mut App| {
@@ -539,8 +596,10 @@ impl Panel {
             // The text of the first button lines up with the comment.
             .mx(px(-4.))
             .gap_1()
-            .child(change)
-            .child(delete)
+            .children(reply)
+            .children(can.edit.then_some(change))
+            .children(can.delete.then_some(delete))
+            .children(more)
             .into_any_element()
     }
 
@@ -646,16 +705,35 @@ impl Panel {
             return;
         };
         open.changing.push(field.clone());
-        open.show(Some(field.entity_id()));
+        open.show(Goal::Changing(field.entity_id()));
         field.update(cx, |field, cx| field.focus(window, cx));
         cx.notify();
     }
 
+    /// Starts a new comment that mentions the person. Jira's API can't put it in the thread.
+    fn reply(
+        &mut self,
+        id: String,
+        to: Option<Person>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.write_comment(window, cx);
+        let Some(open) = &mut self.open else { return };
+        open.replies_to = Some(id);
+        if let Some((field, to)) = open.new_comment.clone().zip(to) {
+            field.update(cx, |field, cx| field.mention(&to, window, cx));
+        }
+    }
+
     /// Puts the keyboard in the field for a new comment.
     pub fn write_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.looking().tab.has_comments() {
+            self.set_tab(Tab::Comments, cx);
+        }
         self.prepare_writing(window, cx);
         let Some(open) = &mut self.open else { return };
-        open.show(None);
+        open.show(Goal::New);
         match open.new_comment.clone() {
             Some(field) => field.update(cx, |field, cx| field.focus(window, cx)),
             // The link to the browser is there.
@@ -664,7 +742,7 @@ impl Panel {
         cx.notify();
     }
 
-    /// Scrolls to the field that someone went to with its buttons, once it is clear where that is.
+    /// Scrolls to what has to come into view, once it is clear where that is.
     pub(super) fn show_field(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
         let (field, view) = (open.field_at.get(), open.scroll.bounds());
@@ -735,7 +813,7 @@ impl Panel {
         let Some(open) = &mut self.open else { return };
         let is_new = open.new_comment.as_ref() == Some(field);
         if *event == CommentEvent::Opened && is_new {
-            open.show(None);
+            open.show(Goal::New);
             return cx.notify();
         }
         if !matches!(event, CommentEvent::Saved | CommentEvent::Left) {
@@ -752,6 +830,9 @@ impl Panel {
             return;
         }
         open.changing.retain(|it| it != field);
+        if is_new && field.read(cx).body(cx).is_none() {
+            open.replies_to = None;
+        }
         if is_new && *event == CommentEvent::Saved && self.order == Order::Oldest {
             // It is the last one, and stays in view when Jira has it.
             let count = open.content.as_ref().map_or(0, |it| it.comments.len());
@@ -786,7 +867,7 @@ mod tests {
 
     /// The ids in order, with a `>` in front of replies.
     fn rows(all: &[Comment], threads: Option<&Threads>, order: Order, most: usize) -> Vec<String> {
-        let shown = shown(all, threads, order, most);
+        let shown = shown(all, threads, order, most, None);
         let row = |(at, is_reply): (usize, bool)| match is_reply {
             true => format!(">{}", all[at].id),
             false => all[at].id.clone(),
@@ -811,8 +892,11 @@ mod tests {
     fn a_thread_stays_together() {
         let all = comments(5);
         let threads = threads(&[("5", "1"), ("4", "1")]);
-        let shown = shown(&all, Some(&threads), Order::Recent, 2);
-        assert_eq!((shown.rows.len(), shown.left), (3, 2));
+        let few = shown(&all, Some(&threads), Order::Recent, 2, None);
+        assert_eq!((few.rows.len(), few.left), (3, 2));
+        // Unless a link goes there.
+        let with_goal = shown(&all, Some(&threads), Order::Recent, 2, Some("2"));
+        assert_eq!((with_goal.rows.len(), with_goal.left), (4, 1));
     }
 
     #[test]

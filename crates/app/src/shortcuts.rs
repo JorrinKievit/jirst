@@ -37,6 +37,7 @@ actions!(
         EditDescription,
         EditLabels,
         Comment,
+        LogTime,
         CardMenu,
         MoveToTop,
         MoveToBottom,
@@ -277,6 +278,13 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Main,
             keys: &["m"],
             action: || Box::new(Comment),
+        },
+        Shortcut {
+            name: "Log time",
+            group: Board,
+            place: Place::Main,
+            keys: &["q"],
+            action: || Box::new(LogTime),
         },
         Shortcut {
             name: "Edit description",

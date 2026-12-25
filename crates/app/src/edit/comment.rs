@@ -20,16 +20,17 @@ use gpui_kit::{
     prelude::*,
 };
 use jirst_core::{
-    adf,
+    adf::{self, Inline},
     api::ApiError,
     ask::{Among, Questions},
-    edits::{Change, Edit, EditError, EditState, Person},
+    editor::Act,
+    edits::{Change, Edit, EditError, EditState, Person, entry_words},
     model::WorkItem,
     store::Draft,
 };
 use serde_json::{Value, json};
 
-use super::pending::{Act, acts, is_failing, state_text, trouble};
+use super::pending::{self, acts, is_failing, state_text, trouble};
 use crate::{
     board::BoardArea,
     editor::{self, Mentionable, RichText, RichTextEvent},
@@ -61,7 +62,6 @@ pub struct About {
 #[derive(Clone)]
 pub enum Purpose {
     New,
-    /// One of your own.
     Change(Before),
     /// Goes with a move. The form sends it, and keeps no draft.
     Move {
@@ -282,7 +282,7 @@ impl CommentEditor {
         let is_open = !matches!(purpose, Purpose::New) || draft.is_some();
         let name = match &purpose {
             Purpose::New => "Add a comment",
-            Purpose::Change(_) => "Change your comment",
+            Purpose::Change(_) => "Change the comment",
             Purpose::Move { .. } => "Comment",
             Purpose::Description { .. } => "Description",
         };
@@ -446,6 +446,21 @@ impl CommentEditor {
         self.set_open(true, cx);
         self.text
             .update(cx, |text, cx| text.go_on_writing(window, cx));
+    }
+
+    /// Goes on writing, with a mention of this person.
+    pub fn mention(&mut self, person: &Person, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus(window, cx);
+        let mention = Inline::Mention {
+            id: person.id.clone(),
+            name: format!("@{}", person.name),
+        };
+        self.text.update(cx, |text, cx| {
+            if !text.is_empty() {
+                text.act(Act::Type(" ".into()), window, cx);
+            }
+            text.act(Act::Insert(mention), window, cx);
+        });
     }
 
     /// Makes room for more than one line, and shows the buttons.
@@ -788,16 +803,17 @@ impl Shell {
         Ok(())
     }
 
-    /// The edit behind a comment that Jira doesn't have yet, by the id that the local copy gave it.
-    fn new_comment(&self, id: &str) -> Option<&Edit> {
+    /// The edit behind a comment or logged time that Jira doesn't have yet, by the id that the
+    /// local copy gave it.
+    fn waiting_edit(&self, id: &str) -> Option<&Edit> {
         let id: i64 = id.strip_prefix("edit-")?.parse().ok()?;
         self.editing.edits.iter().find(|it| it.id == id)
     }
 
-    /// How it is going with a comment that Jira doesn't have yet, with what someone can do when it
+    /// How it is going with a comment or logged time that Jira doesn't have yet, with what someone can do when it
     /// doesn't go by itself.
-    pub(crate) fn comment_state(&self, id: &str, cx: &mut Context<Self>) -> Option<CommentState> {
-        let edit = self.new_comment(id)?;
+    pub(crate) fn waiting_state(&self, id: &str, cx: &mut Context<Self>) -> Option<CommentState> {
+        let edit = self.waiting_edit(id)?;
         let now = Utc::now();
         let needs_you = trouble(edit).is_some();
         let text = match state_text(edit, &self.status, now) {
@@ -821,6 +837,7 @@ impl Shell {
         // There can be more of these on the screen.
         let start: String = match &edit.change {
             Change::AddComment { body } => adf::plain(body).chars().take(40).collect(),
+            Change::LogTime(entry) => entry_words(&entry.json()),
             _ => String::new(),
         };
         let button = |key: &str, text: &'static str| {
@@ -829,11 +846,11 @@ impl Shell {
                 .label(text)
                 .accessibility_label(format!("{text}: {start}"))
         };
-        let copy = needs_you.then(|| {
-            let body = match &edit.change {
-                Change::AddComment { body } => body.clone(),
-                _ => Value::Null,
-            };
+        let body = match &edit.change {
+            Change::AddComment { body } if needs_you => Some(body.clone()),
+            _ => None,
+        };
+        let copy = body.map(|body| {
             button("copy", "Copy text").on_click(move |_, _, cx| {
                 let text = adf::to_markdown(&body).unwrap_or_else(|| adf::plain(&body));
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -843,10 +860,10 @@ impl Shell {
             .into_iter()
             .map(|act| {
                 let (key, text) = match act {
-                    Act::Retry(text) => ("retry", text),
-                    Act::Discard(text) => ("discard", text),
-                    Act::FillIn => ("fill-in", "Fill in"),
-                    Act::Change => ("change", "Change"),
+                    pending::Act::Retry(text) => ("retry", text),
+                    pending::Act::Discard(text) => ("discard", text),
+                    pending::Act::FillIn => ("fill-in", "Fill in"),
+                    pending::Act::Change => ("change", "Change"),
                 };
                 button(key, text).on_click(cx.listener(move |this, _, window, cx| {
                     this.act_on(edit_id, act, window, cx);

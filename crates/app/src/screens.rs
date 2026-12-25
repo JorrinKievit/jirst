@@ -10,7 +10,7 @@ mod tests;
 use std::mem::discriminant;
 
 use gpui_kit::{
-    AnyElement, AnyView, App, Context, IntoElement, ScrollHandle, SharedString, Window,
+    AnyElement, AnyView, App, Context, Hsla, IntoElement, ScrollHandle, SharedString, Window,
     assets::IconName,
     base::{self, TestSupportExt},
     component::{
@@ -472,16 +472,27 @@ impl Shell {
             });
         };
         let on = self.screens.on();
-        Some(tab_row(names, on, open, &self.screens.scroll, cx))
+        Some(tab_row(
+            "Screens",
+            names,
+            on,
+            open,
+            &self.screens.scroll,
+            cx.roles().page,
+            cx,
+        ))
     }
 }
 
-/// A row of tabs. It is one tab stop: the arrow keys go along it, and Enter opens one.
+/// A row of tabs, with what they are about. It is one tab stop: the arrow keys go along it, and Enter opens one.
 pub fn tab_row(
+    label: &'static str,
     names: impl Iterator<Item = &'static str>,
     on: Option<usize>,
     open: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
     scroll: &ScrollHandle,
+    // What the row lies on.
+    surface: Hsla,
     cx: &App,
 ) -> AnyElement {
     let roles = cx.roles();
@@ -516,12 +527,12 @@ pub fn tab_row(
                     .active(|tab| tab.bg(roles.pressed))
             })
             // The shadow fills what is see-through, so it needs a background.
-            .focus_visible(|tab| tab.bg(roles.page).shadow(vec![ring(roles.accent_text, 2.)]))
+            .focus_visible(|tab| tab.bg(surface).shadow(vec![ring(roles.accent_text, 2.)]))
             .child(name)
             .when(is_on, |tab| tab.child(line.bg(roles.accent_text)))
     });
     let row = base::Tabs::new("tabs")
-        .aria_label("Screens")
+        .aria_label(label)
         .flex()
         .gap_1()
         // Room for the ring, which would be cut off.

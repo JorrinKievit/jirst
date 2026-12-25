@@ -69,11 +69,17 @@ const PAUSE: Duration = Duration::from_millis(500);
 /// How many characters of a summary a message or the bar has.
 const SHORT: usize = 60;
 
-actions!(create, [Send]);
+actions!(
+    create,
+    [
+        /// Saves a form, from any of its fields.
+        Send
+    ]
+);
 
 pub fn init(cx: &mut App) {
-    let context = Some("CreateForm");
-    cx.bind_keys([KeyBinding::new("ctrl-enter", Send, context)]);
+    let bind = |form| KeyBinding::new("ctrl-enter", Send, Some(form));
+    cx.bind_keys(["CreateForm", "LogTime"].map(bind));
 }
 
 pub(crate) fn last_type(space: &str) -> String {

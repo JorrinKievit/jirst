@@ -144,7 +144,7 @@ impl ItemPicker {
     /// The text to search for, and the key when it is one.
     fn typed(&self) -> (String, Option<String>) {
         match search::read(&self.query, &self.site) {
-            Typed::Key(key) => (key.clone(), Some(key)),
+            Typed::Key(key, _) => (key.clone(), Some(key)),
             _ => (self.query.trim().into(), None),
         }
     }

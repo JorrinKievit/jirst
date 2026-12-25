@@ -1313,7 +1313,18 @@ fn change_unsent(saving: &Transaction, id: i64, change: Change) -> Result<Option
     let mut edit = edit.ok_or(EditError::BeingSent)?;
     let new = match change {
         Change::EditComment { to, .. } => Change::AddComment { body: to },
-        Change::EditTime { to, .. } => Change::LogTime(to),
+        Change::EditTime { mut to, .. } => {
+            if let (Change::LogTime(old), super::Left::Auto) = (&edit.change, to.left) {
+                // What someone chose for the time that is left stays, and moves along with the rest.
+                to.left = match old.left {
+                    super::Left::Set(left) => {
+                        super::Left::Set((left + old.seconds - to.seconds).max(0))
+                    }
+                    other => other,
+                };
+            }
+            Change::LogTime(to)
+        }
         Change::WebLink { url, title, .. } => Change::WebLink {
             id: None,
             url,

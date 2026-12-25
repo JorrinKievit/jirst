@@ -23,6 +23,7 @@ icon_assets!(
         ChevronsUp,
         ChevronsUpDown,
         CircleX,
+        Clock,
         Code,
         Columns2,
         CornerDownRight,

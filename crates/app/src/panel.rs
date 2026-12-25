@@ -11,6 +11,7 @@ mod description;
 mod development;
 mod editing;
 mod fields;
+mod history;
 pub(crate) mod links;
 pub mod menu;
 mod parent;
@@ -25,6 +26,10 @@ mod tests;
 mod top;
 mod viewer;
 mod web_links;
+mod worklog;
+
+pub(crate) use activity::Tab;
+pub(crate) use comments::is_pending;
 
 use std::{
     cell::{Cell, RefCell},
@@ -36,9 +41,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use chrono::{DateTime, Local, NaiveDate, TimeDelta, Utc};
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, FontWeight,
+    AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
     IntoElement, KeyDownEvent, Keystroke, Pixels, Point, Render, Role, ScrollHandle, SharedString,
     Subscription, Task, WeakEntity, Window,
     assets::IconName,
@@ -60,11 +65,12 @@ use jirst_core::{
     api::ApiError,
     ask::{Questions, Threads},
     details,
+    duration::WorkTime,
     edits::{Person, WebLink, open_sprint},
     facts, files,
     forms::May,
     model::{RefKind, Reference, WorkItem},
-    search::{self, Typed},
+    search::{self, Part, Typed},
     session::Session,
     store::{StoreError, Viewed},
     sync::SyncEvent,
@@ -78,7 +84,9 @@ use crate::{
     },
     edit::{
         comment::{CommentEditor, unfinished_description},
-        levels, me,
+        levels,
+        log_time::tracks_time,
+        me,
     },
     fields::Help,
     shell::{LocalCopy, Shell, ago},
@@ -88,13 +96,15 @@ use crate::{
 };
 use attachments::{Attachment, Transfer};
 use children::Adding;
-use comments::{Comment, Order};
+use comments::{Comment, Goal, Order};
 use fields::Field;
+use history::{Asked, History};
 use links::Linked;
 use pictures::{Pictures, Unnamed};
 use pins::{Dragged, Pins};
 use rich_text::{Around, RichText};
 use tables::{Over, Tables};
+use worklog::Entry;
 
 const WIDTH: &str = "app.panel_width";
 const FULL: &str = "app.panel_full";
@@ -124,6 +134,8 @@ struct View {
     scroll: Point<Pixels>,
     attachments: usize,
     comments: usize,
+    /// On the other tabs of the activity.
+    activity: usize,
 }
 
 impl View {
@@ -133,6 +145,7 @@ impl View {
             scroll: Point::default(),
             attachments: ROWS,
             comments: ROWS,
+            activity: ROWS,
         }
     }
 }
@@ -152,8 +165,14 @@ struct Content {
     pins: Pins,
     attachments: Vec<Attachment>,
     comments: Vec<Comment>,
+    entries: Vec<Entry>,
+    created: Option<DateTime<Utc>>,
+    /// Whether people can log time on it.
+    tracks_time: bool,
+    time: WorkTime,
     links: Vec<Linked>,
     web_links: Vec<WebLink>,
+    /// Until sync knows, that is everything someone can do with what is theirs.
     may: May,
     /// How high its work type is: an epic is 1 and a sub-task -1.
     level: i64,
@@ -206,14 +225,28 @@ struct Open {
     new_comment: Option<Entity<CommentEditor>>,
     /// The comments that someone is changing.
     changing: Vec<Entity<CommentEditor>>,
-    /// Someone went to a field for a comment, so it has to come into view. `None` is the one for a
-    /// new comment, or the link that is in its place.
-    shows: Option<Option<EntityId>>,
+    /// Someone went there, so it has to come into view.
+    shows: Option<Goal>,
+    /// The tab of the activity that a link goes to, instead of the one someone chose.
+    tab: Option<Tab>,
+    /// Someone went to another tab, so the activity stays at least as high as the panel. With
+    /// less on that tab, the tabs would move away from the pointer.
+    keeps_room: bool,
+    /// A little earlier than when it opened, because the clock of Jira can be behind.
+    since: DateTime<Utc>,
+    /// The comment or entry of the link that someone opened.
+    goal: Option<Part>,
+    /// The comment that someone replies to.
+    replies_to: Option<String>,
+    history: Option<History>,
+    asked_history: Asked,
+    /// The long changes in the history that show all of their text.
+    unfolded: HashSet<usize>,
     /// While someone writes the description.
     description: Option<description::Writing>,
     /// Someone wrote a description and didn't save it.
     has_draft: bool,
-    /// Where the field that comes into view is.
+    /// Where what comes into view is.
     field_at: Rc<Cell<Bounds<Pixels>>>,
     _viewing: Task<()>,
 }
@@ -278,6 +311,10 @@ pub struct Panel {
     /// What Jira said about which comment is a reply, per work item.
     threads: HashMap<u64, Threads>,
     order: Order,
+    /// Of the activity.
+    tab: Tab,
+    is_oldest_first: bool,
+    tabs_scroll: ScrollHandle,
     /// Per attachment.
     transfers: HashMap<String, Transfer>,
     width: Pixels,
@@ -312,6 +349,8 @@ impl Panel {
         let width = px(width.unwrap_or(400.)).clamp(NARROWEST, WIDEST);
         let is_full = setting(FULL).as_deref() == Some("true");
         let order = Order::read(setting(comments::ORDER));
+        let tab = Tab::read(setting(activity::TAB));
+        let is_oldest_first = setting(activity::OLDEST_FIRST).as_deref() == Some("true");
         let following = cx.observe(&board_area, |this, area, cx| {
             let Some(id) = this.item() else { return };
             // Its cards and the list of sprints can come later than the work item.
@@ -349,6 +388,9 @@ impl Panel {
             before: Vec::new(),
             threads: HashMap::new(),
             order,
+            tab,
+            is_oldest_first,
+            tabs_scroll: ScrollHandle::new(),
             transfers: HashMap::new(),
             width,
             is_full,
@@ -501,6 +543,14 @@ impl Panel {
             has_draft,
             field_at: Rc::default(),
             shows: None,
+            goal: None,
+            tab: None,
+            keeps_room: false,
+            since: Utc::now() - TimeDelta::minutes(1),
+            replies_to: None,
+            history: None,
+            asked_history: Asked::Not,
+            unfolded: HashSet::new(),
             _viewing: viewing,
         });
         self.read_threads();
@@ -527,6 +577,7 @@ impl Panel {
         self.finish_hidden(cx);
         self.follow_comments(cx);
         self.load(cx);
+        self.ask_history(cx);
         self.ask_form(cx);
         self.ask_estimate(cx);
         self.ask_web_links(cx);
@@ -547,6 +598,8 @@ impl Panel {
         };
         let comments = item.fields.pointer_mut("/comment/comments");
         let comments = comments.map(Value::take).unwrap_or_default();
+        let entries = item.fields.pointer_mut("/worklog/worklogs");
+        let entries = entries.map(Value::take).unwrap_or_default();
         if self.fields.is_none() {
             self.fields = Some(store.references(RefKind::Field)?);
         }
@@ -554,7 +607,13 @@ impl Panel {
         let form = self.form_of(store, &item);
         let place = self.place(&item, None, Help::for_texts(&self.copy), cx);
         let may = place.as_ref().and_then(|it| store.may(&it.space).ok()?);
-        let may = may.unwrap_or_else(May::everything);
+        let may = may.unwrap_or_else(|| May {
+            edit_all_comments: false,
+            delete_all_comments: false,
+            edit_all_entries: false,
+            delete_all_entries: false,
+            ..May::everything()
+        });
         let heard = self.open.as_ref().and_then(|open| open.heard_web.as_ref());
         let web_links = match heard {
             Some(all) => store.web_links_in(id, all)?,
@@ -592,8 +651,10 @@ impl Panel {
             names: board_area.names(),
         };
         let mut comments = comments::read(comments);
-        let refused = comments::refused(store.edits()?, id, &self.session.account);
-        comments.extend(refused);
+        let edits = store.edits()?;
+        let mut entries = worklog::read(entries);
+        entries.extend(worklog::refused(&edits, id, &self.session.account));
+        comments.extend(comments::refused(edits, id, &self.session.account));
         Ok(Some(Content {
             form_at: form.as_ref().map(|form| form.at),
             description: adf::read(&item.fields["description"]).into(),
@@ -606,6 +667,10 @@ impl Panel {
                 .and_then(|names| open_sprint(&item, names)),
             attachments: attachments::read(&item.fields["attachment"]),
             comments,
+            entries,
+            created: time_of(&item.fields["created"]),
+            tracks_time: tracks_time(store, &item),
+            time: store.work_time()?,
             links: links::read(&item.fields["issuelinks"]),
             web_links,
             may,
@@ -649,8 +714,11 @@ impl Panel {
                     self.read(cx);
                 }
             }
-            SyncEvent::Synced { .. } if open.is_incomplete => {
+            SyncEvent::Synced { .. }
+                if open.is_incomplete || matches!(open.asked_history, Asked::Failed(_, true)) =>
+            {
                 self.load(cx);
+                self.ask_history(cx);
                 self.ask_form(cx);
                 self.ask_web_links(cx);
             }
@@ -767,21 +835,28 @@ impl Panel {
             rich_text::Open::Browser => cx.open_url(&self.url()),
             rich_text::Open::Media(media) => self.open_media(media, window, cx),
             rich_text::Open::Link(url) => match search::read(url, &self.session.credentials.site) {
-                Typed::Key(key) => self.open_key(key, url.clone(), cx),
+                Typed::Key(key, part) => self.open_key(key, part, url.clone(), cx),
                 _ => cx.open_url(url),
             },
         }
     }
 
     /// Opens the work item with this key here, or its page when it isn't in the local copy.
-    fn open_key(&mut self, key: String, url: SharedString, cx: &mut Context<Self>) {
+    /// `part` is the comment or entry that a link goes to.
+    fn open_key(
+        &mut self,
+        key: String,
+        part: Option<Part>,
+        url: SharedString,
+        cx: &mut Context<Self>,
+    ) {
         let here = |panel: &Self| {
             let copy = panel.copy.store.borrow();
             let item = copy.as_ref()?.work_item(&key).ok()?;
             item.map(|item| item.id)
         };
         if let Some(id) = here(self) {
-            return self.go_to(id, cx);
+            return self.go_to_both(id, part, cx);
         }
         // It can be the key it had before it moved to another space.
         let asking = self.ask(move |questions| questions.find_key(&key), cx);
@@ -796,7 +871,7 @@ impl Panel {
                 let found = found.filter(has);
                 drop(copy);
                 match found {
-                    Some(id) => this.go_to(id, cx),
+                    Some(id) => this.go_to_both(id, part, cx),
                     None => cx.open_url(&url),
                 }
             });
@@ -805,6 +880,25 @@ impl Panel {
         if let Some(open) = &mut self.open {
             open.going = Some(looking);
         }
+    }
+
+    fn go_to_both(&mut self, id: u64, part: Option<Part>, cx: &mut Context<Self>) {
+        self.go_to(id, cx);
+        if let Some(part) = part {
+            self.go_to_part(part, cx);
+        }
+    }
+
+    /// Puts the link to a comment or an entry on the clipboard.
+    fn copy_link(&self, part: &Part, cx: &mut Context<Self>) {
+        let link = part.link(&self.url());
+        let said = match part {
+            Part::Comment(_) => "Copied the link to the comment",
+            Part::Entry(_) => "Copied the link to the logged time",
+        };
+        let _ = self
+            .shell
+            .update(cx, |shell, cx| shell.copy_text(link, said.into(), cx));
     }
 
     /// Asks Jira something, away from the screen.
@@ -880,7 +974,9 @@ impl Panel {
             self.choice("status", label, &self.status_at, choose, lozenge)
         });
         let (id, shell) = (open.view.id, self.shell.clone());
-        let troubles = shell.update(cx, |shell, cx| shell.troubles(id, cx));
+        let tab = self.looking().tab;
+        let lists = (tab.has_comments(), tab.has_entries() && content.tracks_time);
+        let troubles = shell.update(cx, |shell, cx| shell.troubles(id, lists, cx));
         let not_there = shell.update(cx, |shell, cx| shell.not_in_jira_line(id, cx));
         let head = v_flex()
             .gap_2()
@@ -975,7 +1071,7 @@ pub(crate) fn day_text(date: NaiveDate) -> String {
 }
 
 /// To the minute, in the time of this computer.
-fn time_text(at: DateTime<Utc>) -> String {
+pub(crate) fn time_text(at: DateTime<Utc>) -> String {
     let at = at.with_timezone(&Local);
     at.format("%-d %b %Y, %H:%M").to_string()
 }

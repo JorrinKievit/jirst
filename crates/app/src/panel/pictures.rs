@@ -16,7 +16,13 @@ use jirst_core::{
     session::Session,
 };
 
-use super::{Panel, REST, attachments::Attachment, comments, rich_text::Picture};
+use super::{
+    Panel, REST,
+    activity::{self, Moment},
+    attachments::Attachment,
+    comments,
+    rich_text::Picture,
+};
 use crate::shell::Reader;
 
 /// How many are fetched at the same time.
@@ -158,12 +164,20 @@ impl Panel {
 
     /// Gets what the open work item shows and what isn't here yet.
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
+        let choice = self.looking();
         let Some(open) = &mut self.open else { return };
         open.is_incomplete = false;
         let Some(content) = &open.content else { return };
         let threads = self.threads.get(&open.view.id);
-        let shown = comments::shown(&content.comments, threads, self.order, open.view.comments);
-        let shown = shown.rows.into_iter().map(|(at, _)| &content.comments[at]);
+        let rows = activity::rows(choice, threads, open, content).rows;
+        let shown = rows.iter().filter_map(|(moment, _)| match moment {
+            Moment::Comment(at) => Some(&content.comments[*at]),
+            _ => None,
+        });
+        let entries = rows.iter().filter_map(|(moment, _)| match moment {
+            Moment::Entry(at) => Some(content.entries[*at].note()),
+            _ => None,
+        });
         // Jira tells about the pictures in these. In a field, only their name can.
         let description = [(None, &content.description)].into_iter();
         let texts = description.chain(shown.map(|it| (Some(it.id.clone()), it.body())));
@@ -195,7 +209,8 @@ impl Panel {
                 unnamed.push(Unnamed { comment, media });
             }
         }
-        for blocks in content.fields.iter().filter_map(|field| field.blocks()) {
+        let fields = content.fields.iter().filter_map(|field| field.blocks());
+        for blocks in fields.chain(entries) {
             for id in find(&mut pictures, blocks).into_iter().flatten() {
                 let unknown = Err(UNKNOWN.into());
                 pictures.attachments.entry(id).or_insert(unknown);

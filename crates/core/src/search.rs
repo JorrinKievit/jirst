@@ -24,12 +24,40 @@ use crate::{
 #[derive(Clone, PartialEq, Eq)]
 pub enum Typed {
     /// The key of a work item. It can also be a word such as "covid-19", so search for it too.
-    Key(String),
+    /// A link can point at a part of it.
+    Key(String, Option<Part>),
     /// The id of a board.
     Board(String),
     /// A link to somewhere else, to open in the browser.
     OtherSite(String),
     Words(String),
+}
+
+type NewPart = fn(String) -> Part;
+
+/// A part of a work item with a link of its own, by its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    Comment(String),
+    /// Of the work log.
+    Entry(String),
+}
+
+impl Part {
+    /// What Jira calls them in a link.
+    const NAMES: [(&str, NewPart); 2] = [
+        ("focusedCommentId", Part::Comment),
+        ("focusedWorklogId", Part::Entry),
+    ];
+
+    /// The link to this part, from the one to its work item.
+    pub fn link(&self, item: &str) -> String {
+        let (name, id) = match self {
+            Part::Comment(id) => (Part::NAMES[0].0, id),
+            Part::Entry(id) => (Part::NAMES[1].0, id),
+        };
+        format!("{item}?{name}={id}")
+    }
 }
 
 /// The field with the last of the words, in the order that [`find`] gives them.
@@ -52,7 +80,7 @@ pub fn read(text: &str, site: &SiteUrl) -> Typed {
     let text = text.trim();
     let words = || Typed::Words(text.into());
     if let Some(key) = as_key(text) {
-        return Typed::Key(key);
+        return Typed::Key(key, None);
     }
     if text.contains(char::is_whitespace) {
         return words();
@@ -86,7 +114,12 @@ pub fn read(text: &str, site: &SiteUrl) -> Typed {
     }
     let selected = value("selectedIssue").and_then(as_key);
     if let Some(key) = selected.or_else(|| path.iter().rev().find_map(|part| as_key(part))) {
-        return Typed::Key(key);
+        let mut parts = Part::NAMES.into_iter();
+        let part = parts.find_map(|(name, part)| {
+            let id = value(name).filter(|id| is_number(id))?;
+            Some(part(id.into()))
+        });
+        return Typed::Key(key, part);
     }
     let after_boards = path.iter().skip_while(|part| **part != "boards").nth(1);
     match after_boards.copied().or_else(|| value("rapidView")) {
@@ -489,7 +522,7 @@ mod tests {
     fn reads_what_people_paste() {
         let site = SiteUrl::parse("example").unwrap();
         let ours = "https://example.atlassian.net";
-        let key = |text: &str| Typed::Key(text.into());
+        let key = |text: &str| Typed::Key(text.into(), None);
         let board = |id: &str| Typed::Board(id.into());
         let other = |link: &str| Typed::OtherSite(link.into());
         let words = |text: &str| Typed::Words(text.into());
@@ -500,7 +533,11 @@ mod tests {
             (&format!("{ours}/browse/ab-12/"), key("AB-12")),
             (
                 &format!("{ours}/browse/AB-12?focusedCommentId=1#comment-1"),
-                key("AB-12"),
+                Typed::Key("AB-12".into(), Some(Part::Comment("1".into()))),
+            ),
+            (
+                &Part::Entry("7".into()).link(&format!("{ours}/browse/AB-12")),
+                Typed::Key("AB-12".into(), Some(Part::Entry("7".into()))),
             ),
             ("HTTP://EXAMPLE.atlassian.net/browse/AB-12", key("AB-12")),
             ("example.atlassian.net/browse/AB-12", key("AB-12")),

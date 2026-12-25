@@ -39,7 +39,7 @@ use jirst_core::{
     facts::Index,
     jql::parse,
     query::{for_jira, run},
-    search::{self, FoundIn, Typed, around, fit},
+    search::{self, FoundIn, Part, Typed, around, fit},
     site::SiteUrl,
     store::Viewed,
 };
@@ -687,7 +687,7 @@ impl Palette {
         let mut lines = Vec::new();
         let mut words = text;
         match search::read(text, &self.site) {
-            Typed::Key(key) => {
+            Typed::Key(key, _) => {
                 let is_typed = text.eq_ignore_ascii_case(&key);
                 match index
                     .by_key(&key)
@@ -802,7 +802,7 @@ impl Palette {
     /// Asks Jira about a key that isn't here. Another text stops the question.
     fn look_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = match (&self.page, search::read(self.text().0, &self.site)) {
-            (Page::Everything | Page::Only(Kind::Items), Typed::Key(key)) => Some(key),
+            (Page::Everything | Page::Only(Kind::Items), Typed::Key(key, _)) => Some(key),
             _ => None,
         };
         let index = self.board_area.read(cx).index();
@@ -1061,12 +1061,26 @@ impl Palette {
         });
     }
 
+    /// The comment or entry that a pasted link goes to.
+    fn part(&self) -> Option<Part> {
+        match search::read(self.text().0, &self.site) {
+            Typed::Key(_, part) => part,
+            _ => None,
+        }
+    }
+
     fn open(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let part = self.part();
         self.close_and(window, cx, |shell, window, cx| {
             let Some(key) = shell.item(id).map(|item| item.key) else {
                 return;
             };
             shell.open_edited(id, &key, window, cx);
+            if let Some(part) = part {
+                shell
+                    .panel
+                    .update(cx, |panel, cx| panel.go_to_part(part, cx));
+            }
             // Someone who looked for it wants to read it.
             shell.panel.read(cx).focus.clone().focus(window, cx);
         });
@@ -1088,7 +1102,11 @@ impl Palette {
                     // It stays here, so the arrow keys go on from where they are.
                     self.select = None;
                 }
-                _ => self.browse(&browse_url(&self.site, &key), window, cx),
+                _ => {
+                    let url = browse_url(&self.site, &key);
+                    let url = self.part().map_or(url.to_string(), |it| it.link(&url));
+                    self.browse(&url, window, cx);
+                }
             },
             Row::Board(id) => {
                 self.close_and(window, cx, |shell, window, cx| {

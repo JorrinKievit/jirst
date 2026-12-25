@@ -597,7 +597,16 @@ impl Gallery {
                 cx.notify();
             });
         };
-        let tabs = tab_row(names, Some(self.tab), open, &self.tab_scroll, cx);
+        let page = cx.roles().page;
+        let tabs = tab_row(
+            "Screens",
+            names,
+            Some(self.tab),
+            open,
+            &self.tab_scroll,
+            page,
+            cx,
+        );
         let notify = Button::new("notify")
             .label("Show an error")
             .on_click(|_, window, cx| {

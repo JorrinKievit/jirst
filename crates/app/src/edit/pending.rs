@@ -476,10 +476,19 @@ impl Shell {
     }
 
     /// The edits of a work item that someone has to look at, for the panel.
-    pub(crate) fn troubles(&self, item: u64, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn troubles(
+        &self,
+        item: u64,
+        (has_comments, has_entries): (bool, bool),
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let edits = self.editing.edits.iter();
-        // A new comment says it in the list of comments.
-        let is_here = |edit: &&Edit| !matches!(edit.change, Change::AddComment { .. });
+        // New comments and logged time say it themselves, where they show.
+        let is_here = |edit: &&Edit| match edit.change {
+            Change::AddComment { .. } => !has_comments,
+            Change::LogTime(_) => !has_entries,
+            _ => true,
+        };
         let edits = edits.filter(|edit| edit.item == item && trouble(edit).is_some());
         let edits = edits.filter(is_here);
         let rows = edits.enumerate();

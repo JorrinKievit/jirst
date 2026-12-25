@@ -7,6 +7,7 @@ pub(crate) mod comment;
 mod drop;
 mod form;
 mod link;
+pub(crate) mod log_time;
 pub(crate) mod many;
 mod pending;
 pub(crate) mod status;

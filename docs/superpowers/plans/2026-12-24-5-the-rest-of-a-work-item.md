@@ -359,6 +359,11 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 **Interfaces:**
 - Consumes: `Questions::history`, `Store::history`, `LogTime`, `EditTime`, `RemoveTime`, `duration`, `RichText`, `May`.
 - Produces: `Typed::Key` of `search::read` with the comment or entry of the link, and `Shell::log_time(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>)`.
+  `Part::link` gives the link to a comment or entry, and `activity::Deed` draws a line about something that someone did.
+
+Learned from the test site:
+- Jira's history has its own English names for the statuses of a site in another language, so a status goes by its id.
+- Changing an entry of the work log is in the history as adding it once more. Deleting one gives a `WorklogId` and a `WorklogTimeSpent`.
 
 Skills: `emil-design-foundations`, `emil-typography`, `emil-forms-and-inputs`.
 
@@ -370,10 +375,10 @@ Skills: `emil-design-foundations`, `emil-typography`, `emil-forms-and-inputs`.
 | `history_in_words` | "Kim changed the status", with both values as lozenges; people, dates and durations in our own form; a long text shows what was added and removed; a field we don't know shows both texts |
 | `history_offline` | what was fetched before, with when; otherwise "History needs a connection the first time" |
 | `newest_or_oldest` | for All and for comments with the three orders of plan 3, remembered |
-| `two_thousand_events` | "All" of a work item with 2,000 changes opens in under 100 ms and scrolls smoothly |
+| `two_thousand_events` | "All" of a work item with 2,000 changes opens in under 100 ms and scrolls smoothly, because it shows 20 at a time |
 | `log_time` | time spent, time left (worked out until you change it), date and time (now), description; "1,5h" shows "1h 30m" under it; the bar shows logged against estimate; `Q` opens it, as in Jira, and so does "Log time" in the palette |
 | `change_an_entry` | your own, or all with permission; deleting asks what happens to the time left: give it back, keep it, or a number |
-| `time_is_off` | without time tracking on the site, or without the field, there is no tab, no bar and no "Log work" |
+| `time_is_off` | without time tracking on the site, or without the field, there is no tab, no bar and no "Log time" |
 | `reply` | "Reply" puts a comment under the newest one with a mention of the person, and says "Jira doesn't let other apps reply in a thread, so this will be a comment of its own", with "Reply in browser". In a service space there is only "Reply in browser" until B37 |
 | `comments_of_others` | edit and delete show with permission for all comments, and keep the author and the restriction; no editing in a service space until B37 |
 | `copy_link` | to a comment (`?focusedCommentId=`) and to an entry (`?focusedWorklogId=`); such a link pasted in the palette opens the work item at that comment |

@@ -24,7 +24,9 @@ use crate::{
     log::{Histories, HistoryState},
     model::{Account, RefKind, Reference, WorkItem},
     site_changes::{FeaturesLater, Home},
-    store::{JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, WEEK_START, WORK_TIME},
+    store::{
+        JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, TRACKS_TIME, WEEK_START, WORK_TIME,
+    },
 };
 
 /// Work items per page. Jira gives no more than 100 when asked for all fields.
@@ -462,6 +464,10 @@ impl Syncer {
         if let Some(time) = configuration.as_ref().and_then(WorkTime::of) {
             let time = serde_json::to_string(&time).map_err(|_| StoreError::Damaged)?;
             self.remember(WORK_TIME, &time)?;
+        }
+        let tracks_time = configuration.as_ref().map(|it| &it["timeTrackingEnabled"]);
+        if let Some(on) = tracks_time.and_then(|on| on.as_bool()) {
+            self.remember(TRACKS_TIME, &on.to_string())?;
         }
         self.lists_incomplete = false;
         for (kind, list) in fetched {
@@ -1998,6 +2004,23 @@ mod tests {
             s.fake.set_references(RefKind::Version, all);
             s.syncer.refresh_space_lists().unwrap();
             assert_eq!(references_changed(&s.events), changes);
+        }
+    }
+
+    #[test]
+    fn knows_if_the_site_tracks_time() {
+        let mut s = setup(vec![]);
+        assert!(s.syncer.store.tracks_time().unwrap());
+        // Without an answer it stays as it was.
+        for (answer, expected) in [
+            (json!({"timeTrackingEnabled": false}), false),
+            (json!({}), false),
+            (json!({"timeTrackingEnabled": true}), true),
+        ] {
+            let path = "/rest/api/3/configuration";
+            s.fake.set_answer(path, 200, answer);
+            s.syncer.refresh_site_lists().unwrap();
+            assert_eq!(s.syncer.store.tracks_time().unwrap(), expected);
         }
     }
 

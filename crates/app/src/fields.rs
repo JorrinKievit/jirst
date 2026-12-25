@@ -769,6 +769,18 @@ impl FieldEditor {
         self.wrong.is_none()
     }
 
+    /// Puts another value in a field on one line, as if it had started with that.
+    pub fn start_from(&mut self, value: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let text = SharedString::from(self.place.text(&self.field.kind, value));
+        if let Control::Line { input, start } = &mut self.control {
+            input.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+            *start = text;
+            self.was = value.clone();
+            self.wrong = None;
+            cx.notify();
+        }
+    }
+
     /// Someone goes away without leaving the field first. Gives what is wrong with what they
     /// changed, because that can't be saved.
     pub fn end(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
@@ -1031,9 +1043,9 @@ impl FieldEditor {
         !self.is_same(cx)
     }
 
-    /// Shows why Jira didn't take the value, until someone changes it.
-    pub fn refuse(&mut self, reason: SharedString, cx: &mut Context<Self>) {
-        self.wrong = Some(reason);
+    /// Shows why Jira or the form didn't take the value, until someone changes it.
+    pub fn refuse(&mut self, reason: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.wrong = Some(reason.into());
         cx.notify();
     }
 
@@ -1450,6 +1462,11 @@ impl FieldEditor {
         };
         let line = div().relative().child(line).children(count);
         line.into_any_element()
+    }
+
+    /// Whether there is a sentence below the field.
+    pub fn says_something(&self, cx: &App) -> bool {
+        self.below(cx).is_some()
     }
 
     /// The sentence below the field: what is wrong, or what was understood.

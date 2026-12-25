@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::Entity;
+use gpui_kit::{Entity, px};
 use jirst_core::{adf, store::Draft};
 
 use super::{super::assignee::REST, *};
@@ -32,7 +32,7 @@ fn save(app: &mut TestApp, comments: Vec<Value>) {
 
 /// The comments are below everything else.
 fn make_room(app: &mut TestApp) {
-    let large = gpui_kit::size(px(1200.), px(1000.));
+    let large = gpui_kit::size(px(1200.), px(1100.));
     app.cx.simulate_window_resize(app.handle, large);
     app.settle();
 }
@@ -218,6 +218,7 @@ fn restricted_comment_that_is_gone(cx: &mut TestAppContext) {
     assert!(edits(&mut app).is_empty());
     app.wait(Duration::from_secs(1));
     app.restart();
+    make_room(&mut app);
     app.click("card-AB-1");
     check(&mut app);
 }
