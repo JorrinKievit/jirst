@@ -41,7 +41,10 @@ pub struct TimeChart {
     marks: Vec<(f64, SharedString)>,
     events: Vec<(f64, SharedString)>,
     across: Vec<(f64, SharedString)>,
+    /// From when until when something can happen.
+    ranges: Vec<(f64, f64, SharedString)>,
     span: Option<(f64, f64)>,
+    is_stacked: bool,
     names_at_end: bool,
     /// With their place in what the caller gave.
     pub(super) dots: Vec<(usize, Dot)>,
@@ -70,7 +73,9 @@ impl TimeChart {
             marks: Vec::new(),
             events: Vec::new(),
             across: Vec::new(),
+            ranges: Vec::new(),
             span: None,
+            is_stacked: true,
             names_at_end: false,
             dots: Vec::new(),
             dots_name: SharedString::default(),
@@ -107,6 +112,12 @@ impl TimeChart {
         self
     }
 
+    /// Has every area start at the bottom, for parts of the area before it. Give the largest first.
+    pub fn overlapping(mut self) -> TimeChart {
+        self.is_stacked = false;
+        self
+    }
+
     pub fn band(mut self, mut band: Band) -> TimeChart {
         band.points
             .retain(|(x, low, high)| x.is_finite() && low.is_finite() && high.is_finite());
@@ -120,7 +131,14 @@ impl TimeChart {
         self
     }
 
-    /// A moment with a name, such as "Today".
+    /// When something can happen, from the earliest moment to the latest.
+    pub fn range(mut self, from: f64, to: f64, name: impl Into<SharedString>) -> TimeChart {
+        self.ranges.push((from, to, name.into()));
+        self
+    }
+
+    /// A moment with a name, such as "Today". When two names don't fit next to each other, the one
+    /// that was given first stays.
     pub fn mark(mut self, x: f64, name: impl Into<SharedString>) -> TimeChart {
         self.marks.push((x, name.into()));
         self
@@ -276,6 +294,11 @@ impl TimeChart {
         if self.has_dots() {
             keys.push(Key::new(Shape::Dot, roles.chart_1, self.dots_name.clone()));
         }
+        // The one on top first, as in the chart.
+        let areas = self.areas.iter().rev().filter(|_| !self.names_at_end);
+        keys.extend(
+            areas.map(|area| Key::new(Shape::Area, area.colour.of(roles), area.name.clone())),
+        );
         keys.extend(self.lines.iter().map(|line| {
             let shape = match line.course {
                 Course::Guide => Shape::Dashes,
@@ -284,15 +307,12 @@ impl TimeChart {
             let colour = line.series.colour.of(roles);
             Key::new(shape, colour, line.series.name.clone())
         }));
-        // The one on top first, as in the chart.
-        let areas = self.areas.iter().rev().filter(|_| !self.names_at_end);
-        keys.extend(
-            areas.map(|area| Key::new(Shape::Area, area.colour.of(roles), area.name.clone())),
-        );
         let bands = self.bands.iter();
         keys.extend(
             bands.map(|band| Key::new(Shape::Band, band.colour.of(roles), band.name.clone())),
         );
+        let ranges = self.ranges.iter();
+        keys.extend(ranges.map(|(.., name)| Key::new(Shape::Band, roles.text_muted, name.clone())));
         keys.extend(self.across.iter().map(|(value, name)| {
             let name = format!("{name} {}", self.unit.write(*value));
             Key::new(Shape::Dashes, roles.text, name)
@@ -386,8 +406,8 @@ impl TimeChart {
         let mut tops = vec![0.; xs.len()];
         let areas = self.areas.iter().map(|area| {
             let edges = xs.iter().zip(&mut tops).map(|(x, top)| {
-                let low = *top;
-                *top += value_at(&area.points, *x, false).unwrap_or(0.);
+                let low = if self.is_stacked { *top } else { 0. };
+                *top = low + value_at(&area.points, *x, false).unwrap_or(0.);
                 (*x, low, *top)
             });
             edges.collect()
@@ -395,7 +415,7 @@ impl TimeChart {
         areas.collect()
     }
 
-    fn range(&self, stack: &[Vec<(f64, f64, f64)>]) -> Range {
+    fn heights(&self, stack: &[Vec<(f64, f64, f64)>]) -> Range {
         let lines = self.lines.iter().flat_map(|line| &line.series.points);
         let bands = self.bands.iter().flat_map(|band| &band.points);
         let values = lines
@@ -430,7 +450,7 @@ impl TimeChart {
         };
         // At most a third, and names that don't fit are cut off.
         let names = names.min(size.0 / 3.);
-        let plan = Plan::new(size, self.range(&stack), names, (0., 0.), measure);
+        let plan = Plan::new(size, self.heights(&stack), names, (0., 0.), measure);
         let (from, to) = self.ends().unwrap_or((0., 1.));
 
         let x = Scale {
@@ -469,6 +489,11 @@ impl TimeChart {
         for (from, to) in &self.off {
             let (from, to) = (inside(x.at(*from)), inside(x.at(*to)));
             ink.rect((from, plan.top), (to - from, height), roles.day_off);
+        }
+        for (from, to, _) in &self.ranges {
+            let (from, to) = (inside(x.at(*from)), inside(x.at(*to)));
+            let colour = band_wash(roles.text_muted);
+            ink.rect((from, plan.top), (to - from, height), colour);
         }
         plan.paint(&placed.dates, ink);
         // Below the lines, because the only line can be at the same moment.
@@ -517,11 +542,9 @@ impl TimeChart {
             ink.line(&points, width, is_guide, series.colour.of(roles));
         }
 
-        // Names of moments that would lie over the one before are only in the tooltip.
-        let mut end = f32::NEG_INFINITY;
-        let mut marks: Vec<_> = self.marks.iter().collect();
-        marks.sort_by(|one, other| one.0.total_cmp(&other.0));
-        for (moment, name) in marks {
+        // Names of moments that would lie over another one are only in the tooltip.
+        let mut taken: Vec<(f32, f32)> = Vec::new();
+        for (moment, name) in &self.marks {
             let at = x.at(*moment);
             if at < plan.left || at > plan.right {
                 continue;
@@ -532,9 +555,10 @@ impl TimeChart {
             } else {
                 at + 4.
             };
-            if from > end + 4. {
+            let until = from + width;
+            if (taken.iter()).all(|(start, end)| from > end + 4. || until + 4. < *start) {
                 ink.text(name, (from, plan.top + 6.), TextAlign::Left, roles.text);
-                end = from + width;
+                taken.push((from, until));
             }
         }
         if self.names_at_end {

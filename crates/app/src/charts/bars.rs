@@ -14,6 +14,7 @@ pub struct BarChart {
     series: Vec<Series>,
     is_stacked: bool,
     across: Vec<(f64, SharedString)>,
+    events: Vec<(usize, SharedString)>,
 }
 /// Between two bars that touch.
 const GAP: f32 = 2.;
@@ -50,6 +51,7 @@ impl BarChart {
             series: Vec::new(),
             is_stacked: false,
             across: Vec::new(),
+            events: Vec::new(),
         }
     }
 
@@ -67,6 +69,12 @@ impl BarChart {
     /// One number for the whole chart, such as an average.
     pub fn across(mut self, value: f64, name: impl Into<SharedString>) -> BarChart {
         self.across.push((value, name.into()));
+        self
+    }
+
+    /// What happened at a place, for the tooltip.
+    pub fn events(mut self, events: impl IntoIterator<Item = (usize, SharedString)>) -> BarChart {
+        self.events.extend(events);
         self
     }
 
@@ -315,9 +323,15 @@ impl BarChart {
             name: self.series[series].name.clone(),
             value: self.unit.write(value).into(),
         });
+        let events = self.events.iter().filter(|(at, _)| *at == place);
+        let events = events.map(|(_, name)| Row {
+            colour: None,
+            name: name.clone(),
+            value: SharedString::default(),
+        });
         Readout {
             title: self.places[place].clone(),
-            rows: rows.collect(),
+            rows: rows.chain(events).collect(),
         }
     }
 }

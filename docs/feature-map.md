@@ -177,8 +177,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F095 | Cumulative flow diagram | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-cumulative-flow-diagram/) |
 | F096 | Control chart | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-control-chart/) |
 | F097 | Cycle time report | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-your-cycle-time-report/) |
-| F098 | Epic report and burndown | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-epic-report/) |
-| F099 | Version report and release burndown | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-version-report/) |
+| F098 | Epic report and burndown | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-epic-report/) |
+| F099 | Version report and release burndown | 4 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-the-version-report/) |
 | F100 | Deployment frequency report | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-understand-your-deployment-frequency-report/) |
 | F101 | View dashboards | 4 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/what-is-a-classic-jira-dashboard/) |
 | F102 | Create and edit dashboards | 4 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-edit-dashboards/) |

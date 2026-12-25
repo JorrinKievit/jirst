@@ -610,6 +610,68 @@ fn group(id: Option<&str>, name: &str) -> Group {
     }
 }
 
+/// Whether someone marked it as done.
+fn is_epic_done(epic: &Facts, names: &Names) -> bool {
+    let space = epic.first("project");
+    if space.is_some_and(|space| names.is_team_managed(&space.id)) {
+        let status = epic.first("status");
+        return status.is_some_and(|status| names.is_done(&status.id));
+    }
+    // In a company-managed space only "Epic Status" says so. It has this word on every site.
+    let status = names.field_of_type("gh-epic-status");
+    let status = status.and_then(|field| epic.first(field));
+    status.is_some_and(|status| &*status.name == "Done")
+}
+
+/// An epic that a report can be about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EpicOfBoard {
+    pub id: u64,
+    pub key: String,
+    pub name: String,
+    pub is_done: bool,
+}
+
+/// The epics on a board and those of the work on it, by rank. The ones that aren't done are first.
+pub fn epics_of(
+    settings: &BoardSettings,
+    items: &[u64],
+    index: &Index,
+    names: &Names,
+) -> Vec<EpicOfBoard> {
+    let here = items.iter().filter_map(|id| index.item(*id));
+    let mut ids: Vec<u64> = here
+        .flat_map(|it| [Some(it.id), it.parent()])
+        .flatten()
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let is_epic = |it: &&Facts| {
+        let kind = it.first("issuetype");
+        let kind = kind.and_then(|kind| names.work_type(&kind.id));
+        kind.is_some_and(|kind| kind.is_epic)
+    };
+    let epics = ids.iter().filter_map(|id| index.item(*id));
+    let mut epics: Vec<&Facts> = epics.filter(is_epic).collect();
+    Bound::by_rank(&settings.rank_field, names).sort(&mut epics, index);
+    let epics = epics.into_iter().map(|epic| {
+        let id = epic.id.to_string();
+        let about = Ref {
+            id: &id,
+            name: &epic.key,
+        };
+        EpicOfBoard {
+            id: epic.id,
+            key: epic.key.to_string(),
+            name: title(about, index).into(),
+            is_done: is_epic_done(epic, names),
+        }
+    });
+    let mut epics: Vec<_> = epics.collect();
+    epics.sort_by_key(|epic| epic.is_done);
+    epics
+}
+
 /// The epics that aren't done, by rank.
 fn epics<'a>(
     seen: impl Iterator<Item = &'a Seen<'a>>,
@@ -617,18 +679,9 @@ fn epics<'a>(
     index: &Index,
     names: &Names,
 ) -> Vec<Group> {
-    let (status, colour) = (names.field_of_type("gh-epic-status"), names.colour_field());
-    let is_done = |epic: &Facts| {
-        let space = epic.first("project");
-        if space.is_some_and(|space| names.is_team_managed(&space.id)) {
-            let status = epic.first("status");
-            return status.is_some_and(|status| names.is_done(&status.id));
-        }
-        // In a company-managed space only "Epic Status" says so. It has this word on every site.
-        let status = status.and_then(|field| epic.first(field));
-        status.is_some_and(|status| &*status.name == "Done")
-    };
-    let mut epics: Vec<&Facts> = seen.map(|it| it.item).filter(|it| !is_done(it)).collect();
+    let colour = names.colour_field();
+    let epics = seen.map(|it| it.item);
+    let mut epics: Vec<&Facts> = epics.filter(|it| !is_epic_done(it, names)).collect();
     Bound::by_rank(&settings.rank_field, names).sort(&mut epics, index);
     let start = start_field(&names.fields());
     let epics = epics.into_iter().map(|epic| {

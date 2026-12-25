@@ -210,6 +210,11 @@ fn right_places(cx: &mut TestAppContext) {
     let areas = stacked(&time_chart(&state).area(done).area(open));
     assert_eq!(areas[0], [(0., 0., 2.), (5., 0., 3.), (10., 0., 4.)]);
     assert_eq!(areas[1], [(0., 2., 8.), (5., 3., 7.), (10., 4., 6.)]);
+    // Or each from the bottom, when one is a part of the other.
+    let (all, part) = (left([(0., 6.), (10., 8.)]), left([(0., 2.), (10., 4.)]));
+    let areas = stacked(&time_chart(&state).area(all).area(part).overlapping());
+    assert_eq!(areas[0], [(0., 0., 6.), (10., 0., 8.)]);
+    assert_eq!(areas[1], [(0., 0., 2.), (10., 0., 4.)]);
 
     // A quarter from the top, clockwise.
     let slices = [("Bug", 1.), ("Task", 3.)].map(|(name, value)| Slice {

@@ -510,6 +510,14 @@ fn epics_and_versions() {
         ("No epic", [0, 1, 0]),
     ];
     assert_eq!(shown(&one.epics), named(&epics));
+    // Reports have the done ones too, and those that only have work on the board.
+    let here = |items: &[u64]| -> Vec<_> {
+        let all = epics_of(&s.settings, items, &s.index, &s.names).into_iter();
+        all.map(|it| (it.id, it.is_done)).collect()
+    };
+    let all = [(2, false), (4, false), (1, false), (3, true)];
+    assert_eq!(here(&[1, 2, 3, 4, 5, 6, 7, 8, 9]), all);
+    assert_eq!(here(&[5, 7, 8, 9]), [(1, false), (3, true)]);
     let harbour = &one.epics[2];
     assert_eq!(harbour.colour.as_deref(), Some("dark_blue"));
     let day = |text: &str| text.parse().ok();

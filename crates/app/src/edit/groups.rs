@@ -71,6 +71,11 @@ impl Shell {
             GroupEvent::Colour { epic, colour } => self.colour_epic(epic, colour, cx),
             GroupEvent::Finish(epic) => self.finish_epic(epic, cx),
             GroupEvent::CreateVersion(space) => self.create_version(&space, window, cx),
+            GroupEvent::Report(report, about) => {
+                if let Some(to) = self.report_about(report, about) {
+                    self.go(to, window, cx);
+                }
+            }
             GroupEvent::OpenVersion { space, version } => {
                 let to = Screen::Releases {
                     space,

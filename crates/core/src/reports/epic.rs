@@ -28,6 +28,8 @@ pub struct WholeReport {
     pub open: Vec<Row>,
     /// Open work without an estimate.
     pub without: Vec<Row>,
+    /// When the last of it was finished. `None` while something is open.
+    pub done_on: Option<NaiveDate>,
     /// `None` for an epic, a released version, and when nothing with an estimate is left.
     pub release: Option<Prediction>,
     pub missing: Missing,
@@ -185,6 +187,7 @@ pub fn whole(about: &About, of: &Whole, by: &Measure) -> WholeReport {
         done: Vec::new(),
         open: Vec::new(),
         without: Vec::new(),
+        done_on: None,
         release: None,
         missing: missing(&reader, of),
     };
@@ -207,6 +210,13 @@ pub fn whole(about: &About, of: &Whole, by: &Measure) -> WholeReport {
             after: now.value,
             added_later: false,
         });
+    }
+
+    let is_open = !report.open.is_empty() || !report.without.is_empty();
+    if !is_open {
+        let inside = stories.iter().filter(|story| story.now().is_in);
+        let ends = inside.filter_map(|story| Some(story.done(&reader)?.at));
+        report.done_on = ends.max().map(|at| about.days.day(at));
     }
 
     // What each change adds to the numbers of a day.
@@ -240,7 +250,6 @@ pub fn whole(about: &About, of: &Whole, by: &Measure) -> WholeReport {
         return report;
     };
     let today = about.days.day(about.now);
-    let is_open = !report.open.is_empty() || !report.without.is_empty();
     let end = if is_open { today } else { last.0 };
     let planned = match of {
         Whole::Epic(_) => None,
@@ -364,6 +373,7 @@ mod tests {
         assert_eq!(days(&report), expected);
         let done: Vec<_> = report.done.iter().map(|it| it.id).collect();
         assert_eq!((done, report.release), (vec![2, 3, 4], None));
+        assert_eq!(report.done_on, Some(date("2026-12-07")));
         assert_eq!(report.missing, Missing::default());
         // The epic is here, and its history isn't yet.
         let mut epic = items.clone();
@@ -377,6 +387,29 @@ mod tests {
         made.past = crate::log::Past::load(&made.store, &made.index, &made.items).unwrap();
         let report = whole(&made.about(), &Whole::Epic(1), &points());
         assert_eq!((report.missing.history, report.done.len()), (1, 3));
+    }
+
+    #[test]
+    fn when_everything_was_done() {
+        // Changes after that don't count, and neither does work that comes in done.
+        let items = [
+            (
+                "1@11-01T09 children=2@12-01T09 children=2,3@12-15T09",
+                json!({}),
+            ),
+            (
+                "1@12-01T09 points=3@12-01T09 2@12-02T09 points=5@12-18T09",
+                child(1),
+            ),
+            ("1@12-01T09 points=1@12-01T09 2@12-01T12", child(1)),
+        ];
+        let made = Made::new(&items);
+        let report = whole(&made.about(), &Whole::Epic(1), &points());
+        assert_eq!(report.done_on, Some(date("2026-12-02")));
+        assert_eq!(report.days.last().unwrap().day, date("2026-12-18"));
+        let open = Made::new(&[items[0].clone(), ("1@12-01T09", child(1))]);
+        let report = whole(&open.about(), &Whole::Epic(1), &points());
+        assert_eq!(report.done_on, None);
     }
 
     #[test]

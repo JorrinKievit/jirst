@@ -23,6 +23,8 @@ pub struct Forecast {
     pub speed: Option<f64>,
     /// The share of the work items without an estimate, from 0 to 1.
     pub without_estimate: f64,
+    /// Open work items in a status without a column. The rest leaves them out.
+    pub off_board: usize,
     pub missing: Missing,
 }
 
@@ -37,6 +39,8 @@ pub struct Bar {
     /// Of the work that was there at the start of the sprint.
     pub left: f64,
     pub added: f64,
+    /// Everything that came in, also what is done or gone again.
+    pub came: f64,
     /// Already taken off `added` and `left`.
     pub removed: f64,
     pub items: Vec<u64>,
@@ -61,6 +65,7 @@ pub fn burndown(about: &About, of: &Whole, sprints: &[Sprint], by: &Measure) -> 
     let reader = Reader::of_progress(about, by);
     let mut stories = stories(&reader, of);
     let columns = &about.settings.columns;
+    let all = stories.iter().filter(|it| is_open(it, &reader)).count();
     stories.retain(|story| {
         let status = story.moments[story.end()].status;
         // Not known is something else than not on the board.
@@ -73,11 +78,13 @@ pub fn burndown(about: &About, of: &Whole, sprints: &[Sprint], by: &Measure) -> 
         .iter()
         .filter(|it| it.now().is_in && it.can_have_estimate);
     let lacks = inside.clone().filter(|it| it.lacks_estimate()).count();
+    let open = stories.iter().filter(|it| is_open(it, &reader)).count();
     let mut forecast = Forecast {
         bars: Vec::new(),
         still: None,
         speed: None,
         without_estimate: average(lacks as f64, inside.count()),
+        off_board: all - open,
         missing: missing(&reader, of),
     };
 
@@ -119,6 +126,7 @@ pub fn burndown(about: &About, of: &Whole, sprints: &[Sprint], by: &Measure) -> 
             done_of_added: 0.,
             left: 0.,
             added: 0.,
+            came: 0.,
             removed: 0.,
             items: Vec::new(),
         })
@@ -126,9 +134,9 @@ pub fn burndown(about: &About, of: &Whole, sprints: &[Sprint], by: &Measure) -> 
     starts.extend(sprints.iter().map(|(start, _)| *start));
 
     let bar_at = |at: DateTime<Utc>| starts.partition_point(|start| *start < at).max(1) - 1;
-    let mut open = 0.;
+    let mut left_open = 0.;
     for course in stories.iter().map(|it| course(it, &reader, starts[0])) {
-        open += course.original.unwrap_or(0.);
+        left_open += course.original.unwrap_or(0.);
         let done = course.done.map(|(at, value)| (bar_at(at), value));
         let mut came = 0.;
         for (at, more) in &course.scope {
@@ -160,13 +168,14 @@ pub fn burndown(about: &About, of: &Whole, sprints: &[Sprint], by: &Measure) -> 
     }
     for bar in &mut bars {
         // Until here `added` has everything that came in, also what is done or gone again.
-        let end = open + bar.added - bar.removed - bar.done;
+        let end = left_open + bar.added - bar.removed - bar.done;
+        bar.came = clean(bar.added);
         let still_new = bar.added - bar.done_of_added;
         bar.added = clean((still_new - bar.removed).max(0.));
         bar.left = clean(end - bar.added).max(0.);
         (bar.done, bar.removed) = (clean(bar.done), clean(bar.removed));
         bar.done_of_added = clean(bar.done_of_added);
-        open = clean(end);
+        left_open = clean(end);
     }
     // After everything is done.
     while bars.len() > 1 && bars.last().is_some_and(|bar| bar.items.is_empty()) {
@@ -195,10 +204,9 @@ pub fn burndown(about: &About, of: &Whole, sprints: &[Sprint], by: &Measure) -> 
         forecast.speed = Some(predicted);
     }
     // The current sprint still has to do what was left when it started.
-    let left = open + current.map_or(0., |bar| bar.done);
-    let is_open = |story: &Story| story.now().is_in && !reader.is_done_in(story.now().status);
+    let left = left_open + current.map_or(0., |bar| bar.done);
     forecast.still = match forecast.speed {
-        _ if !stories.iter().any(is_open) => Some(0),
+        _ if open == 0 => Some(0),
         Some(speed) if speed > 0. && left > 0. => Some((left / speed).ceil() as u32),
         _ => None,
     };
@@ -206,9 +214,13 @@ pub fn burndown(about: &About, of: &Whole, sprints: &[Sprint], by: &Measure) -> 
     forecast
 }
 
+fn is_open(story: &Story, reader: &Reader) -> bool {
+    story.now().is_in && !reader.is_done_in(story.now().status)
+}
+
 #[derive(Clone, Copy)]
-struct Finished {
-    at: DateTime<Utc>,
+pub(super) struct Finished {
+    pub at: DateTime<Utc>,
     /// It was done before it came in. Then it looks as if it was always there.
     always: bool,
 }
@@ -221,7 +233,7 @@ impl Story<'_> {
     }
 
     /// Work that was reopened isn't done, and work that left after it was done still is.
-    fn done(&self, reader: &Reader) -> Option<Finished> {
+    pub fn done(&self, reader: &Reader) -> Option<Finished> {
         let end = self.end();
         let until = &self.moments[..=end];
         if !reader.is_done_in(until[end].status) {
@@ -370,7 +382,7 @@ mod tests {
             "4: 0 done, 3 left, 0 added, 0 removed",
         ];
         assert_eq!(bars(&found), expected);
-        assert_eq!(found.bars[2].done_of_added, 2.);
+        assert_eq!((found.bars[2].done_of_added, found.bars[2].came), (2., 2.));
         assert_eq!((found.speed, found.still), (Some(5.), Some(1)));
     }
 
@@ -497,7 +509,7 @@ mod tests {
             "1@11-20T09 6@12-02T09",
         ]);
         assert_eq!(bars(&found)[0], "1: 0 done, 5 left, 0 added, 0 removed");
-        assert_eq!(found.without_estimate, 0.);
+        assert_eq!((found.without_estimate, found.off_board), (0., 2));
         // It was in one before the work started.
         let found = forecast(&["6@11-20T09 points=5@11-20T09 1@11-21T09 3@12-10T09"]);
         let sprints: Vec<_> = found.bars.iter().map(|bar| bar.sprint).collect();

@@ -6,7 +6,8 @@ use chrono::{DateTime, Utc, Weekday};
 use gpui_kit::{Context, Entity, Task, prelude::*};
 use jirst_core::{
     api::ApiError,
-    board::{BoardSettings, Sprint, items_of},
+    backlog::{EpicOfBoard, epics_of},
+    board::{BoardKind, BoardSettings, Sprint, items_of},
     dashboards::{self, jql_of},
     duration::WorkTime,
     facts::Index,
@@ -34,6 +35,8 @@ pub struct Known {
     pub past: Past,
     /// The oldest first.
     pub closed: Vec<Sprint>,
+    /// Only on a scrum board, because only that has reports about them.
+    pub epics: Vec<EpicOfBoard>,
     pub days: Days,
     pub work_time: WorkTime,
     /// The space of the board, if it is in one.
@@ -442,8 +445,16 @@ fn load(
             }
         }
     };
+    let epics = match settings.kind {
+        BoardKind::Scrum if source.is_none() => epics_of(&settings, &items, &index, &names),
+        _ => Vec::new(),
+    };
+    // Who belonged to an epic is in its history, and the epic can be outside the board.
+    let mut with_past = items.clone();
+    with_past.extend(epics.iter().map(|epic| epic.id));
     Ok(Loaded::Known(Arc::new(Known {
-        past: Past::load(&store, &index, &items)?,
+        past: Past::load(&store, &index, &with_past)?,
+        epics,
         closed: store.closed_sprints(board)?,
         days: Days {
             zone: names.zone(),

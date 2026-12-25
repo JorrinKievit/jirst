@@ -7,6 +7,8 @@ mod ages;
 mod burndown;
 mod burnup;
 mod created;
+mod epic;
+mod forecast;
 mod frame;
 mod group_by;
 mod known;
@@ -19,6 +21,7 @@ mod sprint;
 mod tests;
 mod time_tracking;
 mod velocity;
+mod version;
 mod workload;
 
 use gpui_kit::{
@@ -32,9 +35,11 @@ use crate::{
     screens::{Screen, Tab},
     shell::Shell,
 };
+use epic::{Epics, Progress};
 use frame::Frame;
 pub use known::Source;
 use over_time::Over;
+use version::Versions;
 
 pub const REPORTS: Tab = Tab {
     name: "Reports",
@@ -80,6 +85,8 @@ pub enum Report {
 pub enum Subject {
     /// Its id.
     Sprint(u64),
+    Epic(u64),
+    Version(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +116,16 @@ const BUILT: &[(Report, Make)] = &[
     (Report::Burnup, Frame::<burnup::Burnup>::view),
     (Report::Sprint, Frame::<sprint::SprintReport>::view),
     (Report::Velocity, Frame::<velocity::Velocity>::view),
+    (Report::Epic, Frame::<Progress<Epics>>::view),
+    (Report::Version, Frame::<Progress<Versions>>::view),
+    (
+        Report::EpicBurndown,
+        Frame::<forecast::Burndown<Epics>>::view,
+    ),
+    (
+        Report::ReleaseBurndown,
+        Frame::<forecast::Burndown<Versions>>::view,
+    ),
     (Report::AverageAge, Frame::<Over<ages::AverageAge>>::view),
     (
         Report::CreatedResolved,
@@ -267,7 +284,7 @@ impl Report {
     }
 
     /// Whether boards of this kind have it, as in Jira.
-    fn is_for(self, kind: BoardKind) -> bool {
+    pub(crate) fn is_for(self, kind: BoardKind) -> bool {
         let is_team = matches!(kind, BoardKind::Team { .. });
         match self {
             Report::Burndown | Report::Burnup | Report::Velocity => kind.has_sprints(),
@@ -362,6 +379,18 @@ fn go(shell: &WeakEntity<Shell>, to: Screen, window: &mut Window, cx: &mut App) 
 }
 
 impl Shell {
+    /// The way to a report about an epic or version, when the open board has it.
+    pub(crate) fn report_about(&self, report: Report, about: Subject) -> Option<Screen> {
+        let store = self.copy.store.borrow();
+        let board = self.current_board()?;
+        let settings = store.as_ref()?.board_settings(board).ok()??;
+        report.is_for(settings.kind).then(|| Screen::Reports {
+            board: board.into(),
+            report: Some(report),
+            about: Some(about),
+        })
+    }
+
     /// The reports of the open board that can be opened, for the palette.
     pub(crate) fn reports_here(&self) -> Vec<(SharedString, Screen)> {
         let store = self.copy.store.borrow();

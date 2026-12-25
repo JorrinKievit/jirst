@@ -85,12 +85,16 @@ pub enum Chart {
 }
 
 impl Chart {
-    fn on_open(self, open: impl Fn(Marked, &mut Window, &mut App) + 'static) -> AnyElement {
-        match self {
-            Chart::Time(chart) => chart.on_open(open).into_any_element(),
-            Chart::Bars(chart) => chart.on_open(open).into_any_element(),
-            Chart::Pie(chart) => chart.on_open(open).into_any_element(),
-            Chart::Nothing => div().into_any_element(),
+    /// Without anything to open, a click does nothing and the pointer doesn't promise it.
+    fn on_open(self, open: Option<impl Fn(Marked, &mut Window, &mut App) + 'static>) -> AnyElement {
+        match (self, open) {
+            (Chart::Time(chart), Some(open)) => chart.on_open(open).into_any_element(),
+            (Chart::Bars(chart), Some(open)) => chart.on_open(open).into_any_element(),
+            (Chart::Pie(chart), Some(open)) => chart.on_open(open).into_any_element(),
+            (Chart::Time(chart), None) => chart.into_any_element(),
+            (Chart::Bars(chart), None) => chart.into_any_element(),
+            (Chart::Pie(chart), None) => chart.into_any_element(),
+            (Chart::Nothing, _) => div().into_any_element(),
         }
     }
 
@@ -985,9 +989,10 @@ impl<R: ReportView> Frame<R> {
             Line::Chart => {
                 let this = cx.weak_entity();
                 let chart = R::chart(&self.options, &worked.numbers, &worked.known, &self.chart);
-                let chart = chart.on_open(move |marked, window, cx| {
+                let open = move |marked, window: &mut Window, cx: &mut App| {
                     let _ = this.update(cx, |this, cx| this.open_point(marked, window, cx));
-                });
+                };
+                let chart = chart.on_open((!worked.points.is_empty()).then_some(open));
                 let tile = v_flex()
                     .p_4()
                     .gap_3()

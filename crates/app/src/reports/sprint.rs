@@ -53,8 +53,9 @@ pub struct Numbers {
 }
 
 pub fn choose(options: &mut Options, subject: &Subject) {
-    let Subject::Sprint(id) = subject;
-    options.sprint = Some(*id);
+    if let Subject::Sprint(id) = subject {
+        options.sprint = Some(*id);
+    }
 }
 
 /// The active ones, and then the completed ones with the last one first.
@@ -310,6 +311,38 @@ fn day(at: DateTime<Utc>, known: &Known) -> String {
 
 pub struct SprintReport;
 
+/// Lists of work items with their estimate. `by_name` is what the screen calls that.
+pub fn item_sections<const N: usize>(
+    lists: [(&'static str, &Vec<sprint::Row>); N],
+    (by, by_name): (&Measure, &str),
+    known: &Known,
+) -> Vec<Section> {
+    let unit = known.unit(by);
+    let has_estimate = *by != Measure::Items;
+    let mut columns = item_columns();
+    if has_estimate {
+        // Such as "2w 3d 4h → 2w 1d".
+        let width = match unit {
+            Unit::Time { .. } => 168.,
+            Unit::Number => 128.,
+        };
+        columns.push(Column::number(by_name.to_string(), width));
+    }
+    let lists = lists.into_iter().map(|(title, rows)| Section {
+        title: Some(Title {
+            id: title.into(),
+            text: title.into(),
+            detail: None,
+        }),
+        columns: columns.clone(),
+        rows: rows
+            .iter()
+            .map(|row| SprintReport::row(row, known, unit, has_estimate))
+            .collect(),
+    });
+    lists.collect()
+}
+
 impl SprintReport {
     fn row(row: &sprint::Row, known: &Known, unit: Unit, has_estimate: bool) -> Row {
         let mut cells = item_cells(row.id, Some(&row.status), known);
@@ -428,17 +461,6 @@ impl ReportView for SprintReport {
     }
 
     fn sections(numbers: &Numbers, known: &Known) -> Vec<Section> {
-        let unit = known.unit(&numbers.by);
-        let has_estimate = numbers.by != Measure::Items;
-        let mut columns = item_columns();
-        if has_estimate {
-            // Such as "2w 3d 4h → 2w 1d".
-            let width = match unit {
-                Unit::Time { .. } => 168.,
-                Unit::Number => 128.,
-            };
-            columns.push(Column::number(numbers.by_name.clone(), width));
-        }
         let report = &numbers.report;
         let lists = [
             ("Completed work items", &report.done),
@@ -446,19 +468,7 @@ impl ReportView for SprintReport {
             ("Completed outside of this sprint", &report.outside),
             ("Removed from this sprint", &report.removed),
         ];
-        let lists = lists.into_iter().map(|(title, rows)| Section {
-            title: Some(Title {
-                id: title.into(),
-                text: title.into(),
-                detail: None,
-            }),
-            columns: columns.clone(),
-            rows: rows
-                .iter()
-                .map(|row| SprintReport::row(row, known, unit, has_estimate))
-                .collect(),
-        });
-        lists.collect()
+        item_sections(lists, (&numbers.by, &numbers.by_name), known)
     }
 
     fn points(numbers: &Numbers) -> Vec<(f64, Opens)> {

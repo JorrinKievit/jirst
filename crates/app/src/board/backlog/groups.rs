@@ -13,7 +13,7 @@ use gpui_kit::{
         ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         scroll::ScrollableElement,
         v_flex,
     },
@@ -38,6 +38,7 @@ use crate::{
     board::{FASTEST, flip, pull},
     panel::day_text,
     releases::{progress, progress_text},
+    reports::{Report, Subject},
     shell::thousands,
     theme::{ActiveRoles, veil},
     ui::{StatusCategory, chosen, epic_square, name},
@@ -76,6 +77,8 @@ pub enum GroupEvent {
     Finish(u64),
     /// The id of the space.
     CreateVersion(String),
+    /// A report about an epic or version.
+    Report(Report, Subject),
     /// The page of a version, by its space and its own id.
     OpenVersion {
         space: String,
@@ -652,9 +655,14 @@ impl BoardArea {
         id: SharedString,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        // Everything about a version is on its page.
-        let epic = group.id.as_ref()?.parse::<u64>().ok();
-        let epic = epic.filter(|_| side == SidePanel::Epics)?;
+        let group_id = group.id.clone()?;
+        let reports = self.group_reports(side, &group_id);
+        let epic = match side {
+            SidePanel::Epics => Some(group_id.parse::<u64>().ok()?),
+            // Everything else about a version is on its page.
+            SidePanel::Versions if reports.is_empty() => return None,
+            SidePanel::Versions => None,
+        };
         let area = cx.weak_entity();
         let menu = Button::new(id)
             .ghost()
@@ -663,9 +671,44 @@ impl BoardArea {
             .tooltip("More actions")
             .accessibility_label(format!("More actions for {}", group.name))
             .dropdown_menu(move |menu, window, cx| {
-                super::epics::menu(menu, &area, epic, window, cx)
+                let menu = match epic {
+                    Some(epic) => super::epics::menu(menu, &area, epic, window, cx),
+                    None => menu,
+                };
+                let has_more = epic.is_some() && !reports.is_empty();
+                let menu = menu.when(has_more, PopupMenu::separator);
+                reports.iter().fold(menu, |menu, (report, about)| {
+                    let (area, report, about) = (area.clone(), *report, about.clone());
+                    let item = PopupMenuItem::new(report.name());
+                    menu.item(item.on_click(move |_, _, cx| {
+                        let event = GroupEvent::Report(report, about.clone());
+                        let _ = area.update(cx, |_, cx| cx.emit(BoardEvent::Group(event)));
+                    }))
+                })
             });
         Some(menu.into_any_element())
+    }
+
+    /// The reports about an epic or version that this board has.
+    fn group_reports(&self, side: SidePanel, id: &str) -> Vec<(Report, Subject)> {
+        let settings = self.open.as_ref().and_then(|open| open.settings.as_ref());
+        let Some(kind) = settings.map(|it| it.kind) else {
+            return Vec::new();
+        };
+        let (reports, about) = match side {
+            SidePanel::Epics => {
+                let Ok(id) = id.parse() else {
+                    return Vec::new();
+                };
+                ([Report::Epic, Report::EpicBurndown], Subject::Epic(id))
+            }
+            SidePanel::Versions => (
+                [Report::Version, Report::ReleaseBurndown],
+                Subject::Version(id.into()),
+            ),
+        };
+        let reports = reports.into_iter().filter(|it| it.is_for(kind));
+        reports.map(|it| (it, about.clone())).collect()
     }
 
     /// The button at the bottom of the panel, that makes something in one of these spaces. With

@@ -34,6 +34,7 @@ use super::{
 use crate::{
     board::card::shown_key,
     editor::clipboard,
+    reports::{Report, Subject},
     screens::Screen,
     shell::{Shell, Status},
     theme::ActiveRoles,
@@ -910,6 +911,20 @@ pub(super) fn version_menu(
     let menu = menu.when(is_offline && has_acts, |menu| menu.label(OFFLINE));
     let menu = acts.into_iter().map(item).fold(menu, PopupMenu::item);
     let menu = notes_menu(menu.when(has_acts, PopupMenu::separator), shell, version);
+    // The archive isn't in the reports.
+    let reports = [Report::Version, Report::ReleaseBurndown].into_iter();
+    let reports = reports.filter(|_| !version.is_archived).filter_map(|it| {
+        let to = this.report_about(it, Subject::Version(version.id.clone()))?;
+        Some((it.name(), to))
+    });
+    let mut reports = reports.peekable();
+    let menu = menu.when(reports.peek().is_some(), PopupMenu::separator);
+    let menu = reports.fold(menu, |menu, (name, to)| {
+        let shell = shell.clone();
+        menu.item(PopupMenuItem::new(name).on_click(move |_, window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.go(to.clone(), window, cx));
+        }))
+    });
     let url = this.version_url(version);
     let menu = menu.item(
         PopupMenuItem::new("Open in browser").on_click(move |_, _, cx| {
