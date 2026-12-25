@@ -12,7 +12,7 @@ use super::{Asks, GadgetKind};
 use crate::{
     jql::{Kind, Names},
     model::RefKind,
-    reports::{Source, count::can_count, over_time::Period},
+    reports::{Source, count::can_count, over_time::Period, time::Time},
 };
 
 /// Of what Jirst stores with a gadget. A newer Jirst that changes what is in it uses another one.
@@ -77,6 +77,16 @@ pub enum WhichTime {
     Left,
     Original,
     Spent,
+}
+
+impl WhichTime {
+    pub fn of(self, time: &Time) -> Option<f64> {
+        match self {
+            WhichTime::Left => time.left,
+            WhichTime::Original => time.original,
+            WhichTime::Spent => time.spent,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

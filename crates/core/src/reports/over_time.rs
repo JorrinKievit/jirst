@@ -1,7 +1,10 @@
 //! Any list of work items per hour, day, week and so on. A report without a board goes by the
 //! resolution: work that was reopened isn't resolved.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
@@ -116,11 +119,13 @@ impl Periods {
         all
     }
 
-    /// Per period how many were open at its end, and how old they were on average, in days.
-    fn open(&self, about: &Lookup, items: &[u64]) -> Vec<(usize, f64)> {
+    /// Per period how many were open at its end, and how old they were on average, in days. And
+    /// at the end of which periods each work item was open.
+    fn open(&self, about: &Lookup, items: &[u64]) -> (Vec<(usize, f64)>, Open) {
         let ends = self.ends();
         // What came and went since the period before: how many, and when they were created.
         let mut steps = vec![(0i64, 0i64); ends.len() + 1];
+        let mut open = Vec::new();
         for item in about.items(items) {
             let Some(created) = about.created(item) else {
                 continue;
@@ -129,6 +134,9 @@ impl Periods {
             for (from, to) in open_times(about, item) {
                 let first = ends.partition_point(|end| *end < from);
                 let last = to.map_or(ends.len(), |to| ends.partition_point(|end| *end < to));
+                if first < last {
+                    open.push((item.id, first..last));
+                }
                 for (at, sign) in [(first, 1), (last, -1)] {
                     steps[at].0 += sign;
                     steps[at].1 += sign * created;
@@ -142,9 +150,12 @@ impl Periods {
             let age = (end * count - created) as f64 / super::DAY;
             (count as usize, average(age, count as usize))
         });
-        each.collect()
+        (each.collect(), open)
     }
 }
+
+/// A work item that was reopened can be in it more than once.
+type Open = Vec<(u64, Range<usize>)>;
 
 fn ids(items: &[&Facts]) -> Vec<u64> {
     items.iter().map(|item| item.id).collect()
@@ -235,7 +246,7 @@ pub fn created_resolved(
     let periods = Periods::new(about, per, days);
     let created = periods.sort(about, items, |item| about.created(item));
     let resolved = periods.sort(about, items, |item| about.resolved(item));
-    let open = periods.open(about, items);
+    let (open, _) = periods.open(about, items);
     let (mut all_created, mut all_resolved) = (0, 0);
     let each = periods.starts.iter().zip(created).zip(resolved).zip(open);
     let each = each.map(|(((at, created), resolved), (open, _))| {
@@ -286,17 +297,29 @@ pub fn recently_created(
     each.collect()
 }
 
-/// How many work items were open at the end of each period, and their average age in days.
-pub fn average_age(
-    items: &[u64],
-    about: &Lookup,
-    per: Period,
-    days: u16,
-) -> Vec<(DateTime<Utc>, usize, f64)> {
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ages {
+    /// How many work items were open at the end of each period, and their average age in days.
+    pub periods: Vec<(DateTime<Utc>, usize, f64)>,
+    open: Open,
+}
+
+impl Ages {
+    /// The work items that were open at the end of this period.
+    pub fn open_in(&self, period: usize) -> Vec<u64> {
+        let open = self.open.iter().filter(|(_, when)| when.contains(&period));
+        open.map(|(item, _)| *item).collect()
+    }
+}
+
+pub fn average_age(items: &[u64], about: &Lookup, per: Period, days: u16) -> Ages {
     let periods = Periods::new(about, per, days);
-    let open = periods.open(about, items);
-    let each = periods.starts.iter().zip(open);
-    each.map(|(at, (count, age))| (*at, count, age)).collect()
+    let (counts, open) = periods.open(about, items);
+    let each = periods.starts.iter().zip(counts);
+    Ages {
+        periods: each.map(|(at, (count, age))| (*at, count, age)).collect(),
+        open,
+    }
 }
 
 /// What was resolved in each period, with how many days that took on average.
@@ -390,7 +413,8 @@ pub enum InStatus {
 
 /// For the work items that were resolved in each period, the average per status in `statuses`, which
 /// are ids. One that was never in a status counts as 0 there. What happened after it was resolved
-/// doesn't count, and neither does work whose history isn't here.
+/// doesn't count, and neither does work whose history isn't here. Each period has the work items that
+/// it is about.
 pub fn in_status(
     items: &[u64],
     about: &Lookup,
@@ -398,7 +422,7 @@ pub fn in_status(
     days: u16,
     what: InStatus,
     statuses: &[String],
-) -> Vec<(DateTime<Utc>, Vec<f64>)> {
+) -> Vec<(DateTime<Utc>, Vec<u64>, Vec<f64>)> {
     let periods = Periods::new(about, per, days);
     let resolved = periods.sort(about, items, |item| about.resolved(item));
     let places: HashMap<&str, usize> = statuses
@@ -412,9 +436,9 @@ pub fn in_status(
             let created = about.created(item);
             created.is_some_and(|at| about.past.status(item.id, at).is_some())
         };
-        let mut known = 0;
+        let mut known = Vec::new();
         for item in items.iter().filter(is_known) {
-            known += 1;
+            known.push(item.id);
             // The log can have the move a few milliseconds after the date in the work item. Both
             // are one change, so the resolution has the same moment as the status there.
             let changes = about.past.changes(item.id);
@@ -435,10 +459,9 @@ pub fn in_status(
                 }
             }
         }
-        (
-            *at,
-            sums.into_iter().map(|sum| average(sum, known)).collect(),
-        )
+        let averages = sums.into_iter().map(|sum| average(sum, known.len()));
+        let averages = averages.collect();
+        (*at, known, averages)
     });
     each.collect()
 }
@@ -545,6 +568,7 @@ mod tests {
         let all = average_age(&made.items, &made.lookup(), Period::Day, 4);
         let near = |age: f64| (age * 100.).round() / 100.;
         let shown = all
+            .periods
             .iter()
             .map(|(at, count, age)| (*at, format!("{count}x{}", near(*age))));
         // At the end of a day, which is 23:00 in UTC.
@@ -552,12 +576,14 @@ mod tests {
             per_day(shown),
             "12-20:1x1 12-21:2x1.5 12-22:1x2 12-23:1x3 12-24:1x3.54"
         );
+        let open: Vec<_> = (0..5).map(|at| all.open_in(at)).collect();
+        assert_eq!(open, [vec![1], vec![1, 2], vec![2], vec![2], vec![2]]);
         // Without its history, the date in the work item says when it was resolved.
         let all = [("1@12-19T23 2@12-22T12", json!({}))];
         let made = Made::with(&all, &[1]);
         let all = average_age(&made.items, &made.lookup(), Period::Day, 4);
         assert_eq!(
-            per_day(all.iter().map(|it| (it.0, it.1))),
+            per_day(all.periods.iter().map(|it| (it.0, it.1))),
             "12-20:1 12-21:1 12-22:0 12-23:0 12-24:0"
         );
     }
@@ -640,9 +666,9 @@ mod tests {
         let statuses = [TODO, "3", DONE].map(String::from);
         let look = |what| in_status(&made.items, &made.lookup(), Period::Day, 4, what, &statuses);
         let time = look(InStatus::Time);
-        assert_eq!(time[2], (at("12-21T23"), vec![2., 1., 0.]));
-        assert_eq!(time[1].1, [0., 0., 0.]);
-        assert_eq!(look(InStatus::Times)[2].1, [1.5, 1., 1.]);
+        assert_eq!(time[2], (at("12-21T23"), vec![1, 2], vec![2., 1., 0.]));
+        assert_eq!(time[1].2, [0., 0., 0.]);
+        assert_eq!(look(InStatus::Times)[2].2, [1.5, 1., 1.]);
     }
 
     #[test]
@@ -653,7 +679,7 @@ mod tests {
             ("1@12-19T09", json!({})),
         ]);
         let all = average_age(&made.items, &made.lookup(), Period::Day, 4);
-        let counts = all.iter().map(|it| (it.0, it.1));
+        let counts = all.periods.iter().map(|it| (it.0, it.1));
         assert_eq!(per_day(counts), "12-20:1 12-21:1 12-22:1 12-23:1 12-24:1");
     }
 
@@ -673,14 +699,14 @@ mod tests {
         );
         let statuses = ["3", DONE].map(String::from);
         let look = |what| in_status(&made.items, &made.lookup(), Period::Day, 4, what, &statuses);
-        assert_eq!(look(InStatus::Time)[2].1, [4., 0.]);
-        assert_eq!(look(InStatus::Times)[2].1, [1., 1.]);
+        assert_eq!(look(InStatus::Time)[2].2, [4., 0.]);
+        assert_eq!(look(InStatus::Times)[2].2, [1., 1.]);
 
         // Imported, with a date that is days before its move.
         let early = json!({"resolutiondate": "2026-12-20T09:00:00.000+0000"});
         let made = Made::new(&[("3@12-18T09 2@12-24T09", early)]);
         let time = InStatus::Time;
         let all = in_status(&made.items, &made.lookup(), Period::Day, 4, time, &statuses);
-        assert_eq!(all[0].1, [2., 0.]);
+        assert_eq!(all[0].2, [2., 0.]);
     }
 }

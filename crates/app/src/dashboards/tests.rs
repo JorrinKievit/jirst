@@ -1,3 +1,5 @@
+mod numbers;
+
 use std::{sync::Arc, time::Duration};
 
 use chrono::{Days, TimeDelta, Utc};
@@ -677,7 +679,6 @@ fn problem_in_one_gadget(cx: &mut TestAppContext) {
             "This filter isn't shared with you",
             second,
             "Time sheets only works in Jira",
-            "This gadget comes later",
             second,
         ];
         assert_eq!(labels(app, "gadget-says-"), all);
@@ -700,7 +701,7 @@ fn problem_in_one_gadget(cx: &mut TestAppContext) {
     app.sync_says(SyncEvent::Synced { at: Utc::now() });
     frames(&mut app);
     frames(&mut app);
-    assert_eq!(labels(&mut app, "gadget-says-").len(), 3);
+    assert_eq!(labels(&mut app, "gadget-says-").len(), 2);
     for id in [12u64, 16] {
         let is_there = app.window(|window, _| {
             let gadget = window.within(("gadget", id));

@@ -70,6 +70,8 @@ const SLOW: Duration = Duration::from_millis(400);
 #[serde(default)]
 struct Look {
     folded: BTreeSet<u64>,
+    /// The ones that show a table in place of their chart.
+    tables: BTreeSet<u64>,
     /// How high the content was. The gadget is as high the next time the dashboard opens.
     heights: BTreeMap<u64, f32>,
 }
@@ -88,15 +90,24 @@ struct ToAsk {
 /// From the thread that works out what gadgets show.
 enum Got {
     Known(Arc<Known>),
-    Content(u64, Box<Content>),
+    /// With the setup that it answers.
+    Content(u64, Box<(Setup, Content)>),
     Failed(String),
     Ask(Vec<ToAsk>),
 }
 
 type Job = (u64, &'static GadgetKind, Setup);
 
-/// The queries that Jira refused with its reasons, and when it was asked about each.
-pub type Answers = (HashMap<String, String>, HashMap<String, DateTime<Utc>>);
+/// What another page of the same dashboard goes on with.
+#[derive(Clone, Default)]
+pub struct Answers {
+    /// The queries that Jira refused, with its reasons.
+    refused: HashMap<String, String>,
+    /// When it was asked about each.
+    asked: HashMap<String, DateTime<Utc>>,
+    /// The sprints that someone chose, by gadget.
+    sprints: HashMap<u64, u64>,
+}
 
 pub struct DashboardPage {
     shell: WeakEntity<Shell>,
@@ -232,15 +243,30 @@ impl DashboardPage {
     }
 
     /// For another page of this dashboard, so it doesn't ask Jira the same again.
-    pub fn answers(&self) -> Answers {
+    pub fn answers(&self, cx: &App) -> Answers {
         let mut asked = self.asked.clone();
         // An answer that is on its way goes nowhere without this page.
         asked.retain(|jql, _| !self.waiting.contains(jql));
-        (self.refused.clone(), asked)
+        let frames = self.frames().into_iter();
+        let sprints = frames.filter_map(|frame| {
+            let frame = frame.read(cx);
+            Some((frame.gadget.id, frame.sprint?))
+        });
+        Answers {
+            refused: self.refused.clone(),
+            asked,
+            sprints: sprints.collect(),
+        }
     }
 
-    pub fn with_answers(&mut self, (refused, asked): Answers) {
-        (self.refused, self.asked) = (refused, asked);
+    pub fn with_answers(&mut self, answers: Answers, cx: &mut App) {
+        (self.refused, self.asked) = (answers.refused, answers.asked);
+        for frame in self.frames() {
+            let sprint = answers.sprints.get(&frame.read(cx).gadget.id).copied();
+            frame.update(cx, |frame, _| frame.sprint = sprint);
+            // It can be working on this without the sprint already.
+            self.is_due |= sprint.is_some();
+        }
     }
 
     /// Whether every gadget has what it shows. `None` when that won't come.
@@ -373,9 +399,11 @@ impl DashboardPage {
         let (page, shell) = (cx.weak_entity(), self.shell.clone());
         let height = self.look.heights.get(&gadget.id).map(|it| px(*it));
         let (is_folded, is_slow) = (self.look.folded.contains(&gadget.id), self.is_slow);
+        let as_table = self.look.tables.contains(&gadget.id);
         cx.new(|cx| {
             let mut frame = GadgetFrame::new(page, shell, gadget, url, height, window, cx);
             frame.is_folded = is_folded;
+            frame.as_table = as_table;
             if is_slow {
                 frame.is_slow(cx);
             }
@@ -411,7 +439,7 @@ impl DashboardPage {
     }
 
     /// Works out what the gadgets show, away from the screen. Each shows as soon as it is there.
-    fn fill(&mut self, cx: &mut Context<Self>) {
+    pub fn fill(&mut self, cx: &mut Context<Self>) {
         if self.is_filling {
             self.fills_again = true;
             return;
@@ -426,7 +454,7 @@ impl DashboardPage {
             let jirst_core::dashboards::Kind::Known(kind) = &frame.gadget.kind else {
                 return None;
             };
-            Some((frame.gadget.id, *kind, frame.asks()?.clone()))
+            Some((frame.gadget.id, *kind, frame.asks()?))
         });
         let jobs: Vec<Job> = jobs.collect();
         if jobs.is_empty() {
@@ -461,7 +489,7 @@ impl DashboardPage {
                     let content = fill(kind, setup, here)?;
                     asks.extend(to_ask(&content, &here));
                     if sender
-                        .try_send(Got::Content(*id, Box::new(content)))
+                        .try_send(Got::Content(*id, Box::new((setup.clone(), content))))
                         .is_err()
                     {
                         return Ok(());
@@ -496,9 +524,13 @@ impl DashboardPage {
     fn take(&mut self, got: Got, cx: &mut Context<Self>) {
         match got {
             Got::Known(known) => self.known = Some(known),
-            Got::Content(id, content) => {
-                if let Some((frame, known)) = self.frame(id, cx).zip(self.known.clone()) {
-                    frame.update(cx, |frame, cx| frame.show(*content, known, cx));
+            Got::Content(id, answer) => {
+                let (setup, content) = *answer;
+                // Someone can have changed it by now, and then it is filled again.
+                let frame = self.frame(id, cx);
+                let frame = frame.filter(|it| it.read(cx).setup().as_ref() == Some(&setup));
+                if let Some((frame, known)) = frame.zip(self.known.clone()) {
+                    frame.update(cx, |frame, cx| frame.show(content, known, cx));
                 }
             }
             Got::Failed(why) => {
@@ -600,6 +632,20 @@ impl DashboardPage {
             }
         }
         self.fill(cx);
+    }
+
+    pub fn flip_table(&mut self, id: u64, cx: &mut Context<Self>) {
+        let as_table = !self.look.tables.remove(&id);
+        if as_table {
+            self.look.tables.insert(id);
+        }
+        if let Some(frame) = self.frame(id, cx) {
+            frame.update(cx, |frame, cx| {
+                frame.as_table = as_table;
+                cx.notify();
+            });
+        }
+        self.save();
     }
 
     pub fn fold(&mut self, id: u64, cx: &mut Context<Self>) {

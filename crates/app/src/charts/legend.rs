@@ -8,6 +8,7 @@ use gpui_kit::{
     px,
 };
 
+use super::scaled;
 use crate::theme::{ActiveRoles, band_wash, chart_wash};
 
 /// How something looks in the chart.
@@ -44,10 +45,10 @@ pub fn sign(shape: Shape, colour: Hsla, cx: &App) -> Div {
     let small = cx.theme().radius_tokens().sm;
     let sign = h_flex().flex_shrink_0().w_3().justify_between();
     match shape {
-        Shape::Line => sign.child(div().w_full().h(px(2.)).bg(colour)),
+        Shape::Line => sign.child(div().w_full().h(scaled(px(2.))).bg(colour)),
         Shape::Dashes => sign
-            .child(div().w(px(5.)).h(px(2.)).bg(colour))
-            .child(div().w(px(5.)).h(px(2.)).bg(colour)),
+            .child(div().w(scaled(px(5.))).h(scaled(px(2.))).bg(colour))
+            .child(div().w(scaled(px(5.))).h(scaled(px(2.))).bg(colour)),
         Shape::Area => sign
             .h_3()
             .border_t_2()

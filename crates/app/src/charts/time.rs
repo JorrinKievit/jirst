@@ -40,6 +40,8 @@ pub struct TimeChart {
     unit: Unit,
     axis: Option<SharedString>,
     lines: Vec<Line>,
+    /// Whether what is between the first two lines has a colour.
+    is_compared: bool,
     areas: Vec<Series>,
     bands: Vec<Band>,
     off: Vec<(f64, f64)>,
@@ -56,7 +58,7 @@ pub struct TimeChart {
     /// With their place in what the caller gave.
     pub(super) dots: Vec<(usize, Dot)>,
     pub(super) dots_name: SharedString,
-    pub(super) cube_root: bool,
+    pub(super) bend: Bend,
     /// The axis goes at least this far, also when dots that are one now don't.
     pub(super) highest: f64,
 }
@@ -76,6 +78,7 @@ impl TimeChart {
             unit: Unit::Number,
             axis: None,
             lines: Vec::new(),
+            is_compared: false,
             areas: Vec::new(),
             bands: Vec::new(),
             off: Vec::new(),
@@ -90,7 +93,7 @@ impl TimeChart {
             names_at_end: false,
             dots: Vec::new(),
             dots_name: SharedString::default(),
-            cube_root: false,
+            bend: Bend::Straight,
             highest: 0.,
         }
     }
@@ -98,6 +101,13 @@ impl TimeChart {
     /// A straight line from point to point.
     pub fn line(self, series: Series) -> TimeChart {
         self.with_line(series, Course::Straight)
+    }
+
+    /// Two lines with the room between them in the colour of the upper one. Both have a number at
+    /// the same moments, and they are the first lines of the chart.
+    pub fn compared(mut self, one: Series, other: Series) -> TimeChart {
+        self.is_compared = self.lines.is_empty();
+        self.line(one).line(other)
     }
 
     /// A line that stays the same until the next point. It ends at its last one: add one for now.
@@ -205,6 +215,14 @@ impl TimeChart {
 
     pub fn height(mut self, height: impl Into<Pixels>) -> TimeChart {
         self.frame.height = height.into();
+        self
+    }
+
+    /// As high as what it is in, which is this much. When that is little, the chart needs it more
+    /// than the name of its axis does.
+    pub fn fill(mut self, height: Pixels) -> TimeChart {
+        self.frame.fills = true;
+        self.frame.height = height;
         self
     }
 
@@ -470,7 +488,7 @@ impl TimeChart {
             .chain(self.across.iter().map(|(value, _)| *value))
             .chain([self.highest]);
         Range {
-            cube_root: self.cube_root,
+            bend: self.bend,
             ..Range::of(values, self.unit)
         }
     }
@@ -502,7 +520,7 @@ impl TimeChart {
         let x = Scale {
             ends: (from, to),
             pixels: (plan.left, plan.right),
-            cube_root: false,
+            bend: Bend::Straight,
         };
         let dates = dates(x, self.zone, measure);
         let points = match self.has_dots() {
@@ -566,6 +584,16 @@ impl TimeChart {
                     let part = thin(part.iter().map(|(x, _, high)| at((*x, *high))));
                     ink.line(&part, 2., false, colour);
                 }
+            }
+        }
+        if let (true, [one, other, ..]) = (self.is_compared, &self.lines[..]) {
+            for (is_first, one_edge, other_edge) in
+                between(&one.series.points, &other.series.points)
+            {
+                let line = if is_first { one } else { other };
+                let edge = |points: Vec<_>| thin(points.into_iter().map(at));
+                let wash = band_wash(line.series.colour.of(roles));
+                ink.between(&edge(one_edge), &edge(other_edge), wash);
             }
         }
         for band in &self.bands {
@@ -695,6 +723,55 @@ pub(super) fn value_at(points: &[(f64, f64)], x: f64, in_steps: bool) -> Option<
         false => Some(value + (next - value) * (x - from) / (to - from)),
     }
 }
+
+/// A part where one line is above the other: whether that is the first, and both edges.
+type Part = (bool, Vec<(f64, f64)>, Vec<(f64, f64)>);
+
+/// Where two lines with the same moments differ. A part ends where they cross.
+pub(super) fn between(one: &[(f64, f64)], other: &[(f64, f64)]) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    let mut now: Option<Part> = None;
+    let mut last: Option<(f64, f64, f64)> = None;
+    for (a, b) in one.iter().zip(other) {
+        let (x, high) = (a.0, a.1 - b.1);
+        let is_first = match high {
+            0. => now.as_ref().is_some_and(|it| it.0),
+            _ => high > 0.,
+        };
+        // It crossed, or the lines were the same until the last moment.
+        let is_same = now.as_ref().is_some_and(|it| it.0 == is_first);
+        if !is_same || last.is_some_and(|(_, _, before)| before == 0.) {
+            let from = last.map(|(at, y, before)| {
+                let share = if before == high {
+                    0.
+                } else {
+                    before / (before - high)
+                };
+                (at + (x - at) * share, y + (a.1 - y) * share)
+            });
+            if let Some(mut part) = now.take() {
+                part.1.extend(from);
+                part.2.extend(from);
+                parts.push(part);
+            }
+            now = Some((
+                is_first,
+                from.into_iter().collect(),
+                from.into_iter().collect(),
+            ));
+        }
+        if let Some(part) = &mut now {
+            part.1.push(*a);
+            part.2.push(*b);
+        }
+        last = Some((x, a.1, high));
+    }
+    parts.extend(now);
+    // Without any difference there is nothing to colour.
+    parts.retain(|(_, one, other)| one != other);
+    parts
+}
+
 /// The part of a line between two moments. Where it goes on outside, it stops at the edge at the
 /// height it has there.
 pub(super) fn cut(
@@ -741,6 +818,7 @@ impl RenderOnce for TimeChart {
         let keys = self.keys(cx.roles());
         let is_dots = self.has_dots();
         let mut height = self.frame.height;
+        let is_tight = self.frame.fills && height < TIGHT;
         let legend = legend(keys, !self.names_at_end, cx);
         let legend = match moments.is_empty() {
             // As high as with numbers, so nothing below it moves when they come.
@@ -751,15 +829,17 @@ impl RenderOnce for TimeChart {
             }
             false => legend,
         };
+        let axis = axis.filter(|_| !is_tight || legend.is_none());
         let frame = Frame {
             state: self.frame.state.clone(),
             label: self.frame.label.clone(),
             why_empty: self.frame.why_empty.clone(),
             height,
+            fills: self.frame.fills,
             on_open: self.frame.on_open.clone(),
         };
 
-        let state = frame.state.clone();
+        let (state, high, fills) = (frame.state.clone(), frame.high(), frame.fills);
         let chart = Rc::new(self);
         let read = {
             let (chart, moments) = (chart.clone(), moments.clone());
@@ -781,7 +861,7 @@ impl RenderOnce for TimeChart {
         };
         let has_axis = axis.is_some() && !moments.is_empty();
         let frame = frame.render(points, window, cx, |marked, _, _| {
-            plot(state, height, move |size, ink| {
+            plot(state, high, move |size, ink| {
                 let placed = chart.plan(size, &moments, &mut |text| ink.measure(text));
                 chart.paint(&placed, &moments, marked, ink);
                 placed.points
@@ -789,6 +869,7 @@ impl RenderOnce for TimeChart {
         });
         v_flex()
             .w_full()
+            .when(fills, |it| it.h_full())
             .gap_2()
             .children(legend)
             .when(has_axis, |chart| {

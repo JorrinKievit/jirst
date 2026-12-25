@@ -1,13 +1,22 @@
 //! How each kind of gadget is drawn. A new kind gets its line in [`view`].
 
 mod activity;
+mod bubble;
 mod calendar;
+mod chart;
+mod grid;
+mod heat;
 mod links;
+mod periods;
+mod pie;
+mod report;
+mod sprint;
+mod stats;
 mod tables;
 mod text;
 mod versions;
 
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::Cell, collections::HashSet, rc::Rc, sync::Arc};
 
 use chrono::{DateTime, Utc};
 use gpui_kit::{
@@ -21,11 +30,19 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use jirst_core::dashboards::{Filled, GadgetKind, Setup};
+use jirst_core::{
+    dashboards::{Content, Filled, GadgetKind, Setup},
+    reports::Measure,
+};
+pub use report::report;
+#[cfg(test)]
+pub use sprint::left_in_words;
 
-use super::{Known, gadget::GadgetFrame};
+use super::{Known, both, gadget::GadgetFrame};
 use crate::{
     all_work::{Base, Search},
+    charts::Unit,
+    reports::Opens,
     shell::Shell,
     theme::ActiveRoles,
     wallboard::layout::Fits,
@@ -43,6 +60,7 @@ pub enum GadgetSize {
 pub struct Around {
     pub shell: WeakEntity<Shell>,
     pub known: Arc<Known>,
+    pub content: Rc<Content>,
     /// The query that it is about.
     pub jql: Option<String>,
     pub setup: Setup,
@@ -59,6 +77,43 @@ pub struct Around {
     /// Goes up when there is something else to show.
     pub version: u64,
     pub now: DateTime<Utc>,
+    /// In place of its chart.
+    pub as_table: bool,
+    /// Someone chose the sprint here, because more than one is active.
+    pub chose_sprint: bool,
+}
+
+impl Around {
+    pub fn is_wall(&self) -> bool {
+        self.size == GadgetSize::Wallboard
+    }
+
+    fn time(&self) -> Unit {
+        let time = self.known.names.work_time();
+        Unit::Time {
+            hours_per_day: time.hours_per_day,
+            days_per_week: time.days_per_week,
+        }
+    }
+
+    fn unit(&self, measure: &Measure) -> Unit {
+        match measure {
+            Measure::OriginalTime | Measure::TimeLeft => self.time(),
+            Measure::Items | Measure::Number(_) => Unit::Number,
+        }
+    }
+
+    /// Everything that the gadget is about. Together these have all of it.
+    fn everything<'a>(&self, parts: impl Iterator<Item = &'a [u64]>) -> Opens {
+        match &self.jql {
+            Some(jql) => Opens::Search(jql.clone()),
+            None => {
+                let mut seen = HashSet::new();
+                let all = parts.flatten().copied();
+                Opens::Items(all.filter(|id| seen.insert(*id)).collect())
+            }
+        }
+    }
 }
 
 /// One per kind. It keeps what someone does in the gadget, such as the month they look at.
@@ -77,13 +132,23 @@ pub trait GadgetView {
         cx: &mut Context<GadgetFrame>,
     ) -> AnyElement;
 
-    /// Someone goes to another page or month.
+    /// What someone should know about what was drawn last.
+    fn notes(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Whether it has a chart, which can be a table too.
+    fn has_chart(&self) -> bool {
+        false
+    }
+
+    /// Someone goes to another page or month, or wants to see more.
     fn go_to(&mut self, _: i32) {}
 }
 
-/// `None` for a kind that comes later.
-pub fn view(kind: &GadgetKind) -> Option<Box<dyn GadgetView>> {
-    Some(match kind.id {
+pub fn view(kind: &GadgetKind) -> Box<dyn GadgetView> {
+    let chart = |read| Box::new(chart::ChartGadget::new(read));
+    match kind.id {
         "assigned-to-me-gadget"
         | "in-progress-gadget"
         | "voted-gadget"
@@ -97,9 +162,27 @@ pub fn view(kind: &GadgetKind) -> Option<Box<dyn GadgetView>> {
         "activitystream-gadget" => Box::new(activity::Stream),
         "road-map-gadget" => Box::new(versions::RoadMap),
         "issuescalendar-gadget" => Box::<calendar::Calendar>::default(),
-        "spacer-gadget" => Box::new(Spacer),
-        _ => return None,
-    })
+        "stats-gadget" => Box::<stats::Statistics>::default(),
+        "two-dimensional-stats-gadget" => Box::<grid::TwoFields>::default(),
+        "heat-map-gadget" => Box::<heat::HeatMap>::default(),
+        "pie-chart-gadget" => chart(pie::items),
+        "workloadpie-gadget" => chart(pie::time),
+        "created-vs-resolved-issues-chart-gadget" => chart(periods::created_resolved),
+        "recently-created-chart-gadget" => chart(periods::recently_created),
+        "resolution-time-gadget" => chart(periods::resolution_time),
+        "average-age-chart-gadget" => chart(periods::average_age),
+        "time-since-chart-gadget" => chart(periods::time_since),
+        "timeinstatus-gadget" | "numberoftimesinstatus-gadget" => chart(periods::in_status),
+        "firstresponse-gadget" => chart(periods::first_response),
+        "bubble-chart-dashboard-item" => chart(bubble::bubbles),
+        "greenhopper-gadget-sprint-burndown" => {
+            Box::new(chart::ChartGadget::of_sprint(sprint::burndown))
+        }
+        "greenhopper-gadget-sprint-days-remaining" => Box::new(sprint::DaysLeft),
+        "greenhopper-gadget-sprint-health" => Box::<sprint::SprintHealth>::default(),
+        // The spacer. A test draws every other kind.
+        _ => Box::new(Spacer),
+    }
 }
 
 /// The work items whose facts are on the screen.
@@ -108,6 +191,7 @@ pub fn shown_items(filled: &Filled) -> Vec<u64> {
         Filled::Table { results, .. } => results.ids.clone(),
         Filled::Activity(all) => all.iter().map(|it| it.item).collect(),
         Filled::Calendar { items, .. } => items.iter().map(|(_, id)| *id).collect(),
+        Filled::Bubbles { all, .. } => all.iter().map(|it| it.item).collect(),
         _ => Vec::new(),
     }
 }
@@ -239,12 +323,87 @@ fn to_all_work(
     link(id, label, around, to)
 }
 
+/// No screen has room for more rows of text that large.
+const MOST_ON_WALL: usize = 60;
+
+/// How many rows a gadget draws, when someone wants to see this many.
+fn at_most(rows: usize, around: &Around) -> usize {
+    if around.is_wall() { MOST_ON_WALL } else { rows }
+}
+
 /// Rows below each other. On a wallboard as many as fit, with how many more there are.
 fn rows_that_fit(rows: Vec<AnyElement>, gap: Pixels, around: &Around) -> AnyElement {
     match around.size {
-        GadgetSize::Wallboard => Fits::rows(rows, gap * around.scale).into_any_element(),
+        GadgetSize::Wallboard => fitting(rows, 0, gap, around),
         _ => v_flex().gap(gap).children(rows).into_any_element(),
     }
+}
+
+/// For a wallboard, with how many there are besides these. It takes the room that others leave.
+fn fitting(rows: Vec<AnyElement>, besides: usize, gap: Pixels, around: &Around) -> AnyElement {
+    let rows = Fits::rows(rows, gap * around.scale).with_more(besides);
+    div()
+        .size_full()
+        .flex_1()
+        .min_h_0()
+        .child(rows)
+        .into_any_element()
+}
+
+/// Where a part of the gadget leads to: what its query finds together with this one, or these work
+/// items when the gadget has no query.
+fn behind(around: &Around, jql: &str, items: &[u64]) -> Opens {
+    let all = around.jql.as_deref().and_then(|own| both(own, jql));
+    all.map_or_else(|| Opens::Items(items.to_vec()), Opens::Search)
+}
+
+/// Goes there after this event, because the shell can be busy now.
+fn open(shell: &WeakEntity<Shell>, opens: Opens, window: &mut Window, cx: &mut App) {
+    let shell = shell.clone();
+    window.defer(cx, move |window, cx| {
+        let _ = shell.update(cx, |shell, cx| match opens {
+            Opens::Items(items) => shell.open_items(&items, window, cx),
+            Opens::Search(jql) => shell.search_for(Search { jql, base: None }, window, cx),
+            // Only the report about the velocity has the first, and a table looks up the other.
+            Opens::Sprint(_) | Opens::Point => {}
+        });
+    });
+}
+
+fn to_items(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    to: Opens,
+    around: &Around,
+) -> Follow {
+    let shell = around.shell.clone();
+    link(id, label, around, move |_, window, cx| {
+        open(&shell, to.clone(), window, cx);
+    })
+}
+
+/// Shows more of a list that is cut off, such as "Show 20 more rows".
+fn more(count: usize, what: &str, around: &Around, cx: &mut Context<GadgetFrame>) -> Follow {
+    more_rows(count, what, 1, around, cx)
+}
+
+/// `to` is what the gadget hears.
+fn more_rows(
+    count: usize,
+    what: &str,
+    to: i32,
+    around: &Around,
+    cx: &mut Context<GadgetFrame>,
+) -> Follow {
+    let s = if count == 1 { "" } else { "s" };
+    let button = Button::new("show-more")
+        .link()
+        .small()
+        .label(format!("Show {count} more {what}{s}"))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.with_view(|view| view.go_to(to), cx);
+        }));
+    Follow::new("show-more", button, around)
 }
 
 /// Said in the place of rows.

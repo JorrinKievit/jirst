@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use jirst_core::dashboards::{Filled, Setup};
 
-use super::{Around, Follow, GadgetSize, GadgetView, nothing, to_all_work};
+use super::{Around, Follow, GadgetSize, GadgetView, MOST_ON_WALL, nothing, to_all_work};
 use crate::{
     dashboards::gadget::GadgetFrame,
     shell::thousands,
@@ -25,9 +25,6 @@ use crate::{
     theme::ActiveRoles,
     wallboard::layout::Fits,
 };
-
-/// No screen has room for more rows of text that large.
-const MOST_ON_WALL: usize = 60;
 
 type Sort = Option<(String, bool)>;
 

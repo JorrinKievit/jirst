@@ -206,6 +206,13 @@ pub fn band_wash(color: Hsla) -> Hsla {
     color.alpha(0.15)
 }
 
+/// Behind text, stronger in four steps: 0 for a little and 3 for the most. And a bit stronger
+/// under the pointer.
+pub fn heat_wash(color: Hsla, step: usize, is_under: bool) -> Hsla {
+    let more = if is_under { 0.06 } else { 0. };
+    color.alpha([0.08, 0.16, 0.26, 0.38][step.min(3)] + more)
+}
+
 /// A pale one of this colour, to put text on. Nothing shows through it.
 pub fn tint_of(color: Hsla, cx: &App) -> Hsla {
     cx.roles().page.blend(color.alpha(0.3))

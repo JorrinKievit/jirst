@@ -18,8 +18,8 @@ use std::rc::Rc;
 use chrono::{DateTime, Datelike, Days, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use gpui_kit::{
-    AnyElement, App, BorderStyle, Bounds, Entity, FocusHandle, Hsla, PathBuilder, Pixels, Point,
-    Role, SharedString, TextAlign, Window,
+    AnyElement, App, BorderStyle, Bounds, Entity, FocusHandle, Hsla, Length, PathBuilder, Pixels,
+    Point, Rems, Role, SharedString, Size, TextAlign, Window,
     base::{
         TestSupportExt,
         plot::{
@@ -31,11 +31,11 @@ use gpui_kit::{
     component::{ActiveTheme, h_flex, v_flex},
     div, fill, point,
     prelude::*,
-    px, quad, relative, size,
+    px, quad, relative, rems, size,
 };
 
 pub use bars::BarChart;
-pub use dots::{Dot, DotChart, Place};
+pub use dots::{Bubble, BubbleChart, Dot, DotChart, Place};
 pub use overview::Overview;
 pub use picture::png;
 pub(crate) use picture::{Svg, colour};
@@ -203,19 +203,38 @@ fn number(value: f64) -> String {
     text
 }
 
+/// How an axis gives room to its numbers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bend {
+    Straight,
+    /// Large numbers get less room, so a few of them don't flatten the rest.
+    CubeRoot,
+    /// Every ten times as much gets the same room. Starts at 0, so it is of one more.
+    Log,
+}
+
+impl Bend {
+    pub fn of(self, value: f64) -> f64 {
+        match self {
+            Bend::Straight => value,
+            Bend::CubeRoot => value.cbrt(),
+            Bend::Log => value.max(0.).ln_1p(),
+        }
+    }
+}
+
 /// From numbers to pixels along one axis.
 #[derive(Clone, Copy, Debug)]
 struct Scale {
     /// The numbers at both ends.
     ends: (f64, f64),
     pixels: (f32, f32),
-    /// Large numbers get less room, so a few of them don't flatten the rest.
-    cube_root: bool,
+    bend: Bend,
 }
 
 impl Scale {
     fn at(&self, value: f64) -> f32 {
-        let bend = |value: f64| if self.cube_root { value.cbrt() } else { value };
+        let bend = |value: f64| self.bend.of(value);
         let (low, high) = (bend(self.ends.0), bend(self.ends.1));
         let share = match high > low {
             true => (bend(value) - low) / (high - low),
@@ -237,6 +256,8 @@ const EDGE: f32 = 8.;
 const NUMBER: f32 = 12.;
 /// A line of text above a chart, with the room below it.
 const LINE: Pixels = px(24.);
+/// Below this height a chart on a wallboard has no room for both a legend and the name of its axis.
+const TIGHT: Pixels = px(150.);
 /// Room for what is below the chart.
 const BELOW: f32 = 24.;
 
@@ -256,21 +277,26 @@ fn ticks(low: f64, high: f64, unit: Unit, whole: bool, room: f32) -> Vec<f64> {
     (first..=last).map(|at| at as f64 * step).collect()
 }
 
-/// The same for an axis with cube roots, where the lines are never evenly spaced.
-fn root_ticks(high: f64, unit: Unit, room: f32) -> Vec<f64> {
+/// The same for an axis that isn't straight, where the lines are never evenly spaced. `gap` is what
+/// they have between them at least.
+fn bent_ticks(high: f64, unit: Unit, bend: Bend, room: f32, gap: f32) -> Vec<f64> {
     let high = if high > 0. { high } else { 1. };
     let top = unit.steps().find(|step| *step >= high).unwrap_or(high);
     let scale = Scale {
         ends: (0., top),
         pixels: (0., room),
-        cube_root: true,
+        bend,
     };
     let mut found = vec![0.];
     // Close to zero every line would be a tiny number that nobody looks for.
-    let real = unit.steps().skip_while(|step| *step < top / 100.);
+    let least = match bend {
+        Bend::Log => 1.,
+        _ => top / 100.,
+    };
+    let real = unit.steps().skip_while(|step| *step < least);
     for step in real.take_while(|step| *step < top) {
         let at = scale.at(step);
-        if at - scale.at(found[found.len() - 1]) >= GRID && room - at >= GRID {
+        if at - scale.at(found[found.len() - 1]) >= gap && room - at >= gap {
             found.push(step);
         }
     }
@@ -462,7 +488,19 @@ struct Frame {
     label: SharedString,
     why_empty: SharedString,
     height: Pixels,
+    /// As high as what it is in, for a wallboard.
+    fills: bool,
     on_open: Option<OnOpen>,
+}
+
+/// How much larger than usual everything is. Only a wallboard has other text than 16 pixels.
+fn scale(window: &Window) -> f32 {
+    window.rem_size() / px(16.)
+}
+
+/// This many pixels, or more on a wallboard.
+fn scaled(size: impl Into<Pixels>) -> Rems {
+    rems(size.into() / px(16.))
 }
 
 /// The points of a chart, for the pointer and the keyboard.
@@ -496,7 +534,16 @@ impl Frame {
             label,
             why_empty,
             height: px(280.),
+            fills: false,
             on_open: None,
+        }
+    }
+
+    /// Of what is painted.
+    fn high(&self) -> Length {
+        match self.fills {
+            true => relative(1.).into(),
+            false => scaled(self.height).into(),
         }
     }
 
@@ -541,7 +588,7 @@ impl Frame {
                 .id(id)
                 .role(Role::Image)
                 .aria_label(format!("{}. {}", self.label, self.why_empty))
-                .h(self.height)
+                .h(self.high())
                 .w_full()
                 .p_4()
                 .justify_center()
@@ -602,6 +649,7 @@ impl Frame {
             .id(id)
             .role(Role::ListBox)
             .aria_label(self.label)
+            .test_support()
             .track_focus(&self.state.read(cx).focus)
             .key_context(match index {
                 Some(_) => shortcuts::CHART_POINT,
@@ -609,6 +657,7 @@ impl Frame {
             })
             .relative()
             .w_full()
+            .when(self.fills, |chart| chart.flex_1().min_h_0())
             .rounded(cx.theme().radius)
             // A shadow also lies under the chart, and without this it would show through.
             .bg(roles.raised)
@@ -676,7 +725,6 @@ impl Frame {
             })
             .child(body)
             .children(tooltip)
-            .test_support()
             .into_any_element()
     }
 }
@@ -796,7 +844,7 @@ struct Range {
     /// Every number is a whole one, so the axis has no halves.
     whole: bool,
     unit: Unit,
-    cube_root: bool,
+    bend: Bend,
 }
 
 impl Range {
@@ -806,7 +854,7 @@ impl Range {
             high: 0.,
             whole: true,
             unit,
-            cube_root: false,
+            bend: Bend::Straight,
         };
         values.into_iter().fold(start, |range, value| Range {
             low: range.low.min(value),
@@ -829,14 +877,15 @@ impl Plan {
     ) -> Plan {
         let top = EDGE + numbers.0;
         let bottom = (size.1 - BELOW - numbers.1).max(top + 1.);
-        let ticks = match range.cube_root {
-            true => root_ticks(range.high, range.unit, bottom - top),
-            false => ticks(range.low, range.high, range.unit, range.whole, bottom - top),
+        let room = bottom - top;
+        let ticks = match range.bend {
+            Bend::Straight => ticks(range.low, range.high, range.unit, range.whole, room),
+            bend => bent_ticks(range.high, range.unit, bend, room, GRID),
         };
         let y = Scale {
             ends: (ticks[0], ticks[ticks.len() - 1]),
             pixels: (bottom, top),
-            cube_root: range.cube_root,
+            bend: range.bend,
         };
         let ticks: Vec<_> = ticks
             .into_iter()
@@ -881,6 +930,8 @@ impl Plan {
 /// Paints in pixels from the top left corner of a chart.
 struct Ink<'a> {
     origin: Point<Pixels>,
+    /// How many real pixels one of its own is.
+    scale: f32,
     width: f32,
     roles: &'static Roles,
     window: &'a mut Window,
@@ -899,7 +950,11 @@ const DASHES: [Pixels; 2] = [px(6.), px(4.)];
 
 impl Ink<'_> {
     fn at(&self, x: f32, y: f32) -> Point<Pixels> {
-        self.origin + point(px(x), px(y))
+        self.origin + point(self.long(x), self.long(y))
+    }
+
+    fn long(&self, length: f32) -> Pixels {
+        px(length * self.scale)
     }
 
     fn measure(&mut self, text: &str) -> f32 {
@@ -915,7 +970,10 @@ impl Ink<'_> {
         if let Some(svg) = &mut self.svg {
             return svg.rect(from, (width, height), 0., colour);
         }
-        let bounds = Bounds::new(self.at(from.0, from.1), size(px(width), px(height)));
+        let bounds = Bounds::new(
+            self.at(from.0, from.1),
+            size(self.long(width), self.long(height)),
+        );
         self.window.paint_quad(fill(bounds, colour));
     }
 
@@ -924,11 +982,12 @@ impl Ink<'_> {
         if let Some(svg) = &mut self.svg {
             return svg.text(text, (x, y), SMALL.as_f32(), align, colour);
         }
-        let from = point(px(x), px(y) - SMALL / 2.);
+        let size = SMALL * self.scale;
+        let from = point(self.long(x), self.long(y) - size / 2.);
         let text = Text::new(one_line(text), from, colour)
-            .font_size(SMALL)
+            .font_size(size)
             .align(align);
-        let bounds = Bounds::new(self.origin, size(px(self.width), px(0.)));
+        let bounds = Bounds::new(self.origin, gpui_kit::size(self.long(self.width), px(0.)));
         PlotLabel::new(vec![text]).paint(&bounds, self.window, self.cx);
     }
 
@@ -940,9 +999,9 @@ impl Ink<'_> {
         if let Some(svg) = &mut self.svg {
             return svg.line(points, width, is_dashed, colour);
         }
-        let mut path = PathBuilder::stroke(px(width));
+        let mut path = PathBuilder::stroke(self.long(width));
         if is_dashed {
-            path = path.dash_array(&DASHES);
+            path = path.dash_array(&DASHES.map(|it| it * self.scale));
         }
         path.move_to(self.at(first.0, first.1));
         for (x, y) in rest {
@@ -1000,18 +1059,31 @@ impl Ink<'_> {
         }
     }
 
+    /// See-through, so the ones below it still show.
+    fn bubble(&mut self, (x, y): (f32, f32), radius: f32, fill: Hsla, edge: Hsla, width: f32) {
+        let from = self.at(x - radius, y - radius);
+        self.window.paint_quad(quad(
+            Bounds::new(from, size(self.long(radius * 2.), self.long(radius * 2.))),
+            self.long(radius),
+            fill,
+            self.long(width),
+            edge,
+            BorderStyle::Solid,
+        ));
+    }
+
     /// With an edge in the colour of what is behind it, so dots that overlap stay apart.
     fn dot(&mut self, (x, y): (f32, f32), radius: f32, colour: Hsla) {
         if let Some(svg) = &mut self.svg {
             return svg.dot((x, y), radius, colour);
         }
-        let side = px((radius + 1.) * 2.);
+        let side = self.long((radius + 1.) * 2.);
         let from = self.at(x - radius - 1., y - radius - 1.);
         self.window.paint_quad(quad(
             Bounds::new(from, size(side, side)),
             side / 2.,
             colour,
-            px(1.),
+            self.long(1.),
             self.roles.raised,
             BorderStyle::Solid,
         ));
@@ -1056,16 +1128,19 @@ fn thin(points: impl IntoIterator<Item = (f32, f32)>) -> Vec<(f32, f32)> {
 /// The part of a chart that is painted. `paint` gets the size and says where the points are.
 fn plot(
     state: Entity<ChartState>,
-    height: Pixels,
+    height: Length,
     paint: impl FnOnce((f32, f32), &mut Ink) -> Rc<[Point<f32>]> + 'static,
 ) -> AnyElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
             let roles = cx.roles();
-            let size = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+            let scale = scale(window);
+            let size = bounds.size.map(|it| it.as_f32() / scale);
+            let size = (size.width, size.height);
             let mut ink = Ink {
                 origin: bounds.origin,
+                scale,
                 width: size.0,
                 roles,
                 window,

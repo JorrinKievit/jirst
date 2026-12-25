@@ -32,7 +32,7 @@ impl ReportView for Burnup {
     }
 
     fn notes(numbers: &Numbers, _: &Known) -> Vec<String> {
-        sprint::notes(numbers)
+        sprint::notes(&numbers.report, &numbers.by)
     }
 
     fn subject(numbers: &Numbers) -> Option<String> {
@@ -54,32 +54,41 @@ impl ReportView for Burnup {
         known: &Known,
         state: &Entity<ChartState>,
     ) -> Chart {
-        let scope = sprint::line(numbers, |step| step.scope);
-        let done = sprint::line(numbers, |step| step.done);
+        let scope = sprint::line(&numbers.report, |step| step.scope);
+        let done = sprint::line(&numbers.report, |step| step.done);
         // The other way up: from nothing to all the work there was at the start.
-        let mut guide = sprint::guideline(numbers);
+        let mut guide = sprint::guideline(&numbers.report);
         let all = guide.points.first().map_or(0., |first| first.1);
         guide
             .points
             .iter_mut()
             .for_each(|point| point.1 = all - point.1);
-        let chart = sprint::time_chart("Burnup chart", options, numbers, known, state)
-            .steps(Series::new("Work scope", ChartColour::Scope, scope))
-            .steps(Series::new("Completed work", ChartColour::Done, done))
-            .guide(guide);
+        let chart = sprint::time_chart(
+            "Burnup chart",
+            options.hides_days_off,
+            numbers.seen(known),
+            state,
+        )
+        .steps(Series::new("Work scope", ChartColour::Scope, scope))
+        .steps(Series::new("Completed work", ChartColour::Done, done))
+        .guide(guide);
         Chart::Time(chart)
     }
 
     fn sections(numbers: &Numbers, known: &Known) -> Vec<Section> {
-        sprint::changes(numbers, known, &["Completed", "Scope"], |step, unit| {
-            vec![
-                Cell::number(step.done, unit),
-                Cell::number(step.scope, unit),
-            ]
-        })
+        sprint::changes(
+            numbers.seen(known),
+            &["Completed", "Scope"],
+            |step, unit| {
+                vec![
+                    Cell::number(step.done, unit),
+                    Cell::number(step.scope, unit),
+                ]
+            },
+        )
     }
 
     fn points(numbers: &Numbers) -> Vec<(f64, Opens)> {
-        sprint::points(numbers)
+        sprint::points(&numbers.report)
     }
 }

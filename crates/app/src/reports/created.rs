@@ -1,45 +1,107 @@
 //! Work that came in, next to what was resolved, and work items by one of their dates.
 
-use std::collections::HashSet;
-
 use chrono::{DateTime, Utc};
 use gpui_kit::{AnyElement, IntoElement, WeakEntity};
 use jirst_core::{
     dashboards::MarkedVersions,
+    jql::Names,
     query::Control,
-    reports::over_time::{created_resolved, recently_created, time_since},
+    reports::over_time::{
+        self, Bar, CreatedResolvedIn, created_resolved, recently_created, time_since,
+    },
 };
 
 use super::{
     Report,
     frame::{Frame, picker},
     known::Known,
-    over_time::{Line, Options, Over, OverTime, Periods, Shape},
+    over_time::{Behind, Line, Options, Over, OverTime, Periods, Shape},
     source::{Choice, pick, switch},
 };
 use crate::charts::ChartColour;
 
 const CREATED: &str = "created";
 
-/// The work items behind the number of each period, each once. With `add_up` that number is of all
-/// periods until then.
-// ponytail: a list per period, and every row on the screen copies its own. That is some tens of MB
-// for 10,000 work items in 300 days. Add them up when someone opens a period if that is too much.
-fn behind<'a, const N: usize>(
-    periods: impl Iterator<Item = [&'a [u64]; N]>,
+/// With the open work when `trend` is on.
+pub fn created_and_resolved(
+    all: &over_time::CreatedResolved,
+    trend: bool,
     add_up: bool,
-) -> Vec<Vec<u64>> {
-    let (mut seen, mut items) = (HashSet::new(), Vec::new());
-    let each = periods.map(|lists| {
-        if !add_up {
-            seen.clear();
-            items.clear();
-        }
-        let new = lists.into_iter().flatten().copied();
-        items.extend(new.filter(|id| seen.insert(*id)));
-        items.clone()
-    });
-    each.collect()
+) -> Periods {
+    let periods = all.periods.iter();
+    let values = |value: fn(&CreatedResolvedIn) -> usize| {
+        periods.clone().map(|it| value(it) as f64).collect()
+    };
+    let line = |name: &'static str, colour, values| Line {
+        name: name.into(),
+        colour,
+        values,
+    };
+    let behind = periods.clone();
+    let behind = behind.map(|it| [&it.created[..], &it.resolved].concat());
+    Periods {
+        shape: Shape::Lines,
+        axis: "Work items".into(),
+        at: periods.clone().map(|it| it.at).collect(),
+        lines: vec![
+            line(
+                "Created",
+                Some(ChartColour::Two),
+                values(|it| it.created_count),
+            ),
+            line(
+                "Resolved",
+                Some(ChartColour::Done),
+                values(|it| it.resolved_count),
+            ),
+            line(
+                "Open",
+                trend.then_some(ChartColour::Four),
+                values(|it| it.open),
+            ),
+        ],
+        behind: Behind::new(behind.collect(), add_up),
+        marks: all.versions.clone(),
+    }
+}
+
+/// Per period what is open now, and what is resolved.
+pub fn recent(all: &[(DateTime<Utc>, Vec<u64>, Vec<u64>)]) -> Periods {
+    let line = |name: &'static str, colour, values| Line {
+        name: name.into(),
+        colour: Some(colour),
+        values,
+    };
+    let resolved = all.iter().map(|it| it.2.len() as f64).collect();
+    let open = all.iter().map(|it| it.1.len() as f64).collect();
+    let behind = all.iter().map(|it| [&it.1[..], &it.2].concat());
+    Periods {
+        shape: Shape::Bars,
+        axis: "Created work items".into(),
+        at: all.iter().map(|it| it.0).collect(),
+        lines: vec![
+            line("Resolved", ChartColour::Done, resolved),
+            line("Open", ChartColour::Two, open),
+        ],
+        behind: Behind::Each(behind.collect()),
+        marks: Vec::new(),
+    }
+}
+
+/// How many have a date in this field.
+pub fn since(all: &[Bar], field: &str, names: &Names, add_up: bool) -> Periods {
+    Periods {
+        shape: Shape::Bars,
+        axis: format!("Work items by {}", names.field_name(field)).into(),
+        at: all.iter().map(|it| it.at).collect(),
+        lines: vec![Line {
+            name: "Work items".into(),
+            colour: Some(ChartColour::One),
+            values: all.iter().map(|it| it.value).collect(),
+        }],
+        behind: Behind::new(all.iter().map(|it| it.items.clone()).collect(), add_up),
+        marks: Vec::new(),
+    }
 }
 
 pub struct CreatedResolved;
@@ -53,38 +115,7 @@ impl OverTime for CreatedResolved {
         let (per, days) = (options.per, options.days());
         let mut all = created_resolved(&known.items, &about, per, days, options.add_up);
         all.versions.retain(|(_, name)| options.versions.has(name));
-        let periods = all.periods.iter();
-        let values = |value: fn(&_) -> usize| periods.clone().map(|it| value(it) as f64).collect();
-        let open = options.trend.then_some(ChartColour::Four);
-        Periods {
-            shape: Shape::Lines,
-            axis: "Work items".into(),
-            at: periods.clone().map(|it| it.at).collect(),
-            lines: vec![
-                Line {
-                    name: "Created".into(),
-                    colour: Some(ChartColour::Two),
-                    values: values(|it: &jirst_core::reports::over_time::CreatedResolvedIn| {
-                        it.created_count
-                    }),
-                },
-                Line {
-                    name: "Resolved".into(),
-                    colour: Some(ChartColour::Done),
-                    values: values(|it| it.resolved_count),
-                },
-                Line {
-                    name: "Open".into(),
-                    colour: open,
-                    values: values(|it| it.open),
-                },
-            ],
-            items: behind(
-                periods.clone().map(|it| [&it.created[..], &it.resolved]),
-                options.add_up,
-            ),
-            marks: all.versions,
-        }
+        created_and_resolved(&all, options.trend, options.add_up)
     }
 
     fn controls(
@@ -134,25 +165,7 @@ impl OverTime for RecentlyCreated {
     fn compute(options: &Options, known: &Known, now: DateTime<Utc>) -> Periods {
         let about = known.about(now).lookup();
         let all = recently_created(&known.items, &about, options.per, options.days());
-        Periods {
-            shape: Shape::Bars,
-            axis: "Created work items".into(),
-            at: all.iter().map(|it| it.0).collect(),
-            lines: vec![
-                Line {
-                    name: "Resolved".into(),
-                    colour: Some(ChartColour::Done),
-                    values: all.iter().map(|it| it.2.len() as f64).collect(),
-                },
-                Line {
-                    name: "Open".into(),
-                    colour: Some(ChartColour::Two),
-                    values: all.iter().map(|it| it.1.len() as f64).collect(),
-                },
-            ],
-            items: all.into_iter().map(|it| [it.1, it.2].concat()).collect(),
-            marks: Vec::new(),
-        }
+        recent(&all)
     }
 }
 
@@ -167,18 +180,7 @@ impl OverTime for TimeSince {
         let field = options.field.as_deref().unwrap_or(CREATED);
         let (per, days) = (options.per, options.days());
         let all = time_since(&known.items, field, &about, per, days, options.add_up);
-        Periods {
-            shape: Shape::Bars,
-            axis: format!("Work items by {}", known.names.field_name(field)).into(),
-            at: all.iter().map(|it| it.at).collect(),
-            lines: vec![Line {
-                name: "Work items".into(),
-                colour: Some(ChartColour::One),
-                values: all.iter().map(|it| it.value).collect(),
-            }],
-            items: behind(all.iter().map(|it| [&it.items[..]]), options.add_up),
-            marks: Vec::new(),
-        }
+        since(&all, field, &known.names, options.add_up)
     }
 
     fn controls(

@@ -512,8 +512,8 @@ impl Insights {
     ) -> Option<Div> {
         let id = worked.sprint.as_ref()?.id;
         let known: &Known = &worked.known;
-        let options = report::Options::default();
-        let chart = burndown::chart(&options, &running.report, known, &self.burndown);
+        let off = report::Options::default().hides_days_off;
+        let chart = burndown::chart(off, running.report.seen(known), &self.burndown);
         let Chart::Time(chart) = chart else {
             return None;
         };

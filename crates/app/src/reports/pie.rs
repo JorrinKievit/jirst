@@ -1,5 +1,7 @@
 //! Work items divided by a field: by how many there are, or by their time.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use gpui_kit::{AnyElement, Entity, IntoElement, SharedString, WeakEntity};
 use jirst_core::{
@@ -25,7 +27,7 @@ use crate::{
 };
 
 /// In the order of the slices.
-const COLOURS: [ChartColour; 8] = [
+pub const COLOURS: [ChartColour; 8] = [
     ChartColour::One,
     ChartColour::Two,
     ChartColour::Three,
@@ -90,26 +92,65 @@ pub fn title_of(slice: &Slice, field: &str) -> Title {
 }
 
 pub struct Part {
-    name: SharedString,
-    value: f64,
-    items: Vec<u64>,
-    opens: Opens,
+    pub name: SharedString,
+    pub value: f64,
+    pub items: Vec<u64>,
+    pub opens: Opens,
+}
+
+/// Something that is divided by a field.
+pub struct Parts {
+    field_name: SharedString,
+    /// The biggest first.
+    parts: Vec<Part>,
+    /// The work items of the ones that are "Other", each once.
+    rest: Vec<u64>,
+    /// Each work item once.
+    whole: f64,
 }
 
 pub struct Numbers {
     missing: Missing,
     subject: Option<String>,
     field: String,
-    field_name: SharedString,
-    /// The biggest first.
-    parts: Vec<Part>,
-    /// Each work item once.
-    whole: f64,
+    parts: Parts,
     /// Without a time, because there is nothing to count then.
     without: usize,
 }
 
 impl Numbers {
+    fn new(
+        field: String,
+        parts: Vec<Part>,
+        whole: f64,
+        known: &Known,
+        now: DateTime<Utc>,
+    ) -> Numbers {
+        Numbers {
+            missing: missing(known, now, false),
+            subject: subject(known),
+            parts: Parts::new(known.names.field_name(&field), parts, whole),
+            field,
+            without: 0,
+        }
+    }
+}
+
+impl Parts {
+    pub fn new(field_name: &str, mut parts: Vec<Part>, whole: f64) -> Parts {
+        parts.sort_by(|one, other| other.value.total_cmp(&one.value));
+        let mut parts = Parts {
+            field_name: field_name.to_string().into(),
+            parts,
+            rest: Vec::new(),
+            whole,
+        };
+        let mut seen = HashSet::new();
+        let rest = parts.drawn().1.iter().flat_map(|it| &it.items);
+        parts.rest = rest.copied().filter(|id| seen.insert(*id)).collect();
+        parts
+    }
+
     /// The parts with a colour of their own, and the ones that are "Other". A colour more would be
     /// too much like one of the others.
     fn drawn(&self) -> (&[Part], &[Part]) {
@@ -121,33 +162,18 @@ impl Numbers {
         (&self.parts[..own], &self.parts[own..real])
     }
 
-    fn new(
-        field: String,
-        mut parts: Vec<Part>,
-        whole: f64,
-        known: &Known,
-        now: DateTime<Utc>,
-    ) -> Numbers {
-        parts.sort_by(|one, other| other.value.total_cmp(&one.value));
-        Numbers {
-            missing: missing(known, now, false),
-            subject: subject(known),
-            field_name: known.names.field_name(&field).to_string().into(),
-            field,
-            parts,
-            whole,
-            without: 0,
-        }
-    }
-
-    fn chart(&self, name: &'static str, unit: Unit, state: &Entity<ChartState>) -> Chart {
+    pub fn chart(&self, name: &'static str, unit: Unit, state: &Entity<ChartState>) -> Chart {
         let (own, other) = self.drawn();
         let slices = own.iter().zip(COLOURS).map(|(part, colour)| charts::Slice {
             name: part.name.clone(),
             colour,
             value: part.value,
         });
-        let rest = other.iter().map(|it| it.value).sum::<f64>();
+        let rest = match unit {
+            // As many as it opens. One with several of these values is in there once.
+            Unit::Number | Unit::Days => self.rest.len() as f64,
+            Unit::Time { .. } => other.iter().map(|it| it.value).sum(),
+        };
         let rest = (!other.is_empty()).then(|| charts::Slice {
             name: format!("Other ({})", other.len()).into(),
             colour: ChartColour::Quiet,
@@ -155,14 +181,14 @@ impl Numbers {
         });
         let empty = match unit {
             Unit::Number | Unit::Days => "There are no work items to count here.",
-            Unit::Time { .. } => "There is no time to show here.",
+            Unit::Time { .. } => "No work item here has this time.",
         };
         let slices = slices.chain(rest);
         let chart = PieChart::new(state, name, empty, slices);
         Chart::Pie(chart.unit(unit).of(self.whole))
     }
 
-    fn sections(&self, value: &'static str, unit: Unit) -> Vec<Section> {
+    pub fn sections(&self, value: &'static str, unit: Unit) -> Vec<Section> {
         let (own, other) = self.drawn();
         let (own, drawn) = (own.len(), own.len() + other.len());
         let rows = self.parts.iter().enumerate().map(|(at, part)| {
@@ -207,7 +233,7 @@ impl Numbers {
         sections
     }
 
-    fn points(&self) -> Vec<(f64, Opens)> {
+    pub fn points(&self) -> Vec<(f64, Opens)> {
         let (own, other) = self.drawn();
         let all = own.iter().map(|it| it.opens.clone());
         let mut all: Vec<_> = all
@@ -215,20 +241,36 @@ impl Numbers {
             .map(|(opens, at)| (f64::from(at), opens))
             .collect();
         if !other.is_empty() {
-            let items = other.iter().flat_map(|it| it.items.iter().copied());
-            all.push((all.len() as f64, Opens::Items(items.collect())));
+            all.push((all.len() as f64, Opens::Items(self.rest.clone())));
         }
         all
     }
 
     /// When the shares together are more than everything.
-    fn several(&self) -> Option<String> {
-        let all: f64 = self.parts.iter().map(|it| it.value).sum();
-        (all > self.whole + 0.5).then(|| {
-            let name = &self.field_name;
-            format!("A work item with several values in {name} is counted in each of them")
-        })
+    pub fn several(&self) -> Option<String> {
+        let all = self.parts.iter().map(|it| it.value).sum();
+        several(all, self.whole, &self.field_name)
     }
+}
+
+/// What to say when the parts are more than the whole.
+pub fn several(all: f64, whole: f64, field: &str) -> Option<String> {
+    let text = || format!("A work item with several values in {field} is counted in each of them");
+    (all > whole + 0.5).then(text)
+}
+
+/// `without` is how many work items have no time.
+pub fn time_notes(parts: &Parts, which: WhichTime, without: usize) -> Vec<String> {
+    let what = match which {
+        WhichTime::Left => "no time left",
+        WhichTime::Spent => "no logged time",
+        WhichTime::Original => "no original estimate",
+    };
+    let without = (without > 0 && parts.whole > 0.).then(|| {
+        let (count, verb) = super::counted(without);
+        format!("{count} {verb} {what} filled in")
+    });
+    parts.several().into_iter().chain(without).collect()
 }
 
 pub struct Pie;
@@ -263,7 +305,7 @@ impl ReportView for Pie {
     }
 
     fn notes(numbers: &Numbers, _: &Known) -> Vec<String> {
-        numbers.several().into_iter().collect()
+        numbers.parts.several().into_iter().collect()
     }
 
     fn subject(numbers: &Numbers) -> Option<String> {
@@ -285,22 +327,22 @@ impl ReportView for Pie {
     }
 
     fn chart(_: &Options, numbers: &Numbers, _: &Known, state: &Entity<ChartState>) -> Chart {
-        numbers.chart("Pie chart", Unit::Number, state)
+        numbers.parts.chart("Pie chart", Unit::Number, state)
     }
 
     fn sections(numbers: &Numbers, _: &Known) -> Vec<Section> {
-        numbers.sections("Work items", Unit::Number)
+        numbers.parts.sections("Work items", Unit::Number)
     }
 
     fn points(numbers: &Numbers) -> Vec<(f64, Opens)> {
-        numbers.points()
+        numbers.parts.points()
     }
 }
 
 /// The same for time.
 pub struct WorkloadPie;
 
-fn time_name(which: WhichTime) -> &'static str {
+pub fn time_name(which: WhichTime) -> &'static str {
     match which {
         WhichTime::Left => "Time left",
         WhichTime::Spent => "Time logged",
@@ -322,22 +364,17 @@ impl ReportView for WorkloadPie {
     fn compute(options: &Options, known: &Known, now: DateTime<Utc>) -> Self::Numbers {
         let field = field_of(&options.field, known);
         let which = options.which.unwrap_or(WhichTime::Left);
-        let time = |time: &Time| match which {
-            WhichTime::Left => time.left,
-            WhichTime::Spent => time.spent,
-            WhichTime::Original => time.original,
-        };
         let about = known.about(now).lookup();
         let loads = workload(&known.items, &about, &field, true);
         let parts = loads.into_iter().map(|load| Part {
             name: name_of(&load.slice, &field),
-            value: time(&load.time).unwrap_or(0.),
+            value: which.of(&load.time).unwrap_or(0.),
             opens: known.search(&load.slice.jql, &load.slice.items),
             items: load.slice.items,
         });
         let parts = parts.collect();
         let each = known.items.iter().filter_map(|id| known.index.item(*id));
-        let each: Vec<_> = each.map(|item| time(&Time::of(item))).collect();
+        let each: Vec<_> = each.map(|item| which.of(&Time::of(item))).collect();
         let whole = each.iter().flatten().sum();
         let mut numbers = Numbers::new(field, parts, whole, known, now);
         numbers.without = each.iter().filter(|it| it.is_none()).count();
@@ -349,16 +386,7 @@ impl ReportView for WorkloadPie {
     }
 
     fn notes((which, numbers): &Self::Numbers, _: &Known) -> Vec<String> {
-        let what = match which {
-            WhichTime::Left => "no time left",
-            WhichTime::Spent => "no logged time",
-            WhichTime::Original => "no original estimate",
-        };
-        let without = (numbers.without > 0 && numbers.whole > 0.).then(|| {
-            let (count, verb) = super::counted(numbers.without);
-            format!("{count} {verb} {what} filled in")
-        });
-        numbers.several().into_iter().chain(without).collect()
+        time_notes(&numbers.parts, *which, numbers.without)
     }
 
     fn subject((_, numbers): &Self::Numbers) -> Option<String> {
@@ -390,14 +418,16 @@ impl ReportView for WorkloadPie {
         state: &Entity<ChartState>,
     ) -> Chart {
         let unit = known.unit(&Measure::TimeLeft);
-        numbers.chart("Workload pie chart", unit, state)
+        numbers.parts.chart("Workload pie chart", unit, state)
     }
 
     fn sections((which, numbers): &Self::Numbers, known: &Known) -> Vec<Section> {
-        numbers.sections(time_name(*which), known.unit(&Measure::TimeLeft))
+        numbers
+            .parts
+            .sections(time_name(*which), known.unit(&Measure::TimeLeft))
     }
 
     fn points((_, numbers): &Self::Numbers) -> Vec<(f64, Opens)> {
-        numbers.points()
+        numbers.parts.points()
     }
 }

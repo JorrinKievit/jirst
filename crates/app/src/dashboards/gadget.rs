@@ -22,14 +22,14 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
-    dashboards::{Content, Filled, Gadget, GadgetColour, Kind, Problem, SetupState},
+    dashboards::{Content, Filled, Gadget, GadgetColour, Kind, Problem, Setup, SetupState},
     model::RefKind,
     query::AnsweredBy,
 };
 
 use super::{
     Known,
-    gadgets::{self, Around, GadgetSize, GadgetView, shown_items},
+    gadgets::{self, Around, GadgetSize, GadgetView, report, shown_items},
     page::DashboardPage,
 };
 use crate::{
@@ -88,6 +88,8 @@ pub fn scroll_to(scroll: &ScrollHandle, at: Bounds<Pixels>) -> Pixels {
 enum Way {
     Nothing,
     Browser,
+    /// The id and name of each that someone can choose.
+    Sprints(Vec<(u64, String)>),
 }
 
 /// The height of this many notes, when each has a line of its own.
@@ -117,6 +119,9 @@ pub struct GadgetFrame {
     view: Option<Box<dyn GadgetView>>,
     known: Option<Arc<Known>>,
     content: Option<Rc<Content>>,
+    /// The one that someone chose of those that are active, for as long as the dashboard is open.
+    pub sprint: Option<u64>,
+    pub as_table: bool,
     /// Goes up when there is something else to show.
     version: u64,
     width: Pixels,
@@ -154,7 +159,7 @@ impl GadgetFrame {
             }
         });
         let view = match &gadget.kind {
-            Kind::Known(kind) => gadgets::view(kind),
+            Kind::Known(kind) => Some(gadgets::view(kind)),
             Kind::Browser { .. } => None,
         };
         let mut frame = GadgetFrame {
@@ -164,6 +169,8 @@ impl GadgetFrame {
             view,
             known: None,
             content: None,
+            sprint: None,
+            as_table: false,
             version: 0,
             width: px(0.),
             wall: None,
@@ -200,11 +207,30 @@ impl GadgetFrame {
     }
 
     /// The setup, when there is something to work out.
-    pub fn asks(&self) -> Option<&jirst_core::dashboards::Setup> {
-        match (&self.view, &self.gadget.setup, self.is_folded) {
-            (Some(_), SetupState::Ready { setup, .. }, false) => Some(setup),
-            _ => None,
-        }
+    pub fn asks(&self) -> Option<Setup> {
+        self.setup()
+            .filter(|_| self.view.is_some() && !self.is_folded)
+    }
+
+    /// With the sprint that someone chose here.
+    pub fn setup(&self) -> Option<Setup> {
+        let SetupState::Ready { setup, .. } = &self.gadget.setup else {
+            return None;
+        };
+        let mut setup = setup.clone();
+        setup.sprint = setup.sprint.or(self.sprint);
+        Some(setup)
+    }
+
+    /// `None` asks again which one.
+    pub fn choose_sprint(&mut self, id: Option<u64>, cx: &mut Context<Self>) {
+        self.sprint = id;
+        self.content = None;
+        self.version += 1;
+        let page = self.page.clone();
+        // It looks at this frame, which is busy now.
+        cx.defer(move |cx| drop(page.update(cx, |page, cx| page.fill(cx))));
+        cx.notify();
     }
 
     /// Someone moved it, or gave it another title or setup.
@@ -214,6 +240,11 @@ impl GadgetFrame {
         }
         if self.gadget.setup != gadget.setup {
             self.content = None;
+            self.sprint = None;
+            // It starts again, with the rows that it shows first.
+            if let Kind::Known(kind) = &gadget.kind {
+                self.view = Some(gadgets::view(kind));
+            }
             self.version += 1;
         }
         self.gadget = gadget;
@@ -348,13 +379,22 @@ impl GadgetFrame {
             }));
         let jql = self.content.as_ref().and_then(|it| it.jql.clone());
         let (shell, url) = (self.shell.clone(), self.url.clone());
+        let has_chart = self.view.as_ref().is_some_and(|it| it.has_chart());
+        let has_content = self.trouble().is_none() && self.content.is_some();
+        let (page, as_table) = (self.page.clone(), self.as_table);
+        let about = match (&self.gadget.kind, self.setup(), &self.content) {
+            (Kind::Known(kind), Some(setup), Some(content)) if has_content => {
+                Some((*kind, setup, content.clone()))
+            }
+            _ => None,
+        };
         let more = Button::new(("more-gadget", id))
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Ellipsis).text_color(cx.roles().text_muted))
             .tooltip("More actions")
             .accessibility_label(format!("More actions for {title}"))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let all = jql.clone().map(|jql| {
                     let shell = shell.clone();
                     PopupMenuItem::new("Show in All work").on_click(move |_, window, cx| {
@@ -365,11 +405,32 @@ impl GadgetFrame {
                         let _ = shell.update(cx, |shell, cx| shell.search_for(search, window, cx));
                     })
                 });
+                let page = page.clone();
+                let flip = (has_chart && has_content).then(|| {
+                    let name = match as_table {
+                        true => "Show as chart",
+                        false => "Show as table",
+                    };
+                    PopupMenuItem::new(name).on_click(move |_, _, cx| {
+                        let _ = page.update(cx, |page, cx| page.flip_table(id, cx));
+                    })
+                });
+                let to = about.as_ref().and_then(|(kind, setup, content)| {
+                    let board = shell.upgrade().and_then(|it| it.read(cx).last_board());
+                    report(kind, setup, &content.filled, board)
+                });
+                let report = to.map(|to| {
+                    let shell = shell.clone();
+                    PopupMenuItem::new("Open as report").on_click(move |_, window, cx| {
+                        let to = to.clone();
+                        let _ = shell.update(cx, |shell, cx| shell.go(to, window, cx));
+                    })
+                });
                 let url = url.clone();
                 let browser = PopupMenuItem::new("Open in browser");
                 let browser = browser.on_click(move |_, _, cx| cx.open_url(&url));
-                menu.when_some(all, |menu, all| menu.item(all))
-                    .item(browser)
+                let own = [flip, report, all].into_iter().flatten();
+                own.fold(menu, |menu, item| menu.item(item)).item(browser)
             });
         let (_, colour) = colour(self.gadget.colour, cx);
         v_flex()
@@ -423,9 +484,6 @@ impl GadgetFrame {
             }
             Kind::Known(kind) => kind,
         };
-        if self.view.is_none() {
-            return said("This gadget comes later", kind.about, Way::Browser);
-        }
         if let SetupState::Asks { .. } = self.gadget.setup {
             let title = "Jirst can't read what this shows in Jira";
             return said(title, kind.about, Way::Browser);
@@ -474,10 +532,10 @@ impl GadgetFrame {
                 "This shows something when a sprint starts.",
                 Way::Nothing,
             ),
-            Problem::WhichSprint(_) => said(
+            Problem::WhichSprint(all) => said(
                 "More than one sprint is active",
-                "Open it in the browser to see which one it shows.",
-                Way::Browser,
+                "Choose the one to show here.",
+                Way::Sprints(all.clone()),
             ),
             Problem::Unreadable => said(
                 "The local copy can't be read",
@@ -492,8 +550,30 @@ impl GadgetFrame {
         }
     }
 
-    fn say(&self, cx: &App) -> Option<AnyElement> {
+    fn say(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (title, text, way) = self.trouble()?;
+        let sprints = match &way {
+            Way::Sprints(all) => &all[..],
+            _ => &[],
+        };
+        let is_wall = self.wall.is_some();
+        let text = match way {
+            Way::Sprints(_) if is_wall => {
+                "Choose one on the dashboard, and start the wallboard from there.".into()
+            }
+            _ => text,
+        };
+        let sprints = sprints.iter().filter(|_| !is_wall).map(|(id, name)| {
+            let id = *id;
+            Button::new(("choose-sprint", id))
+                .outline()
+                .small()
+                .max_w_full()
+                .accessibility_label(name.clone())
+                .child(div().min_w_0().truncate().child(name.clone()))
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_sprint(Some(id), cx)))
+        });
+        let sprints: Vec<_> = sprints.collect();
         let url = self.url.clone();
         // Nobody can press it on a wall.
         let has_way = matches!(way, Way::Browser) && self.wall.is_none();
@@ -517,12 +597,20 @@ impl GadgetFrame {
             .when(!text.is_empty(), |it| {
                 it.child(div().text_color(cx.roles().text_muted).child(text))
             });
+        let sprints = (!sprints.is_empty()).then(|| {
+            h_flex()
+                .max_w_full()
+                .flex_wrap()
+                .pt_1()
+                .gap_2()
+                .children(sprints)
+        });
         let all = v_flex().items_start().gap_1().child(said);
-        Some(all.children(browser).into_any_element())
+        Some(all.children(browser).children(sprints).into_any_element())
     }
 
     /// What someone should know about the content.
-    fn notes(&self, now: DateTime<Utc>) -> Vec<Note> {
+    fn notes(&self, now: DateTime<Utc>, own: Vec<String>) -> Vec<Note> {
         let Some(content) = &self.content else {
             return Vec::new();
         };
@@ -564,6 +652,7 @@ impl GadgetFrame {
                 add(text, "");
             }
         }
+        own.into_iter().for_each(|text| add(text, ""));
         notes
     }
 
@@ -573,17 +662,18 @@ impl GadgetFrame {
         }
         let now = Utc::now();
         let (content, known) = self.content.clone().zip(self.known.clone())?;
-        let notes = self.notes(now);
-        let below = notes_take(notes.len());
-        let notes = notes_below(notes, cx);
-        let SetupState::Ready { setup, .. } = &self.gadget.setup else {
-            return None;
-        };
-        let around = Around {
+        let setup = self.setup()?;
+        // It gets this frame too.
+        let mut view = self.view.take()?;
+        let before = self.notes(now, view.notes()).len();
+        let mut around = Around {
             shell: self.shell.clone(),
             known,
+            content: content.clone(),
             jql: content.jql.clone(),
-            setup: setup.clone(),
+            as_table: self.as_table,
+            chose_sprint: self.sprint.is_some(),
+            setup,
             title: self.title(),
             size: match self.wall {
                 Some(_) => GadgetSize::Wallboard,
@@ -592,16 +682,21 @@ impl GadgetFrame {
             },
             width: self.wall.map_or(self.width, |it| it.width / it.scale),
             scale: self.wall.map_or(1., |it| it.scale),
-            height: self
-                .wall
-                .map_or(Pixels::MAX, |it| it.height / it.scale - ABOVE - below),
+            height: self.wall.map_or(Pixels::MAX, |it| {
+                it.height / it.scale - ABOVE - notes_take(before)
+            }),
             frame: cx.weak_entity(),
             version: self.version,
             now,
         };
-        // It gets this frame too.
-        let mut view = self.view.take()?;
-        let drawn = view.draw(&content.filled, &around, window, cx);
+        let mut drawn = view.draw(&content.filled, &around, window, cx);
+        let notes = self.notes(now, view.notes());
+        if around.is_wall() && notes.len() != before {
+            // Now it says how much room its notes take.
+            around.height += notes_take(before) - notes_take(notes.len());
+            drawn = view.draw(&content.filled, &around, window, cx);
+        }
+        let notes = notes_below(notes, cx);
         self.view = Some(view);
         let notes = notes.map(|notes| div().mx(px(-16.)).pt_2().child(notes));
         let body = match self.wall {
@@ -689,13 +784,20 @@ impl Render for GadgetFrame {
         let needs = self.needs.clone();
         let (page, id) = (self.page.clone(), self.gadget.id);
         let inside = body.map(|body| {
-            let inside = div().w_full().on_prepaint(move |bounds, _, cx| {
-                let height = bounds.size.height;
-                if has_content && (needs.replace(height) - height).abs() > px(1.) {
-                    let page = page.clone();
-                    cx.defer(move |cx| drop(page.update(cx, |page, cx| page.measured(id, cx))));
-                }
-            });
+            let inside =
+                div()
+                    .id("inside")
+                    .test_support()
+                    .w_full()
+                    .on_prepaint(move |bounds, _, cx| {
+                        let height = bounds.size.height;
+                        if has_content && (needs.replace(height) - height).abs() > px(1.) {
+                            let page = page.clone();
+                            cx.defer(move |cx| {
+                                drop(page.update(cx, |page, cx| page.measured(id, cx)))
+                            });
+                        }
+                    });
             inside.child(body)
         });
         let (colour, _) = colour(self.gadget.colour, cx);

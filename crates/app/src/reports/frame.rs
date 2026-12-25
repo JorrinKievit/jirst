@@ -16,8 +16,8 @@ use chrono::{DateTime, Utc, Weekday};
 use chrono_tz::Tz;
 use gpui_kit::{
     AnyElement, AnyView, App, ClipboardItem, Context, Div, Entity, FontWeight, IntoElement,
-    ListAlignment, ListState, Pixels, Render, Role, ScrollHandle, SharedString, Subscription, Task,
-    WeakEntity, Window,
+    ListAlignment, ListState, Pixels, Render, Role, ScrollHandle, SharedString, Size, Subscription,
+    Task, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -34,7 +34,7 @@ use gpui_kit::{
     },
     div, list,
     prelude::*,
-    px,
+    px, rems,
 };
 use jirst_core::{
     query::{AnsweredBy, Plain, for_clipboard, write_table},
@@ -53,7 +53,9 @@ use crate::{
         BoardArea,
         card::{shown_key, summary, work_type},
     },
-    charts::{self, BarChart, ChartState, Dot, DotChart, Marked, PieChart, TimeChart, Unit},
+    charts::{
+        self, BarChart, BubbleChart, ChartState, Dot, DotChart, Marked, PieChart, TimeChart, Unit,
+    },
     releases::work_items,
     screens::Screen,
     shell::{LocalCopy, Shell, ago, thousands},
@@ -83,6 +85,7 @@ pub enum Chart {
     Pie(PieChart),
     /// The items of its dots are work items.
     Dots(DotChart),
+    Bubbles(BubbleChart),
     /// Only a table.
     Nothing,
 }
@@ -90,7 +93,7 @@ pub enum Chart {
 impl Chart {
     /// Without anything to open, a click does nothing and the pointer doesn't promise it. Dots say
     /// themselves what they are, because several can be one.
-    fn on_open(
+    pub fn on_open(
         self,
         open: Option<impl Fn(Marked, &mut Window, &mut App) + 'static>,
         open_dot: impl Fn(&Dot, &mut Window, &mut App) + 'static,
@@ -99,11 +102,34 @@ impl Chart {
             (Chart::Time(chart), Some(open)) => chart.on_open(open).into_any_element(),
             (Chart::Bars(chart), Some(open)) => chart.on_open(open).into_any_element(),
             (Chart::Pie(chart), Some(open)) => chart.on_open(open).into_any_element(),
+            (Chart::Bubbles(chart), Some(open)) => chart.on_open(open).into_any_element(),
             (Chart::Time(chart), None) => chart.into_any_element(),
             (Chart::Bars(chart), None) => chart.into_any_element(),
             (Chart::Pie(chart), None) => chart.into_any_element(),
+            (Chart::Bubbles(chart), None) => chart.into_any_element(),
             (Chart::Dots(chart), _) => chart.on_open(open_dot).into_any_element(),
             (Chart::Nothing, _) => div().into_any_element(),
+        }
+    }
+
+    /// The same chart, this high. A pie has its own height.
+    pub fn height(self, height: Pixels) -> Chart {
+        match self {
+            Chart::Time(chart) => Chart::Time(chart.height(height)),
+            Chart::Bars(chart) => Chart::Bars(chart.height(height)),
+            Chart::Bubbles(chart) => Chart::Bubbles(chart.height(height)),
+            other => other,
+        }
+    }
+
+    /// For a wallboard. The others fill what they are in, and a pie gets what there is of it.
+    pub fn fill(self, room: Size<Pixels>) -> Chart {
+        match self {
+            Chart::Time(chart) => Chart::Time(chart.fill(room.height)),
+            Chart::Bars(chart) => Chart::Bars(chart.fill(room.height)),
+            Chart::Bubbles(chart) => Chart::Bubbles(chart.fill()),
+            Chart::Pie(chart) => Chart::Pie(chart.fill(room)),
+            other => other,
         }
     }
 
@@ -119,7 +145,8 @@ impl Chart {
             Chart::Bars(chart) => chart.picture(title, notes, window, cx),
             Chart::Pie(chart) => chart.picture(title, notes, window, cx),
             Chart::Dots(chart) => chart.picture(title, notes, window, cx),
-            Chart::Nothing => return None,
+            // No report has bubbles.
+            Chart::Bubbles(_) | Chart::Nothing => return None,
         })
     }
 }
@@ -223,7 +250,7 @@ impl Section {
     fn items(&self) -> Vec<u64> {
         let each = self.rows.iter().flat_map(|row| match &row.opens {
             Opens::Items(items) => &items[..],
-            Opens::Sprint(_) | Opens::Search(_) => &[],
+            Opens::Sprint(_) | Opens::Search(_) | Opens::Point => &[],
         });
         each.copied().collect()
     }
@@ -257,7 +284,7 @@ impl Column {
     }
 
     /// Whether this text can be too long for it, so it needs a tooltip.
-    fn can_cut(&self, text: &str) -> bool {
+    pub fn can_cut(&self, text: &str) -> bool {
         const SIGN: f32 = 7.;
         let room = self.width.map_or(ui::LONG_NAME, |it| (it / SIGN) as usize);
         text.len() >= room.min(ui::LONG_NAME)
@@ -439,8 +466,12 @@ impl<R: ReportView> Frame<R> {
         });
         let stored: R::Options = stored.unwrap_or_default();
         let mut options = stored.clone();
-        if let Some(about) = about {
-            R::choose(&mut options, about);
+        match about {
+            Some(Subject::Choices(chosen)) => {
+                options = serde_json::from_str(chosen).unwrap_or(options);
+            }
+            Some(about) => R::choose(&mut options, about),
+            None => {}
         }
         source.update(cx, |source, cx| source.ask_again(cx));
         let view = cx.new(|cx| {
@@ -609,6 +640,8 @@ impl<R: ReportView> Frame<R> {
                     let _ = shell.update(cx, |shell, cx| shell.search_for(search, window, cx));
                 });
             }
+            // Only a gadget has these.
+            Opens::Point => {}
             Opens::Sprint(id) => {
                 let to = Screen::Reports {
                     board: self.board.clone(),
@@ -1457,7 +1490,7 @@ pub fn history_text(missing: usize, is_offline: bool, what: &str) -> String {
 }
 
 /// The width that shows all columns, and still something of the one that takes what is left.
-fn roomy(columns: &[Column]) -> Pixels {
+pub fn roomy(columns: &[Column]) -> Pixels {
     let fixed = columns.iter().filter_map(|it| it.width).sum::<f32>();
     let between = 12. * columns.len().saturating_sub(1) as f32;
     // Twice the space beside the table, and beside its rows.
@@ -1551,12 +1584,12 @@ fn not_saved(shell: &Shell, reason: &dyn std::fmt::Display, cx: &mut Context<She
 }
 
 /// The room of a cell.
-fn sized(column: &Column) -> Div {
+pub fn sized(column: &Column) -> Div {
     let cell = h_flex().min_w_0();
     let cell = match column.width {
         // A board can have more columns than fit.
-        Some(width) if column.is_number => cell.w(px(width)),
-        Some(width) => cell.w(px(width)).flex_shrink_0(),
+        Some(width) if column.is_number => cell.w(rems(width / 16.)),
+        Some(width) => cell.w(rems(width / 16.)).flex_shrink_0(),
         None => cell.flex_1(),
     };
     cell.when(column.is_number, |cell| cell.justify_end().text_right())

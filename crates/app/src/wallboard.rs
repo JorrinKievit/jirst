@@ -186,7 +186,18 @@ impl Wallboard {
     ) -> Option<Entity<Wallboard>> {
         let mut queue = round(&all, None, choices.shuffle);
         let first = (!queue.is_empty()).then(|| queue.remove(0))?;
+        // Such as the sprint that someone chose on the dashboard before this.
+        let known = shell.screens.dashboard_pages();
+        let known = known.map(|page| {
+            let page = page.read(cx);
+            (page.id().to_string(), page.answers(cx))
+        });
+        let answers: HashMap<_, _> = known.collect();
+        let known = answers.get(&first).cloned();
         let page = open(shell, first, window, cx);
+        if let Some(known) = known {
+            page.update(cx, |page, cx| page.with_answers(known, cx));
+        }
         // Someone else can be using the computer while a script drives this.
         let made_full = !window.is_fullscreen() && !cfg!(feature = "driver");
         if made_full {
@@ -215,7 +226,7 @@ impl Wallboard {
                 is_paused: false,
                 is_due: false,
                 asked: HashMap::new(),
-                answers: HashMap::new(),
+                answers,
                 skipped: 0,
                 touched: None,
                 is_held: false,
@@ -371,14 +382,14 @@ impl Wallboard {
         }
         if let Some(next) = &self.next {
             let page = next.page.read(cx);
-            self.answers.insert(page.id().into(), page.answers());
+            self.answers.insert(page.id().into(), page.answers(cx));
         }
         let id = self.queue.remove(0);
         let answers = self.answers.get(&id).cloned();
         let shell = self.shell.clone();
         let page = shell.update(cx, |shell, cx| open(shell, id, window, cx));
         if let (Ok(page), Some(answers)) = (&page, answers) {
-            page.update(cx, |page, _| page.with_answers(answers));
+            page.update(cx, |page, cx| page.with_answers(answers, cx));
         }
         cx.notify();
         self.next = page.ok().map(|page| Next {
@@ -402,7 +413,7 @@ impl Wallboard {
                 let is_same = next.page.read(cx).id() == self.page.read(cx).id();
                 if let Some(next) = self.next.take_if(|_| !is_same) {
                     let page = self.page.read(cx);
-                    self.answers.insert(page.id().into(), page.answers());
+                    self.answers.insert(page.id().into(), page.answers(cx));
                     (self.page, self._drawn) = (next.page, next._drawn);
                 }
                 (self.passed, self.is_due, self.skipped) = (Duration::ZERO, false, 0);

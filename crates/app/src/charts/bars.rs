@@ -111,6 +111,14 @@ impl BarChart {
         self
     }
 
+    /// As high as what it is in, which is this much. When that is little, the chart needs it more
+    /// than the name of its axis does.
+    pub fn fill(mut self, height: Pixels) -> BarChart {
+        self.frame.fills = true;
+        self.frame.height = height;
+        self
+    }
+
     /// A click on a place, or Enter.
     pub fn on_open(
         mut self,
@@ -280,7 +288,7 @@ impl BarChart {
                 ink.rect((plan.left, y), (width, 1.), roles.chart_1);
             }
         }
-        let round = ink.cx.theme().radius_tokens().sm;
+        let round = ink.cx.theme().radius_tokens().sm * ink.scale;
         for bar in bars {
             let height = bar.bottom - bar.top;
             if bar.value == 0. {
@@ -317,7 +325,7 @@ impl BarChart {
             }
             let bounds = Bounds::new(
                 ink.at(bar.left, bar.bottom - height),
-                size(px(bar.width), px(height)),
+                size(ink.long(bar.width), ink.long(height)),
             );
             ink.window
                 .paint_quad(fill(bounds, colour).corner_radii(corners));
@@ -412,7 +420,9 @@ impl RenderOnce for BarChart {
         let count = if is_empty { 0 } else { self.places.len() };
         let mut height = self.frame.height;
         let mut legend = legend(self.keys(cx.roles()), true, cx);
+        let is_tight = self.frame.fills && height < TIGHT;
         let mut axis = self.axis.clone();
+        axis.take_if(|_| is_tight && legend.is_some());
         if count == 0 {
             // As high as with numbers, so nothing below it moves when they come.
             let lines = [legend.take().is_some(), axis.take().is_some()];
@@ -424,9 +434,10 @@ impl RenderOnce for BarChart {
             label: self.frame.label.clone(),
             why_empty: self.frame.why_empty.clone(),
             height,
+            fills: self.frame.fills,
             on_open: self.frame.on_open.clone(),
         };
-        let state = frame.state.clone();
+        let (state, high, fills) = (frame.state.clone(), frame.high(), frame.fills);
         let beside = if self.is_stacked {
             1
         } else {
@@ -446,7 +457,7 @@ impl RenderOnce for BarChart {
             ids: (0..count).collect(),
         };
         let frame = frame.render(points, window, cx, |marked, _, _| {
-            plot(state, height, move |size, ink| {
+            plot(state, high, move |size, ink| {
                 let (plan, bars) = chart.plan(size, &mut |text| ink.measure(text));
                 chart.paint(&plan, &bars, marked, ink);
                 let room = (plan.right - plan.left) / count as f32;
@@ -458,6 +469,7 @@ impl RenderOnce for BarChart {
         });
         v_flex()
             .w_full()
+            .when(fills, |it| it.h_full())
             .gap_2()
             .children(legend)
             .children(axis.map(|axis| div().text_xs().text_color(muted).child(axis)))

@@ -1,6 +1,7 @@
 //! The sprint report, and what the burndown and burnup charts share with it.
 
 use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use gpui_kit::{
     AnyElement, App, Div, Entity, IntoElement, Role, SharedString, WeakEntity,
     base::TestSupportExt,
@@ -10,6 +11,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     board::Sprint,
+    facts::Index,
     reports::{Measure, Missing, measures, sprint},
 };
 use serde::{Deserialize, Serialize};
@@ -50,6 +52,31 @@ pub struct Numbers {
     /// What the screen calls that.
     pub by_name: String,
     pub report: sprint::SprintReport,
+}
+
+/// What the chart and the list of a sprint are made from.
+#[derive(Clone, Copy)]
+pub struct Seen<'a> {
+    /// `None` when none has started.
+    pub sprint: Option<&'a Sprint>,
+    pub report: &'a sprint::SprintReport,
+    pub by_name: &'a str,
+    pub unit: Unit,
+    pub index: &'a Index,
+    pub zone: Tz,
+}
+
+impl Numbers {
+    pub fn seen<'a>(&'a self, known: &'a Known) -> Seen<'a> {
+        Seen {
+            sprint: self.sprint.as_ref(),
+            report: &self.report,
+            by_name: &self.by_name,
+            unit: known.unit(&self.by),
+            index: &known.index,
+            zone: known.days.zone,
+        }
+    }
 }
 
 pub fn choose(options: &mut Options, subject: &Subject) {
@@ -156,36 +183,34 @@ pub fn seconds(at: DateTime<Utc>) -> f64 {
 /// An empty chart of this sprint, with its days.
 pub fn time_chart(
     label: &'static str,
-    options: &Options,
-    numbers: &Numbers,
-    known: &Known,
+    hides_days_off: bool,
+    seen: Seen,
     state: &Entity<ChartState>,
 ) -> TimeChart {
-    let chart = TimeChart::new(state, label, NEEDS, known.days.zone).unit(known.unit(&numbers.by));
-    let steps = &numbers.report.steps;
-    let (Some(sprint), Some(first), Some(last)) = (&numbers.sprint, steps.first(), steps.last())
-    else {
+    let chart = TimeChart::new(state, label, NEEDS, seen.zone).unit(seen.unit);
+    let steps = &seen.report.steps;
+    let (Some(sprint), Some(first), Some(last)) = (seen.sprint, steps.first(), steps.last()) else {
         return chart;
     };
     let end = sprint.end.map_or(last.at, |end| end.max(last.at));
-    let off = numbers.report.off.iter();
-    let off = off.filter(|_| !options.hides_days_off);
+    let off = seen.report.off.iter();
+    let off = off.filter(|_| !hides_days_off);
     chart
-        .axis(numbers.by_name.clone())
+        .axis(seen.by_name.to_string())
         .span(seconds(first.at), seconds(end))
         .off(off.map(|it| (seconds(it.start), seconds(it.end))))
-        .events(events(numbers, known))
+        .events(events(seen))
         .when(sprint.active, |chart| chart.mark(seconds(last.at), "Now"))
 }
 
 /// One of the numbers of each step.
-pub fn line(numbers: &Numbers, value: fn(&sprint::Step) -> f64) -> Vec<(f64, f64)> {
-    let steps = numbers.report.steps.iter();
+pub fn line(report: &sprint::SprintReport, value: fn(&sprint::Step) -> f64) -> Vec<(f64, f64)> {
+    let steps = report.steps.iter();
     steps.map(|step| (seconds(step.at), value(step))).collect()
 }
 
-pub fn points(numbers: &Numbers) -> Vec<(f64, Opens)> {
-    let steps = numbers.report.steps.iter();
+pub fn points(report: &sprint::SprintReport) -> Vec<(f64, Opens)> {
+    let steps = report.steps.iter();
     let steps = steps.map(|step| (seconds(step.at), Opens::Items(step.items.clone())));
     steps.collect()
 }
@@ -210,15 +235,14 @@ fn happened(step: &sprint::Step, unit: Unit) -> String {
 }
 
 /// The same with its work item, for the tooltip of a point.
-fn events(numbers: &Numbers, known: &Known) -> Vec<(f64, SharedString)> {
-    let unit = known.unit(&numbers.by);
+fn events(seen: Seen) -> Vec<(f64, SharedString)> {
     // The chart has a line for now.
-    let steps = numbers.report.steps.iter();
+    let steps = seen.report.steps.iter();
     let steps = steps.filter(|step| step.what != sprint::What::Now);
     let events = steps.map(|step| {
-        let what = happened(step, unit);
+        let what = happened(step, seen.unit);
         let item = match step.items[..] {
-            [item] => known.index.item(item),
+            [item] => seen.index.item(item),
             _ => None,
         };
         let text = match (item, step.items.len()) {
@@ -233,15 +257,14 @@ fn events(numbers: &Numbers, known: &Known) -> Vec<(f64, SharedString)> {
 
 /// Every step, with these columns with numbers at the end.
 pub fn changes(
-    numbers: &Numbers,
-    known: &Known,
+    seen: Seen,
     columns: &[&'static str],
     cells: impl Fn(&sprint::Step, Unit) -> Vec<Cell>,
 ) -> Vec<Section> {
-    let unit = known.unit(&numbers.by);
-    let rows = numbers.report.steps.iter().map(|step| {
+    let unit = seen.unit;
+    let rows = seen.report.steps.iter().map(|step| {
         let one = match step.items[..] {
-            [item] => known.index.item(item),
+            [item] => seen.index.item(item),
             _ => None,
         };
         let name = match (one, step.items.len()) {
@@ -250,7 +273,7 @@ pub fn changes(
             (None, count) => work_items(count).into(),
         };
         let mut own = vec![
-            Cell::moment(step.at, known.days.zone),
+            Cell::moment(step.at, seen.zone),
             Cell::new(name, Look::Link),
             Cell::text(happened(step, unit)),
             Cell::text(one.map(summary).unwrap_or_default()),
@@ -285,12 +308,11 @@ pub fn changes(
 }
 
 /// Work that a chart counts as nothing, and why there is no guideline.
-pub fn notes(numbers: &Numbers) -> Vec<String> {
-    let report = &numbers.report;
+pub fn notes(report: &sprint::SprintReport, by: &Measure) -> Vec<String> {
     let is_empty = report.steps.first().is_some_and(|step| step.left <= 0.);
     let no_guide = "No guideline, because the work added up to 0 when the sprint started";
     let no_guide = is_empty.then(|| no_guide.to_string());
-    if numbers.by == Measure::Items {
+    if *by == Measure::Items {
         return no_guide.into_iter().collect();
     }
     let here = report.done.iter().chain(&report.open);
@@ -381,7 +403,7 @@ impl ReportView for SprintReport {
     }
 
     fn notes(numbers: &Numbers, known: &Known) -> Vec<String> {
-        let mut notes = notes(numbers);
+        let mut notes = notes(&numbers.report, &numbers.by);
         let left = numbers.report.steps.first().map_or(0., |step| step.left);
         let before = numbers.report.committed - left;
         if before > 0.001 {
@@ -457,7 +479,7 @@ impl ReportView for SprintReport {
         known: &Known,
         state: &Entity<ChartState>,
     ) -> Chart {
-        super::burndown::chart(options, numbers, known, state)
+        super::burndown::chart(options.hides_days_off, numbers.seen(known), state)
     }
 
     fn sections(numbers: &Numbers, known: &Known) -> Vec<Section> {
@@ -472,13 +494,13 @@ impl ReportView for SprintReport {
     }
 
     fn points(numbers: &Numbers) -> Vec<(f64, Opens)> {
-        points(numbers)
+        points(&numbers.report)
     }
 }
 
 /// What was planned, from the start to the end.
-pub fn guideline(numbers: &Numbers) -> Series {
-    let points = numbers.report.guideline.iter();
+pub fn guideline(report: &sprint::SprintReport) -> Series {
+    let points = report.guideline.iter();
     let points = points.map(|(at, left)| (seconds(*at), *left));
     Series::new("Guideline", crate::charts::ChartColour::Quiet, points)
 }

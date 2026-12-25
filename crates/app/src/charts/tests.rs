@@ -8,7 +8,7 @@ use gpui_kit::{
 
 use super::{
     bars, pie,
-    time::{cut, placed, spread, stacked, value_at},
+    time::{between, cut, placed, spread, stacked, value_at},
     *,
 };
 use crate::theme;
@@ -249,7 +249,7 @@ fn axis_labels() {
     );
     assert_eq!(text(0., 14. * day, WORK, true), ["0h", "1w", "2w", "3w"]);
     assert_eq!(text(0., 6. * day, WORK, true), ["0h", "1w", "2w"]);
-    let root = root_ticks(54., Unit::Number, 260.);
+    let root = bent_ticks(54., Unit::Number, Bend::CubeRoot, 260., GRID);
     assert_eq!((root[0], root[1]), (0., 1.));
     assert_eq!(root[root.len() - 1], 100.);
     assert_eq!(WORK.write(13. * day), "2w 3d");
@@ -270,7 +270,7 @@ fn axis_labels() {
         let scale = Scale {
             ends: (from, to),
             pixels: (30., width - 8.),
-            cube_root: false,
+            bend: Bend::Straight,
         };
         let found = dates(scale, Amsterdam, &mut wide);
         for pair in found.windows(2) {
@@ -946,4 +946,79 @@ fn names_that_start_the_same() {
     assert_eq!(start(&["Alpha 1", "Beta 1"]), 0);
     assert_eq!(start(&["Alpha 1", "Alpha "]), 0);
     assert_eq!(start(&["Alpha 1"]), 0);
+}
+
+#[test]
+fn between_two_lines() {
+    let one = [(0., 2.), (2., 4.), (4., 0.), (6., 0.)];
+    let other = [(0., 2.), (2., 0.), (4., 4.), (6., 0.)];
+    let parts = between(&one, &other);
+    let above: Vec<_> = parts.iter().map(|part| part.0).collect();
+    assert_eq!(above, [true, false]);
+    // They cross halfway.
+    assert_eq!(parts[0].1.last(), Some(&(3., 2.)));
+    assert_eq!(parts[0].2.last(), Some(&(3., 2.)));
+    assert_eq!(parts[1].1.first(), Some(&(3., 2.)));
+    assert!(between(&one, &one).is_empty());
+}
+
+fn bubbles(state: &Entity<ChartState>) -> BubbleChart {
+    let bubble = |x, y, size| Bubble {
+        x,
+        y,
+        size,
+        name: format!("AB-{x}-{size}").into(),
+    };
+    let names = ["Days open", "Comments", "People"].map(Into::into);
+    let all = [
+        bubble(1_000., 9., 4.),
+        bubble(1., 0., 0.),
+        bubble(1., 0., 1.),
+        bubble(10., 99., 1.),
+    ];
+    BubbleChart::new(state, "Bubble chart", "Nothing is open", names, all)
+}
+
+#[gpui_kit::test]
+fn bubble_axes(cx: &mut TestAppContext) {
+    let state = cx.update(|cx| cx.new(|cx| ChartState::new(cx)));
+    let (points, radii, below) = bubbles(&state).placed((600., 224.));
+    // The surface follows the number.
+    assert_eq!(radii, [5., 12.5, 12.5, 20.]);
+    assert_eq!(points[0], points[1]);
+    assert_eq!(below.last().map(String::as_str), Some("1,000"));
+    let share = |points: &[(f32, f32)]| {
+        let whole = points[3].0 - points[0].0;
+        (points[2].0 - points[0].0) / whole
+    };
+    assert!(share(&points) < 0.02);
+    let (points, _, below) = bubbles(&state).bend(Bend::Log).placed((600., 224.));
+    assert!((0.2..0.4).contains(&share(&points)));
+    assert_eq!(below[0], "0");
+    assert!(
+        below.len() > 3 && below.last().unwrap() == "1,000",
+        "{below:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn bubbles_with_the_keyboard(cx: &mut TestAppContext) {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let seen = opened.clone();
+    let mut test = Test::new(cx, 600., move |state| {
+        let seen = seen.clone();
+        bubbles(state).on_open(move |marked, _, _| seen.borrow_mut().push(marked.index))
+    });
+    test.press("tab");
+    // Also the two that are in the same place.
+    for _ in 0..4 {
+        test.press("right");
+        test.press("enter");
+    }
+    assert_eq!(*opened.borrow(), [1, 2, 3, 0]);
+    let spoken = test.spoken().unwrap();
+    assert_eq!(
+        spoken,
+        "AB-1000-4. Days open: 1,000, Comments: 9, People: 4"
+    );
 }

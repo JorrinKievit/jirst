@@ -25,9 +25,9 @@ use crate::{
         count::{Grid, Slice, by_field, by_two},
         insights::attention,
         items_of, measures,
-        over_time::{self, Bar, CreatedResolved, InStatus, Period},
+        over_time::{self, Ages, Bar, CreatedResolved, InStatus, Period},
         sprint::{SprintReport, sprint},
-        time::{Load, workload},
+        time::{Load, Time, workload},
     },
     store::{Store, StoreError, Viewed},
 };
@@ -113,6 +113,10 @@ pub enum Filled {
     Loads {
         loads: Vec<Load>,
         which: WhichTime,
+        /// Each work item once. The shares are of this time.
+        whole: f64,
+        /// How many have no such time.
+        without: usize,
     },
     CreatedResolved {
         chart: CreatedResolved,
@@ -120,14 +124,14 @@ pub enum Filled {
     },
     /// Per period what is open now, and what is resolved.
     RecentlyCreated(Vec<(DateTime<Utc>, Vec<u64>, Vec<u64>)>),
-    /// Per period how many were open, and their average age in days.
-    Ages(Vec<(DateTime<Utc>, usize, f64)>),
+    Ages(Ages),
     Bars(Vec<Bar>),
     InStatus {
         what: InStatus,
         /// The ids that the numbers of each period belong to.
         statuses: Vec<String>,
-        periods: Vec<(DateTime<Utc>, Vec<f64>)>,
+        /// The work items that were resolved in each, and the averages.
+        periods: Vec<(DateTime<Utc>, Vec<u64>, Vec<f64>)>,
     },
     Bubbles {
         all: Vec<Bubble>,
@@ -137,6 +141,8 @@ pub enum Filled {
     Burndown {
         sprint: Sprint,
         report: Box<SprintReport>,
+        measure: Measure,
+        /// What the screen calls that.
         by: String,
     },
     DaysLeft {
@@ -169,8 +175,8 @@ pub enum Problem {
     /// Sync is still getting the board.
     BoardComing,
     NoSprint,
-    /// More than one is active.
-    WhichSprint(Vec<u64>),
+    /// More than one is active: the id and name of each.
+    WhichSprint(Vec<(u64, String)>),
     /// Someone still has to choose.
     NotSetUp,
     /// Something in the local copy that it needs is damaged.
@@ -270,6 +276,8 @@ pub struct Health {
     pub done: f64,
     pub scope: f64,
     /// What `done` and `scope` count.
+    pub measure: Measure,
+    /// What the screen calls that.
     pub by: String,
     /// What came in since the start less what went, as a part of the commitment. `None` when that
     /// was nothing.
@@ -416,9 +424,14 @@ impl Filler<'_> {
             }
             "workloadpie-gadget" => {
                 let ids = self.source()?.ids;
+                let which = setup.which_time.unwrap_or(WhichTime::Left);
+                let found = ids.iter().filter_map(|id| self.here.index.item(*id));
+                let times: Vec<_> = found.map(|item| which.of(&Time::of(item))).collect();
                 Filled::Loads {
                     loads: workload(&ids, &self.lookup(&self.no_past()?), field, true),
-                    which: setup.which_time.unwrap_or(WhichTime::Left),
+                    which,
+                    whole: times.iter().flatten().sum(),
+                    without: times.iter().filter(|it| it.is_none()).count(),
                 }
             }
             "created-vs-resolved-issues-chart-gadget" => {
@@ -477,9 +490,10 @@ impl Filler<'_> {
                 }
             }
             "greenhopper-gadget-sprint-burndown" => {
-                self.about_sprint(|sprint, _, by, report, _| Filled::Burndown {
+                self.about_sprint(|sprint, _, (measure, by), report, _| Filled::Burndown {
                     sprint,
                     report: Box::new(report),
+                    measure,
                     by,
                 })?
             }
@@ -777,11 +791,11 @@ impl Filler<'_> {
         if !is_chosen {
             // A site has hundreds of them, and this work was in a few.
             let used: Vec<bool> = (0..statuses.len())
-                .map(|at| periods.iter().any(|(_, all)| all[at] > 0.))
+                .map(|at| periods.iter().any(|(.., all)| all[at] > 0.))
                 .collect();
             let mut each = used.iter();
             statuses.retain(|_| each.next() == Some(&true));
-            for (_, all) in &mut periods {
+            for (.., all) in &mut periods {
                 let mut each = used.iter();
                 all.retain(|_| each.next() == Some(&true));
             }
@@ -920,8 +934,8 @@ impl Filler<'_> {
                     [] => return Err(Problem::NoSprint.into()),
                     [one] => one.clone(),
                     _ => {
-                        let ids = all.iter().map(|it| it.id).collect();
-                        return Err(Problem::WhichSprint(ids).into());
+                        let all = all.iter().map(|it| (it.id, it.name.clone()));
+                        return Err(Problem::WhichSprint(all.collect()).into());
                     }
                 }
             }
@@ -947,7 +961,7 @@ impl Filler<'_> {
 
     fn about_sprint(
         &mut self,
-        show: impl FnOnce(Sprint, &About, String, SprintReport, DateTime<Utc>) -> Filled,
+        show: impl FnOnce(Sprint, &About, (Measure, String), SprintReport, DateTime<Utc>) -> Filled,
     ) -> Result<Filled, Stop> {
         let (settings, one) = self.sprint()?;
         let here = self.here;
@@ -963,15 +977,15 @@ impl Filler<'_> {
             now: here.now,
         };
         // What the board itself counts comes first.
-        let (by, name) = measures(&settings, here.index, here.names)
+        let by = measures(&settings, here.index, here.names)
             .into_iter()
             .next()
             .unwrap_or((Measure::Items, String::new()));
-        let report = sprint(&about, &one, &by);
+        let report = sprint(&about, &one, &by.0);
         self.content.missing = report.missing;
         self.needs_history(self.count(&items))?;
         let last = one.completed.unwrap_or(here.now);
-        Ok(show(one, &about, name, report, last))
+        Ok(show(one, &about, by, report, last))
     }
 }
 
@@ -1044,7 +1058,7 @@ fn leaves_out(html: &str) -> bool {
 fn health(
     sprint: &Sprint,
     about: &About,
-    by: String,
+    (measure, by): (Measure, String),
     report: &SprintReport,
     with_people: bool,
     last: DateTime<Utc>,
@@ -1082,6 +1096,7 @@ fn health(
         time_gone,
         done: now.map_or(0., |step| step.done),
         scope: now.map_or(0., |step| step.scope),
+        measure,
         by,
         scope_change: change
             .filter(|_| report.committed > 0.)

@@ -894,7 +894,10 @@ fn fills_like_the_reports() {
 
     let who = from(&|it| it.field = Some("assignee".into()));
     let content = show(made, "workloadpie-gadget", &who);
-    let loads = shown!(content, Filled::Loads { loads, which: WhichTime::Left } => loads);
+    let loads = shown!(content, Filled::Loads { loads, which: WhichTime::Left, whole, without }
+        => (loads, whole, without));
+    assert_eq!((loads.1, loads.2), (10_800., 1));
+    let loads = loads.0;
     let left: Vec<_> = loads.iter().map(|it| it.time.left).collect();
     assert_eq!(left, [Some(3600.), Some(7200.)]);
 
@@ -969,7 +972,7 @@ fn fills_like_the_reports() {
         let found = shown!(content, Filled::InStatus { statuses, periods, .. }
             => (statuses, periods));
         assert_eq!(found.0, used);
-        assert!(found.1.iter().all(|(_, all)| all.len() == used.len()));
+        assert!(found.1.iter().all(|(.., all)| all.len() == used.len()));
     }
 
     let content = show(made, "bubble-chart-dashboard-item", &from(&|_| {}));
@@ -1078,7 +1081,8 @@ fn problems() {
         burndown(&made, None)
     };
     let one = |id| a_sprint(id, "12-14T09", "12-29T09", None);
-    assert!(set_sprints(vec![one(21), one(22)]) == Problem::WhichSprint(vec![21, 22]));
+    let both = [21, 22].map(|id| (id, one(id).name)).into();
+    assert!(set_sprints(vec![one(21), one(22)]) == Problem::WhichSprint(both));
     assert!(
         set_sprints(vec![Sprint {
             active: false,

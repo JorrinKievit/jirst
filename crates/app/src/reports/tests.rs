@@ -183,7 +183,7 @@ fn fields() -> Vec<String> {
     all.map(String::from).into()
 }
 
-fn fill(store: &mut Store, settings: &BoardSettings, work: &[(WorkItem, Vec<Entry>)]) {
+pub(crate) fn fill(store: &mut Store, settings: &BoardSettings, work: &[(WorkItem, Vec<Entry>)]) {
     lists(store);
     let mut fields = store.references(RefKind::Field).unwrap();
     for (id, name, custom) in [
@@ -208,7 +208,7 @@ fn fill(store: &mut Store, settings: &BoardSettings, work: &[(WorkItem, Vec<Entr
     store.save_board(settings, &[]).unwrap();
 }
 
-fn know(store: &mut Store, work: &[(WorkItem, Vec<Entry>)]) {
+pub(crate) fn know(store: &mut Store, work: &[(WorkItem, Vec<Entry>)]) {
     let all = work
         .iter()
         .map(|(item, moves)| (item.id, item.updated, moves.clone()));

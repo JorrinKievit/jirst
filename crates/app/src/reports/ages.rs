@@ -1,12 +1,12 @@
 //! How old open work is, and how long it takes to resolve work.
 
 use chrono::{DateTime, Utc};
-use jirst_core::reports::over_time;
+use jirst_core::reports::over_time::{self, Bar};
 
 use super::{
     Report,
     known::Known,
-    over_time::{Line, Options, OverTime, Periods, Shape},
+    over_time::{Behind, Line, Options, OverTime, Periods, Shape},
 };
 use crate::charts::ChartColour;
 
@@ -14,6 +14,59 @@ use crate::charts::ChartColour;
 fn average(count: usize, value: f64) -> f64 {
     if count == 0 { f64::NAN } else { value }
 }
+
+pub fn ages(all: &over_time::Ages) -> Periods {
+    let periods = all.periods.iter();
+    Periods {
+        shape: Shape::Bars,
+        axis: "Average age of open work items, in days".into(),
+        at: periods.clone().map(|it| it.0).collect(),
+        lines: vec![
+            Line {
+                name: "Open work items".into(),
+                colour: None,
+                values: periods.clone().map(|it| it.1 as f64).collect(),
+            },
+            Line {
+                name: "Average age (days)".into(),
+                colour: Some(ChartColour::One),
+                values: periods.map(|it| average(it.1, it.2)).collect(),
+            },
+        ],
+        behind: Behind::Open(all.clone()),
+        marks: Vec::new(),
+    }
+}
+
+/// How long something took. `names` are of the axis, of what is counted and of the average.
+pub fn took(all: &[Bar], [axis, counted, name]: [&'static str; 3]) -> Periods {
+    let count = |it: &Bar| it.items.len();
+    Periods {
+        shape: Shape::Bars,
+        axis: axis.into(),
+        at: all.iter().map(|it| it.at).collect(),
+        lines: vec![
+            Line {
+                name: counted.into(),
+                colour: None,
+                values: all.iter().map(|it| count(it) as f64).collect(),
+            },
+            Line {
+                name: name.into(),
+                colour: Some(ChartColour::One),
+                values: all.iter().map(|it| average(count(it), it.value)).collect(),
+            },
+        ],
+        behind: Behind::Each(all.iter().map(|it| it.items.clone()).collect()),
+        marks: Vec::new(),
+    }
+}
+
+pub const TO_RESOLVE: [&str; 3] = [
+    "Average time to resolve, in days",
+    "Resolved",
+    "Average time (days)",
+];
 
 pub struct AverageAge;
 
@@ -23,27 +76,8 @@ impl OverTime for AverageAge {
 
     fn compute(options: &Options, known: &Known, now: DateTime<Utc>) -> Periods {
         let about = known.about(now).lookup();
-        let all = over_time::average_age(&known.items, &about, options.per, options.days());
-        Periods {
-            shape: Shape::Bars,
-            axis: "Average age of open work items, in days".into(),
-            at: all.iter().map(|it| it.0).collect(),
-            lines: vec![
-                Line {
-                    name: "Open work items".into(),
-                    colour: None,
-                    values: all.iter().map(|it| it.1 as f64).collect(),
-                },
-                Line {
-                    name: "Average age (days)".into(),
-                    colour: Some(ChartColour::One),
-                    values: all.iter().map(|it| average(it.1, it.2)).collect(),
-                },
-            ],
-            // ponytail: the core only counts them. Have it list them if someone wants to open them.
-            items: Vec::new(),
-            marks: Vec::new(),
-        }
+        let (per, days) = (options.per, options.days());
+        ages(&over_time::average_age(&known.items, &about, per, days))
     }
 }
 
@@ -55,28 +89,8 @@ impl OverTime for ResolutionTime {
 
     fn compute(options: &Options, known: &Known, now: DateTime<Utc>) -> Periods {
         let about = known.about(now).lookup();
-        let all = over_time::resolution_time(&known.items, &about, options.per, options.days());
-        Periods {
-            shape: Shape::Bars,
-            axis: "Average time to resolve, in days".into(),
-            at: all.iter().map(|it| it.at).collect(),
-            lines: vec![
-                Line {
-                    name: "Resolved".into(),
-                    colour: None,
-                    values: all.iter().map(|it| it.items.len() as f64).collect(),
-                },
-                Line {
-                    name: "Average time (days)".into(),
-                    colour: Some(ChartColour::One),
-                    values: all
-                        .iter()
-                        .map(|it| average(it.items.len(), it.value))
-                        .collect(),
-                },
-            ],
-            items: all.into_iter().map(|it| it.items).collect(),
-            marks: Vec::new(),
-        }
+        let (per, days) = (options.per, options.days());
+        let all = over_time::resolution_time(&known.items, &about, per, days);
+        took(&all, TO_RESOLVE)
     }
 }

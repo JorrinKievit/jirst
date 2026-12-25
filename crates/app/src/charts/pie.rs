@@ -3,7 +3,7 @@
 use gpui_kit::{IntoElement, RenderOnce, component::chart};
 
 use super::*;
-use crate::ui::name;
+use crate::{ui::name, wallboard::layout::Fits};
 use legend::sign;
 
 #[derive(Clone, Debug)]
@@ -23,7 +23,26 @@ pub struct PieChart {
     slices: Rc<[Slice]>,
     /// The place of each slice in what the caller gave.
     ids: Rc<[usize]>,
+    /// What there is on a wallboard.
+    room: Option<Size<Pixels>>,
 }
+
+/// How large the pie is, and how high its names are, when they have to fit in this.
+fn fitted(room: Size<Pixels>, count: usize) -> (f32, f32) {
+    let (width, height) = (room.width.as_f32(), room.height.as_f32());
+    // A little more, because a row can end up part of a pixel lower.
+    let names = count as f32 * ROW + 2.;
+    let beside = width - NAMES - 16.;
+    if beside >= SIDE / 2. {
+        return (beside.min(height), names.min(height));
+    }
+    let side = (height - names - 16.).clamp(height.min(SIDE / 2.), SIDE.max(height / 2.));
+    let side = side.min(width);
+    (side, names.min(height - side - 16.).max(0.))
+}
+
+/// What the names have at least.
+const NAMES: f32 = 240.;
 
 /// From the middle of the pie to its edge.
 const RADIUS: f32 = 92.;
@@ -48,7 +67,15 @@ impl PieChart {
             whole: None,
             slices: slices.into(),
             ids: ids.into(),
+            room: None,
         }
+    }
+
+    /// As large as fits in this, with its names.
+    pub fn fill(mut self, room: Size<Pixels>) -> PieChart {
+        self.room = Some(room);
+        self.frame.fills = true;
+        self
     }
 
     pub fn unit(mut self, unit: Unit) -> PieChart {
@@ -170,8 +197,11 @@ impl RenderOnce for PieChart {
             unit,
             slices,
             ids,
+            room,
             ..
         } = self;
+        let fitted = room.map(|room| fitted(room, slices.len()));
+        let side = fitted.map_or(SIDE, |it| it.0);
         let total: f64 = slices.iter().map(|slice| slice.value).sum();
         let (pointed, reader) = (slices.clone(), slices.clone());
         let points = Points {
@@ -202,7 +232,7 @@ impl RenderOnce for PieChart {
             is_list: true,
         };
         let state = frame.state.clone();
-        frame.render_with(points, false, window, cx, |marked, _, cx| {
+        frame.render_with(points, false, window, cx, |marked, window, cx| {
             let roles = cx.roles();
             // The room between two slices is never more than half of the smallest.
             let smallest = slices
@@ -215,13 +245,15 @@ impl RenderOnce for PieChart {
             } else {
                 0.
             };
+            // The names stay as large, so only the pie itself is smaller or larger.
+            let radius = RADIUS / SIDE * side * scale(window);
             let pie = chart::PieChart::new(slices.to_vec())
                 .id(("pie", state.entity_id()))
                 .value(|slice| slice.value as f32)
                 .color(|slice| slice.colour.of(roles))
-                .outer_radius(RADIUS)
+                .outer_radius(radius)
                 .outer_radius_fn(move |arc| {
-                    RADIUS + if marked == Some(arc.index) { 6. } else { 0. }
+                    radius + if marked == Some(arc.index) { 6. } else { 0. }
                 })
                 .pad_angle(gap)
                 .appear(false)
@@ -229,7 +261,7 @@ impl RenderOnce for PieChart {
             let rows = slices.iter().enumerate().map(|(index, slice)| {
                 h_flex()
                     .id(index)
-                    .h(px(ROW))
+                    .h(scaled(px(ROW)))
                     .px_2()
                     .gap_2()
                     .rounded(cx.theme().radius)
@@ -251,7 +283,7 @@ impl RenderOnce for PieChart {
                             .child(share(slice.value, whole)),
                     )
             });
-            let place = plot(state.clone(), px(SIDE), |_, _| Rc::new([]));
+            let place = plot(state.clone(), relative(1.).into(), |_, _| Rc::new([]));
             let names = canvas(
                 |_, _, _| (),
                 move |bounds, _, _, cx| state.update(cx, |state, _| state.names = bounds),
@@ -265,7 +297,7 @@ impl RenderOnce for PieChart {
                     div()
                         .relative()
                         .flex_shrink_0()
-                        .size(px(SIDE))
+                        .size(scaled(px(side)))
                         .child(div().absolute().size_full().child(place))
                         .child(pie),
                 )
@@ -273,10 +305,16 @@ impl RenderOnce for PieChart {
                     v_flex()
                         .relative()
                         .flex_1()
-                        .min_w(px(240.))
-                        .max_w(px(440.))
+                        .min_w(scaled(px(NAMES)))
+                        .max_w(scaled(px(440.)))
                         .child(names.absolute().size_full())
-                        .children(rows),
+                        .map(|it| match fitted {
+                            Some((_, high)) => {
+                                let rows = rows.map(IntoElement::into_any_element).collect();
+                                it.h(scaled(px(high))).child(Fits::rows(rows, px(0.)))
+                            }
+                            None => it.children(rows),
+                        }),
                 )
                 .into_any_element()
         })

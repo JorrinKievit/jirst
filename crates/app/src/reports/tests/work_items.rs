@@ -217,7 +217,8 @@ fn many_slices(cx: &mut TestAppContext) {
     // Seven with a colour, and the others together. The table has them all.
     assert_eq!((points.len(), rows.len()), (8, 30));
     assert_eq!((rows[6], rows[7], rows[29]), (6., 7., 7.));
-    assert!(matches!(&points[7].1, Opens::Items(items) if items.len() == 276));
+    // Each work item once, also when several of the others are its labels.
+    assert!(matches!(&points[7].1, Opens::Items(items) if items.len() == 23));
 }
 
 #[gpui_kit::test]

@@ -128,6 +128,7 @@ pub(super) fn draw(
     let width = ROOM;
     let mut ink = Ink {
         origin: point(px(0.), px(0.)),
+        scale: 1.,
         width,
         roles,
         window,

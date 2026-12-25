@@ -3,24 +3,24 @@
 //! A new report implements [`ReportView`] in a file of its own and gets a line in [`BUILT`]. The
 //! list and the palette show only what is in there.
 
-mod ages;
-pub mod burndown;
+pub(crate) mod ages;
+pub(crate) mod burndown;
 mod burnup;
 mod control;
-mod created;
+pub(crate) mod created;
 mod cycle;
 mod epic;
 mod flow;
 mod forecast;
-mod frame;
+pub(crate) mod frame;
 mod group_by;
 mod known;
 mod list;
-mod over_time;
-mod pie;
+pub(crate) mod over_time;
+pub(crate) mod pie;
 mod refine;
 mod source;
-pub mod sprint;
+pub(crate) mod sprint;
 #[cfg(test)]
 pub(crate) mod tests;
 mod time_tracking;
@@ -98,6 +98,8 @@ pub enum Subject {
     Sprint(u64),
     Epic(u64),
     Version(String),
+    /// What someone chose elsewhere, as the report stores it.
+    Choices(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,10 +387,12 @@ pub enum Opens {
     Search(String),
     /// The report about this sprint, which has its work items.
     Sprint(u64),
+    /// The same as the point of the chart that this row is about. Looked up when someone opens it.
+    Point,
 }
 
 impl Opens {
-    fn is_nothing(&self) -> bool {
+    pub fn is_nothing(&self) -> bool {
         matches!(self, Opens::Items(items) if items.is_empty())
     }
 }

@@ -257,6 +257,7 @@ impl RenderOnce for Overview {
                 line.push((width, line[line.len() - 1].1));
                 let mut ink = Ink {
                     origin: bounds.origin,
+                    scale: 1.,
                     width,
                     roles,
                     window,
