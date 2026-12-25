@@ -40,7 +40,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B28 | 2 | Edit all fields: the rest of task 6 of the same plan. Skills are listed there | F042, F057-F059 | B19, B22, B23, B72 | done | base B22, B72 (both merged). F058 and F059 are not tried on a real site, because the test site has neither. The JSON of a security level matches the example in Jira's API description. That description has no example for a restriction or a classification |
 | B29 | 2 | Create work items: task 7 of the same plan. Skills are listed there | F030, F040 | B21, B22, B23, B45, B72 | done | base B22, B72 (both merged). "B28 sprint" (id 51 on the BFOA board) is closed. BFOA-37, BFOA-38 and BFOA-41 (label B28) stay, because the test login can't delete in BFOA |
 | B30 | 2 | Pending edits for links, time and people: task 1 of [the rest of a work item](superpowers/plans/2026-12-24-5-the-rest-of-a-work-item.md) | part of F045, F046, F048-F051 | B45 | done | base B45 (merged) |
-| B31 | 2 | Attachments: task 4 of the same plan. Skills are listed there | F043, F131 | B29, B42, B43 | todo | |
+| B31 | 2 | Attachments: task 4 of the same plan. Skills are listed there | F043, F131 | B29, B42, B43 | busy |  |
 | B32 | 2 | Links, child items and parent: task 5 of the same plan. Skills are listed there | F045-F047 | B28, B29, B30 | done |  |
 | B33 | 2 | Activity and logged time: task 6 of the same plan. Skills are listed there | F048, F049, F129, F135, F136 | B28, B30, B42 | done |  |
 | B34 | 2 | Watch, vote, share and development: task 7 of the same plan. Skills are listed there | F050, F051, F062 | B28, B30, B71 | todo | |
@@ -63,7 +63,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B49 | 3 | Screens and tabs: task 4 of the same plan. Skills are listed there | part of F014, F070, F077, F088, F090 | B22, B23, B73 | done | base B22, B73 (both merged) |
 | B50 | 3 | The backlog on screen: task 5 of the same plan. Skills are listed there | F077, F078, F084, F138 | B28, B29, B38, B40, B48, B49 | done | base B48 (merged). From B48: the plain item list of board 8 has as many work items as in Jira, but in another order. The sorting code is older than B48, and the cause is unknown. The backlog of a kanban board is tested with the fake Jira only, because the API can't turn it on for board 12. The backlog is part of `BoardArea`, see task 5 |
 | B51 | 3 | Sprints: task 6 of the same plan. Skills are listed there | F079-F083 | B47, B50 | todo | From B47: closing the app for real halfway through completing a sprint isn't tried yet |
-| B52 | 3 | Epics and versions next to the backlog: task 7 of the same plan. Skills are listed there | F085, F086, F145 | B46, B50, B73 | review | base B50 |
+| B52 | 3 | Epics and versions next to the backlog: task 7 of the same plan. Skills are listed there | F085, F086, F145 | B46, B50, B73 | review | base B50 (merged) |
 | B53 | 3 | Releases: task 8 of the same plan. Skills are listed there | F088, F089, F141 | B32, B47, B49, B71 | done | base B32 (merged). Tried on Windows in BFIB and BFIK; the "This needs a connection" that B47 saw did not come back |
 | B54 | 3 | Components: task 9 of the same plan. Skills are listed there | F090 | B47, B58 | todo | |
 | B55 | 3 | Split a work item: task 10 of the same plan. Skills are listed there | F133 | B30, B43, B50 | todo | |
@@ -81,7 +81,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B101 | 4 | Sprints, epics and versions in numbers: task 2 of the same plan. It has no screen, so it is only tested in WSL. | part of F087, F091-F094, F098, F099, F170 | B100 | done |  |
 | B102 | 4 | Flow and counts in numbers: task 3 of the same plan. It has no screen, so it is only tested in WSL. | part of F095-F097, F172, F173 | B57, B100 | done |  |
 | B74 | 4 | Charts, in the gallery: steps 1 to 3 of task 4 of the same plan. Skills are listed there | part of F091-F099 | B09 | done |  |
-| B103 | 4 | The Reports tab, with the sprint reports: the rest of task 4 of the same plan. Skills are listed there | F091-F094 | B50, B58, B74, B101 | review | base B50 |
+| B103 | 4 | The Reports tab, with the sprint reports: the rest of task 4 of the same plan. Skills are listed there | F091-F094 | B50, B58, B74, B101 | review | base B50 (merged) |
 | B104 | 4 | Cumulative flow, control chart and cycle time: task 5 of the same plan. Skills are listed there | F095-F097 | B102, B103 | todo | |
 | B105 | 4 | Epics and versions: task 6 of the same plan. Skills are listed there | F098, F099 | B52, B53, B103 | todo | |
 | B106 | 4 | Reports about work items: task 7 of the same plan. Skills are listed there | F172, F173 | B102, B103 | busy | base B103 |
