@@ -20,7 +20,7 @@ use crate::{
     board::Sprint,
     details::type_of,
     duration::WorkTime,
-    facts::{Facts, Index, date},
+    facts::{Facts, Index, Named, date},
     model::{RefKind, Reference},
     store::{Store, StoreError},
     sync::chosen_spaces,
@@ -312,15 +312,16 @@ impl Names {
         all.filter(here).map(|it| (&*it.id, &it.json))
     }
 
-    /// The versions that are still to come, with the ids of their spaces, in Jira's order.
-    pub(crate) fn unreleased(&self) -> impl Iterator<Item = (&str, &str, String)> {
+    /// The versions that are still to come, with the ids of their spaces and what Jira says about
+    /// them, in its order.
+    pub(crate) fn unreleased(&self) -> impl Iterator<Item = (&str, &str, String, &Json)> {
         let all = self.versions.all.iter();
         all.filter(|it| it.json["released"] != true && it.json["archived"] != true)
-            .filter_map(|it| Some((&*it.id, &*it.shown, id_in(&it.json["projectId"])?)))
+            .filter_map(|it| Some((&*it.id, &*it.shown, id_in(&it.json["projectId"])?, &it.json)))
     }
 
     /// Whether the space with this id has its own work types and fields.
-    pub(crate) fn is_team_managed(&self, space: &str) -> bool {
+    pub fn is_team_managed(&self, space: &str) -> bool {
         let space = self.spaces.by_id(space);
         space.is_some_and(|space| space.json["simplified"] == true)
     }
@@ -408,6 +409,25 @@ impl Names {
         let mut all = self.fields.all.iter();
         let field = all.find(|it| type_of(&it.json["schema"]) == custom)?;
         Some(&field.id)
+    }
+
+    /// The id of the field with the short name that epics of company-managed spaces used to have.
+    pub fn epic_name_field(&self) -> Option<&str> {
+        self.field_of_type("gh-epic-label")
+    }
+
+    /// A space, by its id.
+    pub fn space(&self, id: &str) -> Option<Named> {
+        let space = self.spaces.by_id(id)?;
+        Some(Named {
+            id: space.id.clone(),
+            name: space.shown.as_str().into(),
+        })
+    }
+
+    /// The id of the field with the colour of an epic.
+    pub fn colour_field(&self) -> Option<&str> {
+        self.field_of_type("jsw-issue-color")
     }
 
     /// The id of the field with branches, commits and pull requests.

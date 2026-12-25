@@ -19,21 +19,21 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
-    backlog::RowField,
+    backlog::{RowField, SidePanel},
     facts::{Fact, Facts},
 };
 
 use super::{BoardArea, BoardEvent, drag::RowInHand};
 use crate::{
     board::{
-        card::{is_done, link_to, shown_key, summary, work_type},
+        card::{colour_of, is_done, link_to, shown_key, summary, work_type},
         create::Spot,
         face,
     },
     fields::{FieldEditor, FieldEvent},
     panel::day_text,
     theme::{ActiveRoles, left_behind},
-    ui::{Lozenge, Priority, StatusCategory, name, person},
+    ui::{EpicLozenge, Lozenge, Priority, StatusCategory, WorkType, name, person},
 };
 
 /// From these widths a row has room for more than its summary, status and assignee.
@@ -319,7 +319,9 @@ impl BoardArea {
         if shows(RowField::Version) && !versions.is_empty() {
             let versions = versions.join(", ");
             says.push(format!("Version {versions}"));
-            if is_wide {
+            // Next to the versions, a drop on one has to show in the row.
+            let is_beside = is_middle && view.panel == Some(SidePanel::Versions);
+            if is_wide || is_beside {
                 let cell = div().max_w(px(120.)).text_xs().text_color(roles.text_muted);
                 cells.push(cell.child(name("version", versions)).into_any_element());
             }
@@ -336,7 +338,14 @@ impl BoardArea {
                 None => "Add parent".into(),
             };
             says.extend(title.is_some().then(|| label.clone()));
+            let above = parent.and_then(|it| index.item(it.id.parse().ok()?));
+            let epic = above.filter(|it| work_type(it, names) == WorkType::Epic);
             let content = match title {
+                Some(title) if epic.is_some() => {
+                    let colour = epic.and_then(|epic| colour_of(epic, names));
+                    let lozenge = EpicLozenge::new(title, colour);
+                    h_flex().max_w(px(140.)).child(lozenge).into_any_element()
+                }
                 Some(title) => div()
                     .max_w(px(140.))
                     .truncate()

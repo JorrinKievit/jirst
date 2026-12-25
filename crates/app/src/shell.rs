@@ -35,6 +35,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     ask::Questions,
+    backlog::SidePanel,
     model::{RefKind, Reference},
     session::Session,
     site_changes::Unfinished,
@@ -44,7 +45,7 @@ use jirst_core::{
 
 use crate::{
     all_work::table::{WorkTable, WorkTableEvent},
-    board::{BoardArea, BoardEvent, End, STANDUP, Step, board_url},
+    board::{BoardArea, BoardEvent, End, Step, board_url},
     create::{CreateForm, Start, dock},
     edit::Editing,
     filters,
@@ -56,7 +57,7 @@ use crate::{
         EditLabels, FirstRow, Forward, LastRow, LogTime, MoveToBottom, MoveToTop, NextCard,
         NextColumn, OpenCard, OpenRow, PreviousCard, PreviousColumn, RowDown, RowUp, SIDEBAR,
         SelectNext, SelectPrevious, ShowFilters, ShowPalette, ShowShortcuts, StarBoard,
-        ToggleSidebar,
+        ToggleEpics, ToggleSidebar, ToggleVersions,
     },
     theme::{ActiveRoles, Appearance, ring},
     ui::{LONG_NAME, chosen, person, section},
@@ -449,6 +450,7 @@ impl Shell {
                 }
                 BoardEvent::Selected(item) => this.open_item(*item, window, cx),
                 BoardEvent::FullScreen(on) => this.full_screen(*on, window, cx),
+                BoardEvent::Group(event) => this.act_on_group(event.clone(), window, cx),
                 BoardEvent::Bell => window.play_system_bell(),
                 BoardEvent::Release(version) => {
                     this.release_on_board(version.as_deref(), window, cx)
@@ -1067,11 +1069,8 @@ impl Shell {
     fn widest_panel(&self, window: &Window, cx: &App) -> Option<Pixels> {
         const BOARD: Pixels = px(280.);
         let window = window.viewport_size().width;
-        let standup = match self.board_area.read(cx).has_standup() {
-            Some(true) => STANDUP,
-            _ => px(0.),
-        };
-        let left = window - self.sidebar_width(cx) - standup - BOARD;
+        let beside = self.board_area.read(cx).beside();
+        let left = window - self.sidebar_width(cx) - beside - BOARD;
         (window >= SMALL_WINDOW && left >= NARROWEST).then(|| left.min(WIDEST))
     }
 
@@ -2003,7 +2002,10 @@ impl Render for Shell {
             .when(is_beside, |panels| panels.child(panel));
         v_flex()
             .size_full()
-            .key_context(shortcuts::main_context(self.has_shortcuts))
+            .key_context({
+                let is_backlog = self.board_area.read(cx).page().is_some();
+                shortcuts::main_context(self.has_shortcuts, is_backlog)
+            })
             .track_focus(&self.focus)
             .on_action(
                 cx.listener(|this, _: &NextCard, window, cx| this.step(Step::Next, window, cx)),
@@ -2065,6 +2067,16 @@ impl Render for Shell {
                 if let Some(item) = this.selected_item(window, cx) {
                     this.edit_description(item, window, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleEpics, window, cx| {
+                this.board_area.update(cx, |area, cx| {
+                    area.toggle_side(SidePanel::Epics, window, cx)
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ToggleVersions, window, cx| {
+                this.board_area.update(cx, |area, cx| {
+                    area.toggle_side(SidePanel::Versions, window, cx);
+                });
             }))
             .on_action(cx.listener(|this, _: &CardMenu, window, cx| {
                 if let Some(item) = this.selected_item(window, cx) {

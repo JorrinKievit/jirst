@@ -488,14 +488,14 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-unslop-design
 
 ### Task 7: Epics and versions next to the backlog (B52)
 
-**Files:** Create `crates/app/src/board/backlog/{epics,versions}.rs`. Modify `crates/app/src/board/backlog.rs`, `crates/app/src/{shortcuts,theme}.rs`, `DESIGN.md`
+**Files:** Create `crates/app/src/board/backlog/{groups,epics,versions}.rs` and `crates/app/src/edit/groups.rs`. Modify `crates/app/src/board/backlog.rs`, `crates/app/src/board/{card,create,filters}.rs`, `crates/app/src/edit/link.rs`, `crates/app/src/{filter_bar,shell,shortcuts,theme,ui}.rs`, `crates/core/src/backlog.rs`, `DESIGN.md`
 
 **Interfaces:**
 - Consumes: `Group`, `BoardView`, `Change::{Field, Items, Epic, Rank}`, `Shell::create`, `SiteChange::CreateVersion`.
 
 Skills: `emil-gestures`, `emil-color` for the 14 colours, `emil-component-design`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -510,9 +510,9 @@ Skills: `emil-gestures`, `emil-color` for the 14 colours, `emil-component-design
 | `both_panels` | one at a time |
 | `view_settings` | "Show epics" and "Show versions" |
 
-- [ ] **Step 2: Build it.** The 14 colours get a name in `DESIGN.md`, with 4.5:1 for the text on them. The lozenge of an epic on cards uses them too.
+- [x] **Step 2: Build it.** The 14 colours get a name in `DESIGN.md`, with 4.5:1 for the text on them. The lozenge of an epic on cards uses them too.
 
-- [ ] **Step 3: Try it on Windows** in BFIA and BFIB. **Commit:** `feat: epics and versions in the backlog`. Set F085, F086 and F145 to `done`.
+- [x] **Step 3: Try it on Windows** in BFIA and BFIB. **Commit:** `feat: epics and versions in the backlog`. Set F085, F086 and F145 to `done`.
 
 ---
 

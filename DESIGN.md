@@ -106,6 +106,28 @@ Values are OKLCH: lightness, chroma, hue. To repair contrast, change only the li
 
 Only for the strip on a card, a cover, the square that explains it, and the square in front of a classification level. At least 3:1 on a card.
 
+### Colours of epics. Someone chooses one in Jira or here, and everyone sees it
+
+| Role | Light | Dark | Job |
+|---|---|---|---|
+| `on_epic` | 0.24 0.015 215 | 0.24 0.015 215 | Text on the first seven. The other seven have `on_accent` |
+| `epic_purple` | 0.8 0.1 305 | 0.74 0.12 305 | Purple |
+| `epic_blue` | 0.8 0.09 250 | 0.74 0.11 250 | Blue |
+| `epic_green` | 0.82 0.13 150 | 0.76 0.13 150 | Green |
+| `epic_teal` | 0.82 0.09 195 | 0.76 0.1 195 | Teal |
+| `epic_yellow` | 0.87 0.14 95 | 0.82 0.14 95 | Yellow |
+| `epic_orange` | 0.8 0.12 60 | 0.76 0.13 60 | Orange |
+| `epic_grey` | 0.82 0.008 215 | 0.7 0.01 215 | Grey |
+| `epic_dark_purple` | 0.46 0.18 305 | 0.52 0.18 305 | Dark purple |
+| `epic_dark_blue` | 0.46 0.15 255 | 0.52 0.15 255 | Dark blue |
+| `epic_dark_green` | 0.46 0.1 150 | 0.52 0.115 150 | Dark green |
+| `epic_dark_teal` | 0.46 0.078 195 | 0.52 0.088 195 | Dark teal |
+| `epic_dark_yellow` | 0.5 0.1 85 | 0.54 0.11 85 | Dark yellow |
+| `epic_dark_orange` | 0.5 0.14 45 | 0.54 0.15 45 | Dark orange |
+| `epic_dark_grey` | 0.46 0.015 215 | 0.52 0.014 215 | Dark grey |
+
+`epic_colour` in [ui.rs](crates/app/src/ui.rs) gives each of Jira's 14 names its colour, its text and what to call it. For the square in front of an epic, and for `EpicLozenge`, the name of a parent on a card and on a row of the backlog. The text on them has at least 4.5:1. An epic without a colour is purple, as in Jira. The square needs no contrast of its own, because the name of the epic is always beside it.
+
 ### Charts
 
 | Role | Light | Dark | Job |
@@ -205,6 +227,8 @@ Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
 - **Dragging rows**: as on the board, the row in the hand follows the pointer and the one in the list stays in its place at 40%. The list under the pointer gets an edge of 2 pixels in `accent_text`, and a line of 2 pixels shows the place. On the name of a list the work goes to its top, and in a folded list to its bottom. Near the top and bottom the page scrolls. Rows don't fly to their place, because the place is where the pointer is.
 - **Line between two lists**: the edge between a sprint and the next list can be dragged, to take rows into the sprint or out of it. It shows when the pointer is on it. While you drag it says "3 work items, 8 points to Sprint 12", and the rows move only when you let go. With the keyboard, Up and Down choose, Enter moves them, and Escape or anything else stops. Escape works while dragging too.
 - **"+ Create" in the backlog**: below each list, and a "+" between two rows, as on the board.
+- **Epics and versions next to the backlog**: in [groups.rs](crates/app/src/board/backlog/groups.rs), a panel of 280 pixels on the left, where a stand-up is on the board. It shows one of the two. A row is 48 pixels: the square with the colour of an epic, its name, how many work items it has, and the progress bar of Releases. A click on it filters, and Ctrl+click filters on several. The chevron opens the dates, the numbers per status category and two buttons, so filtering and reading are apart. While rows are in the hand, the one under the pointer gets `selected`, and one that takes none of them fades behind `veil`. "No epic" and "No version" are last and take something away. Epics can be dragged to another place, with the line of 2 pixels that rows have, and "Move to top" does it without a mouse. The colour, "Mark as done" and the order are in "…", because people need them once per epic. The backlog keeps at least 280 pixels: in a narrower window the panel waits until there is room. While the versions show, rows have theirs from 560 pixels.
+- **EpicLozenge**: the name of a parent that is an epic, in the colour of that epic, on a card and in a row of the backlog. Another parent stays an icon with a name.
 - **"New" for a key**: where the key of a work item will be until Jira gives one. No links to Jira there, because there is nothing to open yet.
 - **Pending edits**: "1 edit pending" on the right in the status bar, from two seconds after a change. A triangle is there when one needs someone. It opens a list above it: what changes on which work item, how it is going, and the buttons that solve it. An edit that went well says nothing, because the change is already on the screen.
 - **Edits of several work items**: one row in that list, which opens to a row for each. It says how many are still to go, and "Discard the rest" stops those that Jira doesn't have yet. The status bar says "Saving 84 of 100". When Jira refuses some, one message comes at the end, with each reason once and the keys it is about.
@@ -216,7 +240,7 @@ Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
 - **Edit fields**: a dialog with the fields that all selected work items have. Each starts at "Keep as it is", in a button of 152 pixels before the place for the value, so the values line up. A list has "Add", "Remove" and "Replace with", another field "Change to". "Clear" is a choice of its own, and a field left empty is wrong, so nobody empties a field by accident. "Add" and "Change to" open the field at once. `L` starts at the labels. "Save" scrolls to the first field that is wrong. The list ends halfway a row, so it shows that there is more. Above the buttons it says what will happen: "Change priority and labels of 12 work items".
 - **Comment on several, and a flag**: a dialog with the comment field. For a flag the comment is optional. Work items in a service space get none, and a line above the buttons says how many.
 - **Dialog that waits**: in [waiting_dialog.rs](crates/app/src/waiting_dialog.rs), for a change to a sprint, version, filter or board. While Jira answers, the button turns and "Cancel" is "Close", because closing doesn't stop it any more. Then the answer comes as a message. What is wrong with a field is said at that field, and the rest above the buttons: with the icon of `problem` when Jira said no, and with `TriangleAlert` in `warning` when trying again can still work. When someone else changed the same thing, both values are there, with "Use theirs" and "Keep mine" in the place of the main button. The fields are off until someone chooses, and no button has the keyboard, so a second Enter replaces nothing. "Use theirs" also fills in the fields. Escape asks before it throws away what someone filled in. When the dialog is closed already, a message about something that went wrong stays until someone closes it.
-- **Releases**: in [releases.rs](crates/app/src/releases.rs), rows of 48 pixels, because progress needs a bar and a line of words. The name is the link to the page of the version. When it gets narrow, first the description leaves, then the start date, then the driver. Below 590 pixels the state goes below the name, and only when more than one state shows; "Create version" is a plus there. Dragging works as in the lists of the sidebar: the row stays at 40%, and a line of 2 pixels in `accent_text` says where it goes. It stands in its new place before Jira answers. After releasing and archiving, a message has "Undo". The bar has done in `done` and in progress in `in_progress`, on `todo_tint`, and is never without its numbers in words.
+- **Releases**: in [releases.rs](crates/app/src/releases.rs), rows of 48 pixels, because progress needs a bar and a line of words. The name is the link to the page of the version. When it gets narrow, first the description leaves, then the start date, then the driver. Below 590 pixels the state goes below the name, and only when more than one state shows; "Create version" is a plus there. Dragging works as in the lists of the sidebar: the row stays at 40%, and a line of 2 pixels in `accent_text` says where it goes. It stands in its new place before Jira answers. After releasing and archiving, a message has "Undo". The bar has done in `done` and in progress in `in_progress`, on `todo` at 20%, and is never without its numbers in words.
 - **Page of a version**: in [page.rs](crates/app/src/releases/page.rs). The name and its state, then dates and driver on one line, then work items, related work and approvers below each other. The buttons "All", "To do", "In progress" and "Done" carry the numbers, so there is no legend.
 - **Line about a release**: above the board and its other screens, while a new version is on its way: "Releasing 2.1…". It is there and not in a message, because it can still need an answer after a restart.
 - **Refused edit**: a message that says what didn't happen, with Jira's reason, "Open work item" and "Close". It stays until someone closes it.

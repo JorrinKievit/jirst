@@ -423,11 +423,12 @@ impl Shell {
             fields.insert("summary".into(), json!(summary));
         }
         fields.insert("parent".into(), self.end_of(&above).shown);
-        self.make(space, kind, fields, None, window, cx)
+        self.make(space, kind, fields, None, window, cx).is_some()
     }
 
     /// Makes a work item, or opens the dialog when it needs more than these fields. Without a
-    /// status it gets the first one. `true` when it is made, or in that dialog.
+    /// status it gets the first one. Gives its id, or `None` in that when it is in the dialog.
+    /// `None` when neither worked, and then a message says why.
     pub(crate) fn make(
         &mut self,
         space: String,
@@ -436,7 +437,7 @@ impl Shell {
         status: Option<StatusRef>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<Option<u64>> {
         let form = {
             let store = self.copy.store.borrow();
             let form = |kind: &Named| {
@@ -464,11 +465,7 @@ impl Shell {
                 status,
                 ..Start::default()
             };
-            let is_open = self.create(start, window, cx);
-            if !is_open {
-                self.say("Finish or discard this new work item first".into(), cx);
-            }
-            return is_open;
+            return self.create_or_say(start, window, cx).then_some(None);
         };
         let then: Vec<Step> = self.sprint_after(&fields, form, cx).into_iter().collect();
         for step in &then {
@@ -485,12 +482,27 @@ impl Shell {
             chosen: status.is_some(),
         };
         let last = kind.id.to_string();
-        if let Err(reason) = self.add_new(new_id(), new, then, cx) {
+        let id = new_id();
+        if let Err(reason) = self.add_new(id, new, then, cx) {
             self.say(format!("Jirst couldn't save this: {reason}"), cx);
-            return false;
+            return None;
         }
         self.set(&last_type(&space), &last, cx);
-        true
+        Some(Some(id))
+    }
+
+    /// Opens the dialog, unless it is busy with another one.
+    pub(crate) fn create_or_say(
+        &mut self,
+        start: Start,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_open = self.create(start, window, cx);
+        if !is_open {
+            self.say("Finish or discard this new work item first".into(), cx);
+        }
+        is_open
     }
 
     /// Gives rows of a list another parent, and other ones a place among the rest.

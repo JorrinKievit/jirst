@@ -10,8 +10,7 @@ use std::{
 
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::{
-    AnyElement, Context, FontWeight, IntoElement, Pixels, Role, ScrollHandle, SharedString, Task,
-    Window,
+    AnyElement, Context, FontWeight, IntoElement, Role, ScrollHandle, SharedString, Task, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -30,7 +29,7 @@ use gpui_kit::{
 use jirst_core::board::{Filters, Workload};
 use serde::{Deserialize, Serialize};
 
-use super::{BoardArea, BoardEvent, Open};
+use super::{BoardArea, BoardEvent, Open, backlog::WIDTH};
 use crate::{
     shell::LocalCopy,
     theme::ActiveRoles,
@@ -39,8 +38,6 @@ use crate::{
 
 /// The setting with the [`Choices`].
 const SETTING: &str = "app.standup";
-/// How wide its panel is.
-pub const WIDTH: Pixels = px(280.);
 /// How long everyone has, as in Jira.
 const TURN: TimeDelta = TimeDelta::minutes(2);
 

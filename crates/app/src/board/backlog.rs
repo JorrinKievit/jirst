@@ -5,11 +5,14 @@
 
 mod boundary;
 mod drag;
+mod epics;
+mod groups;
 mod list;
 mod row;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod versions;
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -26,6 +29,8 @@ use super::{BoardArea, BoardEvent, End, Note, Nothing, Open, Step, create};
 use crate::shell::thousands;
 pub use boundary::Boundary;
 pub use drag::Hand;
+pub(super) use groups::Groups;
+pub use groups::{GroupEvent, WIDTH};
 pub use row::Editing;
 
 /// The name of a list, with room above it that keeps the lists apart.

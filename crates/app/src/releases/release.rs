@@ -107,7 +107,7 @@ impl Shell {
         self.change_site(title, SiteChange::MoveVersion { id, after }, cx)
     }
 
-    pub(super) fn create_version(
+    pub(crate) fn create_version(
         &mut self,
         space: &str,
         window: &mut Window,
@@ -241,7 +241,7 @@ impl Shell {
         self.say_with_undo("undo-release", said, undo, cx);
     }
 
-    fn say_with_undo(
+    pub(crate) fn say_with_undo(
         &mut self,
         button: &'static str,
         said: String,

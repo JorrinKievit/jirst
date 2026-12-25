@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -19,6 +19,7 @@ use crate::{
     jql::{Bound, Names},
     query::{FieldFilter, Found, Test},
     rank,
+    spans::start_field,
 };
 
 /// How this person looks at the backlog of a board. The filters are those of the board.
@@ -177,6 +178,11 @@ pub struct Group {
     pub name: String,
     /// As Jira calls it, such as `dark_blue`.
     pub colour: Option<String>,
+    /// The id of the space it is in. `None` when it has no id either.
+    pub space: Option<String>,
+    pub start: Option<NaiveDate>,
+    /// When it is due, or released.
+    pub end: Option<NaiveDate>,
     /// To do, in progress and done. Sub-tasks don't count.
     pub counts: [usize; 3],
     pub sums: Sums,
@@ -579,6 +585,9 @@ fn group(id: Option<&str>, name: &str) -> Group {
         id: id.map(String::from),
         name: name.into(),
         colour: None,
+        space: None,
+        start: None,
+        end: None,
         counts: [0; 3],
         sums: Sums::default(),
     }
@@ -591,10 +600,7 @@ fn epics<'a>(
     index: &Index,
     names: &Names,
 ) -> Vec<Group> {
-    let (status, colour) = (
-        names.field_of_type("gh-epic-status"),
-        names.field_of_type("jsw-issue-color"),
-    );
+    let (status, colour) = (names.field_of_type("gh-epic-status"), names.colour_field());
     let is_done = |epic: &Facts| {
         let space = epic.first("project");
         if space.is_some_and(|space| names.is_team_managed(&space.id)) {
@@ -607,6 +613,7 @@ fn epics<'a>(
     };
     let mut epics: Vec<&Facts> = seen.map(|it| it.item).filter(|it| !is_done(it)).collect();
     Bound::by_rank(&settings.rank_field, names).sort(&mut epics, index);
+    let start = start_field(&names.fields());
     let epics = epics.into_iter().map(|epic| {
         let id = epic.id.to_string();
         let about = Ref {
@@ -614,15 +621,26 @@ fn epics<'a>(
             name: &epic.key,
         };
         let colour = colour.and_then(|field| epic.get(field));
+        let space = epic.first("project");
         Group {
             colour: match colour {
                 Some(Fact::Text(colour)) => Some(colour.to_string()),
                 _ => None,
             },
+            space: space.map(|space| space.id.to_string()),
+            start: start.as_deref().and_then(|field| day(epic, field)),
+            end: day(epic, "duedate"),
             ..group(Some(&id), title(about, index))
         }
     });
     epics.collect()
+}
+
+fn day(item: &Facts, field: &str) -> Option<NaiveDate> {
+    match item.get(field)? {
+        Fact::Date(day) => Some(*day),
+        _ => None,
+    }
 }
 
 /// Counts the work of each epic and each unreleased version of these spaces.
@@ -633,8 +651,14 @@ fn groups<'a>(
     estimates: &Estimates,
 ) -> (Vec<Group>, Vec<Group>) {
     let versions = estimates.names.unreleased();
-    let versions = versions.filter(|(_, _, space)| spaces.contains(&**space));
-    let versions = versions.map(|(id, name, _)| group(Some(id), name));
+    let versions = versions.filter(|(_, _, space, _)| spaces.contains(&**space));
+    let day = |json: &Value| json.as_str()?.parse().ok();
+    let versions = versions.map(|(id, name, space, json)| Group {
+        space: Some(space),
+        start: day(&json["startDate"]),
+        end: day(&json["releaseDate"]),
+        ..group(Some(id), name)
+    });
     let mut versions: Vec<Group> = versions.collect();
     epics.push(group(None, "No epic"));
     versions.push(group(None, "No version"));

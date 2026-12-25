@@ -19,6 +19,7 @@ use gpui_kit::{
         h_flex,
         list::{List, ListEvent, ListState},
         popover::Popover,
+        switch::Switch,
         v_flex,
     },
     prelude::*,
@@ -32,6 +33,7 @@ use crate::{
         DateStyle,
         choice::{Look, Offer, Pick, Picks, Source},
     },
+    theme::ActiveRoles,
     ui::chosen,
 };
 pub use field::{FilterField, summary};
@@ -51,9 +53,34 @@ pub trait Offers {
     fn me(&self, cx: &App) -> String;
     /// The first day of the week, as Jira has it.
     fn week_start(&self, cx: &App) -> Weekday;
+    /// A panel next to the work items that is about this field: what to call it, and whether it
+    /// shows.
+    fn side(&self, _field: &str, _cx: &App) -> Option<(&'static str, bool)> {
+        None
+    }
+    fn toggle_side(&self, _field: &str, _window: &mut Window, _cx: &mut App) {}
     fn dates(&self) -> DateStyle {
         DateStyle::of_system()
     }
+}
+
+/// The line below the list of a filter that shows or hides that panel.
+pub fn side_switch(
+    (label, is_on): (&'static str, bool),
+    field: &str,
+    offers: Rc<dyn Offers>,
+    cx: &App,
+) -> AnyElement {
+    let field = field.to_string();
+    let switch = Switch::new("side")
+        .label(label)
+        .checked(is_on)
+        .on_change(move |_, window, cx| offers.toggle_side(&field, window, cx));
+    // It is no option of the filter.
+    let line = h_flex().px_3().py_2().border_t_1();
+    line.border_color(cx.roles().line)
+        .child(switch)
+        .into_any_element()
 }
 
 /// What a field has to be from now on. An empty test takes the filter away.
@@ -336,10 +363,13 @@ impl FilterBar {
         };
         let can_remove = !self.fixed.contains(&id);
         let (field, bar) = (open.field.clone(), cx.weak_entity());
+        let (offers, about) = (self.offers.clone(), id.clone());
         popover
             .track_focus(&open.field.focus_handle(cx))
-            .content(move |_, _, _| {
+            .content(move |_, _, cx| {
                 let (bar, id) = (bar.clone(), id.clone());
+                let side = offers.side(&about, cx);
+                let side = side.map(|side| side_switch(side, &about, offers.clone(), cx));
                 let remove = can_remove.then(|| {
                     let remove = Button::new("remove-field")
                         .ghost()
@@ -350,7 +380,11 @@ impl FilterBar {
                         });
                     h_flex().px_2().pb_2().child(remove)
                 });
-                v_flex().w(px(296.)).child(field.clone()).children(remove)
+                v_flex()
+                    .w(px(296.))
+                    .child(field.clone())
+                    .children(side)
+                    .children(remove)
             })
             .into_any_element()
     }

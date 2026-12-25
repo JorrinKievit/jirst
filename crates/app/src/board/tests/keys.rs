@@ -403,6 +403,8 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Move to bottom: S then B",
         "Filter on any field: Shift+F",
         "More actions for a card: Shift+F10",
+        "Show or hide epics: E",
+        "Show or hide versions: V",
         "Change the cell: Enter",
         "Select the row: Space",
         "Open the row: Right",

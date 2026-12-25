@@ -42,6 +42,8 @@ pub struct RowInHand;
 pub struct Hand {
     /// With the sub-tasks that are folded in them.
     items: Vec<u64>,
+    /// Without those.
+    pub(super) rows: Vec<u64>,
     pub all: HashSet<u64>,
     /// The slowest frame, how many took too long, and how many there were.
     frames: Rc<Cell<(Duration, u32, u32)>>,
@@ -213,6 +215,7 @@ impl BoardArea {
         self.rows_in_hand = Some(Hand {
             all: items.iter().copied().collect(),
             items,
+            rows,
             frames: Rc::default(),
             _keys: keys,
         });

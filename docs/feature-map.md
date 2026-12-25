@@ -150,9 +150,9 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F082 | Reorder sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/reorder-a-sprint-in-a-company-managed-project/) |
 | F083 | Parallel sprints | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-parallel-sprints/) |
 | F084 | Move work items between sprints | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/add-issues-to-an-active-sprint/) |
-| F085 | Epic panel | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-epics-in-a-scrum-project/) |
-| F086 | Version panel | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-versions-in-a-scrum-project/) |
-| F145 | Colour and finish epics | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-epics-in-a-scrum-project/) |
+| F085 | Epic panel | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-epics-in-a-scrum-project/) |
+| F086 | Version panel | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/configure-versions-in-a-scrum-project/) |
+| F145 | Colour and finish epics | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/manage-epics-in-a-scrum-project/) |
 | F087 | Backlog insights | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/understand-backlog-insights-in-company-managed-projects/) |
 | F170 | Board insights | 4 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/understand-insights-on-the-board-in-company-managed-projects/) |
 

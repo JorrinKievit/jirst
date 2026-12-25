@@ -41,7 +41,7 @@ use serde_json::Value;
 use crate::{
     screens::{Screen, Tab},
     shell::Shell,
-    theme::{ActiveRoles, left_behind, lifted_shadow, seen, unseen},
+    theme::{ActiveRoles, left_behind, lifted_shadow, seen, track, unseen},
     ui::{chosen, clamped, name, person},
 };
 use release::version_menu;
@@ -140,7 +140,7 @@ fn date(date: NaiveDate) -> String {
 }
 
 /// Such as "1 to do, 2 in progress, 4 done".
-fn progress_text([to_do, in_progress, done]: [usize; 3]) -> String {
+pub fn progress_text([to_do, in_progress, done]: [usize; 3]) -> String {
     match to_do + in_progress + done {
         0 => "No work items".into(),
         _ => format!("{to_do} to do, {in_progress} in progress, {done} done"),
@@ -148,7 +148,7 @@ fn progress_text([to_do, in_progress, done]: [usize; 3]) -> String {
 }
 
 /// Done, in progress and the rest, as one bar.
-fn progress(id: impl Into<SharedString>, counts: [usize; 3], cx: &App) -> impl IntoElement {
+pub fn progress(id: impl Into<SharedString>, counts: [usize; 3], cx: &App) -> impl IntoElement {
     let roles = cx.roles();
     let text = SharedString::from(progress_text(counts));
     let total = counts.iter().sum::<usize>().max(1) as f32;
@@ -170,7 +170,7 @@ fn progress(id: impl Into<SharedString>, counts: [usize; 3], cx: &App) -> impl I
         .h(px(6.))
         .rounded_full()
         .overflow_hidden()
-        .bg(roles.todo_tint)
+        .bg(track(cx))
         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
         .child(part(done, roles.done, true, busy + to_do == 0))
         .child(part(busy, roles.in_progress, done == 0, to_do == 0))

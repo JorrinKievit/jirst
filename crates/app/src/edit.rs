@@ -9,6 +9,7 @@ pub(crate) mod comment;
 mod drop;
 mod fitting;
 mod form;
+mod groups;
 mod link;
 pub(crate) mod log_time;
 pub(crate) mod many;
@@ -60,7 +61,7 @@ use crate::{
     },
     item_picker::ItemPicker,
     palette::Palette,
-    panel::menu::Entry,
+    panel::menu::{EDIT_DESCRIPTION, Entry},
     shell::Shell,
     shortcuts,
     theme::ActiveRoles,
@@ -79,6 +80,9 @@ const LIST: Pixels = px(300.);
 pub struct Editing {
     /// `None` without sync. Then nothing can be asked.
     pub questions: Option<Arc<dyn Questions>>,
+    /// The messages so far. A test can't read them on the screen.
+    #[cfg(test)]
+    pub said: std::cell::RefCell<Vec<String>>,
     /// What Jira made of the new work items since the start, by their temporary ids. A menu or a
     /// message can still have one of those.
     made: HashMap<u64, (u64, String)>,
@@ -153,6 +157,8 @@ impl Editing {
     pub fn new(questions: Option<Arc<dyn Questions>>) -> Editing {
         Editing {
             questions,
+            #[cfg(test)]
+            said: Default::default(),
             made: HashMap::new(),
             edits: Vec::new(),
             is_read: false,
@@ -740,6 +746,8 @@ impl Shell {
         let shell = cx.weak_entity();
         let has_shortcuts = self.has_shortcuts;
         let lists = self.lists_to_move_to(&items, cx);
+        let in_panel = self.panel.read(cx).focus.contains_focused(window, cx);
+        let is_backlog = self.board_area.read(cx).page().is_some() && !in_panel;
         // It only scrolls when the window is too low for all of them.
         let room = window.viewport_size().height - px(24.);
         let menu = PopupMenu::build(window, cx, |menu, window, cx| {
@@ -775,7 +783,9 @@ impl Shell {
                 let is_next = before
                     .replace(action.group)
                     .is_some_and(|it| it != action.group);
-                let keys = action.key.map(|key| key());
+                // There that key shows the epics.
+                let is_taken = is_backlog && action.name == EDIT_DESCRIPTION;
+                let keys = action.key.filter(|_| !is_taken).map(|key| key());
                 let keys = keys.and_then(|key| shortcuts::keys_of(&*key, has_shortcuts));
                 let menu_so_far = menu.when(is_next, |menu| menu.separator());
                 menu = menu_so_far.item(entry(action.name, keys, act));

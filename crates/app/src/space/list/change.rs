@@ -343,7 +343,9 @@ impl List {
                     if !summary.is_empty() {
                         fields.insert("summary".into(), json!(summary));
                     }
-                    shell.make(space, kind, fields, status, window, cx)
+                    shell
+                        .make(space, kind, fields, status, window, cx)
+                        .is_some()
                 }
             });
             let _ = this.update(cx, |this, cx| {

@@ -1,3 +1,5 @@
+mod groups;
+
 use gpui_kit::{
     Bounds, MouseButton, Pixels, Point, SharedString, TestAppContext, point, px,
     test::{TestEventExt, TestQueryExt, TestWindowExt},
@@ -324,6 +326,12 @@ fn row_and_view_settings(cx: &mut TestAppContext) {
     }
     app.click("compact");
     assert!(row(&mut app, 1).size.height < px(ROW));
+    // It is at the bottom of the settings.
+    app.window(|window, cx| {
+        let delta = gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-600.)));
+        window.scroll("compact", delta, cx);
+    });
+    app.settle();
     app.click("expand-subtasks");
     assert!(is_on_screen(&mut app, ("row", 2usize)));
     app.click("collapse-subtasks");

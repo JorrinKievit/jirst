@@ -69,6 +69,10 @@ fn card(
         priority: Some((priority, priority.name().into())),
         assignee: who.map(|index| PEOPLE[index].into()),
         parent: parent.map(|(kind, name)| (kind, name.into())),
+        parent_colour: parent.map(|(_, name)| match name {
+            "Summer timetable" => "dark_teal".into(),
+            _ => "purple".into(),
+        }),
         is_done: false,
         href: None,
         subtasks: Vec::new(),

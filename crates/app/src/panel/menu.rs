@@ -55,6 +55,7 @@ pub const STATUS: &str = "Change status";
 pub const ASSIGN: &str = "Assign to";
 // What a work item and permissions don't tell. See [`Shell::actions`].
 const TO_ME: &str = "Assign to me";
+pub const EDIT_DESCRIPTION: &str = "Edit description";
 const EDIT_FIELDS: &str = "Edit fields";
 const ADD_FLAG: &str = "Add flag";
 const REMOVE_FLAG: &str = "Remove flag";
@@ -173,7 +174,7 @@ pub fn entries() -> Vec<Entry> {
             several: None,
         },
         Entry {
-            name: "Edit description",
+            name: EDIT_DESCRIPTION,
             group: Group::Change,
             icon: IconName::Pencil,
             key: Some(|| Box::new(EditDescription)),

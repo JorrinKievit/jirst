@@ -104,6 +104,22 @@ roles! {
     card_purple: (0.52, 0.2, 305.), (0.68, 0.17, 305.);
     card_grey: (0.58, 0.01, 215.), (0.66, 0.01, 215.);
 
+    on_epic: (0.24, 0.015, 215.), (0.24, 0.015, 215.);
+    epic_purple: (0.8, 0.1, 305.), (0.74, 0.12, 305.);
+    epic_blue: (0.8, 0.09, 250.), (0.74, 0.11, 250.);
+    epic_green: (0.82, 0.13, 150.), (0.76, 0.13, 150.);
+    epic_teal: (0.82, 0.09, 195.), (0.76, 0.1, 195.);
+    epic_yellow: (0.87, 0.14, 95.), (0.82, 0.14, 95.);
+    epic_orange: (0.8, 0.12, 60.), (0.76, 0.13, 60.);
+    epic_grey: (0.82, 0.008, 215.), (0.7, 0.01, 215.);
+    epic_dark_purple: (0.46, 0.18, 305.), (0.52, 0.18, 305.);
+    epic_dark_blue: (0.46, 0.15, 255.), (0.52, 0.15, 255.);
+    epic_dark_green: (0.46, 0.1, 150.), (0.52, 0.115, 150.);
+    epic_dark_teal: (0.46, 0.078, 195.), (0.52, 0.088, 195.);
+    epic_dark_yellow: (0.5, 0.1, 85.), (0.54, 0.11, 85.);
+    epic_dark_orange: (0.5, 0.14, 45.), (0.54, 0.15, 45.);
+    epic_dark_grey: (0.46, 0.015, 215.), (0.52, 0.014, 215.);
+
     day_off: (0.955, 0.005, 215.), (0.23, 0.009, 215.);
     chart_1: (0.5, 0.15, 255.), (0.62, 0.16, 255.);
     chart_2: (0.53, 0.13, 50.), (0.62, 0.15, 50.);
@@ -200,6 +216,11 @@ pub fn picture_edge(cx: &App) -> Hsla {
 /// Over something that can't be used right now. What is below still shows through.
 pub fn veil(cx: &App) -> Hsla {
     cx.roles().page.alpha(0.6)
+}
+
+/// What a progress bar fills. See-through, so it also shows on a row under the pointer.
+pub fn track(cx: &App) -> Hsla {
+    cx.roles().todo.alpha(0.2)
 }
 
 /// How strong a card or sub-task shows on the board while it is in the hand.
@@ -497,6 +518,10 @@ mod tests {
                 let name = tint.trim_end_matches("_tint");
                 at_least(4.5, &["text", "text_muted", "accent_text", name], &[&tint]);
             }
+            let epics = crate::ui::EPIC_COLOURS.map(|it| format!("epic_{it}"));
+            let epics: Vec<&str> = epics.iter().map(String::as_str).collect();
+            at_least(4.5, &["on_epic"], &epics[..7]);
+            at_least(4.5, &["on_accent"], &epics[7..]);
             // Icons and the edges of inputs.
             at_least(3., &["epic", "story", "task", "bug"], &surfaces);
             at_least(3., &["star"], &["chrome"]);

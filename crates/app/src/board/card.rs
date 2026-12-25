@@ -34,7 +34,7 @@ use super::{
 use crate::{
     panel::rich_text::Picture,
     theme::{ActiveRoles, lifted_shadow, raised_shadow, ring},
-    ui::{Priority, TIGHT, WorkType, card_colour, name, person},
+    ui::{EpicLozenge, Priority, TIGHT, WorkType, card_colour, name, person},
 };
 
 /// What a card shows.
@@ -48,6 +48,8 @@ pub struct CardContent {
     pub assignee: Option<SharedString>,
     /// A Sub-task has another parent than an epic.
     pub parent: Option<(WorkType, SharedString)>,
+    /// Of the parent, when that is an epic with one. As Jira calls it.
+    pub parent_colour: Option<SharedString>,
     pub is_done: bool,
     /// Where the key leads to.
     pub href: Option<SharedString>,
@@ -124,6 +126,14 @@ pub fn is_done(item: &Facts, names: &Names) -> bool {
     status.is_some_and(|status| names.is_done(&status.id))
 }
 
+/// The colour of an epic, as Jira calls it.
+pub fn colour_of(epic: &Facts, names: &Names) -> Option<SharedString> {
+    match epic.get(names.colour_field()?)? {
+        Fact::Text(colour) => Some(colour.to_string().into()),
+        _ => None,
+    }
+}
+
 /// `None` when the work item isn't in the local copy any more.
 pub fn content(
     card: &board::Card,
@@ -144,6 +154,8 @@ pub fn content(
             None => (WorkType::Other, shown_key(&parent.name)),
         }
     });
+    let above = item.first("parent").and_then(|it| it.id.parse().ok());
+    let above = above.and_then(|id| index.item(id));
     let subtasks = card.subtasks.iter().filter_map(|id| {
         let item = index.item(*id)?;
         Some(Subtask {
@@ -160,6 +172,7 @@ pub fn content(
         priority,
         assignee: item.first("assignee").map(|it| it.name.clone().into()),
         parent,
+        parent_colour: above.and_then(|epic| colour_of(epic, names)),
         is_done: is_done(item, names),
         href: link_to(site, &item.key),
         subtasks: subtasks.collect(),
@@ -563,6 +576,7 @@ impl RenderOnce for Card {
             priority,
             assignee,
             parent,
+            parent_colour,
             is_done,
             href,
             subtasks: all_subtasks,
@@ -678,6 +692,9 @@ impl RenderOnce for Card {
             )
             .children(face::fields(&face, cx))
             .children(parent.map(|(kind, parent)| {
+                if kind == WorkType::Epic {
+                    return h_flex().child(EpicLozenge::new(parent, parent_colour));
+                }
                 h_flex()
                     .gap_1p5()
                     .text_xs()

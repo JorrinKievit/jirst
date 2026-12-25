@@ -27,7 +27,7 @@ use jirst_core::{
     edits::{self, Change, NewItem, Person, StatusRef, Step, Transition, new_id},
     facts::{Facts, Named},
     forms::{Form, Purpose},
-    jql,
+    jql::{self, Names},
     model::RefKind,
     query::Test,
     store::{Store, StoreError},
@@ -201,7 +201,47 @@ fn column_of(settings: &BoardSettings, list: ListKind, name: &str) -> Column {
     }
 }
 
+/// What a new work item needs to match the filters of a board, and this query before those.
+fn fill_in(
+    query: Option<&String>,
+    settings: &BoardSettings,
+    names: &Names,
+    form: &[FormField],
+    me: &Person,
+    fields: &mut Map<String, Value>,
+) {
+    let queries = query.into_iter().chain(&settings.filter);
+    for query in queries.chain(&settings.sub_filter) {
+        let Ok(query) = jql::parse(query) else {
+            continue;
+        };
+        for (field, value) in jql::fill_in(&query, names, form, me) {
+            fields.entry(field).or_insert(value);
+        }
+    }
+}
+
 impl BoardArea {
+    /// What a new epic needs to be on this board.
+    pub(crate) fn wanted_by_filter(
+        &self,
+        space: &str,
+        kind: Option<&Named>,
+        me: &Person,
+    ) -> Map<String, Value> {
+        let mut fields = Map::new();
+        let store = self.copy.store.borrow();
+        let form = kind.zip(store.as_ref()).and_then(|(kind, store)| {
+            let form = store.form(space, &kind.id, Purpose::Create);
+            form.ok()?
+        });
+        let settings = self.open.as_ref().and_then(|open| open.settings.as_ref());
+        if let (Some(form), Some(settings), Some(names)) = (form, settings, &self.names) {
+            fill_in(None, settings, names, &form.fields, me, &mut fields);
+        }
+        fields
+    }
+
     /// What a new work item needs to be in this list, and to match the filters on one parent and
     /// one version.
     fn start_in_list(&self, list: ListKind, space: &str, fields: &mut Map<String, Value>) {
@@ -860,15 +900,7 @@ impl BoardArea {
         }
         // The id of such a lane is its query.
         let query = lane.filter(|_| by == Swimlanes::Queries).map(|it| &it.id);
-        let queries = query.into_iter().chain(&settings.filter);
-        for query in queries.chain(&settings.sub_filter) {
-            let Ok(query) = jql::parse(query) else {
-                continue;
-            };
-            for (field, value) in jql::fill_in(&query, names, form, me) {
-                fields.entry(field).or_insert(value);
-            }
-        }
+        fill_in(query, settings, names, form, me, &mut fields);
         if let Some(list) = spot.list {
             self.start_in_list(list, space, &mut fields);
             return fields;

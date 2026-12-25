@@ -7,7 +7,7 @@ use gpui_kit::{
     prelude::*,
 };
 use jirst_core::{
-    backlog::RowField,
+    backlog::{RowField, SidePanel},
     board::{BoardView, MOST_FIELDS},
 };
 
@@ -48,6 +48,18 @@ impl BoardArea {
                 let on = *on;
                 this.change_view(|view| view.backlog.compact = on, cx);
             }));
+        let sides = [
+            ("show-epics", "Show epics", SidePanel::Epics),
+            ("show-versions", "Show versions", SidePanel::Versions),
+        ];
+        let sides = sides.map(|(id, label, side)| {
+            Checkbox::new(id)
+                .label(label)
+                .checked(view.backlog.panel == Some(side))
+                .on_change(cx.listener(move |this, _: &bool, window, cx| {
+                    this.toggle_side(side, window, cx);
+                }))
+        });
         let fields = FIELDS.into_iter().map(|(id, label, field)| {
             let is_on = !view.backlog.hidden.contains(&field);
             Checkbox::new(id)
@@ -129,6 +141,12 @@ impl BoardArea {
             .pb_4()
             .gap_4()
             .child(compact)
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .child(section("Next to the backlog", cx))
+                    .child(v_flex().gap_2().children(sides)),
+            )
             .child(
                 v_flex()
                     .gap_1p5()

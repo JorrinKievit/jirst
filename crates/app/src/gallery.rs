@@ -620,6 +620,7 @@ impl Gallery {
             priority: Some((Priority::Medium, "Medium".into())),
             assignee: Some(PEOPLE[0].into()),
             parent: Some((WorkType::Epic, "Tickets on your phone".into())),
+            parent_colour: Some("orange".into()),
             is_done: false,
             href: None,
             subtasks: Vec::new(),

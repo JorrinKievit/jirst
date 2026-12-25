@@ -16,13 +16,14 @@ use gpui_kit::{
         list::{List, ListDelegate, ListItem, ListState},
         menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
+        v_flex,
     },
     div,
     prelude::*,
     px,
 };
 use jirst_core::{
-    backlog::ListKind,
+    backlog::{ListKind, SidePanel},
     board::{BoardView, MOST_FIELDS, fields_to_show},
     facts::Named,
     jql::Names,
@@ -33,7 +34,7 @@ use jirst_core::{
 use super::{Action, BoardArea, BoardEvent, Connection, card::work_type_of, flip, standup_label};
 use crate::{
     fields::choice::Look,
-    filter_bar::{FilterPanel, Offers, PanelEvent, Setup},
+    filter_bar::{FilterPanel, Offers, PanelEvent, Setup, side_switch},
     releases::{OFFLINE, work_items},
     theme::{ActiveRoles, ring},
     ui::{Priority, chosen, name, person},
@@ -332,9 +333,31 @@ impl Offers for WeakEntity<BoardArea> {
         start.unwrap_or(Weekday::Mon)
     }
 
+    fn side(&self, field: &str, cx: &App) -> Option<(&'static str, bool)> {
+        self.upgrade()?.read(cx).side_switch(field)
+    }
+
+    fn toggle_side(&self, field: &str, window: &mut Window, cx: &mut App) {
+        let side = side_of(field);
+        let _ = self.update(cx, |area, cx| {
+            if let Some(side) = side {
+                area.toggle_side(side, window, cx);
+            }
+        });
+    }
+
     fn me(&self, cx: &App) -> String {
         let area = self.upgrade();
         area.map_or(String::new(), |area| area.read(cx).account_id.clone())
+    }
+}
+
+/// What the panel next to the backlog has about a field.
+fn side_of(field: &str) -> Option<SidePanel> {
+    match field {
+        "parent" => Some(SidePanel::Epics),
+        VERSION => Some(SidePanel::Versions),
+        _ => None,
     }
 }
 
@@ -362,6 +385,16 @@ impl BoardArea {
             Field::Sprint if settings?.kind.has_sprints() => self.names.as_ref()?.sprint_field()?,
             _ => return None,
         })
+    }
+
+    /// What the list of a filter says about the panel next to the backlog, and whether that shows.
+    fn side_switch(&self, field: &str) -> Option<(&'static str, bool)> {
+        let side = side_of(field).filter(|_| self.page().is_some())?;
+        let label = match side {
+            SidePanel::Epics => "Show epics next to the backlog",
+            SidePanel::Versions => "Show versions next to the backlog",
+        };
+        Some((label, self.side() == Some(side)))
     }
 
     fn own_fields(&self) -> Vec<String> {
@@ -606,14 +639,18 @@ impl BoardArea {
             return popover.into_any_element();
         };
         let list = menu.list.clone();
+        let side = (field == Field::Parent).then(|| self.side_switch("parent"));
+        let (side, area) = (side.flatten(), Rc::new(cx.weak_entity()));
         let popover = popover.track_focus(&menu.list.focus_handle(cx));
         popover
-            .content(move |_, _, _| {
-                List::new(&list)
+            .content(move |_, _, cx| {
+                let list = List::new(&list)
                     .search_placeholder("Search")
                     .w(px(280.))
                     .max_h(px(320.))
-                    .p_1()
+                    .p_1();
+                let side = side.map(|side| side_switch(side, "parent", area.clone(), cx));
+                v_flex().child(list).children(side)
             })
             .into_any_element()
     }

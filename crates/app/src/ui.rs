@@ -249,6 +249,93 @@ pub fn card_colour(colour: CardColour, cx: &App) -> (&'static str, Hsla) {
     }
 }
 
+/// The colours that an epic can have, as Jira calls them.
+pub const EPIC_COLOURS: [&str; 14] = [
+    "purple",
+    "blue",
+    "green",
+    "teal",
+    "yellow",
+    "orange",
+    "grey",
+    "dark_purple",
+    "dark_blue",
+    "dark_green",
+    "dark_teal",
+    "dark_yellow",
+    "dark_orange",
+    "dark_grey",
+];
+
+/// The colour of an epic: what to call it, how it looks, and the text on it.
+pub fn epic_colour(colour: Option<&str>, cx: &App) -> (&'static str, Hsla, Hsla) {
+    let roles = cx.roles();
+    let (name, fill) = match colour {
+        Some("blue") => ("Blue", roles.epic_blue),
+        Some("green") => ("Green", roles.epic_green),
+        Some("teal") => ("Teal", roles.epic_teal),
+        Some("yellow") => ("Yellow", roles.epic_yellow),
+        Some("orange") => ("Orange", roles.epic_orange),
+        Some("grey") => ("Grey", roles.epic_grey),
+        Some("dark_purple") => ("Dark purple", roles.epic_dark_purple),
+        Some("dark_blue") => ("Dark blue", roles.epic_dark_blue),
+        Some("dark_green") => ("Dark green", roles.epic_dark_green),
+        Some("dark_teal") => ("Dark teal", roles.epic_dark_teal),
+        Some("dark_yellow") => ("Dark yellow", roles.epic_dark_yellow),
+        Some("dark_orange") => ("Dark orange", roles.epic_dark_orange),
+        Some("dark_grey") => ("Dark grey", roles.epic_dark_grey),
+        // Also without one.
+        _ => ("Purple", roles.epic_purple),
+    };
+    let is_dark = colour.is_some_and(|it| it.starts_with("dark_"));
+    let text = if is_dark {
+        roles.on_accent
+    } else {
+        roles.on_epic
+    };
+    (name, fill, text)
+}
+
+/// The square in front of an epic.
+pub fn epic_square(colour: Option<&str>, cx: &App) -> Div {
+    let square = div().size_3().flex_shrink_0();
+    square
+        .rounded(cx.theme().radius_tokens().sm)
+        .bg(epic_colour(colour, cx).1)
+}
+
+/// The name of an epic in its colour.
+#[derive(IntoElement)]
+pub struct EpicLozenge {
+    name: SharedString,
+    colour: Option<SharedString>,
+}
+
+impl EpicLozenge {
+    pub fn new(name: impl Into<SharedString>, colour: Option<SharedString>) -> EpicLozenge {
+        EpicLozenge {
+            name: name.into(),
+            colour,
+        }
+    }
+}
+
+impl RenderOnce for EpicLozenge {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (_, fill, text) = epic_colour(self.colour.as_deref(), cx);
+        div()
+            .min_w_0()
+            .px_1p5()
+            .rounded(cx.theme().radius_tokens().sm)
+            .bg(fill)
+            .text_color(text)
+            .text_xs()
+            .line_height(px(20.))
+            .truncate()
+            .child(self.name)
+    }
+}
+
 /// Who a work item is assigned to, or an empty person for nobody.
 pub fn person(name: Option<SharedString>, cx: &App) -> AnyElement {
     let roles = cx.roles();

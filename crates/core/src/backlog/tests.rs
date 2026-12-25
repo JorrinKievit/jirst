@@ -17,6 +17,7 @@ use crate::{
 const POINTS: &str = "customfield_4";
 const COLOUR: &str = "customfield_5";
 const EPIC_STATUS: &str = "customfield_6";
+const START: &str = "customfield_7";
 
 fn sprint(id: u64, state: &str) -> Json {
     json!({"id": id, "name": format!("Sprint {id}"), "state": state, "boardId": 3})
@@ -429,7 +430,10 @@ fn people_in_a_sprint() {
 fn epics_and_versions() {
     let epic = |id, status, fields| item(id, status, EPIC, fields);
     let done = json!({EPIC_STATUS: {"id": "1", "value": "Done"}});
-    let colour = json!({COLOUR: "dark_blue", "summary": "Harbour", RANK: "0|9"});
+    let colour = json!({
+        COLOUR: "dark_blue", "summary": "Harbour", RANK: "0|9",
+        START: "2026-01-05", "duedate": "2026-03-01",
+    });
     let items = || {
         vec![
             epic(1, TO_DO, colour.clone()),
@@ -450,13 +454,18 @@ fn epics_and_versions() {
         ]
     };
     let mut s = scrum(items(), &[]);
+    let start = json!({
+        "id": START, "name": "Start date", "clauseNames": ["Start date"],
+        "schema": {"type": "date", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:datepicker"},
+    });
+    add_references(&mut s, RefKind::Field, &[start]);
     let version = |id: &str, space: u64, more: Json| {
         let version = json!({"id": id, "name": id, "projectId": space, "released": false});
         and(version, more)
     };
     let all = [
         version("70", 1, json!({"released": true})),
-        version("72", 1, json!({})),
+        version("72", 1, json!({"releaseDate": "2026-02-01"})),
         version("71", 1, json!({})),
         version("73", 1, json!({"archived": true})),
         version("74", 2, json!({})),
@@ -486,6 +495,16 @@ fn epics_and_versions() {
     assert_eq!(shown(&one.epics), named(&epics));
     let harbour = &one.epics[2];
     assert_eq!(harbour.colour.as_deref(), Some("dark_blue"));
+    let day = |text: &str| text.parse().ok();
+    assert_eq!(
+        (harbour.space.as_deref(), harbour.start, harbour.end),
+        (Some("1"), day("2026-01-05"), day("2026-03-01"))
+    );
+    let coming = &one.versions[0];
+    assert_eq!(
+        (coming.space.as_deref(), coming.start, coming.end),
+        (Some("1"), None, day("2026-02-01"))
+    );
     assert_eq!((harbour.sums.to_do, harbour.sums.done), (3.0, 5.0));
     assert_eq!(
         (harbour.id.as_deref(), &one.epics[3].id),

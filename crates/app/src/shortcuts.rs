@@ -53,6 +53,8 @@ actions!(
         TickRow,
         TickAll,
         ColumnMenu,
+        ToggleEpics,
+        ToggleVersions,
     ]
 );
 
@@ -60,6 +62,8 @@ actions!(
 const MAIN: &str = "Main";
 /// Next to it, while shortcuts are on.
 const ON: &str = "Shortcuts";
+/// Next to it, while a backlog is open.
+const BACKLOG: &str = "Backlog";
 /// The key context of the work item panel.
 pub const PANEL: &str = "WorkItem";
 /// The key context of the cards, while the keyboard is on them and not on a button there.
@@ -94,6 +98,8 @@ pub enum Place {
     Table,
     /// There, when it has rows that open and close.
     Tree,
+    /// While a backlog is open, but not in the work item panel, where a key can do something else.
+    Backlog,
 }
 
 /// The headings in the list on screen.
@@ -102,14 +108,16 @@ pub enum Group {
     Everywhere,
     Sidebar,
     Board,
+    Backlog,
     Table,
 }
 
 impl Group {
-    const ALL: [Group; 4] = [
+    const ALL: [Group; 5] = [
         Group::Everywhere,
         Group::Sidebar,
         Group::Board,
+        Group::Backlog,
         Group::Table,
     ];
 
@@ -118,6 +126,7 @@ impl Group {
             Group::Everywhere => "Everywhere",
             Group::Sidebar => "Sidebar",
             Group::Board => "Board",
+            Group::Backlog => "Backlog",
             Group::Table => "Lists of work items",
         }
     }
@@ -135,7 +144,7 @@ pub struct Shortcut {
 
 /// All of them, in the order of the list on screen.
 pub fn shortcuts() -> &'static [Shortcut] {
-    use Group::{Board, Everywhere, Sidebar, Table};
+    use Group::{Backlog, Board, Everywhere, Sidebar, Table};
     const ALL: &[Shortcut] = &[
         Shortcut {
             name: "Search and commands",
@@ -347,6 +356,21 @@ pub fn shortcuts() -> &'static [Shortcut] {
             keys: &["shift-f10"],
             action: || Box::new(CardMenu),
         },
+        // After "Edit description", so the backlog wins.
+        Shortcut {
+            name: "Show or hide epics",
+            group: Backlog,
+            place: Place::Backlog,
+            keys: &["e"],
+            action: || Box::new(ToggleEpics),
+        },
+        Shortcut {
+            name: "Show or hide versions",
+            group: Backlog,
+            place: Place::Backlog,
+            keys: &["v"],
+            action: || Box::new(ToggleVersions),
+        },
         Shortcut {
             name: "Change the cell",
             group: Table,
@@ -401,10 +425,12 @@ fn is_typed(keys: &str) -> bool {
 }
 
 /// The key context of the main window.
-pub fn main_context(is_on: bool) -> &'static str {
-    match is_on {
-        true => "Main Shortcuts",
-        false => MAIN,
+pub fn main_context(is_on: bool, is_backlog: bool) -> &'static str {
+    match (is_on, is_backlog) {
+        (true, true) => "Main Shortcuts Backlog",
+        (true, false) => "Main Shortcuts",
+        (false, true) => "Main Backlog",
+        (false, false) => MAIN,
     }
 }
 
@@ -425,6 +451,9 @@ fn context(place: Place, keys: &str) -> String {
         Place::Main | Place::Everywhere => format!("{window} && !({typing} || {in_menu})"),
         Place::AlsoWhileTyping => format!("{window} && !({in_menu})"),
         Place::Sidebar => format!("{window} > {SIDEBAR}"),
+        Place::Backlog => {
+            format!("{window} && {BACKLOG} && !({typing} || {in_menu} || {PANEL})")
+        }
         Place::Table => format!("{TABLE} && !({typing} || {in_menu})"),
         Place::Tree => format!("{TREE} > {TABLE} && !({typing} || {in_menu})"),
     }
@@ -602,7 +631,9 @@ mod tests {
         for shortcut in shortcuts() {
             for keys in shortcut.keys {
                 let place = match shortcut.place {
-                    Place::Sidebar | Place::Table | Place::Tree => Some(shortcut.group),
+                    Place::Sidebar | Place::Table | Place::Tree | Place::Backlog => {
+                        Some(shortcut.group)
+                    }
                     _ => None,
                 };
                 let one = (*keys, place);

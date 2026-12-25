@@ -538,6 +538,7 @@ impl BoardArea {
         self.dragging.landing = None;
         self.dragging.has_news = false;
         self.rows_in_hand = None;
+        self.groups.ranking = None;
         self.boundary = None;
         self.has_row_news = false;
         self.editing_row = None;

@@ -73,6 +73,7 @@ use crate::{
     theme::ActiveRoles,
     ui::{self, ColumnHeader, Limit, column, count_text, name},
 };
+pub use backlog::GroupEvent;
 use card::{Card, CardState, InHand};
 pub use cover::CoverPicker;
 pub use create::NewCard;
@@ -81,7 +82,7 @@ pub use face::LinkedItem;
 pub use filters::full_screen_label;
 pub use moves::Step;
 use selection::Selection;
-pub use standup::{WIDTH as STANDUP, standup_label};
+pub use standup::standup_label;
 
 /// Changes come in bursts, and a large board takes a while to work out.
 const REST: Duration = Duration::from_millis(100);
@@ -147,6 +148,8 @@ pub enum BoardEvent {
     FullScreen(bool),
     /// Someone wants to release this version, or the finished work without one.
     Release(Option<String>),
+    /// Something about the epics or versions next to the backlog.
+    Group(GroupEvent),
     /// The time of someone in the stand-up is up.
     Bell,
 }
@@ -444,6 +447,8 @@ pub struct BoardArea {
     /// When the backlog scrolled last under what is held at its edge.
     scrolled_rows: Option<Instant>,
     editing_row: Option<backlog::Editing>,
+    /// The epics or versions next to the backlog.
+    groups: backlog::Groups,
     /// Whether it fills the window. The main window decides.
     pub is_full: bool,
     /// The space whose versions it can release, if someone may do that.
@@ -550,6 +555,7 @@ impl BoardArea {
             has_row_news: false,
             scrolled_rows: None,
             editing_row: None,
+            groups: backlog::Groups::new(cx),
             is_full: false,
             releases: None,
             standup_choices,
@@ -609,6 +615,7 @@ impl BoardArea {
                 self.let_go();
                 // What is typed is for a place that isn't on the screen any more.
                 self.creating.adding = None;
+                self.groups.naming = None;
                 self.followed = None;
                 self.refresh(cx);
             }
@@ -950,7 +957,21 @@ impl BoardArea {
             if let Some(adding) = &mut open.adding {
                 adding.is_real(was, id);
             }
+            // Someone can filter on an epic that Jira doesn't have yet.
+            let (old, new) = (Some(was.to_string()), Some(id.to_string()));
+            let before = open.standup.as_mut().map(|it| &mut it.before.parents);
+            let parents = [&mut open.view.filters.parents].into_iter().chain(before);
+            let mut parents = parents.flatten().filter(|it| **it == old).peekable();
+            if parents.peek().is_some() {
+                parents.for_each(|it| it.clone_from(&new));
+                if let Some(store) = self.copy.store.borrow_mut().as_mut()
+                    && let Err(error) = store.set_board_view(&open.id, &open.lasting_view())
+                {
+                    self.unreadable = Some(error.to_string());
+                }
+            }
         }
+        self.groups.is_real(was, id);
         if let Some(adding) = &mut self.creating.adding {
             adding.is_real(was, id);
         }
@@ -1925,7 +1946,11 @@ impl Render for BoardArea {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .children((!is_backlog).then(|| self.standup(cx)).flatten())
+                    .on_prepaint(self.measure_beside(cx))
+                    .children(match is_backlog {
+                        true => self.side_panel(window, cx),
+                        false => self.standup(cx),
+                    })
                     .child(body)
                     .children(self.view_settings(cx))
                     .children(self.filter_panel.as_ref().map(|(panel, _)| panel.clone())),

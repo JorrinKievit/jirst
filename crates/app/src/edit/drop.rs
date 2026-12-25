@@ -51,7 +51,19 @@ pub(super) async fn let_go(shell: &WeakEntity<Shell>, except: &[u64], cx: &mut A
 
 impl Shell {
     pub(crate) fn say(&self, text: String, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        self.editing.said.borrow_mut().push(text.clone());
         self.notify(Notification::info(text), cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_said(&self) -> String {
+        self.editing
+            .said
+            .borrow()
+            .last()
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Tells the board where a work item can go. Asks Jira when that isn't known.
