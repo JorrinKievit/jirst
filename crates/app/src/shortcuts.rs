@@ -264,16 +264,23 @@ pub fn list(
 ) -> AnyElement {
     let muted = cx.roles().text_muted;
     let word = |word: &'static str| div().text_xs().text_color(muted).child(word);
-    let groups = Group::ALL.into_iter().filter_map(|group| {
+    let ours = Group::ALL.map(|group| {
         let lines = shortcuts().iter().filter(|it| it.group == group);
-        let lines = lines.filter_map(|shortcut| {
-            let keys = shortcut.keys.iter().filter(|keys| is_on || !is_typed(keys));
-            let keys: Vec<&str> = keys.copied().collect();
+        let lines = lines.map(|it| (it.name, it.keys.to_vec()));
+        (group.name(), lines.collect::<Vec<_>>())
+    });
+    // The editor binds its own.
+    let editor = crate::editor::SHORTCUTS.map(|(name, keys, _)| (name, vec![keys]));
+    let editor = ("While you write", editor.to_vec());
+    let groups = ours.into_iter().chain([editor]);
+    let groups = groups.filter_map(|(group, lines)| {
+        let lines = lines.into_iter().filter_map(|(name, mut keys)| {
+            keys.retain(|keys| is_on || !is_typed(keys));
             if keys.is_empty() {
                 return None;
             }
             let label = keys.iter().map(|keys| spoken(keys)).collect::<Vec<_>>();
-            let label = format!("{}: {}", shortcut.name, label.join(" or "));
+            let label = format!("{name}: {}", label.join(" or "));
             let mut hints = h_flex().flex_shrink_0().gap_1p5();
             for (at, keys) in keys.into_iter().enumerate() {
                 hints = hints.when(at > 0, |hints| hints.child(word("or")));
@@ -284,23 +291,23 @@ pub fn list(
                 }
             }
             let line = h_flex()
-                .id(SharedString::from(shortcut.name))
+                .id(SharedString::from(name))
                 .role(Role::ListItem)
                 .aria_label(label)
                 .min_h_7()
                 .gap_4()
                 .justify_between()
-                .child(shortcut.name)
+                .child(name)
                 .child(hints);
             Some(line.test_support())
         });
         let lines: Vec<_> = lines.collect();
-        let title = section(group.name(), cx).pb_1();
+        let title = section(group, cx).pb_1();
         (!lines.is_empty()).then(|| {
             v_flex()
-                .id(group.name())
+                .id(group)
                 .role(Role::List)
-                .aria_label(group.name())
+                .aria_label(group)
                 .child(title)
                 .children(lines)
         })

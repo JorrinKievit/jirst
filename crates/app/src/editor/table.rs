@@ -47,12 +47,12 @@ impl RichText {
         let grid = Grid::of(node);
         let before = usize::from(node.is_numbered());
         let put = |cell: Div, column: usize, columns: usize, row: usize, rows: usize| {
-            let start = |at: usize| i16::try_from(at + 1).unwrap_or(i16::MAX);
-            let span = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
-            cell.col_start(start(column))
-                .col_span(span(columns))
-                .row_start(start(row))
-                .row_span(span(rows))
+            // Lines between the columns and rows, counted from 1. A span would forget the start.
+            let line = |at: usize| i16::try_from(at + 1).unwrap_or(i16::MAX);
+            cell.col_start(line(column))
+                .col_end(line(column + columns))
+                .row_start(line(row))
+                .row_end(line(row + rows))
         };
         let width = grid.columns as f32 * COLUMN + before as f32 * COLUMN / PARTS as f32;
         let mut table = div()

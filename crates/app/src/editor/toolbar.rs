@@ -8,7 +8,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Icon, Sizable,
+        ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         menu::{DropdownMenu, PopupMenuItem},
@@ -64,6 +64,7 @@ fn has_button(name: &str) -> bool {
         "Numbered list",
         "Action item",
         "Link",
+        "Mention",
         "Emoji",
     ];
     name.starts_with("Heading") || buttons.contains(&name)
@@ -194,6 +195,20 @@ impl RichText {
                     menu.item(item)
                 })
             });
+        let is_code = matches!(state.kind, TextKind::Code { .. });
+        let mention = self.about.people.is_some().then(|| {
+            Button::new("mention")
+                .disabled(is_code)
+                .ghost()
+                .small()
+                .icon(IconName::AtSign)
+                .accessibility_label("Mention")
+                .tooltip("Mention, or type @")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.add(&Adds::Mention, None, window, cx);
+                }))
+        });
         let emoji = Button::new("emoji")
             .ghost()
             .small()
@@ -264,6 +279,7 @@ impl RichText {
                 marks.link.is_some(),
                 Command::Link,
             ))
+            .children(mention)
             .child(emoji)
             .child(insert)
             .rounded_t(cx.theme().radius)

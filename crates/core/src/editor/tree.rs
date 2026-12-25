@@ -59,6 +59,17 @@ pub struct WholeNode {
     pub raw: Value,
 }
 
+impl WholeNode {
+    /// It looks as if you can write in it, such as columns.
+    pub fn has_text(&self) -> bool {
+        fn has_text(node: &Value) -> bool {
+            let inside = node["content"].as_array();
+            node["type"] == "text" || inside.into_iter().flatten().any(has_text)
+        }
+        has_text(&self.raw)
+    }
+}
+
 #[derive(Clone, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
 pub enum TextKind {

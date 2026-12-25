@@ -1,22 +1,27 @@
+use std::sync::{Arc, Mutex};
+
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Modifiers, TestAppContext, VisualTestContext,
+    AnyWindowHandle, AppContext, ClipboardEntry, ClipboardItem, ClipboardString, FileDropEvent,
+    Modifiers, PlatformInput, TestAppContext, VisualTestContext,
     base::Root,
     size,
     test::{ClickOptions, TestEventExt, TestInput, TestQueryExt, TestWindowExt},
 };
-use jirst_core::editor::ATOM;
+use jirst_core::{api::ApiError, editor::ATOM, edits::Person};
 use serde_json::json;
 
 use super::*;
-use crate::{gallery::Gallery, theme};
+use crate::{gallery::Gallery, panel::rich_text, theme};
 
 /// The page of the gallery with the editor.
 struct Page<'a> {
     cx: &'a mut TestAppContext,
     window: AnyWindowHandle,
     gallery: Entity<Gallery>,
-    /// How often the editor asked to be left.
-    left: Rc<std::cell::Cell<usize>>,
+    /// What the editor said, except that something changed.
+    said: Rc<RefCell<Vec<RichTextEvent>>>,
+    /// For the next document.
+    people: Option<Mentionable>,
 }
 
 fn paragraph(text: &str) -> Value {
@@ -87,7 +92,8 @@ impl<'a> Page<'a> {
             cx,
             window: window.into(),
             gallery,
-            left: Rc::default(),
+            said: Rc::default(),
+            people: None,
         }
     }
 
@@ -101,16 +107,19 @@ impl<'a> Page<'a> {
     fn show(&mut self, content: Value) {
         let document = json!({"type": "doc", "version": 1, "content": content});
         let gallery = self.gallery.clone();
-        let left = self.left.clone();
+        let (said, people) = (self.said.clone(), self.people.clone());
         self.window(|window, cx| {
             let about = About {
                 name: "Description".into(),
+                people,
                 ..About::default()
             };
             let editor = cx.new(|cx| RichText::new(Some(&document), about, window, cx));
             editor.focus_handle(cx).focus(window, cx);
             cx.subscribe(&editor, move |_, event, _| {
-                left.set(left.get() + usize::from(*event == RichTextEvent::Leave));
+                if *event != RichTextEvent::Changed {
+                    said.borrow_mut().push(event.clone());
+                }
             })
             .detach();
             gallery.update(cx, |gallery, cx| {
@@ -225,7 +234,10 @@ impl<'a> Page<'a> {
     }
 
     fn left(&self) -> usize {
-        self.left.get()
+        let said = self.said.borrow();
+        said.iter()
+            .filter(|it| **it == RichTextEvent::Leave)
+            .count()
     }
 
     fn has(&mut self, id: impl Into<gpui_kit::ElementId>) -> bool {
@@ -253,6 +265,7 @@ impl<'a> Page<'a> {
             let name = |choice: &insert::Choice| match choice {
                 insert::Choice::Insert(it) => it.name.to_string(),
                 insert::Choice::Emoji(it) => it.as_str().to_string(),
+                insert::Choice::Person(it) => it.name.clone(),
             };
             all.map(name).collect()
         })
@@ -531,7 +544,8 @@ fn toolbar(cx: &mut TestAppContext) {
 fn slash_menu(cx: &mut TestAppContext) {
     let mut page = Page::new(cx, json!([paragraph("")]));
     page.write("/");
-    assert_eq!(page.offered().len(), insert::INSERTS.len());
+    // There is nobody to mention here.
+    assert_eq!(page.offered().len(), insert::INSERTS.len() - 1);
     page.write("quo");
     assert_eq!(page.offered(), ["Quote"]);
     page.press("enter");
@@ -575,6 +589,7 @@ fn slash_menu(cx: &mut TestAppContext) {
     );
 
     // Everything in the list does something, also with the mouse.
+    page.people = Some(jira(&[kim()], &Arc::default()));
     for insert in &insert::INSERTS {
         page.show(json!([paragraph("")]));
         page.write("/");
@@ -906,6 +921,47 @@ fn whole_blocks(cx: &mut TestAppContext) {
     assert!(page.shown().contains("somethingNew()"));
 }
 
+/// A picture, a card and columns look as in the panel, but the editor has the mouse and the keys.
+#[gpui_kit::test]
+fn nothing_in_a_whole_block_opens(cx: &mut TestAppContext) {
+    let picture = json!({"type": "mediaSingle", "content": [{"type": "media", "attrs": {
+        "type": "file", "id": "a", "alt": "Harbour.png", "width": 200, "height": 100}}]});
+    let card = json!({"type": "blockCard", "attrs": {"url": "https://example.com"}});
+    let columns = json!({"type": "layoutSection", "content": [
+        {"type": "layoutColumn", "attrs": {"width": 100}, "content": [
+            {"type": "expand", "attrs": {"title": "More"}, "content": [paragraph("hidden")]}]}]});
+    let mut page = Page::new(cx, json!([paragraph("a"), picture, card, columns]));
+    for leaf in 1..=3 {
+        let key = page.key(leaf);
+        let before = page.at(leaf, 0);
+        page.press_button(("whole", key));
+        assert_eq!(page.selection(), ((leaf, 0), (leaf, 1)));
+        assert_eq!(page.at(leaf, 0), before);
+    }
+    assert_eq!(page.cx.opened_url(), None);
+    page.press("escape");
+    page.said.take();
+    let picture = page.key(1);
+    let on_picture = page.window(|window, _| window.find(("whole", picture)).bounds().center());
+    drop_file(&mut page, on_picture);
+    let file = RichTextEvent::Files(vec!["/b.png".into()]);
+    assert_eq!(page.said.take(), [file]);
+    // From the text, Tab goes to the next field and to nothing in here.
+    let editor = page.editor();
+    let focused = |page: &mut Page| {
+        page.window(|window, cx| {
+            let of_document = editor.focus_handle(cx).contains_focused(window, cx);
+            let itself = editor.focus_handle(cx).is_focused(window);
+            of_document && !itself
+        })
+    };
+    page.put((0, 0), (0, 0));
+    for _ in 0..4 {
+        page.press("tab");
+        assert!(!focused(&mut page));
+    }
+}
+
 #[gpui_kit::test]
 fn expands_and_tasks(cx: &mut TestAppContext) {
     let mut page = Page::new(
@@ -1083,4 +1139,404 @@ fn from_right_to_left() {
     page.press("secondary-a");
     page.write("x");
     assert_eq!(page.shown(), "x");
+}
+
+fn who(id: &str, name: &str, email: &str) -> Person {
+    Person {
+        id: id.into(),
+        name: name.into(),
+        email: (!email.is_empty()).then(|| email.into()),
+    }
+}
+
+fn kim() -> Person {
+    who("kim", "Kim de Vries", "")
+}
+
+/// Jira, as far as people go.
+#[derive(Default)]
+struct Jira {
+    answer: Mutex<Option<Vec<Person>>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Jira {
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut *self.asked.lock().unwrap())
+    }
+}
+
+fn jira(known: &[Person], jira: &Arc<Jira>) -> Mentionable {
+    let jira = jira.clone();
+    Mentionable {
+        known: known.into(),
+        find: Arc::new(move |text| {
+            jira.asked.lock().unwrap().push(text.into());
+            jira.answer.lock().unwrap().clone().ok_or(ApiError::Offline)
+        }),
+    }
+}
+
+#[gpui_kit::test]
+fn mention(cx: &mut TestAppContext) {
+    const REST: Duration = Duration::from_millis(251);
+    let mut page = Page::everything(cx);
+    let fake = Arc::new(Jira::default());
+    let on_it = who("zoe", "Zoe Akkerman", "");
+    page.people = Some(jira(&[on_it.clone(), kim()], &fake));
+    let wait = |page: &mut Page, time: Duration| {
+        page.cx.executor().advance_clock(time);
+        page.window(|_, _| ());
+    };
+    let start = |page: &mut Page, text: &str| {
+        page.show(json!([paragraph(text)]));
+        page.put((0, text.len()), (0, text.len()));
+    };
+
+    start(&mut page, "");
+    page.write("sam@example.com");
+    wait(&mut page, REST);
+    assert!(!page.has("suggestions"));
+    assert_eq!(fake.asked(), [""; 0]);
+
+    // Who Jirst knows comes at once, in the order it was given, and those of Jira below them.
+    let other_kim = who("kim2", "Kim de Vries", "kim2@example.com");
+    let with_mail = who("kim", "Kim de Vries", "kim@example.com");
+    *fake.answer.lock().unwrap() = Some(vec![other_kim, who("kit", "Kit", ""), with_mail]);
+    start(&mut page, "ask ");
+    page.write("@");
+    assert_eq!(page.offered(), ["Zoe Akkerman", "Kim de Vries"]);
+    page.write("k");
+    assert_eq!(page.offered(), ["Kim de Vries"]);
+    assert!(page.has("suggestions-note"), "there can be more of them");
+    wait(&mut page, Duration::from_millis(200));
+    page.write("i");
+    wait(&mut page, Duration::from_millis(200));
+    assert_eq!(fake.asked(), [""; 0], "only after a rest");
+    wait(&mut page, REST);
+    assert_eq!(fake.asked(), ["ki"]);
+    assert_eq!(page.offered(), ["Kim de Vries", "Kim de Vries", "Kit"]);
+    page.window(|window, _| {
+        window.find_by_label("Kim de Vries, kim@example.com");
+        window.find_by_label("Kim de Vries, kim2@example.com");
+    });
+    // What Jira said before stays while it's asked again.
+    page.write("m d");
+    assert_eq!(page.offered(), ["Kim de Vries", "Kim de Vries"]);
+    page.press("down enter");
+    assert_eq!(page.shown(), "ask mention() ", "with a space after it");
+    let attrs = |page: &mut Page| {
+        let document = page.read(|it| it.document()).unwrap();
+        document["content"][0]["content"][1]["attrs"].clone()
+    };
+    let attrs = attrs(&mut page);
+    assert_eq!(
+        (&attrs["id"], &attrs["text"]),
+        (&json!("kim2"), &json!("@Kim de Vries"))
+    );
+    wait(&mut page, REST);
+    assert_eq!(fake.asked(), [""; 0], "the question is over");
+    assert!(!page.has("suggestions"));
+    // One piece, and one step back.
+    page.press("backspace backspace");
+    assert_eq!(page.shown(), "ask ");
+    page.press("secondary-z secondary-z secondary-z");
+    assert_eq!(page.shown(), "ask @kim d");
+
+    // No row moves under the mouse: what Jira says waits until it's gone.
+    let first = ("suggestion", 0_usize);
+    let row = |page: &mut Page| page.window(|window, _| window.find(first).bounds());
+    let to_the_side = point(px(1.), px(1.));
+    for leave in [true, false] {
+        start(&mut page, "");
+        page.write("@k");
+        let before = row(&mut page);
+        point_at(&mut page, before.center());
+        // The mouse lies still while you type on.
+        page.write("i");
+        let before = row(&mut page);
+        wait(&mut page, REST);
+        fake.asked();
+        assert_eq!(page.offered(), ["Kim de Vries"]);
+        assert_eq!(row(&mut page), before);
+        page.window(|window, _| {
+            window.find_by_label("Move away to see more from Jira");
+        });
+        if leave {
+            point_at(&mut page, to_the_side);
+        } else {
+            page.press("down");
+        }
+        assert_eq!(page.offered().len(), 3);
+    }
+
+    // Two of the same name, and only Jira has their addresses.
+    let known = page.people.take();
+    let twins = ["kim", "kim2"].map(|id| who(id, "Kim de Vries", ""));
+    page.people = Some(jira(&twins, &fake));
+    start(&mut page, "");
+    page.write("@kim");
+    let first_row = row(&mut page).center();
+    point_at(&mut page, first_row);
+    wait(&mut page, REST);
+    page.window(|window, _| {
+        window.find_by_label("Move away to see more from Jira");
+    });
+    point_at(&mut page, to_the_side);
+    page.window(|window, _| {
+        window.find_by_label("Kim de Vries, kim@example.com");
+    });
+    fake.asked();
+    page.people = known;
+
+    // The other lists have nothing to wait for, and keep the row that is on.
+    start(&mut page, "");
+    page.write("/");
+    let third = page.window(|window, _| window.find(("suggestion", 2_usize)).bounds().center());
+    point_at(&mut page, third);
+    let chosen = |page: &mut Page| page.read(|it| it.suggest.as_ref().unwrap().chosen);
+    assert_eq!(chosen(&mut page), 2);
+    page.press("down");
+    assert_eq!(chosen(&mut page), 3);
+    point_at(&mut page, to_the_side);
+    assert_eq!(chosen(&mut page), 3);
+
+    // Escape closes only the list, and an answer doesn't open it again.
+    start(&mut page, "");
+    page.write("@ki");
+    page.press("escape");
+    assert_eq!(page.left(), 0);
+    wait(&mut page, REST);
+    assert!(!page.has("suggestions"));
+    page.write("m");
+    wait(&mut page, REST);
+    assert!(!page.has("suggestions"));
+    assert_eq!(fake.asked(), [""; 0]);
+    assert_eq!(page.shown(), "@kim");
+
+    // An answer that comes in somewhere else does nothing.
+    start(&mut page, "a");
+    page.write(" @ki");
+    page.press("home");
+    wait(&mut page, REST);
+    assert!(!page.has("suggestions"));
+
+    // Not a name: Jira is asked once, and Enter is just Enter.
+    *fake.answer.lock().unwrap() = Some(Vec::new());
+    start(&mut page, "");
+    page.write("@home");
+    assert!(page.has("suggestions-note"));
+    page.press("down");
+    wait(&mut page, REST);
+    assert!(!page.has("suggestions-note"));
+    fake.asked();
+    start(&mut page, "");
+    page.write("@home");
+    wait(&mut page, REST);
+    page.window(|window, _| {
+        window.find_by_label("Nobody found");
+    });
+    page.write(" is where");
+    wait(&mut page, REST);
+    assert!(!page.has("suggestions-note"));
+    assert_eq!(fake.asked(), ["home"]);
+    page.press("enter");
+    assert_eq!(page.shown(), "@home is where | ");
+
+    *fake.answer.lock().unwrap() = None;
+    start(&mut page, "");
+    page.write("@zo");
+    wait(&mut page, REST);
+    assert_eq!(page.offered(), ["Zoe Akkerman"]);
+    page.window(|window, _| {
+        window.find_by_label("No connection: only people Jirst knows");
+    });
+    page.press("enter");
+    assert_eq!(page.shown(), "mention() ");
+
+    start(&mut page, "for");
+    page.press_button("mention");
+    assert_eq!(page.offered().len(), 2);
+    page.press("escape");
+    page.show(json!([paragraph("ask Kim")]));
+    page.put((0, 4), (0, 7));
+    page.press_button("mention");
+    assert_eq!(page.shown(), "ask Kim @");
+    start(&mut page, "for");
+    page.press_button("mention");
+    let zoe = ("suggestion", 0_usize);
+    page.press_button(zoe);
+    assert_eq!(page.shown(), "for mention() ");
+}
+
+#[gpui_kit::test]
+fn files_and_pictures(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx, json!([paragraph("one"), paragraph("two")]));
+    let image = Image::from_bytes(gpui_kit::ImageFormat::Png, vec![1]);
+    let paths = |name: &str| ExternalPaths([PathBuf::from(name)].into_iter().collect());
+    let paste = |page: &mut Page, entries: Vec<ClipboardEntry>| {
+        page.cx.write_to_clipboard(ClipboardItem { entries });
+        page.press("secondary-v");
+        page.said.take()
+    };
+    let text = |text: &str| ClipboardEntry::String(ClipboardString::new(text.into()));
+    let picture = ClipboardEntry::Image(image.clone());
+    assert_eq!(
+        paste(&mut page, vec![picture.clone()]),
+        [RichTextEvent::Picture(image)]
+    );
+    let files = vec![
+        text("a.pdf"),
+        picture.clone(),
+        ClipboardEntry::ExternalPaths(paths("/a.pdf")),
+    ];
+    let one_file = |name: &str| [RichTextEvent::Files(vec![name.into()])];
+    assert_eq!(paste(&mut page, files), one_file("/a.pdf"));
+    assert_eq!(page.shown(), "one | two");
+    // Word gives a picture of the text too.
+    assert_eq!(paste(&mut page, vec![picture, text("and")]), []);
+    assert_eq!(page.shown(), "andone | two");
+
+    let to = page.at(1, 1);
+    drop_file(&mut page, to);
+    assert_eq!(page.said.take(), one_file("/b.png"));
+    assert_eq!(page.caret(), (1, 1), "where it was dropped");
+}
+
+fn point_at(page: &mut Page, position: Point<Pixels>) {
+    let moved = MouseMoveEvent {
+        position,
+        ..MouseMoveEvent::default()
+    };
+    page.window(|window, cx| _ = window.dispatch_event(PlatformInput::MouseMove(moved), cx));
+    page.window(|_, _| ());
+}
+
+/// Drops `/b.png` as the system does: no mouse event says where.
+fn drop_file(page: &mut Page, position: Point<Pixels>) {
+    let paths = ExternalPaths([PathBuf::from("/b.png")].into_iter().collect());
+    for event in [
+        FileDropEvent::Entered { position, paths },
+        FileDropEvent::Pending { position },
+        FileDropEvent::Submit { position },
+    ] {
+        page.window(|window, cx| _ = window.dispatch_event(PlatformInput::FileDrop(event), cx));
+    }
+}
+
+/// The editor and the panel with the same document, and room for all of it.
+struct Both {
+    editor: Entity<RichText>,
+    blocks: Rc<[adf::Block]>,
+    around: Rc<Around>,
+}
+
+const WIDTH: f32 = 500.;
+
+impl Render for Both {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let shown = rich_text::RichText::new("shown", self.blocks.clone(), self.around.clone());
+        // The editor has 16 pixels and a line on both sides.
+        gpui_kit::component::h_flex()
+            .items_start()
+            .size_full()
+            .child(div().w(px(WIDTH + 34.)).h_full().child(self.editor.clone()))
+            .child(div().w(px(WIDTH)).child(shown))
+    }
+}
+
+/// The height of this in the editor, and in the panel. Expands are open or closed in both.
+fn heights(cx: &mut TestAppContext, content: &Value, is_open: bool) -> (Pixels, Pixels) {
+    let document = json!({"type": "doc", "version": 1, "content": content});
+    let around = Rc::new(Around::default());
+    let mut editor = None;
+    let window = cx.open_window(size(px(1100.), px(9000.)), |window, cx| {
+        let about = About {
+            pictures: around.clone(),
+            ..About::default()
+        };
+        let view = cx.new(|cx| RichText::new(Some(&document), about, window, cx));
+        editor = Some(view.clone());
+        let blocks = adf::read(&document).into();
+        let both = cx.new(|_| Both {
+            editor: view,
+            blocks,
+            around,
+        });
+        Root::new(both, window, cx)
+    });
+    let editor = editor.unwrap();
+    let titles = |nodes: &[Node]| {
+        let expands = nodes.iter().filter(|it| match it {
+            Node::Holder(it) => matches!(it.kind, Holder::Expand { .. }),
+            _ => false,
+        });
+        expands.map(Node::key).collect::<Vec<_>>()
+    };
+    let frame = |window: AnyWindowHandle, cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+    let window: AnyWindowHandle = window.into();
+    let expands = editor.update(cx, |it, _| {
+        let expands = titles(it.editor.nodes());
+        if !is_open {
+            it.folded.extend(&expands);
+        }
+        expands.len()
+    });
+    frame(window, cx);
+    for index in 1..=if is_open { expands } else { 0 } {
+        cx.update_window(window, |_, window, cx| {
+            window.click(("expand", index), cx);
+        })
+        .unwrap();
+        frame(window, cx);
+    }
+    let of_panel = cx
+        .update_window(window, |_, window, _| {
+            window.find("shown").bounds().size.height
+        })
+        .unwrap();
+    let of_editor = editor.update(cx, |it, _| {
+        let at = |index| it.list.bounds_for_item(index).expect("drawn");
+        at(it.listed.len() - 1).bottom() - at(0).top()
+    });
+    (of_editor, of_panel)
+}
+
+#[gpui_kit::test]
+fn looks_like_the_panel(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::init(cx);
+        init(cx);
+    });
+    let documents = [
+        include_str!("../../../core/src/adf/everything.json"),
+        include_str!("../panel/rich_text/usual.json"),
+    ];
+    let mut wrong = Vec::new();
+    for document in documents {
+        let document: Value = serde_json::from_str(document).unwrap();
+        // One by one, so it says which one differs, and then with the room between them.
+        let all = document["content"].as_array().unwrap();
+        let each = all.iter().map(|block| json!([block]));
+        for content in each.chain([json!(all)]) {
+            for is_open in [true, false] {
+                let (editor, panel) = heights(cx, &content, is_open);
+                if (editor - panel).abs() > px(0.5) {
+                    let kind = match content.as_array().unwrap().as_slice() {
+                        [one] => one["type"].to_string(),
+                        _ => "everything".into(),
+                    };
+                    wrong.push(format!("{kind}: {editor} and not {panel}, open: {is_open}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

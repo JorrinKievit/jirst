@@ -446,6 +446,43 @@ fn the_rest_stays() {
     assert!(!editor.changed());
 }
 
+/// Columns look like text you can change. Only Backspace and Delete take them away.
+#[test]
+fn typing_keeps_whole_text() {
+    let text = json!({"type": "paragraph", "content": [{"type": "text", "text": "a"}]});
+    let columns = json!({"type": "layoutSection", "content": [
+        {"type": "layoutColumn", "attrs": {"width": 100}, "content": [text]}]});
+    let rule = json!({"type": "rule"});
+    for (block, stays) in [(columns, true), (rule, false)] {
+        let document = doc(json!([block]));
+        let mut editor = Editor::new(Some(&document));
+        let key = editor.nodes()[0].key();
+        let [anchor, head] = [0, 1].map(|at| Spot { text: key, at });
+        editor.select(Selection { anchor, head });
+        let compose = Act::Compose {
+            text: "x".into(),
+            replaces: None,
+        };
+        for act in [typed("x"), compose, Act::LineBreak] {
+            editor.act(act, Instant::now());
+        }
+        assert_eq!(!editor.changed(), stays);
+        if stays {
+            let rule = Act::InsertBlock(NewBlock::Rule);
+            for act in [Act::Enter, Act::PastePlain("p".into()), rule] {
+                editor.select(Selection { anchor, head });
+                editor.act(act, Instant::now());
+                let now = editor.document().unwrap();
+                assert_eq!(now["content"][0], document["content"][0]);
+            }
+            editor.select(Selection { anchor, head });
+        }
+        editor.act(Act::Back(By::Letter), Instant::now());
+        let left = editor.document().unwrap_or_default().to_string();
+        assert!(!left.contains("layoutSection"));
+    }
+}
+
 #[test]
 fn unknown_is_whole() {
     for kind in ["extension", "syncBlock", "hologram"] {
@@ -1128,15 +1165,22 @@ fn inline_things() {
     }
     let document = editor.document().unwrap();
     schema::check(&document);
+    // As in Jira, a space follows a mention.
+    let mut expected = inlines.to_vec();
+    let space = Inline::Text {
+        text: " ".into(),
+        marks: Marks::default(),
+    };
+    expected.insert(1, space);
     let adf::Block::Paragraph(line) = &adf::read(&document)[0] else {
         panic!()
     };
-    assert_eq!(line[1..line.len() - 1], inlines);
+    assert_eq!(line[1..line.len() - 1], expected);
     // In code they are words.
     check(
         "code(|)",
         inlines.map(Act::Insert),
-        "code(@Kim😄2025-12-24READYhttps://example.com\nx|)",
+        "code(@Kim 😄2025-12-24READYhttps://example.com\nx|)",
     );
 }
 

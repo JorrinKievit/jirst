@@ -1,28 +1,42 @@
 //! What `/` and `:` offer while you type, and the same things behind the "+" of the toolbar.
 
-use std::collections::VecDeque;
+use std::{
+    cell::Cell,
+    collections::{HashSet, VecDeque},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use emojis::Emoji;
 use gpui_kit::{
-    App, Context, Global, IntoElement, MouseButton, Role, ScrollHandle, SharedString, Window,
-    anchored,
+    App, Context, DispatchPhase, Global, IntoElement, MouseButton, MouseMoveEvent, Role,
+    ScrollHandle, SharedString, Task, Window, anchored,
     assets::IconName,
     base::TestSupportExt,
-    component::{ActiveTheme, Icon, ThemeStyled, h_flex, v_flex},
+    canvas,
+    component::{ActiveTheme, Icon, ThemeStyled, h_flex, tooltip::Tooltip, v_flex},
     deferred, div,
     prelude::*,
     px,
 };
 use jirst_core::{
     adf::{Inline, PanelKind},
+    api::ApiError,
     editor::{Act, By, Holder, NewBlock, Spot, TableAct, TextKind},
+    edits::Person,
 };
 
 use super::{Command, RichText, Step, is_table};
-use crate::theme::ActiveRoles;
+use crate::{
+    theme::ActiveRoles,
+    ui::{LONG_NAME, person},
+};
 
 /// How many emoji are offered at a time, and how many are remembered.
 const MOST: usize = 20;
+/// How long after the last key Jira is asked for people.
+const REST: Duration = Duration::from_millis(250);
 
 pub enum Adds {
     Act(fn() -> Act),
@@ -30,6 +44,7 @@ pub enum Adds {
     Date,
     Status,
     Link,
+    Mention,
     Emoji,
 }
 
@@ -60,7 +75,7 @@ const fn insert(
 }
 
 /// In Jira's order.
-pub static INSERTS: [Insert; 25] = {
+pub static INSERTS: [Insert; 26] = {
     use Adds::Act as Do;
     [
         insert(
@@ -210,6 +225,13 @@ pub static INSERTS: [Insert; 25] = {
         ),
         insert("Status", IconName::Tag, "label lozenge", "", Adds::Status),
         insert(
+            "Mention",
+            IconName::AtSign,
+            "person people name",
+            "@",
+            Adds::Mention,
+        ),
+        insert(
             "Emoji",
             IconName::FaceSlightlySmiling,
             "smiley picture",
@@ -267,23 +289,60 @@ struct Used(VecDeque<&'static Emoji>);
 
 impl Global for Used {}
 
-#[derive(Clone, Copy)]
+type Find = dyn Fn(&str) -> Result<Vec<Person>, ApiError> + Send + Sync;
+
+/// Who can be mentioned.
+#[derive(Clone)]
+pub struct Mentionable {
+    /// Who Jirst knows: first the people on this work item, then the others in its space.
+    pub known: Rc<[Person]>,
+    /// Asks Jira, in the background.
+    pub find: Arc<Find>,
+}
+
+/// A question to Jira about a mention that is being typed.
+pub struct Asked {
+    /// Where the `@` is, and what came after it.
+    from: Spot,
+    typed: String,
+    /// `None` until Jira answers.
+    answer: Option<Result<(), ApiError>>,
+    /// From the answer. Until then, those of the answer before it that still fit.
+    people: Vec<Person>,
+    _asking: Task<()>,
+}
+
+#[derive(Clone)]
 pub enum Choice {
     Insert(&'static Insert),
     Emoji(&'static Emoji),
+    Person(Person),
 }
 
 /// The list under the caret.
 pub struct Suggest {
     /// Where its sign is.
     from: Spot,
+    /// Can be empty when there is a note.
     pub choices: Vec<Choice>,
+    /// Below them, such as why there aren't more.
+    pub note: Option<&'static str>,
     pub chosen: usize,
+    /// The mouse is on the list, so an answer waits: no row moves under it.
+    pointed: Rc<Cell<bool>>,
     scroll: ScrollHandle,
 }
 
+/// One line each, so that one can take the place of another.
+fn why(error: &ApiError) -> &'static str {
+    match error {
+        ApiError::Offline => "No connection: only people Jirst knows",
+        _ => "Jira error: only people Jirst knows",
+    }
+}
+
 /// What fits what was typed. Names that start with it come first.
-fn inserts(typed: &str, in_table: bool) -> Vec<Choice> {
+fn inserts(typed: &str, in_table: bool, has_people: bool) -> Vec<Choice> {
     let typed = typed.trim().to_lowercase();
     let rank = |it: &Insert| {
         let name = it.name.to_lowercase();
@@ -299,6 +358,7 @@ fn inserts(typed: &str, in_table: bool) -> Vec<Choice> {
     let table = IN_A_TABLE.iter().filter(|_| in_table);
     let mut found: Vec<_> = INSERTS
         .iter()
+        .filter(|it| has_people || !matches!(it.adds, Adds::Mention))
         .chain(table)
         .filter_map(|it| Some((rank(it)?, it)))
         .collect();
@@ -339,10 +399,26 @@ fn emoji(typed: &str, cx: &App) -> Vec<Choice> {
     found.into_iter().map(|(_, it)| Choice::Emoji(it)).collect()
 }
 
+fn people(found: Vec<Person>) -> Vec<Choice> {
+    found.into_iter().map(Choice::Person).collect()
+}
+
+/// Whether a word of the name starts with this.
+fn is_called(person: &Person, typed: &str) -> bool {
+    format!(" {}", person.name.to_lowercase()).contains(&format!(" {typed}"))
+}
+
 impl RichText {
+    /// An answer that is still on its way doesn't open them again.
+    pub fn close_suggestions(&mut self) {
+        self.suggest = None;
+        self.asked = None;
+    }
+
     /// Looks at what is right before the caret, after every change.
     pub fn find_suggestions(&mut self, cx: &mut Context<Self>) {
         let was = self.suggest.take();
+        let asked = self.asked.take();
         // An input method shows a list of its own.
         if self.about.plain || self.editor.composing().is_some() {
             return;
@@ -351,11 +427,17 @@ impl RichText {
         let slash = self.editor.typed_before('/');
         let has_slash = slash.is_some();
         let slash = slash
-            .map(|(from, typed)| (from, inserts(&typed, in_table)))
+            .map(|(from, typed)| (from, inserts(&typed, in_table, self.about.people.is_some())))
             // A path before it isn't a reason to have no emoji.
             .filter(|(_, choices)| !choices.is_empty());
+        let mut note = None;
         let found = slash.or_else(|| {
-            let (from, typed) = self.editor.typed_before(':')?;
+            let Some((from, typed)) = self.editor.typed_before(':') else {
+                let (from, typed) = self.editor.typed_before('@')?;
+                let (choices, about) = self.mentions(from, &typed, asked, cx)?;
+                note = about;
+                return Some((from, choices));
+            };
             // A colon alone is only a colon, until it's asked for.
             let asked = was.as_ref().is_some_and(|was| was.from == from);
             let choices = if typed.is_empty() && !asked && self.asked_emoji != Some(from) {
@@ -372,15 +454,151 @@ impl RichText {
             }
             return;
         };
-        if choices.is_empty() || self.dismissed == Some(from) {
+        if self.dismissed == Some(from) {
+            self.asked = None;
+            return;
+        }
+        if choices.is_empty() && note.is_none() {
             return;
         }
         self.suggest = Some(Suggest {
             from,
             choices,
+            note,
             chosen: 0,
+            pointed: Rc::default(),
             scroll: ScrollHandle::new(),
         });
+    }
+
+    /// The people that fit, and a line about them. Those we know come first, and those of Jira
+    /// below them, so nothing moves under the pointer.
+    fn mentions(
+        &mut self,
+        from: Spot,
+        typed: &str,
+        before: Option<Asked>,
+        cx: &mut Context<Self>,
+    ) -> Option<(Vec<Choice>, Option<&'static str>)> {
+        let Mentionable { known, find } = self.about.people.clone()?;
+        let typed = typed.trim().to_lowercase();
+        let known = known.iter().filter(|it| is_called(it, &typed));
+        let mut found: Vec<Person> = known.take(MOST).cloned().collect();
+        let before = before.filter(|it| it.from == from);
+        // Longer than a text that nobody was found for, so it is no name.
+        let is_no_name = before.as_ref().is_some_and(|it| {
+            matches!(it.answer, Some(Ok(())))
+                && it.people.is_empty()
+                && typed.starts_with(&it.typed)
+        });
+        let asked = match before {
+            Some(before) if before.typed == typed || (is_no_name && found.is_empty()) => before,
+            // Jira gives nobody for nothing.
+            _ if typed.is_empty() => return Some((people(found), None)),
+            before => {
+                let mut people = before.map(|it| it.people).unwrap_or_default();
+                people.retain(|it| is_called(it, &typed));
+                Asked {
+                    from,
+                    _asking: self.ask_people(find, typed.clone(), cx),
+                    typed: typed.clone(),
+                    answer: None,
+                    people,
+                }
+            }
+        };
+        let mut seen: HashSet<String> = found.iter().map(|it| it.id.clone()).collect();
+        for person in &asked.people {
+            if seen.insert(person.id.clone()) {
+                found.push(person.clone());
+            } else if let Some(known) = found.iter_mut().find(|it| it.id == person.id) {
+                // The local copy doesn't have these.
+                known.email = known.email.take().or(person.email.clone());
+            }
+        }
+        // Someone who writes "@home is where" isn't looking for anybody.
+        let is_one_word = !typed.contains(char::is_whitespace);
+        let note = match &asked.answer {
+            _ if found.is_empty() && !is_one_word => None,
+            None => Some("Looking in Jira…"),
+            Some(Err(error)) => Some(why(error)),
+            Some(Ok(())) if found.is_empty() => Some("Nobody found"),
+            Some(Ok(())) => None,
+        };
+        self.asked = Some(asked);
+        Some((people(found), note))
+    }
+
+    fn ask_people(&self, find: Arc<Find>, text: String, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let answer = cx.background_spawn(async move { find(&text) }).await;
+            let _ = this.update(cx, |this, cx| this.answered(answer, cx));
+        })
+    }
+
+    /// Only for the last question: a new one takes the place of its task.
+    fn answered(&mut self, answer: Result<Vec<Person>, ApiError>, cx: &mut Context<Self>) {
+        let Some(asked) = &mut self.asked else {
+            return;
+        };
+        asked.answer = Some(match answer {
+            Ok(mut new) => {
+                new.truncate(MOST);
+                let place = |it: &Person| asked.people.iter().position(|old| old.id == it.id);
+                new.sort_by_key(|it| place(it).unwrap_or(MOST));
+                asked.people = new;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        });
+        if let Some(suggest) = &mut self.suggest
+            && suggest.pointed.get()
+            && !suggest.choices.is_empty()
+        {
+            // There is a line already, so another one moves nothing.
+            let shown = |person: &Person| {
+                let mut all = suggest.choices.iter().filter_map(|it| match it {
+                    Choice::Person(it) => Some(it),
+                    _ => None,
+                });
+                // An address that says which of two people it is, is news too.
+                let is_double = all
+                    .clone()
+                    .any(|it| it.name == person.name && it.id != person.id);
+                let is_shown = |it: &Person| it.email.is_some() || person.email.is_none();
+                all.any(|it| it.id == person.id && (!is_double || is_shown(it)))
+            };
+            suggest.note = Some(match &asked.answer {
+                Some(Err(error)) => why(error),
+                _ if asked.people.iter().all(shown) => "Nobody else found",
+                _ => "Move away to see more from Jira",
+            });
+            return cx.notify();
+        }
+        self.show_answer(cx);
+    }
+
+    /// The list with what Jira said. The same person stays chosen.
+    fn show_answer(&mut self, cx: &mut Context<Self>) {
+        if self.asked.is_none() {
+            return;
+        }
+        let was = self.suggest.as_ref().map(|it| {
+            let chosen = match it.choices.get(it.chosen) {
+                Some(Choice::Person(person)) => Some(person.id.clone()),
+                _ => None,
+            };
+            (chosen, it.scroll.clone(), it.pointed.clone())
+        });
+        self.find_suggestions(cx);
+        if let (Some(suggest), Some((Some(id), scroll, pointed))) = (&mut self.suggest, was) {
+            let is_it = |it: &Choice| matches!(it, Choice::Person(person) if person.id == id);
+            suggest.chosen = suggest.choices.iter().position(is_it).unwrap_or(0);
+            suggest.scroll = scroll;
+            suggest.pointed = pointed;
+        }
+        cx.notify();
     }
 
     /// The keys that the list takes. Says whether it did.
@@ -390,11 +608,23 @@ impl RichText {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if matches!(command, Command::Move { .. })
+            && self.suggest.as_ref().is_some_and(|it| it.pointed.get())
+        {
+            self.show_answer(cx);
+        }
         let Some(suggest) = &mut self.suggest else {
             return false;
         };
         let count = suggest.choices.len();
         match command {
+            Command::Escape => {
+                self.dismissed = Some(suggest.from);
+                self.close_suggestions();
+                cx.notify();
+            }
+            // There is only a note.
+            _ if count == 0 => return false,
             Command::Move {
                 to: Step::Row { down },
                 select: false,
@@ -408,11 +638,6 @@ impl RichText {
                 let chosen = suggest.chosen;
                 self.choose(chosen, window, cx);
             }
-            Command::Escape => {
-                self.dismissed = Some(suggest.from);
-                self.suggest = None;
-                cx.notify();
-            }
             _ => return false,
         }
         true
@@ -424,6 +649,13 @@ impl RichText {
         };
         match suggest.choices.get(index) {
             Some(Choice::Insert(insert)) => self.add(&insert.adds, Some(suggest.from), window, cx),
+            Some(Choice::Person(Person { id, name, .. })) => {
+                let act = Act::Insert(Inline::Mention {
+                    id: id.clone(),
+                    name: format!("@{name}"),
+                });
+                self.change(window, cx, |editor| editor.act_over(suggest.from, act));
+            }
             Some(Choice::Emoji(emoji)) => {
                 let used = &mut cx.default_global::<Used>().0;
                 used.retain(|other| other != emoji);
@@ -453,17 +685,26 @@ impl RichText {
                 colour: "neutral".into(),
             }),
             // Only takes away what was typed. The rest comes after.
-            Adds::Link | Adds::Emoji => Act::PastePlain(String::new()),
+            Adds::Link | Adds::Mention | Adds::Emoji => Act::PastePlain(String::new()),
         };
         match over {
             Some(from) => self.change(window, cx, |editor| editor.act_over(from, act)),
-            None if matches!(adds, Adds::Link | Adds::Emoji) => {}
+            None if matches!(adds, Adds::Link | Adds::Mention | Adds::Emoji) => {}
             None => self.act(act, window, cx),
         }
         match adds {
             Adds::Act(_) | Adds::Table(_) => {}
             Adds::Link => self.open_link(window, cx),
-            Adds::Emoji => {
+            Adds::Mention | Adds::Emoji => {
+                // What is selected stays: the sign comes after it.
+                let selection = self.editor.selection();
+                if selection.anchor != selection.head {
+                    let right = Command::Move {
+                        to: Step::Letter { forward: true },
+                        select: false,
+                    };
+                    self.run(&right, window, cx);
+                }
                 let before = self
                     .editor
                     .step(self.editor.selection().head, By::Letter, false);
@@ -472,12 +713,17 @@ impl RichText {
                     .map(|it| it.line.text[before.at..].chars().next());
                 let is_letter = matches!(text, Some(Some(letter)) if !letter.is_whitespace())
                     && before != self.editor.selection().head;
-                self.asked_emoji = Some(Spot {
-                    at: self.editor.selection().head.at + usize::from(is_letter),
-                    ..self.editor.selection().head
-                });
-                let sign = if is_letter { " :" } else { ":" };
-                self.act(Act::Type(sign.into()), window, cx);
+                let sign = if matches!(adds, Adds::Emoji) {
+                    self.asked_emoji = Some(Spot {
+                        at: self.editor.selection().head.at + usize::from(is_letter),
+                        ..self.editor.selection().head
+                    });
+                    ":"
+                } else {
+                    "@"
+                };
+                let space = if is_letter { " " } else { "" };
+                self.act(Act::Type(format!("{space}{sign}")), window, cx);
             }
             Adds::Date | Adds::Status => {
                 let head = self.editor.selection().head;
@@ -504,24 +750,42 @@ impl RichText {
                     (
                         icon.into_any_element(),
                         SharedString::from(it.name),
-                        it.hint,
+                        SharedString::from(it.hint),
                     )
                 }
                 Choice::Emoji(it) => {
                     let name = it.shortcode().unwrap_or(it.name());
                     let sign = div().child(it.as_str()).into_any_element();
-                    (sign, format!(":{name}:").into(), "")
+                    (sign, format!(":{name}:").into(), "".into())
+                }
+                Choice::Person(it) => {
+                    let name = SharedString::from(it.name.clone());
+                    // Only when there is someone else with the same name.
+                    let mut others = suggest.choices.iter();
+                    let is_double = others.any(|other| {
+                        matches!(other, Choice::Person(other)
+                            if other.name == it.name && other.id != it.id)
+                    });
+                    let email = it.email.clone().filter(|_| is_double);
+                    let sign = person(Some(name.clone()), cx);
+                    (sign, name, email.unwrap_or_default().into())
                 }
             };
+            let label: SharedString = match choice {
+                Choice::Person(_) if !hint.is_empty() => format!("{name}, {hint}").into(),
+                _ => name.clone(),
+            };
+            let is_person = matches!(choice, Choice::Person(_));
+            let full = label.clone();
             h_flex()
                 .id(("suggestion", index))
                 .role(Role::ListBoxOption)
-                .aria_label(name.clone())
+                .aria_label(label)
                 .aria_selected(is_chosen)
                 .when(is_chosen, |row| {
                     row.bg(roles.selected).aria_active_descendant()
                 })
-                .h_8()
+                .min_h_8()
                 .px_2()
                 .gap_2()
                 .flex_shrink_0()
@@ -537,9 +801,24 @@ impl RichText {
                         cx.notify();
                     }
                 }))
-                .child(h_flex().w_5().justify_center().child(sign))
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .child(div().text_xs().text_color(roles.text_muted).child(hint))
+                .child(h_flex().min_w_5().justify_center().child(sign))
+                .map(|row| {
+                    let small = div().truncate().text_xs().text_color(roles.text_muted);
+                    let name = div().truncate().child(name);
+                    if !is_person {
+                        return row
+                            .child(name.flex_1().min_w_0())
+                            .child(small.max_w(px(130.)).child(hint));
+                    }
+                    // An address has the whole width, because it says which of the two it is.
+                    let has_hint = !hint.is_empty();
+                    let both = v_flex().flex_1().min_w_0().child(name);
+                    row.when(has_hint, Styled::py_1)
+                        .child(both.when(has_hint, |both| both.child(small.child(hint))))
+                })
+                .when(is_person && full.len() >= LONG_NAME, |row| {
+                    row.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                })
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)))
                 .test_support()
         });
@@ -548,21 +827,52 @@ impl RichText {
             .id("suggestions")
             .role(Role::ListBox)
             .aria_label("Suggestions")
+            .max_h(px(312.))
+            .p_1()
+            .overflow_y_scroll()
+            .track_scroll(&suggest.scroll)
+            .children(rows)
+            .test_support();
+        let note = suggest.note.map(|note| {
+            div()
+                .id("suggestions-note")
+                .role(Role::Status)
+                .aria_label(note)
+                .px_3()
+                .py_2()
+                .text_xs()
+                .text_color(roles.text_muted)
+                .child(note)
+                .test_support()
+        });
+        let is_empty = suggest.choices.is_empty();
+        // Not `on_hover`: that says nothing about a mouse that lies still while you type.
+        let (view, pointed) = (cx.weak_entity(), suggest.pointed.clone());
+        let watch = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                pointed.set(bounds.contains(&window.mouse_position()));
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    let is_on = bounds.contains(&event.position);
+                    if phase == DispatchPhase::Capture && pointed.replace(is_on) && !is_on {
+                        let _ = view.update(cx, |this, cx| this.show_answer(cx));
+                    }
+                });
+            },
+        );
+        let list = v_flex()
             .occlude()
             .popover_style(cx)
             .w(px(280.))
-            .max_h(px(312.))
-            .p_1()
             .text_sm()
-            .overflow_y_scroll()
-            .track_scroll(&suggest.scroll)
             // The focus stays in the text.
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .children(rows)
-            .test_support();
+            .when(!is_empty, |all| all.child(list))
+            .children(note)
+            .child(watch.absolute().inset_0());
         let list = anchored()
             .attach(caret, gpui_kit::Anchor::BottomLeft)
             .offset(gpui_kit::point(px(0.), px(4.)))

@@ -17,16 +17,17 @@ use std::{
     collections::{HashMap, HashSet},
     env,
     ops::Range,
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use gpui_kit::{
-    App, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding,
-    KeyBindingContextPredicate, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, ScrollHandle, SharedString,
-    Subscription, Task, UTF16Selection, Window,
+    App, Bounds, Context, CursorStyle, DispatchPhase, DragMoveEvent, ElementInputHandler, Entity,
+    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, Image, IntoElement,
+    KeyBinding, KeyBindingContextPredicate, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Render, Role,
+    ScrollHandle, SharedString, Subscription, Task, UTF16Selection, Window,
     base::TestSupportExt,
     canvas,
     component::{ActiveTheme, input::InputState, scroll::ScrollableElement, v_flex},
@@ -43,12 +44,14 @@ use jirst_core::{
 };
 use serde_json::Value;
 
+pub use self::insert::Mentionable;
 use self::{
     element::{Geometry, Marked, Places},
-    insert::Suggest,
+    insert::{Asked, Suggest},
     popup::{LinkTo, Popup},
 };
 use crate::{
+    panel::rich_text::Around,
     theme::{ActiveRoles, focus_ring},
     ui::READING,
 };
@@ -234,15 +237,25 @@ pub struct About {
     pub hint: SharedString,
     /// One line without formatting, such as a summary.
     pub plain: bool,
+    /// Who can be mentioned. Without it, `@` is only a letter.
+    pub people: Option<Mentionable>,
+    /// The pictures of the work item, looked up as in the panel.
+    pub pictures: Rc<Around>,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum RichTextEvent {
     Changed,
     /// Ctrl+Enter.
     Save,
     /// Escape.
     Leave,
+    /// Files that were pasted or dropped. They belong where the caret is.
+    #[allow(dead_code, reason = "B31 uploads them")]
+    Files(Vec<PathBuf>),
+    /// A picture that was pasted, such as a screenshot.
+    #[allow(dead_code, reason = "B31 uploads it")]
+    Picture(Image),
 }
 
 /// How much a drag selects at a time: once, double or triple clicked.
@@ -256,6 +269,7 @@ enum Grain {
 /// What waits until an input method has handed over its text.
 enum After {
     Click(MouseDownEvent),
+    Drop(Vec<PathBuf>, Point<Pixels>),
     Run(Command),
 }
 
@@ -296,6 +310,8 @@ pub struct RichText {
     suggest: Option<Suggest>,
     /// Where Escape closed the suggestions, so they stay closed there.
     dismissed: Option<Spot>,
+    /// What Jira was asked for the mention that is being typed.
+    asked: Option<Asked>,
     popup: Option<Popup>,
     popup_focus: FocusHandle,
     /// Of the first button in the popup of a link.
@@ -353,7 +369,7 @@ impl RichText {
                     this.popup = None;
                 }
                 this._blinking = None;
-                this.suggest = None;
+                this.close_suggestions();
                 this.editor.stop_composing();
                 cx.notify();
             }),
@@ -375,6 +391,7 @@ impl RichText {
             _blinking: None,
             suggest: None,
             dismissed: None,
+            asked: None,
             popup: None,
             popup_focus: cx.focus_handle(),
             open_focus: cx.focus_handle().tab_stop(true),
@@ -411,7 +428,7 @@ impl RichText {
         } else {
             Editor::new(None)
         };
-        self.suggest = None;
+        self.close_suggestions();
         self.popup = None;
         self.follow(cx);
     }
@@ -559,7 +576,7 @@ impl RichText {
     /// Runs what a button or menu says, and goes on typing after it.
     fn press(&mut self, command: &Command, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        self.suggest = None;
+        self.close_suggestions();
         self.run(command, window, cx);
     }
 
@@ -601,6 +618,7 @@ impl RichText {
                     // The button can be up again by now.
                     self.drag = None;
                 }
+                After::Drop(files, at) => self.drop_at(files, at, window, cx),
                 After::Run(command) => self.run(&command, window, cx),
             }
         }
@@ -648,6 +666,11 @@ impl RichText {
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.about.plain
+            && let Some(files) = clipboard::files(cx)
+        {
+            return cx.emit(files);
+        }
         let (plain, html) = clipboard::read(cx);
         if plain.is_empty() && html.is_none() {
             return;
@@ -683,7 +706,7 @@ impl RichText {
     ) {
         self.editor.select(Selection { anchor, head });
         self.upstream = upstream;
-        self.suggest = None;
+        self.close_suggestions();
         self.dismissed = None;
         self.is_typing = false;
         // The other ones have the focus, so the caret doesn't move under them.
@@ -1033,6 +1056,33 @@ impl RichText {
         self.reveal = false;
     }
 
+    /// Files that were dropped go where the mouse is.
+    fn drop(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if self.about.plain {
+            return;
+        }
+        self.focus.focus(window, cx);
+        self.popup = None;
+        self.drop_at(files.paths().to_vec(), window.mouse_position(), window, cx);
+    }
+
+    fn drop_at(
+        &mut self,
+        files: Vec<PathBuf>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.finish_composing(After::Drop(files.clone(), at), window, cx) {
+            return;
+        }
+        let nearest = self.places.borrow().nearest(at);
+        if let Some((spot, upstream)) = nearest {
+            self.select(spot, spot, upstream, window, cx);
+        }
+        cx.emit(RichTextEvent::Files(files));
+    }
+
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.drag.take().is_none() {
             return;
@@ -1255,6 +1305,17 @@ impl Render for RichText {
                 }
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            // After a key press GPUI finds nothing under the mouse until the mouse moves, and
+            // files dragged in from another app don't count as that: the drop would be lost.
+            .on_drag_move(|drag: &DragMoveEvent<ExternalPaths>, window, cx| {
+                if window.last_input_was_keyboard() {
+                    let moved = drag.event.clone();
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+                    });
+                }
+            })
+            .on_drop(cx.listener(Self::drop))
             .relative()
             .flex_1()
             .min_h_0()

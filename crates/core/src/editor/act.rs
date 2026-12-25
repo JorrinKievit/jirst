@@ -14,6 +14,19 @@ use crate::adf::{self, Inline, Marks};
 
 impl Editor {
     pub(super) fn apply(&mut self, act: Act) {
+        // Someone who clicks in columns and types wants to change a word, not lose them all. What
+        // isn't a letter comes below them.
+        if self.is_on_whole_text() {
+            match act {
+                Act::Type(_) | Act::Compose { .. } | Act::LineBreak => return,
+                Act::Enter
+                | Act::Paste(_)
+                | Act::PastePlain(_)
+                | Act::Insert(_)
+                | Act::InsertBlock(_) => self.put_caret(self.selection.head.text, 1),
+                _ => {}
+            }
+        }
         match act {
             Act::Type(text) => self.type_text(&text),
             Act::Compose { text, replaces } => self.compose(&text, replaces),
@@ -66,6 +79,16 @@ impl Editor {
             }
             Act::Leave { below } => self.leave(below),
         }
+    }
+
+    /// One block is selected that is one piece, but has text in it.
+    fn is_on_whole_text(&self) -> bool {
+        let Some([(from, start), (to, end)]) = self.ends() else {
+            return false;
+        };
+        from == to
+            && start != end
+            && matches!(self.node(&from), Some(Node::Whole(it)) if it.has_text())
     }
 
     // Typing and removing.
@@ -891,7 +914,16 @@ impl Editor {
             }
             Inline::Break => return self.put_line(Line::plain("\n")),
             Inline::Mention { id, name } if !id.is_empty() => {
-                json!({"type": "mention", "attrs": {"id": id, "text": name, "accessLevel": ""}})
+                let attrs = json!({"id": id, "text": name, "accessLevel": ""});
+                self.put_line(Line::atom(json!({"type": "mention", "attrs": attrs})));
+                // As in Jira, so you can type on.
+                let next = self
+                    .caret_text()
+                    .and_then(|(path, at)| self.text_at(&path)?.line.text[at..].chars().next());
+                if !next.is_some_and(char::is_whitespace) {
+                    self.put_line(Line::plain(" "));
+                }
+                return;
             }
             Inline::Emoji(text) => match emojis::get(&text) {
                 Some(emoji) => emoji_json(emoji),

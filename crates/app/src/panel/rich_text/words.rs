@@ -228,6 +228,11 @@ impl Words {
         words
     }
 
+    /// Links look the same, and do nothing.
+    pub fn press_nothing(&mut self) {
+        self.links.clear();
+    }
+
     fn push(&mut self, text: &str, look: Look, open: Option<Open>) {
         let start = self.text.len();
         // Other line breaks and tabs have no letter in the font, and would show as a box.

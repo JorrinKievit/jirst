@@ -407,7 +407,7 @@ These places hold the id of a work item, and `real_id_takes_over` covers each: `
 
 **Files:** Create `crates/app/src/editor.rs`, `crates/app/src/editor/{element,look,blocks,table,toolbar,insert,popup,clipboard}.rs`. Modify `crates/app/src/gallery.rs`
 
-**With B26:** mentions in a work item that isn't made yet, with `Among::Space`.
+**With B26:** mentions in a work item that isn't made yet. The editor doesn't know about work items: who makes one passes `About::people`, so B29 asks with `Among::Space` there.
 
 **With B23:** the shortcuts of the editor are in `shortcuts.rs`, so the dialog lists them. B27 does this, because before it the editor is only in the gallery. The keys of the main window already leave the editor alone.
 
@@ -427,7 +427,13 @@ pub enum RichTextEvent { Changed, Save, Leave }
 
 Skills: `emil-ui-research` for editors, `emil-forms-and-inputs`, `emil-typography`, `emil-interaction-details`, `emil-touch-and-accessibility`, `emil-performance`.
 
-B27 adds the work item and space to `About` for mentions and pictures, and the events `Files(Vec<PathBuf>)` and `Picture(Image)`.
+B27 adds this. The screen passes the people on the work item first, then the others in its space, and a question such as `Questions::mentionable`:
+
+```rust
+pub struct About { /* and */ pub people: Option<Mentionable>, pub pictures: Rc<Around> }   // `Around` of the panel. Without `people`, `@` is a letter
+pub struct Mentionable { pub known: Rc<[Person]>, pub find: Arc<dyn Fn(&str) -> Result<Vec<Person>, ApiError> + Send + Sync> }
+pub enum RichTextEvent { /* and */ Files(Vec<PathBuf>), Picture(Image) }   // pasted or dropped, for where the caret is. B31 handles them
+```
 
 - [x] **Step 1: Prove the hard part first.** An editor in the gallery that shows a document with one of everything, places the caret with a click and the arrows, and takes text from an input method. It doesn't use `editor_host`, because the panel draws its text with `StyledText` and the heights have to be the same. `LeafText` in `element.rs` draws one block of text the same way and notes where its rows are. `Geometry` holds those rows for one frame, and clicks, the arrows, the input method and screen readers all look places up there. The blocks are in a `list`, so only what is near the visible part is drawn.
 
@@ -435,7 +441,7 @@ B27 adds the work item and space to `About` for mentions and pictures, and the e
 
 | Test | Asserts |
 |---|---|
-| `looks_like_the_panel` | the same document in the editor and in `panel/rich_text.rs` has the same heights, so nothing moves when you click it to edit |
+| `looks_like_the_panel` | the same document in the editor and in `panel/rich_text.rs` has the same heights, so nothing moves when you click it to edit. Expands are open in the editor, as in Jira |
 | `caret` | a click, double click (word), triple click (block), Shift+click, dragging over blocks, arrows, Ctrl+arrows, Home, End, Page up and down; up and down keep their column, also from one block to the next; a line that wraps has a caret at both sides |
 | `every_shortcut` | each row of Jira's shortcut table except "View changes", and with `Cmd` on a Mac |
 | `toolbar` | shows what is on for the selection; each button has a name and its shortcut; it stays in view while a long text scrolls |
@@ -444,7 +450,8 @@ B27 adds the work item and space to `About` for mentions and pictures, and the e
 | `tables` | cells over two rows and columns, with a list or two paragraphs in one; Tab goes to the next cell and makes a row at the end; the menu in the cell you are in has every `TableAct`, as in Jira; a wide table scrolls by itself |
 | `date_and_status` | a click on one opens a calendar, or a text with a colour |
 | `links` | Ctrl+Shift+K on a selection asks for the address; a click shows the address with "Open", "Change" and "Remove"; an address that isn't safe is refused with the reason |
-| `whole_blocks` | a grey block with the name of what it is; selected as one, Delete removes it |
+| `whole_blocks` | looks as in the panel, or is a grey block with the name of what it is; selected as one, Delete removes it, and nothing in it can be pressed. Typing leaves one with text in it alone, such as columns |
+| `files_and_pictures` | pasted and dropped files and pictures give an event, with the caret where they were dropped; text wins from the picture that Word gives with it |
 | `input_method` | text that is being composed is underlined, shows once, and doesn't trigger Markdown |
 | `for_a_screen_reader` | role, name, text, selection and heading levels are there |
 
@@ -455,7 +462,7 @@ B27 adds the work item and space to `About` for mentions and pictures, and the e
   - The caret and selection in Hebrew or Arabic text that wraps. They are drawn in the wrong place, but typing works.
   - Copying with formatting on Linux. Without a clipboard manager, `arboard` loses the plain text there too.
 
-  Extra: `/` in a table also offers its rows and columns, Enter opens a date, status or link that is selected, and Ctrl+Alt+Enter ticks a task. Lists and boxes that are nested more than 23 deep are one grey block, and stay in the document as they are.
+  Extra: `/` in a table also offers its rows and columns, Enter opens a date, status or link that is selected, and Ctrl+Alt+Enter ticks a task. Lists and boxes that are nested more than 23 deep are one block that looks as in the panel, and stay in the document as they are.
 
 - [x] **Step 4: Try it on Windows** in light and dark: write a text with one of everything, and type with a Dutch dead key and the Japanese input method if Windows has it. The first part is done. A dead key and the Japanese input method are not tried on Windows, because that takes the focus from whoever uses the computer. The test `input_method` goes through the same interface.
 

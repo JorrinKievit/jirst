@@ -75,6 +75,16 @@ pub struct Around {
     pub open: Rc<OpenFn>,
 }
 
+/// For a document without pictures. One that is there anyway shows as a file with its name.
+impl Default for Around {
+    fn default() -> Around {
+        Around {
+            picture: Box::new(|_, _| Picture::File(None)),
+            open: Rc::new(|_, _, _| ()),
+        }
+    }
+}
+
 /// How far a picture is. It takes the same room in every state, so nothing moves. Only a picture
 /// that is too small for words grows when it can't be shown.
 #[derive(Clone)]
@@ -475,6 +485,7 @@ pub struct RichText {
     id: ElementId,
     blocks: Rc<[Block]>,
     around: Rc<Around>,
+    still: bool,
 }
 
 impl RichText {
@@ -484,7 +495,14 @@ impl RichText {
             id: id.into(),
             blocks,
             around,
+            still: false,
         }
+    }
+
+    /// Only shows, so the keyboard passes by. The editor has blocks that are selected as one.
+    pub fn still(mut self) -> RichText {
+        self.still = true;
+        self
     }
 }
 
@@ -493,6 +511,7 @@ impl RenderOnce for RichText {
         let mut draw = Draw {
             id: self.id.clone(),
             around: self.around,
+            still: self.still,
             count: 0,
             counts: HashMap::new(),
             levels: 0,
@@ -503,7 +522,7 @@ impl RenderOnce for RichText {
         text_style(blocks, TextKind::Body, cx)
             .id(self.id)
             // A press puts the focus here. Without a focus, Ctrl+C would reach nothing.
-            .focusable()
+            .when(!self.still, |text| text.focusable())
             .text_color(cx.roles().text)
             .test_support()
     }
@@ -513,6 +532,7 @@ impl RenderOnce for RichText {
 struct Draw<'a> {
     id: ElementId,
     around: Rc<Around>,
+    still: bool,
     count: usize,
     /// Per kind, for what stays between frames: a new paragraph above it doesn't change this one.
     counts: HashMap<&'static str, usize>,
@@ -559,7 +579,10 @@ impl Draw<'_> {
         all
     }
 
-    fn line(&mut self, words: Words) -> Line {
+    fn line(&mut self, mut words: Words) -> Line {
+        if self.still {
+            words.press_nothing();
+        }
         let id = ("line", self.next());
         Line::new(id, words, self.around.open.clone(), self.cx)
     }
@@ -714,7 +737,7 @@ impl Draw<'_> {
             // The wheel is for the whole text. Shift turns it sideways.
             .restrict_scroll_to_axis()
             .track_scroll(&scroll)
-            .when(is_wide, |area| {
+            .when(is_wide && !self.still, |area| {
                 let scroll = scroll.clone();
                 area.role(Role::Group)
                     .aria_label(label)
@@ -764,8 +787,10 @@ impl Draw<'_> {
         let index = self.next_of("expand");
         // With its title, so that no other one is open when one above it is new.
         let is_open = self.state(format!("expand-{index}-{title}"), |_| false);
+        let still = self.still;
         let roles = self.cx.roles();
-        let open = *is_open.read(self.cx);
+        // What can't be opened is open, as every expand in the editor.
+        let open = still || *is_open.read(self.cx);
         let title = match title.trim() {
             "" => "Details",
             title => title,
@@ -781,27 +806,29 @@ impl Draw<'_> {
             .child(Icon::new(icon).size_4().text_color(roles.text_muted));
         let head = h_flex()
             .id(("expand", index))
-            .role(Role::Button)
-            .aria_label(title.clone())
-            .aria_expanded(open)
-            .tab_index(0)
             .items_start()
             .gap_2()
             .px_1()
             .py_0p5()
-            .rounded(self.cx.theme().radius)
-            .cursor_pointer()
-            .hover(|head| head.bg(roles.hover))
-            .active(|head| head.bg(roles.pressed))
-            .focus_visible(|head| {
-                head.bg(roles.hover)
-                    .shadow(vec![ring(roles.accent_text, 2.)])
-            })
-            .on_click(move |_, _, cx| {
-                is_open.update(cx, |open, cx| {
-                    *open = !*open;
-                    cx.notify();
-                });
+            .when(!still, |head| {
+                head.role(Role::Button)
+                    .aria_label(title.clone())
+                    .aria_expanded(open)
+                    .tab_index(0)
+                    .rounded(self.cx.theme().radius)
+                    .cursor_pointer()
+                    .hover(|head| head.bg(roles.hover))
+                    .active(|head| head.bg(roles.pressed))
+                    .focus_visible(|head| {
+                        head.bg(roles.hover)
+                            .shadow(vec![ring(roles.accent_text, 2.)])
+                    })
+                    .on_click(move |_, _, cx| {
+                        is_open.update(cx, |open, cx| {
+                            *open = !*open;
+                            cx.notify();
+                        });
+                    })
             })
             .child(icon)
             .child(
@@ -1015,6 +1042,12 @@ impl Draw<'_> {
             Picture::Missing(why) => (IconName::ImageOff, why.clone(), false),
         };
         let open = match is_there {
+            // Only their room.
+            true if self.still => div().h_6().into_any_element(),
+            false if self.still => {
+                let words = Words::link("Open in browser", Open::Browser, self.cx);
+                div().invisible().child(self.line(words)).into_any_element()
+            }
             true => {
                 let (open, to) = (self.around.open.clone(), Open::Media(media.clone()));
                 Button::new(("open", index))
@@ -1121,20 +1154,23 @@ impl Draw<'_> {
                 }
             },
         );
-        room.role(Role::Button)
+        let still = self.still;
+        room.role(if still { Role::Image } else { Role::Button })
             .aria_label(name.unwrap_or_else(|| "Picture".into()))
-            .tab_index(0)
-            .cursor_pointer()
-            .group("picture")
-            // A picture can be see-through, and the ring lies behind it.
-            .focus_visible(|room| {
-                room.bg(roles.sunken)
-                    .shadow(vec![ring(roles.accent_text, 2.)])
+            .when(!still, |room| {
+                room.tab_index(0)
+                    .cursor_pointer()
+                    .group("picture")
+                    // A picture can be see-through, and the ring lies behind it.
+                    .focus_visible(|room| {
+                        room.bg(roles.sunken)
+                            .shadow(vec![ring(roles.accent_text, 2.)])
+                    })
+                    .when_some(hint, |room, hint| {
+                        room.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                    })
+                    .on_click(move |_, window, cx| open(&to, window, cx))
             })
-            .when_some(hint, |room, hint| {
-                room.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-            })
-            .on_click(move |_, window, cx| open(&to, window, cx))
             // Jira can be wrong about the shape of a picture. The room stays as it is.
             .child(picture.absolute().inset_0().size_full())
             .child(edge)

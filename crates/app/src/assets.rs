@@ -11,6 +11,7 @@ use gpui_kit::{
 icon_assets!(
     ExtraIcons,
     [
+        AtSign,
         Baseline,
         Bold,
         Bookmark,

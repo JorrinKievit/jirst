@@ -24,10 +24,10 @@ use serde_json::Value;
 use super::{
     RichText,
     element::{Leaf, LeafText, Marked, Places},
-    look::{gap, marker_top, text_style},
+    look::{self, gap, marker_top, text_style},
 };
 use crate::{
-    panel::rich_text::{DEEPEST, ITEM_GAP, code, indent, marker, panel, quote},
+    panel::rich_text::{self, DEEPEST, ITEM_GAP, code, indent, marker, panel, quote},
     theme::{ActiveRoles, selection},
     ui::READING,
 };
@@ -346,7 +346,7 @@ impl RichText {
         input
     }
 
-    /// A rule, a picture, or something Jirst doesn't know.
+    /// A rule, a picture, or something else that is selected as one. It looks as in the panel.
     fn whole(
         &mut self,
         node: &WholeNode,
@@ -355,38 +355,64 @@ impl RichText {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let roles = cx.roles();
-        let is_rule = node.name == "rule";
-        let content = if is_rule {
-            let line = div().h_px().w_full().bg(roles.line);
-            div().py_2().child(line)
-        } else {
-            let (icon, name) = whole_name(node);
-            h_flex()
+        let (icon, name) = whole_name(node);
+        // ponytail: read again for every frame, here and for the gaps around it. Keep it per block
+        // if a text full of them is slow.
+        let content = match look::whole(node) {
+            Some(blocks) => {
+                let id = ("shown", node.key);
+                rich_text::RichText::new(id, blocks.into(), self.about.pictures.clone())
+                    .still()
+                    .into_any_element()
+            }
+            None => h_flex()
                 .gap_2()
                 .px_3()
                 .py_2()
+                .rounded(cx.theme().radius)
+                .bg(roles.sunken)
                 .text_color(roles.text_muted)
                 .child(Icon::new(icon).size_4().flex_shrink_0())
-                .child(div().min_w_0().truncate().child(name))
+                .child(div().min_w_0().truncate().child(name.clone()))
+                .into_any_element(),
         };
-        let name = if is_rule {
-            "Divider".into()
-        } else {
-            whole_name(node).1
-        };
-        let over = mark_whole(node.key, inside.cell, marked, self.places.clone());
+        let is_selected = marked.selected.as_ref().is_some_and(|it| !it.is_empty());
+        // Only what looks like text needs to say so.
+        let cannot = "Jirst can't edit this yet";
+        let why = (is_selected && node.has_text() && name != cannot).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .px_2()
+                .py_0p5()
+                .rounded(cx.theme().radius)
+                .bg(roles.raised)
+                .border_1()
+                .border_color(roles.line)
+                .text_xs()
+                .text_color(roles.text_muted)
+                .child(format!("{name}: {cannot}"))
+        });
+        let mark = mark_whole(node.key, inside.cell, marked, self.places.clone());
+        // Takes the mouse from what is in it: a press selects the block and opens nothing.
+        let over = div()
+            .id(("over", node.key))
+            .absolute()
+            .inset_0()
+            .cursor_default()
+            .block_mouse_except_scroll()
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_drop(cx.listener(Self::drop))
+            .child(mark)
+            .children(why);
         text_style(&TextKind::Paragraph, div(), cx)
             .id(("whole", node.key))
             .role(Role::Figure)
             .aria_label(name)
             .relative()
-            .cursor_default()
-            // Behind the selection, or that wouldn't show.
-            .when(!is_rule, |it| {
-                it.rounded(cx.theme().radius).bg(roles.sunken)
-            })
-            .child(over)
             .child(content)
+            .child(over)
             .test_support()
             .into_any_element()
     }
@@ -455,6 +481,7 @@ fn whole_name(node: &WholeNode) -> (IconName, SharedString) {
         None => what.into(),
     };
     let (icon, name) = match node.name.as_str() {
+        "rule" => (IconName::Minus, "Divider".into()),
         "mediaSingle" => {
             let media = &node.raw["content"][0]["attrs"];
             let name = words(&media["alt"]).or_else(|| words(&media["url"]));

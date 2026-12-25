@@ -1,6 +1,6 @@
 //! Every colour, text style and component on one page. Start it with `jirst gallery`.
 
-use std::{rc::Rc, time::Duration};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, IntoElement,
@@ -25,7 +25,10 @@ use gpui_kit::{
     prelude::*,
     px, relative,
 };
-use jirst_core::adf::{self, Block, Media};
+use jirst_core::{
+    adf::{self, Block, Media},
+    edits::Person,
+};
 
 use jirst_core::board::CardColour;
 
@@ -112,6 +115,7 @@ impl Gallery {
                     .default_value(value)
             })
         };
+        let around = Rc::new(around(opened.clone()));
         Gallery {
             documents: [
                 include_str!("panel/rich_text/usual.json"),
@@ -121,7 +125,7 @@ impl Gallery {
                 let document = serde_json::from_str(json).expect("the sample is JSON");
                 adf::read(&document).into()
             }),
-            around: Rc::new(around(opened.clone())),
+            around: around.clone(),
             worst: false,
             opened,
             _appearance: appearance,
@@ -136,6 +140,8 @@ impl Gallery {
                     name: "Description".into(),
                     hint: "Type / to insert something".into(),
                     plain: false,
+                    people: Some(people()),
+                    pictures: around,
                 };
                 editor::RichText::new(document.as_ref(), about, window, cx)
             }),
@@ -651,12 +657,32 @@ impl Gallery {
     }
 }
 
+/// Two people that Jirst knows, and two that only Jira does, half a second later.
+fn people() -> editor::Mentionable {
+    let person = |index: usize| Person {
+        id: index.to_string(),
+        name: PEOPLE[index].into(),
+        email: Some(format!("{index}@example.com")),
+    };
+    editor::Mentionable {
+        known: [0, 1].map(person).into(),
+        find: Arc::new(move |text| {
+            std::thread::sleep(Duration::from_millis(500));
+            let all = [0, 1, 2, 3].map(person).into_iter();
+            Ok(all
+                .filter(|it| it.name.to_lowercase().contains(text))
+                .collect())
+        }),
+    }
+}
+
 /// Pictures in every state, by their id in the samples. What is pressed is only shown.
 fn around(opened: Entity<SharedString>) -> Around {
     let logo = include_bytes!("../assets/sample.png");
     let logo = Picture::read(logo.to_vec());
     let picture = move |media: &Media, _: &App| match media.media_id.as_deref() {
-        Some("ready") => logo.clone(),
+        // The second one is in the document of the editor.
+        Some("ready" | "f8694096-d839-4ae2-a675-4a66598ac679") => logo.clone(),
         Some("large") => Picture::TooLarge,
         Some("file") => Picture::File(None),
         Some("offline") => Picture::Missing("This picture needs a connection".into()),

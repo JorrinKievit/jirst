@@ -1,7 +1,9 @@
 //! Copying and pasting with formatting, also to and from other programs.
 
-use gpui_kit::{App, ClipboardItem, Global};
+use gpui_kit::{App, ClipboardEntry, ClipboardItem, Global};
 use jirst_core::editor::Copied;
+
+use super::RichTextEvent;
 
 /// What was copied last in Jirst itself. Pasting it gives exactly the same back.
 pub struct LastCopied(pub Copied);
@@ -24,6 +26,26 @@ pub fn write(plain: &str, html: &str, cx: &mut App) {
     }
     #[cfg(any(test, target_os = "linux"))]
     let _ = html;
+}
+
+/// The files or the picture to paste. A program such as Word gives a picture of its text too, and
+/// then the text is what people want.
+pub fn files(cx: &App) -> Option<RichTextEvent> {
+    let item = cx.read_from_clipboard()?;
+    let is_text = |it: &ClipboardEntry| matches!(it, ClipboardEntry::String(it) if !it.text.trim().is_empty());
+    let has_text = item.entries().iter().any(is_text);
+    let mut picture = None;
+    for entry in item.into_entries() {
+        match entry {
+            // Their names can be there as text.
+            ClipboardEntry::ExternalPaths(files) if !files.paths().is_empty() => {
+                return Some(RichTextEvent::Files(files.paths().to_vec()));
+            }
+            ClipboardEntry::Image(image) if !has_text => picture = Some(image),
+            _ => {}
+        }
+    }
+    picture.map(RichTextEvent::Picture)
 }
 
 /// The text, and its html when the program it came from gave that.

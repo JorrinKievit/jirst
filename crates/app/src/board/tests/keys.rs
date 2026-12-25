@@ -73,6 +73,7 @@ fn every_shortcut_works(cx: &mut TestAppContext) {
         assert!(has_sidebar(&mut app));
         press(&mut app, "?");
         assert!(has_label(&mut app, "Next card: J or Down"));
+        assert!(has_label(&mut app, "Strikethrough: Ctrl+Shift+S"));
         press(&mut app, "escape");
         assert!(!has_label(&mut app, "Next card: J or Down"));
         // Escape closed only the dialog. Now the panel, and then the selection.
@@ -387,11 +388,16 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Assign to me: I",
         "More actions for a card: Shift+F10",
     ];
-    assert_eq!(labels(&mut app), all);
+    let editor = crate::editor::SHORTCUTS.len();
+    let listed = labels(&mut app);
+    let (ours, of_editor) = listed.split_at(all.len());
+    assert_eq!(ours, all);
+    assert_eq!(of_editor.len(), editor);
+    assert!(of_editor.contains(&"Strikethrough: Ctrl+Shift+S".to_string()));
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 12);
+    assert_eq!(labels(&mut app).len(), 12 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {

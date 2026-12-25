@@ -5,9 +5,10 @@ use std::ops::Range;
 
 use gpui_kit::{App, HighlightStyle, Hsla, Pixels, SharedString, prelude::*, px};
 use jirst_core::{
-    adf::{Block, Inline},
-    editor::{ATOM, Holder, Line, Node, TextKind},
+    adf::{self, Block, Inline},
+    editor::{ATOM, Holder, Line, Node, TextKind, WholeNode},
 };
+use serde_json::json;
 
 use crate::{
     panel::rich_text::{self, ITEM_GAP, Look, marks, raised_or_lowered, special},
@@ -25,8 +26,17 @@ pub fn text_style<E: Styled>(kind: &TextKind, text: E, cx: &App) -> E {
     rich_text::text_style(text, kind, cx)
 }
 
-/// The same block for the panel, as far as it matters for the room around it.
-fn block(node: &Node) -> Block {
+/// A block that the editor can't change, as the panel shows it. `None` when the panel has nothing
+/// for it either: then the editor only says what it is.
+pub fn whole(node: &WholeNode) -> Option<Vec<Block>> {
+    let blocks = adf::read(&json!({"type": "doc", "content": [node.raw]}));
+    let is_known = |block: &Block| !matches!(block, Block::Unknown { .. });
+    (!blocks.is_empty() && blocks.iter().all(is_known)).then_some(blocks)
+}
+
+/// The same block for the panel, as far as it matters for the room around it. The panel can have
+/// several for one of ours, such as a picture and its caption: `last` asks for the last one.
+fn block(node: &Node, last: bool) -> Block {
     match node {
         Node::Text(it) => match it.kind {
             TextKind::Heading(level) => Block::Heading {
@@ -51,17 +61,19 @@ fn block(node: &Node) -> Block {
             Holder::Decisions => Block::Decisions(Vec::new()),
             _ => Block::Rule,
         },
-        Node::Whole(it) if it.name == "rule" => Block::Rule,
-        // They are all a grey box here.
-        Node::Whole(it) => Block::Unknown {
-            kind: it.name.clone(),
-        },
+        Node::Whole(it) => {
+            let mut blocks = whole(it).into_iter().flatten();
+            let block = if last { blocks.last() } else { blocks.next() };
+            block.unwrap_or_else(|| Block::Unknown {
+                kind: it.name.clone(),
+            })
+        }
     }
 }
 
 /// How much lower the marker of a list is, next to this block.
 pub fn marker_top(first: Option<&Node>) -> Pixels {
-    rich_text::marker_top(first.map(block).as_ref())
+    rich_text::marker_top(first.map(|first| block(first, false)).as_ref())
 }
 
 /// The room between a block and the one above it.
@@ -69,7 +81,7 @@ pub fn gap(above: Option<&Node>, node: &Node) -> Pixels {
     match above {
         None => px(0.),
         Some(_) if is_item(node) => ITEM_GAP,
-        Some(above) => rich_text::gap(Some(&block(above)), &block(node)),
+        Some(above) => rich_text::gap(Some(&block(above, true)), &block(node, false)),
     }
 }
 
