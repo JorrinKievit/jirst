@@ -365,9 +365,9 @@ fn opens_where_you_left(cx: &mut TestAppContext) {
     };
     // A board that is gone, with and without other screens, and a screen of a newer Jirst.
     let gone = r#"{"screen":{"Board":"99"},"board":"99"}"#;
-    assert_eq!(without(&mut app, gone), on_board("20"));
+    assert_eq!(without(&mut app, gone), Some(Screen::AllWork));
     let gone = r#"{"screen":{"MadeUp":"99 in 1"},"board":"99"}"#;
-    assert_eq!(without(&mut app, gone), on_board("20"));
+    assert_eq!(without(&mut app, gone), Some(Screen::AllWork));
     let newer = r#"{"screen":{"Moon":{}},"board":"10"}"#;
     assert_eq!(without(&mut app, newer), on_board("20"));
 }

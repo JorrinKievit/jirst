@@ -278,6 +278,63 @@ pub fn section(text: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
         .child(text.into())
 }
 
+/// Something about what is above it that isn't as in Jira, on one line.
+pub struct Note {
+    pub text: SharedString,
+    /// For the tooltip. Can be empty.
+    pub detail: SharedString,
+    /// Whether something is wrong, and not only different.
+    pub is_problem: bool,
+    pub button: Option<Button>,
+}
+
+/// The lines below cards or rows. `None` without any.
+pub fn notes_below(notes: Vec<Note>, cx: &App) -> Option<AnyElement> {
+    if notes.is_empty() {
+        return None;
+    }
+    let roles = cx.roles();
+    let lines = notes.into_iter().enumerate().map(|(at, note)| {
+        let icon = match note.is_problem {
+            true => Icon::new(IconName::TriangleAlert).text_color(roles.warning),
+            false => Icon::new(IconName::Info),
+        };
+        let detail = note.detail;
+        h_flex()
+            .max_w_full()
+            .gap_1p5()
+            .child(
+                h_flex()
+                    .id(("note", at))
+                    .min_w_0()
+                    .role(Role::Note)
+                    .aria_label(note.text.clone())
+                    .aria_description(detail.clone())
+                    .gap_1p5()
+                    .child(icon.size_3().flex_shrink_0())
+                    .child(div().min_w_0().truncate().child(note.text))
+                    .when(!detail.is_empty(), |line| {
+                        line.tooltip(move |window, cx| {
+                            Tooltip::new(detail.clone()).build(window, cx)
+                        })
+                    })
+                    .test_support(),
+            )
+            .children(note.button)
+    });
+    let lines = h_flex()
+        .flex_shrink_0()
+        .flex_wrap()
+        .px_4()
+        .pb_2()
+        .gap_x_4()
+        .gap_y_1()
+        .text_xs()
+        .text_color(roles.text_muted)
+        .children(lines);
+    Some(lines.into_any_element())
+}
+
 /// Something that went wrong, with an icon so it doesn't depend on colour.
 pub fn problem(text: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
     h_flex()

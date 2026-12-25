@@ -1,6 +1,7 @@
 // No console window next to the app. Debug builds keep it for error output.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod all_work;
 mod assets;
 mod board;
 mod charts;

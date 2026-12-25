@@ -854,6 +854,8 @@ impl Palette {
             jql: filter.json["jql"].as_str().unwrap_or_default().into(),
             answer: Answer::NotYet,
         };
+        let viewed = Viewed::Filter(id.into());
+        let _ = self.shell.update(cx, |shell, _| shell.viewed(&viewed));
         self.go(Page::Filter(filter), window, cx);
         self.answer(cx);
         self.build(None, cx);

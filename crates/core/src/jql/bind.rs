@@ -235,6 +235,11 @@ impl Names {
         })
     }
 
+    /// The id of the field that a query calls this. `None` when several are called that.
+    pub fn field_called(&self, name: &str) -> Option<Arc<str>> {
+        self.field(name).map(|(id, _)| id)
+    }
+
     /// What the screen calls a status.
     pub fn status_name(&self, id: &str) -> Option<&str> {
         Some(&self.statuses.by_id(id)?.shown)

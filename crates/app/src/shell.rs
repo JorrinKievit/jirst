@@ -13,7 +13,7 @@ use async_channel::Receiver;
 use chrono::{DateTime, Utc};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    FontWeight, IntoElement, MouseButton, NavigationDirection, Pixels, Render, Role,
+    Focusable, FontWeight, IntoElement, MouseButton, NavigationDirection, Pixels, Render, Role,
     ScrollStrategy, SharedString, Subscription, Task, Window,
     base::TestSupportExt,
     component::{
@@ -43,6 +43,7 @@ use jirst_core::{
 };
 
 use crate::{
+    all_work::table::WorkTable,
     board::{BoardArea, BoardEvent, End, STANDUP, Step, board_url},
     create::{CreateForm, Start, dock},
     edit::Editing,
@@ -481,6 +482,16 @@ impl Shell {
             // There is no window left to say that it failed, or that something else was wrong.
             let _ = store.add_edit(self.id_now(item), change, Utc::now());
         }
+        let all_work = self.screens.hidden_all_work();
+        let change = all_work.and_then(|it| {
+            let table = it.read(cx).table().clone();
+            table.update(cx, |table, cx| table.take_change(cx))
+        });
+        if let Some((item, change)) = change
+            && let Some(store) = self.copy.store.borrow_mut().as_mut()
+        {
+            let _ = store.add_edit(self.id_now(item), change, Utc::now());
+        }
         self.save_create(cx);
         self.board_area
             .update(cx, |board_area, cx| board_area.save_queries(cx));
@@ -535,15 +546,6 @@ impl Shell {
 
     pub(crate) fn last_board(&self) -> Option<String> {
         self.recent.first().cloned()
-    }
-
-    /// The first one in the sidebar that Jirst can show.
-    pub(crate) fn first_board(&self) -> Option<String> {
-        let mut boards = self.rows.iter().filter_map(|row| match row {
-            Row::Board { index, .. } => Some(&self.boards[*index]),
-            _ => None,
-        });
-        boards.find(|it| it.is_software).map(|it| it.id.clone())
     }
 
     #[cfg(test)]
@@ -768,12 +770,18 @@ impl Shell {
     /// Closes one thing: first the field someone types in, then the panel, then full screen, then
     /// the selection.
     /// Menus and dialogs close by themselves.
-    fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let contexts = window.context_stack();
         let is_in = |name| contexts.iter().any(|context| context.contains(name));
         // Someone who types in the panel is done with the panel, not only with the field.
         let is_typing = is_in("Input") && !is_in("ViewSettings");
         let in_panel = self.panel.read(cx).focus.contains_focused(window, cx);
+        let table = self.work_table(cx);
+        if let Some(table) = table.as_ref().filter(|_| !is_typing && !in_panel)
+            && !table.read(cx).selected(cx).is_empty()
+        {
+            return table.update(cx, |table, cx| table.clear_ticks(cx));
+        }
         let is_several = self.board_area.read(cx).selected().len() > 1;
         if is_several && !is_typing && !in_panel && !is_in("ViewSettings") {
             let has_panel = self.panel.read(cx).item().is_some();
@@ -787,10 +795,21 @@ impl Shell {
         if self.is_full && !is_typing && !self.board_area.read(cx).has_panel() {
             return self.full_screen(false, window, cx);
         }
+        if let Some(table) = table {
+            return match is_typing {
+                true => table.focus_handle(cx).focus(window, cx),
+                false => _ = table.update(cx, |table, cx| table.leave_cell(cx)),
+            };
+        }
         self.board_area.update(cx, |area, cx| match is_typing {
             true => area.leave_field(window, cx),
             false => area.close_top(window, cx),
         });
+    }
+
+    /// The table of the open screen, if it has one.
+    pub(crate) fn work_table(&self, cx: &App) -> Option<Entity<WorkTable>> {
+        Some(self.screens.all_work()?.read(cx).table().clone())
     }
 
     /// The work item that a key is about: the one in the panel when the keyboard is there.
@@ -799,17 +818,34 @@ impl Shell {
         if panel.focus.contains_focused(window, cx) {
             return panel.item();
         }
-        self.board_area.read(cx).current()
+        match self.work_table(cx) {
+            Some(table) => table.read(cx).current(cx),
+            None => self.board_area.read(cx).current(),
+        }
     }
 
     /// Everything that a key is about: what is selected, or the work item in the panel when the
     /// keyboard is there.
     pub(crate) fn selected_items(&self, window: &Window, cx: &App) -> Vec<u64> {
-        let area = self.board_area.read(cx);
         let in_panel = self.panel.read(cx).focus.contains_focused(window, cx);
-        match area.selected().len() > 1 && !in_panel {
-            true => area.selected_in_order(),
-            false => self.selected_item(window, cx).into_iter().collect(),
+        let several = match in_panel {
+            true => Vec::new(),
+            false => self.several(cx),
+        };
+        match several.is_empty() {
+            true => self.selected_item(window, cx).into_iter().collect(),
+            false => several,
+        }
+    }
+
+    /// What someone selected to change at once, in the order on screen: more than one card, or any
+    /// row with a tick.
+    pub(crate) fn several(&self, cx: &App) -> Vec<u64> {
+        let area = self.board_area.read(cx);
+        match self.work_table(cx) {
+            Some(table) => table.read(cx).selected(cx),
+            None if area.selected().len() > 1 => area.selected_in_order(),
+            None => Vec::new(),
         }
     }
 
@@ -842,6 +878,9 @@ impl Shell {
     }
 
     fn step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        if self.step_row(step, false, window, cx) {
+            return;
+        }
         self.board_area
             .update(cx, |area, cx| area.step(step, window, cx));
         if self.panel.read(cx).item().is_some() {
@@ -849,14 +888,40 @@ impl Shell {
         }
     }
 
+    /// The same in a table. `false` when there is none.
+    fn step_row(
+        &mut self,
+        step: Step,
+        more: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(table) = self.work_table(cx) else {
+            return false;
+        };
+        table.update(cx, |table, cx| match step {
+            Step::Next => table.step(true, more, window, cx),
+            Step::Previous => table.step(false, more, window, cx),
+            Step::NextColumn | Step::PreviousColumn => {}
+        });
+        true
+    }
+
     fn step_more(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        if self.step_row(step, true, window, cx) {
+            return;
+        }
         self.board_area
             .update(cx, |area, cx| area.step_more(step, window, cx));
     }
 
     /// Shows the selected card in the panel.
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(item) = self.board_area.read(cx).current() {
+        let current = match self.work_table(cx) {
+            Some(table) => table.read(cx).current(cx),
+            None => self.board_area.read(cx).current(),
+        };
+        if let Some(item) = current {
             self.open_item(item, window, cx);
         }
     }
@@ -885,7 +950,11 @@ impl Shell {
 
     fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel.update(cx, |panel, cx| panel.close(cx));
-        self.board_area.read(cx).focus.clone().focus(window, cx);
+        let focus = match self.work_table(cx) {
+            Some(table) => table.focus_handle(cx),
+            None => self.board_area.read(cx).focus.clone(),
+        };
+        focus.focus(window, cx);
     }
 
     /// Whether the panel is in the place of the board.
@@ -1798,12 +1867,15 @@ mod tests {
         ]
     }
 
-    /// The sidebar as text: sections and spaces, with their boards indented.
+    /// The sidebar as text: sections and spaces, with their boards indented. Without the screens
+    /// above them, which are always there.
     fn sidebar(app: &mut TestApp) -> Vec<String> {
         let shell = app.shell();
         app.cx.read(|cx| {
-            let rows = shell.read(cx).rows().iter().map(|row| match row {
-                Row::Entry(at) => shell.read(cx).screens.entries[*at].name.into(),
+            let rows = shell.read(cx).rows().iter();
+            let rows = rows.filter(|row| !matches!(row, Row::Entry(_)));
+            let rows = rows.map(|row| match row {
+                Row::Entry(_) => unreachable!(),
                 Row::Section(name) => name.to_uppercase(),
                 Row::Space(name) => name.to_string(),
                 Row::Board { index, .. } => format!("  {}", shell.read(cx).boards[*index].name),
@@ -1898,7 +1970,9 @@ mod tests {
             ["RECENT", "  Alpha board", "SPACES"]
         );
         app.restart();
-        assert_eq!(current(&mut app).as_deref(), Some("10"));
+        // "All work" has no board.
+        assert_eq!(current(&mut app), None);
+        app.window(|window, _| assert!(window.try_find("toggle-filters").is_some()));
     }
 
     #[gpui_kit::test]
@@ -2008,10 +2082,12 @@ mod tests {
         press(&mut app, "tab");
         assert!(is_focused(&mut app, "boards"));
         let row = |name: &str, is_open| (name.to_string(), is_open);
-        assert_eq!(cursor(&mut app), row("Alpha board", false));
+        assert_eq!(cursor(&mut app), row("All work", false));
 
         // The arrows skip headings, and stop at the ends.
         press(&mut app, "up");
+        assert_eq!(cursor(&mut app), row("All work", false));
+        press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Alpha board", false));
         press(&mut app, "down");
         press(&mut app, "down");
@@ -2021,6 +2097,7 @@ mod tests {
         press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Zoo 98", false));
         press(&mut app, "home");
+        press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Alpha board", false));
 
         // It opens and stars where it is, and rows that come in above it don't move it.
@@ -2032,6 +2109,7 @@ mod tests {
         assert_eq!(cursor(&mut app), row("Bugs, starred", false));
         assert_eq!(sidebar(&mut app)[..2], ["STARRED", "  Bugs"]);
         press(&mut app, "home");
+        press(&mut app, "down");
         press(&mut app, "space");
         // Its row went, so the keyboard is on the one that took its place.
         assert_eq!(cursor(&mut app), row("Alpha board", true));

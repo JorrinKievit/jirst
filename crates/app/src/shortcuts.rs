@@ -47,6 +47,10 @@ actions!(
         ShowPalette,
         Create,
         ShowFilters,
+        EditCell,
+        TickRow,
+        TickAll,
+        ColumnMenu,
     ]
 );
 
@@ -63,6 +67,9 @@ pub const TABS: &str = "Tabs";
 /// The key context of the list of boards.
 pub const SIDEBAR: &str = "Sidebar";
 
+/// Where GPUI Kit puts the keyboard of a table.
+const TABLE: &str = "DataTable";
+
 /// Where a shortcut works.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -75,6 +82,8 @@ pub enum Place {
     Everywhere,
     /// In the list of boards.
     Sidebar,
+    /// In a table of work items, but not in a cell that someone changes.
+    Table,
 }
 
 /// The headings in the list on screen.
@@ -83,16 +92,23 @@ pub enum Group {
     Everywhere,
     Sidebar,
     Board,
+    Table,
 }
 
 impl Group {
-    const ALL: [Group; 3] = [Group::Everywhere, Group::Sidebar, Group::Board];
+    const ALL: [Group; 4] = [
+        Group::Everywhere,
+        Group::Sidebar,
+        Group::Board,
+        Group::Table,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Group::Everywhere => "Everywhere",
             Group::Sidebar => "Sidebar",
             Group::Board => "Board",
+            Group::Table => "All work",
         }
     }
 }
@@ -109,7 +125,7 @@ pub struct Shortcut {
 
 /// All of them, in the order of the list on screen.
 pub fn shortcuts() -> &'static [Shortcut] {
-    use Group::{Board, Everywhere, Sidebar};
+    use Group::{Board, Everywhere, Sidebar, Table};
     const ALL: &[Shortcut] = &[
         Shortcut {
             name: "Search and commands",
@@ -321,6 +337,34 @@ pub fn shortcuts() -> &'static [Shortcut] {
             keys: &["shift-f10"],
             action: || Box::new(CardMenu),
         },
+        Shortcut {
+            name: "Change the cell",
+            group: Table,
+            place: Place::Table,
+            keys: &["enter"],
+            action: || Box::new(EditCell),
+        },
+        Shortcut {
+            name: "Select the row",
+            group: Table,
+            place: Place::Table,
+            keys: &["space"],
+            action: || Box::new(TickRow),
+        },
+        Shortcut {
+            name: "Select everything",
+            group: Table,
+            place: Place::Table,
+            keys: &["ctrl-a"],
+            action: || Box::new(TickAll),
+        },
+        Shortcut {
+            name: "Menu of the column",
+            group: Table,
+            place: Place::Table,
+            keys: &["alt-down"],
+            action: || Box::new(ColumnMenu),
+        },
     ];
     ALL
 }
@@ -357,6 +401,7 @@ fn context(place: Place, keys: &str) -> String {
         Place::Main | Place::Everywhere => format!("{window} && !({typing} || {in_menu})"),
         Place::AlsoWhileTyping => format!("{window} && !({in_menu})"),
         Place::Sidebar => format!("{window} > {SIDEBAR}"),
+        Place::Table => format!("{TABLE} && !({typing} || {in_menu})"),
     }
 }
 
@@ -524,7 +569,11 @@ mod tests {
         let mut seen = Vec::new();
         for shortcut in shortcuts() {
             for keys in shortcut.keys {
-                let one = (*keys, shortcut.place == Place::Sidebar);
+                let place = match shortcut.place {
+                    Place::Sidebar | Place::Table => Some(shortcut.group),
+                    _ => None,
+                };
+                let one = (*keys, place);
                 assert!(!seen.contains(&one), "{keys}");
                 seen.push(one);
             }

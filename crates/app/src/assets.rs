@@ -117,6 +117,7 @@ mod tests {
         let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
         let files = [
             src.to_string(),
+            format!("{src}/all_work"),
             format!("{src}/board"),
             format!("{src}/create"),
             format!("{src}/editor"),

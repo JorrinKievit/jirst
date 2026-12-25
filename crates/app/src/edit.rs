@@ -240,6 +240,10 @@ impl Shell {
             .update(cx, |area, cx| area.is_real(was, id, &key, cx));
         self.panel
             .update(cx, |panel, cx| panel.is_real(was, id, cx));
+        if let Some(all_work) = self.screens.hidden_all_work() {
+            let table = all_work.read(cx).table().clone();
+            table.update(cx, |table, cx| table.is_real(was, id, cx));
+        }
         if let Some(palette) = self.palette().cloned() {
             palette.update(cx, |palette, cx| palette.is_real(was, id, &key, cx));
         }
@@ -509,6 +513,18 @@ impl Shell {
         self.editing.at = None;
     }
 
+    pub(crate) fn open_menu_at(
+        &mut self,
+        at: Point<Pixels>,
+        menu: Entity<PopupMenu>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing.at = Some(at);
+        self.float(What::Card(menu), window, cx);
+        self.editing.at = None;
+    }
+
     /// The same above a button, for all of these work items.
     fn choose_above(
         &mut self,
@@ -552,6 +568,13 @@ impl Shell {
         let panel = self.panel.read(cx);
         if window.last_input_was_keyboard() && panel.focus.contains_focused(window, cx) {
             return panel.spot();
+        }
+        if let Some(table) = self
+            .work_table(cx)
+            .filter(|_| window.last_input_was_keyboard())
+            && let Some(at) = table.read(cx).spot(cx)
+        {
+            return at;
         }
         let card = self.board_area.read(cx).selected_bounds();
         match card.filter(|_| window.last_input_was_keyboard()) {
@@ -620,13 +643,12 @@ impl Shell {
 
     /// What someone can do with a card, or with everything that is selected when it is one of those.
     pub fn open_card_menu(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.board_area.read(cx).selected();
+        let selected = self.several(cx);
         // The panel is about one work item.
         let in_panel = self.panel.read(cx).focus.contains_focused(window, cx);
         if selected.len() > 1 && selected.contains(&item) && self.editing.at.is_none() && !in_panel
         {
-            let items = self.board_area.read(cx).selected_in_order();
-            return self.open_menu_of_several(items, window, cx);
+            return self.open_menu_of_several(selected, window, cx);
         }
         let Some(key) = self.item(item).map(|item| item.key) else {
             return;

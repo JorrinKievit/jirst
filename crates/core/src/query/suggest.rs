@@ -16,6 +16,7 @@ use crate::{
         pieces::{PieceKind, Place, Walk, pieces},
         quote,
     },
+    model::Reference,
 };
 
 /// More than this in a list helps nobody.
@@ -81,6 +82,20 @@ struct FunctionWord {
 }
 
 impl JqlWords {
+    /// What `ORDER BY` calls a field. `None` when Jira can't sort by it.
+    pub fn sorts_by(&self, field: &Reference) -> Option<&str> {
+        let names = field.json["clauseNames"].as_array()?;
+        let is_it = |word: &&FieldWord| {
+            let mut names = names.iter().filter_map(Json::as_str);
+            names.any(|name| {
+                name.eq_ignore_ascii_case(&word.name) || Some(name) == word.custom.as_deref()
+            })
+        };
+        let word = self.fields.iter().filter(|it| it.sorts).find(is_it)?;
+        // Two custom fields can have the same name.
+        Some(word.custom.as_deref().unwrap_or(&word.insert))
+    }
+
     /// Reads Jira's answer. `None` when it isn't one.
     pub(crate) fn of(answer: &Json) -> Option<JqlWords> {
         // Jira writes these as a text.
@@ -592,6 +607,23 @@ mod tests {
         let asked = suggest(&text, caret, &words(), &site.names, &site.index);
         let now = asked.now.iter().map(|it| it.insert.clone()).collect();
         (now, asked)
+    }
+
+    #[test]
+    fn sorts_by_a_field() {
+        let mut words = words();
+        words.fields[3].sorts = false;
+        let field = |names: &[&str]| Reference {
+            kind: crate::model::RefKind::Field,
+            id: "x".into(),
+            name: "On screen".into(),
+            json: json!({"clauseNames": names}),
+        };
+        assert_eq!(words.sorts_by(&field(&["Created"])), Some("created"));
+        let points = field(&["Story Points", "cf[10041]"]);
+        assert_eq!(words.sorts_by(&points), Some("cf[10041]"));
+        assert_eq!(words.sorts_by(&field(&["labels"])), None);
+        assert_eq!(words.sorts_by(&field(&["unheard of"])), None);
     }
 
     #[test]

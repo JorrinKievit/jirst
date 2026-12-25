@@ -204,11 +204,11 @@ Good to know for the screens:
 
 **Interfaces:**
 - Consumes: `query::{run, cell, Columns}`, `Search`, `FieldEditor`, `Selection`, `many.rs`, `entries()`, `SiteChange::{MyColumns, FilterColumns}`, `Store::{view, viewed}`, GPUI Kit's `DataTable`.
-- Produces: `WorkTable`, an Entity with `pub fn show(&mut self, results: Results, columns: Columns, cx: &mut Context<Self>)`, `pub fn selected(&self) -> &[u64]` and `WorkTableEvent::{Opened(u64), Sorted, ColumnsChanged}`. The List of part 5 can use it. `AllWork::search(&mut self, search: Search, ..)`.
+- Produces: `WorkTable`, an Entity with `show(ids)`, `set_columns(fields, sortable, fixed)`, `set_sorts`, `current(cx) -> Option<u64>`, `selected(cx) -> Vec<u64>` and `news()`, for when the local copy changed. It tells `WorkTableEvent::{Opened, Moved, Sorted, ColumnsChanged, WidthsChanged, Scrolled, Ticked}` and knows nothing about queries. The List of part 5 can use it. `AllWork::search(Search { jql, base }, ..)`, where `base` is the filter it started from. `ui::notes_below` draws the lines below a board or a table.
 
 Skills: `emil-ui-research` for tables, `emil-design-foundations`, `emil-performance`, `emil-interaction-details`, `emil-fix-layout-shift`, `emil-touch-and-accessibility`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -228,11 +228,15 @@ Skills: `emil-ui-research` for tables, `emil-design-foundations`, `emil-performa
 | `several` | boxes, Shift+click, "Select all 248"; more than 1,000 says so; all of plan 6 |
 | `nothing_found` | "No work items match" with "Clear filters"; during the first copy "Still copying. Some work items may be missing." |
 
-- [ ] **Step 2: Build it.** Read whole work items only for the rows on screen, in the background, and keep 500 of them. Sort and find on the index.
+- [x] **Step 2: Build it.** Read whole work items only for the rows on screen, in the background, and keep 500 of them. Sort and find on the index.
 
-- [ ] **Step 3: Try it on Windows** with the test site and with `make_site`: 10,000 results with 12 columns. Compare the order and columns with Jira's API. Put the columns of the test account back.
+- [x] **Step 3: Try it on Windows** with the test site and with `make_site`: 10,000 results with 12 columns. Compare the order and columns with Jira's API. Put the columns of the test account back.
 
-- [ ] **Step 4: Measure** with `JIRST_TIMING=1`: open, sort, and the slowest frame while scrolling. Write the debug numbers here.
+  Done, light and dark, also at 900 by 700. The eleven columns and the first 18 rows by summary are as in Jira. Jira ignores spaces in front of a summary, and now Jirst does too. A column added in the dialog reached Jira, and "Restore defaults" brought back the ones from before.
+
+- [x] **Step 4: Measure** with `JIRST_TIMING=1`: open, sort, and the slowest frame while scrolling. Write the debug numbers here.
+
+  Debug build on Windows, 1500 by 900 at 200%, 11 columns, while other builds kept every processor busy (load 23 to 38). A search over 10,000 work items took 63 ms. A frame of the table took 167 ms in the middle and 260 ms at most. With the 465 work items of the test site it was 173 and 275 ms, so the total doesn't matter, only the cells on screen do. The release build is measured at the end of the part.
 
 - [ ] **Step 5: Commit:** `feat: all work`. Set F070 and F073 to `done`.
 

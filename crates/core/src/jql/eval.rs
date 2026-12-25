@@ -190,7 +190,7 @@ impl SortBy {
             SortBy::Value(field) => item.get(field).and_then(|fact| match fact {
                 Fact::Time(time) => Some(SortKey::Number(time.timestamp_millis())),
                 Fact::Date(day) => Some(SortKey::Number(day.to_epoch_days().into())),
-                Fact::Text(text) => Some(SortKey::Text(text.to_lowercase())),
+                Fact::Text(text) => Some(SortKey::Text(text.trim_start().to_lowercase())),
                 _ => None,
             }),
             SortBy::Place(field, places) => {

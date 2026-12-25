@@ -113,6 +113,8 @@ pub struct Help {
     pub week_start: Weekday,
     /// It says what to look for, and nothing is saved.
     pub is_filter: bool,
+    /// In a cell of a table, which has the ring and room for one line.
+    pub is_cell: bool,
     pub dates: DateStyle,
     pub pictures: Rc<Around>,
 }
@@ -132,6 +134,7 @@ impl Default for Help {
             time: WorkTime::default(),
             week_start: Weekday::Mon,
             is_filter: false,
+            is_cell: false,
             dates: DateStyle::of_system(),
             pictures: Rc::default(),
         }
@@ -555,7 +558,7 @@ impl FieldEditor {
         let control =
             if !can_edit(kind, place.is_subtask) {
                 Control::Nothing
-            } else if field.id == "summary" && place.in_panel {
+            } else if field.id == "summary" && place.in_panel && !place.help.is_cell {
                 let about = About {
                     name: field.name.clone().into(),
                     plain: true,
@@ -1417,6 +1420,7 @@ impl FieldEditor {
         let line = Input::new(input)
             .id("line")
             .aria_label(self.label())
+            .when(self.place.help.is_cell, |it| it.appearance(false).px_1p5())
             .when_some(toggle, |it, toggle| it.suffix(toggle));
         match self.wrong {
             Some(_) => {

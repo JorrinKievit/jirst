@@ -69,7 +69,7 @@ use crate::{
     shell::{LocalCopy, ago, thousands},
     shortcuts::CARDS,
     theme::ActiveRoles,
-    ui::{ColumnHeader, Limit, column, count_text, name},
+    ui::{self, ColumnHeader, Limit, column, count_text, name},
 };
 use card::{Card, CardState, InHand};
 pub use cover::CoverPicker;
@@ -360,6 +360,8 @@ pub struct BoardArea {
     account_id: String,
     /// `None` until it is read.
     index: Option<Index>,
+    /// Goes up when the index or the names have something new.
+    version: u64,
     names: Option<Names>,
     /// The fields and functions of JQL. They come with the names.
     words: JqlWords,
@@ -473,6 +475,7 @@ impl BoardArea {
             site: session.credentials.site.clone(),
             account_id: session.account.account_id.clone(),
             index: None,
+            version: 0,
             names: None,
             words: JqlWords::default(),
             names_are_stale: true,
@@ -535,6 +538,7 @@ impl BoardArea {
         match index {
             Ok(Some(index)) => {
                 self.index = Some(index);
+                self.version += 1;
                 self.refresh(cx);
             }
             // The local copy was closed.
@@ -626,6 +630,21 @@ impl BoardArea {
     /// What the site calls things. `None` until the first refresh.
     pub fn names(&self) -> Option<&Names> {
         self.names.as_ref()
+    }
+
+    /// A number that changes when [`index`](Self::index) or [`names`](Self::names) does.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Whether Jira can't be asked now.
+    pub fn is_offline(&self) -> bool {
+        self.questions.is_none() || self.connection != Connection::Fine
+    }
+
+    #[cfg(test)]
+    pub fn set_questions(&mut self, questions: Option<Arc<dyn Questions>>) {
+        self.questions = questions;
     }
 
     #[cfg(test)]
@@ -985,6 +1004,9 @@ impl BoardArea {
             open.is_stale = false;
         }
         if let Some(index) = &mut self.index {
+            if !self.changed.is_empty() || self.names_are_stale {
+                self.version += 1;
+            }
             index.reload(store, &self.changed)?;
             self.changed.clear();
             if self.names_are_stale {
@@ -1382,50 +1404,13 @@ impl BoardArea {
 
     /// Below the cards, because lines come and go, and a card must not move under the pointer.
     fn note_lines(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let notes = self.notes((self.clock)());
-        if notes.is_empty() {
-            return None;
-        }
-        let roles = cx.roles();
-        let lines = notes.into_iter().enumerate().map(|(at, note)| {
-            let icon = match note.is_problem {
-                true => Icon::new(IconName::TriangleAlert).text_color(roles.warning),
-                false => Icon::new(IconName::Info),
-            };
-            let detail = SharedString::from(note.detail);
-            h_flex()
-                .max_w_full()
-                .gap_1p5()
-                .child(
-                    h_flex()
-                        .id(("note", at))
-                        .min_w_0()
-                        .role(Role::Note)
-                        .aria_label(note.text.clone())
-                        .aria_description(detail.clone())
-                        .gap_1p5()
-                        .child(icon.size_3().flex_shrink_0())
-                        .child(div().min_w_0().truncate().child(note.text))
-                        .when(!detail.is_empty(), |line| {
-                            line.tooltip(move |window, cx| {
-                                Tooltip::new(detail.clone()).build(window, cx)
-                            })
-                        })
-                        .test_support(),
-                )
-                .children(note.action.map(|action| self.small_button(action, cx)))
+        let notes = self.notes((self.clock)()).into_iter().map(|note| ui::Note {
+            text: note.text.into(),
+            detail: note.detail.into(),
+            is_problem: note.is_problem,
+            button: note.action.map(|action| self.small_button(action, cx)),
         });
-        let lines = h_flex()
-            .flex_shrink_0()
-            .flex_wrap()
-            .px_4()
-            .pb_2()
-            .gap_x_4()
-            .gap_y_1()
-            .text_xs()
-            .text_color(roles.text_muted)
-            .children(lines);
-        Some(lines.into_any_element())
+        ui::notes_below(notes.collect(), cx)
     }
 
     fn columns(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

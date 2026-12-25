@@ -14,7 +14,8 @@ use std::{
 
 use chrono::Utc;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, IntoElement, Render, Role, SharedString, Window,
+    AnyElement, App, Bounds, Context, Entity, Focusable, IntoElement, Render, Role, SharedString,
+    Window,
     base::{ElementExt, TestSupportExt},
     component::{
         Sizable, WindowExt,
@@ -708,11 +709,11 @@ impl Shell {
         self.save_steps(steps, cx)
     }
 
-    /// What is selected on the board and what someone can do with it, below the cards.
+    /// What is selected and what someone can do with it, below the cards or the rows.
     pub(crate) fn several_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let area = self.board_area.read(cx);
-        let count = area.selected().len();
-        if count < 2 || self.screens.view().is_some() {
+        let count = self.several(cx).len();
+        let has_table = self.work_table(cx).is_some();
+        if count == 0 || (self.screens.view().is_some() && !has_table) {
             return None;
         }
         let all: [(&str, &str, ActOnAll); 5] = [
@@ -727,7 +728,7 @@ impl Shell {
             let button = drawn.clone();
             let line = Button::new(id).ghost().small().label(label);
             let line = line.on_click(cx.listener(move |shell, _, window, cx| {
-                let items = shell.board_area.read(cx).selected_in_order();
+                let items = shell.several(cx);
                 shell.choose_above(button.get(), act, items, window, cx);
             }));
             let line = div().child(line);
@@ -738,6 +739,10 @@ impl Shell {
             .small()
             .label("Clear selection")
             .on_click(cx.listener(|shell, _, window, cx| {
+                if let Some(table) = shell.work_table(cx) {
+                    table.update(cx, |table, cx| table.clear_ticks(cx));
+                    return table.focus_handle(cx).focus(window, cx);
+                }
                 let area = shell.board_area.clone();
                 let has_panel = shell.panel.read(cx).item().is_some();
                 area.update(cx, |area, cx| area.select_less(has_panel, cx));

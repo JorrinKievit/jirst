@@ -33,6 +33,8 @@ use crate::{
 
 pub(crate) type Answer<T> = Result<T, ApiError>;
 
+/// Ids of work items, and where the next page starts.
+type Page = (Vec<u64>, Option<String>);
 /// A work type with its fields and statuses.
 type Creatable = (Named, Vec<FormField>, Vec<StatusRef>);
 
@@ -49,6 +51,10 @@ pub(crate) struct Fake {
     pub keys: Mutex<HashMap<String, u64>>,
     /// The next answer to a query. Without one, Jira is offline.
     pub answer: Mutex<Option<Answer<Vec<u64>>>>,
+    /// The next pages of a query, the first one first. Without one, Jira is offline.
+    pub pages: Mutex<VecDeque<Answer<Page>>>,
+    /// Per filter, or for the account. Without one, Jira is offline.
+    pub columns: Mutex<HashMap<Option<String>, Columns>>,
     /// The next answers to changes, the first one first. Without one, Jira is offline.
     pub changing: Mutex<VecDeque<Result<Option<String>, ChangeError>>>,
     /// What was sent.
@@ -99,17 +105,21 @@ impl Questions for Fake {
         let answer = self.answer.lock().unwrap().take();
         answer.unwrap_or(Err(ApiError::Offline))
     }
-    fn query_page(&self, _: &str, _: Option<&str>) -> Answer<(Vec<u64>, Option<String>)> {
-        unreachable!()
+    fn query_page(&self, jql: &str, _: Option<&str>) -> Answer<(Vec<u64>, Option<String>)> {
+        self.asked.lock().unwrap().push(jql.into());
+        let page = self.pages.lock().unwrap().pop_front();
+        page.unwrap_or(Err(ApiError::Offline))
     }
     fn check(&self, _: &str) -> Answer<Vec<String>> {
-        unreachable!()
+        Ok(Vec::new())
     }
     fn suggestions(&self, _: &str, _: &str, _: Option<&str>) -> Answer<Vec<Suggestion>> {
         unreachable!()
     }
-    fn columns(&self, _: Option<&str>) -> Answer<Columns> {
-        unreachable!()
+    fn columns(&self, filter: Option<&str>) -> Answer<Columns> {
+        let columns = self.columns.lock().unwrap();
+        let columns = columns.get(&filter.map(String::from));
+        columns.cloned().ok_or(ApiError::Offline)
     }
     fn find_key(&self, key: &str) -> Answer<Option<u64>> {
         self.asked.lock().unwrap().push(key.into());

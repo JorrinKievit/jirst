@@ -9,8 +9,10 @@ mod tests;
 
 use std::mem::discriminant;
 
+use chrono::Utc;
 use gpui_kit::{
-    AnyElement, AnyView, App, Context, Hsla, IntoElement, ScrollHandle, SharedString, Window,
+    AnyElement, AnyView, App, Context, Entity, Hsla, IntoElement, ScrollHandle, SharedString,
+    Window,
     assets::IconName,
     base::{self, TestSupportExt},
     component::{
@@ -24,11 +26,12 @@ use gpui_kit::{
 use jirst_core::{
     board::BoardSettings,
     site_changes::Features,
-    store::{Store, StoreError},
+    store::{Store, StoreError, Viewed},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    all_work::AllWork,
     releases::{self, Releases, page::Page},
     shell::Shell,
     shortcuts, space,
@@ -50,6 +53,7 @@ const KEPT: usize = 10;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Screen {
     Board(String),
+    AllWork,
     // Without a board they are about a business space, and otherwise a tab of that board.
     Summary {
         space: String,
@@ -88,7 +92,7 @@ impl Screen {
             | Screen::Calendar { space, board }
             | Screen::SpaceList { space, board, .. }
             | Screen::Releases { space, board, .. } => Some((space, board.as_deref())),
-            Screen::Board(_) => None,
+            Screen::Board(_) | Screen::AllWork => None,
             #[cfg(test)]
             Screen::MadeUp(_) => None,
         }
@@ -143,7 +147,11 @@ pub struct TopEntry {
 }
 
 /// In the order on screen. A later screen adds its line here.
-const ENTRIES: &[TopEntry] = &[];
+const ENTRIES: &[TopEntry] = &[TopEntry {
+    name: "All work",
+    icon: IconName::List,
+    screen: || Screen::AllWork,
+}];
 
 /// Where someone is, and where they were.
 pub struct Screens {
@@ -193,6 +201,18 @@ impl Screens {
             .map(|(_, view)| view.clone())
     }
 
+    /// "All work", when that is open.
+    pub fn all_work(&self) -> Option<Entity<AllWork>> {
+        self.view()?.downcast().ok()
+    }
+
+    /// The same, also when another screen is open.
+    pub fn hidden_all_work(&self) -> Option<Entity<AllWork>> {
+        let mut views = self.views.iter();
+        let (_, view) = views.find(|(it, _)| *it == Screen::AllWork)?;
+        view.clone().downcast().ok()
+    }
+
     /// The entry of the sidebar that is open.
     pub fn entry(&self) -> Option<&'static TopEntry> {
         let here = &self.here.as_ref()?.screen;
@@ -232,6 +252,12 @@ fn make(
 ) -> Option<AnyView> {
     match screen {
         Screen::Board(_) => None,
+        Screen::AllWork => {
+            let (this, area) = (cx.weak_entity(), shell.board_area.clone());
+            let (copy, session) = (shell.copy.clone(), shell.session());
+            let view = cx.new(|cx| AllWork::new(this, area, copy, session, window, cx));
+            Some(view.into())
+        }
         Screen::Summary { .. } => Some(cx.new(|_| space::summary::Summary).into()),
         Screen::Timeline { .. } => Some(cx.new(|_| space::timeline::Timeline).into()),
         Screen::Calendar { .. } => Some(cx.new(|_| space::calendar::Calendar).into()),
@@ -299,6 +325,7 @@ impl Shell {
     fn board_of(&self, screen: &Screen) -> Option<String> {
         match screen {
             Screen::Board(id) => Some(id.clone()),
+            Screen::AllWork => None,
             Screen::Summary { board, .. }
             | Screen::Timeline { board, .. }
             | Screen::Calendar { board, .. }
@@ -368,6 +395,14 @@ impl Shell {
         }
     }
 
+    /// Remembers that someone opened this.
+    pub(crate) fn viewed(&self, what: &Viewed) {
+        if let Some(store) = self.copy.store.borrow_mut().as_mut() {
+            // Without it, only a list of recent things misses one.
+            let _ = store.view(what, Utc::now());
+        }
+    }
+
     fn remember_tab(&mut self, cx: &mut Context<Self>) {
         let on = self.screens.on().map(|at| self.screens.shown[at].0);
         if let Some((tab, space)) = on.zip(self.current_space()) {
@@ -390,7 +425,11 @@ impl Shell {
             }
         }
         if let Some(board) = to.board.clone().filter(|_| is_other) {
+            self.viewed(&Viewed::Board(board.clone()));
             self.used(board, cx);
+        }
+        if let (None, Some((space, _))) = (&to.board, to.screen.of_space()) {
+            self.viewed(&Viewed::Space(space.into()));
         }
         // Without it, only the next start is different.
         if let Ok(spot) = serde_json::to_string(&to) {
@@ -429,8 +468,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The screen that was open last, for the start. When its board is gone, that is the first
-    /// board.
+    /// The screen that was open last, for the start. When its board is gone, that is "All work".
     pub(crate) fn last_spot(&self) -> Option<Spot> {
         let store = self.copy.store.borrow();
         let spot = store.as_ref()?.setting(LAST).ok().flatten();
@@ -443,7 +481,10 @@ impl Shell {
         let spot: Spot = spot.or_else(|| self.last_board().map(of))?;
         match self.is_there(&spot) {
             true => Some(spot),
-            false => self.first_board().map(of),
+            false => Some(Spot {
+                screen: Screen::AllWork,
+                board: None,
+            }),
         }
     }
 

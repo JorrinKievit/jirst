@@ -403,6 +403,10 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Move to bottom: S then B",
         "Filter on any field: Shift+F",
         "More actions for a card: Shift+F10",
+        "Change the cell: Enter",
+        "Select the row: Space",
+        "Select everything: Ctrl+A",
+        "Menu of the column: Alt+Down",
     ];
     let editor = crate::editor::SHORTCUTS.len();
     let listed = labels(&mut app);
@@ -413,7 +417,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 18 + editor);
+    assert_eq!(labels(&mut app).len(), 22 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {

@@ -311,6 +311,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn spaces_in_front_do_not_sort() {
+        let order = |site: &Site| -> Vec<String> {
+            let found = site.found("order by summary");
+            found.iter().map(|it| it.key.to_string()).collect()
+        };
+        let spaced = Site::with(|json| {
+            edit(json, "BELV-2", |fields| {
+                fields["summary"] = "  apple".into()
+            });
+        });
+        assert_eq!(order(&spaced), order(&Site::new()));
+    }
+
+    #[test]
     fn filters_that_order_the_same_in_other_words() {
         let site = Site::with(|json| {
             edit_reference(json, "filter", "10009", |it| {
