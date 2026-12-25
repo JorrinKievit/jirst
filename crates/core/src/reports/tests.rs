@@ -150,7 +150,54 @@ fn reports_in_time() {
         let x = (a.at - b.at).num_minutes() as f64 / 525_600. * 800.;
         x.hypot((a.days - b.days) * 10.) < 6.
     };
+    let day_of = |week: i64| {
+        let at = made::at("06-01T09") + chrono::TimeDelta::weeks(week);
+        at.format("%m-%dT%H:%M").to_string()
+    };
+    let sprints: Vec<_> = (1..=12)
+        .map(|id| {
+            let (start, end) = (day_of(id - 1), day_of(id));
+            made::a_sprint(id as u64, &start, &end, Some(&end))
+        })
+        .collect();
+    let points = Measure::Number(made::POINTS.into());
+    let (epic, version) = (epic::Whole::Epic(1), epic::Whole::Version("72".into()));
     let all = [
+        time("sprint", &|| {
+            let report = sprint::sprint(&about, &sprints[5], &points);
+            assert!(report.steps.len() > 500);
+        }),
+        time("sprint by time", &|| {
+            drop(sprint::sprint(&about, &sprints[5], &Measure::TimeLeft))
+        }),
+        time("velocity", &|| {
+            drop(velocity::velocity(&about, &sprints, &points))
+        }),
+        time("epic", &|| {
+            assert!(!epic::whole(&about, &epic, &points).days.is_empty())
+        }),
+        time("version", &|| {
+            assert!(!epic::whole(&about, &version, &points).days.is_empty())
+        }),
+        time("epic burndown", &|| {
+            let found = forecast::burndown(&about, &epic, &sprints, &points);
+            assert!(found.bars.len() > 5);
+        }),
+        time("release burndown", &|| {
+            drop(forecast::burndown(&about, &version, &sprints, &points))
+        }),
+        time("commitment", &|| {
+            drop(insights::commitment(&about, &sprints[5], &sprints, &points))
+        }),
+        time("work types", &|| drop(insights::work_types(&about, items))),
+        time("progress", &|| {
+            assert!(insights::progress(&about, items, &points)[2] > 0.)
+        }),
+        time("attention", &|| drop(insights::attention(&about, items))),
+        time("time in status", &|| {
+            drop(insights::time_in_status(&about, items))
+        }),
+        time("epics", &|| drop(insights::epics(&about, items, &points))),
         time("flow", &|| drop(flow::flow(&about, &[0, 1, 2], year()))),
         time("control", &|| drop(control::control(&about, &[1], year()))),
         time("cluster", &|| drop(control::cluster(&dots, close))),

@@ -280,6 +280,18 @@ impl Names {
         all.collect()
     }
 
+    /// Whether this is Jira's own link type for work that has to wait for other work. Sites can
+    /// change its words, and rarely do. Jira doesn't translate them.
+    pub(crate) fn is_blocks(&self, link_type: &str) -> bool {
+        let kind = self.link_types.by_id(link_type);
+        kind.is_some_and(|kind| kind.name.eq_ignore_ascii_case("blocks"))
+    }
+
+    pub(crate) fn is_released(&self, version: &str) -> bool {
+        let version = self.versions.by_id(version);
+        version.is_some_and(|version| version.json["released"] == true)
+    }
+
     /// The start and release date of a version.
     pub(crate) fn version_dates(&self, id: &str) -> (Option<NaiveDate>, Option<NaiveDate>) {
         let version = self.versions.by_id(id);

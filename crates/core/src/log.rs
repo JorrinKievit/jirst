@@ -4,7 +4,7 @@
 mod fetch;
 mod past;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{collections::HashMap, fmt, panic::resume_unwind, sync::Arc};
 
@@ -25,6 +25,7 @@ use crate::{
 
 pub(crate) use fetch::Histories;
 pub use past::Past;
+pub(crate) use past::ids_in;
 
 pub(crate) const STATUS: &str = "status";
 pub(crate) const SPENT: &str = "timespent";

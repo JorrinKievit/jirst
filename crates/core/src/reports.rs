@@ -3,11 +3,17 @@
 pub mod control;
 pub mod count;
 pub mod cycle;
+pub mod epic;
 pub mod flow;
+pub mod forecast;
+pub mod insights;
 #[cfg(test)]
 mod made;
 pub mod over_time;
+pub mod sprint;
 pub mod time;
+pub mod velocity;
+mod work;
 
 pub use crate::board::{items_of, narrow};
 
@@ -33,6 +39,27 @@ pub enum Measure {
     Number(String),
     OriginalTime,
     TimeLeft,
+}
+
+impl Measure {
+    /// What tells how far work is. Finished work has no time left, so then it is the original
+    /// estimate.
+    fn of_progress(&self) -> &Measure {
+        match self {
+            Measure::TimeLeft => &Measure::OriginalTime,
+            by => by,
+        }
+    }
+
+    /// `None` when it counts work items.
+    fn logged(&self) -> Option<Logged> {
+        Some(match self {
+            Measure::Items => return None,
+            Measure::Number(field) => Logged::Estimate(field.clone()),
+            Measure::OriginalTime => Logged::OriginalTime,
+            Measure::TimeLeft => Logged::TimeLeft,
+        })
+    }
 }
 
 /// What a report about this board can count, with what the screen calls it. The one that the

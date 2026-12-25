@@ -216,6 +216,12 @@ impl Past {
         self.items.get(&item).into_iter().flat_map(|it| &it.entries)
     }
 
+    /// Whether it is known what this field was before the last update.
+    pub(crate) fn knows(&self, item: u64, field: &Logged) -> bool {
+        let one = self.items.get(&item);
+        one.is_some_and(|one| one.at(field, one.created).is_some())
+    }
+
     pub fn created(&self, item: u64) -> Option<DateTime<Utc>> {
         Some(self.items.get(&item)?.created)
     }
@@ -235,7 +241,7 @@ impl Past {
 }
 
 /// The ids in a list such as `21, 22`.
-fn ids_in(list: Option<&str>) -> impl Iterator<Item = &str> {
+pub(crate) fn ids_in(list: Option<&str>) -> impl Iterator<Item = &str> {
     let all = list.unwrap_or_default().split(',').map(str::trim);
     all.filter(|id| !id.is_empty())
 }

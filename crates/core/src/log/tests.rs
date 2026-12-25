@@ -65,8 +65,8 @@ pub(super) fn add_lists(store: &mut Store) {
     store.replace_references(RefKind::WorkType, &kinds).unwrap();
 }
 
-struct Site {
-    store: Store,
+pub(crate) struct Site {
+    pub store: Store,
     _dir: TempDir,
 }
 
@@ -154,7 +154,7 @@ impl Site {
 }
 
 /// BRPA-1 to BRPA-8 of the test site, with sprint 21.
-fn brpa() -> Site {
+pub(crate) fn brpa() -> Site {
     let json: Value = serde_json::from_str(include_str!("brpa.json")).unwrap();
     let items = json["items"]
         .as_array()
