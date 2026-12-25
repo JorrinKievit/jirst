@@ -15,6 +15,7 @@ use jirst_core::{
     facts::Index,
     jql::{self, Names},
     model::{Account, Credentials, RefKind, Token},
+    query::{Basic, FieldFilter, Test},
     site::SiteUrl,
     store::{DbKey, Store},
     sync::{SyncError, Syncer},
@@ -190,6 +191,7 @@ fn queries(store: &Store, index: &Index, me: &Account) -> Result<Vec<Query>, Box
             let ours = true;
             all.push(Query { title, jql, ours });
         }
+        all.extend(choices(&all, store, index, me)?);
     }
     let mut add = |title: String, jql: &str| {
         let (jql, ours) = (jql.to_string(), false);
@@ -210,6 +212,74 @@ fn queries(store: &Store, index: &Index, me: &Account) -> Result<Vec<Query>, Box
         }
     }
     Ok(all)
+}
+
+/// What Basic writes for choices of every kind, and for some of the queries before.
+fn choices(
+    all: &[Query],
+    store: &Store,
+    index: &Index,
+    me: &Account,
+) -> Result<Vec<Query>, Box<dyn Error>> {
+    let names = Names::load(store, &me.account_id)?;
+    let mut found: Vec<Basic> = Vec::new();
+    for query in all {
+        let basic = jql::parse(&query.jql).ok();
+        let basic = basic.and_then(|query| Basic::of(&query, &names, index));
+        found.extend(basic.filter(|basic| !found.contains(basic)));
+    }
+    // A few of each kind of field.
+    let mut seen: Vec<String> = Vec::new();
+    found.retain(|basic| {
+        let field = basic.fields.first().map(|it| it.field.clone());
+        let field = field.unwrap_or_default();
+        let count = seen.iter().filter(|it| **it == field).count();
+        seen.push(field);
+        count < 3
+    });
+    let day = |text: &str| text.parse().ok();
+    for field in [
+        "created",
+        "duedate",
+        "customfield_10049",
+        "customfield_10050",
+    ] {
+        for (amount, unit) in [(7, 'd'), (2, 'w'), (1, 'M'), (1, 'y')] {
+            found.push(one(field, Test::Last { amount, unit }));
+            found.push(one(field, Test::Next { amount, unit }));
+        }
+        let (from, to) = (day("2026-12-24"), day("2026-12-24"));
+        found.push(one(field, Test::Dates { from, to }));
+    }
+    for words in [
+        "quotes",
+        "a (b) [c]",
+        "\"faster quotes\" quo*",
+        "5\" pipe",
+        "follow-up",
+    ] {
+        found.push(one("summary", Test::Contains(words.into())));
+    }
+    let query = |basic: &Basic| {
+        let jql = jql::write(&basic.to_query());
+        let words =
+            matches!(basic.fields.first(), Some(it) if matches!(it.test, Test::Contains(_)));
+        Query {
+            title: format!("basic: {jql}"),
+            jql,
+            // Only Jira looks for words.
+            ours: !words,
+        }
+    };
+    Ok(found.iter().map(query).collect())
+}
+
+fn one(field: &str, test: Test) -> Basic {
+    let field = field.into();
+    Basic {
+        fields: vec![FieldFilter { field, test }],
+        ..Basic::default()
+    }
 }
 
 /// Per query the work items that differ, or `None` if we can't answer it.

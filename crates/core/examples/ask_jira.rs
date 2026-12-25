@@ -16,7 +16,7 @@ use std::{
 use jirst_core::{
     api::{ApiError, Client},
     ask::{FieldKind, Questions},
-    model::{Credentials, Token},
+    model::{Credentials, RefKind, Token},
     site::SiteUrl,
     store::{DbKey, Store},
     sync::{SyncEvent, SyncHandle, Syncer, choose_spaces},
@@ -101,6 +101,41 @@ fn ask(sync: &SyncHandle, app: &Store, with_picture: &str, with_form: &str) -> R
     let all = timed("query", || ask.query("project in (BTHR, BFOA)", 150))?;
     println!("  {} work items", all.len());
     let _ = timed("a query that is wrong", || ask.query("nonsense =", 10));
+
+    let (ids, next) = timed("a page of a query", || {
+        ask.query_page("created is not EMPTY ORDER BY votes", None)
+    })?;
+    println!("  {} work items, more: {}", ids.len(), next.is_some());
+    for (jql, right) in [
+        ("status = Done", true),
+        ("nonsense = 1", false),
+        ("status =", false),
+        // As Basic writes special characters.
+        (r#"text ~ "a \\(b\\) \\[c\\] 5\\\" d\\:e""#, true),
+    ] {
+        let wrong = timed("check", || ask.check(jql))?;
+        println!("  as expected: {}", wrong.is_empty() == right);
+    }
+    for (field, typed, predicate) in [
+        ("status", "do", None),
+        ("status", "j", Some("by")),
+        ("cf[10048]", "", None),
+        ("labels", "zzzz", None),
+    ] {
+        let all = timed("suggestions", || ask.suggestions(field, typed, predicate))?;
+        let tags = all.iter().any(|it| it.text.contains("<b>"));
+        println!("  {field} {typed:?}: {}, with tags: {tags}", all.len());
+    }
+    let mine = timed("my columns", || ask.columns(None))?;
+    println!("  {}", mine.fields.len());
+    for filter in app.references(RefKind::Filter)?.iter().take(2) {
+        let columns = timed("columns of a filter", || ask.columns(Some(&filter.id)))?;
+        println!("  {} from {:?}", columns.fields.len(), columns.from);
+    }
+    println!(
+        "words of JQL here: {}",
+        app.jql_words()? != Default::default()
+    );
 
     let pictures = timed("pictures", || ask.pictures(pictured, None))?;
     println!("  {} of them", pictures.len());

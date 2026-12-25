@@ -6,11 +6,16 @@
 mod bind;
 mod dates;
 mod eval;
-mod parse;
+pub(crate) mod parse;
+pub(crate) mod pieces;
+mod write;
 
+pub(crate) use bind::{Entry, Kind, category, flat, text};
 pub use bind::{Names, NotLocal, WorkType};
 pub use eval::Bound;
 pub use parse::parse;
+pub use pieces::{Piece, PieceKind, pieces};
+pub use write::{quote, write};
 
 /// Jirst can't read this query. Jira may still be able to.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -26,12 +31,14 @@ pub struct JqlError {
 const DEEPEST: usize = 100;
 
 /// A query as written. Names aren't looked up yet.
+#[derive(Clone, PartialEq)]
 pub struct Query {
     /// `None` finds everything.
     pub clause: Option<Clause>,
     pub order: Vec<Order>,
 }
 
+#[derive(Clone, PartialEq)]
 pub enum Clause {
     And(Vec<Clause>),
     Or(Vec<Clause>),
@@ -41,10 +48,17 @@ pub enum Clause {
         op: Op,
         value: Value,
     },
-    /// `was` or `changed`. Only Jira has the history, so the rest of it isn't kept.
+    /// `was` or `changed`, such as `status was not in (a, b) by c`. Only Jira has the history.
     History {
         field: String,
         word: &'static str,
+        not: bool,
+        /// With `in`.
+        list: bool,
+        /// `None` for `changed`.
+        value: Option<Value>,
+        /// Such as `after` with a date.
+        more: Vec<(&'static str, Value)>,
     },
 }
 
@@ -64,6 +78,7 @@ pub enum Op {
     IsNot,
 }
 
+#[derive(Clone, PartialEq)]
 pub enum Value {
     /// Without quotes. A number in quotes can mean something else.
     Word(String),
@@ -76,7 +91,7 @@ pub enum Value {
     },
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Order {
     pub field: String,
     /// `None` leaves the direction to the field.
@@ -84,7 +99,7 @@ pub struct Order {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeSet;
 
     use chrono::{DateTime, Utc};
@@ -98,24 +113,24 @@ mod tests {
         store::{DbKey, Store, TIME_ZONE, WEEK_START},
     };
 
-    const ME: &str = "70121:kim";
+    pub(crate) const ME: &str = "70121:kim";
 
     /// What Jira answered on the test site, about made-up work items. The person is made up too.
-    struct Site {
-        json: Json,
-        now: DateTime<Utc>,
-        store: Store,
-        index: Index,
-        names: Names,
+    pub(crate) struct Site {
+        pub json: Json,
+        pub now: DateTime<Utc>,
+        pub store: Store,
+        pub index: Index,
+        pub names: Names,
         _dir: TempDir,
     }
 
     impl Site {
-        fn new() -> Site {
+        pub fn new() -> Site {
             Site::with(|_| {})
         }
 
-        fn with(change: impl FnOnce(&mut Json)) -> Site {
+        pub fn with(change: impl FnOnce(&mut Json)) -> Site {
             let mut json: Json = serde_json::from_str(include_str!("jql/answers.json")).unwrap();
             change(&mut json);
             let dir = tempfile::tempdir().unwrap();
@@ -130,8 +145,10 @@ mod tests {
                 ("filter", RefKind::Filter),
                 ("version", RefKind::Version),
                 ("component", RefKind::Component),
+                ("sprint", RefKind::Sprint),
+                ("board", RefKind::Board),
             ] {
-                let all = json["references"][name].as_array().unwrap().iter();
+                let all = json["references"][name].as_array().into_iter().flatten();
                 let all = all.map(|it| Reference {
                     kind,
                     id: it["id"].as_str().unwrap().into(),
@@ -165,12 +182,12 @@ mod tests {
             }
         }
 
-        fn reload(&mut self) {
+        pub fn reload(&mut self) {
             self.index = Index::load(&self.store).unwrap();
             self.names = Names::load(&self.store, ME).unwrap();
         }
 
-        fn bind(&self, jql: &str) -> Result<Bound, NotLocal> {
+        pub fn bind(&self, jql: &str) -> Result<Bound, NotLocal> {
             let jql = jql.replace("$ME", ME).replace("$NAME", "Kim Sample");
             let query = parse(&jql).unwrap_or_else(|error| panic!("{jql}: {error}"));
             query.bind(&self.names, &self.index, self.now)
@@ -184,7 +201,7 @@ mod tests {
             found
         }
 
-        fn keys(&self, jql: &str) -> BTreeSet<String> {
+        pub fn keys(&self, jql: &str) -> BTreeSet<String> {
             self.found(jql)
                 .iter()
                 .map(|it| it.key.to_string())
@@ -199,7 +216,7 @@ mod tests {
             }
         }
 
-        fn list(&self, name: &str) -> Vec<(String, Vec<String>)> {
+        pub fn list(&self, name: &str) -> Vec<(String, Vec<String>)> {
             serde_json::from_value(self.json[name].clone()).unwrap()
         }
     }
@@ -209,7 +226,7 @@ mod tests {
     }
 
     /// Changes the work item with this key.
-    fn edit(json: &mut Json, key: &str, change: impl FnOnce(&mut Json)) {
+    pub(crate) fn edit(json: &mut Json, key: &str, change: impl FnOnce(&mut Json)) {
         let mut items = json["items"].as_array_mut().unwrap().iter_mut();
         change(&mut items.find(|it| it["key"] == key).unwrap()["fields"]);
     }

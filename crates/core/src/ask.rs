@@ -11,7 +11,7 @@ use std::{
 };
 
 use chrono::Utc;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     api::{ApiError, BATCH, Client, list, text, work_item_id},
@@ -19,6 +19,7 @@ use crate::{
     edits::{Person, Transition},
     facts::Named,
     model::Account,
+    query::{Columns, ColumnsFrom, Suggestion, SuggestionKind, suggest::without_tags},
     sync::{IDS_PAGE, RETRY_PART, SyncError, Syncer, or_stop},
 };
 
@@ -41,6 +42,27 @@ pub trait Questions: Send + Sync {
     fn mentionable(&self, key: &str, text: &str) -> Result<Vec<Person>, ApiError>;
     /// The first work items that a query finds.
     fn query(&self, jql: &str, max: u32) -> Result<Vec<u64>, ApiError>;
+    /// Up to 5,000 work items that a query finds, in its order, and where the next page starts.
+    /// `after` is what the page before it gave for that. Use [`ask_jira`](crate::query::ask_jira)
+    /// for all of them.
+    fn query_page(
+        &self,
+        jql: &str,
+        after: Option<&str>,
+    ) -> Result<(Vec<u64>, Option<String>), ApiError>;
+    /// What Jira says is wrong with a query, in the language of the account. Nothing when it
+    /// can answer it.
+    fn check(&self, jql: &str) -> Result<Vec<String>, ApiError>;
+    /// Values of a field that fit what was typed, as [`Asked::ask`](crate::query::Asked) gives
+    /// them.
+    fn suggestions(
+        &self,
+        field: &str,
+        typed: &str,
+        predicate: Option<&str>,
+    ) -> Result<Vec<Suggestion>, ApiError>;
+    /// The columns of a filter, or those of the account when it has none.
+    fn columns(&self, filter: Option<&str>) -> Result<Columns, ApiError>;
     /// The work item with this key, or that had it before it moved.
     fn find_key(&self, key: &str) -> Result<Option<u64>, ApiError>;
     /// Ids of the attachments in the description or in a comment, in order. Jira leaves out
@@ -187,6 +209,28 @@ impl Ask {
         answer
     }
 
+    /// One page of a query, and where the next one starts.
+    fn page(
+        &self,
+        client: &Client,
+        jql: &str,
+        max: u32,
+        after: Option<&str>,
+    ) -> Result<(Vec<u64>, Option<String>), ApiError> {
+        let mut next = None;
+        let page = client.search(jql, "id", max, after);
+        // Also for a later page, because the token can stop working halfway.
+        let ids = self.sure(page.and_then(|page| {
+            next = page.next;
+            page.items.iter().map(work_item_id).collect()
+        }))?;
+        if next.is_none() && !ids.is_empty() {
+            // With a dead token, a public space still gives some. Then these aren't all.
+            self.sure::<()>(Ok(Vec::new()))?;
+        }
+        Ok((ids, next))
+    }
+
     fn people(&self, path: &str, key: &str, text: &str) -> Result<Vec<Value>, ApiError> {
         let query = [("issueKey", key), ("query", text), ("maxResults", PEOPLE)];
         let answer = self.client()?.get(path, &query);
@@ -239,19 +283,88 @@ impl Questions for Ask {
         let mut ids = Vec::new();
         let mut next = None;
         while ids.len() < wanted {
-            let page = client.search(jql, "id", max.min(IDS_PAGE), next.as_deref());
-            let found = page.and_then(|page| {
-                next = page.next;
-                page.items.iter().map(work_item_id).collect()
-            });
-            // Also for a later page, because the token can stop working halfway.
-            ids.extend(self.sure(found)?);
+            let size = max.min(IDS_PAGE);
+            let (page, more) = self.page(client, jql, size, next.as_deref())?;
+            ids.extend(page);
+            next = more;
             if next.is_none() {
                 break;
             }
         }
         ids.truncate(wanted);
         Ok(ids)
+    }
+
+    fn query_page(
+        &self,
+        jql: &str,
+        after: Option<&str>,
+    ) -> Result<(Vec<u64>, Option<String>), ApiError> {
+        self.page(self.client()?, jql, IDS_PAGE, after)
+    }
+
+    fn check(&self, jql: &str) -> Result<Vec<String>, ApiError> {
+        let path = "/rest/api/3/jql/parse?validation=warn";
+        let answer = self.client()?.post(path, &json!({"queries": [jql]}))?;
+        let query = &answer["queries"][0];
+        if !query.is_object() {
+            return Err(ApiError::Unexpected("no parsed query".into()));
+        }
+        let errors = query["errors"].as_array().into_iter().flatten();
+        let errors: Vec<String> = errors.filter_map(Value::as_str).map(String::from).collect();
+        // With a dead token, Jira doesn't know the fields either.
+        if !errors.is_empty() {
+            self.sure::<()>(Ok(Vec::new()))?;
+        }
+        Ok(errors)
+    }
+
+    fn suggestions(
+        &self,
+        field: &str,
+        typed: &str,
+        predicate: Option<&str>,
+    ) -> Result<Vec<Suggestion>, ApiError> {
+        let mut query = vec![("fieldName", field), ("fieldValue", typed)];
+        if let Some(predicate) = predicate {
+            query.extend([("predicateName", predicate), ("predicateValue", typed)]);
+        }
+        let path = "/rest/api/3/jql/autocompletedata/suggestions";
+        let answer = self.client()?.get(path, &query);
+        let all = self.sure(answer.and_then(|mut answer| list(&mut answer, "results")))?;
+        let suggestion = |it: &Value| {
+            let insert = it["value"].as_str()?;
+            Some(Suggestion {
+                text: without_tags(it["displayName"].as_str().unwrap_or(insert)),
+                insert: insert.into(),
+                kind: SuggestionKind::Value,
+            })
+        };
+        Ok(all.iter().filter_map(suggestion).collect())
+    }
+
+    fn columns(&self, filter: Option<&str>) -> Result<Columns, ApiError> {
+        let read = |path: &str| {
+            let answer = self.client()?.get(path, &[]);
+            let fields = answer.and_then(|answer| {
+                let all = answer.as_array().map(|all| all.iter());
+                let all =
+                    all.and_then(|all| all.map(|it| Some(it["value"].as_str()?.into())).collect());
+                all.ok_or_else(|| ApiError::Unexpected("no columns".into()))
+            });
+            self.sure::<String>(fields)
+        };
+        if let Some(id) = filter {
+            match read(&format!("/rest/api/3/filter/{id}/columns")) {
+                Err(ApiError::NotFound) => {}
+                fields => {
+                    let from = ColumnsFrom::Filter(id.into());
+                    return fields.map(|fields| Columns { fields, from });
+                }
+            }
+        }
+        let from = ColumnsFrom::Mine;
+        read("/rest/api/3/user/columns").map(|fields| Columns { fields, from })
     }
 
     fn find_key(&self, key: &str) -> Result<Option<u64>, ApiError> {

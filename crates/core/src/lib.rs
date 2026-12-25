@@ -11,6 +11,7 @@ pub mod facts;
 pub mod files;
 pub mod jql;
 pub mod model;
+pub mod query;
 pub mod rank;
 pub mod search;
 pub mod session;

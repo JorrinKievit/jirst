@@ -9,6 +9,8 @@ use super::*;
 use crate::{
     edits::{Change, StatusRef},
     fake_jira::{ACCOUNT_ID, FakeJira, item},
+    jql,
+    query::{AnsweredBy, Results, ask_jira},
     store::{DbKey, Store},
     sync::{Command, SyncEvent, SyncHandle},
 };
@@ -526,7 +528,8 @@ fn query_reads_pages() {
     let ask = ask(&fake);
     let everything = crate::sync::EVERYTHING;
     assert_eq!(ask.query(everything, 7000).unwrap().len(), 6000);
-    assert_eq!(fake.requests().len(), 2);
+    // Two pages, and who we are.
+    assert_eq!(fake.requests().len(), 3);
     assert_eq!(ask.query(everything, 5500).unwrap().len(), 5500);
     // The token stops working between two pages.
     fake.before_page(2, |fake| fake.answer_as_anonymous(true));
@@ -684,6 +687,111 @@ fn pictures_in_order() {
     let requests = fake.requests();
     assert!(requests[0].ends_with("expand=renderedFields fields=description"));
     assert!(requests[1].ends_with("comment/5 expand=renderedBody"));
+}
+
+#[test]
+fn pages_from_jira() {
+    let fake = FakeJira::start();
+    // Jira's order isn't the one of the ids.
+    let all: Vec<u64> = (1..=12_000).map(|id| id * 7 % 12_001).collect();
+    let items = all.iter().map(|id| item(*id, TimeDelta::zero()));
+    fake.set_items(items.collect());
+    let ask = ask(&fake);
+    let query = jql::parse("created >= -1w ORDER BY created ASC").unwrap();
+    let now = Utc::now();
+    let run = |each: &mut dyn FnMut(&Results) -> bool| {
+        ask_jira(&ask, &query, "votes", |id| id > 10, now, each)
+    };
+
+    let mut pages = Vec::new();
+    let results = run(&mut |results| {
+        pages.push(results.ids.len());
+        true
+    });
+    let results = results.unwrap();
+    assert_eq!(pages, [5_000, 10_000, 12_000]);
+    assert!(results.ids == all && results.complete && results.missing == 10);
+    let part = "votes".into();
+    assert!(results.by == AnsweredBy::Jira { part, at: now });
+
+    // Someone stops it after the second page.
+    let two = run(&mut |results| results.ids.len() < 10_000).unwrap();
+    assert!(two.ids == all[..10_000] && !two.complete && !two.failed);
+
+    // The token stops working, and the last page has only what everyone can see.
+    fake.before_page(3, |fake| fake.answer_as_anonymous(true));
+    let two = run(&mut |_| true).unwrap();
+    assert!(two.ids == all[..10_000] && two.failed);
+    fake.answer_as_anonymous(false);
+
+    // The connection drops after the second page.
+    fake.before_page(3, |fake| fake.fail_next(500, &[]));
+    let two = run(&mut |_| true).unwrap();
+    assert!(two.ids == all[..10_000] && !two.complete);
+
+    fake.fail_next(500, &[]);
+    assert!(run(&mut |_| true).err() == Some(ApiError::Offline));
+    fake.answer_as_anonymous(true);
+    assert!(run(&mut |_| true).err() == Some(ApiError::SignIn));
+}
+
+#[test]
+fn what_is_wrong_with_a_query() {
+    let fake = FakeJira::start();
+    let path = "/rest/api/3/jql/parse";
+    let ask = ask(&fake);
+    let errors = json!({"queries": [{"query": "foo = 1", "errors": ["No field foo"]}]});
+    fake.set_answer(path, 200, errors);
+    assert_eq!(ask.check("foo = 1").unwrap(), ["No field foo"]);
+    fake.set_answer(path, 200, json!({"queries": [{"query": "a = 1"}]}));
+    assert_eq!(ask.check("a = 1").unwrap(), Vec::<String>::new());
+    fake.set_answer(path, 200, json!({}));
+    assert!(matches!(ask.check("a"), Err(ApiError::Unexpected(_))));
+}
+
+#[test]
+fn suggestions_of_jira() {
+    let fake = FakeJira::start();
+    let path = "/rest/api/3/jql/autocompletedata/suggestions";
+    let answer = json!({"results": [
+        {"value": "\"To Do\"", "displayName": "To <b>Do</b>"},
+        {"value": "70121:kim", "displayName": "Kim &lt;kim&gt;"},
+    ]});
+    fake.set_answer(path, 200, answer);
+    let ask = ask(&fake);
+    let all = ask.suggestions("status", "do", None).unwrap();
+    let shown: Vec<_> = all.iter().map(|it| (&*it.text, &*it.insert)).collect();
+    assert_eq!(shown, [("To Do", "\"To Do\""), ("Kim <kim>", "70121:kim")]);
+    ask.suggestions("status", "ki", Some("by")).unwrap();
+    let requests = fake.requests();
+    assert!(requests[0].ends_with("suggestions fieldName=status fieldValue=do"));
+    let by = "fieldName=status fieldValue=ki predicateName=by predicateValue=ki";
+    assert!(requests[1].ends_with(by));
+}
+
+#[test]
+fn columns_of_a_filter_or_mine() {
+    let fake = FakeJira::start();
+    let column = |id: &str| json!({"label": "x", "value": id});
+    let mine = json!([column("issuekey"), column("summary")]);
+    fake.set_answer("/rest/api/3/user/columns", 200, mine);
+    let path = "/rest/api/3/filter/5/columns";
+    fake.set_answer(path, 200, json!([column("customfield_1")]));
+    let ask = ask(&fake);
+    let mine = Columns {
+        fields: vec!["issuekey".into(), "summary".into()],
+        from: ColumnsFrom::Mine,
+    };
+    assert_eq!(ask.columns(None).unwrap(), mine);
+    let own = Columns {
+        fields: vec!["customfield_1".into()],
+        from: ColumnsFrom::Filter("5".into()),
+    };
+    assert_eq!(ask.columns(Some("5")).unwrap(), own);
+    // One without columns of its own.
+    assert_eq!(ask.columns(Some("6")).unwrap(), mine);
+    fake.set_answer(path, 500, json!({}));
+    assert_eq!(ask.columns(Some("5")), Err(ApiError::Offline));
 }
 
 #[test]

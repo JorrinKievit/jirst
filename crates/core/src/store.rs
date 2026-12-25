@@ -20,11 +20,12 @@ use crate::{
     edits::with_edits,
     facts::{self, Fact, Facts},
     model::{RefKind, Reference, WorkItem},
+    query::{AnsweredBy, JqlWords, Results},
     search::save_words,
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 5;
+const LAYOUT: i64 = 6;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -64,6 +65,18 @@ const LAYOUT_5: &str = "
         DELETE FROM words WHERE rowid = old.id;
     END;";
 
+/// Jira's answers to queries, and what was opened in Jirst.
+const LAYOUT_6: &str = "
+    CREATE TABLE query_answer (jql TEXT PRIMARY KEY, ids TEXT NOT NULL, part TEXT NOT NULL,
+        complete INTEGER NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE viewed (kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
+        PRIMARY KEY (kind, id));";
+
+/// How many answers of Jira stay, for when there is no connection.
+const QUERY_ANSWERS: i64 = 50;
+/// How many viewed things stay.
+const VIEWED: i64 = 100;
+
 /// Jira's order of references.
 const IN_ORDER: &str = "position, id";
 
@@ -71,6 +84,8 @@ const IN_ORDER: &str = "position, id";
 pub(crate) const TIME_ZONE: &str = "me.time_zone";
 /// The first day of the week on this site, such as `Mon`.
 pub(crate) const WEEK_START: &str = "me.week_start";
+/// The fields and functions of JQL, as JSON.
+pub(crate) const JQL_WORDS: &str = "jql.words";
 /// The account that is signed in.
 pub(crate) const MY_ID: &str = "me.id";
 pub(crate) const MY_NAME: &str = "me.name";
@@ -143,6 +158,16 @@ impl From<rusqlite::Error> for StoreError {
 /// When a connection last had to wait for another one that was writing.
 static LAST_WAIT: AtomicI64 = AtomicI64::new(0);
 
+/// Something that can be opened in Jirst.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Viewed {
+    Item(u64),
+    /// The others by their id in Jira.
+    Board(String),
+    Space(String),
+    Filter(String),
+}
+
 pub struct Store {
     pub(crate) db: Connection,
 }
@@ -185,6 +210,9 @@ impl Store {
             // Sync adds the words, because that takes a while.
             if found < 5 {
                 change.execute_batch(LAYOUT_5)?;
+            }
+            if found < 6 {
+                change.execute_batch(LAYOUT_6)?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -492,6 +520,111 @@ impl Store {
         let asks = serde_json::json!(asks).to_string();
         self.db.prepare_cached(sql)?.execute([id, &asks])?;
         Ok(())
+    }
+
+    /// What Jira last said about a query.
+    pub fn answer(&self, jql: &str) -> Result<Option<Results>, StoreError> {
+        let sql = "SELECT ids, part, complete, at,
+                       (SELECT count(*) FROM json_each(ids)
+                        WHERE value NOT IN (SELECT id FROM work_item))
+                   FROM query_answer WHERE jql = ?1";
+        let mut query = self.db.prepare_cached(sql)?;
+        let row = query.query_row([jql], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        });
+        let Some((ids, part, complete, at, missing)) = row.optional()? else {
+            return Ok(None);
+        };
+        let at = DateTime::from_timestamp_millis(at).ok_or(StoreError::Damaged)?;
+        Ok(Some(Results {
+            ids: serde_json::from_str(&ids).map_err(|_| StoreError::Damaged)?,
+            by: AnsweredBy::Jira { part, at },
+            missing: missing as usize,
+            complete,
+            failed: false,
+            only_copied_spaces: false,
+        }))
+    }
+
+    /// Keeps an answer of Jira for when there is no connection. One that Jirst gave can be given
+    /// again, so it isn't kept. One that failed halfway doesn't take the place of a complete one.
+    pub fn save_answer(&mut self, jql: &str, results: &Results) -> Result<(), StoreError> {
+        let AnsweredBy::Jira { part, at } = &results.by else {
+            return Ok(());
+        };
+        let change = self.change()?;
+        let ids = serde_json::json!(results.ids).to_string();
+        let sql = "INSERT INTO query_answer (jql, ids, part, complete, at)
+                   VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (jql) DO UPDATE
+                   SET ids = ?2, part = ?3, complete = ?4, at = ?5 WHERE NOT ?6 OR NOT complete";
+        let values = params![
+            jql,
+            ids,
+            part,
+            results.complete,
+            at.timestamp_millis(),
+            results.failed
+        ];
+        change.execute(sql, values)?;
+        let sql = "DELETE FROM query_answer WHERE jql NOT IN
+                   (SELECT jql FROM query_answer ORDER BY at DESC, rowid DESC LIMIT ?1)";
+        change.execute(sql, [QUERY_ANSWERS])?;
+        Ok(change.commit()?)
+    }
+
+    /// The fields and functions of JQL, once sync knows them.
+    pub fn jql_words(&self) -> Result<JqlWords, StoreError> {
+        let words = self.setting(JQL_WORDS)?;
+        let words = words.and_then(|json| serde_json::from_str(&json).ok());
+        Ok(words.unwrap_or_default())
+    }
+
+    /// What was opened in Jirst, the last first, without what is gone from the site.
+    pub fn viewed(&self) -> Result<Vec<(Viewed, DateTime<Utc>)>, StoreError> {
+        let sql = "SELECT kind, id, at FROM viewed
+                   WHERE CASE kind WHEN 'item' THEN id IN (SELECT id FROM work_item)
+                         ELSE (kind, id) IN (SELECT kind, id FROM reference) END
+                   ORDER BY at DESC, rowid DESC";
+        let mut query = self.db.prepare_cached(sql)?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        rows.map(|row| {
+            let (kind, id, at): (String, String, i64) = row?;
+            let what = match &*kind {
+                "item" => Viewed::Item(id.parse().map_err(|_| StoreError::Damaged)?),
+                "board" => Viewed::Board(id),
+                "space" => Viewed::Space(id),
+                "filter" => Viewed::Filter(id),
+                _ => return Err(StoreError::Damaged),
+            };
+            let at = DateTime::from_timestamp_millis(at).ok_or(StoreError::Damaged)?;
+            Ok((what, at))
+        })
+        .collect()
+    }
+
+    /// Remembers that someone opened this.
+    pub fn view(&mut self, what: &Viewed, now: DateTime<Utc>) -> Result<(), StoreError> {
+        let (kind, id) = match what {
+            Viewed::Item(id) => ("item", id.to_string()),
+            Viewed::Board(id) => (RefKind::Board.name(), id.clone()),
+            Viewed::Space(id) => (RefKind::Space.name(), id.clone()),
+            Viewed::Filter(id) => (RefKind::Filter.name(), id.clone()),
+        };
+        let change = self.change()?;
+        let sql = "INSERT OR REPLACE INTO viewed (kind, id, at) VALUES (?1, ?2, ?3)";
+        change.execute(sql, params![kind, id, now.timestamp_millis()])?;
+        let sql = "DELETE FROM viewed WHERE rowid NOT IN
+                   (SELECT rowid FROM viewed ORDER BY at DESC, rowid DESC LIMIT ?1)";
+        change.execute(sql, [VIEWED])?;
+        Ok(change.commit()?)
     }
 
     /// How this person looks at a board. A part that can't be read is as when nobody chose it.
@@ -962,9 +1095,8 @@ mod tests {
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
         // FTS5 has a few tables of its own for `words`.
-        after.retain(|(name, _)| {
-            !["edit", "transitions", "draft"].contains(&&**name) && !name.starts_with("words")
-        });
+        let new = ["edit", "transitions", "draft", "query_answer", "viewed"];
+        after.retain(|(name, _)| !new.contains(&&**name) && !name.starts_with("words"));
         assert_eq!(after, before);
         assert_eq!(store.edits().unwrap(), []);
         let layout = store
@@ -1204,6 +1336,94 @@ mod tests {
             Some(chrono_tz::Europe::Amsterdam)
         );
         assert_eq!(store.week_start().unwrap(), Some(Weekday::Sun));
+    }
+
+    #[test]
+    fn last_answer_offline() {
+        let (_dir, path, key, mut store) = new_store();
+        store.save_work_items(&[item(1, "AB-1", TEN)]).unwrap();
+        let answer = |ids: &[u64], minute: i64| Results {
+            ids: ids.into(),
+            by: AnsweredBy::Jira {
+                part: "membersOf()".into(),
+                at: DateTime::from_timestamp(minute * 60, 0).unwrap(),
+            },
+            missing: ids.len() - 1,
+            complete: minute != 3,
+            failed: false,
+            only_copied_spaces: false,
+        };
+        for minute in 0..=50 {
+            let jql = format!("query {minute}");
+            store.save_answer(&jql, &answer(&[7, 1], minute)).unwrap();
+        }
+        // The same query again takes the place of the old answer.
+        store.save_answer("query 3", &answer(&[1], 3)).unwrap();
+        // The connection dropped halfway, so the older one says more.
+        let half = Results {
+            complete: false,
+            failed: true,
+            ..answer(&[7], 50)
+        };
+        store.save_answer("query 50", &half).unwrap();
+        // Someone wanted no more than this, and it is newer.
+        let first = Results {
+            failed: false,
+            missing: 1,
+            ..half
+        };
+        store.save_answer("query 49", &first).unwrap();
+        let ours = Results {
+            by: AnsweredBy::Jirst,
+            ..answer(&[1], 60)
+        };
+        store.save_answer("ours", &ours).unwrap();
+
+        let store = Store::open(&path, &key).unwrap();
+        assert!(store.answer("query 0").unwrap().is_none());
+        assert!(store.answer("query 1").unwrap() == Some(answer(&[7, 1], 1)));
+        assert!(store.answer("query 3").unwrap() == Some(answer(&[1], 3)));
+        assert!(store.answer("query 50").unwrap() == Some(answer(&[7, 1], 50)));
+        assert!(store.answer("query 49").unwrap() == Some(first));
+        assert!(store.answer("ours").unwrap().is_none());
+    }
+
+    #[test]
+    fn viewed() {
+        let (_dir, _path, _key, mut store) = new_store();
+        let at = |second| DateTime::from_timestamp(second, 0).unwrap();
+        let all: Vec<_> = (1..=100)
+            .map(|id| item(id, &format!("AB-{id}"), TEN))
+            .collect();
+        store.save_work_items(&all).unwrap();
+        for kind in [RefKind::Board, RefKind::Space, RefKind::Filter] {
+            let one = reference(kind, "1", "x", json!({}));
+            store.replace_references(kind, &[one]).unwrap();
+        }
+        let others = [
+            Viewed::Board("1".into()),
+            Viewed::Space("1".into()),
+            Viewed::Filter("1".into()),
+        ];
+        for id in 1..=100 {
+            store.view(&Viewed::Item(id), at(id as i64)).unwrap();
+        }
+        for (second, what) in (101..).zip(&others) {
+            store.view(what, at(second)).unwrap();
+        }
+        // Once each, at the last time.
+        store.view(&Viewed::Item(50), at(200)).unwrap();
+        let viewed = store.viewed().unwrap();
+        assert_eq!(viewed.len(), 100);
+        assert_eq!(viewed[0], (Viewed::Item(50), at(200)));
+        assert_eq!(viewed[1], (others[2].clone(), at(103)));
+        assert_eq!(viewed[99], (Viewed::Item(4), at(4)));
+
+        store.remove_work_items(&[50]).unwrap();
+        store.replace_references(RefKind::Filter, &[]).unwrap();
+        let viewed = store.viewed().unwrap();
+        assert_eq!(viewed.len(), 98);
+        assert_eq!(viewed[0].0, others[1]);
     }
 
     #[test]

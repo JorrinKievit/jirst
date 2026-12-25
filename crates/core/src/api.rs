@@ -22,6 +22,7 @@ use ureq::{
 
 use crate::edits::Transition;
 use crate::model::{Account, Credentials, RefKind, Reference, WorkItem};
+use crate::query::JqlWords;
 
 /// How long to wait when Jira says to slow down without saying how long.
 const DEFAULT_WAIT: Duration = Duration::from_secs(30);
@@ -312,6 +313,12 @@ impl Client {
     pub fn sprint(&self, id: &str) -> Result<Reference, ApiError> {
         let json = self.get(&format!("/rest/agile/1.0/sprint/{id}"), &[])?;
         reference(RefKind::Sprint, json)
+    }
+
+    /// The fields and functions of JQL on this site.
+    pub(crate) fn jql_words(&self) -> Result<JqlWords, ApiError> {
+        let answer = self.get("/rest/api/3/jql/autocompletedata", &[])?;
+        JqlWords::of(&answer).ok_or_else(|| ApiError::Unexpected("no words of JQL".into()))
     }
 
     /// The kind, filter, columns and limits of a board.

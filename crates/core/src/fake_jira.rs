@@ -512,6 +512,7 @@ fn is_write(method: &Method, path: &str) -> bool {
         "/bulkfetch",
         "/approximate-count",
         "/match",
+        "/parse",
         "/comment/list",
     ];
     *method != Method::Get && !asks.iter().any(|end| path.ends_with(end))

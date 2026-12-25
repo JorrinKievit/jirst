@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use chrono::{DateTime, Utc, Weekday};
+use chrono::{DateTime, NaiveDate, Utc, Weekday};
 use chrono_tz::Tz;
 use serde_json::Value as Json;
 
@@ -37,6 +37,7 @@ pub struct Names {
     components: List,
     sprints: List,
     filters: List,
+    boards: List,
     account_id: Arc<str>,
     zone: Option<Tz>,
     week_start: Option<Weekday>,
@@ -160,6 +161,7 @@ impl Names {
             components: list(RefKind::Component)?,
             sprints: list(RefKind::Sprint)?,
             filters: list(RefKind::Filter)?,
+            boards: list(RefKind::Board)?,
             account_id: account_id.into(),
             zone: store.time_zone()?,
             week_start: store.week_start()?,
@@ -260,8 +262,175 @@ impl Names {
             };
             return Some((name.into(), kind));
         };
-        let custom = field.json["schema"]["custom"].as_str();
-        let kind = match (&*field.id, custom) {
+        Some((field.id.clone(), Kind::of(&field.id, &field.json)?))
+    }
+
+    /// The id of the only field with this name, also of a field that Jirst can't compare.
+    pub(crate) fn field_id(&self, name: &str) -> Option<(&str, Option<Kind>)> {
+        let name = name.to_lowercase();
+        let mut found = self.fields.all.iter().filter(|it| it.names.contains(&name));
+        let field = found.next().filter(|_| found.next().is_none())?;
+        Some((&field.id, Kind::of(&field.id, &field.json)))
+    }
+
+    /// Everything of this kind that has a list on this site, in Jira's order.
+    pub(crate) fn entries(&self, kind: Kind) -> Vec<Entry<'_>> {
+        let list = match kind {
+            Kind::Status => &self.statuses,
+            Kind::WorkType => &self.work_types,
+            Kind::Priority => &self.priorities,
+            Kind::Space => &self.spaces,
+            Kind::Version { .. } => &self.versions,
+            Kind::Component => &self.components,
+            Kind::Sprint => &self.sprints,
+            Kind::Filter => &self.filters,
+            Kind::Category => return self.categories(),
+            _ => return Vec::new(),
+        };
+        let mut all = Vec::with_capacity(list.all.len());
+        for it in &list.all {
+            all.push(Entry {
+                id: &it.id,
+                jql_name: &it.name,
+                name: &it.shown,
+                space: self.space_of(kind, it),
+            });
+        }
+        all
+    }
+
+    fn categories(&self) -> Vec<Entry<'_>> {
+        let all = [("2", "new", "To Do"), ("4", "indeterminate", "In Progress")];
+        let all = all.into_iter().chain([("3", "done", "Done")]);
+        let entry = |(id, key, jql_name)| {
+            let mut all = self
+                .statuses
+                .all
+                .iter()
+                .map(|it| &it.json["statusCategory"]);
+            let name = all.find(|it| it["key"] == key);
+            let name = name.and_then(|it| it["name"].as_str());
+            Entry {
+                id,
+                jql_name,
+                name: name.unwrap_or(jql_name),
+                space: None,
+            }
+        };
+        all.map(entry).collect()
+    }
+
+    /// The key of the space that something belongs to.
+    fn space_of<'n>(&'n self, kind: Kind, it: &'n Thing) -> Option<&'n str> {
+        if kind == Kind::Space {
+            return it.json["key"].as_str();
+        }
+        if kind == Kind::Sprint {
+            let board = self.boards.by_id(&id_in(&it.json["boardId"])?)?;
+            return board.json["location"]["projectKey"].as_str();
+        }
+        let id = id_in(&it.json["projectId"]).or(id_in(&it.json["scope"]["project"]["id"]))?;
+        self.spaces.by_id(&id)?.json["key"].as_str()
+    }
+
+    /// The id of the category that a status is in, as in [`Names::entries`].
+    pub(crate) fn category_of(&self, status: &str) -> Option<&'static str> {
+        category(self.statuses.by_id(status)?.json["statusCategory"]["key"].as_str()?)
+    }
+
+    /// The ids that a value in a query stands for. `None` when only Jira can tell.
+    pub(crate) fn ids(
+        &self,
+        index: &Index,
+        field: &str,
+        kind: Kind,
+        value: &Value,
+    ) -> Option<Vec<Arc<str>>> {
+        self.binder(index, Utc::now()).ids(field, kind, value)
+    }
+
+    /// The moment that a value in a query stands for, and the day it is on.
+    pub(crate) fn moment(
+        &self,
+        value: &Value,
+        now: DateTime<Utc>,
+    ) -> Option<(DateTime<Utc>, NaiveDate)> {
+        let clock = Clock {
+            now,
+            zone: self.zone(),
+            week_start: self.week_start,
+        };
+        let at = match value {
+            Value::Function { name, args } => clock.function(name, args)?,
+            value => clock.written(text(value)?)?.at,
+        };
+        Some((at, clock.day(at)))
+    }
+
+    /// The time zone in which Jira reads dates. UTC while it isn't known.
+    pub(crate) fn zone(&self) -> Tz {
+        self.zone.unwrap_or(Tz::UTC)
+    }
+
+    pub(crate) fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
+    fn clock(&self, now: DateTime<Utc>) -> Option<Clock> {
+        Some(Clock {
+            now,
+            zone: self.zone?,
+            week_start: self.week_start,
+        })
+    }
+
+    fn binder<'a>(&'a self, index: &'a Index, now: DateTime<Utc>) -> Binder<'a> {
+        Binder {
+            names: self,
+            index,
+            clock: self.clock(now),
+            depth: 0,
+            open_filters: Vec::new(),
+            filters: 0,
+            lent: Vec::new(),
+        }
+    }
+}
+
+/// Something that a query can name.
+pub(crate) struct Entry<'a> {
+    pub id: &'a str,
+    /// What JQL calls it.
+    pub jql_name: &'a str,
+    /// What the screen calls it.
+    pub name: &'a str,
+    /// The key of the only space that has it, or of the space itself.
+    pub space: Option<&'a str>,
+}
+
+/// Jira gives some ids as a number.
+fn id_in(value: &Json) -> Option<String> {
+    match value {
+        Json::String(id) => Some(id.clone()),
+        Json::Number(id) => Some(id.to_string()),
+        _ => None,
+    }
+}
+
+/// The id of a status category by its id, key or name.
+pub(crate) fn category(text: &str) -> Option<&'static str> {
+    Some(match &*text.to_lowercase() {
+        "2" | "new" | "to do" => "2",
+        "4" | "indeterminate" | "in progress" => "4",
+        "3" | "done" => "3",
+        _ => return None,
+    })
+}
+
+impl Kind {
+    /// How to compare a field. `None` when Jirst can't.
+    pub(crate) fn of(id: &str, json: &Json) -> Option<Kind> {
+        Some(match (id, json["schema"]["custom"].as_str()) {
             ("status", _) => Kind::Status,
             ("statusCategory", _) => Kind::Category,
             ("issuetype", _) => Kind::WorkType,
@@ -279,8 +448,7 @@ impl Names {
             ("summary", _) => Kind::Summary,
             (_, Some(custom)) => custom_kind(custom)?,
             _ => return None,
-        };
-        Some((field.id.clone(), kind))
+        })
     }
 }
 
@@ -305,7 +473,7 @@ fn custom_kind(custom: &str) -> Option<Kind> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Status,
     Category,
     WorkType,
@@ -341,20 +509,7 @@ impl Query {
         index: &Index,
         now: DateTime<Utc>,
     ) -> Result<Bound, NotLocal> {
-        let clock = names.zone.map(|zone| Clock {
-            now,
-            zone,
-            week_start: names.week_start,
-        });
-        let mut binder = Binder {
-            names,
-            index,
-            clock,
-            depth: 0,
-            open_filters: Vec::new(),
-            filters: 0,
-            lent: Vec::new(),
-        };
+        let mut binder = names.binder(index, now);
         let condition = match &self.clause {
             Some(clause) => binder.clause(clause, false)?,
             None => Condition::All(Vec::new()),
@@ -401,7 +556,7 @@ fn part(value: &Value) -> String {
 }
 
 /// The values of a term, without lists in lists.
-fn flat<'v>(value: &'v Value, all: &mut Vec<&'v Value>) {
+pub(crate) fn flat<'v>(value: &'v Value, all: &mut Vec<&'v Value>) {
     match value {
         Value::List(list) => list.iter().for_each(|value| flat(value, all)),
         value => all.push(value),
@@ -660,15 +815,9 @@ impl<'a> Binder<'a> {
         match kind {
             Kind::Status => ids(self.known(&names.statuses, field)?.find(text)?),
             Kind::Category => {
-                let lower = text.to_lowercase();
-                let key = match &*lower {
-                    "2" | "new" | "to do" => "new",
-                    "4" | "indeterminate" | "in progress" => "indeterminate",
-                    "3" | "done" => "done",
-                    _ => return None,
-                };
+                let wanted = category(text)?;
                 let list = self.known(&names.statuses, "status")?;
-                which(list, &|it| it.json["statusCategory"]["key"] == key)
+                which(list, &|it| names.category_of(&it.id) == Some(wanted))
             }
             Kind::WorkType => ids(self.known(&names.work_types, field)?.find(text)?),
             Kind::Level => self.types_at(Comparison::Equal, value).map(Vec::from_iter),
@@ -984,7 +1133,7 @@ fn work_type(it: &Thing) -> WorkType<'_> {
     }
 }
 
-fn text(value: &Value) -> Option<&str> {
+pub(crate) fn text(value: &Value) -> Option<&str> {
     match value {
         Value::Word(text) | Value::Quoted(text) => Some(text),
         _ => None,

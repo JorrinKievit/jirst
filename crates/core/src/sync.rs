@@ -11,14 +11,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Datelike, Days, Timelike, Utc};
+use chrono::{DateTime, Datelike, Days, TimeDelta, Timelike, Utc};
 
 use crate::{
     api::{ApiError, Client},
     ask::{Ask, Cards, CardsSlot},
     board::refresh::Boards,
     model::{Account, RefKind, WorkItem},
-    store::{MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, WEEK_START},
+    store::{JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, WEEK_START},
 };
 
 /// Work items per page. Jira gives no more than 100 when asked for all fields.
@@ -34,6 +34,7 @@ const IDS_EVERY: Duration = Duration::from_secs(10 * 60);
 const REFERENCES_EVERY: Duration = Duration::from_secs(60 * 60);
 /// How long the lists or the removals wait after they failed.
 pub(crate) const RETRY_PART: Duration = Duration::from_secs(5 * 60);
+const JQL_WORDS_EVERY: TimeDelta = TimeDelta::days(1);
 const WEEK_START_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How many versions, components and sprints to ask for before checking for changes again.
 /// A site with hundreds of spaces needs a thousand requests.
@@ -46,6 +47,8 @@ const SPACES: &str = "sync.spaces";
 /// The oldest change the first copy has reached.
 const FIRST_COPY_OLDEST: &str = "sync.first_copy_oldest";
 const FIRST_COPY_DONE: &str = "sync.first_copy_done";
+/// When the words of JQL came in.
+const JQL_WORDS_AT: &str = "sync.jql_words_at";
 /// Changes before this time are in. Moves only after Jira proved that it knows us.
 const CHANGES_SINCE: &str = "sync.changes_since";
 
@@ -131,6 +134,7 @@ pub struct Syncer {
     /// A work item refers to something that they don't have.
     lists_incomplete: bool,
     week_start_due: Instant,
+    jql_words_due: Instant,
     /// What the last refresh of the lists still has to fetch.
     lists_left: Vec<(RefKind, String)>,
     pub(crate) boards: Boards,
@@ -211,6 +215,7 @@ impl Syncer {
             lists_asked: None,
             lists_incomplete: false,
             week_start_due: Instant::now(),
+            jql_words_due: Instant::now(),
             lists_left: Vec::new(),
             boards: Boards::default(),
             cards: Cards::default(),
@@ -272,6 +277,11 @@ impl Syncer {
             {
                 self.week_start_due = Instant::now() + WEEK_START_EVERY;
             }
+        }
+        if self.jql_words_due <= Instant::now() {
+            self.jql_words_due = Instant::now() + RETRY_PART;
+            // Not worth a message either: the old ones stay.
+            or_stop(self.fetch_jql_words(Utc::now()))?;
         }
         if std::mem::take(&mut self.boards.last) {
             self.visit_board()?;
@@ -492,6 +502,21 @@ impl Syncer {
         if (1..=7).contains(&found) {
             self.remember(WEEK_START, &start(found - 1).weekday().to_string())?;
         }
+        Ok(())
+    }
+
+    /// Fetches the fields and functions of JQL, unless they came in less than a day ago.
+    pub fn fetch_jql_words(&mut self, now: DateTime<Utc>) -> Result<(), SyncError> {
+        let recent = |at| (at..at + JQL_WORDS_EVERY).contains(&now);
+        if self.time(JQL_WORDS_AT)?.is_some_and(recent) {
+            return Ok(());
+        }
+        let words = self.client.jql_words()?;
+        // Someone without an account gets some too.
+        self.check_sign_in()?;
+        let words = serde_json::to_string(&words).map_err(|_| StoreError::Damaged)?;
+        self.remember(JQL_WORDS, &words)?;
+        self.store.set_setting(JQL_WORDS_AT, &now.to_rfc3339())?;
         Ok(())
     }
 
@@ -937,6 +962,7 @@ mod tests {
     use super::*;
     use crate::{
         fake_jira::{ACCOUNT_ID, FakeJira, item, item_in},
+        query::JqlWords,
         store::DbKey,
     };
 
@@ -1801,6 +1827,33 @@ mod tests {
         s.syncer.refresh_references().unwrap();
         assert_eq!(count(&s, "/project/1/"), 2);
         assert_eq!(count(&s, "/project/2/"), 0);
+    }
+
+    #[test]
+    fn words_of_jql_once_a_day() {
+        let mut s = setup(vec![item(1, TimeDelta::days(1))]);
+        let path = "/rest/api/3/jql/autocompletedata";
+        let words = |field: &str| json!({"visibleFieldNames": [{"value": field}], "visibleFunctionNames": []});
+        // Not there, and that isn't a failed round.
+        s.syncer.round().unwrap();
+        assert!(s.syncer.store.jql_words().unwrap() == JqlWords::default());
+
+        let now = Utc::now();
+        s.fake.set_answer(path, 200, words("status"));
+        s.syncer.fetch_jql_words(now).unwrap();
+        let first = s.syncer.store.jql_words().unwrap();
+        assert!(first == JqlWords::of(&words("status")).unwrap());
+        s.fake.set_answer(path, 200, words("labels"));
+        let later = now + TimeDelta::hours(23);
+        s.syncer.fetch_jql_words(later).unwrap();
+        assert!(s.syncer.store.jql_words().unwrap() == first);
+        let next = now + TimeDelta::hours(24);
+        s.fake.set_token_valid(false);
+        assert!(s.syncer.fetch_jql_words(next).is_err());
+        assert!(s.syncer.store.jql_words().unwrap() == first);
+        s.fake.set_token_valid(true);
+        s.syncer.fetch_jql_words(next).unwrap();
+        assert!(s.syncer.store.jql_words().unwrap() != first);
     }
 
     #[test]

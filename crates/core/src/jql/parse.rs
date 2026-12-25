@@ -1,5 +1,7 @@
 //! From text to [`Query`].
 
+use std::ops::Range;
+
 use super::{Clause, DEEPEST, JqlError, Op, Order, Query, Value};
 
 /// Words that Jira refuses without quotes, besides `EMPTY` and `NULL`.
@@ -16,6 +18,9 @@ const RESERVED: &str = "abort access add after alias alter and any as asc audit 
     right row rowid rownum rows select session set share size sqrt start strict string subtract \
     sum synonym table then to trans transaction trigger true uid union unique update user validate \
     values view was when whenever where while with";
+
+/// What can follow `was` and `changed`.
+pub(crate) const PREDICATES: [&str; 7] = ["after", "before", "by", "during", "from", "on", "to"];
 
 /// Longest first, so `!=` isn't read as `!`.
 const SYMBOLS: [&str; 18] = [
@@ -41,7 +46,7 @@ pub fn parse(text: &str) -> Result<Query, JqlError> {
 }
 
 #[derive(Clone, PartialEq)]
-enum Token {
+pub(crate) enum Token {
     /// Without quotes and escapes, so it can be a keyword.
     Word(String),
     Quoted(String),
@@ -49,34 +54,19 @@ enum Token {
     End,
 }
 
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n')
+}
+
 fn tokens(text: &str) -> Result<Vec<(usize, Token)>, JqlError> {
     let mut tokens = Vec::new();
     let mut at = 0;
     while let Some(first) = text[at..].chars().next() {
-        let rest = &text[at..];
-        if matches!(first, ' ' | '\t' | '\r' | '\n') {
+        if is_space(first) {
             at += 1;
             continue;
         }
-        let symbol = SYMBOLS.into_iter().find(|symbol| rest.starts_with(symbol));
-        let (token, length) = if let Some(symbol) = symbol {
-            (Token::Symbol(symbol), symbol.len())
-        } else if matches!(first, '"' | '\'') {
-            let (value, length, _) = characters(&rest[1..], at + 1, |c| c != first)?;
-            if rest[1 + length..].is_empty() {
-                let message = "This quote isn't closed";
-                return Err(JqlError { at, message });
-            }
-            (Token::Quoted(value), length + 2)
-        } else {
-            let (value, length, escaped) = characters(rest, at, in_word)?;
-            if length == 0 {
-                let message = "This character needs quotes";
-                return Err(JqlError { at, message });
-            }
-            let word = if escaped { Token::Quoted } else { Token::Word };
-            (word(value), length)
-        };
+        let (token, length) = token(text, at, first)?;
         tokens.push((at, token));
         at += length;
     }
@@ -84,7 +74,82 @@ fn tokens(text: &str) -> Result<Vec<(usize, Token)>, JqlError> {
     Ok(tokens)
 }
 
-fn in_word(c: char) -> bool {
+/// The token that starts here, and how many bytes it takes.
+fn token(text: &str, at: usize, first: char) -> Result<(Token, usize), JqlError> {
+    let rest = &text[at..];
+    let symbol = SYMBOLS.into_iter().find(|symbol| rest.starts_with(symbol));
+    if let Some(symbol) = symbol {
+        return Ok((Token::Symbol(symbol), symbol.len()));
+    }
+    if matches!(first, '"' | '\'') {
+        let (value, length, _) = characters(&rest[1..], at + 1, |c| c != first)?;
+        if rest[1 + length..].is_empty() {
+            let message = "This quote isn't closed";
+            return Err(JqlError { at, message });
+        }
+        return Ok((Token::Quoted(value), length + 2));
+    }
+    let (value, length, escaped) = characters(rest, at, in_word)?;
+    if length == 0 {
+        let message = "This character needs quotes";
+        return Err(JqlError { at, message });
+    }
+    let word = if escaped { Token::Quoted } else { Token::Word };
+    Ok((word(value), length))
+}
+
+/// A token of a query that someone is still typing.
+pub(crate) struct Scanned {
+    pub range: Range<usize>,
+    /// `None` when Jira can't read it, also when more is typed after it.
+    pub token: Option<Token>,
+    /// A quote that isn't closed yet, so it goes on to the end.
+    pub open: bool,
+}
+
+/// Reads any text, and leaves out only the spaces between tokens.
+pub(crate) fn scan(text: &str) -> Vec<Scanned> {
+    let mut all = Vec::new();
+    let mut at = 0;
+    while let Some(first) = text[at..].chars().next() {
+        if is_space(first) {
+            at += 1;
+            continue;
+        }
+        let quote = matches!(first, '"' | '\'');
+        let (token, length, open) = match token(text, at, first) {
+            Ok((token, length)) => (Some(token), length, false),
+            Err(_) => {
+                let inside = &text[at + first.len_utf8()..];
+                let mut escaped = false;
+                let end = inside.char_indices().find(|(_, c)| {
+                    let ends = if quote { *c == first } else { !in_word(*c) };
+                    let found = !escaped && *c != '\\' && ends;
+                    escaped = !escaped && *c == '\\';
+                    found
+                });
+                let end =
+                    end.map(|(end, c)| first.len_utf8() + end + usize::from(quote) * c.len_utf8());
+                match (end, quote) {
+                    (None, true) => (Some(Token::Quoted(inside.into())), text.len() - at, true),
+                    (end, _) => (None, end.unwrap_or(text.len() - at), false),
+                }
+            }
+        };
+        let range = at..at + length;
+        at = range.end;
+        all.push(Scanned { range, token, open });
+    }
+    all
+}
+
+/// Whether a word can be written without quotes.
+pub(crate) fn is_plain(text: &str) -> bool {
+    let plain = |c| in_word(c) && c != '\\';
+    !text.is_empty() && text.chars().all(plain) && !reserved(text) && text != "-"
+}
+
+pub(crate) fn in_word(c: char) -> bool {
     !c.is_control() && c != '\u{feff}' && !" {}*/%+$#@?;'\"|&^<>=!~,[]()".contains(c)
 }
 
@@ -221,16 +286,27 @@ impl Parser {
     fn term(&mut self) -> Result<Clause, JqlError> {
         let field = self.field()?;
         if self.word("was") {
-            let _ = self.word("not");
-            let _ = self.word("in");
-            self.operand()?;
-            self.predicates()?;
-            return Ok(Clause::History { field, word: "was" });
+            let (not, list) = (self.word("not"), self.word("in"));
+            let value = Some(self.operand()?);
+            let more = self.predicates()?;
+            return Ok(Clause::History {
+                field,
+                word: "was",
+                not,
+                list,
+                value,
+                more,
+            });
         }
         if self.word("changed") {
-            self.predicates()?;
-            let word = "changed";
-            return Ok(Clause::History { field, word });
+            return Ok(Clause::History {
+                field,
+                word: "changed",
+                not: false,
+                list: false,
+                value: None,
+                more: self.predicates()?,
+            });
         }
         let op = self.operator()?;
         let value = self.operand()?;
@@ -266,12 +342,12 @@ impl Parser {
     }
 
     /// What follows `was` and `changed`, such as `from a to b after "2026-12-24"`.
-    fn predicates(&mut self) -> Result<(), JqlError> {
-        let words = ["after", "before", "by", "during", "from", "on", "to"];
-        while words.iter().any(|word| self.word(word)) {
-            self.operand()?;
+    fn predicates(&mut self) -> Result<Vec<(&'static str, Value)>, JqlError> {
+        let mut all = Vec::new();
+        while let Some(word) = PREDICATES.into_iter().find(|word| self.word(word)) {
+            all.push((word, self.operand()?));
         }
-        Ok(())
+        Ok(all)
     }
 
     fn field(&mut self) -> Result<String, JqlError> {
@@ -379,11 +455,11 @@ fn one_or(mut parts: Vec<Clause>, many: impl FnOnce(Vec<Clause>) -> Clause) -> C
     }
 }
 
-fn is_empty(word: &str) -> bool {
+pub(crate) fn is_empty(word: &str) -> bool {
     word.eq_ignore_ascii_case("empty") || word.eq_ignore_ascii_case("null")
 }
 
-fn reserved(word: &str) -> bool {
+pub(crate) fn reserved(word: &str) -> bool {
     let mut all = RESERVED.split_ascii_whitespace();
     is_empty(word) || all.any(|it| it.eq_ignore_ascii_case(word))
 }
@@ -418,7 +494,7 @@ mod tests {
             Clause::And(parts) => all(parts, " AND "),
             Clause::Or(parts) => all(parts, " OR "),
             Clause::Not(part) => format!("NOT {}", clause(part)),
-            Clause::History { field, word } => format!("{field} {word}"),
+            Clause::History { field, word, .. } => format!("{field} {word}"),
             Clause::Term {
                 field,
                 op,

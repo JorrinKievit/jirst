@@ -102,26 +102,22 @@ const LAST: [&str; 3] = ["created", "updated", "resolutiondate"];
 /// Every field with a value that the panel doesn't show elsewhere. `fields` are the site's.
 pub fn details(item: &WorkItem, fields: &[Reference]) -> Vec<Detail> {
     let mut all = Vec::new();
-    for (id, value) in item.fields.as_object().into_iter().flatten() {
+    for id in item
+        .fields
+        .as_object()
+        .into_iter()
+        .flat_map(|all| all.keys())
+    {
         let field = fields.iter().find(|field| field.id == *id);
         let schema = field.map_or(&Value::Null, |field| &field.json["schema"]);
-        let custom = schema["custom"].as_str().unwrap_or_default();
-        let custom = custom.rsplit(':').next().unwrap_or_default();
-        if LEFT_OUT.contains(&id.as_str())
-            || LEFT_OUT_TYPES.contains(&custom)
-            || is_empty(id, value)
-        {
+        let custom = type_of(schema);
+        if LEFT_OUT.contains(&id.as_str()) || LEFT_OUT_TYPES.contains(&custom) {
             continue;
         }
-        let name = field.map_or(id, |field| &field.name);
-        let value = match time_text(id) {
-            // Only Jira knows how many hours a day has here, so it says it best.
-            Some(text) => match item.fields["timetracking"][text].as_str() {
-                Some(text) => Shown::Text(text.into()),
-                None => Shown::Unknown,
-            },
-            None => shown(value, schema["type"].as_str(), custom),
+        let Some(value) = read(item, id, schema) else {
+            continue;
         };
+        let name = field.map_or(id, |field| &field.name);
         let detail = Detail {
             field: id.clone(),
             name: name.clone(),
@@ -133,6 +129,32 @@ pub fn details(item: &WorkItem, fields: &[Reference]) -> Vec<Detail> {
         (a, a_name, &a_detail.field).cmp(&(b, b_name, &b_detail.field))
     });
     all.into_iter().map(|(_, _, detail)| detail).collect()
+}
+
+/// The value of any field, also of one that the panel shows elsewhere. `None` when it is empty.
+pub(crate) fn value(item: &WorkItem, field: &Reference) -> Option<Shown> {
+    read(item, &field.id, &field.json["schema"])
+}
+
+fn read(item: &WorkItem, id: &str, schema: &Value) -> Option<Shown> {
+    let value = &item.fields[id];
+    if is_empty(id, value) {
+        return None;
+    }
+    Some(match time_text(id) {
+        // Only Jira knows how many hours a day has here, so it says it best.
+        Some(text) => match item.fields["timetracking"][text].as_str() {
+            Some(text) => Shown::Text(text.into()),
+            None => Shown::Unknown,
+        },
+        None => shown(value, schema["type"].as_str(), type_of(schema)),
+    })
+}
+
+/// Such as `textarea`. Empty for a field that every site has.
+fn type_of(schema: &Value) -> &str {
+    let custom = schema["custom"].as_str().unwrap_or_default();
+    custom.rsplit(':').next().unwrap_or_default()
 }
 
 fn place(id: &str, name: &str, custom: &str) -> usize {

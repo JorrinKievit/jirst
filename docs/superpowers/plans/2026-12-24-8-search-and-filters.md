@@ -61,6 +61,13 @@ Measured on the test site on 2026-12-24.
 - `issuekey in updatedBy("<account id>", "-7d")` finds what someone changed. A function inside a function, such as `currentUser()`, is a mistake in JQL.
 - `search/jql` and `approximate-count` refuse a query without any limit, such as only `ORDER BY`.
 
+- Without `ORDER BY`, the highest key comes first, also across spaces. That isn't always the newest.
+- `suggestions` finds a custom field by its name without quotes, or as `cf[10048]`. With quotes it finds nothing. For `by` it wants the text in `predicateValue`, and gives all values of the field too, unless `fieldValue` has that text as well.
+- `AND`, `OR` and `NOT` in capitals are operators after `~`, also inside a text. A backslash in front makes them words.
+- Without a direction, a custom date sorts up, and `created`, `updated`, `resolved` and `due` down.
+- An error of `~` comes from special characters: `(`, `[` and a quote that isn't closed. With a backslash in front they are plain text. `*` or `?` at the start is always an error.
+- A version, component or option can have the id of another one as its name. Then Jira finds the one with that name.
+
 **Boards**
 
 - `POST /rest/agile/1.0/board` takes a name, `kanban` or `scrum`, a filter and a location: a space or yourself. Two boards can have the same name. A board of a filter can have a team-managed space as its place.
@@ -70,7 +77,8 @@ Measured on the test site on 2026-12-24.
 
 - **Subscriptions and mailing results** open the browser (F143). "Copy link" is here.
 - **Word, XML, RSS, Google Sheets, print and forms** open the browser (F144).
-- **A text in a CSV file that Excel would run** gets a `'` in front. Jira's help only warns about it.
+- **A text in a CSV file that Excel would run** gets a `'` in front, also after a `;` or a line break inside it, because Excel wants `;` between cells in some countries. An item of a list on a new line, `- a`, stays as it is. Jira's help only warns about it.
+- **Excel changes some texts in a CSV file**, such as `00123` or `3-4`, as it does with any CSV file.
 - **"Viewed recently" is what you opened in Jirst.**
 - **For you** has no approvals, pull requests, suggested spaces or agents.
 - **Columns that add up sub-tasks (Σ)** show Jira's own number, so it follows after the next sync.
@@ -123,21 +131,25 @@ impl FieldFilter { pub fn matches(&self, item: &Facts, names: &Names, now: DateT
 pub fn filterable(fields: &[Reference]) -> Vec<Reference>;
 
 // query/results.rs
-pub struct Results { pub ids: Vec<u64>, pub by: AnsweredBy, pub missing: usize /* not copied */, pub complete: bool }
+pub struct Results { pub ids: Vec<u64> /* in the order of the query */, pub by: AnsweredBy, pub missing: usize /* not copied */, pub complete: bool, pub failed: bool /* not complete because a page failed */, pub only_copied_spaces: bool /* the screen says so, as on a board */ }
 pub enum AnsweredBy { Jirst, Jira { part: String, at: DateTime<Utc> } }
 pub fn run(query: &Query, names: &Names, index: &Index, now: DateTime<Utc>) -> Result<Results, NotLocal>;
+/// Everything from Jira, page by page. `each` gets what there is and stops with `false`. When a later page fails, it gives the ones before it.
+pub fn ask_jira(questions: &dyn Questions, query: &Query, part: &str, is_here: impl Fn(u64) -> bool, now: DateTime<Utc>, each: impl FnMut(&Results) -> bool) -> Result<Results, ApiError>;
+pub fn for_jira(query: &Query) -> String;                                        // the text, with a limit when it has none
 pub trait Questions { /* as before */
     fn query_page(&self, jql: &str, after: Option<&str>) -> Result<(Vec<u64>, Option<String>), ApiError>;   // 5,000 ids at a time
     fn check(&self, jql: &str) -> Result<Vec<String>, ApiError>;                 // what Jira says is wrong
-    fn suggestions(&self, field: &str, typed: &str, predicate: Option<&str>) -> Result<Vec<Suggestion>, ApiError>; }
+    fn suggestions(&self, field: &str, typed: &str, predicate: Option<&str>) -> Result<Vec<Suggestion>, ApiError>;
+    fn columns(&self, filter: Option<&str>) -> Result<Columns, ApiError>; }      // of the filter, or mine when it has none
 impl Store { pub fn answer(&self, jql: &str) -> Result<Option<Results>, StoreError>; pub fn save_answer(&mut self, jql: &str, results: &Results) -> Result<(), StoreError>; }
-pub const SYSTEM_FILTERS: [(&str, &str); 9];                                     // name and JQL, as in Jira's help
+pub const SYSTEM_FILTERS: [(&str, &str); 9];                                     // names as in Jira's help, which doesn't give the JQL: that is what Jira is known to use
 
 // query/suggest.rs
 pub struct Suggestion { pub text: String /* shown */, pub insert: String, pub kind: SuggestionKind }
 pub struct Asked { pub replaces: Range<usize>, pub now: Vec<Suggestion>, pub ask: Option<(String, String, Option<String>)> }   // `ask`: what to ask Jira as well
 pub fn suggest(text: &str, caret: usize, words: &JqlWords, names: &Names, index: &Index) -> Asked;
-pub struct JqlWords { /* fields with operators, functions, reserved words */ }   // stored for a day
+pub struct JqlWords { /* fields with operators, functions */ }                   // sync fetches them once a day: Store::jql_words()
 
 // query/columns.rs
 pub struct Columns { pub fields: Vec<String>, pub from: ColumnsFrom }
@@ -150,19 +162,25 @@ impl Store { pub fn viewed(&self) -> Result<Vec<(Viewed, DateTime<Utc>)>, StoreE
 pub fn write_csv(out: &mut impl Write, items: impl Iterator<Item = WorkItem>, columns: &[Reference], names: &Names) -> io::Result<()>;
 ```
 
-- [ ] **Step 1: Write the failing tests**
+Good to know for the screens:
+
+- `FieldFilter::field` is the id of the field. "The last" and "the next" are only what lies between then and now, so `due <= 7d` alone, which also finds what is overdue, stays in JQL.
+- `matches` looks for the words, and for what is in quotes, as they are typed, and only in texts of up to 255 characters. Jira also finds other forms of a word. So a description on a board isn't found yet.
+- `filterable` leaves out fields that Jirst can't compare: groups, several people, teams and choices with a second level.
+
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
 | `write_gives_the_same_query` | every query of `answers.json` parsed, written and parsed again is equal; a reserved word, a space, a quote and Japanese get quotes when needed |
 | `basic_both_ways` | every `Test` for every kind of field, with and without an order, comes back equal through JQL |
-| `too_much_for_basic` | `OR`, `NOT (...)`, `was`, a function that isn't a period or `currentUser()`, `filter = x` and the same field twice give `None` |
+| `too_much_for_basic` | `OR`, `NOT (...)`, `was`, a function that isn't a period or `currentUser()`, `filter = x` the same field twice, `>` or `<` a number and an id that is also a name give `None` |
 | `basic_writes_ids` | every choice is written as ids: a person by account id, "Current user" as `currentUser()`, a label as its text, a sprint by its number, so Jirst answers it itself |
 | `one_name_in_two_spaces` | "Wordt beoordeeld" in two team-managed spaces, in an account in Dutch: one choice, `status in (10010, 10011)`, and `of` gives that one choice back. A query with only one of the two ids gives a choice of its own, "Wordt beoordeeld (BFIB)", and comes back as that one id. `status = "In Review"` gives the choice with all ids. Two versions, components or sprints with one name are two choices, each with its space |
 | `field_filter_equals_jql` | for the 38 work items of `answers.json`, `matches` finds what its JQL finds |
-| `runs_here_or_there` | with an order and without one (then the newest first); `NotLocal` names the part |
+| `runs_here_or_there` | with an order and without one (then the highest key first, as Jira does); `NotLocal` names the part |
 | `pages_from_jira` | 12,000 ids in three pages, in Jira's order; a stop after the second gives `complete: false`; ids that aren't copied are counted |
-| `last_answer_offline` | the last 50 answers stay, in a new layout with `query_answer(jql, ids, part, at)` |
+| `last_answer_offline` | the last 50 answers stay, in a new layout with `query_answer(jql, ids, part, complete, at)` |
 | `viewed` | the last 100, in a new layout; what is gone from the site isn't given |
 | `unlimited_query` | only `ORDER BY` works here, and one that Jira has to answer gets `created is not EMPTY` added |
 | `suggests` | at each place: fields, operators of that field, `EMPTY`, values, functions that fit the field, `AND`, `OR` and `ORDER BY`, then a direction; inside a list; after a quote that isn't closed; in the middle of a word, which replaces the whole word |
@@ -171,11 +189,11 @@ pub fn write_csv(out: &mut impl Write, items: impl Iterator<Item = WorkItem>, co
 | `pieces_of_half_a_query` | `status = "In pro` and `foo (` have pieces for all their text and don't panic, as don't 10,000 random strings |
 | `cells` | every `Shown`, the Σ fields, and a field that isn't there |
 | `csv` | quotes, line breaks and commas; UTF-8 with a mark at the start, so Excel reads accents; a formula as text; a negative number stays a number; dates with their time zone; several labels or versions in one cell; people by name |
-| `ten_thousand_in_time` | ignored test in release: `run` under 20 ms, `suggest` under 2 ms |
+| `ten_thousand_in_time` | ignored test in release: `run` under 20 ms, `suggest` under 2 ms. Measured on 2026-12-25 with other builds running, when the test of `jql.rs` took 8.6 ms instead of under 5: 12.7 and 2.5 ms |
 
-- [ ] **Step 2: Implement. Step 3: Try `query_page`, `check` and `suggestions` on the test site,** and add to `compare_jql.rs`: `Basic::to_query` of twenty choices gives what Jira finds.
+- [x] **Step 2: Implement. Step 3: Try `query_page`, `check` and `suggestions` on the test site,** and add to `compare_jql.rs`: `Basic::to_query` of twenty choices gives what Jira finds.
 
-- [ ] **Step 4: Run all tests. Commit:** `feat: queries, suggestions and columns`.
+- [x] **Step 4: Run all tests. Commit:** `feat: queries, suggestions and columns`.
 
 ---
 
@@ -195,6 +213,7 @@ Skills: `emil-ui-research` for tables, `emil-design-foundations`, `emil-performa
 |---|---|
 | `opens_with_what_you_had` | "All work" at the top of the sidebar; the last search and scroll position; the first time "Everything", newest first; a board that is gone opens this after a restart |
 | `side_list` | Jira's nine filters, with "Viewed recently" from this computer: opening a work item, board, space or filter anywhere in Jirst counts; your starred ones and the last five you used; it can be hidden |
+| `only_some_spaces` | with `only_copied_spaces`, the same words as on a board |
 | `answered_by_jira` | "Jira answered this 2 min ago" with the part in the tooltip; while it is asked, the old rows stay and are marked as old; offline the last answer with its time, or "Jira has to answer this, and there's no connection"; "Only the first 5,000 are here" with "Load the rest" |
 | `cells` | the same look as in the panel; long ones on one line with a tooltip; an empty one is empty |
 | `edit_a_cell` | Enter or a click opens the editor of that field, Tab goes to the next cell, Escape puts it back; a field you can't edit doesn't react; a new work item can be changed too |
