@@ -59,10 +59,14 @@ struct State {
     write_hook: Option<Hook>,
     /// Runs before the nth bulk fetch that asks for transitions.
     moves_hook: Option<(usize, Hook)>,
+    /// Runs before the next request for status changes.
+    history_hook: Option<Hook>,
     /// By path.
     full_answers: HashMap<String, Value>,
     /// By the old key, the id of the work item that had it.
     old_keys: HashMap<String, String>,
+    /// By work item, when it went from which status to which.
+    status_changes: Vec<(u64, DateTime<Utc>, &'static str, &'static str)>,
     /// Method, path and body of every request that wanted to change something.
     writes: Vec<(String, Value)>,
     /// The properties of comments and of the work items that were made here, by their id.
@@ -147,6 +151,11 @@ impl FakeJira {
         state.items.push(item);
     }
 
+    /// Gives them in this order. Every page has at most three.
+    pub fn set_status_changes(&self, all: Vec<(u64, DateTime<Utc>, &'static str, &'static str)>) {
+        self.state.lock().unwrap().status_changes = all;
+    }
+
     /// Pretends that every query finds this many work items.
     pub fn count_as(&self, count: u64) {
         self.state.lock().unwrap().count = Some(count);
@@ -182,6 +191,11 @@ impl FakeJira {
     /// Runs `f` just before the nth bulk fetch of transitions from now, counting from 1.
     pub fn before_moves(&self, n: usize, f: impl FnOnce(&FakeJira) + Send + 'static) {
         self.state.lock().unwrap().moves_hook = Some((n, Box::new(f)));
+    }
+
+    /// Runs `f` just before the next request for status changes.
+    pub fn before_history(&self, f: impl FnOnce(&FakeJira) + Send + 'static) {
+        self.state.lock().unwrap().history_hook = Some(Box::new(f));
     }
 
     pub fn fail_matches(&self, fail: bool) {
@@ -274,6 +288,8 @@ impl FakeJira {
                 state.write_hook.take()
             } else if !body["expand"].is_null() && state.moves_hook.is_some() {
                 countdown(&mut state.moves_hook)
+            } else if path == "/rest/api/3/changelog/bulkfetch" {
+                state.history_hook.take()
             } else if path == "/rest/api/3/search/jql" {
                 state.pages += 1;
                 let page = state.pages;
@@ -501,6 +517,29 @@ impl State {
                     })
                     .collect();
                 (200, json!({"issues": items, "issueErrors": []}))
+            }
+            (Method::Post, "/rest/api/3/changelog/bulkfetch") => {
+                let ids = body["issueIdsOrKeys"].as_array().unwrap();
+                assert!(ids.len() <= 1000, "Jira takes at most 1,000 ids");
+                assert_eq!(body["fieldIds"], json!(["status"]));
+                let all = self.status_changes.iter();
+                let all = all.filter(|(id, ..)| known && ids.contains(&json!(id.to_string())));
+                let all: Vec<_> = all.collect();
+                let start = body["nextPageToken"]
+                    .as_str()
+                    .map_or(0, |it| it.parse().unwrap());
+                let page = all[start..].iter().take(3);
+                let page = page.map(|(id, at, from, to)| {
+                    let items = json!([{"fieldId": "status", "from": from, "to": to}]);
+                    let history =
+                        json!([{"id": "1", "created": at.timestamp_millis(), "items": items}]);
+                    json!({"issueId": id.to_string(), "changeHistories": history})
+                });
+                let mut answer = json!({"issueChangeLogs": page.collect::<Vec<_>>()});
+                if all.len() > start + 3 {
+                    answer["nextPageToken"] = json!((start + 3).to_string());
+                }
+                (200, answer)
             }
             _ => (404, json!({"errorMessages": ["Not found"]})),
         }

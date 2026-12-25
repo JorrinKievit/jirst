@@ -124,7 +124,7 @@ impl Store {
 
     /// Everything that Jira doesn't have, or that isn't fetched yet, in the order it was made.
     pub fn edits(&self) -> Result<Vec<Edit>, StoreError> {
-        read_edits(&self.db, "", [])
+        all_edits(&self.db)
     }
 
     /// Takes a change back. Also "use theirs", and "it's done" for one that nobody can check.
@@ -1232,7 +1232,11 @@ pub(super) fn refresh_facts(saving: &Transaction, item: u64) -> Result<(), Store
     Ok(())
 }
 
-pub(super) fn edits_of(db: &Connection, item: u64) -> Result<Vec<Edit>, StoreError> {
+pub(crate) fn all_edits(db: &Connection) -> Result<Vec<Edit>, StoreError> {
+    read_edits(db, "", [])
+}
+
+pub(crate) fn edits_of(db: &Connection, item: u64) -> Result<Vec<Edit>, StoreError> {
     read_edits(db, "WHERE item = ?1", [item as i64])
 }
 

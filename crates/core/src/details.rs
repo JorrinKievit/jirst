@@ -152,7 +152,7 @@ fn read(item: &WorkItem, id: &str, schema: &Value) -> Option<Shown> {
 }
 
 /// Such as `textarea`. Empty for a field that every site has.
-fn type_of(schema: &Value) -> &str {
+pub(crate) fn type_of(schema: &Value) -> &str {
     let custom = schema["custom"].as_str().unwrap_or_default();
     custom.rsplit(':').next().unwrap_or_default()
 }
@@ -171,6 +171,11 @@ fn place(id: &str, name: &str, custom: &str) -> usize {
         (_, Some(at)) => FIRST.len() + 1 + at,
         _ => FIRST.len(),
     }
+}
+
+/// Whether a field with a number holds seconds.
+pub(crate) fn is_time(id: &str) -> bool {
+    time_text(id).is_some()
 }
 
 /// Where `timetracking` has the text for a field with a number of seconds.

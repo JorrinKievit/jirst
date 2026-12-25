@@ -1,7 +1,9 @@
 //! What is on a board: its settings, how someone looks at it, and the columns, swimlanes and
 //! cards that follow from those and the local copy.
 
+pub(crate) mod face;
 pub(crate) mod refresh;
+pub(crate) mod time_in_column;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -16,6 +18,10 @@ use crate::{
     facts::{Basics, Fact, Facts, Index, Named},
     jql::{Bound, Names, WorkType, parse},
 };
+
+use face::Faces;
+pub use face::{Cover, Face, MOST_FIELDS};
+pub use time_in_column::{StatusChange, days_in_column, dots};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BoardKind {
@@ -67,6 +73,18 @@ pub struct Sprint {
     pub name: String,
     pub goal: Option<String>,
     pub end: Option<DateTime<Utc>>,
+    /// Otherwise it is a future one. An older Jirst kept only the active ones, without this.
+    #[serde(default = "yes")]
+    pub active: bool,
+    #[serde(default)]
+    pub start: Option<DateTime<Utc>>,
+    /// The id of the board it was made on, which can be another one. 0 when Jira doesn't tell.
+    #[serde(default)]
+    pub board: u64,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What isn't on the board yet, on boards without sprints.
@@ -92,11 +110,25 @@ pub struct BoardSettings {
     pub columns: Vec<Column>,
     pub limits: LimitCounts,
     pub custom_filters: Vec<CustomFilter>,
-    pub active_sprints: Vec<Sprint>,
+    /// The active and future ones, in Jira's order.
+    #[serde(alias = "active_sprints")]
+    pub sprints: Vec<Sprint>,
     pub backlog: Backlog,
     pub rank_field: String,
     /// The field with the estimate that this board counts. A team-managed board doesn't tell.
     pub estimate: Option<String>,
+}
+
+impl BoardSettings {
+    pub fn active_sprints(&self) -> impl Iterator<Item = &Sprint> {
+        self.sprints.iter().filter(|sprint| sprint.active)
+    }
+
+    /// The last one that has statuses. Work in it is finished, as in Jira's own reports.
+    pub fn last_column(&self) -> Option<&Column> {
+        let mut columns = self.columns.iter();
+        columns.rfind(|column| !column.statuses.is_empty())
+    }
 }
 
 /// So a view of another version of Jirst loses only what this one can't read.
@@ -107,8 +139,14 @@ fn or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+/// The same for something that is on until someone turns it off.
+fn or_yes<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(value.as_bool().unwrap_or(true))
+}
+
 /// How this person looks at this board. Jira doesn't share its own version of this.
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BoardView {
     #[serde(deserialize_with = "or_default")]
@@ -132,6 +170,44 @@ pub struct BoardView {
     pub collapsed_columns: Vec<String>,
     #[serde(deserialize_with = "or_default")]
     pub collapsed_lanes: Vec<String>,
+    /// Ids of the fields that cards show, at most [`MOST_FIELDS`].
+    #[serde(deserialize_with = "or_default")]
+    pub fields: Vec<String>,
+    /// Whether cards show how long they are in their column. `None` leaves it to the board: on
+    /// without sprints.
+    #[serde(deserialize_with = "or_default")]
+    pub days: Option<bool>,
+    #[serde(deserialize_with = "or_yes")]
+    pub estimate: bool,
+    #[serde(deserialize_with = "or_yes")]
+    pub links: bool,
+    #[serde(deserialize_with = "or_yes")]
+    pub covers: bool,
+    #[serde(deserialize_with = "or_yes")]
+    pub development: bool,
+}
+
+/// What a card has shows, until someone turns it off.
+impl Default for BoardView {
+    fn default() -> BoardView {
+        BoardView {
+            filters: Filters::default(),
+            swimlanes: Swimlanes::default(),
+            queries: Vec::new(),
+            colours: Colours::default(),
+            hide_done_after: HideDone::default(),
+            subtasks: None,
+            epics: None,
+            collapsed_columns: Vec::new(),
+            collapsed_lanes: Vec::new(),
+            fields: Vec::new(),
+            days: None,
+            estimate: true,
+            links: true,
+            covers: true,
+            development: true,
+        }
+    }
 }
 
 impl BoardView {
@@ -423,13 +499,14 @@ pub struct Lane {
     pub cells: Vec<Vec<Card>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub id: u64,
     /// The ones to show in this card.
     pub subtasks: Vec<u64>,
     pub parent_key: Option<Arc<str>>,
     pub colour: Option<CardColour>,
+    pub face: Face,
 }
 
 /// What there is to filter on, by name. `None` stands for an empty field and comes last.
@@ -759,7 +836,8 @@ pub fn build(
             _ => Limit::Fine,
         };
     }
-    let lanes = lanes(cards, settings, view, index, names);
+    let faces = Faces::new(settings, view, index, names, now);
+    let lanes = lanes(cards, settings, view, index, names, &faces);
 
     let epics_left_out = reader.epics_left_out;
     let Queries {
@@ -884,7 +962,7 @@ impl<'a> Reader<'a> {
         for (at, column) in settings.columns.iter().enumerate() {
             columns.extend(column.statuses.iter().map(|status| (&**status, at)));
         }
-        let active = || settings.active_sprints.iter().map(|sprint| sprint.id);
+        let active = || settings.active_sprints().map(|sprint| sprint.id);
         let sprints = settings.kind.has_sprints();
         let sprints = sprints.then(|| active().map(|id| id.to_string()).collect());
         let chosen_sprints = active().filter(|id| filters.sprints.contains(id));
@@ -1198,6 +1276,7 @@ fn lanes(
     view: &BoardView,
     index: &Index,
     names: &Names,
+    faces: &Faces,
 ) -> Vec<Lane> {
     let mut lanes: HashMap<Option<&str>, (Option<Ref>, Lane)> = HashMap::new();
     for Draft {
@@ -1217,6 +1296,7 @@ fn lanes(
             subtasks: subtasks.iter().map(|subtask| subtask.item.id).collect(),
             parent_key: card.parent.map(|parent| parent.name.into()),
             colour: card.colour,
+            face: faces.of(card.item, Some(column)),
         });
     }
     let mut lanes: Vec<_> = lanes.into_values().collect();

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use ureq::http::Method;
 
 use crate::{
-    api::{ApiError, BATCH, Client, list, text, work_item_id},
+    api::{ApiError, BATCH, CHANGES_BATCH, Client, list, text, work_item_id},
     editor::attachments,
     edits::{Person, StatusRef, Transition, WebLink, is_new},
     facts::Named,
@@ -25,7 +25,7 @@ use crate::{
     model::{Account, RefKind},
     query::{Columns, ColumnsFrom, Suggestion, SuggestionKind, suggest::without_tags},
     site_changes::{ChangeError, Changing, SiteChange},
-    sync::{IDS_PAGE, RETRY_PART, SyncError, Syncer, or_stop},
+    sync::{IDS_PAGE, RETRY_PART, SyncError, SyncEvent, Syncer, or_stop},
 };
 
 /// How many cards of a board keep their transitions.
@@ -865,7 +865,7 @@ impl Questions for Ask {
 /// Where the screen leaves the cards of the board it shows.
 pub(crate) type CardsSlot = Arc<Mutex<Option<Vec<u64>>>>;
 
-/// The cards whose transitions sync keeps.
+/// The cards whose status changes sync keeps, and the transitions of the first of them.
 #[derive(Default)]
 pub(crate) struct Cards {
     pub slot: CardsSlot,
@@ -874,6 +874,8 @@ pub(crate) struct Cards {
     hidden: HashSet<u64>,
     /// After a failure.
     not_before: Option<Instant>,
+    /// The same for the status changes.
+    changes_not_before: Option<Instant>,
 }
 
 impl Cards {
@@ -882,10 +884,9 @@ impl Cards {
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(mut ids) = slot.take() else { return };
         ids.retain(|id| !is_new(*id));
-        ids.truncate(CARDS);
         self.hidden.retain(|id| ids.contains(id));
         self.ids = ids;
-        self.not_before = None;
+        (self.not_before, self.changes_not_before) = (None, None);
     }
 
     fn others_wait(&self) -> bool {
@@ -903,9 +904,8 @@ impl Syncer {
             if self.cards.not_before.is_some_and(|at| at > Instant::now()) {
                 return Ok(());
             }
-            let mut due = self
-                .store
-                .without_transitions(&self.cards.ids, Utc::now())?;
+            let first = &self.cards.ids[..self.cards.ids.len().min(CARDS)];
+            let mut due = self.store.without_transitions(first, Utc::now())?;
             due.retain(|id| !self.cards.hidden.contains(id));
             // Each only once, because a card can have another status in Jira than here.
             for ids in due.chunks(BATCH) {
@@ -927,6 +927,47 @@ impl Syncer {
                 return Ok(());
             }
         }
+    }
+
+    /// Fetches the status changes of the cards on the screen that changed since the last time.
+    /// Without them a card doesn't say how long it is in its column, so an error is none here.
+    pub(crate) fn fetch_status_changes(&mut self) -> Result<(), SyncError> {
+        loop {
+            self.cards.look();
+            let later = self.cards.changes_not_before;
+            if later.is_some_and(|at| at > Instant::now()) {
+                return Ok(());
+            }
+            let mut due = self.store.without_status_changes(&self.cards.ids)?;
+            due.truncate(CHANGES_BATCH);
+            if due.is_empty() {
+                return Ok(());
+            }
+            self.check_stop()?;
+            if let Some(error) = or_stop(self.fetch_status_changes_of(&due))? {
+                if matches!(error, SyncError::Api(ApiError::Offline)) {
+                    self.check_sign_in()?;
+                }
+                self.cards.changes_not_before = Some(Instant::now() + RETRY_PART);
+                return Ok(());
+            }
+            self.do_what_someone_waits_for()?;
+        }
+    }
+
+    /// With when each work item was updated in the version that is here.
+    fn fetch_status_changes_of(&mut self, due: &[(u64, i64)]) -> Result<(), SyncError> {
+        let ids: Vec<u64> = due.iter().map(|(id, _)| *id).collect();
+        let all = self.client.status_changes(&ids)?;
+        if all.values().any(Vec::is_empty) {
+            // A dead token looks the same.
+            self.check_sign_in()?;
+        }
+        let keys = self.store.save_status_changes(due, &all)?;
+        if !keys.is_empty() {
+            self.send(SyncEvent::WorkItemsChanged { keys });
+        }
+        Ok(())
     }
 
     fn fetch_transitions_of(&mut self, ids: &[u64]) -> Result<(), SyncError> {

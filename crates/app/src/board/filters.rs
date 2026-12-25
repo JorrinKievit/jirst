@@ -241,7 +241,7 @@ impl BoardArea {
                 all.collect()
             }
             Field::Sprint => {
-                let all = settings.into_iter().flat_map(|it| &it.active_sprints);
+                let all = settings.into_iter().flat_map(|it| it.active_sprints());
                 all.map(|it| numbered(it.id, &it.name)).collect()
             }
             Field::Custom => {

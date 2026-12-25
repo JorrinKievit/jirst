@@ -1,7 +1,7 @@
 //! The local copy: an encrypted SQLite file per site and account.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt,
     fmt::Write,
     path::Path,
@@ -16,9 +16,11 @@ use rusqlite::{
 use serde_json::Value;
 
 use crate::{
-    board::{Answer, Answers, BoardSettings, BoardView},
+    board::{
+        Answer, Answers, BoardSettings, BoardView, Cover, StatusChange, time_in_column::History,
+    },
     duration::WorkTime,
-    edits::{NOT_IN_JIRA, is_new, with_edits},
+    edits::{NOT_IN_JIRA, all_edits, edits_of, is_new, with_edits},
     facts::{self, Fact, Facts},
     model::{RefKind, Reference, WorkItem},
     query::{AnsweredBy, JqlWords, Results},
@@ -26,7 +28,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 10;
+const LAYOUT: i64 = 11;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -72,9 +74,10 @@ const LAYOUT_6: &str = "
         complete INTEGER NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE viewed (kind TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
         PRIMARY KEY (kind, id));";
-
 /// How many answers of Jira stay, for when there is no connection.
 const QUERY_ANSWERS: i64 = 50;
+/// What the setting with the cover of a work item starts with.
+const COVER: &str = "app.cover.";
 /// How many viewed things stay.
 const VIEWED: i64 = 100;
 
@@ -126,6 +129,15 @@ const LAYOUT_10: &str = "
     INSERT INTO setting SELECT 'sync.incomplete', json_group_array(id) FROM work_item
         WHERE iif(json_valid(fields), json_extract(fields, '$.worklog.total')
             > json_array_length(fields, '$.worklog.worklogs'), 0) HAVING count(*) > 0;";
+
+/// The status changes of the cards that someone looked at. They end in `status`, and `updated` is
+/// that of the work item they belong to.
+const LAYOUT_11: &str = "
+    CREATE TABLE status_change (item INTEGER PRIMARY KEY, list TEXT NOT NULL, status TEXT,
+        updated INTEGER NOT NULL);
+    CREATE TRIGGER status_change_deleted AFTER DELETE ON facts BEGIN
+        DELETE FROM status_change WHERE item = old.id;
+    END;";
 
 /// Jira's order of references.
 const IN_ORDER: &str = "position, id";
@@ -300,12 +312,19 @@ impl Store {
                     [],
                 )?;
             }
+            if found < 11 {
+                change.execute_batch(LAYOUT_11)?;
+            }
             // Last, because it needs all tables.
             if found < 2 {
                 add_facts(&change, "")?;
             } else if found < 7 {
                 // Facts have groups now. Few work items have one.
                 add_facts(&change, "WHERE instr(fields, '\"groupId\"')")?;
+            }
+            if (2..11).contains(&found) {
+                // Facts have links and the start of long texts now.
+                write_all_facts(&change)?;
             }
             change.pragma_update(None, "user_version", LAYOUT)?;
             change.commit()?;
@@ -669,6 +688,132 @@ impl Store {
         Ok(())
     }
 
+    /// The status changes of the cards that sync asked for, with the moves that wait.
+    pub(crate) fn all_status_histories(&self) -> Result<HashMap<u64, History>, StoreError> {
+        // Both from the same moment, as in `work_item`.
+        let now = self.db.unchecked_transaction()?;
+        let mut query = now.prepare_cached("SELECT item, list, status FROM status_change")?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        let mut all = HashMap::new();
+        for row in rows {
+            let (id, list, status) = row?;
+            all.insert(id as u64, read_history(list, status)?);
+        }
+        for edit in all_edits(&now)? {
+            if let Some(history) = all.get_mut(&edit.item) {
+                history.add_move(&edit);
+            }
+        }
+        Ok(all)
+    }
+
+    /// The same for one work item. `None` when they aren't here.
+    pub(crate) fn status_history(&self, id: u64) -> Result<Option<History>, StoreError> {
+        let now = self.db.unchecked_transaction()?;
+        let sql = "SELECT list, status FROM status_change WHERE item = ?1";
+        let row = now
+            .prepare_cached(sql)?
+            .query_row([id as i64], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        let Some((list, status)) = row else {
+            return Ok(None);
+        };
+        let mut history = read_history(list, status)?;
+        for edit in edits_of(&now, id)? {
+            history.add_move(&edit);
+        }
+        Ok(Some(history))
+    }
+
+    /// Those of these work items whose status changes aren't here, or are from before their last
+    /// update. With the time of that update.
+    pub(crate) fn without_status_changes(
+        &self,
+        ids: &[u64],
+    ) -> Result<Vec<(u64, i64)>, StoreError> {
+        let sql = "SELECT work_item.updated FROM work_item
+                   LEFT JOIN status_change ON item = work_item.id
+                   WHERE work_item.id = ?1 AND ifnull(status_change.updated < work_item.updated, 1)";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut due = Vec::new();
+        for id in ids {
+            let updated = query.query_row([*id as i64], |row| row.get(0));
+            due.extend(updated.optional()?.map(|updated| (*id, updated)));
+        }
+        Ok(due)
+    }
+
+    /// Saves the status changes of the work items in `due`, which comes from
+    /// [`Store::without_status_changes`]. Gives the keys of those with other changes than before.
+    pub(crate) fn save_status_changes(
+        &mut self,
+        due: &[(u64, i64)],
+        all: &HashMap<u64, Vec<StatusChange>>,
+    ) -> Result<Vec<String>, StoreError> {
+        let change = self.change()?;
+        let mut keys = Vec::new();
+        for (id, updated) in due {
+            let changes = all.get(id).map_or(&[][..], Vec::as_slice);
+            let list = serde_json::to_string(changes).map_err(|_| StoreError::Damaged)?;
+            let sql = "SELECT 1 FROM status_change WHERE item = ?1 AND list = ?2
+                       AND status IS ifnull(?3, (SELECT json_extract(fields, '$.status.id')
+                           FROM work_item WHERE id = ?1))";
+            let status = changes.last().map(|last| &last.to);
+            let same = change
+                .prepare_cached(sql)?
+                .exists(params![*id as i64, list, status])?;
+            let sql = "INSERT OR REPLACE INTO status_change (item, list, status, updated)
+                       VALUES (?1, ?2, ifnull(?3, (SELECT json_extract(fields, '$.status.id')
+                           FROM work_item WHERE id = ?1)), ?4)";
+            let values = params![*id as i64, list, status, updated];
+            change.prepare_cached(sql)?.execute(values)?;
+            if !same {
+                let sql = "SELECT key FROM work_item WHERE id = ?1";
+                let mut query = change.prepare_cached(sql)?;
+                let key = query.query_row([*id as i64], |row| row.get(0));
+                keys.extend(key.optional()?);
+            }
+        }
+        change.commit()?;
+        Ok(keys)
+    }
+
+    /// Every cover that someone chose. One that can't be read is as if there is none.
+    pub(crate) fn covers(&self) -> Result<HashMap<u64, Cover>, StoreError> {
+        let sql = "SELECT substr(name, length(?1) + 1), value FROM setting
+                   WHERE substr(name, 1, length(?1)) = ?1";
+        let mut query = self.db.prepare_cached(sql)?;
+        let rows = query.query_map([COVER], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let mut all = HashMap::new();
+        for row in rows {
+            let (id, json): (String, String) = row?;
+            if let (Ok(id), Ok(cover)) = (id.parse(), serde_json::from_str(&json)) {
+                all.insert(id, cover);
+            }
+        }
+        Ok(all)
+    }
+
+    pub(crate) fn cover(&self, id: u64) -> Result<Option<Cover>, StoreError> {
+        let json = self.setting(&format!("{COVER}{id}"))?;
+        Ok(json.and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
+    /// Puts a cover on the card of a work item, or takes it off. The index has it after it reads
+    /// this work item again.
+    pub fn set_cover(&mut self, id: u64, cover: Option<&Cover>) -> Result<(), StoreError> {
+        let name = format!("{COVER}{id}");
+        let Some(cover) = cover else {
+            self.db
+                .execute("DELETE FROM setting WHERE name = ?1", [name])?;
+            return Ok(());
+        };
+        let json = serde_json::to_string(cover).map_err(|_| StoreError::Damaged)?;
+        self.set_setting(&name, &json)
+    }
+
     /// What Jira last said about a query.
     pub fn answer(&self, jql: &str) -> Result<Option<Results>, StoreError> {
         let sql = "SELECT ids, part, complete, at,
@@ -846,6 +991,11 @@ pub(crate) fn save_work_item(change: &Transaction, item: &WorkItem) -> Result<bo
     ] {
         change.prepare_cached(sql)?.execute(params![item.key, id])?;
     }
+    // A changed workflow gives a work item another status, and leaves the time of its last update.
+    // Without this, sync wouldn't ask for its status changes again.
+    let sql = "DELETE FROM status_change WHERE item = ?1 AND updated = ?2 AND status IS NOT ?3";
+    let values = params![id, updated, item.fields["status"]["id"].as_str()];
+    change.prepare_cached(sql)?.execute(values)?;
     let sql = "INSERT OR REPLACE INTO work_item (id, key, space_key, updated, fields)
                VALUES (?1, ?2, ?3, ?4, ?5)";
     let fields = item.fields.to_string();
@@ -878,13 +1028,41 @@ fn derive(change: &Transaction, item: &WorkItem) -> Result<bool, StoreError> {
 /// Stores the facts and words of a work item with its pending edits. It comes as Jira gave it.
 pub(crate) fn save_facts(change: &Transaction, item: &WorkItem) -> Result<(), StoreError> {
     let with_edits = with_edits(change, item.clone())?;
-    let Facts { id, key, fields } = Facts::of(&with_edits);
-    let data = serde_json::to_string(&(key, fields)).map_err(|_| StoreError::Damaged)?;
+    write_facts(change, &with_edits)?;
+    save_words(change, &with_edits)
+}
+
+/// Takes a work item with its pending edits.
+fn write_facts(change: &Transaction, item: &WorkItem) -> Result<(), StoreError> {
+    let Facts {
+        id,
+        key,
+        fields,
+        links,
+    } = Facts::of(item);
+    let data = serde_json::to_string(&(key, fields, links)).map_err(|_| StoreError::Damaged)?;
     let sql = "INSERT OR REPLACE INTO facts (id, data) VALUES (?1, ?2)";
     change
         .prepare_cached(sql)?
         .execute(params![id as i64, data])?;
-    save_words(change, &with_edits)
+    Ok(())
+}
+
+/// Writes the facts of a stored copy again, without the words because those stay the same.
+fn write_all_facts(change: &Transaction) -> Result<(), StoreError> {
+    let mut query = change.prepare("SELECT id, key, space_key, updated, fields FROM work_item")?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        match read_work_item(row).and_then(|item| with_edits(change, item)) {
+            // Sync brings it back when it changes.
+            Err(StoreError::Damaged) => {
+                change.execute("DELETE FROM facts WHERE id = ?1", [id])?;
+            }
+            item => write_facts(change, &item?)?,
+        }
+    }
+    Ok(())
 }
 
 fn add_facts(change: &Transaction, filter: &str) -> Result<(), StoreError> {
@@ -1042,12 +1220,18 @@ fn read_work_item(row: &Row) -> Result<WorkItem, StoreError> {
 
 fn read_facts(row: &Row) -> Result<Facts, StoreError> {
     let data = row.get_ref(1)?.as_str().map_err(|_| StoreError::Damaged)?;
-    let (key, fields) = serde_json::from_str(data).map_err(|_| StoreError::Damaged)?;
+    let (key, fields, links) = serde_json::from_str(data).map_err(|_| StoreError::Damaged)?;
     Ok(Facts {
         id: row.get::<_, i64>(0)? as u64,
         key,
         fields,
+        links,
     })
+}
+
+fn read_history(list: String, status: Option<String>) -> Result<History, StoreError> {
+    let changes = serde_json::from_str(&list).map_err(|_| StoreError::Damaged)?;
+    Ok(History { changes, status })
 }
 
 fn parse(json: &str) -> Result<Value, StoreError> {
@@ -1252,15 +1436,18 @@ mod tests {
                PRAGMA user_version = 3;"#,
         )
         .unwrap();
-        let before = everything(&old);
+        let mut before = everything(&old);
         assert!(before.iter().all(|(_, rows)| rows.len() == 1), "{before:?}");
         drop(old);
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 13] = [
+        const NEW: [&str; 15] = [
             "web_link",
             "history",
+            // Written again.
+            "facts",
+            "status_change",
             "query_answer",
             "viewed",
             "edit_after",
@@ -1275,6 +1462,7 @@ mod tests {
         ];
         // FTS5 has a few tables of its own for `words`.
         after.retain(|(name, _)| !NEW.contains(&&**name) && !name.starts_with("words"));
+        before.retain(|(name, _)| name != "facts");
         assert_eq!(after, before);
         assert_eq!(store.edits().unwrap(), []);
         let layout = store
@@ -1438,7 +1626,9 @@ mod tests {
             old.execute_batch(layout).unwrap();
         }
         old.pragma_update(None, "user_version", 6).unwrap();
-        let fields = json!({"customfield_1": {"groupId": "g-1", "name": "Developers"}});
+        let link = json!({"id": "3", "type": {"id": "4"}, "inwardIssue": {"id": "7"}});
+        let fields = json!({"customfield_1": {"groupId": "g-1", "name": "Developers"},
+            "issuelinks": [link]});
         old.execute(
             "INSERT INTO work_item VALUES (1, 'AB-1', 'AB', 0, ?1)",
             [fields.to_string()],
@@ -1457,6 +1647,8 @@ mod tests {
             assert_eq!(draft, Some(Draft::Markdown("Still wri".into())));
             let facts = store.facts("AB-1").unwrap().unwrap();
             assert_eq!(&*facts.first("customfield_1").unwrap().name, "Developers");
+            // `old_copy_gets_links`
+            assert_eq!(facts.links()[0].other, 7);
             let layout = store
                 .db
                 .pragma_query_value(None, "user_version", |row| row.get(0));
@@ -1534,6 +1726,58 @@ mod tests {
             steps.iter().any(|it| it.contains("edit_other")),
             "{steps:?}"
         );
+    }
+
+    #[test]
+    fn copy_with_layout_10() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.db");
+        let key = DbKey::random().unwrap();
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))
+            .unwrap();
+        for layout in [
+            LAYOUT_1, LAYOUT_2, LAYOUT_3, LAYOUT_4, LAYOUT_5, LAYOUT_6, LAYOUT_7, LAYOUT_8,
+            LAYOUT_9, LAYOUT_10,
+        ] {
+            old.execute_batch(layout).unwrap();
+        }
+        old.execute_batch(
+            r#"INSERT INTO work_item VALUES (1, 'AB-1', 'AB', 0, '{"issuelinks":
+                   [{"id": "3", "type": {"id": "4"}, "inwardIssue": {"id": "7"}}]}');
+               INSERT INTO facts VALUES (1, '["AB-1",[["customfield_1","l"]]]');
+               INSERT INTO work_item VALUES (2, 'AB-2', 'AB', 0, 'unreadable');
+               INSERT INTO facts VALUES (2, '["AB-2",[]]');
+               PRAGMA user_version = 10;"#,
+        )
+        .unwrap();
+        drop(old);
+        for _ in 0..2 {
+            let store = Store::open(&path, &key).unwrap();
+            let index = facts::Index::load(&store).unwrap();
+            assert_eq!(index.item(1).unwrap().links()[0].other, 7);
+            // One that can't be read doesn't take the rest along.
+            assert!(index.item(2).is_none());
+        }
+    }
+
+    #[test]
+    fn status_changes_go_with_the_work_item() {
+        let (_dir, _path, _key, mut store) = new_store();
+        store
+            .save_work_items(&[item(1, "AB-1", TEN), item(2, "AB-2", TEN)])
+            .unwrap();
+        let due = store.without_status_changes(&[1, 2]).unwrap();
+        store.save_status_changes(&due, &HashMap::new()).unwrap();
+        assert_eq!(store.all_status_histories().unwrap().len(), 2);
+        // Another work item takes over the key of the first.
+        store.save_work_items(&[item(3, "AB-1", TEN)]).unwrap();
+        // A new version keeps them.
+        store.save_work_items(&[item(2, "AB-2", ELEVEN)]).unwrap();
+        let left = store.all_status_histories().unwrap();
+        assert_eq!(left.into_keys().collect::<Vec<_>>(), [2]);
+        store.remove_work_items(&[2]).unwrap();
+        assert!(store.all_status_histories().unwrap().is_empty());
     }
 
     #[test]

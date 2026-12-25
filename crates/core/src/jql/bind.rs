@@ -17,6 +17,8 @@ use super::{
     parse,
 };
 use crate::{
+    details::type_of,
+    duration::WorkTime,
     facts::{Facts, Index},
     model::RefKind,
     store::{Store, StoreError},
@@ -42,6 +44,7 @@ pub struct Names {
     account_id: Arc<str>,
     zone: Option<Tz>,
     week_start: Option<Weekday>,
+    work_time: WorkTime,
     /// The local copy holds only the spaces that someone chose.
     only_some_spaces: bool,
 }
@@ -167,6 +170,7 @@ impl Names {
             account_id: account_id.into(),
             zone: store.time_zone()?,
             week_start: store.week_start()?,
+            work_time: store.work_time()?,
             only_some_spaces: chosen_spaces(store)?.is_some(),
         })
     }
@@ -261,6 +265,35 @@ impl Names {
             custom.and_then(custom_kind) == Some(Kind::Sprint)
         };
         Some(&self.fields.all.iter().find(is_sprint)?.id)
+    }
+
+    /// What Jira says about the values of a field. Null for one that isn't in the list.
+    pub(crate) fn field_schema(&self, id: &str) -> &Json {
+        self.fields
+            .by_id(id)
+            .map_or(&Json::Null, |field| &field.json["schema"])
+    }
+
+    /// The id of the first field with this type, such as `gh-sprint`.
+    pub(crate) fn field_of_type(&self, custom: &str) -> Option<&str> {
+        let mut all = self.fields.all.iter();
+        let field = all.find(|it| type_of(&it.json["schema"]) == custom)?;
+        Some(&field.id)
+    }
+
+    /// The id of the field that flags a work item. Many fields have its type, so it goes by the
+    /// English name, whatever the site calls it.
+    pub fn flag_field(&self) -> Option<&str> {
+        let is_flag = |it: &&Thing| {
+            let name = it.json["untranslatedName"].as_str().unwrap_or(&it.shown);
+            name == "Flagged" && type_of(&it.json["schema"]) == "multicheckboxes"
+        };
+        Some(&self.fields.all.iter().find(is_flag)?.id)
+    }
+
+    /// How long a day and a week of work are on this site.
+    pub(crate) fn work_time(&self) -> WorkTime {
+        self.work_time
     }
 
     /// What the screen calls a field.

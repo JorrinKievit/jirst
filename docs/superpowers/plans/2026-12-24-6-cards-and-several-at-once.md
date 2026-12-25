@@ -97,7 +97,7 @@ pub struct Sprint { /* as before */ pub active: bool, pub start: Option<DateTime
 
 Skills: `emil-surfaces`, `emil-typography`, `emil-color` for the flag, `emil-performance`, `emil-unslop-design`.
 
-- [ ] **Step 1: Write the failing core tests**
+- [x] **Step 1: Write the failing core tests**
 
 | Test | Asserts |
 |---|---|
@@ -116,7 +116,16 @@ Skills: `emil-surfaces`, `emil-typography`, `emil-color` for the flag, `emil-per
 | `old_settings_still_load` | settings stored with `active_sprints` show the same cards before the first refresh: `sprints` also reads the old name, and a sprint without `active` is active |
 | `still_fast` | `big_board_in_time` with three fields, days, links and covers on: under 20 ms |
 
-- [ ] **Step 2: Implement.** A new layout adds `status_change(item PRIMARY KEY, list, updated)`. Reports in part 4 can use the same table. The facts get the links and the flag, so the layout step also fills them for a stored copy. **Run all tests. Commit:** `feat: work out what cards show`. B71 ends here.
+- [x] **Step 2: Implement.** A new layout adds `status_change(item PRIMARY KEY, list, updated)`. Reports in part 4 can use the same table. The facts get the links and the flag, so the layout step also fills them for a stored copy. **Run all tests. Commit:** `feat: work out what cards show`. B71 ends here.
+
+Decided while building:
+
+- `Index` holds the status changes and the covers, next to the facts, so `build` takes nothing new: `index.status_changes(id)`, `index.cover(id)`. A move that waits is already in the status changes, at the time someone made it. They are `None` when the last one doesn't end in the status the work item has now, because then the newest move is missing. After `store.set_cover(id, cover)` the index has to reload that work item.
+- `Faces::new(..).of(item, column)` in `board/face.rs` gives a `Face` without a board around it, for the backlog.
+- Estimate, linked work items, covers and development are on until someone turns them off.
+- `Fact::Long` has the first 500 characters, so a card can show a long text. Development is a fact of its own.
+- A team-managed board doesn't say which field has its estimate. Cards on it use "Story point estimate".
+- `still_fast` is part of `big_board_in_time`. On 2026-12-25 it couldn't show the 20 ms, because the computer was busy: `main` itself took 47 to 50 ms. With everything on, the same board took about 35% longer than with nothing on. Measure it again on a quiet computer.
 
 - [ ] **Step 3: Write the failing screen tests**
 

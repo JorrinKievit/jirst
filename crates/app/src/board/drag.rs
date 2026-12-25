@@ -329,6 +329,7 @@ impl BoardArea {
                     subtasks: Vec::new(),
                     parent_key: None,
                     colour: None,
+                    face: board::Face::default(),
                 },
             })
         });

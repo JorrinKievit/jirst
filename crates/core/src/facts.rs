@@ -11,12 +11,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    adf,
+    board::{Cover, StatusChange, time_in_column::History},
+    details::name_of,
+    development::{self, Development},
     model::{RefKind, Reference, WorkItem},
     store::{Store, StoreError},
 };
 
 /// Longer texts are only for reading, and Jira finds them in its own way.
 const LONGEST_TEXT: usize = 255;
+/// With more work items than this, reading everything at once is faster than one by one.
+const MANY: usize = 100;
+/// How many letters of those a card can show.
+const START: usize = 500;
 
 /// Fields that JQL can't answer from here, or that are lists of their own.
 const LEFT_OUT: [&str; 10] = [
@@ -46,9 +54,9 @@ pub struct Named {
 pub enum Fact {
     #[serde(rename = "s")]
     Text(Arc<str>),
-    /// There is a value, but not one we keep.
+    /// The start of a longer text, for on a card. Empty for a value that we don't keep.
     #[serde(rename = "l")]
-    Long,
+    Long(Arc<str>),
     #[serde(rename = "n")]
     Number(f64),
     #[serde(rename = "t")]
@@ -57,6 +65,8 @@ pub enum Fact {
     Date(NaiveDate),
     #[serde(rename = "i")]
     Items(Box<[Named]>),
+    #[serde(rename = "v")]
+    Development(Development),
 }
 
 /// Without what is in it, so Jira content can't end up in a log.
@@ -64,11 +74,12 @@ impl fmt::Debug for Fact {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Fact::Text(_) => "Text",
-            Fact::Long => "Long",
+            Fact::Long(_) => "Long",
             Fact::Number(_) => "Number",
             Fact::Time(_) => "Time",
             Fact::Date(_) => "Date",
             Fact::Items(_) => "Items",
+            Fact::Development(_) => "Development",
         })
     }
 }
@@ -76,10 +87,11 @@ impl fmt::Debug for Fact {
 impl Fact {
     /// Goes by the shape of the value, not by the type of the field. `None` when it is empty.
     fn of(field: &str, value: &Value) -> Option<Fact> {
+        let unknown = || Fact::Long("".into());
         Some(match value {
             Value::Null => return None,
-            Value::Bool(_) => Fact::Long,
-            Value::Number(number) => number.as_f64().map_or(Fact::Long, Fact::Number),
+            Value::Bool(_) => unknown(),
+            Value::Number(number) => number.as_f64().map_or_else(unknown, Fact::Number),
             Value::String(text) if text.is_empty() => return None,
             Value::String(text) if field == "summary" => Fact::Text((&**text).into()),
             Value::String(text) => {
@@ -87,8 +99,10 @@ impl Fact {
                     Fact::Date(date)
                 } else if let Some(time) = time(text) {
                     Fact::Time(time)
+                } else if let Some(development) = development::read(value) {
+                    Fact::Development(development)
                 } else if text.len() > LONGEST_TEXT {
-                    Fact::Long
+                    Fact::Long(start(text))
                 } else {
                     Fact::Text((&**text).into())
                 }
@@ -96,13 +110,19 @@ impl Fact {
             Value::Array(list) if list.is_empty() => return None,
             Value::Array(list) => {
                 let items: Option<_> = list.iter().map(|value| Named::of(field, value)).collect();
-                items.map_or(Fact::Long, Fact::Items)
+                items.map_or_else(unknown, Fact::Items)
             }
+            Value::Object(_) if value["type"] == "doc" => Fact::Long(start(&adf::plain(value))),
             Value::Object(_) => {
-                Named::of(field, value).map_or(Fact::Long, |one| Fact::Items([one].into()))
+                Named::of(field, value).map_or_else(unknown, |one| Fact::Items([one].into()))
             }
         })
     }
+}
+
+fn start(text: &str) -> Arc<str> {
+    let end = text.char_indices().nth(START);
+    text[..end.map_or(text.len(), |(at, _)| at)].into()
 }
 
 impl Named {
@@ -125,6 +145,7 @@ impl Named {
             id: first(&["id", "accountId", "key", "groupId"])?,
             name: match field {
                 "parent" => value["key"].as_str()?.into(),
+                _ if value["child"].is_object() => name_of(value)?.into(),
                 _ => first(&["name", "displayName", "value"])?,
             },
         })
@@ -144,6 +165,39 @@ pub fn time(text: &str) -> Option<DateTime<Utc>> {
     Some(time.ok()?.to_utc())
 }
 
+/// A link to another work item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    #[serde(rename = "i")]
+    pub id: Arc<str>,
+    /// The id of its type, such as the one that Jira calls "Blocks".
+    #[serde(rename = "k")]
+    pub kind: Arc<str>,
+    /// It may not be in the local copy.
+    #[serde(rename = "o")]
+    pub other: u64,
+    /// This one "blocks" the other, and not the other way around.
+    #[serde(rename = "w")]
+    pub outward: bool,
+}
+
+impl Link {
+    fn of(link: &Value) -> Option<Link> {
+        let outward = link["outwardIssue"].is_object();
+        let other = if outward {
+            "outwardIssue"
+        } else {
+            "inwardIssue"
+        };
+        Some(Link {
+            id: link["id"].as_str()?.into(),
+            kind: link["type"]["id"].as_str()?.into(),
+            other: link[other]["id"].as_str()?.parse().ok()?,
+            outward,
+        })
+    }
+}
+
 /// What JQL and cards need to know about one work item.
 #[derive(Clone, PartialEq)]
 pub struct Facts {
@@ -151,6 +205,7 @@ pub struct Facts {
     pub key: Arc<str>,
     /// By field id, sorted.
     pub(crate) fields: Box<[(Arc<str>, Fact)]>,
+    pub(crate) links: Box<[Link]>,
 }
 
 impl fmt::Debug for Facts {
@@ -167,11 +222,18 @@ impl Facts {
             .filter_map(|(field, value)| Some((field.as_str().into(), Fact::of(field, value)?)))
             .collect();
         fields.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let links = item.fields["issuelinks"].as_array().into_iter().flatten();
         Facts {
             id: item.id,
             key: item.key.as_str().into(),
             fields: fields.into(),
+            links: links.filter_map(Link::of).collect(),
         }
+    }
+
+    /// Its linked work items, in both directions.
+    pub fn links(&self) -> &[Link] {
+        &self.links
     }
 
     /// The value of a field, by its id, such as `customfield_10019`. `None` when it is empty.
@@ -205,6 +267,23 @@ impl Facts {
             }
         }
         basics
+    }
+
+    /// Several fields at once, by [`Index::shared`]. Comparing addresses instead of texts makes
+    /// this a lot faster than [`Facts::get`] for each of them.
+    pub(crate) fn look_up<const N: usize>(
+        &self,
+        wanted: &[Option<&Arc<str>>; N],
+    ) -> [Option<&Fact>; N] {
+        let mut found = [None; N];
+        for (field, fact) in &self.fields {
+            for (wanted, found) in wanted.iter().zip(&mut found) {
+                if wanted.is_some_and(|wanted| Arc::ptr_eq(wanted, field)) {
+                    *found = Some(fact);
+                }
+            }
+        }
+        found
     }
 
     pub(crate) fn parent(&self) -> Option<u64> {
@@ -285,7 +364,7 @@ pub(crate) fn references_in(item: &WorkItem) -> Vec<Reference> {
     found
 }
 
-/// The facts of every work item in the local copy, in memory.
+/// The facts of every work item in the local copy, in memory, and what else its card needs.
 #[derive(Default)]
 pub struct Index {
     items: HashMap<u64, Facts>,
@@ -294,6 +373,9 @@ pub struct Index {
     children: HashMap<u64, Vec<u64>>,
     /// Per field, how many times something is used.
     uses: HashMap<Arc<str>, HashMap<Named, u32>>,
+    /// The ones that sync asked for. An empty list means that the status never changed.
+    changes: HashMap<u64, Vec<StatusChange>>,
+    covers: HashMap<u64, Cover>,
     /// One copy of every id and name.
     // ponytail: texts nobody uses any more stay until the next start.
     texts: HashSet<Arc<str>>,
@@ -303,14 +385,26 @@ impl Index {
     pub fn load(store: &Store) -> Result<Index, StoreError> {
         let mut index = Index::default();
         store.each_facts(|facts| index.put(facts))?;
+        index.load_extras(store)?;
         Ok(index)
     }
 
     /// Reads these work items again. Forgets the ones that are gone.
     pub fn reload(&mut self, store: &Store, keys: &[String]) -> Result<(), StoreError> {
+        let many = keys.len() > MANY;
         for key in keys {
             match store.facts(key)? {
-                Some(facts) => self.put(facts),
+                Some(facts) => {
+                    let id = facts.id;
+                    self.put(facts);
+                    if !many {
+                        if let Some(history) = store.status_history(id)? {
+                            self.keep(id, history);
+                        }
+                        self.covers
+                            .extend(store.cover(id)?.map(|cover| (id, cover)));
+                    }
+                }
                 None => {
                     if let Some(&id) = self.keys.get(&**key) {
                         self.forget(id);
@@ -318,7 +412,28 @@ impl Index {
                 }
             }
         }
+        match many {
+            true => self.load_extras(store),
+            false => Ok(()),
+        }
+    }
+
+    /// Reads the status changes and covers of all work items.
+    fn load_extras(&mut self, store: &Store) -> Result<(), StoreError> {
+        self.changes.clear();
+        for (id, history) in store.all_status_histories()? {
+            self.keep(id, history);
+        }
+        self.covers = store.covers()?;
         Ok(())
+    }
+
+    /// Only when they are up to date, because a card without days is better than a wrong number.
+    fn keep(&mut self, id: u64, history: History) {
+        let status = self.item(id).and_then(|item| item.first("status"));
+        if status.map(|status| &*status.id) == history.status.as_deref() {
+            self.changes.insert(id, history.changes);
+        }
     }
 
     pub fn item(&self, id: u64) -> Option<&Facts> {
@@ -327,6 +442,22 @@ impl Index {
 
     pub fn by_key(&self, key: &str) -> Option<&Facts> {
         self.item(*self.keys.get(key)?)
+    }
+
+    /// The one copy of the id of a field that all facts here use, for [`Facts::look_up`]. `None`
+    /// when no work item has it.
+    pub(crate) fn shared(&self, field: &str) -> Option<&Arc<str>> {
+        self.texts.get(field)
+    }
+
+    /// The oldest first, with the moves that Jira doesn't have yet. `None` while they
+    /// aren't here, or are from before its last move.
+    pub fn status_changes(&self, id: u64) -> Option<&[StatusChange]> {
+        self.changes.get(&id).map(Vec::as_slice)
+    }
+
+    pub fn cover(&self, id: u64) -> Option<&Cover> {
+        self.covers.get(&id)
     }
 
     pub fn children(&self, id: u64) -> &[u64] {
@@ -363,6 +494,9 @@ impl Index {
                 }
             }
         }
+        for link in &mut facts.links {
+            share(&mut self.texts, &mut link.kind);
+        }
         for (field, named) in facts.named() {
             let uses = self.uses.entry(field.clone()).or_default();
             *uses.entry(named.clone()).or_default() += 1;
@@ -381,6 +515,8 @@ impl Index {
             return;
         };
         self.keys.remove(&facts.key);
+        self.changes.remove(&id);
+        self.covers.remove(&id);
         if let Some(parent) = facts.parent()
             && let Some(children) = self.children.get_mut(&parent)
         {
@@ -449,6 +585,7 @@ mod tests {
     #[test]
     fn facts_by_shape() {
         let text = |text: &str| Some(Fact::Text(text.into()));
+        let long = |text: &str| Some(Fact::Long(text.into()));
         let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
         assert!(fact("duedate", json!("2026-12-24")) == Some(Fact::Date(date)));
         let time = "2026-12-24T19:59:18.731Z".parse().unwrap();
@@ -467,10 +604,13 @@ mod tests {
         assert!(fact("parent", parent) == items(&[("9", "AB-9")]));
         assert!(fact("labels", json!(["a", "b"])) == items(&[("a", "a"), ("b", "b")]));
 
-        assert!(fact("description", json!({"type": "doc", "content": []})) == Some(Fact::Long));
-        assert!(fact("notes", json!("x".repeat(256))) == Some(Fact::Long));
+        assert!(fact("description", json!({"type": "doc", "content": []})) == long(""));
+        assert!(fact("notes", json!("x".repeat(256))) == long(&"x".repeat(256)));
+        assert!(fact("notes", json!("é".repeat(900))) == long(&"é".repeat(500)));
+        let words = adf::from_markdown("Some **bold** words");
+        assert!(fact("notes", words) == long("Some bold words"));
         assert!(fact("notes", json!("x".repeat(255))) == text(&"x".repeat(255)));
-        assert!(fact("mixed", json!([{"id": "1", "name": "One"}, 5])) == Some(Fact::Long));
+        assert!(fact("mixed", json!([{"id": "1", "name": "One"}, 5])) == long(""));
 
         let japanese = "顧".repeat(90);
         for summary in ["2026-12-24", &japanese] {
@@ -499,6 +639,34 @@ mod tests {
         ));
         let fields: Vec<&str> = facts.fields.iter().map(|(field, _)| &**field).collect();
         assert_eq!(fields, ["summary"]);
+    }
+
+    #[test]
+    fn links_in_the_facts() {
+        let (_dir, mut store) = new_store();
+        let kind = json!({"id": "10007", "name": "Blokkeert"});
+        let links = json!([
+            {"id": "1", "type": kind, "outwardIssue": {"id": "2", "key": "AB-2"}},
+            {"id": "4", "type": kind, "inwardIssue": {"id": "99", "key": "CD-9"}},
+            {"id": "5", "type": kind},
+        ]);
+        let linked = item(1, "AB-1", json!({ "issuelinks": links }));
+        store
+            .save_work_items(&[linked, item(2, "AB-2", json!({}))])
+            .unwrap();
+        let index = Index::load(&store).unwrap();
+        let link = |id: &str, other, outward| Link {
+            id: id.into(),
+            kind: "10007".into(),
+            other,
+            outward,
+        };
+        // The other one of the second isn't copied.
+        assert_eq!(
+            index.item(1).unwrap().links(),
+            [link("1", 2, true), link("4", 99, false)]
+        );
+        assert!(index.item(2).unwrap().links().is_empty());
     }
 
     #[test]

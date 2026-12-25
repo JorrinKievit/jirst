@@ -20,6 +20,7 @@ use ureq::{
     },
 };
 
+use crate::board::{StatusChange, time_in_column::read_changes};
 use crate::edits::Transition;
 use crate::model::{Account, Credentials, RefKind, Reference, WorkItem};
 use crate::query::JqlWords;
@@ -38,6 +39,9 @@ const MAX_FILE: u64 = 100 * 1024 * 1024;
 const FILE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// The most work items Jira gives in one bulk fetch.
 pub(crate) const BATCH: usize = 100;
+/// The most work items whose changes Jira gives in one bulk fetch, and the most changes per page.
+pub(crate) const CHANGES_BATCH: usize = 1000;
+const CHANGES_PAGE: usize = 10_000;
 
 #[derive(Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ApiError {
@@ -270,6 +274,34 @@ impl Client {
                 status: status.into(),
                 all: moves.iter().filter_map(Transition::of).collect(),
             });
+        }
+        Ok(all)
+    }
+
+    /// The status changes of each of these work items, the oldest first. Takes at most
+    /// [`CHANGES_BATCH`] ids. One without changes has an empty list, and Jira doesn't tell whether
+    /// it is gone.
+    pub(crate) fn status_changes(
+        &self,
+        ids: &[u64],
+    ) -> Result<HashMap<u64, Vec<StatusChange>>, ApiError> {
+        let mut all: HashMap<_, _> = ids.iter().map(|id| (*id, Vec::new())).collect();
+        let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+        let mut body =
+            json!({"issueIdsOrKeys": ids, "fieldIds": ["status"], "maxResults": CHANGES_PAGE});
+        loop {
+            let answer = self.post("/rest/api/3/changelog/bulkfetch", &body)?;
+            if !answer["issueChangeLogs"].is_array() {
+                return Err(ApiError::Unexpected("no status changes".into()));
+            }
+            read_changes(&answer, &mut all);
+            match answer["nextPageToken"].as_str() {
+                Some(next) => body["nextPageToken"] = json!(next),
+                None => break,
+            }
+        }
+        for changes in all.values_mut() {
+            changes.sort_by_key(|change| change.at);
         }
         Ok(all)
     }

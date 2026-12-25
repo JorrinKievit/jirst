@@ -349,7 +349,7 @@ impl Syncer {
         let custom_filters = client.custom_filters(id)?;
         self.check_stop()?;
         let mut sprints = match kind.has_sprints() {
-            true => client.sprints_of(id, "active")?,
+            true => client.sprints_of(id, "active,future")?,
             false => Vec::new(),
         };
         self.check_stop()?;
@@ -378,7 +378,7 @@ impl Syncer {
                 _ => LimitCounts::None,
             },
             custom_filters: custom_filters.iter().filter_map(custom_filter).collect(),
-            active_sprints: sprints.iter().filter_map(sprint).collect(),
+            sprints: sprints.iter().filter_map(sprint).collect(),
             backlog,
             rank_field: match json["ranking"]["rankCustomFieldId"].as_u64() {
                 Some(id) => format!("customfield_{id}"),
@@ -397,9 +397,9 @@ impl Syncer {
         Ok(stored.is_some_and(|settings| matches!(settings.backlog, Backlog::Items(_))))
     }
 
-    /// The sprints that were active on this board, and aren't any more.
+    /// The sprints that were on this board, and aren't active or future any more.
     fn completed_sprints(&self, settings: &BoardSettings) -> Result<Vec<Reference>, SyncError> {
-        let active: HashSet<String> = ids(settings).collect();
+        let open: HashSet<String> = ids(settings).collect();
         let before = self.store.board_settings(&settings.id)?;
         let before: HashSet<String> = before.iter().flat_map(ids).collect();
         let mut completed = Vec::new();
@@ -407,9 +407,16 @@ impl Syncer {
             // The first is in a work item, and the second in a sprint itself.
             let board = [&sprint.json["boardId"], &sprint.json["originBoardId"]];
             let board = board.into_iter().find_map(Value::as_u64);
-            let ours = before.contains(&sprint.id)
-                || board.is_some_and(|board| board.to_string() == settings.id);
-            if !ours || active.contains(&sprint.id) || sprint.json["state"] != "active" {
+            let was_here = before.contains(&sprint.id);
+            // A future one that someone deleted is never found, so only ask right after it left.
+            let ours = match sprint.json["state"].as_str() {
+                Some("active") => {
+                    was_here || board.is_some_and(|board| board.to_string() == settings.id)
+                }
+                Some("future") => was_here,
+                _ => false,
+            };
+            if !ours || open.contains(&sprint.id) {
                 continue;
             }
             self.check_stop()?;
@@ -528,10 +535,7 @@ impl Syncer {
 }
 
 fn ids(settings: &BoardSettings) -> impl Iterator<Item = String> {
-    settings
-        .active_sprints
-        .iter()
-        .map(|sprint| sprint.id.to_string())
+    settings.sprints.iter().map(|sprint| sprint.id.to_string())
 }
 
 fn list<T>(json: &Value, read: impl Fn(&Value) -> T) -> Vec<T> {
@@ -565,12 +569,15 @@ fn custom_filter(json: &Value) -> Option<CustomFilter> {
 }
 
 fn sprint(reference: &Reference) -> Option<Sprint> {
-    let end = reference.json["endDate"].as_str();
+    let time = |name: &str| reference.json[name].as_str()?.parse().ok();
     Some(Sprint {
         id: reference.id.parse().ok()?,
         name: reference.name.clone(),
         goal: text(&reference.json["goal"]),
-        end: end.and_then(|end| end.parse().ok()),
+        end: time("endDate"),
+        active: reference.json["state"] == "active",
+        start: time("startDate"),
+        board: reference.json["originBoardId"].as_u64().unwrap_or_default(),
     })
 }
 
@@ -796,7 +803,7 @@ mod tests {
         assert_eq!(settings.kind, BoardKind::Scrum);
         assert!(settings.backlog == Backlog::None && settings.sub_filter.is_none());
         assert_eq!(settings.limits, LimitCounts::None);
-        let sprint = &settings.active_sprints[0];
+        let sprint = &settings.sprints[0];
         assert_eq!((sprint.id, &*sprint.name), (6, "Sprint 6"));
         assert_eq!(sprint.goal.as_deref(), Some("Made-up goal"));
         assert_eq!(sprint.end, Some("2027-01-07T19:59:38Z".parse().unwrap()));
@@ -941,7 +948,7 @@ mod tests {
         s.active_sprints(3, vec![sprint_json(6, "active")]);
         s.later();
         s.syncer.visit_board().unwrap();
-        assert_eq!(s.settings(3).unwrap().active_sprints.len(), 1);
+        assert_eq!(s.settings(3).unwrap().sprints.len(), 1);
         let all: Vec<_> = std::iter::from_fn(|| s.events.try_recv().ok()).collect();
         let changed = SyncEvent::BoardChanged { id: "3".into() };
         assert_eq!(all, [SyncEvent::ReferencesChanged, changed]);
@@ -969,6 +976,46 @@ mod tests {
         s.fake.forget_requests();
         s.syncer.refresh_board("3").unwrap();
         assert_eq!(s.count("/1.0/sprint/"), 0);
+    }
+
+    #[test]
+    fn refresh_brings_sprints() {
+        let mut s = setup(0);
+        s.add_board(3, "scrum");
+        let mut next = sprint_json(7, "future");
+        next["startDate"] = json!("2027-01-08T09:00:00.000Z");
+        next["originBoardId"] = json!(4);
+        // No work item has these.
+        s.active_sprints(
+            3,
+            vec![sprint_json(6, "active"), next, sprint_json(8, "future")],
+        );
+        s.syncer.refresh_board("3").unwrap();
+        assert_eq!(
+            s.count("/board/3/sprint maxResults=50 startAt=0 state=active,future"),
+            1
+        );
+        let settings = s.settings(3).unwrap();
+        let all = settings.sprints.iter();
+        let all: Vec<_> = all.map(|it| (it.id, it.active, it.board)).collect();
+        assert_eq!(all, [(6, true, 3), (7, false, 4), (8, false, 3)]);
+        let start = "2027-01-08T09:00:00Z".parse().unwrap();
+        assert_eq!(settings.sprints[1].start, Some(start));
+        let active: Vec<_> = settings.active_sprints().map(|it| it.id).collect();
+        assert_eq!(active, [6]);
+
+        // One was started and completed since the last time, and one was deleted.
+        s.fake
+            .set_references(RefKind::Sprint, vec![sprint_json(7, "closed")]);
+        s.active_sprints(3, vec![sprint_json(6, "active")]);
+        s.syncer.refresh_board("3").unwrap();
+        assert_eq!(s.settings(3).unwrap().sprints.len(), 1);
+        let sprints = s.syncer.store.references(RefKind::Sprint).unwrap();
+        let states = sprints.iter().map(|it| it.json["state"].as_str().unwrap());
+        assert_eq!(states.collect::<Vec<_>>(), ["active", "closed", "future"]);
+        s.fake.forget_requests();
+        s.syncer.refresh_board("3").unwrap();
+        assert_eq!(s.count("/1.0/sprint/"), 0, "not again for the deleted one");
     }
 
     #[test]

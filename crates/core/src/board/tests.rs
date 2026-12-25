@@ -5,6 +5,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
+    details::Shown,
     edits::{Change, Place, StatusRef},
     model::{RefKind, Reference, WorkItem},
     store::{DbKey, Store, TIME_ZONE},
@@ -182,7 +183,7 @@ fn setup(items: Vec<WorkItem>) -> Setup {
         ],
         limits: LimitCounts::None,
         custom_filters: vec![],
-        active_sprints: vec![],
+        sprints: vec![],
         backlog: Backlog::Statuses(vec![]),
         rank_field: RANK.into(),
         estimate: None,
@@ -226,8 +227,11 @@ impl Setup {
             name: format!("Sprint {id}"),
             goal: None,
             end: None,
+            active: true,
+            start: None,
+            board: 3,
         });
-        self.settings.active_sprints = sprints.collect();
+        self.settings.sprints = sprints.collect();
     }
 
     fn custom_filter(&mut self, id: u64, jql: &str) {
@@ -1050,7 +1054,341 @@ fn highest_priority() {
     assert_eq!(s.names.highest_priority(), Some("High"));
 }
 
-/// Run with `--release -- --ignored`.
+#[test]
+fn view_from_before_faces() {
+    let mut s = setup(vec![]);
+    let old = r#"{"swimlanes": "Epic", "days": "often", "links": "some", "covers": false, "collapsed_columns": ["Done"]}"#;
+    s.store.set_setting("app.board.3", old).unwrap();
+    let view = s.store.board_view("3").unwrap();
+    assert!(view.swimlanes == Swimlanes::Epic && view.collapsed_columns == ["Done"]);
+    assert!(view.fields.is_empty() && view.days.is_none());
+    assert!(view.estimate && view.links && !view.covers && view.development);
+}
+
+/// The face of the card of this work item.
+fn face(s: &Setup, id: u64) -> Face {
+    let board = s.build();
+    let mut cards = board
+        .lanes
+        .iter()
+        .flat_map(|lane| lane.cells.iter().flatten());
+    cards.find(|card| card.id == id).unwrap().face.clone()
+}
+
+/// Adds these to the fields of the site.
+fn add_fields(s: &mut Setup, more: Vec<Value>) {
+    let mut all = s.store.references_in_order(RefKind::Field).unwrap();
+    all.extend(more.into_iter().map(|json| Reference {
+        kind: RefKind::Field,
+        id: json["id"].as_str().unwrap().into(),
+        name: json["name"].as_str().unwrap().into(),
+        json,
+    }));
+    s.store.replace_references(RefKind::Field, &all).unwrap();
+    s.names = Names::load(&s.store, "me").unwrap();
+}
+
+fn save_changes(s: &mut Setup, id: u64, changes: &[(&str, u64, u64)]) {
+    let changes = changes.iter().map(|(at, from, to)| StatusChange {
+        at: at.parse().unwrap(),
+        from: from.to_string(),
+        to: to.to_string(),
+    });
+    let due = s.store.without_status_changes(&[id]).unwrap();
+    let all = HashMap::from([(id, changes.collect())]);
+    s.store.save_status_changes(&due, &all).unwrap();
+    s.index = Index::load(&s.store).unwrap();
+}
+
+const LONG_AGO: &str = "2026-12-01T12:00:00.000+0000";
+
+#[test]
+fn days_need_an_answer() {
+    let created = json!({"created": LONG_AGO});
+    let mut s = setup(vec![item(1, DOING, TASK, created)]);
+    assert_eq!(face(&s, 1).days, None);
+    save_changes(&mut s, 1, &[]);
+    assert_eq!(face(&s, 1).days, Some(23));
+    s.view.days = Some(false);
+    assert_eq!(face(&s, 1).days, None);
+    // Off on a board with sprints, until someone wants them.
+    s.view.days = None;
+    s.settings.kind = BoardKind::Team {
+        sprints: false,
+        backlog: false,
+    };
+    assert_eq!(face(&s, 1).days, Some(23));
+}
+
+#[test]
+fn old_changes_give_no_days() {
+    let created = json!({"created": LONG_AGO});
+    for changes in [&[][..], &[("2026-12-04T12:00:00Z", DONE, DOING)]] {
+        let mut s = setup(vec![item(1, DOING, TASK, created.clone())]);
+        save_changes(&mut s, 1, changes);
+        assert!(face(&s, 1).days.is_some());
+        // Someone moves it, and Jira hasn't told yet when.
+        let moved = |time: &str| {
+            let mut moved = item(1, DONE, TASK, created.clone());
+            moved.updated = time.parse().unwrap();
+            moved
+        };
+        let later = moved("2026-12-24T13:00:00Z");
+        s.store.save_work_items(&[later]).unwrap();
+        s.index.reload(&s.store, &["AB-1".into()]).unwrap();
+        assert_eq!(face(&s, 1).days, None);
+        // Also when they are read all at once.
+        s.index = Index::load(&s.store).unwrap();
+        assert_eq!(face(&s, 1).days, None);
+        save_changes(&mut s, 1, &[("2026-12-22T12:00:00Z", DOING, DONE)]);
+        assert_eq!(face(&s, 1).days, Some(2));
+    }
+}
+
+#[test]
+fn changed_workflow_asks_again() {
+    let created = json!({"created": LONG_AGO});
+    let mut s = setup(vec![item(1, DOING, TASK, created.clone())]);
+    save_changes(&mut s, 1, &[]);
+    assert!(s.store.without_status_changes(&[1]).unwrap().is_empty());
+    // Another status, and the same time of the last update.
+    let moved = item(1, DONE, TASK, created);
+    s.store.save_work_items(&[moved]).unwrap();
+    let due = s.store.without_status_changes(&[1]).unwrap();
+    assert_eq!(due.len(), 1);
+    let keys = s.store.save_status_changes(&due, &HashMap::new()).unwrap();
+    assert_eq!(keys, ["AB-1"]);
+    s.index.reload(&s.store, &keys).unwrap();
+    assert!(face(&s, 1).days.is_some());
+    assert!(s.store.without_status_changes(&[1]).unwrap().is_empty());
+}
+
+#[test]
+fn moved_here_just_now() {
+    let created = json!({"created": LONG_AGO});
+    let status = |id: u64| {
+        let json = json!({"id": id.to_string(), "name": "x"});
+        crate::edits::StatusRef::of(&json).unwrap()
+    };
+    let items = [1, 2].map(|id| item(id, DOING, TASK, created.clone()));
+    let mut s = setup(items.into());
+    save_changes(&mut s, 1, &[]);
+    save_changes(&mut s, 2, &[("2026-12-04T12:00:00Z", DONE, DOING)]);
+    for id in [1, 2] {
+        let change = crate::edits::Change::Status {
+            from: status(DOING),
+            to: status(DONE),
+            transition: "5".into(),
+            form: None,
+        };
+        s.store.add_edit(id, change, now()).unwrap();
+    }
+    let keys = ["AB-1".to_string(), "AB-2".into()];
+    s.index.reload(&s.store, &keys).unwrap();
+    assert_eq!(s.cards(), "|  | 1 2");
+    assert_eq!(face(&s, 1).days, Some(0));
+    // It was there before.
+    assert_eq!(face(&s, 2).days, Some(3));
+    // The same after a restart.
+    s.index = Index::load(&s.store).unwrap();
+    assert_eq!(face(&s, 1).days, Some(0));
+
+    // Jira has it, and the edit isn't gone yet.
+    save_changes(&mut s, 1, &[("2026-12-24T11:00:00Z", DOING, DONE)]);
+    assert_eq!(s.index.status_changes(1).unwrap().len(), 1);
+}
+
+#[test]
+fn fields_on_a_card() {
+    let system = "com.atlassian.jira.plugin.system.customfieldtypes";
+    let field = |id: &str, kind: &str, items: &str, custom: &str| {
+        json!({"id": id, "name": format!("Name of {id}"), "clauseNames": [id],
+            "schema": {"type": kind, "items": items, "custom": format!("{system}:{custom}")}})
+    };
+    let kim = json!({"accountId": "kim", "displayName": "Kim"});
+    let option = json!({"id": "5", "value": "Green", "child": {"id": "6", "value": "Dark"}});
+    let values = json!({
+        "f1": "Some text", "f2": 2.5, "f3": "2026-12-24", "f4": kim, "f5": [kim],
+        "f6": [{"id": "1", "name": "1.0"}, {"id": "2", "name": "2.0"}], "f7": option,
+        "f8": "https://example.com", "f9": "x".repeat(300), "f10": "2026-12-24",
+        "f11": {"type": "doc", "version": 1, "content": [{"type": "paragraph"}]},
+        "timeestimate": 9 * 3600, "parent": {"id": "2", "key": "AB-2"}, "labels": ["a"],
+    });
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, values),
+        item(2, TO_DO, TASK, json!({})),
+    ]);
+    add_fields(
+        &mut s,
+        vec![
+            field("f1", "string", "", "textfield"),
+            field("f2", "number", "", "float"),
+            field("f3", "date", "", "datepicker"),
+            field("f4", "user", "", "userpicker"),
+            field("f5", "array", "user", "multiuserpicker"),
+            field("f6", "array", "version", "multiversion"),
+            field("f7", "option-with-child", "", "cascadingselect"),
+            field("f8", "string", "", "url"),
+            field("f9", "string", "", "textarea"),
+            field("f10", "string", "", "textfield"),
+            field("f11", "string", "", "textarea"),
+        ],
+    );
+    let mut shown = |id: &str| {
+        s.view.fields = vec![id.into()];
+        face(&s, 1).fields.pop().map(|(_, value)| value)
+    };
+    let text = |text: &str| Some(Shown::Text(text.into()));
+    let kim = || crate::edits::Person {
+        id: "kim".into(),
+        name: "Kim".into(),
+        email: None,
+    };
+    let date = "2026-12-24".parse().unwrap();
+    assert!(shown("f1") == text("Some text"));
+    assert!(shown("f2") == Some(Shown::Number(2.5)));
+    assert!(shown("f3") == Some(Shown::Date(date)));
+    assert!(shown("f4") == Some(Shown::Person(kim())));
+    assert!(shown("f5") == Some(Shown::People(vec![kim()])));
+    assert!(shown("f6") == Some(Shown::Tags(vec!["1.0".into(), "2.0".into()])));
+    assert!(shown("f7") == text("Green - Dark"));
+    assert!(shown("f8") == Some(Shown::Link("https://example.com".into())));
+    assert!(shown("f9") == text(&"x".repeat(300)));
+    assert!(shown("f10") == text("2026-12-24"));
+    assert!(shown("timeestimate") == text("1d 1h"));
+    let parent = Shown::WorkItem {
+        key: "AB-2".into(),
+        summary: "Work item 2".into(),
+    };
+    assert!(shown("parent") == Some(parent));
+    assert!(shown("f11").is_none() && shown("gone").is_none());
+
+    let all = ["f11", "f2", "f1", "f3"];
+    s.view.fields = all.map(String::from).into();
+    let face = face(&s, 1);
+    let names: Vec<_> = face.fields.iter().map(|(name, _)| &**name).collect();
+    assert_eq!(
+        names,
+        ["Name of f2", "Name of f1"],
+        "at most three are chosen"
+    );
+}
+
+#[test]
+fn estimate_links_cover_and_development() {
+    let story = "com.pyxis.greenhopper.jira:jsw-story-points";
+    let development = "com.atlassian.jira.plugins.x:devsummarycf";
+    let link = json!({"id": "1", "type": {"id": "7"}, "inwardIssue": {"id": "50"}});
+    let mut s = setup(vec![item(
+        1,
+        TO_DO,
+        TASK,
+        json!({"points": 3.0, "own": 0.5, "timeoriginalestimate": 5400, "issuelinks": [link],
+            "dev": "{branch={count=2, dataType=branch}}"}),
+    )]);
+    add_fields(
+        &mut s,
+        vec![
+            json!({"id": "points", "name": "Points", "schema": {"custom": story}}),
+            json!({"id": "dev", "name": "development", "schema": {"custom": development}}),
+        ],
+    );
+    let estimate = |s: &Setup| face(s, 1).estimate.map(|it| it.to_string());
+    assert_eq!(estimate(&s), None);
+    for (field, text) in [
+        ("own", "0.5"),
+        ("points", "3"),
+        ("timeoriginalestimate", "1h 30m"),
+    ] {
+        s.settings.estimate = Some(field.into());
+        assert_eq!(estimate(&s).as_deref(), Some(text));
+    }
+    s.settings.estimate = None;
+    s.settings.kind = BoardKind::Team {
+        sprints: false,
+        backlog: false,
+    };
+    assert_eq!(estimate(&s).as_deref(), Some("3"));
+
+    let cover = Cover::Colour(CardColour::Teal);
+    s.store.set_cover(1, Some(&cover)).unwrap();
+    s.index.reload(&s.store, &["AB-1".into()]).unwrap();
+    let all = face(&s, 1);
+    assert_eq!((all.links, all.cover), (1, Some(cover)));
+    assert_eq!(all.development.unwrap().branches, 2);
+    s.index = Index::load(&s.store).unwrap();
+    assert!(face(&s, 1).cover.is_some());
+    let view = &mut s.view;
+    (view.estimate, view.links) = (false, false);
+    (view.covers, view.development) = (false, false);
+    assert!(face(&s, 1) == Face::default());
+    s.view = BoardView::default();
+    s.store.set_cover(1, None).unwrap();
+    s.index.reload(&s.store, &["AB-1".into()]).unwrap();
+    assert!(face(&s, 1).cover.is_none());
+}
+
+#[test]
+fn flag_field() {
+    let boxes = "com.atlassian.jira.plugin.system.customfieldtypes:multicheckboxes";
+    let field = |id: &str, name: &str, english: &str| {
+        json!({"id": id, "name": name, "untranslatedName": english, "clauseNames": [name],
+            "schema": {"type": "array", "items": "option", "custom": boxes}})
+    };
+    let on = json!([{"id": "1", "value": "Impediment"}]);
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, json!({ "f1": on })),
+        item(2, TO_DO, TASK, json!({ "f2": on })),
+    ]);
+    assert!(s.names.flag_field().is_none() && !face(&s, 2).flagged);
+    add_fields(
+        &mut s,
+        vec![
+            field("f1", "Flagged", "Other"),
+            field("f2", "Gemarkeerd", "Flagged"),
+        ],
+    );
+    assert_eq!(s.names.flag_field(), Some("f2"));
+    assert_eq!((face(&s, 1).flagged, face(&s, 2).flagged), (false, true));
+}
+
+#[test]
+fn old_settings_still_load() {
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, in_sprint(6)),
+        item(2, TO_DO, TASK, in_sprint(7)),
+    ]);
+    s.settings.kind = BoardKind::Scrum;
+    s.sprints(&[6]);
+    let mut old = serde_json::to_value(&s.settings).unwrap();
+    let mut sprints = old["sprints"].take();
+    old.as_object_mut().unwrap().remove("sprints");
+    let sprint = sprints[0].as_object_mut().unwrap();
+    for new in ["active", "start", "board"] {
+        sprint.remove(new).unwrap();
+    }
+    old["active_sprints"] = sprints;
+    s.settings = serde_json::from_value(old).unwrap();
+    assert_eq!(s.settings.active_sprints().count(), 1);
+    assert_eq!(s.cards(), "1 |  |");
+    // A future one isn't on the board.
+    s.sprints(&[6, 7]);
+    s.settings.sprints[1].active = false;
+    assert_eq!(s.cards(), "1 |  |");
+}
+
+#[test]
+fn last_column_with_statuses() {
+    let mut s = setup(vec![]);
+    let last = |s: &Setup| s.settings.last_column().map(|it| it.name.clone());
+    assert_eq!(last(&s).as_deref(), Some("Done"));
+    s.settings.columns[2].statuses.clear();
+    assert_eq!(last(&s).as_deref(), Some("In Progress"));
+    s.settings.columns.clear();
+    assert_eq!(last(&s), None);
+}
+
+/// Run with `--release -- --ignored`. The cards show everything they can.
 #[test]
 #[ignore = "measures time, so it needs a release build"]
 fn big_board_in_time() {
@@ -1062,30 +1400,73 @@ fn big_board_in_time() {
         }
         fields[RANK] = json!(format!("0|{mix:06}"));
         fields["labels"] = json!(["one", "two"]);
+        fields["created"] = json!(LONG_AGO);
+        let link = json!({"id": "1", "type": {"id": "7"}, "inwardIssue": {"id": "50"}});
+        fields["issuelinks"] = json!([link, link]);
         item(id, mix % 3 + 1, [TASK, BUG][id as usize % 2], fields)
     });
     let mut s = setup(items.collect());
+    s.view.fields = ["labels", "customfield_10", "created"]
+        .map(String::from)
+        .into();
+    s.settings.estimate = Some("customfield_11".into());
+    let ids: Vec<u64> = (1..=10_000).collect();
+    let due = s.store.without_status_changes(&ids).unwrap();
+    let change = |day, from: u64, to: u64| StatusChange {
+        at: now() - Duration::days(day),
+        from: from.to_string(),
+        to: to.to_string(),
+    };
+    let changes = |id: u64| {
+        vec![
+            change(9, 1, 2),
+            change(6, 2, 3),
+            change(4, 3, 1),
+            change(2, 1, id * 7919 % 10_007 % 3 + 1),
+        ]
+    };
+    let all = ids.iter().map(|id| (*id, changes(*id))).collect();
+    s.store.save_status_changes(&due, &all).unwrap();
+    // In one go, because every change of its own waits for the disk.
+    let covers = ids.iter().map(|id| {
+        let cover = Cover::Colour(CardColour::ALL[*id as usize % 9]);
+        let json = serde_json::to_string(&cover).unwrap();
+        (format!("app.cover.{id}"), json)
+    });
+    let covers: Vec<_> = covers.collect();
+    let covers: Vec<_> = covers
+        .iter()
+        .map(|(name, json)| (&**name, &**json))
+        .collect();
+    s.store.save_page(&[], &covers).unwrap();
+    s.index = Index::load(&s.store).unwrap();
+    let first = face(&s, 1);
+    assert!(first.fields.len() == 3 && first.days.is_some() && first.cover.is_some());
     s.view.swimlanes = Swimlanes::Assignee;
     s.custom_filter(1, "type = Bug OR labels = one");
     s.custom_filter(2, "assignee is not EMPTY");
     s.view.filters.custom = vec![1, 2];
-    let mut times: Vec<_> = (0..20)
-        .map(|_| {
+    let everything = s.view.clone();
+    let mut nothing = everything.clone();
+    nothing.fields.clear();
+    nothing.days = Some(false);
+    (nothing.estimate, nothing.links, nothing.covers) = (false, false, false);
+    // The fastest one says most about the code, because other programs only make it slower.
+    let mut fastest = [std::time::Duration::MAX; 2];
+    for _ in 0..100 {
+        for (view, fastest) in [&everything, &nothing].into_iter().zip(&mut fastest) {
+            s.view = view.clone();
             let start = std::time::Instant::now();
             let board = s.build();
-            let time = start.elapsed();
+            *fastest = start.elapsed().min(*fastest);
             assert_eq!(board.lanes.len(), 12);
-            assert_eq!(
-                board.columns.iter().map(|it| it.shown).sum::<usize>(),
-                10_000
-            );
-            time
-        })
-        .collect();
-    times.sort();
-    // The fastest one says most about the code, because other programs only make it slower.
-    println!("built in {:?}, and mostly in {:?}", times[0], times[10]);
-    assert!(times[0].as_millis() < 20, "{:?}", times[0]);
+            let shown = board.columns.iter().map(|it| it.shown);
+            assert_eq!(shown.sum::<usize>(), 10_000);
+        }
+    }
+    let [everything, nothing] = fastest;
+    println!("built in {everything:?}, and in {nothing:?} with nothing extra on the cards");
+    assert!(everything.as_millis() < 20, "{everything:?}");
 }
 
 #[test]

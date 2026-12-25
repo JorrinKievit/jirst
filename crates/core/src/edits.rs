@@ -21,7 +21,7 @@ use crate::{adf, duration::WorkTime, model::WorkItem, store::StoreError};
 
 pub use create::{NOT_IN_JIRA, NewItem, is_new, new_id, new_key};
 pub use fields::open_sprint;
-pub(crate) use stored::with_edits;
+pub(crate) use stored::{all_edits, edits_of, with_edits};
 pub use time::entry_words;
 
 /// What the id of a comment, a link or logged time starts with while Jira doesn't have it.
@@ -781,7 +781,7 @@ impl Edit {
         !matches!(self.state, EditState::Sending | EditState::Sent) && !self.may_have_arrived
     }
 
-    fn is_refused(&self) -> bool {
+    pub(crate) fn is_refused(&self) -> bool {
         matches!(self.state, EditState::Refused { .. })
     }
 }

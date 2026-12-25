@@ -900,7 +900,7 @@ fn an_open_board_shows_the_change() {
     }));
     s.syncer.visit_board().unwrap();
     let settings = |s: &Setup| s.app.board_settings("3").unwrap().unwrap();
-    assert!(settings(&s).active_sprints.is_empty());
+    assert!(settings(&s).active_sprints().next().is_none());
     let features = s.app.features("1").unwrap();
     assert!(features.on("jsw.classic.releases") && !features.on("jsw.classic.code"));
 
@@ -909,7 +909,7 @@ fn an_open_board_shows_the_change() {
     s.change(SiteChange::StartSprint { id: 11, from, to })
         .unwrap();
     s.syncer.visit_board().unwrap();
-    assert_eq!(settings(&s).active_sprints.len(), 1);
+    assert_eq!(settings(&s).active_sprints().count(), 1);
 
     // An answer from before a change isn't stored.
     let form = s.sprint_form("12");
@@ -919,7 +919,7 @@ fn an_open_board_shows_the_change() {
         ask.change(&start).unwrap();
     });
     s.syncer.refresh_board("3").unwrap();
-    assert_eq!(settings(&s).active_sprints.len(), 2);
+    assert_eq!(settings(&s).active_sprints().count(), 2);
 
     s.change(SiteChange::DeleteBoard { id: "3".into() })
         .unwrap();

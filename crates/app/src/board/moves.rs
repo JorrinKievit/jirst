@@ -400,6 +400,7 @@ mod tests {
             subtasks: vec![id * 100 + 1],
             parent_key: None,
             colour: None,
+            face: board::Face::default(),
         };
         let lanes = lanes.iter().enumerate().map(|(at, cells)| board::Lane {
             id: at.to_string(),

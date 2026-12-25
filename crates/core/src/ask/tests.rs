@@ -85,7 +85,9 @@ impl Setup {
     fn fetches(&self) -> usize {
         let requests = self.fake.requests();
         self.fake.forget_requests();
-        let all = requests.iter().filter(|line| line.contains("bulkfetch"));
+        let all = requests
+            .iter()
+            .filter(|line| line.contains("issue/bulkfetch"));
         all.count()
     }
 
@@ -1112,4 +1114,89 @@ fn edit_form_is_kept() {
     let names: Vec<_> = form.fields.iter().map(|field| &*field.name).collect();
     assert_eq!(names, ["Oorspronkelijke schatting", "Remaining estimate"]);
     assert!(form.at > Utc::now() - TimeDelta::minutes(1));
+}
+
+/// How many requests for status changes there were since the last time.
+fn histories(s: &Setup) -> usize {
+    let requests = s.fake.requests();
+    s.fake.forget_requests();
+    let all = requests.iter().filter(|it| it.contains("changelog"));
+    all.count()
+}
+
+#[test]
+fn status_changes_stay_fresh() {
+    let mut s = setup(1100);
+    let hours = |ago| Utc::now() - TimeDelta::hours(ago);
+    // Four changes are two pages, and Jira doesn't promise an order.
+    s.fake.set_status_changes(vec![
+        (1, hours(30), "2", "1"),
+        (2, hours(9), "3", "1"),
+        (1, hours(50), "1", "2"),
+        (5, hours(1), "2", "1"),
+    ]);
+    s.syncer.round().unwrap();
+    assert_eq!(histories(&s), 0, "no board is open");
+    while s.events.try_recv().is_ok() {}
+    s.show(1..=1100);
+    s.syncer.fetch_status_changes().unwrap();
+    // Two for the first 1,000, because they have two pages.
+    assert_eq!(histories(&s), 3);
+    let index = crate::facts::Index::load(&s.app).unwrap();
+    let moves = |index: &crate::facts::Index, id| {
+        let all = index.status_changes(id)?.iter();
+        let all = all.map(|it| format!("{}{}", it.from, it.to));
+        Some(all.collect::<Vec<_>>().join(" "))
+    };
+    assert_eq!(moves(&index, 1).as_deref(), Some("12 21"));
+    assert_eq!(moves(&index, 1100).as_deref(), Some(""));
+    let told = std::iter::from_fn(|| s.events.try_recv().ok()).map(|event| match event {
+        SyncEvent::WorkItemsChanged { keys } => keys.len(),
+        _ => 0,
+    });
+    assert_eq!(told.sum::<usize>(), 1100);
+    s.syncer.fetch_status_changes().unwrap();
+    assert_eq!(histories(&s), 0, "nothing changed");
+
+    // Only for the one that changed.
+    let mut moved = item(1, TimeDelta::zero());
+    moved["fields"]["status"] = status("2");
+    s.fake.put_item(moved);
+    s.fake
+        .set_status_changes(vec![(1, hours(0), "1", "2"), (2, hours(0), "1", "2")]);
+    s.syncer.round().unwrap();
+    assert_eq!(histories(&s), 1);
+    let index = crate::facts::Index::load(&s.app).unwrap();
+    assert_eq!(moves(&index, 1).as_deref(), Some("12"));
+    assert_eq!(moves(&index, 2).as_deref(), Some("31"));
+
+    // Another board stops it.
+    let mut s = setup(1100);
+    s.show(1..=1100);
+    let slot = s.syncer.cards.slot.clone();
+    s.fake
+        .before_history(move |_| *slot.lock().unwrap() = Some(vec![]));
+    s.syncer.fetch_status_changes().unwrap();
+    assert_eq!(histories(&s), 1);
+}
+
+#[test]
+fn failing_status_changes_dont_stop_sync() {
+    let mut s = setup(3);
+    s.show([1]);
+    s.fake.before_history(|fake| fake.fail_next(500, &[]));
+    s.syncer.round().unwrap();
+    assert_eq!(histories(&s), 1);
+    s.syncer.round().unwrap();
+    assert_eq!(histories(&s), 0, "not again right away");
+    let unknown = |s: &Setup| s.app.status_history(1).unwrap().is_none();
+    assert!(unknown(&s));
+
+    // A dead token gives no changes, and that isn't the same as a status that never changed.
+    let mut s = setup(3);
+    s.show([1]);
+    s.fake.answer_as_anonymous(true);
+    let result = s.syncer.fetch_status_changes();
+    assert!(matches!(result, Err(SyncError::Api(ApiError::SignIn))));
+    assert!(unknown(&s));
 }

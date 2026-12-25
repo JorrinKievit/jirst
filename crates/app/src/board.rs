@@ -880,7 +880,7 @@ impl BoardArea {
             let text = "The cards of this board show up here by themselves.";
             return nothing("Still copying work items", text, &[]);
         }
-        if settings.kind.has_sprints() && settings.active_sprints.is_empty() {
+        if settings.kind.has_sprints() && settings.active_sprints().next().is_none() {
             let text = "Cards show up here when someone starts a sprint.";
             return nothing("No active sprint", text, &[]);
         }
@@ -1054,12 +1054,10 @@ impl BoardArea {
     /// Name, end and goal of the active sprints.
     fn sprints(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let settings = self.open.as_ref()?.settings.as_ref()?;
-        if settings.active_sprints.is_empty() {
-            return None;
-        }
+        settings.active_sprints().next()?;
         let muted = cx.roles().text_muted;
         let today = Local::now().date_naive();
-        let lines = settings.active_sprints.iter().map(|sprint| {
+        let lines = settings.active_sprints().map(|sprint| {
             let end = sprint.end.map(|end| end.with_timezone(&Local).date_naive());
             let goal = sprint.goal.as_deref().unwrap_or_default().trim();
             h_flex()

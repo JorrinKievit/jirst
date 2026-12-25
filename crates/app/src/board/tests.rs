@@ -79,7 +79,7 @@ pub(crate) fn settings(id: &str) -> BoardSettings {
         ],
         limits: LimitCounts::None,
         custom_filters: vec![],
-        active_sprints: vec![],
+        sprints: vec![],
         backlog: Backlog::Statuses(vec![]),
         rank_field: RANK.into(),
         estimate: None,
@@ -928,11 +928,14 @@ fn narrow_window_scrolls_sideways(cx: &mut TestAppContext) {
 fn sprint_above_the_board(cx: &mut TestAppContext) {
     let mut on_board = settings("10");
     on_board.kind = BoardKind::Scrum;
-    on_board.active_sprints = vec![Sprint {
+    on_board.sprints = vec![Sprint {
         id: 7,
         name: "Sprint 7".into(),
         goal: Some("Sell tickets\nat sea".into()),
         end: Some(Utc::now()),
+        active: true,
+        start: None,
+        board: 10,
     }];
     let mut app = start(cx, on_board, vec![]);
     app.window(|window, _| {
@@ -1103,10 +1106,13 @@ fn sprints_to_filter_on(cx: &mut TestAppContext) {
         name: format!("Sprint {id}"),
         goal: None,
         end: None,
+        active: true,
+        start: None,
+        board: 10,
     };
     let mut on_board = settings("10");
     on_board.kind = BoardKind::Scrum;
-    on_board.active_sprints = vec![sprint(7)];
+    on_board.sprints = vec![sprint(7)];
     let in_sprint =
         |id| json!({"customfield_2": [{"id": id, "name": "x", "state": "active", "boardId": 10}]});
     let items = vec![item(1, TO_DO, in_sprint(7)), item(2, TO_DO, in_sprint(8))];
@@ -1126,7 +1132,7 @@ fn sprints_to_filter_on(cx: &mut TestAppContext) {
     assert_eq!(cards(&mut app)[TO_DO], [1]);
     assert!(!is_on_screen(&mut app, "Sprint"));
 
-    on_board.active_sprints.push(sprint(8));
+    on_board.sprints.push(sprint(8));
     store(&mut app, |store| store.save_board(&on_board, &[]).unwrap());
     news(&mut app, SyncEvent::BoardChanged { id: "10".into() });
     assert_eq!(cards(&mut app)[TO_DO], [1, 2]);
@@ -1844,7 +1850,7 @@ fn settings_are_only_mine(cx: &mut TestAppContext) {
     assert_eq!(view(&mut app).epics, Some(true));
     // A sprint board keeps finished work until the sprint ends.
     on_board.kind = BoardKind::Scrum;
-    on_board.active_sprints = vec![];
+    on_board.sprints = vec![];
     store(&mut app, |store| store.save_board(&on_board, &[]).unwrap());
     news(&mut app, SyncEvent::BoardChanged { id: "10".into() });
     assert!(!is_on_screen(&mut app, "hide-done"));

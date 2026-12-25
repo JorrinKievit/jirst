@@ -277,6 +277,7 @@ impl Syncer {
         let mut failed = or_stop(self.fetch_changes(Utc::now()))?;
         if !matches!(failed, Some(SyncError::Api(ApiError::Offline))) {
             self.fetch_transitions()?;
+            self.fetch_status_changes()?;
             self.fetch_forms(Utc::now())?;
         }
         // A refresh that is still going on comes first.
@@ -367,7 +368,8 @@ impl Syncer {
     fn between_rounds(&mut self) -> Result<(), SyncError> {
         self.keep_learned()?;
         self.send_some_edits(Utc::now())?;
-        self.fetch_transitions()
+        self.fetch_transitions()?;
+        self.fetch_status_changes()
     }
 
     /// Sends the edits that can go now, for as long as a round may take for that.
@@ -958,8 +960,8 @@ impl SyncHandle {
         self.ask.clone()
     }
 
-    /// Keeps the transitions of the first 1,000 of these work items fresh from now on, and no
-    /// others. Give them in the order of the board. None of them stops it.
+    /// Keeps the status changes of these work items fresh from now on, and the transitions of the
+    /// first 1,000, and no others. Give them in the order of the board. None of them stops it.
     pub fn open_cards(&self, cards: Vec<u64>) {
         *self.cards.lock().unwrap_or_else(PoisonError::into_inner) = Some(cards);
         self.send(Command::Cards);

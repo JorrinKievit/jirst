@@ -242,7 +242,7 @@ fn board_settings(id: u64) -> BoardSettings {
         columns: columns.collect(),
         limits: LimitCounts::All,
         custom_filters: Vec::new(),
-        active_sprints: Vec::new(),
+        sprints: Vec::new(),
         backlog: Backlog::Statuses(Vec::new()),
         rank_field: "customfield_10019".into(),
         estimate: None,
