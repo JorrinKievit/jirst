@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::{Change, Edit, EditError, EditState, Person, Transition, apply};
 use crate::{
+    api::Moves,
     model::WorkItem,
     store::{MY_ID, MY_NAME, Store, StoreError, derive, read_setting, save_work_item},
 };
@@ -17,6 +18,9 @@ use crate::{
 const RETRY_AFTER: [i64; 5] = [5, 10, 20, 60, 5 * 60];
 /// How long Jira can still be working on a comment after the connection was lost.
 pub(super) const STILL_WORKING: TimeDelta = TimeDelta::minutes(2);
+
+/// How long the transitions of a work item stay. Someone can change the workflow.
+const TRANSITIONS_KEEP: TimeDelta = TimeDelta::hours(1);
 
 const MOVE_FAILED: &str = "The move didn't go through";
 
@@ -140,11 +144,38 @@ impl Store {
         status: &str,
         all: &[Transition],
     ) -> Result<(), StoreError> {
-        let sql = "INSERT OR REPLACE INTO transitions (item, status, list, at)
-                   VALUES (?1, ?2, ?3, ?4)";
-        let values = params![item as i64, status, to_json(&all)?, millis(Utc::now())];
-        self.db.prepare_cached(sql)?.execute(values)?;
-        Ok(())
+        write_transitions(&self.db, item, status, all)
+    }
+
+    /// The same for many work items, in one go.
+    pub(crate) fn save_all_transitions(&mut self, all: &[Moves]) -> Result<(), StoreError> {
+        let saving = self.change()?;
+        for moves in all {
+            write_transitions(&saving, moves.item, &moves.status, &moves.all)?;
+        }
+        Ok(saving.commit()?)
+    }
+
+    /// Those of these work items whose transitions aren't here, are for another status than they
+    /// have in Jira, or are old.
+    pub(crate) fn without_transitions(
+        &self,
+        ids: &[u64],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<u64>, StoreError> {
+        let sql = "SELECT 1 FROM work_item LEFT JOIN transitions ON item = work_item.id
+                   WHERE work_item.id = ?1 AND (status IS NULL
+                       OR status != json_extract(fields, '$.status.id')
+                       OR at NOT BETWEEN ?2 AND ?3)";
+        let mut query = self.db.prepare_cached(sql)?;
+        let (oldest, now) = (millis(now - TRANSITIONS_KEEP), millis(now));
+        let mut due = Vec::new();
+        for id in ids {
+            if query.exists(params![*id as i64, oldest, now])? {
+                due.push(*id);
+            }
+        }
+        Ok(due)
     }
 
     /// The comment that someone is still writing.
@@ -379,6 +410,7 @@ pub(crate) fn with_edits(db: &Connection, mut item: WorkItem) -> Result<WorkItem
         let me = Person {
             id: read_setting(db, MY_ID)?.unwrap_or_default(),
             name: read_setting(db, MY_NAME)?.unwrap_or_default(),
+            email: None,
         };
         apply(&mut item, &edits, &me);
     }
@@ -576,6 +608,7 @@ fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<Value>, Stor
     let nobody = Person {
         id: String::new(),
         name: String::new(),
+        email: None,
     };
     apply(&mut item, &earlier, &nobody);
     Ok(match &edit.change {
@@ -697,6 +730,19 @@ fn write(saving: &Transaction, edit: &Edit) -> Result<(), StoreError> {
 fn delete(saving: &Transaction, id: i64) -> Result<(), StoreError> {
     let sql = "DELETE FROM edit WHERE id = ?1";
     saving.prepare_cached(sql)?.execute([id])?;
+    Ok(())
+}
+
+fn write_transitions(
+    db: &Connection,
+    item: u64,
+    status: &str,
+    all: &[Transition],
+) -> Result<(), StoreError> {
+    let sql = "INSERT OR REPLACE INTO transitions (item, status, list, at)
+               VALUES (?1, ?2, ?3, ?4)";
+    let values = params![item as i64, status, to_json(&all)?, millis(Utc::now())];
+    db.prepare_cached(sql)?.execute(values)?;
     Ok(())
 }
 

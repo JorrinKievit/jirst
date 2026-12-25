@@ -74,7 +74,16 @@ Measured on the test site on 2026-12-24. Space BTHR there belongs to this plan. 
 
 - `attachment/content/{id}?redirect=false` gives the file itself, from the site's own address. Without `redirect=false` it sends you to another host.
 - `attachment/thumbnail/{id}` is never larger than 200 pixels, whatever `width` says. For a file without a preview it gives a general icon. Only files with a preview have `thumbnail` in their JSON.
-- A picture in a description has the id of Atlassian's media store, which isn't the attachment's id. `renderedFields` (and `renderedBody` for a comment) has an `<img>` or link with `attachment/content/{id}` per picture, in the same order, but leaves out everything inside a table.
+- A picture in a description has the id of Atlassian's media store, which isn't the attachment's id. `renderedFields` (and `renderedBody` for a comment) has an `<img>` or link with `attachment/content/{id}` per picture, in the same order. It leaves out a table that wiki markup can't write, such as one with a cell over two columns, with everything in it. Other tables are there.
+- A link that someone pasted to an attachment has the same address, and `class="external-link"`. A file in a text is a link with that address too, without the class. BTHR-11 has one of each, in its description and in a comment.
+
+**Questions**
+
+- With a dead token, people, transitions and work items give 404, files give 403, and search and `bulkfetch` give an empty list.
+- A transition that isn't there gives an empty list, not an error.
+- The fields of a form don't come in the order of Jira's own form, and their names are in the language of the person.
+- Searching people looks through the first `maxResults` of them, at most 1,000, and gives only those that fit. So always ask for 1,000.
+- `user/viewissue/search` also gives apps, with `accountType` `app`.
 
 ## Different from the design
 
@@ -329,8 +338,8 @@ There is no new `SyncEvent`: an edit that changes state sends `WorkItemsChanged`
 pub trait Questions: Send + Sync {
     fn transitions(&self, item: u64) -> Result<Vec<Transition>, ApiError>;
     fn form(&self, item: u64, transition: &str) -> Result<Vec<FormField>, ApiError>;
-    fn assignable(&self, key: &str, text: &str) -> Result<Vec<Person>, ApiError>;
-    fn mentionable(&self, key: &str, text: &str) -> Result<Vec<Person>, ApiError>;
+    fn assignable(&self, key: &str, text: &str) -> Result<Vec<Person>, ApiError>;   // `Person` has an `email` when Jira gives one
+    fn mentionable(&self, key: &str, text: &str) -> Result<Vec<Person>, ApiError>;  // without apps
     fn query(&self, jql: &str, max: u32) -> Result<Vec<u64>, ApiError>;
     fn find_key(&self, key: &str) -> Result<Option<u64>, ApiError>;              // also an old key
     fn pictures(&self, item: u64, comment: Option<&str>) -> Result<Vec<String>, ApiError>;  // attachment ids, in order
@@ -341,11 +350,11 @@ pub struct FormField { pub id: String, pub name: String, pub required: bool, pub
 pub enum FieldKind { Choice(Vec<Named>), Choices(Vec<Named>), Person, Text, LongText, Number, Date, DateTime, Labels, Unknown }
 
 // sync.rs
-impl SyncHandle { pub fn ask(&self) -> Ask;                                      // shares the client of sync
+impl SyncHandle { pub fn ask(&self) -> Ask;                                      // shares the client of sync. From `stand_in` it answers `Offline`
     pub fn open_cards(&self, cards: Vec<u64>); }                                 // keep the transitions of these fresh. Empty stops it
 ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
@@ -358,13 +367,17 @@ impl SyncHandle { pub fn ask(&self) -> Ask;                                     
 | `old_key` | the key a work item had before it moved gives the same id; an unknown key gives `None` |
 | `file_comes_from_the_site` | `redirect=false` is in the request, and a redirect to another host is an error |
 | `file_is_too_large` | over 100 MB gives an error without reading the rest |
-| `pictures_in_order` | the HTML of BTHR-4 gives the ids in order, with a picture that shows twice in it twice |
+| `pictures_in_order` | the HTML of BTHR-4 gives the ids in order, with a picture that shows twice in it twice; a pasted link to an attachment doesn't count |
+| `cards_that_jira_doesnt_give` | a card that is gone isn't asked for again every round; with a dead token that is `SignIn`, also in a public space, where Jira gives the card without its moves |
+| `failing_transitions_dont_stop_sync` | a 500 while `myself` works leaves the rest of the round alone, and is tried again after 5 minutes or when the cards change |
+| `cards_without_a_connection` | without a connection, the cards wait for the next round, and a call to `open_cards` doesn't cut short the wait after an error |
+| `status_that_changed_without_a_trace` | when Jira has another status than the local copy, the work item is fetched too, so it isn't asked for again every round |
 
-- [ ] **Step 2: Implement `Ask`.** `form` maps by `schema`: `resolution`, `priority`, `option`, `version` and `component` with `allowedValues` are choices, arrays of them are `Choices`, `user` is `Person`, `string` is `Text`, or `LongText` for `description`, `environment` and custom type `textarea`. `file` uses `redirect=false` and takes at most 100 MB. `pictures` reads the attachment ids from the rendered HTML in order. An empty answer or a 404 counts only after `myself` says we are signed in.
+- [x] **Step 2: Implement `Ask`.** `form` maps by `schema`: `resolution`, `priority`, `option`, `version` and `component` with `allowedValues` are choices, arrays of them are `Choices`, `user` is `Person`, `string` is `Text`, or `LongText` for `description`, `environment` and custom type `textarea`. `file` uses `redirect=false` and takes at most 100 MB. `pictures` reads the attachment ids from the rendered HTML in order. An empty answer, a 404 or any other refusal counts only after `myself` says we are signed in.
 
-- [ ] **Step 3: Implement `open_cards`** in sync, after the edits and the changes of a round, with `bulkfetch` and `expand: ["transitions"]`.
+- [x] **Step 3: Implement `open_cards`** in sync, after the edits and the changes of a round, with `bulkfetch` and `expand: ["transitions"]`. Also after an edit went out between two rounds, because the card then has another status.
 
-- [ ] **Step 4: Try it on the test site:** each question on BTHR. **Run all tests. Commit:** `feat: questions to Jira`.
+- [x] **Step 4: Try it on the test site** with an example `ask_jira.rs`: each question on BTHR. **Run all tests. Commit:** `feat: questions to Jira`.
 
 ---
 

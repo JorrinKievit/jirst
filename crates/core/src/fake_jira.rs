@@ -56,6 +56,12 @@ struct State {
     /// What always goes wrong with paths that hold this.
     broken: Option<(String, u16)>,
     write_hook: Option<Hook>,
+    /// Runs before the nth bulk fetch that asks for transitions.
+    moves_hook: Option<(usize, Hook)>,
+    /// By path.
+    full_answers: HashMap<String, Value>,
+    /// By the old key, the id of the work item that had it.
+    old_keys: HashMap<String, String>,
     /// Method, path and body of every request that wanted to change something.
     writes: Vec<(String, Value)>,
     /// The properties of comments, by comment.
@@ -164,6 +170,11 @@ impl FakeJira {
         self.state.lock().unwrap().answer_hook = Some((n, Box::new(f)));
     }
 
+    /// Runs `f` just before the nth bulk fetch of transitions from now, counting from 1.
+    pub fn before_moves(&self, n: usize, f: impl FnOnce(&FakeJira) + Send + 'static) {
+        self.state.lock().unwrap().moves_hook = Some((n, Box::new(f)));
+    }
+
     pub fn fail_matches(&self, fail: bool) {
         self.state.lock().unwrap().matches_fail = fail;
     }
@@ -252,18 +263,14 @@ impl FakeJira {
             }
             if is_write && state.write_hook.is_some() {
                 state.write_hook.take()
+            } else if !body["expand"].is_null() && state.moves_hook.is_some() {
+                countdown(&mut state.moves_hook)
             } else if path == "/rest/api/3/search/jql" {
                 state.pages += 1;
                 let page = state.pages;
                 state.hooks.remove(&page)
             } else if state.answers.contains_key(&asked(&path, &query)) {
-                match state.answer_hook.take() {
-                    Some((1, hook)) => Some(hook),
-                    later => {
-                        state.answer_hook = later.map(|(n, hook)| (n - 1, hook));
-                        None
-                    }
-                }
+                countdown(&mut state.answer_hook)
             } else {
                 kind(&path).and_then(|kind| state.reference_hooks.remove(&kind))
             }
@@ -275,6 +282,8 @@ impl FakeJira {
         let failure = self.state.lock().unwrap().failures.pop_front();
         if let Some(failure) = failure {
             let mut response = Response::from_string(failure.body).with_status_code(failure.status);
+            // Or a large `Content-Length` would be left out.
+            response = response.with_chunked_threshold(usize::MAX);
             for (name, value) in failure.headers {
                 response.add_header(Header::from_bytes(name, value).unwrap());
             }
@@ -435,11 +444,16 @@ impl State {
             (Method::Post, "/rest/api/3/issue/bulkfetch") => {
                 let ids = body["issueIdsOrKeys"].as_array().unwrap();
                 assert!(ids.len() <= 100, "Jira takes at most 100 ids");
-                let items: Vec<Value> = self
-                    .items
-                    .iter()
-                    .filter(|item| known && ids.contains(&item["id"]))
-                    .map(with_newest_comments)
+                let there = self.items.iter().enumerate();
+                let items: Vec<Value> = there
+                    .filter(|(_, item)| known && ids.contains(&item["id"]))
+                    .map(|(at, item)| {
+                        let mut item = with_newest_comments(item);
+                        if body["expand"] == json!(["transitions"]) {
+                            item["transitions"] = self.moves(at);
+                        }
+                        item
+                    })
                     .collect();
                 (200, json!({"issues": items, "issueErrors": []}))
             }
@@ -478,6 +492,17 @@ impl State {
             other => panic!("the fake doesn't know this order: {other}"),
         }
         found
+    }
+}
+
+/// The hook, when it's its turn.
+fn countdown(waiting: &mut Option<(usize, Hook)>) -> Option<Hook> {
+    match waiting.take() {
+        Some((1, hook)) => Some(hook),
+        later => {
+            *waiting = later.map(|(n, hook)| (n - 1, hook));
+            None
+        }
     }
 }
 

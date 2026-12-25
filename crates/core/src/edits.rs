@@ -22,6 +22,8 @@ const OWN_COMMENT: &str = "edit-";
 pub struct Person {
     pub id: String,
     pub name: String,
+    /// Tells two people with the same name apart. Jira gives it only when we may see it.
+    pub email: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -171,6 +173,7 @@ impl Person {
         Some(Person {
             id: user["accountId"].as_str()?.into(),
             name: user["displayName"].as_str().unwrap_or_default().into(),
+            email: user["emailAddress"].as_str().map(String::from),
         })
     }
 

@@ -49,6 +49,7 @@ fn person(id: &str) -> Option<Person> {
     Some(Person {
         id: id.into(),
         name: id.into(),
+        email: None,
     })
 }
 
@@ -575,6 +576,7 @@ fn texts_never_in_debug() {
     let name = Person {
         id: "1".into(),
         name: "Secret".into(),
+        email: Some("Secret".into()),
     };
     let debug = format!("{edit:?} {name:?} {:?}", edit.change);
     assert!(!debug.contains("Secret"), "{debug}");

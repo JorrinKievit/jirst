@@ -71,6 +71,7 @@ fn main() -> Result<(), Any> {
     let me = Person {
         id: account.account_id.clone(),
         name: account.display_name.clone(),
+        email: None,
     };
     let dir = env::temp_dir().join(format!("jirst-send-edits-{}", std::process::id()));
     fs::create_dir(&dir)?;

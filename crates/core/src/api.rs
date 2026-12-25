@@ -27,8 +27,12 @@ use crate::model::{Account, Credentials, RefKind, Reference, WorkItem};
 const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 /// A page of 100 work items with long descriptions can be tens of megabytes.
 const MAX_ANSWER: u64 = 512 * 1024 * 1024;
+/// The largest attachment that Jirst fetches.
+const MAX_FILE: u64 = 100 * 1024 * 1024;
+/// How long a file can take. The usual minute is too short for a large one on a slow line.
+const FILE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// The most work items Jira gives in one bulk fetch.
-const BATCH: usize = 100;
+pub(crate) const BATCH: usize = 100;
 
 #[derive(Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ApiError {
@@ -218,6 +222,27 @@ impl Client {
         Ok(all.iter().filter_map(Transition::of).collect())
     }
 
+    /// The status of each of these work items, and the moves from there. Takes at most [`BATCH`]
+    /// ids, and leaves out work items that are gone or not visible.
+    pub(crate) fn transitions_of(&self, ids: &[u64]) -> Result<Vec<Moves>, ApiError> {
+        let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+        let body = json!({"issueIdsOrKeys": ids, "fields": ["status"], "expand": ["transitions"]});
+        let mut answer = self.post("/rest/api/3/issue/bulkfetch", &body)?;
+        let mut all = Vec::new();
+        for item in list(&mut answer, "issues")? {
+            let status = item["fields"]["status"]["id"].as_str();
+            let (Some(status), Some(moves)) = (status, item["transitions"].as_array()) else {
+                continue;
+            };
+            all.push(Moves {
+                item: work_item_id(&item)?,
+                status: status.into(),
+                all: moves.iter().filter_map(Transition::of).collect(),
+            });
+        }
+        Ok(all)
+    }
+
     fn comments(&self, key: &str) -> Result<Vec<Value>, ApiError> {
         let mut seen = HashSet::new();
         let path = format!("/rest/api/3/issue/{key}/comment");
@@ -384,6 +409,22 @@ impl Client {
         for_reading(self.ask(|| request.call()))
     }
 
+    /// The bytes behind a path. It has to come from the site itself, because we follow no
+    /// redirects.
+    pub(crate) fn file(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        let request = self
+            .agent
+            .get(format!("{}{path}", self.base))
+            .query("redirect", "false")
+            .header("Authorization", &self.authorization)
+            .config()
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_global(Some(FILE_TIMEOUT))
+            .build();
+        self.ask_up_to(MAX_FILE, || request.call())
+            .map_err(reading_error)
+    }
+
     /// A question that is too long for an address.
     pub(crate) fn post(&self, path: &str, body: &Value) -> Result<Value, ApiError> {
         let request = self
@@ -431,9 +472,17 @@ impl Client {
         })
     }
 
-    /// Sends a request, unless Jira asked us to wait, and reads the answer.
     fn ask(
         &self,
+        send: impl FnOnce() -> Result<Response<Body>, ureq::Error>,
+    ) -> Result<Vec<u8>, Failed> {
+        self.ask_up_to(MAX_ANSWER, send)
+    }
+
+    /// Sends a request, unless Jira asked us to wait, and reads the answer.
+    fn ask_up_to(
+        &self,
+        max: u64,
         send: impl FnOnce() -> Result<Response<Body>, ureq::Error>,
     ) -> Result<Vec<u8>, Failed> {
         let until = *self.lock_wait();
@@ -444,7 +493,7 @@ impl Client {
                 may_have_arrived: false,
             });
         }
-        let answer = read(send());
+        let answer = read(send(), max);
         if let Err(Failed {
             error: ApiError::SlowDown { wait },
             ..
@@ -462,16 +511,27 @@ impl Client {
     }
 }
 
-fn for_reading(answer: Result<Vec<u8>, Failed>) -> Result<Value, ApiError> {
-    let answer = answer.map_err(|failed| match failed.error {
+/// The moves that the workflow allows from this status.
+pub(crate) struct Moves {
+    pub item: u64,
+    pub status: String,
+    pub all: Vec<Transition>,
+}
+
+fn reading_error(failed: Failed) -> ApiError {
+    match failed.error {
         ApiError::Refused { status: 403, .. } => ApiError::NotAllowed,
         ApiError::Refused { status: 404, .. } => ApiError::NotFound,
         error => error,
-    })?;
+    }
+}
+
+fn for_reading(answer: Result<Vec<u8>, Failed>) -> Result<Value, ApiError> {
+    let answer = answer.map_err(reading_error)?;
     serde_json::from_slice(&answer).map_err(|_| ApiError::Unexpected("not JSON".into()))
 }
 
-fn read(answer: Result<Response<Body>, ureq::Error>) -> Result<Vec<u8>, Failed> {
+fn read(answer: Result<Response<Body>, ureq::Error>, max: u64) -> Result<Vec<u8>, Failed> {
     let mut answer = answer.map_err(connection_error)?;
     let status = answer.status().as_u16();
     let wait = answer.headers().get("Retry-After");
@@ -479,8 +539,11 @@ fn read(answer: Result<Response<Body>, ureq::Error>) -> Result<Vec<u8>, Failed> 
         .and_then(|value| value.to_str().ok()?.trim().parse().ok())
         .map(Duration::from_secs);
     let mut body = || {
-        let body = answer.body_mut().with_config().limit(MAX_ANSWER);
-        body.read_to_vec()
+        let body = answer.body_mut();
+        if body.content_length().is_some_and(|length| length > max) {
+            return Err(ureq::Error::BodyExceedsLimit(max));
+        }
+        body.with_config().limit(max).read_to_vec()
     };
     let error = match (status, wait) {
         (200..=299, _) => {
@@ -594,17 +657,17 @@ fn reference(kind: RefKind, json: Value) -> Result<Reference, ApiError> {
     })
 }
 
-fn text(value: &Value, name: &str) -> Result<String, ApiError> {
+pub(crate) fn text(value: &Value, name: &str) -> Result<String, ApiError> {
     let missing = || ApiError::Unexpected(format!("no {name}"));
     value[name].as_str().map(String::from).ok_or_else(missing)
 }
 
-fn work_item_id(item: &Value) -> Result<u64, ApiError> {
+pub(crate) fn work_item_id(item: &Value) -> Result<u64, ApiError> {
     let id = item["id"].as_str().and_then(|id| id.parse().ok());
     id.ok_or_else(|| ApiError::Unexpected("a work item without id".into()))
 }
 
-fn list(value: &mut Value, name: &str) -> Result<Vec<Value>, ApiError> {
+pub(crate) fn list(value: &mut Value, name: &str) -> Result<Vec<Value>, ApiError> {
     match value[name].take() {
         Value::Array(list) => Ok(list),
         _ => Err(ApiError::Unexpected(format!("no {name}"))),

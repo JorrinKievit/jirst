@@ -19,6 +19,7 @@ use std::{ops::Range, time::Instant};
 
 use serde_json::{Value, json};
 
+pub(crate) use self::html::attachments;
 use self::{
     history::History,
     line::MarkList,

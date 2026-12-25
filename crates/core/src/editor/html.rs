@@ -53,6 +53,29 @@ pub(super) fn read(html: &str) -> Vec<Value> {
     out.blocks()
 }
 
+/// Ids of the attachments that Jira put in html as a picture or a file, in order.
+pub(crate) fn attachments(html: &str) -> Vec<String> {
+    fn add(nodes: &[Html], out: &mut Vec<String>) {
+        for node in nodes {
+            let Html::Tag(tag) = node else { continue };
+            let address = match &*tag.name {
+                // A link that someone pasted to a file isn't the file.
+                "a" if !tag.attr("class").contains("external-link") => tag.attr("href"),
+                "img" => tag.attr("src"),
+                _ => "",
+            };
+            if let Some((_, id)) = address.split_once("/attachment/content/") {
+                let end = id.find(|c: char| !c.is_ascii_digit()).unwrap_or(id.len());
+                out.extend((end > 0).then(|| id[..end].to_string()));
+            }
+            add(&tag.children, out);
+        }
+    }
+    let mut out = Vec::new();
+    add(&parse(html), &mut out);
+    out
+}
+
 /// `json!` would copy the content, again for every level it's in.
 fn node(kind: &str, content: Vec<Value>) -> Value {
     let mut node = json!({"type": kind});

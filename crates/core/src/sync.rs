@@ -15,6 +15,7 @@ use chrono::{DateTime, Datelike, Days, Timelike, Utc};
 
 use crate::{
     api::{ApiError, Client},
+    ask::{Ask, Cards, CardsSlot},
     board::refresh::Boards,
     model::{Account, RefKind, WorkItem},
     store::{MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, WEEK_START},
@@ -22,7 +23,7 @@ use crate::{
 
 /// Work items per page. Jira gives no more than 100 when asked for all fields.
 const PAGE: u32 = 100;
-const IDS_PAGE: u32 = 5000;
+pub(crate) const IDS_PAGE: u32 = 5000;
 
 /// Above this many work items, someone chooses which spaces to copy.
 pub const LARGE_SITE: u64 = 50_000;
@@ -119,7 +120,7 @@ pub struct Syncer {
     new_edit: Arc<AtomicBool>,
     /// The edits that an earlier sync left halfway wait again.
     edits_released: bool,
-    ids_due: Instant,
+    pub(crate) ids_due: Instant,
     pub(crate) references_due: Instant,
     /// When we last asked for the lists of the site.
     lists_asked: Option<Instant>,
@@ -129,6 +130,7 @@ pub struct Syncer {
     /// What the last refresh of the lists still has to fetch.
     lists_left: Vec<(RefKind, String)>,
     pub(crate) boards: Boards,
+    pub(crate) cards: Cards,
 }
 
 /// Limits the local copy to these spaces. Needs the list of spaces in the store.
@@ -206,6 +208,7 @@ impl Syncer {
             week_start_due: Instant::now(),
             lists_left: Vec::new(),
             boards: Boards::default(),
+            cards: Cards::default(),
         }
     }
 
@@ -221,6 +224,9 @@ impl Syncer {
         self.visit_board()?;
         // A part that keeps failing must not keep the others from running.
         let mut failed = or_stop(self.fetch_changes(Utc::now()))?;
+        if !matches!(failed, Some(SyncError::Api(ApiError::Offline))) {
+            self.fetch_transitions()?;
+        }
         // A refresh that is still going on comes first.
         // A new work type or status, for example. Not again and again for something that Jira
         // leaves out of its lists.
@@ -274,9 +280,16 @@ impl Syncer {
     }
 
     /// For between two requests of something that takes long.
-    fn do_what_someone_waits_for(&mut self) -> Result<(), SyncError> {
+    pub(crate) fn do_what_someone_waits_for(&mut self) -> Result<(), SyncError> {
         self.send_edits(Utc::now())?;
         self.visit_board()
+    }
+
+    /// What the screen asks for between two rounds. A card that just got another status needs
+    /// other transitions too.
+    fn between_rounds(&mut self) -> Result<(), SyncError> {
+        self.send_edits(Utc::now())?;
+        self.fetch_transitions()
     }
 
     /// Sends the edits that can go now.
@@ -594,7 +607,7 @@ impl Syncer {
     }
 
     /// Saves work items and names only the ones that really changed.
-    fn save(&mut self, items: Vec<WorkItem>) -> Result<(), SyncError> {
+    pub(crate) fn save(&mut self, items: Vec<WorkItem>) -> Result<(), SyncError> {
         let mut changed = Vec::new();
         for item in items {
             let stored = self.store.work_item_in_jira(item.id)?;
@@ -698,6 +711,8 @@ pub enum Command {
     Now,
     /// There is a new edit, or one that has to go again.
     Send,
+    /// The screen shows other cards.
+    Cards,
     Stop,
 }
 
@@ -707,6 +722,8 @@ pub struct SyncHandle {
     stop: Arc<AtomicBool>,
     new_edit: Arc<AtomicBool>,
     open: OpenSlot,
+    cards: CardsSlot,
+    ask: Ask,
     thread: JoinHandle<()>,
 }
 
@@ -714,18 +731,22 @@ impl SyncHandle {
     pub fn start(syncer: Syncer) -> SyncHandle {
         let (commands, receiver) = mpsc::channel();
         let (stop, new_edit) = (syncer.stop.clone(), syncer.new_edit.clone());
-        let open = syncer.boards.slot.clone();
+        let (open, cards) = (syncer.boards.slot.clone(), syncer.cards.slot.clone());
+        let ask = Ask::new(syncer.client.clone(), &syncer.account);
         let thread = std::thread::spawn(move || run(syncer, receiver));
         SyncHandle {
             commands,
             stop,
             new_edit,
             open,
+            cards,
+            ask,
             thread,
         }
     }
 
-    /// A thread that only gets the commands, for tests of the app.
+    /// A thread that only gets the commands, for tests of the app. Its questions can't reach
+    /// anything.
     #[doc(hidden)]
     pub fn stand_in(run: impl FnOnce(mpsc::Receiver<Command>) + Send + 'static) -> SyncHandle {
         let (commands, receiver) = mpsc::channel();
@@ -734,6 +755,8 @@ impl SyncHandle {
             stop: Arc::default(),
             new_edit: Arc::default(),
             open: OpenSlot::default(),
+            cards: CardsSlot::default(),
+            ask: Ask::nobody(),
             thread: std::thread::spawn(move || run(receiver)),
         }
     }
@@ -742,7 +765,7 @@ impl SyncHandle {
         match command {
             Command::Stop => self.stop.store(true, Ordering::Relaxed),
             Command::Send => self.new_edit.store(true, Ordering::Relaxed),
-            Command::Focused(_) | Command::Now => {}
+            Command::Focused(_) | Command::Now | Command::Cards => {}
         }
         // Sync may have stopped by itself after a sign-in error.
         let _ = self.commands.send(command);
@@ -755,6 +778,18 @@ impl SyncHandle {
         self.send(Command::Now);
     }
 
+    /// Questions to the same site, with the same waiting when Jira asks for that.
+    pub fn ask(&self) -> Ask {
+        self.ask.clone()
+    }
+
+    /// Keeps the transitions of the first 1,000 of these work items fresh from now on, and no
+    /// others. Give them in the order of the board. None of them stops it.
+    pub fn open_cards(&self, cards: Vec<u64>) {
+        *self.cards.lock().unwrap_or_else(PoisonError::into_inner) = Some(cards);
+        self.send(Command::Cards);
+    }
+
     /// Stops and waits until the store is closed. Can take as long as one request.
     pub fn stop(self) {
         self.send(Command::Stop);
@@ -765,13 +800,13 @@ impl SyncHandle {
 fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
     let mut focused = true;
     let mut failures = 0;
-    // Only the edits, because it's not yet time for the rest.
-    let mut only_edits = false;
+    // Only what the screen asked for, because it's not yet time for the rest.
+    let mut only_asked = false;
     let mut started = Instant::now();
     let mut wait = None;
     loop {
-        let result = match only_edits {
-            true => syncer.send_edits(Utc::now()),
+        let result = match only_asked {
+            true => syncer.between_rounds(),
             false => syncer.round(),
         };
         let retry = Duration::from_secs(RETRY_AFTER[failures.min(RETRY_AFTER.len() - 1)]);
@@ -781,12 +816,12 @@ fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
         let mut patient = false;
         // After an error, the edits go with the next round.
         let edits_wait = result.is_ok();
-        if !only_edits || result.is_err() {
+        if !only_asked || result.is_err() {
             started = Instant::now();
         }
         match result {
             // The rest goes on as planned, or at once when Jira is back.
-            Ok(()) if only_edits => {
+            Ok(()) if only_asked => {
                 if had_failed {
                     wait = Some(Duration::ZERO);
                 }
@@ -823,7 +858,7 @@ fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
             }
         }
 
-        only_edits = false;
+        only_asked = false;
         loop {
             let mut left = wait.map(|wait| wait.saturating_sub(started.elapsed()));
             let edits_due = match edits_wait {
@@ -843,16 +878,18 @@ fn run(mut syncer: Syncer, commands: mpsc::Receiver<Command>) {
             match command {
                 Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    only_edits = edits_first;
+                    only_asked = edits_first;
                     break;
                 }
                 Ok(Command::Focused(now)) => focused = now,
                 Ok(Command::Now) if !patient => break,
-                Ok(Command::Send) if !patient => {
-                    only_edits = true;
+                // After an error, the cards go with the next round too.
+                Ok(Command::Cards) if !edits_wait => continue,
+                Ok(Command::Send | Command::Cards) if !patient => {
+                    only_asked = true;
                     break;
                 }
-                Ok(Command::Now | Command::Send) => continue,
+                Ok(Command::Now | Command::Send | Command::Cards) => continue,
             }
             if focused && !patient {
                 break;

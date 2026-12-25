@@ -30,6 +30,19 @@ impl FakeJira {
         self.state.lock().unwrap().write_hook = Some(Box::new(f));
     }
 
+    /// What a path of one work item answers when you are signed in, for what the fake doesn't
+    /// make itself.
+    pub fn set_full_answer(&self, path: &str, answer: Value) {
+        let mut state = self.state.lock().unwrap();
+        state.full_answers.insert(path.into(), answer);
+    }
+
+    /// The key a work item had before it moved to another space.
+    pub fn set_old_key(&self, old: &str, id: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.old_keys.insert(old.into(), id.to_string());
+    }
+
     /// Method, path and body of every request that wanted to change something.
     pub fn writes(&self) -> Vec<(String, Value)> {
         self.state.lock().unwrap().writes.clone()
@@ -49,6 +62,13 @@ impl FakeJira {
         state.touch(at);
     }
 
+    /// Changes a field in a way that leaves no trace, as a change to a workflow does.
+    pub fn set_field_quietly(&self, id: u64, field: &str, value: Value) {
+        let mut state = self.state.lock().unwrap();
+        let at = state.place(&id.to_string()).unwrap();
+        state.items[at]["fields"][field] = value;
+    }
+
     /// Saves what the last request asked for after all, as a slow Jira does.
     pub fn do_last_write(&self) {
         let mut state = self.state.lock().unwrap();
@@ -63,6 +83,7 @@ impl FakeJira {
 
 impl State {
     fn place(&self, id_or_key: &str) -> Option<usize> {
+        let id_or_key = self.old_keys.get(id_or_key).map_or(id_or_key, |id| id);
         let mut items = self.items.iter();
         items.position(|item| item["id"] == id_or_key || item["key"] == id_or_key)
     }
@@ -105,6 +126,9 @@ impl State {
         if rest == "bulkfetch" {
             return None;
         }
+        if let Some(answer) = self.full_answers.get(path).filter(|_| known) {
+            return Some((200, answer.clone()));
+        }
         let parts: Vec<&str> = rest.split('/').collect();
         let Some(at) = self.place(parts[0]).filter(|_| known) else {
             return Some(not_found);
@@ -116,11 +140,11 @@ impl State {
                 let mut answer = json!({"id": item["id"], "key": item["key"]});
                 answer["fields"][field] = item["fields"][field].clone();
                 if query.get("expand").is_some_and(|it| it == "transitions") {
-                    let status = item["fields"]["status"]["id"].as_str().unwrap_or_default();
-                    answer["transitions"] = json!(self.transitions.get(status));
+                    answer["transitions"] = self.moves(at);
                 }
                 (200, answer)
             }
+            (Method::Get, ["transitions"]) => (200, json!({"transitions": self.moves(at)})),
             (Method::Post, ["transitions"]) => {
                 let status = self.items[at]["fields"]["status"]["id"].clone();
                 let all = self.transitions.get(status.as_str().unwrap());
@@ -197,6 +221,12 @@ impl State {
             (method, _) => panic!("the fake doesn't know {method} {path}"),
         };
         Some(answer)
+    }
+
+    /// The transitions of a work item in the status it has now.
+    pub(super) fn moves(&self, at: usize) -> Value {
+        let status = &self.items[at]["fields"]["status"]["id"];
+        json!(self.transitions.get(status.as_str().unwrap_or_default()))
     }
 
     fn comments(&mut self, at: usize) -> &mut Vec<Value> {
