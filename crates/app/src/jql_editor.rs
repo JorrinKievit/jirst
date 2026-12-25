@@ -13,7 +13,7 @@ use gpui_kit::{
     ScrollHandle, SharedString, Subscription, Task, TextAlign, TextRun, UnderlineStyle, WeakEntity,
     Window, actions, anchored,
     assets::IconName,
-    base::TestSupportExt,
+    base::{POPUP_PRIORITY, TestSupportExt, layer_priority},
     canvas,
     component::{
         ActiveTheme, Sizable, Theme, ThemeStyled,
@@ -546,7 +546,8 @@ impl JqlEditor {
         cx.notify();
     }
 
-    fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Has it judged, and says [`JqlEvent::Run`] when nothing is wrong with it.
+    pub fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_list(window, cx);
         self.tried = true;
         self.judge(window, cx);
@@ -725,7 +726,8 @@ impl JqlEditor {
             .attach(anchor, gpui_kit::Anchor::BottomLeft)
             .offset(point(px(0.), px(4.)))
             .child(rows);
-        Some(deferred(rows).with_priority(1))
+        // Also above the popover or dialog that the editor is in.
+        Some(deferred(rows).with_priority(layer_priority(POPUP_PRIORITY) + 1))
     }
 
     /// The bar under an expanded editor, with the grip that makes it higher.

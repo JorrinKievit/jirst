@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 
+use serde::{Deserialize, Serialize};
+
 use super::{
     Lookup,
     count::{Slice, by_field},
@@ -24,7 +26,7 @@ pub struct Time {
 }
 
 impl Time {
-    fn of(item: &Facts) -> Time {
+    pub fn of(item: &Facts) -> Time {
         let number = |field| match item.get(field)? {
             Fact::Number(number) => Some(*number),
             _ => None,
@@ -55,10 +57,11 @@ impl Time {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SubTasks {
     None,
     /// The ones that are in the list themselves.
+    #[default]
     OfThisVersion,
     /// Also the others of the work items in the list.
     All,
@@ -84,9 +87,10 @@ pub struct Tracked {
 }
 
 /// Which work items come first. Sub-tasks stay with their parent, and their time counts for it here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Order {
     /// As they are in the list.
+    #[default]
     List,
     LeastLeft,
     MostLeft,

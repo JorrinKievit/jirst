@@ -1,3 +1,5 @@
+mod work_items;
+
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::{ClipboardEntry, TestAppContext, px, size, test::TestQueryExt};
 use jirst_core::{
@@ -300,7 +302,7 @@ fn listed(app: &mut TestApp) -> Vec<String> {
 #[test]
 fn reports_per_board() {
     let names = |settings: &BoardSettings, has_closed| {
-        let all = super::reports(settings, has_closed).into_iter();
+        let all = super::reports(settings, has_closed, true).into_iter();
         let all = all.map(|it| (it.report, it.needs));
         all.collect::<Vec<_>>()
     };
@@ -540,7 +542,10 @@ fn sprint_report(cx: &mut TestAppContext) {
                 });
                 cells.collect::<Vec<_>>().join(", ")
             });
-            (section.title.unwrap(), rows.collect::<Vec<_>>())
+            (
+                section.title.clone().unwrap().text,
+                rows.collect::<Vec<_>>(),
+            )
         });
         all.collect::<Vec<_>>()
     });
@@ -551,13 +556,22 @@ fn sprint_report(cx: &mut TestAppContext) {
     assert_eq!(
         lists,
         [
-            ("Completed work items", vec![row(1, "Done", "3"), added]),
-            ("Work items not completed", vec![row(2, "Doing", "3 → 3.5")]),
             (
-                "Completed outside of this sprint",
+                "Completed work items".into(),
+                vec![row(1, "Done", "3"), added]
+            ),
+            (
+                "Work items not completed".into(),
+                vec![row(2, "Doing", "3 → 3.5")]
+            ),
+            (
+                "Completed outside of this sprint".into(),
                 vec![row(5, "Done", "1")]
             ),
-            ("Removed from this sprint", vec![row(4, "To do", "2")]),
+            (
+                "Removed from this sprint".into(),
+                vec![row(4, "To do", "2")]
+            ),
         ]
     );
 
@@ -813,14 +827,29 @@ fn in_the_palette(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn board_without_reports(cx: &mut TestAppContext) {
+fn board_without_sprints(cx: &mut TestAppContext) {
     let kanban = BoardSettings {
         kind: BoardKind::Kanban,
         ..scrum(Vec::new())
     };
     let mut app = open(cx, kanban, &[], &work_now());
     app.click("tab-reports");
-    assert!(has_text(&mut app, "No reports for this board"));
+    assert!(is_on_screen(&mut app, "Work items") && !is_on_screen(&mut app, "report-Burndown"));
+    assert!(is_on_screen(&mut app, "report-UserWorkload"));
+
+    // Nobody logs time on this site.
+    store(&mut app, |store| {
+        store.set_setting("site.tracks_time", "false").unwrap()
+    });
+    app.sync_says(SyncEvent::ReferencesChanged);
+    news(&mut app, SyncEvent::ReferencesChanged);
+    let listed = listed(&mut app);
+    assert!(listed.contains(&"Pie chart report".into()));
+    assert!(
+        !listed
+            .iter()
+            .any(|it| it.contains("ime tracking") || it.contains("orkload"))
+    );
 
     // Jira can turn the tab off for a space.
     store(&mut app, |store| {

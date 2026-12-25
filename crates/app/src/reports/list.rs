@@ -105,9 +105,12 @@ impl List {
         let closed = store
             .as_ref()
             .and_then(|it| it.closed_sprints(&self.board).ok());
+        let tracks_time = store.as_ref().and_then(|it| it.tracks_time().ok());
         drop(store);
         let Some(settings) = settings else { return };
-        self.all = Some(reports(&settings, closed.is_some_and(|it| !it.is_empty())));
+        let has_closed = closed.is_some_and(|it| !it.is_empty());
+        let tracks_time = tracks_time.unwrap_or(true);
+        self.all = Some(reports(&settings, has_closed, tracks_time));
     }
 
     fn row(&self, listed: Listed, cx: &mut Context<Self>) -> AnyElement {
@@ -171,10 +174,6 @@ impl Render for List {
                 }
                 let text = "Its reports show up in a moment.";
                 return nothing_here("Getting this board from Jira", text.into(), None);
-            }
-            Some(all) if all.is_empty() => {
-                let text = "Jirst doesn't have the reports of a board without sprints yet.";
-                return nothing_here("No reports for this board", text.into(), None);
             }
             Some(all) => all.clone(),
         };

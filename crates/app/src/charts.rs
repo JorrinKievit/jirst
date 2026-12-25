@@ -36,8 +36,7 @@ use gpui_kit::{
 pub use bars::BarChart;
 pub use dots::{Dot, DotChart};
 pub use picture::png;
-pub(crate) use pie::share;
-pub use pie::{PieChart, Slice};
+pub use pie::{PieChart, Slice, share};
 pub use time::{Band, TimeChart};
 
 use crate::{
@@ -128,7 +127,11 @@ impl Unit {
             days_per_week,
         } = self
         else {
-            return number(value);
+            // Something is never "0". Less than this is only how a computer counts.
+            return match (1e-6..0.005).contains(&value) {
+                true => "<0.01".into(),
+                false => number(value),
+            };
         };
         let minutes = (value.abs() / 60.).round();
         let day = (hours_per_day * 60.).round();

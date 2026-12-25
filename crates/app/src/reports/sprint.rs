@@ -10,22 +10,23 @@ use gpui_kit::{
 };
 use jirst_core::{
     board::Sprint,
-    facts::Facts,
     reports::{Measure, Missing, measures, sprint},
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
     Opens, Report, Subject,
-    frame::{Cell, Chart, Column, Frame, Look, ReportView, Row, Section, picker},
+    frame::{
+        Cell, Chart, Column, Frame, Look, ReportView, Row, Section, Title, item_cells,
+        item_columns, picker,
+    },
     known::Known,
 };
 use crate::{
-    board::card::{shown_key, summary, work_type},
+    board::card::{shown_key, summary},
     charts::{ChartState, Series, TimeChart, Unit},
     releases::work_items,
     theme::ActiveRoles,
-    ui::{Priority, StatusCategory},
 };
 
 pub const NEEDS: &str = "Needs a sprint that has started. Start one in the backlog.";
@@ -311,35 +312,8 @@ pub struct SprintReport;
 
 impl SprintReport {
     fn row(row: &sprint::Row, known: &Known, unit: Unit, has_estimate: bool) -> Row {
-        let item: Option<&Facts> = known.index.item(row.id);
-        let names = &known.names;
-        let kind = item.map(|item| {
-            let name = item.first("issuetype").and_then(|it| {
-                let now = names.work_type(&it.id).map(|it| it.name.to_string());
-                now.or_else(|| Some(it.name.to_string()))
-            });
-            Cell::new(name.unwrap_or_default(), Look::Type(work_type(item, names)))
-        });
-        let priority = item.and_then(|item| item.first("priority")).map(|it| {
-            let look = names.priority_level(&it.id);
-            let look = look.map_or(Look::Plain, |at| Look::Priority(Priority::ALL[at]));
-            Cell::new(it.name.to_string(), look)
-        });
-        let status = names.status_name(&row.status).map(|name| {
-            let category = StatusCategory::of(names.status_category(&row.status));
-            Cell::new(name.to_string(), Look::Status(category))
-        });
-        let key = item.map(|item| shown_key(&item.key)).unwrap_or_default();
-        let mut cells = vec![
-            Cell {
-                star: row.added_later.then_some("Added after the sprint started"),
-                ..Cell::new(key, Look::Link)
-            },
-            Cell::text(item.map(summary).unwrap_or_default()),
-            kind.unwrap_or_else(|| Cell::text("")),
-            priority.unwrap_or_else(|| Cell::text("")),
-            status.unwrap_or_else(|| Cell::text("")),
-        ];
+        let mut cells = item_cells(row.id, Some(&row.status), known);
+        cells[0].star = row.added_later.then_some("Added after the sprint started");
         if has_estimate {
             let write = |it: Option<f64>| it.map_or("–".into(), |it| unit.write(it));
             cells.push(match (row.before == row.after, row.after) {
@@ -456,13 +430,7 @@ impl ReportView for SprintReport {
     fn sections(numbers: &Numbers, known: &Known) -> Vec<Section> {
         let unit = known.unit(&numbers.by);
         let has_estimate = numbers.by != Measure::Items;
-        let mut columns = vec![
-            Column::new("Key", Some(112.)),
-            Column::new("Summary", None),
-            Column::new("Work type", Some(112.)).extra(),
-            Column::new("Priority", Some(96.)).extra(),
-            Column::new("Status", Some(120.)),
-        ];
+        let mut columns = item_columns();
         if has_estimate {
             // Such as "2w 3d 4h → 2w 1d".
             let width = match unit {
@@ -479,7 +447,11 @@ impl ReportView for SprintReport {
             ("Removed from this sprint", &report.removed),
         ];
         let lists = lists.into_iter().map(|(title, rows)| Section {
-            title: Some(title),
+            title: Some(Title {
+                id: title.into(),
+                text: title.into(),
+                detail: None,
+            }),
             columns: columns.clone(),
             rows: rows
                 .iter()

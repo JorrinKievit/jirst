@@ -385,6 +385,7 @@ fn odd_numbers(cx: &mut TestAppContext) {
     assert_eq!(pie::share(1., 1000.), "<1%");
     assert_eq!(pie::share(999., 1000.), ">99%");
     assert_eq!(pie::share(1., 1.), "100%");
+    assert_eq!(pie::share(0., 0.), "0%");
 }
 
 fn burndown(state: &Entity<ChartState>) -> TimeChart {

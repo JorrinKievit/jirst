@@ -3,6 +3,7 @@
 
 use std::{
     cell::Cell as StdCell,
+    collections::HashSet,
     env,
     marker::PhantomData,
     path::PathBuf,
@@ -35,30 +36,32 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
-    query::{Plain, for_clipboard, write_table},
-    reports::Missing,
+    query::{AnsweredBy, Plain, for_clipboard, write_table},
+    reports::{Missing, Source::Space as OneSpace},
 };
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
     Opens, Report, Subject, go,
-    known::{Known, Source, Trouble, days_off, set_days_off},
+    known::{Known, Scope, Source, Trouble, days_off, set_days_off},
     list::opened,
 };
 use crate::{
-    board::BoardArea,
-    charts::{self, BarChart, ChartState, Marked, TimeChart, Unit},
+    all_work::Search,
+    board::{
+        BoardArea,
+        card::{shown_key, summary, work_type},
+    },
+    charts::{self, BarChart, ChartState, Marked, PieChart, TimeChart, Unit},
     releases::work_items,
     screens::Screen,
-    shell::{LocalCopy, Shell, thousands},
+    shell::{LocalCopy, Shell, ago, thousands},
     theme::{ActiveRoles, raised_shadow},
     ui::{self, Lozenge, Note, Priority, StatusCategory, WorkType, notes_below},
 };
 
 /// The setting with the choices of a report: this, the board and the report.
 const OPTIONS: &str = "app.report.";
-/// Below this width there is only room for the columns that matter most.
-const ROOMY: Pixels = px(720.);
 /// After this, an empty page says what it waits for.
 const SLOW: Duration = Duration::from_millis(300);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -76,6 +79,9 @@ const DAYS: [(Weekday, &str); 7] = [
 pub enum Chart {
     Time(TimeChart),
     Bars(BarChart),
+    Pie(PieChart),
+    /// Only a table.
+    Nothing,
 }
 
 impl Chart {
@@ -83,26 +89,43 @@ impl Chart {
         match self {
             Chart::Time(chart) => chart.on_open(open).into_any_element(),
             Chart::Bars(chart) => chart.on_open(open).into_any_element(),
+            Chart::Pie(chart) => chart.on_open(open).into_any_element(),
+            Chart::Nothing => div().into_any_element(),
         }
     }
 
-    fn picture(&self, title: &str, notes: &[String], window: &mut Window, cx: &mut App) -> String {
-        match self {
+    fn picture(
+        &self,
+        title: &str,
+        notes: &[String],
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<String> {
+        Some(match self {
             Chart::Time(chart) => chart.picture(title, notes, window, cx),
             Chart::Bars(chart) => chart.picture(title, notes, window, cx),
-        }
+            Chart::Pie(chart) => chart.picture(title, notes, window, cx),
+            Chart::Nothing => return None,
+        })
     }
 }
 
 /// One report. [`Frame`] keeps it and does the rest.
 pub trait ReportView: Sized + 'static {
     const REPORT: Report;
+    /// Whether days without work make a difference, so someone can choose them.
+    const HAS_DAYS_OFF: bool = true;
+    const HAS_CHART: bool = true;
     /// What someone chose. Stored per board.
     type Options: Clone + Default + PartialEq + Serialize + DeserializeOwned + Send + 'static;
     type Numbers: Send + 'static;
 
     /// Opens with this instead of what was chosen last.
     fn choose(_: &mut Self::Options, _: &Subject) {}
+    /// Which work items it is about.
+    fn scope(_: &Self::Options) -> Scope {
+        Scope::Board
+    }
     /// Runs on another thread.
     fn compute(options: &Self::Options, known: &Known, now: DateTime<Utc>) -> Self::Numbers;
     fn missing(numbers: &Self::Numbers) -> Missing;
@@ -136,9 +159,18 @@ pub trait ReportView: Sized + 'static {
     fn points(numbers: &Self::Numbers) -> Vec<(f64, Opens)>;
 }
 
+/// The name of a list. Two of them can have the same one, such as two people.
+#[derive(Clone)]
+pub struct Title {
+    pub id: String,
+    pub text: SharedString,
+    /// What someone wants to know of it while it is folded, such as "4h left".
+    pub detail: Option<String>,
+}
+
 /// A table below the chart.
 pub struct Section {
-    pub title: Option<&'static str>,
+    pub title: Option<Title>,
     pub columns: Vec<Column>,
     pub rows: Vec<Row>,
 }
@@ -148,7 +180,7 @@ impl Section {
     fn items(&self) -> Vec<u64> {
         let each = self.rows.iter().flat_map(|row| match &row.opens {
             Opens::Items(items) => &items[..],
-            Opens::Sprint(_) => &[],
+            Opens::Sprint(_) | Opens::Search(_) => &[],
         });
         each.copied().collect()
     }
@@ -210,6 +242,9 @@ pub enum Look {
     Type(WorkType),
     Status(StatusCategory),
     Priority(Priority),
+    /// Good or bad news. Its text says which.
+    Good,
+    Bad,
 }
 
 pub struct Cell {
@@ -275,7 +310,8 @@ fn plain_rows(sections: &[Section]) -> Vec<Vec<Plain>> {
     let head = head.chain(first.columns.iter().map(|it| name(&it.name)));
     let rows = sections.iter().flat_map(|section| {
         section.rows.iter().map(move |row| {
-            let title = section.title.map(|title| Plain::Text(title.into()));
+            let title = section.title.as_ref().map(|it| &it.text);
+            let title = title.map(|title| Plain::Text(title.to_string()));
             let cells = row.cells.iter().map(Cell::plain);
             title.into_iter().chain(cells).collect()
         })
@@ -301,6 +337,15 @@ struct Worked<R: ReportView> {
     lines: Vec<Line>,
 }
 
+impl<R: ReportView> Worked<R> {
+    /// With more lists than this only their names are there, until someone opens one.
+    const MOST_OPEN: usize = 10;
+
+    fn folds(&self) -> bool {
+        self.sections.len() > Self::MOST_OPEN
+    }
+}
+
 pub struct Frame<R: ReportView> {
     shell: WeakEntity<Shell>,
     copy: LocalCopy,
@@ -317,6 +362,8 @@ pub struct Frame<R: ReportView> {
     asked: Option<(usize, R::Options, i64)>,
     list: ListState,
     chart: Entity<ChartState>,
+    /// The ids of the titles of the lists that someone opened, when there are many.
+    unfolded: HashSet<String>,
     /// How wide it was drawn.
     width: Rc<StdCell<Pixels>>,
     /// With `JIRST_TIMING=1`, prints how long after this moment the first chart is drawn.
@@ -351,6 +398,7 @@ impl<R: ReportView> Frame<R> {
         if let Some(about) = about {
             R::choose(&mut options, about);
         }
+        source.update(cx, |source, cx| source.ask_again(cx));
         let view = cx.new(|cx| {
             let chart = cx.new(|cx| ChartState::new(cx));
             let listening = [
@@ -384,7 +432,8 @@ impl<R: ReportView> Frame<R> {
                 asked: None,
                 list: ListState::new(0, ListAlignment::Top, px(400.)),
                 chart,
-                width: Rc::new(StdCell::new(ROOMY)),
+                unfolded: HashSet::new(),
+                width: Rc::new(StdCell::new(px(0.))),
                 opened: env::var_os("JIRST_TIMING").map(|_| Instant::now()),
                 is_offline: area.read(cx).is_offline(),
                 area,
@@ -419,10 +468,10 @@ impl<R: ReportView> Frame<R> {
 
     /// Has it worked out again when there is something new.
     fn follow(&mut self, cx: &mut Context<Self>) -> Option<Trouble> {
-        let board = self.board.clone();
+        let (board, scope) = (self.board.clone(), R::scope(&self.options));
         let latest = self
             .source
-            .update(cx, |source, cx| source.latest(&board, cx));
+            .update(cx, |source, cx| source.latest(&board, scope, cx));
         let known = match latest {
             Ok(known) => known,
             Err(trouble) => return Some(trouble),
@@ -456,23 +505,42 @@ impl<R: ReportView> Frame<R> {
         sections: Vec<Section>,
         cx: &mut Context<Self>,
     ) {
+        self.worked = Some(Worked {
+            points: R::points(&numbers),
+            known,
+            numbers,
+            sections,
+            lines: Vec::new(),
+        });
+        self.lay_out(cx);
+    }
+
+    fn lay_out(&mut self, cx: &mut Context<Self>) {
+        let Some(worked) = &mut self.worked else {
+            return;
+        };
+        let folds = worked.folds();
         let mut lines = vec![Line::Chart];
-        for (at, section) in sections.iter().enumerate() {
-            lines.extend(section.title.map(|_| Line::Title(at)));
+        for (at, section) in worked.sections.iter().enumerate() {
+            if let Some(title) = &section.title {
+                lines.push(Line::Title(at));
+                if folds && !self.unfolded.contains(&title.id) {
+                    continue;
+                }
+            }
             lines.push(Line::Columns(at));
             lines.extend((0..section.rows.len()).map(|row| Line::Row(at, row)));
         }
         let top = self.list.logical_scroll_top();
         self.list.reset(lines.len());
         self.list.scroll_to(top);
-        self.worked = Some(Worked {
-            points: R::points(&numbers),
-            known,
-            numbers,
-            sections,
-            lines,
-        });
+        worked.lines = lines;
         cx.notify();
+    }
+
+    /// What a control needs to find more to choose from.
+    pub fn place(&self, cx: &App) -> (LocalCopy, Entity<BoardArea>) {
+        (self.copy.clone(), self.source.read(cx).area())
     }
 
     fn open(&self, opens: &Opens, window: &mut Window, cx: &mut App) {
@@ -481,6 +549,13 @@ impl<R: ReportView> Frame<R> {
                 let (shell, items) = (self.shell.clone(), items.clone());
                 window.defer(cx, move |window, cx| {
                     let _ = shell.update(cx, |shell, cx| shell.open_items(&items, window, cx));
+                });
+            }
+            Opens::Search(jql) => {
+                let (shell, jql) = (self.shell.clone(), jql.clone());
+                let search = Search { jql, base: None };
+                window.defer(cx, move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.search_for(search, window, cx));
                 });
             }
             Opens::Sprint(id) => {
@@ -505,7 +580,7 @@ impl<R: ReportView> Frame<R> {
                 other => return self.open(other, window, cx),
             }
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         items.retain(|item| seen.insert(*item));
         self.open(&Opens::Items(items), window, cx);
     }
@@ -532,7 +607,9 @@ impl<R: ReportView> Frame<R> {
         let chart = R::chart(&self.options, &worked.numbers, &worked.known, &self.chart);
         let notes = self.about_numbers(worked, cx).into_iter();
         let notes: Vec<_> = notes.map(|note| note.text.to_string()).collect();
-        let svg = chart.picture(&self.full_name(), &notes, window, cx);
+        let Some(svg) = chart.picture(&self.full_name(), &notes, window, cx) else {
+            return;
+        };
         let renderer = cx.svg_renderer();
         let drawing = cx.background_spawn(async move { charts::png(&svg, &renderer) });
         cx.spawn(async move |this, cx| {
@@ -658,11 +735,15 @@ impl<R: ReportView> Frame<R> {
                         }))
                     })
                 };
-                menu.item(entry("Copy as picture", Frame::copy_picture))
-                    .item(entry("Copy as table", |this, _, cx| this.copy_table(cx)))
-                    .item(entry("Save as CSV…", |this, _, cx| this.save_table(cx)))
-                    .separator()
-                    .submenu("Working days of this board", window, cx, days)
+                menu.when(R::HAS_CHART, |menu| {
+                    menu.item(entry("Copy as picture", Frame::copy_picture))
+                })
+                .item(entry("Copy as table", |this, _, cx| this.copy_table(cx)))
+                .item(entry("Save as CSV…", |this, _, cx| this.save_table(cx)))
+                .when(R::HAS_DAYS_OFF, |menu| {
+                    menu.separator()
+                        .submenu("Working days of this board", window, cx, days)
+                })
             })
     }
 
@@ -717,8 +798,10 @@ impl<R: ReportView> Frame<R> {
                     .gap_y_2()
                     .justify_between()
                     .child(ui::title(title))
+                    // They stay together when they don't fit next to the name.
                     .child(
                         h_flex()
+                            .max_w_full()
                             .flex_wrap()
                             .gap_x_4()
                             .gap_y_2()
@@ -728,8 +811,15 @@ impl<R: ReportView> Frame<R> {
             .into_any_element()
     }
 
+    fn ask_again(cx: &mut Context<Self>) -> Button {
+        let again = cx.listener(|this, _, _, cx| {
+            this.source.update(cx, |source, cx| source.ask_again(cx));
+        });
+        Button::new("ask-again").label("Ask again").on_click(again)
+    }
+
     /// What has to be known before someone trusts the numbers.
-    fn about_numbers(&self, worked: &Worked<R>, cx: &App) -> Vec<Note> {
+    fn about_numbers(&self, worked: &Worked<R>, cx: &mut Context<Self>) -> Vec<Note> {
         let mut notes: Vec<_> = self.history_note(worked).into_iter().collect();
         notes.extend(self.lasting_notes(worked, cx));
         notes
@@ -755,9 +845,13 @@ impl<R: ReportView> Frame<R> {
         (missing > 0).then(|| note(text, "", self.is_offline))
     }
 
-    fn lasting_notes(&self, worked: &Worked<R>, cx: &App) -> Vec<Note> {
+    fn lasting_notes(&self, worked: &Worked<R>, cx: &mut Context<Self>) -> Vec<Note> {
         let mut notes = Vec::new();
-        if let Some(trouble) = self.source.read(cx).trouble(&self.board) {
+        if let Some(trouble) = self
+            .source
+            .read(cx)
+            .trouble(&self.board, &R::scope(&self.options))
+        {
             let detail = match trouble {
                 Trouble::Broken(reason) => reason.as_str(),
                 _ => "Jira has to answer the filter of this board first.",
@@ -772,13 +866,45 @@ impl<R: ReportView> Frame<R> {
         if not_copied > 0 {
             notes.push(note(
                 format!("{} not counted", work_items(not_copied)),
-                "They are on this board, in a space that Jirst doesn't copy.",
+                "They are in a space that Jirst doesn't copy.",
                 true,
             ));
         }
-        let own = R::notes(&worked.numbers, &worked.known).into_iter();
+        let known = &worked.known;
+        let found = known.found.as_ref();
+        if let Some(found) = found.filter(|_| known.problem.is_none()) {
+            if !found.complete {
+                let here = thousands(known.items.len() as u64);
+                let text = format!("This counts only the first {here} work items that Jira found");
+                let why = match found.failed {
+                    true => "Jira stopped halfway. Ask again for the rest.",
+                    false => "",
+                };
+                notes.push(note(text, why, true));
+            }
+            if found.only_copied_spaces && !matches!(known.source, Some(OneSpace(_))) {
+                notes.push(note("Only the spaces you copied are here", "", false));
+            }
+        }
+        let own = R::notes(&worked.numbers, known).into_iter();
         notes.extend(own.map(|text| note(text, "", false)));
+        if self.source.read(cx).is_asking() {
+            notes.push(note("Jira is answering this", "", false));
+        } else if let Some(AnsweredBy::Jira { part, at }) = found.map(|it| &it.by) {
+            let detail = format!("Jirst can't answer this part itself: {part}");
+            let text = format!("Jira answered this {}", ago(*at, Utc::now()));
+            notes.push(Note {
+                button: (!self.is_offline).then(|| Self::ask_again(cx).link().xsmall()),
+                ..note(text, &detail, false)
+            });
+        }
         notes
+    }
+
+    /// Whether the query of the report is what is wrong.
+    fn has_problem(&self) -> bool {
+        let worked = self.worked.as_ref();
+        worked.is_some_and(|it| it.known.problem.is_some())
     }
 
     /// Instead of the chart and the table.
@@ -792,7 +918,41 @@ impl<R: ReportView> Frame<R> {
             missing == 0 || worked.known.past.has_history()
         };
         let mut button = None;
+        let problem = self.worked.as_ref().and_then(|it| it.known.problem.clone());
+        if let Some((title, text)) = problem
+            && matches!(trouble, None | Some(Trouble::Reading | Trouble::Asking))
+        {
+            let source = self.source.read(cx);
+            if source.is_asking() {
+                return Some(nothing_here(ASKING.0, ASKING.1.into(), None));
+            }
+            let can_ask = source.has_failed() && !self.is_offline;
+            let again = can_ask.then(|| Self::ask_again(cx).small());
+            return Some(nothing_here(title, text, again));
+        }
         let (title, text) = match (&self.worked, trouble) {
+            // Nothing is known about what someone chose now, so the old numbers would mislead.
+            (_, Some(Trouble::NoBoard | Trouble::AskJira))
+                if self.area.read(cx).failure().is_some() =>
+            {
+                return refused(&self.area, cx);
+            }
+            (_, Some(Trouble::NoBoard)) => (
+                "Getting this board from Jira",
+                waits("Its reports show up in a moment.").to_string(),
+            ),
+            (_, Some(Trouble::AskJira)) => (
+                "Jira has to answer the filter of this board",
+                waits("This report shows up as soon as it did.").to_string(),
+            ),
+            (_, Some(Trouble::Broken(reason))) => {
+                let again = Button::new("try-again").label("Try again");
+                button = Some(again.on_click(cx.listener(|this, _, _, cx| {
+                    this.source.update(cx, |source, cx| source.read_again(cx));
+                })));
+                ("Jirst can't read its copy of this board", reason)
+            }
+            (_, Some(Trouble::Asking)) => (ASKING.0, ASKING.1.into()),
             (Some(worked), _) if has_history(worked) => return None,
             (Some(_), _) => (
                 "Reading the history of your work items",
@@ -806,26 +966,6 @@ impl<R: ReportView> Frame<R> {
                 "Working out this report",
                 "This takes longer on a board with a lot of work.".into(),
             ),
-            (None, Some(Trouble::NoBoard | Trouble::AskJira))
-                if self.area.read(cx).failure().is_some() =>
-            {
-                return refused(&self.area, cx);
-            }
-            (None, Some(Trouble::NoBoard)) => (
-                "Getting this board from Jira",
-                waits("Its reports show up in a moment.").to_string(),
-            ),
-            (None, Some(Trouble::AskJira)) => (
-                "Jira has to answer the filter of this board",
-                waits("This report shows up as soon as it did.").to_string(),
-            ),
-            (None, Some(Trouble::Broken(reason))) => {
-                let again = Button::new("try-again").label("Try again");
-                button = Some(again.on_click(cx.listener(|this, _, _, cx| {
-                    this.source.update(cx, |source, cx| source.read_again(cx));
-                })));
-                ("Jirst can't read its copy of this board", reason)
-            }
         };
         Some(nothing_here(title, text, button))
     }
@@ -839,7 +979,8 @@ impl<R: ReportView> Frame<R> {
             return div().into_any_element();
         };
         let roles = cx.roles();
-        let is_roomy = self.width.get() >= ROOMY;
+        let is_roomy =
+            |section: usize| self.width.get() >= roomy(&worked.sections[section].columns);
         match line {
             Line::Chart => {
                 let this = cx.weak_entity();
@@ -861,16 +1002,29 @@ impl<R: ReportView> Frame<R> {
                     .pb_4()
                     .gap_4()
                     .children(R::head(&worked.numbers, &worked.known, cx))
-                    .child(tile)
+                    .when(R::HAS_CHART, |page| page.child(tile))
                     .into_any_element()
             }
             Line::Title(section) => {
                 let section = &worked.sections[section];
-                let title = section.title.unwrap_or_default();
+                let Some(Title {
+                    id,
+                    text: title,
+                    detail,
+                }) = section.title.clone()
+                else {
+                    return div().into_any_element();
+                };
+                let folds = worked.folds();
+                let is_open = !folds || self.unfolded.contains(&id);
                 let items = section.items();
                 let count = work_items(items.len());
+                let count = match detail {
+                    Some(detail) => format!("{count}, {detail}"),
+                    None => count,
+                };
                 let list = (!items.is_empty()).then(|| {
-                    Button::new(SharedString::from(format!("list-{title}")))
+                    Button::new(SharedString::from(format!("list-{at}-{title}")))
                         .link()
                         .small()
                         .label("Open in All work")
@@ -884,27 +1038,56 @@ impl<R: ReportView> Frame<R> {
                             });
                         }))
                 });
+                let name = div()
+                    .id(SharedString::from(format!("title-{at}")))
+                    .role(Role::Heading)
+                    .aria_label(format!("{title}: {count}"))
+                    .test_support()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.clone());
+                let name = match folds {
+                    false => name.into_any_element(),
+                    true => {
+                        let icon = match is_open {
+                            true => IconName::ChevronDown,
+                            false => IconName::ChevronRight,
+                        };
+                        let act = if is_open { "Close" } else { "Open" };
+                        Button::new(SharedString::from(format!("fold-{at}")))
+                            .ghost()
+                            .small()
+                            .ml(px(-8.))
+                            .min_w_0()
+                            .accessibility_label(format!("{act} {title}"))
+                            .aria_expanded(is_open)
+                            .child(Icon::new(icon).xsmall())
+                            .child(name)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.unfolded.remove(&id) {
+                                    this.unfolded.insert(id.clone());
+                                }
+                                this.lay_out(cx);
+                            }))
+                            .into_any_element()
+                    }
+                };
                 h_flex()
                     .px_4()
-                    .pt_4()
-                    .pb_1()
+                    // Closed ones are a list by themselves.
+                    .when(folds, |line| line.py_0p5())
+                    .when(!folds, |line| line.pt_4().pb_1())
                     .gap_2()
                     .items_center()
-                    .child(
-                        div()
-                            .id(SharedString::from(title))
-                            .role(Role::Heading)
-                            .aria_label(format!("{title}: {count}"))
-                            .test_support()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
+                    .child(name)
                     .child(div().text_xs().text_color(roles.text_muted).child(count))
                     .child(div().flex_1())
                     .children(list)
                     .into_any_element()
             }
             Line::Columns(at) => {
+                let is_roomy = is_roomy(at);
                 let columns = worked.sections[at].columns.iter();
                 let columns = columns.filter(|column| is_roomy || !column.is_extra);
                 let columns = columns.enumerate().map(|(n, column)| {
@@ -935,7 +1118,7 @@ impl<R: ReportView> Frame<R> {
             }
             Line::Row(section, row) => {
                 let marked = self.chart.read(cx).marked(window).map(|it| it.x);
-                self.row(worked, (section, row), marked, is_roomy, cx)
+                self.row(worked, (section, row), marked, is_roomy(section), cx)
             }
         }
     }
@@ -1024,6 +1207,8 @@ impl<R: ReportView> Frame<R> {
         };
         let content = match &cell.look {
             Look::Plain => cut(text).into_any_element(),
+            Look::Good => cut(text).text_color(roles.success).into_any_element(),
+            Look::Bad => cut(text).text_color(roles.danger).into_any_element(),
             Look::Link if opens.is_nothing() => cut(text).into_any_element(),
             Look::Link => Button::new(("open", at))
                 .link()
@@ -1084,9 +1269,64 @@ fn note(text: impl Into<SharedString>, detail: &str, is_problem: bool) -> Note {
     }
 }
 
+/// The width that shows all columns, and still something of the one that takes what is left.
+fn roomy(columns: &[Column]) -> Pixels {
+    let fixed = columns.iter().filter_map(|it| it.width).sum::<f32>();
+    let between = 12. * columns.len().saturating_sub(1) as f32;
+    // Twice the space beside the table, and beside its rows.
+    px(fixed + between + 48. + 180.)
+}
+
+/// The columns of a list of work items, for [`item_cells`].
+pub fn item_columns() -> Vec<Column> {
+    vec![
+        Column::new("Key", Some(112.)),
+        Column::new("Summary", None),
+        Column::new("Work type", Some(112.)).extra(),
+        Column::new("Priority", Some(96.)).extra(),
+        Column::new("Status", Some(120.)),
+    ]
+}
+
+/// What a list says about a work item. `status` is the id of the one it had then, or else it is
+/// the one of now.
+pub fn item_cells(id: u64, status: Option<&str>, known: &Known) -> Vec<Cell> {
+    let names = &known.names;
+    let Some(item) = known.index.item(id) else {
+        return item_columns().iter().map(|_| Cell::text("")).collect();
+    };
+    let kind = item.first("issuetype").map(|it| {
+        let now = names.work_type(&it.id).map(|it| it.name.to_string());
+        now.unwrap_or_else(|| it.name.to_string())
+    });
+    let priority = item.first("priority").map(|it| {
+        let look = names.priority_level(&it.id);
+        let look = look.map_or(Look::Plain, |at| Look::Priority(Priority::ALL[at]));
+        Cell::new(it.name.to_string(), look)
+    });
+    let status = status.or_else(|| Some(&*item.first("status")?.id));
+    let status = status.and_then(|id| {
+        let category = StatusCategory::of(names.status_category(id));
+        let name = names.status_name(id)?.to_string();
+        Some(Cell::new(name, Look::Status(category)))
+    });
+    vec![
+        Cell::new(shown_key(&item.key), Look::Link),
+        Cell::text(summary(item)),
+        Cell::new(kind.unwrap_or_default(), Look::Type(work_type(item, names))),
+        priority.unwrap_or_else(|| Cell::text("")),
+        status.unwrap_or_else(|| Cell::text("")),
+    ]
+}
+
 fn setting<R: ReportView>(board: &str) -> String {
     format!("{OPTIONS}{board}.{:?}", R::REPORT)
 }
+
+const ASKING: (&str, &str) = (
+    "Jira is answering the query of this report",
+    "It shows up as soon as the answer is here.",
+);
 
 /// Says why there is nothing on the page.
 pub(super) fn nothing_here(
@@ -1185,6 +1425,9 @@ impl<R: ReportView> Render for Frame<R> {
                 println!("report drawn after {} ms", opened.elapsed().as_millis());
             });
         }
+        let notes = self.worked.as_ref();
+        let notes = notes.map(|worked| self.lasting_notes(worked, cx));
+        let notes = notes.and_then(|notes| notes_below(notes, cx));
         let nothing = self.nothing(trouble, cx);
         let (width, this) = (self.width.clone(), cx.weak_entity());
         let page = v_flex()
@@ -1195,14 +1438,16 @@ impl<R: ReportView> Render for Frame<R> {
             .size_full()
             .on_prepaint(move |bounds, _, cx| {
                 let old = width.replace(bounds.size.width);
-                if (old >= ROOMY) != (bounds.size.width >= ROOMY) {
+                if old != bounds.size.width {
                     let this = this.clone();
                     cx.defer(move |cx| drop(this.update(cx, |_, cx| cx.notify())));
                 }
             })
             .child(self.head(cx));
         match nothing {
-            Some(nothing) => page.child(div().flex_1().min_h_0().child(nothing)),
+            Some(nothing) => page
+                .children(notes.filter(|_| self.has_problem()))
+                .child(div().flex_1().min_h_0().child(nothing)),
             None => {
                 let lines = list(
                     self.list.clone(),
@@ -1221,9 +1466,7 @@ impl<R: ReportView> Render for Frame<R> {
                     .flex_1()
                     .min_h_0()
                     .child(lines.size_full());
-                let notes = self.worked.as_ref();
-                let notes = notes.map(|worked| self.lasting_notes(worked, cx));
-                page.children(notes.and_then(|notes| notes_below(notes, cx)))
+                page.children(notes)
                     .child(lines.vertical_scrollbar(&self.list))
             }
         }

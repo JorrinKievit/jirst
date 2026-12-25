@@ -3,15 +3,23 @@
 //! A new report implements [`ReportView`] in a file of its own and gets a line in [`BUILT`]. The
 //! list and the palette show only what is in there.
 
+mod ages;
 mod burndown;
 mod burnup;
+mod created;
 mod frame;
+mod group_by;
 mod known;
 mod list;
+mod over_time;
+mod pie;
+mod source;
 mod sprint;
 #[cfg(test)]
 mod tests;
+mod time_tracking;
 mod velocity;
+mod workload;
 
 use gpui_kit::{
     AnyView, App, AppContext, Context, SharedString, WeakEntity, Window, assets::IconName,
@@ -26,6 +34,7 @@ use crate::{
 };
 use frame::Frame;
 pub use known::Source;
+use over_time::Over;
 
 pub const REPORTS: Tab = Tab {
     name: "Reports",
@@ -100,6 +109,32 @@ const BUILT: &[(Report, Make)] = &[
     (Report::Burnup, Frame::<burnup::Burnup>::view),
     (Report::Sprint, Frame::<sprint::SprintReport>::view),
     (Report::Velocity, Frame::<velocity::Velocity>::view),
+    (Report::AverageAge, Frame::<Over<ages::AverageAge>>::view),
+    (
+        Report::CreatedResolved,
+        Frame::<Over<created::CreatedResolved>>::view,
+    ),
+    (Report::Pie, Frame::<pie::Pie>::view),
+    (
+        Report::RecentlyCreated,
+        Frame::<Over<created::RecentlyCreated>>::view,
+    ),
+    (
+        Report::ResolutionTime,
+        Frame::<Over<ages::ResolutionTime>>::view,
+    ),
+    (Report::GroupBy, Frame::<group_by::GroupBy>::view),
+    (Report::TimeSince, Frame::<Over<created::TimeSince>>::view),
+    (
+        Report::TimeTracking,
+        Frame::<time_tracking::TimeTracking>::view,
+    ),
+    (Report::UserWorkload, Frame::<workload::UserWorkload>::view),
+    (
+        Report::VersionWorkload,
+        Frame::<workload::VersionWorkload>::view,
+    ),
+    (Report::WorkloadPie, Frame::<pie::WorkloadPie>::view),
 ];
 
 impl Report {
@@ -220,6 +255,17 @@ impl Report {
         BUILT.iter().any(|(report, _)| *report == self)
     }
 
+    /// Whether it is only about time that people log.
+    fn is_about_time(self) -> bool {
+        matches!(
+            self,
+            Report::TimeTracking
+                | Report::UserWorkload
+                | Report::VersionWorkload
+                | Report::WorkloadPie
+        )
+    }
+
     /// Whether boards of this kind have it, as in Jira.
     fn is_for(self, kind: BoardKind) -> bool {
         let is_team = matches!(kind, BoardKind::Team { .. });
@@ -245,11 +291,13 @@ pub struct Listed {
     pub needs: Option<&'static str>,
 }
 
-/// The reports of a board. `has_closed`: whether one of its sprints is completed.
-pub fn reports(settings: &BoardSettings, has_closed: bool) -> Vec<Listed> {
+/// The reports of a board. `has_closed`: whether one of its sprints is completed. `tracks_time`:
+/// whether people log time on this site.
+pub fn reports(settings: &BoardSettings, has_closed: bool, tracks_time: bool) -> Vec<Listed> {
     let has_started = has_closed || settings.active_sprints().next().is_some();
     let all = Report::ALL.into_iter();
     let all = all.filter(|report| report.is_built() && report.is_for(settings.kind));
+    let all = all.filter(|report| tracks_time || !report.is_about_time());
     let all = all.map(|report| Listed {
         report,
         needs: match report {
@@ -287,6 +335,8 @@ pub fn view(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Opens {
     Items(Vec<u64>),
+    /// What a query finds, in "All work".
+    Search(String),
     /// The report about this sprint, which has its work items.
     Sprint(u64),
 }
@@ -295,6 +345,12 @@ impl Opens {
     fn is_nothing(&self) -> bool {
         matches!(self, Opens::Items(items) if items.is_empty())
     }
+}
+
+/// "1 work item" with "has", or "12 work items" with "have".
+fn counted(count: usize) -> (String, &'static str) {
+    let verb = if count == 1 { "has" } else { "have" };
+    (crate::releases::work_items(count), verb)
 }
 
 /// Opens another screen after this event, because the shell can be reading this one now.
@@ -314,7 +370,8 @@ impl Shell {
             let settings = store.board_settings(board).ok()??;
             let has_closed = store.closed_sprints(board).is_ok_and(|it| !it.is_empty());
             let here = self.screens.here.as_ref().map(|it| &it.screen);
-            let all = reports(&settings, has_closed).into_iter();
+            let tracks_time = store.tracks_time().unwrap_or(true);
+            let all = reports(&settings, has_closed, tracks_time).into_iter();
             let all = all.filter(|it| it.needs.is_none()).map(|it| {
                 let screen = Screen::Reports {
                     board: board.into(),
@@ -362,9 +419,6 @@ impl Shell {
             jql: format!("key IN ({})", keys.join(", ")),
             base: None,
         };
-        self.go(Screen::AllWork, window, cx);
-        if let Some(all_work) = self.screens.all_work() {
-            all_work.update(cx, |all_work, cx| all_work.search(search, window, cx));
-        }
+        self.search_for(search, window, cx);
     }
 }

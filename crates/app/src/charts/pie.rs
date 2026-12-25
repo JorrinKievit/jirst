@@ -18,6 +18,8 @@ pub struct Slice {
 pub struct PieChart {
     frame: Frame,
     unit: Unit,
+    /// What the shares are of. Otherwise all slices together.
+    whole: Option<f64>,
     slices: Rc<[Slice]>,
     /// The place of each slice in what the caller gave.
     ids: Rc<[usize]>,
@@ -43,6 +45,7 @@ impl PieChart {
         PieChart {
             frame,
             unit: Unit::Number,
+            whole: None,
             slices: slices.into(),
             ids: ids.into(),
         }
@@ -51,6 +54,75 @@ impl PieChart {
     pub fn unit(mut self, unit: Unit) -> PieChart {
         self.unit = unit;
         self
+    }
+
+    /// The shares are of this, because something can be in several slices.
+    pub fn of(mut self, whole: f64) -> PieChart {
+        self.whole = Some(whole);
+        self
+    }
+
+    fn whole(&self) -> f64 {
+        let all = self.slices.iter().map(|slice| slice.value).sum();
+        self.whole.filter(|whole| *whole > 0.).unwrap_or(all)
+    }
+
+    /// The chart with this title, as an SVG. The names are always next to it there.
+    pub fn picture(
+        &self,
+        title: &str,
+        notes: &[String],
+        window: &mut Window,
+        cx: &mut App,
+    ) -> String {
+        let rows = self.slices.len() as f32 * ROW;
+        let height = px(rows.max(SIDE));
+        picture::draw(
+            (title, notes),
+            Vec::new(),
+            None,
+            height,
+            window,
+            cx,
+            |size, ink| {
+                let middle = (SIDE / 2., SIDE / 2.);
+                let (all, whole) = (
+                    self.slices.iter().map(|it| it.value).sum::<f64>(),
+                    self.whole(),
+                );
+                let roles = ink.roles;
+                let mut from = 0.;
+                for (at, slice) in self.slices.iter().enumerate() {
+                    let to = from + slice.value / all;
+                    let edge = |turn: f64| {
+                        let (sin, cos) = (turn * std::f64::consts::TAU).sin_cos();
+                        let (x, y) = (sin as f32 * RADIUS, cos as f32 * RADIUS);
+                        (middle.0 + x, middle.1 - y)
+                    };
+                    // A corner every degree looks round.
+                    let corners = ((to - from) * 360.).ceil().max(1.) as usize;
+                    let arc = (0..=corners)
+                        .map(|at| edge(from + (to - from) * at as f64 / corners as f64));
+                    let arc: Vec<_> = arc.collect();
+                    let colour = slice.colour.of(roles);
+                    ink.between(&arc, &[middle], colour);
+                    if self.slices.len() > 1 {
+                        ink.line(&[middle, edge(from)], 1.5, false, roles.raised);
+                    }
+                    from = to;
+
+                    let (left, y) = (SIDE + 24., (at as f32 + 0.5) * ROW);
+                    ink.rect((left, y - 5.), (12., 10.), colour);
+                    let right = (left + 440.).min(size.0);
+                    let name = ink.fit(&slice.name, right - left - 160.);
+                    ink.text(&name, (left + 20., y), TextAlign::Left, roles.text);
+                    let value = self.unit.write(slice.value);
+                    ink.text(&value, (right - 48., y), TextAlign::Right, roles.text);
+                    let share = share(slice.value, whole);
+                    ink.text(&share, (right, y), TextAlign::Right, roles.text_muted);
+                }
+            },
+        )
     }
 
     /// A click on a slice or its name, or Enter.
@@ -63,8 +135,11 @@ impl PieChart {
     }
 }
 
-/// Such as "34%". Something is never "0%", and not everything is never "100%".
-pub(crate) fn share(value: f64, total: f64) -> String {
+/// Such as "34%". What is there is never "0%", and not everything is never "100%".
+pub fn share(value: f64, total: f64) -> String {
+    if value <= 0. {
+        return "0%".into();
+    }
     let percent = value / total * 100.;
     match percent {
         ..1. => "<1%".into(),
@@ -89,11 +164,13 @@ pub(super) fn slice_at(slices: &[Slice], (x, y): (f32, f32)) -> Option<usize> {
 
 impl RenderOnce for PieChart {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let whole = self.whole();
         let PieChart {
             frame,
             unit,
             slices,
             ids,
+            ..
         } = self;
         let total: f64 = slices.iter().map(|slice| slice.value).sum();
         let (pointed, reader) = (slices.clone(), slices.clone());
@@ -116,7 +193,7 @@ impl RenderOnce for PieChart {
                     title: slice.name.clone(),
                     rows: vec![Row {
                         colour: Some(slice.colour),
-                        name: share(slice.value, total).into(),
+                        name: share(slice.value, whole).into(),
                         value: unit.write(slice.value).into(),
                     }],
                 }
@@ -171,7 +248,7 @@ impl RenderOnce for PieChart {
                             .w_10()
                             .text_right()
                             .text_color(roles.text_muted)
-                            .child(share(slice.value, total)),
+                            .child(share(slice.value, whole)),
                     )
             });
             let place = plot(state.clone(), px(SIDE), |_, _| Rc::new([]));

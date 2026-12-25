@@ -275,8 +275,12 @@ impl BarChart {
         if self.is_stacked {
             return;
         }
-        // The numbers, if there is room for all of them.
-        let texts = bars.iter().map(|bar| self.unit.write(bar.value));
+        // The numbers, if there is room for all of them. A row of zeros would only be noise.
+        let is_alone = self.series.len() == 1;
+        let texts = bars.iter().map(|bar| match is_alone && bar.value == 0. {
+            true => String::new(),
+            false => self.unit.write(bar.value),
+        });
         let texts: Vec<_> = texts.collect();
         let slot = match (self.series.len(), bars.first()) {
             (2.., Some(bar)) => bar.width + GAP,

@@ -18,7 +18,7 @@ pub(crate) use eval::split_key;
 pub use fill::fill_in;
 pub use parse::parse;
 pub use pieces::{Piece, PieceKind, pieces};
-pub use write::{quote, write};
+pub use write::{both, quote, write};
 
 /// Jirst can't read this query. Jira may still be able to.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

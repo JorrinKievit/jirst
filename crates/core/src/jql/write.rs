@@ -3,8 +3,8 @@
 use std::fmt::Write;
 
 use super::{
-    Clause, Op, Order, Query, Value,
-    parse::{is_empty, is_plain},
+    Clause, JqlError, Op, Order, Query, Value,
+    parse::{is_empty, is_plain, parse},
 };
 
 /// Reading this gives the same query again.
@@ -24,6 +24,24 @@ pub fn write(query: &Query) -> String {
         };
     }
     text
+}
+
+/// What both queries find, in the order of the first.
+pub fn both(one: &str, other: &str) -> Result<String, JqlError> {
+    let (query, other) = (parse(one)?, parse(other)?);
+    Ok(write(&Query {
+        clause: match (query.clause, other.clause) {
+            (Some(one), Some(other)) => {
+                let parts = |clause| match clause {
+                    Clause::And(all) => all,
+                    one => vec![one],
+                };
+                Some(Clause::And([parts(one), parts(other)].concat()))
+            }
+            (one, other) => one.or(other),
+        },
+        order: query.order,
+    }))
 }
 
 /// A value as it goes in a query, with quotes only where they are needed.
@@ -147,7 +165,22 @@ fn value(it: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jql::parse;
+
+    #[test]
+    fn two_queries() {
+        let both = |one, other| both(one, other).unwrap();
+        let found = both("a = 1 OR b = 2 ORDER BY c DESC", "d = 3 ORDER BY e");
+        assert_eq!(found, "(a = 1 OR b = 2) AND d = 3 ORDER BY c DESC");
+        assert_eq!(
+            both("a = 1 AND b = 2", "d = 3"),
+            "a = 1 AND b = 2 AND d = 3"
+        );
+        assert_eq!(
+            both("ORDER BY c", "d = 3 OR e = 4"),
+            "d = 3 OR e = 4 ORDER BY c"
+        );
+        assert!(super::both("a =", "d = 3").is_err());
+    }
 
     #[test]
     fn write_gives_the_same_query() {

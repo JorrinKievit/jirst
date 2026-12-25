@@ -54,11 +54,22 @@ pub struct Setup {
 }
 
 /// Which versions show as a mark. A major one has a name without a second point.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MarkedVersions {
     All,
+    #[default]
     Major,
     None,
+}
+
+impl MarkedVersions {
+    pub fn has(self, name: &str) -> bool {
+        match self {
+            MarkedVersions::All => true,
+            MarkedVersions::Major => name.matches('.').count() < 2,
+            MarkedVersions::None => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

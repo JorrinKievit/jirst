@@ -16,7 +16,7 @@ use crate::{
     editor::from_html,
     edits::Person,
     facts::{Fact, Index, Named},
-    jql::{Clause, Names, Query, parse, quote, write},
+    jql::{Names, Query, both, parse, quote, write},
     log::{Entry, Logged, Past},
     model::RefKind,
     query::{AnsweredBy, Results, SYSTEM_FILTERS, for_jira, is_history, run},
@@ -426,13 +426,8 @@ impl Filler<'_> {
                 let add_up = setup.add_up.unwrap_or(true);
                 let about = self.lookup(&past);
                 let mut chart = over_time::created_resolved(&ids, &about, per, days, add_up);
-                chart.versions.retain(|(_, name)| {
-                    match setup.versions.unwrap_or(MarkedVersions::Major) {
-                        MarkedVersions::All => true,
-                        MarkedVersions::Major => name.matches('.').count() < 2,
-                        MarkedVersions::None => false,
-                    }
-                });
+                let marked = setup.versions.unwrap_or_default();
+                chart.versions.retain(|(_, name)| marked.has(name));
                 Filled::CreatedResolved {
                     chart,
                     trend: setup.trend.unwrap_or(false),
@@ -532,20 +527,9 @@ impl Filler<'_> {
         Ok(results)
     }
 
-    /// The query of the source. `None` for a board, which has more than one.
     fn jql(&self) -> Result<Option<String>, Problem> {
-        let names = self.here.names;
-        Ok(Some(match &self.setup.source {
-            Some(Source::Filter(id)) => {
-                let filter = names.thing(RefKind::Filter, id);
-                let jql = filter.and_then(|(_, json)| json["jql"].as_str());
-                jql.ok_or(Problem::FilterNotShared)?.into()
-            }
-            Some(Source::Space(id)) => format!("project = {}", self.space_key(id)?),
-            Some(Source::Jql(jql)) => jql.clone(),
-            Some(Source::Board(_)) => return Ok(None),
-            None => return Err(Problem::NotSetUp),
-        }))
+        let source = self.setup.source.as_ref().ok_or(Problem::NotSetUp)?;
+        jql_of(source, self.here.names)
     }
 
     fn source(&mut self) -> Result<Results, Stop> {
@@ -650,9 +634,7 @@ impl Filler<'_> {
     }
 
     fn space_key(&self, id: &str) -> Result<String, Problem> {
-        let space = self.here.names.thing(RefKind::Space, id);
-        let key = space.and_then(|(_, json)| json["key"].as_str());
-        Ok(quote(key.ok_or(Problem::Gone(RefKind::Space))?))
+        space_key(id, self.here.names)
     }
 
     fn space_keys(&self) -> Result<Vec<String>, Problem> {
@@ -1022,17 +1004,29 @@ fn look(query: &Query, here: &Here) -> Result<Results, Problem> {
     })
 }
 
+/// The query of a source. `None` for a board, which has more than one.
+pub fn jql_of(source: &Source, names: &Names) -> Result<Option<String>, Problem> {
+    Ok(Some(match source {
+        Source::Filter(id) => {
+            let filter = names.thing(RefKind::Filter, id);
+            let jql = filter.and_then(|(_, json)| json["jql"].as_str());
+            jql.ok_or(Problem::FilterNotShared)?.into()
+        }
+        Source::Space(id) => format!("project = {}", space_key(id, names)?),
+        Source::Jql(jql) => jql.clone(),
+        Source::Board(_) => return Ok(None),
+    }))
+}
+
+fn space_key(id: &str, names: &Names) -> Result<String, Problem> {
+    let space = names.thing(RefKind::Space, id);
+    let key = space.and_then(|(_, json)| json["key"].as_str());
+    Ok(quote(key.ok_or(Problem::Gone(RefKind::Space))?))
+}
+
 /// The same query without finished work.
 fn unresolved(jql: &str) -> Result<String, Problem> {
-    let read = |jql| parse(jql).map_err(|error| Problem::Refused(error.message.into()));
-    let (query, open) = (read(jql)?, read("resolution = Unresolved")?);
-    Ok(write(&Query {
-        clause: Some(match (query.clause, open.clause) {
-            (Some(clause), Some(open)) => Clause::And(vec![clause, open]),
-            (one, other) => one.or(other).ok_or(Problem::NotSetUp)?,
-        }),
-        order: query.order,
-    }))
+    both(jql, "resolution = Unresolved").map_err(|error| Problem::Refused(error.message.into()))
 }
 
 /// Whether the reader of html skips something that shows in a browser.
