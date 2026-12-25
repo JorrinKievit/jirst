@@ -11,6 +11,7 @@ pub mod edits;
 pub mod facts;
 pub mod files;
 pub mod forms;
+pub mod history;
 pub mod jql;
 pub mod model;
 pub mod query;

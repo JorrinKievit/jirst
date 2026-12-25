@@ -73,11 +73,13 @@ pub enum RefKind {
     Component,
     /// Its JSON has `state`: `future`, `active` or `closed`.
     Sprint,
+    /// How work items can be linked. Its JSON has `inward` and `outward`, such as "blocks".
+    LinkType,
 }
 
 impl RefKind {
     /// The kinds that Jira gives as one list for the whole site.
-    pub const OF_SITE: [RefKind; 7] = [
+    pub const OF_SITE: [RefKind; 8] = [
         RefKind::Space,
         RefKind::Board,
         RefKind::Filter,
@@ -85,6 +87,7 @@ impl RefKind {
         RefKind::Field,
         RefKind::WorkType,
         RefKind::Priority,
+        RefKind::LinkType,
     ];
 
     /// The kinds that Jira gives per space, or one by one.

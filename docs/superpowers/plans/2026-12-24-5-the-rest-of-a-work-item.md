@@ -47,14 +47,18 @@ Measured on the test site on 2026-12-24.
 
 - `POST /rest/api/3/issueLink` with `inwardIssue` A and `outwardIssue` B means "A blocks B": A then lists B as its `outwardIssue`. The answer has no id. The same link again changes nothing, and a link to itself gives 400.
 - Adding or removing a link changes `updated` of both.
+- A link "relates to" from A to B and one from B to A are two links.
 - A link can also be made while creating, with `update.issuelinks`.
-- Web links aren't among the fields of a work item. `GET /remotelink` gives them, and `updated` changes when one is added or removed. Without a `globalId`, the same address twice gives two links. With one, the second updates the first. A `globalId` over 255 characters gives 400, while an address of 300 is fine.
+- Web links aren't among the fields of a work item. `GET /remotelink` gives them, and `updated` changes when one is added or removed. Without a `globalId`, the same address twice gives two links. With one, the second updates the first. A `globalId` over 255 characters gives 400, while an address of 300 is fine. A link needs a title. An address has to start with `http://` or `https://`: `mailto:` gives 400. `PUT /remotelink/{id}` can give it another address and `globalId`, and drops whatever isn't sent, such as the icon.
 
 **Logged time**
 
 - A work log entry takes `properties`, and `GET /worklog?expand=properties` gives them back.
 - `timeSpent: "1.5h"` became 15 hours. `timeSpentSeconds` is safe. `started` needs the form `2026-12-24T09:00:00.000+0100`.
 - The fields of a work item hold the first 20 entries, with `total`.
+- Seconds are rounded down to minutes, and less than a minute gives 400.
+- Changing an entry without a `comment` keeps the note. An empty document removes it.
+- `adjustEstimate=auto` works for changing and deleting too: it goes by the difference. Time that is left never gets below 0, and without an estimate it becomes 0. `new` also counts when the entry itself stays the same.
 
 **Moving, archiving, deleting**
 
@@ -68,12 +72,12 @@ Measured on the test site on 2026-12-24.
 
 **People**
 
-- `watches` in the fields follows right after you start or stop watching. Starting twice is fine, according to the documentation. A vote for a work item you reported yourself was accepted.
+- `watches` in the fields follows right after you start or stop watching. Starting or stopping twice is fine, and the same goes for a vote. A vote for a work item you reported yourself was accepted.
 - `POST /notify` takes account ids only, no email addresses. The text can go in `textBody` or `htmlBody`. With only yourself as recipient it gives 400.
 
 **History and settings**
 
-- `GET /changelog` gives every change with `fieldId`, `fromString` and `toString`. Field names in it are in English, and its dates in text are written in the language of the account, so read `from` and `to`. Older entries come first.
+- `GET /changelog` gives every change with `fieldId`, `fromString` and `toString`. Field names in it are in English, and its dates in text are written in the language of the account, so read `from` and `to`. Older entries come first. Links, web links, logged time and a parent have no `fieldId`, only `field`: `Link`, `RemoteWorkItemLink`, `WorklogId` and `IssueParentAssociation`.
 - `GET /rest/api/3/mypreferences` works for `user.autowatch.disabled` and `user.notify.own.changes`. The documentation spells the second one `user.notifiy.own.changes`, and that gives 404.
 
 ## Different from Jira
@@ -130,11 +134,12 @@ pub trait Questions { /* as before. The first two also store their answer */
     fn history(&self, item: u64) -> Result<Vec<Event>, ApiError>;
     fn watchers(&self, item: u64) -> Result<Vec<Person>, ApiError>;
     fn voters(&self, item: u64) -> Result<Vec<Person>, ApiError>;
-    fn setting(&self, key: &str) -> Result<Option<String>, ApiError>; }
+    fn setting(&self, key: &str) -> Result<Option<String>, ApiError>;
+    fn set_setting(&self, key: &str, value: &str) -> Result<(), ApiError>; }      // the field names in `history` are English; `Store::history` has today's
 pub enum RefKind { /* as before */ LinkType }                                    // GET /rest/api/3/issueLinkType, with the other lists
 ```
 
-A personal setting is written straight away by `Ask::set_setting`, the one exception to "only the sync thread writes": it isn't about a work item, and the switch shows the answer.
+A personal setting is written straight away by `Questions::set_setting`, the one exception to "only the sync thread writes": it isn't about a work item, and the switch shows the answer.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -150,7 +155,7 @@ A personal setting is written straight away by `Ask::set_setting`, the one excep
 | `all_time_entries` | a work item with 45 entries has them all after sync, as with comments |
 | `history_reads` | status, assignee, a label, a description, a due date, a link, a sub-task, a move to another space and a field that no longer exists give an `Event`, with the names of today for fields; 1,200 changes come in pages |
 
-- [ ] **Step 2: Implement.** Layout 8 adds `web_link(item, id, link, PRIMARY KEY(item, id))` and `history(item PRIMARY KEY, events, at)`; both go into `real_id_takes_over`. Links between work items are part of `issuelinks` in both, so applying `Link` changes two work items.
+- [ ] **Step 2: Implement.** Layout 10 adds `web_link(item, id, link, PRIMARY KEY(item, id))` and `history(item PRIMARY KEY, events, at)`; both go into `real_id_takes_over`. Links between work items are part of `issuelinks` in both, so applying `Link` changes two work items. An index on `edit` finds the links from the other end. An older Jirst kept only the first 20 entries of a work log, so the layout lists those work items and sync fetches them again.
 
 - [ ] **Step 3: Try it on the test site** with `send_edits.rs`: each kind in BFOA and BFOB. Send `Share` to yourself and expect Jira's 400. Write what is new under "What Jira really does".
 

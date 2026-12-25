@@ -52,6 +52,8 @@ const SPACES: &str = "sync.spaces";
 /// The oldest change the first copy has reached.
 const FIRST_COPY_OLDEST: &str = "sync.first_copy_oldest";
 const FIRST_COPY_DONE: &str = "sync.first_copy_done";
+/// Work items that an older Jirst didn't copy completely, as a JSON list of ids.
+const INCOMPLETE: &str = "sync.incomplete";
 /// When the words of JQL came in.
 const JQL_WORDS_AT: &str = "sync.jql_words_at";
 /// Changes before this time are in. Moves only after Jira proved that it knows us.
@@ -401,7 +403,8 @@ impl Syncer {
         self.refresh_space_lists()
     }
 
-    /// Fetches spaces, boards, filters, statuses, fields, work types and priorities.
+    /// Fetches spaces, boards, filters, statuses, fields, work types, priorities and kinds of
+    /// links.
     fn refresh_site_lists(&mut self) -> Result<(), SyncError> {
         self.lists_asked = Some(Instant::now());
         let mut fetched = Vec::new();
@@ -440,8 +443,11 @@ impl Syncer {
         let seen = self.client.seen(&[kind]);
         match self.client.references(kind) {
             Ok(all) => Ok((seen, all)),
-            // Without a licence for software spaces there are no boards.
-            Err(ApiError::NotAllowed | ApiError::NotFound) if kind == RefKind::Board => {
+            // Without a licence for software spaces there are no boards, and a site can turn links
+            // off.
+            Err(ApiError::NotAllowed | ApiError::NotFound)
+                if matches!(kind, RefKind::Board | RefKind::LinkType) =>
+            {
                 Ok((seen, Vec::new()))
             }
             Err(error) => Err(error.into()),
@@ -712,12 +718,23 @@ impl Syncer {
             self.send(SyncEvent::WorkItemsChanged { keys });
         }
         // In parts, so what came in before an interruption stays.
-        let new: Vec<u64> = there.difference(&here).copied().collect();
+        let mut new: Vec<u64> = there.difference(&here).copied().collect();
+        let incomplete = self.store.setting(INCOMPLETE)?;
+        let incomplete = incomplete.and_then(|ids| serde_json::from_str(&ids).ok());
+        let incomplete: Vec<u64> = incomplete.unwrap_or_default();
+        new.extend(
+            incomplete
+                .iter()
+                .filter(|id| here.contains(id) && there.contains(id)),
+        );
         for ids in new.chunks(PAGE as usize) {
             self.check_stop()?;
             self.do_what_someone_waits_for()?;
             let items = self.client.work_items(ids)?;
             self.save(items)?;
+        }
+        if !incomplete.is_empty() {
+            self.store.set_setting(INCOMPLETE, "[]")?;
         }
         Ok(())
     }

@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 9;
+const LAYOUT: i64 = 10;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -108,6 +108,24 @@ const LAYOUT_9: &str = "
         before TEXT NOT NULL, open TEXT NOT NULL, made TEXT, tried INTEGER NOT NULL, stuck TEXT);
     CREATE TABLE features (space TEXT PRIMARY KEY, list TEXT NOT NULL, at INTEGER NOT NULL);
     DELETE FROM permission;";
+
+/// The other work item of a link, in the change of an edit. The index has the same words.
+pub(crate) const OTHER_END: &str = "ifnull(json_extract(change, '$.Link.other.id'),
+        json_extract(change, '$.Unlink.other.id'))";
+
+/// What Jira keeps apart from a work item, and links from both ends. An older Jirst kept only the
+/// first 20 entries of a work log, so sync fetches those work items again.
+const LAYOUT_10: &str = "
+    CREATE TABLE web_link (item INTEGER NOT NULL, id INTEGER NOT NULL, link TEXT NOT NULL,
+        PRIMARY KEY (item, id)) WITHOUT ROWID;
+    CREATE TABLE history (item INTEGER PRIMARY KEY, events TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE TRIGGER work_item_deleted AFTER DELETE ON work_item BEGIN
+        DELETE FROM web_link WHERE item = old.id;
+        DELETE FROM history WHERE item = old.id;
+    END;
+    INSERT INTO setting SELECT 'sync.incomplete', json_group_array(id) FROM work_item
+        WHERE iif(json_valid(fields), json_extract(fields, '$.worklog.total')
+            > json_array_length(fields, '$.worklog.worklogs'), 0) HAVING count(*) > 0;";
 
 /// Jira's order of references.
 const IN_ORDER: &str = "position, id";
@@ -274,6 +292,13 @@ impl Store {
             }
             if found < 9 {
                 change.execute_batch(LAYOUT_9)?;
+            }
+            if found < 10 {
+                change.execute_batch(LAYOUT_10)?;
+                change.execute(
+                    &format!("CREATE INDEX edit_other ON edit ({OTHER_END})"),
+                    [],
+                )?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -798,6 +823,7 @@ impl RefKind {
             RefKind::Version => "version",
             RefKind::Component => "component",
             RefKind::Sprint => "sprint",
+            RefKind::LinkType => "link_type",
         }
     }
 }
@@ -1232,7 +1258,9 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 11] = [
+        const NEW: [&str; 13] = [
+            "web_link",
+            "history",
             "query_answer",
             "viewed",
             "edit_after",
@@ -1468,6 +1496,44 @@ mod tests {
             let left: i64 = store.db.query_row(sql, [], |row| row.get(0)).unwrap();
             assert_eq!(left, 0);
         }
+    }
+
+    #[test]
+    fn copy_with_layout_8() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.db");
+        let key = DbKey::random().unwrap();
+        let old = key.connect(&path).unwrap();
+        for layout in [
+            LAYOUT_1, LAYOUT_2, LAYOUT_3, LAYOUT_4, LAYOUT_5, LAYOUT_6, LAYOUT_7, LAYOUT_8,
+        ] {
+            old.execute_batch(layout).unwrap();
+        }
+        old.execute_batch(
+            r#"INSERT INTO work_item VALUES
+                   (1, 'AB-1', 'AB', 0, '{"worklog": {"total": 2, "worklogs": [{"id": "1"}]}}'),
+                   (2, 'AB-2', 'AB', 0, '{"worklog": {"total": 1, "worklogs": [{"id": "2"}]}}'),
+                   (3, 'AB-3', 'AB', 0, '{}'), (4, 'AB-4', 'AB', 0, 'unreadable');
+               PRAGMA user_version = 8;"#,
+        )
+        .unwrap();
+        drop(old);
+        let store = Store::open(&path, &key).unwrap();
+        // Sync fetches the one that misses an entry.
+        let incomplete = store.setting("sync.incomplete").unwrap();
+        assert_eq!(incomplete.as_deref(), Some("[1]"));
+        assert_eq!(store.web_links(1).unwrap(), []);
+        assert_eq!(store.history(1).unwrap(), None);
+        // Without the index, every work item would go over all edits.
+        let sql =
+            format!("EXPLAIN QUERY PLAN SELECT id FROM edit WHERE item = 1 OR {OTHER_END} = 1");
+        let mut query = store.db.prepare(&sql).unwrap();
+        let steps = query.query_map([], |row| row.get::<_, String>(3)).unwrap();
+        let steps: Vec<String> = steps.map(Result::unwrap).collect();
+        assert!(
+            steps.iter().any(|it| it.contains("edit_other")),
+            "{steps:?}"
+        );
     }
 
     #[test]

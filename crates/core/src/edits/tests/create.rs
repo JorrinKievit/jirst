@@ -470,6 +470,16 @@ fn real_id_takes_over() {
         .unwrap();
     let moves = [Transition::of(&transition("12", "2", true)).unwrap()];
     store.save_transitions(id, "1", &moves).unwrap();
+    let web = json!({"id": 5, "object": {"url": "https://example.com", "title": "A"}});
+    store.save_web_links(id, &[web]).unwrap();
+    store.save_history(id, &[], Utc::now()).unwrap();
+    let shown = json!({"id": id.to_string(), "key": new_key(id), "fields": {"summary": "Epic"}});
+    let link = Change::Link {
+        kind: json!({"id": "1", "inward": "is blocked by", "outward": "blocks"}),
+        outward: true,
+        other: LinkEnd { id, shown },
+    };
+    s.add(2, link);
     assert!(s.everything().contains(&id.to_string()));
     s.changed();
 
@@ -503,6 +513,11 @@ fn real_id_takes_over() {
     let store = &s.syncer.store;
     let shown = store.work_item(&key).unwrap().unwrap();
     assert_eq!(texts(&shown.fields), ["Hello"]);
+    assert_eq!(shown.fields["issuelinks"][0]["inwardIssue"]["key"], "AB-2");
+    let other = &s.shown(2).fields["issuelinks"][0]["outwardIssue"];
+    assert_eq!(other["key"], *key);
+    assert_eq!(store.web_links(real).unwrap()[0].id, 5);
+    assert_eq!(store.history(real).unwrap(), Some(vec![]));
     let draft = Draft::Document(json!({"type": "doc", "about": key}));
     assert_eq!(store.draft(real, "comment").unwrap(), Some(draft));
     assert_eq!(store.viewed().unwrap()[0].0, Viewed::Item(real));

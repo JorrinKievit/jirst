@@ -420,6 +420,7 @@ impl State {
                     let sprint = all.find(|one| one["id"] == id(5));
                     sprint.map_or(not_found, |sprint| (200, sprint.clone()))
                 }
+                RefKind::LinkType => (200, json!({"issueLinkTypes": all})),
                 _ => (200, json!(all)),
             };
         }
@@ -581,6 +582,7 @@ fn kind(path: &str) -> Option<RefKind> {
         "/rest/api/3/field" => Some(RefKind::Field),
         "/rest/api/3/issuetype" => Some(RefKind::WorkType),
         "/rest/api/3/priority" => Some(RefKind::Priority),
+        "/rest/api/3/issueLinkType" => Some(RefKind::LinkType),
         path if path.starts_with("/rest/agile/1.0/sprint/") => Some(RefKind::Sprint),
         path if !path.starts_with("/rest/api/3/project/") => None,
         path if path.ends_with("/version") => Some(RefKind::Version),
@@ -624,7 +626,8 @@ fn updated(item: &Value) -> DateTime<Utc> {
         .to_utc()
 }
 
-/// Search and bulk fetch include only the 20 newest comments.
+/// Search and bulk fetch include only the 20 newest comments and the first 20 entries of the work
+/// log.
 fn with_newest_comments(item: &Value) -> Value {
     let mut item = item.clone();
     if let Some(comments) = item["fields"]["comment"]["comments"].as_array().cloned() {
@@ -632,6 +635,12 @@ fn with_newest_comments(item: &Value) -> Value {
         item["fields"]["comment"] = json!({
             "comments": comments[start..], "total": comments.len(),
             "startAt": start, "maxResults": 20,
+        });
+    }
+    if let Some(entries) = item["fields"]["worklog"]["worklogs"].as_array().cloned() {
+        item["fields"]["worklog"] = json!({
+            "worklogs": entries[..entries.len().min(20)], "total": entries.len(),
+            "startAt": 0, "maxResults": 20,
         });
     }
     item

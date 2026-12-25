@@ -19,6 +19,7 @@ use crate::{
         fields::{ORIGINAL, REMAINING},
     },
     facts::Named,
+    history::Event,
     model::Reference,
     store::{Store, StoreError, set_setting},
     sync::{RETRY_PART, SyncError, SyncEvent, Syncer, or_stop},
@@ -154,6 +155,9 @@ pub(crate) enum Learned {
     /// With how often that list was changed before we asked.
     Sprints(Seen, Vec<Reference>),
     Levels(DateTime<Utc>, Vec<Level>),
+    /// Of one work item, as Jira gives them, and when we asked.
+    WebLinks(u64, Vec<Value>, Instant),
+    History(u64, Vec<Event>),
 }
 
 /// When Jira gave the classification levels, and those.
@@ -472,6 +476,8 @@ pub(crate) fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, StoreError
 #[derive(Default)]
 pub(crate) struct Forms {
     pub learned: LearnedSlot,
+    /// When sync itself last fetched the web links of a work item.
+    pub web_links_at: HashMap<u64, Instant>,
     not_before: HashMap<String, Instant>,
 }
 
@@ -500,6 +506,15 @@ impl Syncer {
                 }
                 Learned::Levels(at, all) => {
                     set_setting(&self.store.db, LEVELS, &to_json(&(at, all))?)?;
+                }
+                Learned::WebLinks(item, all, asked) => {
+                    let ours = self.forms.web_links_at.get(&item);
+                    if ours.is_none_or(|at| *at <= asked) {
+                        self.store.save_web_links(item, &all)?;
+                    }
+                }
+                Learned::History(item, all) => {
+                    self.store.save_history(item, &all, Utc::now())?;
                 }
             }
         }

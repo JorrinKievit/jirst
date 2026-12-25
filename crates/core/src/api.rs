@@ -204,16 +204,18 @@ impl Client {
         Ok(items)
     }
 
-    /// Turns a work item from a search into ours. Jira includes only the 20 newest
-    /// comments, so this fetches the list when some are missing.
+    /// Turns a work item from a search into ours. Jira includes only the 20 newest comments and
+    /// the first 20 entries of the work log, so this fetches the list when some are missing.
     pub fn complete(&self, mut raw: Value) -> Result<WorkItem, ApiError> {
         let key = text(&raw, "key")?;
         let mut fields = raw["fields"].take();
-        let comment = &fields["comment"];
-        let included = comment["comments"].as_array().map_or(0, Vec::len);
-        if comment["total"].as_u64().unwrap_or(0) > included as u64 {
-            match self.comments(&key) {
-                Ok(all) => fields["comment"] = json!({"total": all.len(), "comments": all}),
+        for (field, name, max) in [("comment", "comments", 100), ("worklog", "worklogs", 5000)] {
+            let included = fields[field][name].as_array().map_or(0, Vec::len);
+            if fields[field]["total"].as_u64().unwrap_or(0) <= included as u64 {
+                continue;
+            }
+            match self.all_of(&key, field, name, max) {
+                Ok(all) => fields[field] = json!({"total": all.len(), name: all}),
                 // Deleted or hidden since the search, and the next check for removals handles it.
                 // Or the token just stopped working. Then this must not be saved.
                 Err(ApiError::NotFound | ApiError::NotAllowed) => drop(self.myself()?),
@@ -273,11 +275,27 @@ impl Client {
     }
 
     pub(crate) fn comments(&self, key: &str) -> Result<Vec<Value>, ApiError> {
+        self.all_of(key, "comment", "comments", 100)
+    }
+
+    /// All comments or all logged time of a work item.
+    fn all_of(
+        &self,
+        key: &str,
+        field: &str,
+        name: &str,
+        max: usize,
+    ) -> Result<Vec<Value>, ApiError> {
         let mut seen = HashSet::new();
-        let path = format!("/rest/api/3/issue/{key}/comment");
-        let mut all = self.pages(&path, "comments", 100, &[])?;
-        all.retain(|comment| seen.insert(comment["id"].to_string()));
+        let path = format!("/rest/api/3/issue/{key}/{field}");
+        let mut all = self.pages(&path, name, max, &[])?;
+        all.retain(|one| seen.insert(one["id"].to_string()));
         Ok(all)
+    }
+
+    /// The web links of a work item, as Jira gives them.
+    pub(crate) fn web_links(&self, item: u64) -> Result<Vec<Value>, ApiError> {
+        self.whole_list(&format!("/rest/api/3/issue/{item}/remotelink"))
     }
 
     /// About how many work items a query finds.
@@ -318,6 +336,10 @@ impl Client {
             RefKind::Field => self.whole_list("/rest/api/3/field")?,
             RefKind::WorkType => self.whole_list("/rest/api/3/issuetype")?,
             RefKind::Priority => self.whole_list("/rest/api/3/priority")?,
+            RefKind::LinkType => {
+                let mut answer = self.get("/rest/api/3/issueLinkType", &[])?;
+                list(&mut answer, "issueLinkTypes")?
+            }
             RefKind::Version | RefKind::Component | RefKind::Sprint => {
                 return Err(ApiError::Unexpected("not a list of the whole site".into()));
             }

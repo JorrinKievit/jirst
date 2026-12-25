@@ -11,21 +11,21 @@ use super::{
     Change, Edit, EditError, EditState, Person, Step, Transition, apply,
     create::{self, create_of},
     fields::{self, ORIGINAL, REMAINING},
-    is_new, new_key,
+    is_new, links, new_key, time,
 };
 use crate::{
     api::Moves,
     duration::WorkTime,
     model::WorkItem,
     store::{
-        Draft, MY_ID, MY_NAME, Store, StoreError, read_setting, read_work_time, save_facts,
-        save_work_item,
+        Draft, MY_ID, MY_NAME, OTHER_END, Store, StoreError, read_setting, read_work_time,
+        save_facts, save_work_item,
     },
 };
 
 /// Seconds until the next try of an edit that Jira gives an error on.
 const RETRY_AFTER: [i64; 5] = [5, 10, 20, 60, 5 * 60];
-/// How long Jira can still be working on a comment after the connection was lost.
+/// How long Jira can still be working on something new after the connection was lost.
 pub(super) const STILL_WORKING: TimeDelta = TimeDelta::minutes(2);
 
 /// How long the transitions of a work item stay. Someone can change the workflow.
@@ -135,6 +135,7 @@ impl Store {
         let Some(edit) = read_edit(&saving, id)? else {
             return Ok(false);
         };
+        let left = time_left(&saving, edit.item)?;
         match edit.state {
             EditState::Sending | EditState::Sent => return Ok(false),
             _ if edit.is_create() => create::discard(&saving, edit.item)?,
@@ -143,6 +144,7 @@ impl Store {
             _ => drop(undo(&saving, &edit)?),
         }
         delete(&saving, id)?;
+        follow_time_left(&saving, left)?;
         refresh_facts(&saving, edit.item)?;
         // Without this choice of a parent, two new ones would be below each other.
         if is_in_circle(&saving, edit.item)? {
@@ -159,6 +161,7 @@ impl Store {
         let Some(mut edit) = read_edit(&saving, id)? else {
             return Ok(());
         };
+        let left = time_left(&saving, edit.item)?;
         let state = std::mem::replace(&mut edit.state, EditState::Waiting);
         match &state {
             EditState::Sending | EditState::Sent => return Ok(()),
@@ -180,6 +183,7 @@ impl Store {
         }
         (edit.tries, edit.next_try) = (0, None);
         write(&saving, &edit)?;
+        follow_time_left(&saving, left)?;
         refresh_facts(&saving, edit.item)?;
         if is_in_circle(&saving, edit.item)? {
             return Err(EditError::Circle);
@@ -307,16 +311,16 @@ impl Store {
                 EditState::Waiting if !edit.after.is_empty() => {
                     match is_rank {
                         true => unplaced.insert(edit.item),
-                        false => held_up.insert(edit.subject()),
+                        false => held_up.insert(edit.queue()),
                     };
                     continue;
                 }
-                EditState::Waiting if held_up.contains(&edit.subject()) => continue,
+                EditState::Waiting if held_up.contains(&edit.queue()) => continue,
                 // Jira has it, so the later ones can go.
                 EditState::Sent => {}
                 EditState::Waiting => {}
                 EditState::Sending | EditState::Conflict { .. } | EditState::NeedsForm => {
-                    held_up.insert(edit.subject());
+                    held_up.insert(edit.queue());
                     continue;
                 }
             }
@@ -330,7 +334,7 @@ impl Store {
                 soonest = Some(soonest.map_or(next, |soonest| soonest.min(next)));
             }
             if edit.state == EditState::Waiting {
-                held_up.insert(edit.subject());
+                held_up.insert(edit.queue());
             }
         }
         Ok((None, soonest))
@@ -407,7 +411,7 @@ impl Store {
         self.put_back_edit(id, None)
     }
 
-    /// A comment that isn't in Jira yet, and that Jira may still be working on.
+    /// Something new that isn't in Jira yet, and that Jira may still be working on.
     pub(super) fn look_again(&mut self, id: i64, now: DateTime<Utc>) -> Result<(), StoreError> {
         self.put_back_edit(id, Some(now))?;
         self.on_edit(id, |_, edit| {
@@ -473,18 +477,23 @@ impl Store {
 
     /// Replaces an edit that arrived with what Jira has now, or removes the work item when it
     /// can't be seen any more. Tells whether that changed the lists of sprints, versions or
-    /// components.
+    /// components. `other` is the other end of a link.
     pub(super) fn finish_edit(
         &mut self,
         edit: &Edit,
         item: Option<&WorkItem>,
+        other: Option<&WorkItem>,
     ) -> Result<bool, StoreError> {
         let saving = self.change()?;
         delete(&saving, edit.id)?;
         // What came in was fetched after these arrived too.
         let (mut arrived, waiting): (Vec<_>, Vec<_>) = edits_of(&saving, edit.item)?
             .into_iter()
-            .partition(|other| other.state == EditState::Sent);
+            .partition(|other| {
+                // The work item doesn't have these, or another one has them too.
+                let is_apart = other.change.link().is_some() || other.change.is_web_link();
+                other.state == EditState::Sent && !is_apart
+            });
         arrived.iter().try_for_each(|it| delete(&saving, it.id))?;
         arrived.push(edit.clone());
         if let Some(item) = item {
@@ -498,6 +507,9 @@ impl Store {
                 saving.execute("DELETE FROM work_item WHERE id = ?1", [id])?;
                 saving.execute("DELETE FROM facts WHERE id = ?1", [id])?;
             }
+        }
+        if let Some(other) = other {
+            lists_changed |= save_work_item(&saving, other)?;
         }
         refresh_facts(&saving, edit.item)?;
         saving.commit()?;
@@ -525,9 +537,11 @@ impl Store {
             return Ok(None);
         };
         let was_refused = edit.is_refused();
+        let left = time_left(&saving, edit.item)?;
         let result = act(&saving, &mut edit)?;
         write(&saving, &edit)?;
         if edit.is_refused() != was_refused {
+            follow_time_left(&saving, left)?;
             refresh_facts(&saving, edit.item)?;
         }
         saving.commit()?;
@@ -537,7 +551,7 @@ impl Store {
 
 /// A work item from Jira with its pending edits.
 pub(crate) fn with_edits(db: &Connection, mut item: WorkItem) -> Result<WorkItem, StoreError> {
-    let edits = edits_of(db, item.id)?;
+    let edits = edits_about(db, item.id)?;
     if !edits.is_empty() {
         apply(db, &mut item, &edits, &me(db)?, &read_work_time(db)?)?;
     }
@@ -603,7 +617,10 @@ pub(super) fn add(
         all.push(create_of(saving, new)?.ok_or(EditError::Gone)?.id);
     }
     let is_parent = change.field() == Some("parent");
-    let Some(id) = add_or_merge(saving, item, change, now)? else {
+    let left = time_left(saving, item)?;
+    let id = add_or_merge(saving, item, change, now)?;
+    follow_time_left(saving, left)?;
+    let Some(id) = id else {
         return Ok(None);
     };
     let mut query = saving.prepare_cached("SELECT waits_for FROM edit_after WHERE edit = ?1")?;
@@ -653,8 +670,15 @@ fn add_or_merge(
     if is_text && is_in_service_space(saving, item)? {
         return Err(EditError::ServiceSpace);
     }
-    if let Some(id) = change.own_comment() {
-        return change_unsent_comment(saving, id, change);
+    if let Change::LogTime(entry) | Change::EditTime { to: entry, .. } = &mut change {
+        entry.round();
+        if entry.seconds <= 0 {
+            return Err(EditError::NoTime);
+        }
+    }
+    let is_change = links::prepare(saving, item, &mut change)?;
+    if let Some(id) = change.made_by() {
+        return change_unsent(saving, id, change);
     }
     let sql = "SELECT key, ifnull(json_extract(fields, '$.summary'), '') FROM work_item
                WHERE id = ?1";
@@ -683,7 +707,25 @@ fn add_or_merge(
     }
     let mut new = blank(item, key, summary, change.clone(), now);
     let mut earlier = edits_of(saving, item)?;
+    if change.link().is_some() {
+        // It can have been made or removed on the other one.
+        earlier = edits_about(saving, item)?;
+    }
+    let queue = new.queue();
+    let before = earlier
+        .iter()
+        .rfind(|it| !it.is_refused() && it.queue() == queue);
+    let is_next = before.is_none_or(|before| {
+        before.subject() == new.subject() && time::goes_into(&change, &before.change)
+    });
     earlier.retain(|edit| edit.subject() == new.subject());
+    if change.is_wish() {
+        return Ok(add_wish(saving, new, earlier, is_change)?);
+    }
+    if !is_next {
+        // It goes after those, and starts from what people see.
+        earlier.retain(Edit::is_refused);
+    }
     if change.values().is_some() || matches!(change, Change::Action { .. }) {
         let refused = earlier.iter().filter(|edit| edit.is_refused());
         for refused in refused.filter(|edit| change.replaces(&edit.change)) {
@@ -702,7 +744,7 @@ fn add_or_merge(
                     && !change.is_same(theirs, &change.values().unwrap_or_default().0)
                 {
                     change.set_from(&from);
-                    if change.is_same(&from, &to) {
+                    if change.is_same(&from, &to) && !change.does_more() {
                         return Ok(replace(saving, last, change, now)?);
                     }
                     let mut edit = last.clone();
@@ -719,7 +761,7 @@ fn add_or_merge(
             change.set_from(&last_to);
         }
         let (from, _) = change.values().unwrap_or_default();
-        if change.is_same(&from, &to) && !change.is_filled_in() {
+        if change.is_same(&from, &to) && !change.does_more() {
             return Ok(None);
         }
     }
@@ -745,6 +787,47 @@ fn add_or_merge(
         }
     }
     new.change = change;
+    Ok(Some(insert(saving, &new)?))
+}
+
+/// Adds a change that says how something has to be. `is_change` is `false` when it is like that
+/// already, as people see it.
+fn add_wish(
+    saving: &Transaction,
+    new: Edit,
+    earlier: Vec<Edit>,
+    is_change: bool,
+) -> Result<Option<i64>, StoreError> {
+    let (refused, mut earlier): (Vec<_>, Vec<_>) = earlier.into_iter().partition(Edit::is_refused);
+    for refused in refused {
+        delete(saving, refused.id)?;
+    }
+    if !is_change {
+        return Ok(earlier.pop().map(|last| last.id));
+    }
+    let is_link = |edit: &Edit| matches!(edit.change, Change::Link { .. });
+    if let Some(mut last) = earlier.pop() {
+        if new.change.link().is_some() && is_link(&last) == is_link(&new) {
+            return Ok(Some(last.id));
+        }
+        if last.is_untouched() {
+            if new.change.link().is_some() {
+                delete(saving, last.id)?;
+                refresh_facts(saving, last.item)?;
+                // A link that wasn't removed yet stays as it is in Jira.
+                return match is_link(&new) {
+                    true => Ok(None),
+                    false => Ok(Some(insert(saving, &new)?)),
+                };
+            }
+            (last.change, last.state, last.made) = (new.change, EditState::Waiting, new.made);
+            (last.tries, last.next_try) = (0, None);
+            write(saving, &last)?;
+            return Ok(Some(last.id));
+        }
+    } else if links::is_in_jira(saving, new.item, &new.change)? {
+        return Ok(None);
+    }
     Ok(Some(insert(saving, &new)?))
 }
 
@@ -827,7 +910,7 @@ fn replace(
     let (from, to) = change.values().unwrap_or_default();
     let is_undone = match &change {
         Change::Items { add, remove, .. } => add.is_empty() && remove.is_empty(),
-        _ => change.is_same(&from, &to) && !change.is_filled_in(),
+        _ => change.is_same(&from, &to) && !change.does_more(),
     };
     let is_move = matches!(old.change, Change::Status { .. });
     for mut next in waiting_for(saving, old.id)? {
@@ -866,25 +949,31 @@ fn make_way(saving: &Transaction, refused: &Edit, new: &Change) -> Result<(), St
     delete(saving, refused.id)
 }
 
-fn change_unsent_comment(
-    saving: &Transaction,
-    id: i64,
-    change: Change,
-) -> Result<Option<i64>, EditError> {
+/// Changes or takes back a comment, a link or logged time that Jira doesn't have yet.
+fn change_unsent(saving: &Transaction, id: i64, change: Change) -> Result<Option<i64>, EditError> {
     let edit = read_edit(saving, id)?.filter(Edit::is_untouched);
     let mut edit = edit.ok_or(EditError::BeingSent)?;
-    let Change::EditComment { to, .. } = change else {
-        delete(saving, id)?;
-        return Ok(None);
+    let new = match change {
+        Change::EditComment { to, .. } => Change::AddComment { body: to },
+        Change::EditTime { to, .. } => Change::LogTime(to),
+        Change::WebLink { url, title, .. } => Change::WebLink {
+            id: None,
+            url,
+            title,
+        },
+        _ => {
+            delete(saving, id)?;
+            // It can be of the other work item of a link.
+            refresh_facts(saving, edit.item)?;
+            return Ok(None);
+        }
     };
     if edit.is_refused() {
         let failed = failed_among(saving, &edit.after)?;
         edit.after.retain(|id| !failed.contains(id));
         set_after(saving, id, &edit.after)?;
     }
-    if let Change::AddComment { body } = &mut edit.change {
-        *body = to;
-    }
+    edit.change = new;
     edit.state = EditState::Waiting;
     (edit.tries, edit.next_try) = (0, None);
     write(saving, &edit)?;
@@ -987,6 +1076,41 @@ fn rebase_next(saving: &Transaction, edit: &Edit, value: &Value) -> Result<(), S
     Ok(())
 }
 
+/// The waiting changes of the time that is left which start from what we show, with that value.
+fn time_left(saving: &Transaction, item: u64) -> Result<Vec<(i64, Value)>, StoreError> {
+    let mut all = Vec::new();
+    for edit in edits_of(saving, item)? {
+        if edit.state == EditState::Waiting
+            && edit.change.field() == Some(REMAINING)
+            && let Some((from, _)) = edit.change.values()
+            && let Some(before) = value_before(saving, &edit)?
+            && fields::same(REMAINING, &from, &before)
+        {
+            all.push((edit.id, before));
+        }
+    }
+    Ok(all)
+}
+
+/// Lets those start from what we show now, because logged time before them changed. Otherwise our
+/// own change would look like one of someone else.
+fn follow_time_left(saving: &Transaction, all: Vec<(i64, Value)>) -> Result<(), StoreError> {
+    for (id, old) in all {
+        if let Some(mut edit) = read_edit(saving, id)?
+            && edit.state == EditState::Waiting
+            // Otherwise it starts from what someone else chose.
+            && let Some((from, _)) = edit.change.values()
+            && fields::same(REMAINING, &from, &old)
+            && let Some(now) = value_before(saving, &edit)?
+            && !fields::same(REMAINING, &now, &old)
+        {
+            edit.change.set_from(&now);
+            write(saving, &edit)?;
+        }
+    }
+    Ok(())
+}
+
 /// The value that a change starts from: the one in Jira, with the earlier edits.
 pub(super) fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<Value>, StoreError> {
     let Some(mut item) = crate::store::work_item_in_jira(saving, edit.item)? else {
@@ -1008,6 +1132,10 @@ pub(super) fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<V
             let comment = comments.and_then(|all| all.iter().find(|it| it["id"] == **id));
             comment.map(|comment| comment["body"].clone())
         }
+        Change::EditTime { id, .. } | Change::RemoveTime { id, .. } => {
+            let entries = item.fields["worklog"]["worklogs"].as_array();
+            entries.and_then(|all| all.iter().find(|it| it["id"] == **id).cloned())
+        }
         Change::Items { field, .. } => Some(item.fields[field.as_str()].clone()),
         Change::Field { field, .. } | Change::Estimate { field, .. } => {
             Some(fields::only_open(saving, &item.fields[field.as_str()])?)
@@ -1015,7 +1143,15 @@ pub(super) fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<V
         Change::Action { .. }
         | Change::Rank { .. }
         | Change::AddComment { .. }
-        | Change::Create(_) => None,
+        | Change::Create(_)
+        | Change::Link { .. }
+        | Change::Unlink { .. }
+        | Change::WebLink { .. }
+        | Change::RemoveWebLink { .. }
+        | Change::LogTime(_)
+        | Change::Watch { .. }
+        | Change::Vote { .. }
+        | Change::Share { .. } => None,
     })
 }
 
@@ -1025,11 +1161,10 @@ fn refused(reason: &str) -> EditState {
     }
 }
 
-/// Back to waiting, after a try that is over. Jira does an action as often as we ask, and shows
-/// nothing of it. So when one may have arrived, only the person can send it again.
+/// Back to waiting, after a try that is over.
 fn let_wait(edit: &mut Edit) {
     if edit.state == EditState::Sending {
-        let unclear = matches!(edit.change, Change::Action { .. }) && edit.may_have_arrived;
+        let unclear = edit.change.leaves_no_trace() && edit.may_have_arrived;
         edit.state = match unclear {
             true => EditState::Unsure,
             false => EditState::Waiting,
@@ -1099,6 +1234,12 @@ pub(super) fn refresh_facts(saving: &Transaction, item: u64) -> Result<(), Store
 
 pub(super) fn edits_of(db: &Connection, item: u64) -> Result<Vec<Edit>, StoreError> {
     read_edits(db, "WHERE item = ?1", [item as i64])
+}
+
+/// The edits of a work item, and the links to it that someone made or removed on another one.
+fn edits_about(db: &Connection, item: u64) -> Result<Vec<Edit>, StoreError> {
+    let filter = format!("WHERE item = ?1 OR {OTHER_END} = ?1");
+    read_edits(db, &filter, [item as i64])
 }
 
 pub(super) fn read_edit(db: &Connection, id: i64) -> Result<Option<Edit>, StoreError> {

@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf,
-    edits::{Change, Edit, EditState, Person, StatusRef, is_new},
+    edits::{Change, Edit, EditState, Person, StatusRef, entry_words, is_new},
     sync::Command,
 };
 use serde_json::Value;
@@ -66,6 +66,10 @@ pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> 
         true => "Deleted".into(),
         false => short(body),
     };
+    let entry = |entry: &Value| match entry.is_null() {
+        true => "Deleted".into(),
+        false => entry_words(entry),
+    };
     Some(match change {
         Change::Status { to, .. } => {
             let theirs = StatusRef::of(theirs).map(|it| it.name);
@@ -75,12 +79,22 @@ pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> 
         Change::EditComment { to, .. } => (comment(to), comment(theirs)),
         Change::DeleteComment { .. } => (comment(&Value::Null), comment(theirs)),
         Change::Field { .. } | Change::Estimate { .. } => return change.both(theirs),
+        Change::EditTime { to, .. } => (entry(&to.json()), entry(theirs)),
+        Change::RemoveTime { .. } => (entry(&Value::Null), entry(theirs)),
         // Nobody can be in the way of these.
         Change::Action { .. }
         | Change::Rank { .. }
         | Change::AddComment { .. }
         | Change::Items { .. }
-        | Change::Create(_) => return None,
+        | Change::Create(_)
+        | Change::Link { .. }
+        | Change::Unlink { .. }
+        | Change::WebLink { .. }
+        | Change::RemoveWebLink { .. }
+        | Change::LogTime(_)
+        | Change::Watch { .. }
+        | Change::Vote { .. }
+        | Change::Share { .. } => return None,
     })
 }
 
@@ -112,6 +126,17 @@ fn refused_title(edit: &Edit) -> String {
         }
         Change::Estimate { .. } => format!("{key}: Estimate isn't changed"),
         Change::Create(_) => format!("Jira didn't create '{}'", edit.summary),
+        Change::Link { .. } => format!("The link on {key} isn't added"),
+        Change::Unlink { .. } => format!("The link on {key} isn't removed"),
+        Change::WebLink { id: None, .. } => format!("The web link on {key} isn't added"),
+        Change::WebLink { .. } => format!("The web link on {key} isn't changed"),
+        Change::RemoveWebLink { .. } => format!("The web link on {key} isn't removed"),
+        Change::LogTime(_) => format!("The time on {key} isn't logged"),
+        Change::EditTime { .. } => format!("The logged time on {key} isn't changed"),
+        Change::RemoveTime { .. } => format!("The logged time on {key} isn't deleted"),
+        Change::Watch { .. } => format!("The watchers of {key} aren't changed"),
+        Change::Vote { .. } => format!("The vote for {key} isn't changed"),
+        Change::Share { .. } => format!("{key} isn't shared"),
     }
 }
 

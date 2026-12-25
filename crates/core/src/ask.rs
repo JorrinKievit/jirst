@@ -13,13 +13,15 @@ use std::{
 use chrono::{TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use ureq::http::Method;
 
 use crate::{
     api::{ApiError, BATCH, Client, list, text, work_item_id},
     editor::attachments,
-    edits::{Person, StatusRef, Transition, is_new},
+    edits::{Person, StatusRef, Transition, WebLink, is_new},
     facts::Named,
     forms::{Learned, LearnedSlot, Levels, May, Purpose, form_fields},
+    history::{self, Event},
     model::{Account, RefKind},
     query::{Columns, ColumnsFrom, Suggestion, SuggestionKind, suggest::without_tags},
     site_changes::{ChangeError, Changing, SiteChange},
@@ -30,6 +32,7 @@ use crate::{
 const CARDS: usize = 1000;
 /// Jira looks through this many people, and gives only those that fit. It takes no more.
 const PEOPLE: &str = "1000";
+const SETTINGS: &str = "/rest/api/3/mypreferences";
 const LEVELS_KEEP: TimeDelta = TimeDelta::days(1);
 
 /// Blocking, so call it on a background thread. A trait, because the screen tests answer the
@@ -119,6 +122,34 @@ pub trait Questions: Send + Sync {
     /// The same change again finds that out first.
     fn change(&self, _change: &SiteChange) -> Result<Option<String>, ChangeError> {
         Err(ChangeError::Offline)
+    }
+
+    /// The web links that Jira has. The store has the waiting ones too.
+    fn web_links(&self, _item: u64) -> Result<Vec<WebLink>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// What changed on a work item, the oldest first. The names of the fields are in English. The
+    /// store has the ones of today.
+    fn history(&self, _item: u64) -> Result<Vec<Event>, ApiError> {
+        Err(ApiError::Offline)
+    }
+
+    // The answers from here on aren't stored.
+
+    fn watchers(&self, _item: u64) -> Result<Vec<Person>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    fn voters(&self, _item: u64) -> Result<Vec<Person>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// A personal setting, such as `user.autowatch.disabled`. `None` when nobody chose it.
+    fn setting(&self, _key: &str) -> Result<Option<String>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// Changes a personal setting straight away. The one thing that sync doesn't send, because
+    /// it isn't about a work item and the switch shows the answer.
+    fn set_setting(&self, _key: &str, _value: &str) -> Result<(), ApiError> {
+        Err(ApiError::Offline)
     }
 }
 
@@ -420,6 +451,14 @@ impl Ask {
             true => Err(ApiError::Offline),
             false => self.client(),
         }
+    }
+
+    /// Who watches a work item or voted for it.
+    fn people_of(&self, item: u64, part: &str, name: &str) -> Result<Vec<Person>, ApiError> {
+        let path = format!("/rest/api/3/issue/{item}/{part}");
+        let answer = self.client_for(item)?.get(&path, &[]);
+        let all = self.sure(answer.and_then(|mut answer| list(&mut answer, name)))?;
+        Ok(all.iter().filter_map(Person::of).collect())
     }
 
     /// `place` is the name of the key and the key itself.
@@ -773,6 +812,53 @@ impl Questions for Ask {
 
     fn change(&self, change: &SiteChange) -> Result<Option<String>, ChangeError> {
         self.change_site(change)
+    }
+
+    fn web_links(&self, item: u64) -> Result<Vec<WebLink>, ApiError> {
+        let asked = Instant::now();
+        let all = self.sure(self.client_for(item)?.web_links(item))?;
+        let links = all.iter().filter_map(WebLink::of).collect();
+        self.learn(Learned::WebLinks(item, all, asked));
+        Ok(links)
+    }
+
+    fn history(&self, item: u64) -> Result<Vec<Event>, ApiError> {
+        let path = format!("/rest/api/3/issue/{item}/changelog");
+        let changes = self.client_for(item)?.pages(&path, "values", 100, &[]);
+        let events = history::read(&self.sure(changes)?);
+        self.learn(Learned::History(item, events.clone()));
+        Ok(events)
+    }
+
+    fn watchers(&self, item: u64) -> Result<Vec<Person>, ApiError> {
+        self.people_of(item, "watchers", "watchers")
+    }
+
+    fn voters(&self, item: u64) -> Result<Vec<Person>, ApiError> {
+        self.people_of(item, "votes", "voters")
+    }
+
+    fn setting(&self, key: &str) -> Result<Option<String>, ApiError> {
+        let answer = self.client()?.get(SETTINGS, &[("key", key)]);
+        let value = answer.map(|value| {
+            let text = value.as_str().map(String::from);
+            vec![text.unwrap_or_else(|| value.to_string())]
+        });
+        match self.sure(value) {
+            Err(ApiError::NotFound) => Ok(None),
+            value => value.map(|mut value| value.pop()),
+        }
+    }
+
+    fn set_setting(&self, key: &str, value: &str) -> Result<(), ApiError> {
+        let path = format!("{SETTINGS}?key={key}");
+        let answer = self
+            .client()?
+            .change(Method::PUT, &path, Some(&json!(value)));
+        match answer {
+            Ok(_) => Ok(()),
+            Err(failed) => self.sure::<()>(Err(failed.error)).map(drop),
+        }
     }
 }
 

@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use tiny_http::Method;
 
 use super::{ACCOUNT_ID, FakeJira, State, Trouble, page};
+use crate::model::RefKind;
 
 /// The fields that the fake knows as the sprint, and as the estimate of every board.
 pub const SPRINT: &str = "customfield_10020";
@@ -99,7 +100,13 @@ impl FakeJira {
         let (method, path) = line.split_once(' ').unwrap();
         let method: Method = method.parse().unwrap();
         state
-            .issue(&method, path, &HashMap::new(), &body, true)
+            .issue(
+                &method,
+                path,
+                &HashMap::from([("adjustEstimate".into(), "auto".into())]),
+                &body,
+                true,
+            )
             .unwrap();
     }
 }
@@ -174,6 +181,16 @@ impl State {
             return Some(match known {
                 true => self.make(body),
                 false => (401, json!({})),
+            });
+        }
+        if let Some(rest) = path.strip_prefix("/rest/api/3/issueLink") {
+            // That is the list of kinds.
+            if rest == "Type" {
+                return None;
+            }
+            return Some(match known {
+                true => self.link(method, rest.trim_start_matches('/'), body),
+                false => not_found,
             });
         }
         let rest = path.strip_prefix("/rest/api/3/issue/")?;
@@ -300,9 +317,221 @@ impl State {
                     other => panic!("the fake doesn't know {other} for a comment"),
                 }
             }
+            (Method::Get, ["changelog"]) => {
+                let all = self.items[at]["changelog"].as_array().cloned();
+                (200, page(&all.unwrap_or_default(), query, 100))
+            }
+            (_, ["worklog", ..]) => self.worklog(at, method, parts.get(2).copied(), query, body),
+            (_, ["remotelink", ..]) => self.web_link(at, method, parts.get(2).copied(), body),
+            (Method::Post, ["notify"]) => (204, Value::Null),
+            (_, ["watchers" | "votes"]) => {
+                let (field, mine, count) = match parts[1] {
+                    "votes" => ("votes", "hasVoted", "votes"),
+                    _ => ("watches", "isWatching", "watchCount"),
+                };
+                let id = body.as_str().or(query.get("accountId").map(|id| &**id));
+                let id = id.unwrap_or(ACCOUNT_ID);
+                let all = &mut self.items[at][parts[1]];
+                let mut people = all.as_array().cloned().unwrap_or_default();
+                if *method != Method::Get {
+                    people.retain(|it| it["accountId"] != *id);
+                }
+                if *method == Method::Post {
+                    people.push(json!({"accountId": id, "displayName": id}));
+                }
+                *all = json!(people);
+                let is_mine = people.iter().any(|it| it["accountId"] == ACCOUNT_ID);
+                // Like the real one, this doesn't count as a change.
+                self.items[at]["fields"][field] = json!({count: people.len(), mine: is_mine});
+                let name = if parts[1] == "votes" {
+                    "voters"
+                } else {
+                    "watchers"
+                };
+                match method {
+                    Method::Get => (200, json!({name: people})),
+                    _ => (204, Value::Null),
+                }
+            }
             (method, _) => panic!("the fake doesn't know {method} {path}"),
         };
         Some(answer)
+    }
+
+    /// Links between two work items. Both have them, with the same id.
+    fn link(&mut self, method: &Method, id: &str, body: &Value) -> (u16, Value) {
+        if *method == Method::Post {
+            let ends = ["inwardIssue", "outwardIssue"];
+            let places = ends.map(|end| self.place(body[end]["id"].as_str().unwrap()));
+            let [Some(inward), Some(outward)] = places else {
+                return (404, json!({"errorMessages": ["The work item is gone"]}));
+            };
+            let kinds = &self.references[&RefKind::LinkType];
+            let kind = kinds.iter().find(|it| it["id"] == body["type"]["id"]);
+            let kind = kind.unwrap().clone();
+            self.last_id += 1;
+            let id = (200_000 + self.last_id).to_string();
+            for (at, other, end) in [(inward, outward, ends[1]), (outward, inward, ends[0])] {
+                let shown = json!({
+                    "id": self.items[other]["id"], "key": self.items[other]["key"],
+                    "fields": {"summary": self.items[other]["fields"]["summary"]},
+                });
+                let links = &mut self.items[at]["fields"]["issuelinks"];
+                let mut all = links.as_array().cloned().unwrap_or_default();
+                let is_there =
+                    |it: &Value| it["type"]["id"] == kind["id"] && it[end]["id"] == shown["id"];
+                if !all.iter().any(is_there) {
+                    all.push(json!({"id": id, "type": kind, end: shown}));
+                    *links = json!(all);
+                    self.touch(at);
+                }
+            }
+            return (201, Value::Null);
+        }
+        let mut found = false;
+        for at in 0..self.items.len() {
+            let Some(links) = self.items[at]["fields"]["issuelinks"].as_array_mut() else {
+                continue;
+            };
+            if links.iter().any(|link| link["id"] == id) {
+                found = true;
+                if *method == Method::Delete {
+                    links.retain(|link| link["id"] != id);
+                    self.touch(at);
+                }
+            }
+        }
+        match found {
+            true => (200, json!({"id": id})),
+            false => (404, json!({"errorMessages": ["No such link"]})),
+        }
+    }
+
+    fn web_link(
+        &mut self,
+        at: usize,
+        method: &Method,
+        id: Option<&str>,
+        body: &Value,
+    ) -> (u16, Value) {
+        let all = self.items[at]["remotelink"].as_array().cloned();
+        let mut all = all.unwrap_or_default();
+        let place = match id {
+            Some(id) => all
+                .iter()
+                .position(|it| it["id"].as_u64() == id.parse().ok()),
+            None => {
+                let same =
+                    |it: &Value| !it["globalId"].is_null() && it["globalId"] == body["globalId"];
+                all.iter().position(same)
+            }
+        };
+        if id.is_some() && place.is_none() {
+            return (404, json!({"errorMessages": ["No such web link"]}));
+        }
+        let global_id = body["globalId"].as_str().unwrap_or_default();
+        if global_id.len() > 255 {
+            return (400, json!({"errors": {"globalId": "Too long"}}));
+        }
+        let answer = match (method, place) {
+            (Method::Get, None) => return (200, json!(all)),
+            (Method::Get, Some(place)) => return (200, all[place].clone()),
+            (Method::Delete, Some(place)) => {
+                all.remove(place);
+                (204, Value::Null)
+            }
+            (_, place) => {
+                self.last_id += 1;
+                let id = place.map_or(json!(300_000 + self.last_id), |at| all[at]["id"].clone());
+                // Like the real one: what isn't sent is gone.
+                let mut link = body.clone();
+                link["id"] = id.clone();
+                match place {
+                    Some(place) => all[place] = link,
+                    None => all.push(link),
+                }
+                (201, json!({"id": id}))
+            }
+        };
+        self.items[at]["remotelink"] = json!(all);
+        self.touch(at);
+        answer
+    }
+
+    /// Counts the way Jira does.
+    fn worklog(
+        &mut self,
+        at: usize,
+        method: &Method,
+        id: Option<&str>,
+        query: &HashMap<String, String>,
+        body: &Value,
+    ) -> (u16, Value) {
+        let fields = &mut self.items[at]["fields"];
+        let all = fields["worklog"]["worklogs"].as_array().cloned();
+        let mut all = all.unwrap_or_default();
+        let place = id.map(|id| all.iter().position(|it| it["id"] == *id));
+        if place == Some(None) {
+            return (404, json!({"errorMessages": ["No such entry"]}));
+        }
+        let place = place.flatten();
+        if *method == Method::Get {
+            let Some(place) = place else {
+                let mut answer = page(&all, query, 5000);
+                answer["worklogs"] = answer["values"].take();
+                return (200, answer);
+            };
+            return (200, all[place].clone());
+        }
+        let seconds = |entry: &Value| entry["timeSpentSeconds"].as_i64().unwrap();
+        assert!(
+            body["timeSpent"].is_null(),
+            "in some languages 1.5h is 15 hours"
+        );
+        let (more, answer) = match place {
+            Some(place) if *method == Method::Delete => {
+                (-seconds(&all.remove(place)), (204, Value::Null))
+            }
+            Some(place) => {
+                let more = seconds(body) - seconds(&all[place]);
+                let entry = &mut all[place];
+                for name in ["timeSpentSeconds", "started", "comment"] {
+                    // Without a note, the old one stays.
+                    if !body[name].is_null() {
+                        entry[name] = body[name].clone();
+                    }
+                }
+                entry["visibility"] = body["visibility"].clone();
+                (more, (200, entry.clone()))
+            }
+            None => {
+                self.last_id += 1;
+                let id = (400_000 + self.last_id).to_string();
+                let mut entry = comment(&id, ACCOUNT_ID, Value::Null);
+                entry.as_object_mut().unwrap().remove("body");
+                for name in ["timeSpentSeconds", "started", "comment", "properties"] {
+                    if !body[name].is_null() {
+                        entry[name] = body[name].clone();
+                    }
+                }
+                all.push(entry.clone());
+                (seconds(body), (201, entry))
+            }
+        };
+        fields["worklog"] = json!({"worklogs": all, "total": all.len()});
+        fields["timespent"] = json!(fields["timespent"].as_i64().unwrap_or(0) + more);
+        let left = fields["timeestimate"].as_i64();
+        fields["timeestimate"] = match &*query["adjustEstimate"] {
+            "auto" => json!((left.unwrap_or(0) - more).max(0)),
+            "leave" => json!(left),
+            "new" => {
+                let minutes = query["newEstimate"].strip_suffix('m').unwrap();
+                json!(minutes.parse::<i64>().unwrap() * 60)
+            }
+            other => panic!("the fake doesn't know adjustEstimate={other}"),
+        };
+        self.touch(at);
+        answer
     }
 
     /// Makes a work item. A field that isn't a real value is the mistake of whoever sent it.

@@ -120,15 +120,19 @@ pub(super) fn put(
         to.clone()
     };
     if let Some(name) = time_name(field) {
-        let seconds = to.as_f64().unwrap_or(0.0) as i64;
-        if !fields[TIME].is_object() {
-            fields[TIME] = json!({});
-        }
-        fields[TIME][name] = json!(duration::write(seconds, time));
-        fields[TIME][format!("{name}Seconds")] = json!(seconds);
+        put_time(fields, name, to.as_f64().unwrap_or(0.0) as i64, time);
     }
     set(fields, field, to);
     Ok(())
+}
+
+/// Puts an amount of time where Jira has it as a text too.
+pub(super) fn put_time(fields: &mut Value, name: &str, seconds: i64, time: &WorkTime) {
+    if !fields[TIME].is_object() {
+        fields[TIME] = json!({});
+    }
+    fields[TIME][name] = json!(duration::write(seconds, time));
+    fields[TIME][format!("{name}Seconds")] = json!(seconds);
 }
 
 /// Work items don't have their empty fields.

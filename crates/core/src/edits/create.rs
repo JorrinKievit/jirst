@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use ureq::http::Method;
 
 use super::{
-    Change, Edit, EditError, EditState, Person, StatusRef,
+    Change, Edit, EditError, EditState, Person, StatusRef, Subject,
     fields::{self, TIME},
     jira_time,
     send::{MARKER, Next},
@@ -172,8 +172,12 @@ fn with_changes(db: &Connection, create: &Edit, only_alone: bool) -> Result<Chan
             changed.misfits.push((field.clone(), name.clone()));
         }
     }
+    // The time that is left after logging some can't go before that.
+    let mut logged = false;
     for edit in others {
+        let is_time = edit.queue() == Subject::Time(edit.item);
         let fits = match &edit.change {
+            _ if is_time && logged => false,
             Change::Status { .. } => !edit.change.is_filled_in(),
             Change::Assignee { .. } | Change::Field { .. } | Change::Items { .. } => {
                 let field = edit.change.field().unwrap_or(ASSIGNEE);
@@ -184,6 +188,7 @@ fn with_changes(db: &Connection, create: &Edit, only_alone: bool) -> Result<Chan
             }
             _ => false,
         };
+        logged |= is_time && !fits;
         if fits {
             changed.new.take(&edit.change);
             changed.taken.push(edit);
@@ -579,6 +584,10 @@ impl Store {
         for edit in read_edits(&saving, "", [])? {
             if edit.item != was && edit.change.names().contains(&was) {
                 touched.insert(edit.item);
+            } else if edit.item == was
+                && let Some((_, _, other)) = edit.change.link()
+            {
+                touched.insert(other.id);
             }
         }
         delete(&saving, create.id)?;
@@ -587,6 +596,8 @@ impl Store {
         for sql in [
             "UPDATE edit SET item = ?1 WHERE item = ?2",
             "UPDATE OR REPLACE draft SET item = ?1 WHERE item = ?2",
+            "UPDATE OR REPLACE web_link SET item = ?1 WHERE item = ?2",
+            "UPDATE OR REPLACE history SET item = ?1 WHERE item = ?2",
             "UPDATE OR REPLACE viewed SET id = CAST(?1 AS TEXT)
              WHERE kind = 'item' AND id = CAST(?2 AS TEXT)",
         ] {
@@ -694,7 +705,7 @@ fn start_from_real(
             continue;
         };
         edit.change.set_from(&now);
-        match edit.change.is_same(&now, &to) && !edit.change.is_filled_in() {
+        match edit.change.is_same(&now, &to) && !edit.change.does_more() {
             true => delete(saving, edit.id)?,
             false => write(saving, &edit)?,
         }

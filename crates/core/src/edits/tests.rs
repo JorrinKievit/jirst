@@ -1,5 +1,6 @@
 mod create;
 mod fields;
+mod rest;
 
 use std::{
     collections::HashSet,

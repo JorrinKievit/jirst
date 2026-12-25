@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 use ureq::http::Method;
 
 use super::{
-    Change, Edit, EditState, Place, StatusRef, Transition, fields, is_new,
+    Change, Edit, EditState, Left, Place, StatusRef, Transition, fields, is_new, links, people,
     stored::{SERVICE_SPACE, STILL_WORKING},
+    time,
 };
 use crate::{
     adf,
@@ -22,12 +23,14 @@ use crate::{
     sync::{SyncError, SyncEvent, Syncer, or_stop},
 };
 
-/// The property of a comment or a new work item that says which edit made it.
+/// The property of a comment, logged time or a new work item that says which edit made it.
 pub(super) const MARKER: &str = "jirst.edit";
 const COMMENTS: usize = 100;
 
 const GONE: &str = "This work item is gone, or you can't see it any more";
 const COMMENT_GONE: &str = "This comment is gone, or you can't see it any more";
+const ENTRY_GONE: &str = "This logged time is gone, or you can't see it any more";
+const LINK_GONE: &str = "This web link is gone";
 const NO_LONGER_ALLOWED: &str = "Jira doesn't allow this move any more";
 const FOR_THE_CUSTOMER: &str = "Jira would show this comment to the customer";
 const NOT_NEEDED: &str = "It already has this status, so what you filled in wasn't sent";
@@ -108,8 +111,7 @@ impl Syncer {
     }
 
     fn tell_about(&mut self, edit: &Edit) {
-        let keys = vec![edit.key.clone()];
-        self.send(SyncEvent::WorkItemsChanged { keys });
+        self.send(SyncEvent::WorkItemsChanged { keys: edit.keys() });
     }
 
     /// Tells whether Jira has it now. An error here is one that stops all of sync.
@@ -237,10 +239,14 @@ impl Syncer {
         let path = format!("/rest/api/3/issue/{}", edit.item);
         let may_have_arrived = edit.may_have_arrived;
         let filled_in = edit.change.is_filled_in();
-        if let Change::AddComment { .. } = edit.change
+        if let Change::AddComment { .. } | Change::LogTime(_) = edit.change
             && may_have_arrived
         {
-            if self.has_comment(edit, &path)? {
+            let is_there = match edit.change {
+                Change::LogTime(_) => self.has_entry(edit, &path)?,
+                _ => self.has_comment(edit, &path)?,
+            };
+            if is_there {
                 return Ok(Next::Arrived);
             }
             // Also when the clock went back a little.
@@ -339,7 +345,7 @@ impl Syncer {
             }
             Change::EditComment { id, from, to } => {
                 let path = format!("{path}/comment/{id}");
-                let Some(comment) = self.comment_in_jira(edit.item, &path)? else {
+                let Some(comment) = self.part_in_jira(edit.item, &path)? else {
                     return Ok(refuse(COMMENT_GONE));
                 };
                 let theirs = &comment["body"];
@@ -352,20 +358,14 @@ impl Syncer {
                 }
                 let mut body = json!({"body": to});
                 // A reply follows the comment it belongs to, and Jira doesn't take one for it.
-                let visibility = &comment["visibility"];
-                if visibility.is_object() && comment["parentId"].is_null() {
-                    // Jira gives a value too, and refuses to take both.
-                    let by = match visibility["identifier"].is_null() {
-                        true => "value",
-                        false => "identifier",
-                    };
-                    body["visibility"] = json!({"type": visibility["type"], by: visibility[by]});
+                if comment["parentId"].is_null() {
+                    keep_visibility(&mut body, &comment);
                 }
                 Next::Send(Method::PUT, path, Some(body))
             }
             Change::DeleteComment { id, from } => {
                 let path = format!("{path}/comment/{id}");
-                let Some(comment) = self.comment_in_jira(edit.item, &path)? else {
+                let Some(comment) = self.part_in_jira(edit.item, &path)? else {
                     return Ok(Next::Arrived);
                 };
                 if !adf::same(&comment["body"], from) {
@@ -436,6 +436,107 @@ impl Syncer {
                 Next::Send(Method::PUT, path, Some(json!({"value": value})))
             }
             Change::Create(_) => return Err(StoreError::Damaged.into()),
+            // The same link again changes nothing.
+            Change::Link {
+                kind,
+                outward,
+                other,
+            } => {
+                let body = links::body(edit.item, kind, *outward, other.id);
+                Next::Send(Method::POST, "/rest/api/3/issueLink".into(), Some(body))
+            }
+            Change::Unlink { id, .. } => {
+                let path = format!("/rest/api/3/issueLink/{id}");
+                match self.client.get(&path, &[]) {
+                    Err(ApiError::NotFound) => Next::Arrived,
+                    answer => {
+                        answer?;
+                        Next::Send(Method::DELETE, path, None)
+                    }
+                }
+            }
+            Change::WebLink { id, url, title } => {
+                let path = format!("{path}/remotelink");
+                match id {
+                    // With this id, the same address again changes nothing.
+                    None => {
+                        let object = json!({"url": url, "title": title});
+                        let body = json!({"globalId": links::global_id(url), "object": object});
+                        Next::Send(Method::POST, path, Some(body))
+                    }
+                    Some(id) => {
+                        let path = format!("{path}/{id}");
+                        let Some(link) = self.part_in_jira(edit.item, &path)? else {
+                            return Ok(refuse(LINK_GONE));
+                        };
+                        match links::changed(link, url, title) {
+                            Some(body) => Next::Send(Method::PUT, path, Some(body)),
+                            None => Next::Arrived,
+                        }
+                    }
+                }
+            }
+            Change::RemoveWebLink { id, .. } => {
+                let path = format!("{path}/remotelink/{id}");
+                match self.part_in_jira(edit.item, &path)? {
+                    Some(_) => Next::Send(Method::DELETE, path, None),
+                    None => Next::Arrived,
+                }
+            }
+            Change::LogTime(entry) => {
+                let mut body = time::body(entry, &Value::Null);
+                body["properties"] = json!([{"key": MARKER, "value": {"id": edit.marker}}]);
+                let path = format!("{path}/worklog?{}", entry.left.query());
+                Next::Send(Method::POST, path, Some(body))
+            }
+            Change::EditTime { id, from, to } => {
+                let path = format!("{path}/worklog/{id}");
+                let Some(entry) = self.part_in_jira(edit.item, &path)? else {
+                    return Ok(refuse(ENTRY_GONE));
+                };
+                // Nothing shows whether this arrived, and twice is the same as once.
+                let sets_left = matches!(to.left, Left::Set(_));
+                let is_there = time::same(&entry, &to.json());
+                if is_there && !sets_left {
+                    return Ok(Next::Arrived);
+                }
+                if !is_there && !time::same(&entry, from) {
+                    return Ok(Next::Stop(EditState::Conflict { theirs: entry }));
+                }
+                let mut body = time::body(to, &entry);
+                keep_visibility(&mut body, &entry);
+                let path = format!("{path}?{}", to.left.query());
+                Next::Send(Method::PUT, path, Some(body))
+            }
+            Change::RemoveTime { id, from, left } => {
+                let path = format!("{path}/worklog/{id}");
+                let Some(entry) = self.part_in_jira(edit.item, &path)? else {
+                    return Ok(Next::Arrived);
+                };
+                if !time::same(&entry, from) {
+                    return Ok(Next::Stop(EditState::Conflict { theirs: entry }));
+                }
+                Next::Send(Method::DELETE, format!("{path}?{}", left.query()), None)
+            }
+            // Jira takes each of these as often as we ask, and it stays the same.
+            Change::Watch { person, on } => {
+                let path = format!("{path}/watchers");
+                match on {
+                    true => Next::Send(Method::POST, path, Some(json!(person.id))),
+                    false => {
+                        let path = format!("{path}?accountId={}", person.id);
+                        Next::Send(Method::DELETE, path, None)
+                    }
+                }
+            }
+            Change::Vote { on } => {
+                let method = if *on { Method::POST } else { Method::DELETE };
+                Next::Send(method, format!("{path}/votes"), None)
+            }
+            Change::Share { to, note } => {
+                let body = people::share_body(to, note);
+                Next::Send(Method::POST, format!("{path}/notify"), Some(body))
+            }
         })
     }
 
@@ -454,10 +555,10 @@ impl Syncer {
         Ok(open)
     }
 
-    /// `None` when the comment is gone and the work item isn't.
-    fn comment_in_jira(&mut self, item: u64, path: &str) -> Result<Option<Value>, SyncError> {
+    /// A comment, logged time or a web link. `None` when it is gone and the work item isn't.
+    fn part_in_jira(&mut self, item: u64, path: &str) -> Result<Option<Value>, SyncError> {
         match self.client.get(path, &[]) {
-            Ok(comment) => Ok(Some(comment)),
+            Ok(part) => Ok(Some(part)),
             Err(ApiError::NotFound) => {
                 let item = format!("/rest/api/3/issue/{item}");
                 self.client.get(&item, &[("fields", "status")])?;
@@ -465,6 +566,18 @@ impl Syncer {
             }
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Looks for the logged time of an edit.
+    fn has_entry(&self, edit: &Edit, path: &str) -> Result<bool, SyncError> {
+        let path = format!("{path}/worklog");
+        let query = [("expand", "properties")];
+        let entries = self.client.pages(&path, "worklogs", 5000, &query)?;
+        let mut properties = entries
+            .iter()
+            .filter_map(|entry| entry["properties"].as_array())
+            .flatten();
+        Ok(properties.any(|it| it["key"] == MARKER && it["value"]["id"] == *edit.marker))
     }
 
     /// Looks for the comment of an edit among our own, newest first.
@@ -531,11 +644,24 @@ impl Syncer {
     }
 
     fn finish(&mut self, edit: &Edit) -> Result<(), SyncError> {
-        let item = self.client.work_items(&[edit.item])?.pop();
-        let mut keys = vec![edit.key.clone()];
-        match &item {
+        let other = edit.change.link().map(|(_, _, other)| other.id);
+        let other = other.filter(|other| *other != edit.item);
+        let ids: Vec<u64> = [Some(edit.item), other].into_iter().flatten().collect();
+        let items = self.client.work_items(&ids)?;
+        let (own, others): (Vec<_>, Vec<_>) =
+            items.into_iter().partition(|item| item.id == edit.item);
+        let (item, other) = (own.first(), others.first());
+        self.check_lists(&own)?;
+        self.check_lists(&others)?;
+        let mut keys = edit.keys();
+        match item {
             Some(item) => {
-                self.check_lists(std::slice::from_ref(item))?;
+                if edit.change.is_web_link() {
+                    let links = self.client.web_links(edit.item)?;
+                    self.store.save_web_links(edit.item, &links)?;
+                    // An answer to a question from before this is old.
+                    self.forms.web_links_at.insert(edit.item, Instant::now());
+                }
                 if item.key != edit.key {
                     keys.push(item.key.clone());
                 }
@@ -543,11 +669,24 @@ impl Syncer {
             // The edit can have hidden it from us. A dead token looks the same.
             None => self.check_sign_in()?,
         }
-        if self.store.finish_edit(edit, item.as_ref())? {
+        if self.store.finish_edit(edit, item, other)? {
             self.send(SyncEvent::ReferencesChanged);
         }
         self.send(SyncEvent::WorkItemsChanged { keys });
         Ok(())
+    }
+}
+
+/// Whatever isn't sent back would be gone, and then everyone could read it.
+fn keep_visibility(body: &mut Value, theirs: &Value) {
+    let visibility = &theirs["visibility"];
+    if visibility.is_object() {
+        // Jira gives a value too, and refuses to take both.
+        let by = match visibility["identifier"].is_null() {
+            true => "value",
+            false => "identifier",
+        };
+        body["visibility"] = json!({"type": visibility["type"], by: visibility[by]});
     }
 }
 

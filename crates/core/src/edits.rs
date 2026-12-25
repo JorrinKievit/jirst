@@ -2,14 +2,17 @@
 
 mod create;
 pub(crate) mod fields;
+mod links;
+mod people;
 mod send;
 mod stored;
 #[cfg(test)]
 mod tests;
+mod time;
 
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,9 +22,10 @@ use crate::{adf, duration::WorkTime, model::WorkItem, store::StoreError};
 pub use create::{NOT_IN_JIRA, NewItem, is_new, new_id, new_key};
 pub use fields::open_sprint;
 pub(crate) use stored::with_edits;
+pub use time::entry_words;
 
-/// What the id of a comment starts with while Jira doesn't have it.
-const OWN_COMMENT: &str = "edit-";
+/// What the id of a comment, a link or logged time starts with while Jira doesn't have it.
+const OWN: &str = "edit-";
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Person {
@@ -54,6 +58,45 @@ pub struct Transition {
     pub has_form: bool,
     /// It keeps the status.
     pub looped: bool,
+}
+
+/// The other work item of a link.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkEnd {
+    pub id: u64,
+    /// As `issuelinks` has it, with its key, summary, status and work type.
+    pub shown: Value,
+}
+
+/// One entry in the work log.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimeEntry {
+    /// Jira counts whole minutes, so the rest is dropped.
+    pub seconds: i64,
+    pub started: DateTime<FixedOffset>,
+    pub note: Option<Value>,
+    pub left: Left,
+}
+
+/// What logging time does to the time that is left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Left {
+    /// Less by what was logged, but never below nothing.
+    Auto,
+    Keep,
+    /// In seconds.
+    Set(i64),
+}
+
+/// A link to an address outside the site.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WebLink {
+    /// A temporary one while Jira doesn't have it.
+    pub id: u64,
+    pub url: String,
+    pub title: String,
+    /// There is a change that Jira doesn't have yet.
+    pub waiting: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -120,6 +163,58 @@ pub enum Change {
     },
     /// The work item itself, with a temporary id from [`new_id`].
     Create(NewItem),
+    /// A link to another work item. `kind` is as Jira lists it. Outward means that this one
+    /// "blocks" the other.
+    Link {
+        kind: Value,
+        outward: bool,
+        other: LinkEnd,
+    },
+    /// The id can be one of a link that isn't sent yet, seen from either side.
+    Unlink {
+        id: String,
+        outward: bool,
+        kind: Value,
+        other: LinkEnd,
+    },
+    /// Without an id a new one, unless this work item has that address already. The id can be one
+    /// of a web link that isn't sent yet.
+    WebLink {
+        id: Option<u64>,
+        url: String,
+        title: String,
+    },
+    RemoveWebLink {
+        id: u64,
+        url: String,
+        title: String,
+    },
+    LogTime(TimeEntry),
+    /// The entries are as Jira gives them. The id can be one that isn't sent yet. Then this
+    /// takes its place, also in what happens to the time that is left.
+    EditTime {
+        id: String,
+        from: Value,
+        to: TimeEntry,
+    },
+    RemoveTime {
+        id: String,
+        from: Value,
+        left: Left,
+    },
+    /// Whether someone watches it. That can be someone else.
+    Watch {
+        person: Person,
+        on: bool,
+    },
+    Vote {
+        on: bool,
+    },
+    /// An email from Jira about this work item, with a plain text.
+    Share {
+        to: Vec<Person>,
+        note: String,
+    },
 }
 
 /// One of several changes that are saved together.
@@ -187,6 +282,10 @@ pub enum EditError {
     ServiceSpace,
     #[error("These changes would wait for each other forever")]
     Circle,
+    #[error("The address of a web link has to start with https:// or http://")]
+    Address,
+    #[error("Log at least a minute")]
+    NoTime,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -211,6 +310,9 @@ macro_rules! debug_as {
 debug_as!(Person, it => "Person({})", it.id);
 debug_as!(StatusRef, it => "StatusRef({})", it.id);
 debug_as!(Transition, it => "Transition({} to {})", it.id, it.to.id);
+debug_as!(LinkEnd, it => "LinkEnd({})", it.id);
+debug_as!(TimeEntry, it => "TimeEntry({} s)", it.seconds);
+debug_as!(WebLink, it => "WebLink({})", it.id);
 debug_as!(NewItem, it => "NewItem({})", it.space["id"]);
 debug_as!(Change, it => "{}", it.kind());
 debug_as!(EditState, it => "{}", it.name());
@@ -269,12 +371,26 @@ enum Subject {
     NewComment(i64),
     Field(u64, String),
     New(u64),
+    /// Its kind, and the work item that "blocks" the other. The same from both sides.
+    Link(String, u64, u64),
+    /// Of a work item, by its id or else its address.
+    WebLink(u64, String),
+    /// Every web link of a work item. Another edit can be about the same address or id.
+    WebLinks(u64),
+    /// All logged time of a work item, and the time that is left.
+    Time(u64),
+    Entry(String),
+    NewEntry(i64),
+    Watch(u64, String),
+    Vote(u64),
+    Share(i64),
 }
 
 impl Change {
     /// The other work items in it, such as a parent that it gets.
     pub fn names(&self) -> Vec<u64> {
         let id = match self {
+            Change::Link { other, .. } | Change::Unlink { other, .. } => Some(other.id),
             Change::Create(new) => new.parent(),
             Change::Field { field, to, .. } if field == "parent" => create::item_in(to),
             Change::Rank { place, .. } => match place {
@@ -298,6 +414,16 @@ impl Change {
             Change::Items { .. } => "Items",
             Change::Estimate { .. } => "Estimate",
             Change::Create(_) => "Create",
+            Change::Link { .. } => "Link",
+            Change::Unlink { .. } => "Unlink",
+            Change::WebLink { .. } => "WebLink",
+            Change::RemoveWebLink { .. } => "RemoveWebLink",
+            Change::LogTime(_) => "LogTime",
+            Change::EditTime { .. } => "EditTime",
+            Change::RemoveTime { .. } => "RemoveTime",
+            Change::Watch { .. } => "Watch",
+            Change::Vote { .. } => "Vote",
+            Change::Share { .. } => "Share",
         }
     }
 
@@ -349,6 +475,34 @@ impl Change {
                     new.work_type["name"].as_str().unwrap_or("work item")
                 )
             }
+            Change::Link {
+                kind,
+                outward,
+                other,
+            } => format!("New link: {}", links::words(kind, *outward, other)),
+            Change::Unlink {
+                kind,
+                outward,
+                other,
+                ..
+            } => format!("Removed link: {}", links::words(kind, *outward, other)),
+            Change::WebLink { id, title, .. } => match id {
+                Some(_) => format!("Changed web link: {title}"),
+                None => format!("New web link: {title}"),
+            },
+            Change::RemoveWebLink { title, .. } => format!("Removed web link: {title}"),
+            Change::LogTime(entry) => format!("Logged time: {}", entry_words(&entry.json())),
+            Change::EditTime { to, .. } => {
+                format!("Changed logged time: {}", entry_words(&to.json()))
+            }
+            Change::RemoveTime { from, .. } => {
+                format!("Removed logged time: {}", entry_words(from))
+            }
+            Change::Watch { person, on: true } => format!("New watcher: {}", person.name),
+            Change::Watch { person, on: false } => format!("Removed watcher: {}", person.name),
+            Change::Vote { on: true } => "Voted for it".into(),
+            Change::Vote { on: false } => "Took a vote back".into(),
+            Change::Share { to, .. } => format!("Shared with {}", people::names(to)),
         }
     }
 
@@ -375,11 +529,21 @@ impl Change {
             Change::DeleteComment { from, .. } => Some((from.clone(), Value::Null)),
             Change::Field { from, to, .. } => Some((from.clone(), to.clone())),
             Change::Estimate { from, to, .. } => Some((json!(from), json!(to))),
+            Change::EditTime { from, to, .. } => Some((from.clone(), to.json())),
+            Change::RemoveTime { from, .. } => Some((from.clone(), Value::Null)),
             Change::Action { .. }
             | Change::Rank { .. }
             | Change::AddComment { .. }
             | Change::Items { .. }
-            | Change::Create(_) => None,
+            | Change::Create(_)
+            | Change::Link { .. }
+            | Change::Unlink { .. }
+            | Change::WebLink { .. }
+            | Change::RemoveWebLink { .. }
+            | Change::LogTime(_)
+            | Change::Watch { .. }
+            | Change::Vote { .. }
+            | Change::Share { .. } => None,
         }
     }
 
@@ -392,7 +556,10 @@ impl Change {
                 }
             }
             Change::Assignee { from, .. } => *from = Person::of(value),
-            Change::EditComment { from, .. } | Change::DeleteComment { from, .. } => {
+            Change::EditComment { from, .. }
+            | Change::DeleteComment { from, .. }
+            | Change::EditTime { from, .. }
+            | Change::RemoveTime { from, .. } => {
                 *from = value.clone();
             }
             Change::Field { from, .. } => *from = value.clone(),
@@ -401,7 +568,15 @@ impl Change {
             | Change::Rank { .. }
             | Change::AddComment { .. }
             | Change::Items { .. }
-            | Change::Create(_) => {}
+            | Change::Create(_)
+            | Change::Link { .. }
+            | Change::Unlink { .. }
+            | Change::WebLink { .. }
+            | Change::RemoveWebLink { .. }
+            | Change::LogTime(_)
+            | Change::Watch { .. }
+            | Change::Vote { .. }
+            | Change::Share { .. } => {}
         }
     }
 
@@ -413,6 +588,7 @@ impl Change {
             Change::Field { field, .. } | Change::Estimate { field, .. } => {
                 fields::same(field, a, b)
             }
+            Change::EditTime { .. } | Change::RemoveTime { .. } => time::same(a, b),
             _ => adf::same(a, b),
         }
     }
@@ -436,6 +612,7 @@ impl Change {
     fn is_text(&self) -> bool {
         match self {
             Change::EditComment { .. } => true,
+            Change::EditTime { to, .. } => to.note.is_some(),
             Change::Field { field, to, .. } => fields::is_long(field, to),
             _ => false,
         }
@@ -444,7 +621,10 @@ impl Change {
     /// Whether it is about something that someone writes, however short, and not chooses.
     fn is_written(&self) -> bool {
         match self {
-            Change::EditComment { .. } | Change::DeleteComment { .. } => true,
+            Change::EditComment { .. }
+            | Change::DeleteComment { .. }
+            | Change::EditTime { .. }
+            | Change::RemoveTime { .. } => true,
             Change::Field { from, to, .. } => fields::is_written(from) || fields::is_written(to),
             _ => false,
         }
@@ -459,6 +639,26 @@ impl Change {
             }
             _ => false,
         }
+    }
+
+    /// Whether it does something besides giving the new value.
+    fn does_more(&self) -> bool {
+        let sets_left = |to: &TimeEntry| matches!(to.left, Left::Set(_));
+        self.is_filled_in() || matches!(self, Change::EditTime { to, .. } if sets_left(to))
+    }
+
+    /// Whether it says how something has to be, whatever it was. A later one of the same thing
+    /// takes its place.
+    fn is_wish(&self) -> bool {
+        self.link().is_some()
+            || self.is_web_link()
+            || matches!(self, Change::Watch { .. } | Change::Vote { .. })
+    }
+
+    /// Whether Jira does it as often as we ask, and shows nothing of it. So when one may have
+    /// arrived, only the person can send it again.
+    fn leaves_no_trace(&self) -> bool {
+        matches!(self, Change::Action { .. } | Change::Share { .. })
     }
 
     fn has_form(&self) -> bool {
@@ -478,12 +678,16 @@ impl Change {
         }
     }
 
-    /// The edit that made this comment, when Jira doesn't have it yet.
-    fn own_comment(&self) -> Option<i64> {
+    /// The edit that made what this changes, when Jira doesn't have that yet.
+    fn made_by(&self) -> Option<i64> {
         match self {
-            Change::EditComment { id, .. } | Change::DeleteComment { id, .. } => {
-                id.strip_prefix(OWN_COMMENT)?.parse().ok()
-            }
+            Change::EditComment { id, .. }
+            | Change::DeleteComment { id, .. }
+            | Change::Unlink { id, .. }
+            | Change::EditTime { id, .. }
+            | Change::RemoveTime { id, .. } => id.strip_prefix(OWN)?.parse().ok(),
+            Change::WebLink { id, .. } => links::own_edit((*id)?),
+            Change::RemoveWebLink { id, .. } => links::own_edit(*id),
             _ => None,
         }
     }
@@ -517,7 +721,55 @@ impl Edit {
             | Change::Items { field, .. }
             | Change::Estimate { field, .. } => Subject::Field(self.item, field.clone()),
             Change::Create(_) => Subject::New(self.item),
+            Change::Link {
+                kind,
+                outward,
+                other,
+            }
+            | Change::Unlink {
+                kind,
+                outward,
+                other,
+                ..
+            } => {
+                let kind = kind["id"].as_str().unwrap_or_default().into();
+                match outward {
+                    true => Subject::Link(kind, self.item, other.id),
+                    false => Subject::Link(kind, other.id, self.item),
+                }
+            }
+            Change::WebLink { id, url, .. } => {
+                let id = id.map_or_else(|| url.clone(), |id| id.to_string());
+                Subject::WebLink(self.item, id)
+            }
+            Change::RemoveWebLink { id, .. } => Subject::WebLink(self.item, id.to_string()),
+            Change::LogTime(_) => Subject::NewEntry(self.id),
+            Change::EditTime { id, .. } | Change::RemoveTime { id, .. } => {
+                Subject::Entry(id.clone())
+            }
+            Change::Watch { person, .. } => Subject::Watch(self.item, person.id.clone()),
+            Change::Vote { .. } => Subject::Vote(self.item),
+            Change::Share { .. } => Subject::Share(self.id),
         }
+    }
+
+    /// What it goes to Jira in order with. Logged time counts down the time that is left, and a web
+    /// link can be removed by its id and added again by its address, so there the order matters.
+    fn queue(&self) -> Subject {
+        match self.subject() {
+            Subject::NewEntry(_) | Subject::Entry(_) => Subject::Time(self.item),
+            Subject::WebLink(item, _) => Subject::WebLinks(item),
+            Subject::Field(item, field) if field == fields::REMAINING => Subject::Time(item),
+            subject => subject,
+        }
+    }
+
+    /// The keys of the work items that look different with it.
+    fn keys(&self) -> Vec<String> {
+        let other = self.change.link();
+        let other = other.and_then(|(_, _, other)| other.shown["key"].as_str());
+        let keys = [Some(&*self.key), other];
+        keys.into_iter().flatten().map(String::from).collect()
     }
 
     fn is_create(&self) -> bool {
@@ -534,15 +786,21 @@ impl Edit {
     }
 }
 
-/// Makes a work item look the way it will be when Jira has these edits of it.
+/// Makes a work item look the way it will be when Jira has these edits of it, and those of other
+/// work items that link to it.
 fn apply(
     db: &Connection,
     item: &mut WorkItem,
     edits: &[Edit],
     me: &Person,
-    time: &WorkTime,
+    work_time: &WorkTime,
 ) -> Result<(), StoreError> {
     for edit in edits.iter().filter(|edit| !edit.is_refused()) {
+        if edit.item != item.id {
+            // Its time of change stays, because its facts don't follow what others do.
+            links::apply(db, item, edit)?;
+            continue;
+        }
         let made = jira_time(edit.made);
         if edit.made > item.updated {
             item.updated = edit.made;
@@ -570,7 +828,7 @@ fn apply(
                 });
                 if !is_here {
                     comments.push(json!({
-                        "id": format!("{OWN_COMMENT}{}", edit.id), "body": body,
+                        "id": format!("{OWN}{}", edit.id), "body": body,
                         "author": me.json(), "updateAuthor": me.json(),
                         "created": made, "updated": made,
                     }));
@@ -589,7 +847,7 @@ fn apply(
             }
             Change::Field {
                 field, from, to, ..
-            } => fields::put(db, &mut item.fields, field, from, to, time)?,
+            } => fields::put(db, &mut item.fields, field, from, to, work_time)?,
             Change::Items {
                 field, add, remove, ..
             } => fields::put_items(&mut item.fields, field, add, remove),
@@ -597,8 +855,16 @@ fn apply(
                 field, from, to, ..
             } => {
                 let (from, to) = (json!(from), json!(to));
-                fields::put(db, &mut item.fields, field, &from, &to, time)?;
+                fields::put(db, &mut item.fields, field, &from, &to, work_time)?;
             }
+            Change::Link { .. } | Change::Unlink { .. } => links::apply(db, item, edit)?,
+            // These aren't part of the work item. `Store::web_links` has them.
+            Change::WebLink { .. } | Change::RemoveWebLink { .. } => {}
+            Change::LogTime(_) | Change::EditTime { .. } | Change::RemoveTime { .. } => {
+                time::apply(item, edit, me, work_time);
+            }
+            Change::Watch { .. } | Change::Vote { .. } => people::apply(item, edit, me),
+            Change::Share { .. } => {}
         }
     }
     Ok(())

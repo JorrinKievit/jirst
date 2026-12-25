@@ -10,6 +10,8 @@
 //!
 //! With `JIRST_NEW=B45` it only makes new work items, with that label, in the space of the first one.
 //! That space is company-managed. Delete them afterwards.
+//!
+//! With `JIRST_REST=1` it only makes and removes links, logged time, watchers, votes and shares.
 
 use std::{
     env,
@@ -25,7 +27,10 @@ use chrono::{TimeDelta, Utc};
 use jirst_core::{
     adf::from_markdown,
     api::Client,
-    edits::{Change, NewItem, Person, Place, StatusRef, Step, Transition, new_id, new_key},
+    edits::{
+        Change, Left, LinkEnd, NewItem, Person, Place, StatusRef, Step, TimeEntry, Transition,
+        new_id, new_key,
+    },
     model::{Credentials, RefKind, Token, WorkItem},
     site::SiteUrl,
     store::{DbKey, Store},
@@ -101,11 +106,13 @@ fn main() -> Result<(), Any> {
         id,
     };
     let label = env::var("JIRST_NEW").ok();
+    let is_rest = env::var("JIRST_REST").is_ok();
     let mut result = match &label {
         Some(label) => run.new_ones(label),
+        None if is_rest => run.rest(&me, &[other, commented_id]),
         None => run.all(me, other),
     };
-    if result.is_ok() && label.is_none() {
+    if result.is_ok() && label.is_none() && !is_rest {
         (run.id, run.key) = (commented_id, commented.into());
         result = run.comments();
     }
@@ -165,6 +172,135 @@ impl Run {
         self.delete_newest()?;
         self.trouble()?;
         self.conflict_and_form()
+    }
+
+    fn rest(&mut self, me: &Person, others: &[u64]) -> Result<(), Any> {
+        let kinds = self.app.references(RefKind::LinkType)?;
+        println!("kinds of links: {}", kinds.len());
+        let kind = kinds
+            .into_iter()
+            .find(|it| it.json["inward"] != it.json["outward"]);
+        let kind = kind.ok_or("no kinds of links")?.json;
+        for (id, outward) in others.iter().zip([true, false]) {
+            let item = self.app.work_item_in_jira(*id)?.ok_or("gone")?;
+            let shown = json!({"id": id.to_string(), "key": item.key, "fields": item.fields});
+            let other = LinkEnd { id: *id, shown };
+            self.add(Change::Link {
+                kind: kind.clone(),
+                outward,
+                other: other.clone(),
+            })?;
+            self.send("link", 0)?;
+            let side = if outward {
+                "outwardIssue"
+            } else {
+                "inwardIssue"
+            };
+            let find = |all: &Value| {
+                let mut all = all["issuelinks"].as_array().into_iter().flatten();
+                let link = all.find(|it| it[side]["id"] == *id.to_string())?;
+                Some(link["id"].as_str()?.to_string())
+            };
+            let link = find(&self.in_jira(self.id)?).ok_or("no link that way")?;
+            let there = self.app.work_item_in_jira(*id)?.ok_or("gone")?;
+            println!(
+                "  the other one equals Jira: {}",
+                there.fields == self.in_jira(*id)?
+            );
+            self.add(Change::Unlink {
+                id: link,
+                outward,
+                kind: kind.clone(),
+                other,
+            })?;
+            self.send("unlink", 0)?;
+            println!("  gone: {}", find(&self.in_jira(self.id)?).is_none());
+        }
+
+        let long = format!("https://example.com/{}", "a".repeat(280));
+        for title in ["B30 long", "B30 longer"] {
+            self.add(Change::WebLink {
+                id: None,
+                url: long.clone(),
+                title: title.into(),
+            })?;
+            self.send("web link", 0)?;
+            println!("  web links: {}", self.app.web_links(self.id)?.len());
+        }
+        let link = self.app.web_links(self.id)?.pop().ok_or("no web link")?;
+        self.add(Change::WebLink {
+            id: Some(link.id),
+            url: "https://example.com/b30".into(),
+            title: "B30 other".into(),
+        })?;
+        self.send("another address", 0)?;
+        self.add(Change::RemoveWebLink {
+            id: link.id,
+            url: link.url,
+            title: link.title,
+        })?;
+        self.send("remove the web link", 0)?;
+        println!("  web links: {}", self.app.web_links(self.id)?.len());
+
+        for left in [Left::Auto, Left::Keep, Left::Set(7200)] {
+            let note = Some(from_markdown("B30 logged"));
+            self.log_time(entry(60, note, left))?;
+            self.send(&format!("log time, {left:?}"), 0)?;
+            let from = self.newest_entry()?;
+            let to = entry(30, None, left);
+            let id = from["id"].as_str().ok_or("no id")?.to_string();
+            self.add(Change::EditTime { id, from, to })?;
+            self.send("change it and remove the note", 0)?;
+            self.remove_newest_entry(left)?;
+        }
+        let entries = self.entries()?.len();
+        self.client.myself()?;
+        LOSE_ANSWERS.store(true, Ordering::Relaxed);
+        let lost = self.syncer_error(Change::LogTime(entry(60, None, Left::Auto)))?;
+        println!("answer lost: sync says '{lost}'");
+        self.states();
+        LOSE_ANSWERS.store(false, Ordering::Relaxed);
+        self.send("after the lost answer", 10)?;
+        println!("  entries more: {}", self.entries()?.len() - entries);
+        self.remove_newest_entry(Left::Auto)?;
+
+        for on in [false, true] {
+            let person = me.clone();
+            self.add(Change::Watch { person, on })?;
+            self.send(&format!("watch {on}"), 0)?;
+        }
+        for on in [true, false] {
+            self.add(Change::Vote { on })?;
+            self.send(&format!("vote {on}"), 0)?;
+        }
+        self.add(Change::Share {
+            to: vec![me.clone()],
+            note: "B30".into(),
+        })?;
+        self.send("share with yourself, which Jira refuses", 0)?;
+        self.discard()
+    }
+
+    fn log_time(&mut self, entry: TimeEntry) -> Result<(), Any> {
+        self.add(Change::LogTime(entry))
+    }
+
+    fn entries(&self) -> Result<Vec<Value>, Any> {
+        let entries = self.in_jira(self.id)?["worklog"]["worklogs"]
+            .as_array()
+            .cloned();
+        Ok(entries.unwrap_or_default())
+    }
+
+    fn newest_entry(&self) -> Result<Value, Any> {
+        Ok(self.entries()?.pop().ok_or("no entries")?)
+    }
+
+    fn remove_newest_entry(&mut self, left: Left) -> Result<(), Any> {
+        let from = self.newest_entry()?;
+        let id = from["id"].as_str().ok_or("no id")?.to_string();
+        self.add(Change::RemoveTime { id, from, left })?;
+        self.send("remove the entry", 0)
     }
 
     fn new_ones(&mut self, label: &str) -> Result<(), Any> {
@@ -439,6 +575,15 @@ impl Run {
 fn say(text: &str) -> Change {
     Change::AddComment {
         body: from_markdown(text),
+    }
+}
+
+fn entry(minutes: i64, note: Option<Value>, left: Left) -> TimeEntry {
+    TimeEntry {
+        seconds: minutes * 60,
+        started: Utc::now().fixed_offset(),
+        note,
+        left,
     }
 }
 
