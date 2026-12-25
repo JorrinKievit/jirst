@@ -101,6 +101,16 @@ roles! {
     card_light_blue: (0.61, 0.12, 235.), (0.81, 0.1, 232.);
     card_purple: (0.52, 0.2, 305.), (0.68, 0.17, 305.);
     card_grey: (0.58, 0.01, 215.), (0.66, 0.01, 215.);
+
+    day_off: (0.955, 0.005, 215.), (0.23, 0.009, 215.);
+    chart_1: (0.5, 0.15, 255.), (0.62, 0.16, 255.);
+    chart_2: (0.53, 0.13, 50.), (0.62, 0.15, 50.);
+    chart_3: (0.63, 0.105, 185.), (0.8, 0.13, 185.);
+    chart_4: (0.5, 0.18, 300.), (0.62, 0.17, 300.);
+    chart_5: (0.62, 0.16, 148.), (0.8, 0.16, 148.);
+    chart_6: (0.5, 0.17, 355.), (0.62, 0.18, 355.);
+    chart_7: (0.64, 0.13, 90.), (0.82, 0.15, 90.);
+    chart_8: (0.5, 0.18, 25.), (0.62, 0.18, 25.);
 }
 
 static LIGHT: LazyLock<Roles> = LazyLock::new(|| Roles::new(false));
@@ -151,6 +161,16 @@ pub fn lifted_shadow(cx: &App) -> Vec<BoxShadow> {
 /// A line around something that takes no room.
 pub fn ring(color: Hsla, width: f32) -> BoxShadow {
     BoxShadow::new(px(0.), px(0.), color).spread_radius(px(width))
+}
+
+/// An area of a chart. Its edge has the colour itself, so the grid stays visible through the rest.
+pub fn chart_wash(color: Hsla) -> Hsla {
+    color.alpha(0.3)
+}
+
+/// Between two numbers, with other things in front of it that have to stand out.
+pub fn band_wash(color: Hsla) -> Hsla {
+    color.alpha(0.15)
 }
 
 /// Around an input with the focus on it, as GPUI Kit draws it. The input is see-through in dark,
@@ -386,6 +406,82 @@ mod tests {
                 &["line_input"],
                 &["page", "chrome", "raised", "menu", "hover"],
             );
+        }
+    }
+
+    /// How far apart two colours look, as distance in OKLab times 100, for someone who sees all
+    /// colours, no red, or no green (Machado and others, 2009). Under 8 they are hard to tell apart.
+    fn apart(one: Hsla, other: Hsla) -> f32 {
+        const SIGHT: [[[f32; 3]; 3]; 3] = [
+            [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            [
+                [0.152286, 1.052583, -0.204868],
+                [0.114503, 0.786281, 0.099216],
+                [-0.003882, -0.048116, 1.051998],
+            ],
+            [
+                [0.367322, 0.860646, -0.227968],
+                [0.280085, 0.672501, 0.047413],
+                [-0.01182, 0.04294, 0.968881],
+            ],
+        ];
+        let times = |m: &[[f32; 3]; 3], v: [f32; 3]| {
+            m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
+        };
+        let lab = |sight: &[[f32; 3]; 3], color: Hsla| {
+            let Rgba { r, g, b, .. } = color.into();
+            let linear = [r, g, b].map(|part| match part {
+                ..=0.04045 => part / 12.92,
+                _ => ((part + 0.055) / 1.055).powf(2.4),
+            });
+            let seen = times(sight, linear).map(|part| part.clamp(0., 1.));
+            let cones = [
+                [0.41222146, 0.53633255, 0.051445995],
+                [0.2119035, 0.6806995, 0.10739696],
+                [0.08830246, 0.28171885, 0.6299787],
+            ];
+            let to_lab = [
+                [0.21045426, 0.7936178, -0.004072047],
+                [1.9779985, -2.4285922, 0.4505937],
+                [0.025904037, 0.78277177, -0.80867577],
+            ];
+            times(&to_lab, times(&cones, seen).map(f32::cbrt))
+        };
+        let distance = |sight| {
+            let (one, other) = (lab(sight, one), lab(sight, other));
+            let parts = one.iter().zip(other).map(|(a, b)| (a - b).powi(2));
+            parts.sum::<f32>().sqrt() * 100.
+        };
+        SIGHT.iter().map(distance).fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn chart_colors_differ_from_their_neighbours() {
+        for (mode, roles) in [("light", &*LIGHT), ("dark", &*DARK)] {
+            let all = roles.all();
+            let charts: Vec<_> = all.iter().filter(|it| it.0.starts_with("chart_")).collect();
+            assert_eq!(charts.len(), 8);
+            for (at, (name, color)) in charts.iter().enumerate() {
+                let ratio = contrast(*color, roles.raised);
+                assert!(ratio >= 3., "{mode}: {name} on raised is {ratio:.2}");
+                // In a pie chart the last one lies next to the first.
+                let (next, other) = charts[(at + 1) % charts.len()];
+                let apart = apart(*color, *other);
+                assert!(
+                    apart >= 10.,
+                    "{mode}: {name} and {next} are {apart:.1} apart"
+                );
+            }
+            // What sprint, epic and version reports show together: left, done and scope.
+            let pairs = [
+                ("left and done", roles.in_progress, roles.done),
+                ("done and scope", roles.done, roles.chart_7),
+                ("scope and left", roles.chart_7, roles.in_progress),
+            ];
+            for (name, one, other) in pairs {
+                let apart = apart(one, other);
+                assert!(apart >= 10., "{mode}: {name} are {apart:.1} apart");
+            }
         }
     }
 

@@ -1,0 +1,691 @@
+//! Numbers over time: lines, areas on top of each other, bands, dots, and moments with a name.
+
+use gpui_kit::{IntoElement, RenderOnce};
+
+use super::*;
+use crate::theme::{band_wash, chart_wash};
+
+/// Between two numbers that belong together, such as an average and its spread.
+#[derive(Clone, Debug)]
+pub struct Band {
+    pub name: SharedString,
+    pub colour: ChartColour,
+    /// A moment, the lowest and the highest.
+    pub points: Vec<(f64, f64, f64)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Course {
+    Straight,
+    Steps,
+    /// Straight and dashed, for what should happen and not what did.
+    Guide,
+}
+
+struct Line {
+    series: Series,
+    course: Course,
+}
+
+/// Lines, areas and marks over time.
+#[derive(IntoElement)]
+pub struct TimeChart {
+    pub(super) frame: Frame,
+    zone: Tz,
+    unit: Unit,
+    axis: Option<SharedString>,
+    lines: Vec<Line>,
+    areas: Vec<Series>,
+    bands: Vec<Band>,
+    off: Vec<(f64, f64)>,
+    marks: Vec<(f64, SharedString)>,
+    across: Vec<(f64, SharedString)>,
+    span: Option<(f64, f64)>,
+    names_at_end: bool,
+    /// With their place in what the caller gave.
+    pub(super) dots: Vec<(usize, Dot)>,
+    pub(super) dots_name: SharedString,
+    pub(super) cube_root: bool,
+}
+
+impl TimeChart {
+    /// `label` is for screen readers and says what the chart shows. `why_empty` is on the chart
+    /// when it has no numbers.
+    pub fn new(
+        state: &Entity<ChartState>,
+        label: impl Into<SharedString>,
+        why_empty: impl Into<SharedString>,
+        zone: Tz,
+    ) -> TimeChart {
+        TimeChart {
+            frame: Frame::new(state, label.into(), why_empty.into()),
+            zone,
+            unit: Unit::Number,
+            axis: None,
+            lines: Vec::new(),
+            areas: Vec::new(),
+            bands: Vec::new(),
+            off: Vec::new(),
+            marks: Vec::new(),
+            across: Vec::new(),
+            span: None,
+            names_at_end: false,
+            dots: Vec::new(),
+            dots_name: SharedString::default(),
+            cube_root: false,
+        }
+    }
+
+    /// A straight line from point to point.
+    pub fn line(self, series: Series) -> TimeChart {
+        self.with_line(series, Course::Straight)
+    }
+
+    /// A line that stays the same until the next point. It ends at its last one: add one for now.
+    pub fn steps(self, series: Series) -> TimeChart {
+        self.with_line(series, Course::Steps)
+    }
+
+    /// A dashed line for what was planned.
+    pub fn guide(self, series: Series) -> TimeChart {
+        self.with_line(series, Course::Guide)
+    }
+
+    fn with_line(mut self, series: Series, course: Course) -> TimeChart {
+        self.lines.push(Line { series, course });
+        self
+    }
+
+    /// An area on top of the ones before it. The first is at the bottom.
+    pub fn area(mut self, series: Series) -> TimeChart {
+        self.areas.push(series);
+        self
+    }
+
+    pub fn band(mut self, mut band: Band) -> TimeChart {
+        band.points
+            .retain(|(x, low, high)| x.is_finite() && low.is_finite() && high.is_finite());
+        self.bands.push(band);
+        self
+    }
+
+    /// Days nobody works, from one moment to another.
+    pub fn off(mut self, off: impl IntoIterator<Item = (f64, f64)>) -> TimeChart {
+        self.off.extend(off);
+        self
+    }
+
+    /// A moment with a name, such as "Today".
+    pub fn mark(mut self, x: f64, name: impl Into<SharedString>) -> TimeChart {
+        self.marks.push((x, name.into()));
+        self
+    }
+
+    /// One number for the whole chart, such as an average.
+    pub fn across(mut self, value: f64, name: impl Into<SharedString>) -> TimeChart {
+        self.across.push((value, name.into()));
+        self
+    }
+
+    /// From when until when. Otherwise from the first point until the last.
+    pub fn span(mut self, from: f64, to: f64) -> TimeChart {
+        self.span = Some((from, to));
+        self
+    }
+
+    pub fn unit(mut self, unit: Unit) -> TimeChart {
+        self.unit = unit;
+        self
+    }
+
+    /// What the numbers at the left are, such as "Elapsed time, in days".
+    pub fn axis(mut self, name: impl Into<SharedString>) -> TimeChart {
+        self.axis = Some(name.into());
+        self
+    }
+
+    /// Writes the name of each area next to its right end, and leaves the legend out.
+    pub fn names_at_end(mut self) -> TimeChart {
+        self.names_at_end = true;
+        self
+    }
+
+    pub fn height(mut self, height: impl Into<Pixels>) -> TimeChart {
+        self.frame.height = height.into();
+        self
+    }
+
+    /// A click on a point, or Enter.
+    pub fn on_open(
+        mut self,
+        on_open: impl Fn(Marked, &mut Window, &mut App) + 'static,
+    ) -> TimeChart {
+        self.frame.on_open = Some(Rc::new(on_open));
+        self
+    }
+    /// From when until when, or nothing if there are no numbers.
+    fn ends(&self) -> Option<(f64, f64)> {
+        let lines = self.lines.iter().map(|line| &line.series);
+        let points = lines.chain(&self.areas).flat_map(|series| &series.points);
+        let bands = self.bands.iter().flat_map(|band| &band.points);
+        let xs = points.map(|point| point.0);
+        let xs = xs.chain(bands.map(|point| point.0));
+        let xs = xs.chain(self.dots.iter().map(|(_, dot)| dot.x));
+        let (from, to) = xs.fold((f64::MAX, f64::MIN), |ends, x| {
+            (ends.0.min(x), ends.1.max(x))
+        });
+        if from > to {
+            return None;
+        }
+        let (from, to) = self.span.unwrap_or((from, to));
+        // One moment is in the middle of its day and the ones around it.
+        const DAY: f64 = 86_400.;
+        Some(if to > from {
+            (from, to)
+        } else {
+            (from - DAY, from + DAY)
+        })
+    }
+
+    /// The dots that can be seen.
+    fn seen(&self) -> impl Iterator<Item = &(usize, Dot)> {
+        let ends = self.ends();
+        let dots = self.dots.iter();
+        dots.filter(move |(_, dot)| ends.is_some_and(|(from, to)| from <= dot.x && dot.x <= to))
+    }
+
+    /// Every moment that can be seen and has a number or a name.
+    fn moments(&self) -> Vec<f64> {
+        let Some((from, to)) = self.ends() else {
+            return Vec::new();
+        };
+        if self.has_dots() {
+            return self.seen().map(|(_, dot)| dot.x).collect();
+        }
+        // A guideline has no points of its own to stop at, unless there is nothing else.
+        let is_real = |line: &&Line| line.course != Course::Guide && !line.series.points.is_empty();
+        let has_real = self.areas.iter().any(|area| !area.points.is_empty())
+            || self.lines.iter().any(|line| is_real(&line));
+        let lines = self.lines.iter();
+        let lines = lines.filter(|line| !has_real || is_real(line));
+        let mut xs: Vec<f64> = lines
+            .map(|line| &line.series)
+            .chain(&self.areas)
+            .flat_map(|series| series.points.iter().map(|point| point.0))
+            .chain(self.marks.iter().map(|(at, _)| *at))
+            .filter(|x| (from..=to).contains(x))
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        xs.dedup();
+        if xs.is_empty() {
+            // Something can cross this part of the time without a point in it.
+            let lines = self.lines.iter().map(|line| &line.series);
+            let all: Vec<_> = lines.chain(&self.areas).collect();
+            let has_value = |x: &f64| {
+                let mut values = all.iter().map(|series| value_at(&series.points, *x, false));
+                values.any(|value| value.is_some())
+            };
+            xs = [from, to].into_iter().filter(has_value).collect();
+        }
+        xs
+    }
+
+    pub(super) fn has_dots(&self) -> bool {
+        !self.dots_name.is_empty()
+    }
+
+    fn keys(&self, roles: &Roles) -> Vec<Key> {
+        let mut keys = Vec::new();
+        if self.has_dots() {
+            keys.push(Key::new(Shape::Dot, roles.chart_1, self.dots_name.clone()));
+        }
+        keys.extend(self.lines.iter().map(|line| {
+            let shape = match line.course {
+                Course::Guide => Shape::Dashes,
+                _ => Shape::Line,
+            };
+            let colour = line.series.colour.of(roles);
+            Key::new(shape, colour, line.series.name.clone())
+        }));
+        // The one on top first, as in the chart.
+        let areas = self.areas.iter().rev().filter(|_| !self.names_at_end);
+        keys.extend(
+            areas.map(|area| Key::new(Shape::Area, area.colour.of(roles), area.name.clone())),
+        );
+        let bands = self.bands.iter();
+        keys.extend(
+            bands.map(|band| Key::new(Shape::Band, band.colour.of(roles), band.name.clone())),
+        );
+        keys.extend(self.across.iter().map(|(value, name)| {
+            let name = format!("{name} {}", self.unit.write(*value));
+            Key::new(Shape::Dashes, roles.text, name)
+        }));
+        keys
+    }
+
+    fn readout(&self, moments: &[f64], index: usize) -> Readout {
+        let x = moments[index];
+        let row = |colour, name: &SharedString, value: f64| Row {
+            colour: Some(colour),
+            name: name.clone(),
+            value: self.unit.write(value).into(),
+        };
+        let mut rows = Vec::new();
+        if self.has_dots()
+            && let Some((_, dot)) = self.seen().nth(index)
+        {
+            rows.push(row(ChartColour::One, &dot.name, dot.y));
+        }
+        for Line { series, course } in &self.lines {
+            if let Some(value) = value_at(&series.points, x, *course == Course::Steps) {
+                // Nobody planned a hundredth of a point.
+                let value = match (course, self.unit) {
+                    (Course::Guide, Unit::Number) => (value * 10.).round() / 10.,
+                    _ => value,
+                };
+                rows.push(row(series.colour, &series.name, value));
+            }
+        }
+        for area in self.areas.iter().rev() {
+            if let Some(value) = value_at(&area.points, x, false) {
+                rows.push(row(area.colour, &area.name, value));
+            }
+        }
+        for band in &self.bands {
+            let edge = |high: bool| {
+                let points = band.points.iter();
+                let points = points.map(|point| (point.0, if high { point.2 } else { point.1 }));
+                value_at(&points.collect::<Vec<_>>(), x, false)
+            };
+            if let (Some(low), Some(high)) = (edge(false), edge(true)) {
+                rows.push(Row {
+                    colour: Some(band.colour),
+                    name: band.name.clone(),
+                    value: format!("{} to {}", self.unit.write(low), self.unit.write(high)).into(),
+                });
+            }
+        }
+        let marks = self.marks.iter().filter(|(at, _)| *at == x);
+        rows.extend(marks.map(|(_, name)| Row {
+            colour: None,
+            name: name.clone(),
+            value: SharedString::default(),
+        }));
+
+        Readout {
+            title: write_moment(x, self.zone).into(),
+            rows,
+        }
+    }
+
+    /// The lower and upper edge of each area, in numbers.
+    fn stack(&self) -> Vec<Vec<(f64, f64, f64)>> {
+        let mut xs: Vec<f64> = self
+            .areas
+            .iter()
+            .flat_map(|area| area.points.iter().map(|point| point.0))
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        xs.dedup();
+        // Up to the edges of the chart, also when no point is there.
+        if let (Some((from, to)), Some(first), Some(last)) =
+            (self.ends(), xs.first().copied(), xs.last().copied())
+        {
+            xs.retain(|x| (from..=to).contains(x));
+            if first < from && from <= last {
+                xs.insert(0, from);
+            }
+            if first <= to && to < last {
+                xs.push(to);
+            }
+        }
+        let mut tops = vec![0.; xs.len()];
+        let areas = self.areas.iter().map(|area| {
+            let edges = xs.iter().zip(&mut tops).map(|(x, top)| {
+                let low = *top;
+                *top += value_at(&area.points, *x, false).unwrap_or(0.);
+                (*x, low, *top)
+            });
+            edges.collect()
+        });
+        areas.collect()
+    }
+
+    fn range(&self, stack: &[Vec<(f64, f64, f64)>]) -> Range {
+        let lines = self.lines.iter().flat_map(|line| &line.series.points);
+        let bands = self.bands.iter().flat_map(|band| &band.points);
+        let values = lines
+            .map(|point| point.1)
+            .chain(stack.iter().flatten().map(|edge| edge.2))
+            .chain(bands.flat_map(|(_, low, high)| [*low, *high]))
+            .chain(self.seen().map(|(_, dot)| dot.y))
+            .chain(self.across.iter().map(|(value, _)| *value));
+        Range {
+            cube_root: self.cube_root,
+            ..Range::of(values, self.unit)
+        }
+    }
+
+    /// Where everything goes in a chart of this size.
+    fn plan(
+        &self,
+        size: (f32, f32),
+        moments: &[f64],
+        measure: &mut dyn FnMut(&str) -> f32,
+    ) -> Placed {
+        let stack = self.stack();
+        let names = match self.names_at_end {
+            true => {
+                self.areas
+                    .iter()
+                    .map(|area| measure(&area.name))
+                    .fold(0., f32::max)
+                    + EDGE
+            }
+            false => 0.,
+        };
+        // At most a third, and names that don't fit are cut off.
+        let names = names.min(size.0 / 3.);
+        let plan = Plan::new(size, self.range(&stack), names, (0., 0.), measure);
+        let (from, to) = self.ends().unwrap_or((0., 1.));
+
+        let x = Scale {
+            ends: (from, to),
+            pixels: (plan.left, plan.right),
+            cube_root: false,
+        };
+        let dates = dates(x, self.zone, measure);
+        let points = match self.has_dots() {
+            true => self
+                .seen()
+                .map(|(_, dot)| point(x.at(dot.x), plan.y.at(dot.y)))
+                .collect(),
+            false => moments
+                .iter()
+                .map(|moment| point(x.at(*moment), plan.top))
+                .collect(),
+        };
+
+        Placed {
+            plan,
+            x,
+            dates,
+            stack,
+            names,
+            points,
+        }
+    }
+
+    fn paint(&self, placed: &Placed, moments: &[f64], marked: Option<usize>, ink: &mut Ink) {
+        let Placed { plan, x, .. } = placed;
+        let roles = ink.roles;
+        let inside = |at: f32| at.clamp(plan.left, plan.right);
+        let at = |(moment, value): (f64, f64)| (inside(x.at(moment)), plan.y.at(value));
+        let height = plan.bottom - plan.top;
+        for (from, to) in &self.off {
+            let (from, to) = (inside(x.at(*from)), inside(x.at(*to)));
+            ink.rect((from, plan.top), (to - from, height), roles.day_off);
+        }
+        plan.paint(&placed.dates, ink);
+
+        for (area, edges) in self.areas.iter().zip(&placed.stack) {
+            let colour = area.colour.of(roles);
+            let upper = thin(edges.iter().map(|(x, _, high)| at((*x, *high))));
+            let lower = thin(edges.iter().map(|(x, low, _)| at((*x, *low))));
+            ink.between(&upper, &lower, chart_wash(colour));
+            ink.line(&upper, 2., false, colour);
+        }
+        for band in &self.bands {
+            let edge = |high: bool| {
+                let points = band.points.iter();
+                let points = points.map(|point| (point.0, if high { point.2 } else { point.1 }));
+                thin(
+                    cut(&points.collect::<Vec<_>>(), x.ends, false)
+                        .into_iter()
+                        .map(at),
+                )
+            };
+            ink.between(&edge(true), &edge(false), band_wash(band.colour.of(roles)));
+        }
+        for (value, _) in &self.across {
+            ink.across(plan, *value);
+        }
+        for (_, dot) in self.seen() {
+            ink.dot(at((dot.x, dot.y)), dot.radius(), roles.chart_1);
+        }
+        for Line { series, course } in &self.lines {
+            let points = cut(&series.points, x.ends, *course == Course::Steps);
+            let points = thin(points.into_iter().map(at));
+            if *course == Course::Steps {
+                ink.steps(&points, series.colour.of(roles));
+                continue;
+            }
+            let is_guide = *course == Course::Guide;
+            let width = if is_guide { 1.5 } else { 2. };
+            ink.line(&points, width, is_guide, series.colour.of(roles));
+        }
+
+        // Names of moments that would lie over the one before are only in the tooltip.
+        let mut end = f32::NEG_INFINITY;
+        let mut marks: Vec<_> = self.marks.iter().collect();
+        marks.sort_by(|one, other| one.0.total_cmp(&other.0));
+        for (moment, name) in marks {
+            let at = x.at(*moment);
+            if at < plan.left || at > plan.right {
+                continue;
+            }
+            let line = [(at, plan.top), (at, plan.bottom)];
+            ink.line(&line, 1.5, true, roles.text_muted);
+            let width = ink.measure(name);
+            let from = if at + 4. + width > ink.width {
+                at - 4. - width
+            } else {
+                at + 4.
+            };
+            if from > end + 4. {
+                ink.text(name, (from, plan.top + 6.), TextAlign::Left, roles.text);
+                end = from + width;
+            }
+        }
+        if self.names_at_end {
+            self.paint_names(placed, ink);
+        }
+
+        let Some(index) = marked else { return };
+        if self.has_dots() {
+            let Some((_, dot)) = self.seen().nth(index) else {
+                return;
+            };
+            let place = at((dot.x, dot.y));
+            ink.dot(place, dot.radius() + 4., roles.text);
+            ink.dot(place, dot.radius() + 1., roles.chart_1);
+            return;
+        }
+        let moment = moments[index];
+        let here = inside(x.at(moment));
+        ink.rect((here, plan.top), (1., height), roles.text_muted);
+        for (area, edges) in self.areas.iter().zip(&placed.stack) {
+            let found = edges.binary_search_by(|edge| edge.0.total_cmp(&moment));
+            if let Ok(found) = found {
+                ink.dot((here, plan.y.at(edges[found].2)), 4., area.colour.of(roles));
+            }
+        }
+        // Not on a guideline: its dot would hide the one of a line that it crosses.
+        for Line { series, course } in &self.lines {
+            if *course == Course::Guide {
+                continue;
+            }
+            if let Some(value) = value_at(&series.points, moment, *course == Course::Steps) {
+                ink.dot((here, plan.y.at(value)), 4., series.colour.of(roles));
+            }
+        }
+    }
+
+    /// The names of areas next to the middle of their right end.
+    fn paint_names(&self, placed: &Placed, ink: &mut Ink) {
+        let plan = &placed.plan;
+        let middles = placed.stack.iter().map(|edges| {
+            let (_, low, high) = edges.last().copied().unwrap_or_default();
+            plan.y.at((low + high) / 2.)
+        });
+        let places = spread(&middles.collect::<Vec<_>>(), 16., plan.bottom);
+        for (area, y) in self.areas.iter().zip(places) {
+            let from = plan.right + EDGE;
+            ink.rect((from, y - 4.), (3., 8.), area.colour.of(ink.roles));
+            let room = placed.names - EDGE - 7.;
+            let name = ink.fit(&area.name, room);
+            ink.text(&name, (from + 7., y), TextAlign::Left, ink.roles.text);
+        }
+    }
+}
+
+/// A chart in pixels.
+struct Placed {
+    plan: Plan,
+    x: Scale,
+    dates: Vec<(f32, String)>,
+    stack: Vec<Vec<(f64, f64, f64)>>,
+    names: f32,
+    points: Rc<[Point<f32>]>,
+}
+
+/// The value of a line at a moment, and nothing before its start or after its end.
+pub(super) fn value_at(points: &[(f64, f64)], x: f64, in_steps: bool) -> Option<f64> {
+    let after = points.partition_point(|point| point.0 <= x);
+    // The last one at this moment, because several things can happen at once.
+    let (from, value) = *points.get(after.checked_sub(1)?)?;
+    if from == x {
+        return Some(value);
+    }
+    let (to, next) = *points.get(after)?;
+    match in_steps {
+        true => Some(value),
+        false => Some(value + (next - value) * (x - from) / (to - from)),
+    }
+}
+/// The part of a line between two moments. Where it goes on outside, it stops at the edge at the
+/// height it has there.
+pub(super) fn cut(
+    points: &[(f64, f64)],
+    (from, to): (f64, f64),
+    in_steps: bool,
+) -> Vec<(f64, f64)> {
+    let inside = points.iter().filter(|point| (from..=to).contains(&point.0));
+    let mut found: Vec<_> = inside.copied().collect();
+    if found.first().is_none_or(|first| first.0 > from)
+        && let Some(value) = value_at(points, from, in_steps)
+    {
+        found.insert(0, (from, value));
+    }
+    if found.last().is_none_or(|last| last.0 < to)
+        && let Some(value) = value_at(points, to, in_steps)
+    {
+        found.push((to, value));
+    }
+    found
+}
+
+/// Moves texts apart that would overlap. The first is the lowest, and none goes below `bottom`.
+pub(super) fn spread(middles: &[f32], height: f32, bottom: f32) -> Vec<f32> {
+    let mut places: Vec<f32> = Vec::new();
+    for middle in middles {
+        let most = places.last().map_or(bottom, |below| below - height);
+        places.push(middle.min(most));
+    }
+    // A pile that got too high goes back down as far as there is room.
+    let mut least = 0f32;
+    for place in places.iter_mut().rev() {
+        least += height;
+        *place = place.max(least - height / 2.);
+    }
+    places
+}
+
+impl RenderOnce for TimeChart {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let muted = cx.roles().text_muted;
+        let moments: Rc<[f64]> = self.moments().into();
+        let axis = self.axis.clone();
+        let keys = self.keys(cx.roles());
+        let is_dots = self.has_dots();
+        let mut height = self.frame.height;
+        let legend = legend(keys, !self.names_at_end, cx);
+        let legend = match moments.is_empty() {
+            // As high as with numbers, so nothing below it moves when they come.
+            true => {
+                let lines = usize::from(legend.is_some()) + usize::from(axis.is_some());
+                height += LINE * lines as f32;
+                None
+            }
+            false => legend,
+        };
+        let frame = Frame {
+            state: self.frame.state.clone(),
+            label: self.frame.label.clone(),
+            why_empty: self.frame.why_empty.clone(),
+            height,
+            on_open: self.frame.on_open.clone(),
+        };
+
+        let state = frame.state.clone();
+        let chart = Rc::new(self);
+        let read = {
+            let (chart, moments) = (chart.clone(), moments.clone());
+            Rc::new(move |index| chart.readout(&moments, index))
+        };
+        let points = Points {
+            ids: match is_dots {
+                true => chart.seen().map(|(id, _)| *id).collect(),
+                false => (0..moments.len()).collect(),
+            },
+            xs: moments.clone(),
+            nearest: match is_dots {
+                true => Rc::new(dots::nearest),
+                false => Rc::new(closest_point),
+            },
+            read,
+            half: 0.,
+            is_list: false,
+        };
+        let has_axis = axis.is_some() && !moments.is_empty();
+        let frame = frame.render(points, window, cx, |marked, _, _| {
+            plot(state, height, move |size, ink| {
+                let placed = chart.plan(size, &moments, &mut |text| ink.measure(text));
+                chart.paint(&placed, &moments, marked, ink);
+                placed.points
+            })
+        });
+        v_flex()
+            .w_full()
+            .gap_2()
+            .children(legend)
+            .when(has_axis, |chart| {
+                chart.child(div().text_xs().text_color(muted).children(axis))
+            })
+            .child(frame)
+    }
+}
+/// Points, the numbers next to the grid, and where a moment and a number are.
+#[cfg(test)]
+type Seen<F> = (Vec<(f32, f32)>, Vec<String>, F);
+
+/// Where the points of a chart of this size are, what is next to the grid, and where a number is.
+#[cfg(test)]
+pub(super) fn placed(
+    chart: &TimeChart,
+    size: (f32, f32),
+) -> Seen<impl Fn(f64, f64) -> (f32, f32) + use<>> {
+    let measure = &mut |text: &str| text.chars().count() as f32 * 7.;
+    let placed = chart.plan(size, &chart.moments(), measure);
+    let points = placed.points.iter().map(|point| (point.x, point.y));
+    let ticks = placed.plan.ticks.iter().map(|(_, text)| text.clone());
+    let (points, ticks) = (points.collect(), ticks.collect());
+    let at = move |x, y| (placed.x.at(x), placed.plan.y.at(y));
+    (points, ticks, at)
+}
+
+/// The edges of the areas, in numbers.
+#[cfg(test)]
+pub(super) fn stacked(chart: &TimeChart) -> Vec<Vec<(f64, f64, f64)>> {
+    chart.stack()
+}

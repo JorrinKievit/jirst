@@ -3,11 +3,13 @@
 
 mod assets;
 mod board;
+mod charts;
 mod edit;
 mod editor;
 mod gallery;
 mod panel;
 mod sample;
+mod sample_charts;
 mod shell;
 mod shortcuts;
 mod sign_in;

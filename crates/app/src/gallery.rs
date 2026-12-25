@@ -35,6 +35,7 @@ use crate::{
     editor,
     panel::rich_text::{Around, Open, Picture, RichText},
     sample::{PEOPLE, SampleBoard},
+    sample_charts::SampleCharts,
     sign_in::title,
     theme::{ActiveRoles, contrast, lifted_shadow, raised_shadow},
     ui::{
@@ -51,16 +52,18 @@ enum Page {
     Components,
     RichText,
     Editor,
+    Charts,
     Board,
 }
 
-const PAGES: [(Page, &str); 7] = [
+const PAGES: [(Page, &str); 8] = [
     (Page::Colors, "Colours"),
     (Page::Type, "Type"),
     (Page::Shape, "Shape, motion and icons"),
     (Page::Components, "Components"),
     (Page::RichText, "Rich text"),
     (Page::Editor, "Editor"),
+    (Page::Charts, "Charts"),
     (Page::Board, "Board"),
 ];
 
@@ -80,6 +83,7 @@ pub struct Gallery {
     worst: bool,
     /// What was pressed last in the rich text.
     opened: Entity<SharedString>,
+    charts: Entity<SampleCharts>,
     empty_input: Entity<InputState>,
     filled_input: Entity<InputState>,
     wrong_input: Entity<InputState>,
@@ -135,6 +139,7 @@ impl Gallery {
                 };
                 editor::RichText::new(document.as_ref(), about, window, cx)
             }),
+            charts: cx.new(SampleCharts::new),
             checked: true,
             played: [0; 3],
         }
@@ -769,6 +774,7 @@ impl Render for Gallery {
                 let editor = editor.child(self.editor.clone());
                 div().size_full().p_6().child(editor).into_any_element()
             }
+            Page::Charts => self.charts.clone().into_any_element(),
             page => {
                 let content = match page {
                     Page::Colors => self.colors(cx),

@@ -1,0 +1,343 @@
+//! Bars per sprint, week or anything else with a name.
+
+use gpui_kit::{Corners, IntoElement, RenderOnce};
+
+use super::*;
+
+/// One or several bars per place.
+#[derive(IntoElement)]
+pub struct BarChart {
+    frame: Frame,
+    unit: Unit,
+    axis: Option<SharedString>,
+    places: Rc<[SharedString]>,
+    series: Vec<Series>,
+    is_stacked: bool,
+    across: Vec<(f64, SharedString)>,
+}
+/// Between two bars that touch.
+const GAP: f32 = 2.;
+/// The widest a bar gets.
+const WIDEST: f32 = 24.;
+
+/// A bar in pixels.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Bar {
+    pub place: usize,
+    pub series: usize,
+    pub value: f64,
+    pub left: f32,
+    pub width: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+impl BarChart {
+    /// The x of a point in a series is which of these `places` it belongs to.
+    pub fn new(
+        state: &Entity<ChartState>,
+        label: impl Into<SharedString>,
+        why_empty: impl Into<SharedString>,
+        places: impl IntoIterator<Item = impl Into<SharedString>>,
+    ) -> BarChart {
+        BarChart {
+            frame: Frame::new(state, label.into(), why_empty.into()),
+            unit: Unit::Number,
+            axis: None,
+            places: places.into_iter().map(Into::into).collect(),
+            series: Vec::new(),
+            is_stacked: false,
+            across: Vec::new(),
+        }
+    }
+
+    pub fn bars(mut self, series: Series) -> BarChart {
+        self.series.push(series);
+        self
+    }
+
+    /// Puts the bars of one place on top of each other. The first is at the bottom.
+    pub fn stacked(mut self) -> BarChart {
+        self.is_stacked = true;
+        self
+    }
+
+    /// One number for the whole chart, such as an average.
+    pub fn across(mut self, value: f64, name: impl Into<SharedString>) -> BarChart {
+        self.across.push((value, name.into()));
+        self
+    }
+
+    pub fn unit(mut self, unit: Unit) -> BarChart {
+        self.unit = unit;
+        self
+    }
+
+    /// What the numbers at the left are, such as "Story points".
+    pub fn axis(mut self, name: impl Into<SharedString>) -> BarChart {
+        self.axis = Some(name.into());
+        self
+    }
+
+    pub fn height(mut self, height: impl Into<Pixels>) -> BarChart {
+        self.frame.height = height.into();
+        self
+    }
+
+    /// A click on a place, or Enter.
+    pub fn on_open(
+        mut self,
+        on_open: impl Fn(Marked, &mut Window, &mut App) + 'static,
+    ) -> BarChart {
+        self.frame.on_open = Some(Rc::new(on_open));
+        self
+    }
+
+    fn values(&self, place: usize) -> impl Iterator<Item = (usize, f64)> {
+        let series = self.series.iter().enumerate();
+        series.filter_map(move |(index, series)| {
+            let mut points = series.points.iter();
+            let point = points.find(|(x, _)| *x == place as f64)?;
+            Some((index, point.1))
+        })
+    }
+
+    fn plan(&self, size: (f32, f32), measure: &mut dyn FnMut(&str) -> f32) -> (Plan, Vec<Bar>) {
+        // What is on top of each other, in numbers: place, series, value, low and high.
+        let mut parts = Vec::new();
+        for place in 0..self.places.len() {
+            let (mut up, mut down) = (0., 0.);
+            for (series, value) in self.values(place) {
+                let from = match (self.is_stacked, value < 0.) {
+                    (false, _) => 0.,
+                    (true, false) => up,
+                    (true, true) => down,
+                };
+                let to = from + value;
+                if value < 0. {
+                    down = to
+                } else {
+                    up = to
+                }
+                parts.push((place, series, value, from.min(to), from.max(to)));
+            }
+        }
+        let ends = parts.iter().flat_map(|part| [part.3, part.4]);
+        let across = self.across.iter().map(|(value, _)| *value);
+        let range = Range::of(ends.chain(across), self.unit);
+        // Bars next to each other have their number at their end.
+        let numbers = match self.is_stacked {
+            true => (0., 0.),
+            false => (NUMBER, if range.low < 0. { NUMBER } else { 0. }),
+        };
+        let plan = Plan::new(size, range, 0., numbers, measure);
+
+        let room = (plan.right - plan.left) / self.places.len() as f32;
+        let beside = if self.is_stacked {
+            1
+        } else {
+            self.series.len()
+        };
+        let beside = beside.max(1) as f32;
+        let width = ((room * 0.8 - GAP * (beside - 1.)) / beside).clamp(1., WIDEST);
+        let group = width * beside + GAP * (beside - 1.);
+        let bars = parts.into_iter().map(|(place, series, value, low, high)| {
+            let index = if self.is_stacked { 0. } else { series as f32 };
+            let middle = plan.left + room * (place as f32 + 0.5);
+            let left = middle - group / 2. + index * (width + GAP);
+            let (top, mut bottom) = (plan.y.at(high), plan.y.at(low));
+            // Room between two parts of a stack, except when nothing would be left.
+            if self.is_stacked && low > 0. && bottom - top > GAP + 1. {
+                bottom -= GAP;
+            }
+            Bar {
+                place,
+                series,
+                value,
+                left,
+                width,
+                top,
+                bottom,
+            }
+        });
+        let bars = bars.collect();
+        (plan, bars)
+    }
+
+    /// The names below the bars: cut off when they are a bit too long, and only some of them when
+    /// there are many.
+    fn names(&self, plan: &Plan, ink: &mut Ink) -> Vec<(f32, String)> {
+        const SHORTEST: f32 = 48.;
+        let room = (plan.right - plan.left) / self.places.len() as f32;
+        let widest = self
+            .places
+            .iter()
+            .map(|name| ink.measure(name))
+            .fold(0., f32::max);
+        let needed = widest.min(SHORTEST) + 8.;
+        let every = (needed / room).ceil().max(1.) as usize;
+        let width = room * every as f32 - 8.;
+        let places = self.places.iter().enumerate().step_by(every);
+        let names = places.map(|(index, name)| {
+            let text = ink.fit(name, width);
+            (plan.left + room * (index as f32 + 0.5), text.to_string())
+        });
+        names.collect()
+    }
+
+    fn paint(&self, plan: &Plan, bars: &[Bar], marked: Option<usize>, ink: &mut Ink) {
+        let roles = ink.roles;
+        let room = (plan.right - plan.left) / self.places.len() as f32;
+        if let Some(place) = marked {
+            let from = (plan.left + room * place as f32, plan.top);
+            ink.rect(from, (room, plan.bottom - plan.top), roles.hover);
+        }
+        let names = self.names(plan, ink);
+        plan.paint(&names, ink);
+        let round = ink.cx.theme().radius_tokens().sm;
+        for bar in bars {
+            let height = bar.bottom - bar.top;
+            if bar.value == 0. {
+                continue;
+            }
+            // Something small is still there. The end that says how much is round.
+            let height = height.max(1.);
+            let is_end = !self.is_stacked
+                || !bars.iter().any(|other| {
+                    other.place == bar.place && other.value > 0. && other.top < bar.top
+                });
+            let corners = match (is_end && height > 4., bar.value > 0.) {
+                (false, _) => Corners::default(),
+                (true, true) => Corners {
+                    top_left: round,
+                    top_right: round,
+                    ..Corners::default()
+                },
+                (true, false) => Corners {
+                    bottom_left: round,
+                    bottom_right: round,
+                    ..Corners::default()
+                },
+            };
+            let bounds = Bounds::new(
+                ink.at(bar.left, bar.bottom - height),
+                size(px(bar.width), px(height)),
+            );
+            let colour = self.series[bar.series].colour.of(roles);
+            ink.window
+                .paint_quad(fill(bounds, colour).corner_radii(corners));
+        }
+        for (value, _) in &self.across {
+            ink.across(plan, *value);
+        }
+        if self.is_stacked {
+            return;
+        }
+        // The numbers, if there is room for all of them.
+        let texts = bars.iter().map(|bar| self.unit.write(bar.value));
+        let texts: Vec<_> = texts.collect();
+        let slot = match (self.series.len(), bars.first()) {
+            (2.., Some(bar)) => bar.width + GAP,
+            _ => room,
+        };
+        if texts.iter().any(|text| ink.measure(text) + 2. > slot) {
+            return;
+        }
+        for (bar, text) in bars.iter().zip(texts) {
+            let y = match bar.value < 0. {
+                true => bar.bottom + 8.,
+                false => bar.top - 8.,
+            };
+            let at = (bar.left + bar.width / 2., y);
+            ink.text(&text, at, TextAlign::Center, roles.text);
+        }
+    }
+    fn keys(&self, roles: &Roles) -> Vec<Key> {
+        let series = self.series.iter();
+        let bars =
+            series.map(|series| Key::new(Shape::Bar, series.colour.of(roles), series.name.clone()));
+        let across = self.across.iter().map(|(value, name)| {
+            let name = format!("{name} {}", self.unit.write(*value));
+            Key::new(Shape::Dashes, roles.text, name)
+        });
+        bars.chain(across).collect()
+    }
+
+    fn readout(&self, place: usize) -> Readout {
+        let rows = self.values(place).map(|(series, value)| Row {
+            colour: Some(self.series[series].colour),
+            name: self.series[series].name.clone(),
+            value: self.unit.write(value).into(),
+        });
+        Readout {
+            title: self.places[place].clone(),
+            rows: rows.collect(),
+        }
+    }
+}
+
+impl RenderOnce for BarChart {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let muted = cx.roles().text_muted;
+        let is_empty = self.series.iter().all(|series| series.points.is_empty());
+        let count = if is_empty { 0 } else { self.places.len() };
+        let mut height = self.frame.height;
+        let mut legend = legend(self.keys(cx.roles()), true, cx);
+        let mut axis = self.axis.clone();
+        if count == 0 {
+            // As high as with numbers, so nothing below it moves when they come.
+            let lines = [legend.take().is_some(), axis.take().is_some()];
+            height += LINE * lines.iter().filter(|it| **it).count() as f32;
+        }
+
+        let frame = Frame {
+            state: self.frame.state.clone(),
+            label: self.frame.label.clone(),
+            why_empty: self.frame.why_empty.clone(),
+            height,
+            on_open: self.frame.on_open.clone(),
+        };
+        let state = frame.state.clone();
+        let beside = if self.is_stacked {
+            1
+        } else {
+            self.series.len()
+        };
+        let half = (beside as f32 * (WIDEST + GAP) - GAP) / 2.;
+
+        let chart = Rc::new(self);
+        let reader = chart.clone();
+        let points = Points {
+            xs: (0..count).map(|place| place as f64).collect(),
+            nearest: Rc::new(closest_point),
+            read: Rc::new(move |place| reader.readout(place)),
+            half,
+            is_list: false,
+            ids: (0..count).collect(),
+        };
+        let frame = frame.render(points, window, cx, |marked, _, _| {
+            plot(state, height, move |size, ink| {
+                let (plan, bars) = chart.plan(size, &mut |text| ink.measure(text));
+                chart.paint(&plan, &bars, marked, ink);
+                let room = (plan.right - plan.left) / count as f32;
+                let middle = |place| plan.left + room * (place as f32 + 0.5);
+                (0..count)
+                    .map(|place| point(middle(place), plan.top))
+                    .collect()
+            })
+        });
+        v_flex()
+            .w_full()
+            .gap_2()
+            .children(legend)
+            .children(axis.map(|axis| div().text_xs().text_color(muted).child(axis)))
+            .child(frame)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn placed(chart: &BarChart, size: (f32, f32)) -> Vec<Bar> {
+    chart
+        .plan(size, &mut |text| text.chars().count() as f32 * 7.)
+        .1
+}

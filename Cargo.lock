@@ -4159,6 +4159,7 @@ dependencies = [
  "arboard",
  "async-channel",
  "chrono",
+ "chrono-tz",
  "embed-resource",
  "emojis",
  "gpui-kit",

@@ -104,6 +104,26 @@ Values are OKLCH: lightness, chroma, hue. To repair contrast, change only the li
 
 Only for the strip on a card and the square that explains it. At least 3:1 on a card.
 
+### Charts
+
+| Role | Light | Dark | Job |
+|---|---|---|---|
+| `day_off` | 0.955 0.005 215 | 0.23 0.009 215 | Behind days nobody works, in a chart on `raised` |
+| `chart_1` | 0.5 0.15 255 | 0.62 0.16 255 | The first series, or the only one |
+| `chart_2` | 0.53 0.13 50 | 0.62 0.15 50 | The second |
+| `chart_3` | 0.63 0.105 185 | 0.8 0.13 185 | The third |
+| `chart_4` | 0.5 0.18 300 | 0.62 0.17 300 | The fourth |
+| `chart_5` | 0.62 0.16 148 | 0.8 0.16 148 | The fifth |
+| `chart_6` | 0.5 0.17 355 | 0.62 0.18 355 | The sixth |
+| `chart_7` | 0.64 0.13 90 | 0.82 0.15 90 | The seventh. Also the scope of a sprint, epic or version |
+| `chart_8` | 0.5 0.18 25 | 0.62 0.18 25 | The eighth |
+
+Always in this order, and never a ninth: put the rest together as "Other". Dark and light take turns, so neighbours also differ for people who can't tell red from green, and a test measures that. At least 3:1 on `raised`.
+
+A chart names a colour with `ChartColour`. What has a meaning keeps it: `Done` is `done`, `Remaining` is `in_progress`, `Scope` is `chart_7`
+and `Quiet`, for a guideline, a commitment or a forecast, is `line_input`.
+An area is filled with `chart_wash` and has its own colour as edge. A band behind dots has `band_wash`, because the dots matter more.
+
 ## Text
 
 The font of the system: Segoe UI on Windows. It has every script Jira users write in, costs no start-up time, and its digits have one width, so numbers line up. Only two weights, normal and semibold. Medium doesn't exist in Segoe UI and would look like one of the other two.
@@ -163,6 +183,10 @@ Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
 - **person**: a round avatar with initials, and an empty person for nobody.
 - **problem**: an error that belongs to no field. When one field is wrong, use the wrong state of that input, so people see where to fix it.
 
+- **Charts**: in [charts.rs](crates/app/src/charts.rs), always on `raised`. `TimeChart` for lines, steps and areas over time, `BarChart` per sprint or week, `DotChart` for one dot per thing, `PieChart` for shares, at most eight. A line is 2 pixels, one that wasn't measured (a guideline, an average, today) is 1.5 and dashed. The legend is above the chart,
+and one thing has none, because the title says what it is. The names of a pie are next to it, or below it in a narrow place. Pointing anywhere in a chart marks the nearest moment, with every number of it in a tooltip that stays inside. The arrow keys do the same, and Enter is a click. The `ChartState` says which point it is, so the table below marks the same row. Nothing grows or fades in.
+Without numbers it says why, in the same room. Page Up and Page Down go a tenth further.
+
 ## The icon
 
 A J made of cards on a board. The light card is the one being moved. The source is [logo.svg](crates/app/assets/logo.svg). `logo.ico` is made from it, at 16 to 256 pixels. At 16 the cards are moved 2 units up and left, so their edges fall on whole pixels.
@@ -175,5 +199,7 @@ A J made of cards on a board. The light card is the one being moved. The source 
   - Rejected: the key first, no parent, black as accent. It fits a third more on the screen, but Jira puts the summary first, and the open card was hard to find.
 - **Collapsed column**: 104 pixels wide with its name on up to 4 lines. Jira turns the name on its side, which GPUI can't draw and which is hard to read.
 - **Sideways scrollbars**: always visible. Nothing else says that there are more columns. The same for code and tables in rich text. Every other scrollbar only shows while scrolling.
+- **Areas in a chart**: a light wash with an edge in the full colour, so the grid shows through. Filled areas were too loud next to each other, and thin ones disappeared.
+- **Dates below a chart** are at the start of their day, week or month, because work happens after midnight.
 - **Petrol**: the only hue that stays away from all colours with a meaning: red, amber, green, blue and purple. It is also not Jira's blue.
 - **Native title bar**: windows behave as people expect. The app starts below it.

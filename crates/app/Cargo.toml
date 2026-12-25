@@ -14,6 +14,7 @@ driver = ["gpui-kit/driver"]
 arboard = { version = "3", default-features = false }
 async-channel = "2.5"
 chrono = "0.4"
+chrono-tz = "0.10"
 emojis = "0.9"
 gpui-kit = "=1.1.0"
 # The size of a picture without decoding it. GPUI uses it already.
