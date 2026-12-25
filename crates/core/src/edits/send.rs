@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use ureq::http::Method;
 
 use super::{
-    Change, Edit, EditState, Place, StatusRef, Transition, fields,
+    Change, Edit, EditState, Place, StatusRef, Transition, fields, is_new,
     stored::{SERVICE_SPACE, STILL_WORKING},
 };
 use crate::{
@@ -18,11 +18,12 @@ use crate::{
     api::{ApiError, messages},
     board::BoardKind,
     facts,
+    store::StoreError,
     sync::{SyncError, SyncEvent, Syncer, or_stop},
 };
 
-/// The property of a comment that says which edit made it.
-const MARKER: &str = "jirst.edit";
+/// The property of a comment or a new work item that says which edit made it.
+pub(super) const MARKER: &str = "jirst.edit";
 const COMMENTS: usize = 100;
 
 const GONE: &str = "This work item is gone, or you can't see it any more";
@@ -32,7 +33,7 @@ const FOR_THE_CUSTOMER: &str = "Jira would show this comment to the customer";
 const NOT_NEEDED: &str = "It already has this status, so what you filled in wasn't sent";
 
 /// What to do with an edit after a look at the value in Jira.
-enum Next {
+pub(super) enum Next {
     Send(Method, String, Option<Value>),
     /// Jira has it already.
     Arrived,
@@ -40,6 +41,8 @@ enum Next {
     Stop(EditState),
     /// It isn't there, and Jira can still be working on it.
     LookAgain,
+    /// A new work item is in the local copy as Jira has it.
+    Done,
 }
 
 fn refuse(reason: impl Into<String>) -> Next {
@@ -115,7 +118,13 @@ impl Syncer {
         edit: &mut Edit,
         now: &impl Fn() -> DateTime<Utc>,
     ) -> Result<bool, SyncError> {
-        let next = self.look(edit, now()).and_then(|next| match next {
+        let is_new = edit.is_create();
+        let next = match is_new {
+            true => self.create(edit, now),
+            false => self.look(edit, now()),
+        };
+        let next = next.and_then(|next| match next {
+            Next::Done => Ok(next),
             Next::Send(method, path, body) => self.write(edit, method, &path, body, now),
             next => {
                 // In a public space, a dead token gives what everyone can see.
@@ -128,8 +137,9 @@ impl Syncer {
                 self.store.edit_arrived(edit.id)?;
                 return Ok(true);
             }
+            Ok(Next::Done) => return Ok(false),
             Ok(Next::Stop(state)) => {
-                self.store.stop_edit(edit, state)?;
+                self.stop(edit, state)?;
                 return Ok(false);
             }
             Ok(Next::LookAgain) => {
@@ -147,7 +157,13 @@ impl Syncer {
         match reason(&error) {
             Some(reason) => {
                 let state = EditState::Refused { reason };
-                self.store.stop_edit(edit, state)?;
+                self.stop(edit, state)?;
+                if let Change::Create(new) = &edit.change {
+                    // What we know about its form can be old.
+                    let space = new.space["id"].as_str().unwrap_or_default();
+                    self.store.ask_space_again(space)?;
+                    return Ok(false);
+                }
                 let not_allowed = matches!(
                     error,
                     ApiError::NotAllowed | ApiError::Refused { status: 403, .. }
@@ -159,6 +175,15 @@ impl Syncer {
             None => self.store.put_back_edit(edit.id, Some(now()))?,
         }
         Ok(false)
+    }
+
+    /// Has the person look at an edit, and at those that waited for it.
+    fn stop(&mut self, edit: &Edit, state: EditState) -> Result<(), SyncError> {
+        let keys = self.store.stop_edit(edit, state)?;
+        if !keys.is_empty() {
+            self.send(SyncEvent::WorkItemsChanged { keys });
+        }
+        Ok(())
     }
 
     /// Sends the request that changes something.
@@ -205,6 +230,10 @@ impl Syncer {
     /// Compares an edit with what Jira has now, and works out the request for it.
     fn look(&mut self, edit: &mut Edit, now: DateTime<Utc>) -> Result<Next, SyncError> {
         self.check_stop()?;
+        if is_new(edit.item) || edit.change.names().into_iter().any(is_new) {
+            // It waits for that one, so this can't be. Jira would only say that it's gone.
+            return Err(StoreError::Damaged.into());
+        }
         let path = format!("/rest/api/3/issue/{}", edit.item);
         let may_have_arrived = edit.may_have_arrived;
         let filled_in = edit.change.is_filled_in();
@@ -303,7 +332,7 @@ impl Syncer {
                 }
                 Next::Send(Method::PUT, "/rest/agile/1.0/issue/rank".into(), Some(body))
             }
-            Change::AddComment { body, .. } => {
+            Change::AddComment { body } => {
                 let marker = json!([{"key": MARKER, "value": {"id": edit.marker}}]);
                 let body = json!({"body": body, "properties": marker});
                 Next::Send(Method::POST, format!("{path}/comment"), Some(body))
@@ -406,6 +435,7 @@ impl Syncer {
                 let path = format!("{path}?boardId={board}");
                 Next::Send(Method::PUT, path, Some(json!({"value": value})))
             }
+            Change::Create(_) => return Err(StoreError::Damaged.into()),
         })
     }
 

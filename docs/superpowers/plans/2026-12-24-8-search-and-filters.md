@@ -103,7 +103,7 @@ Measured on the test site on 2026-12-24.
 
 **Files:** Create `crates/core/src/query.rs`, `crates/core/src/query/{basic,suggest,results,columns,csv}.rs`. Modify `crates/core/src/{ask,api,store,sync,jql,fake_jira,lib}.rs`, `crates/core/src/jql/parse.rs`
 
-**With B45:** `viewed` with a temporary id that becomes a real one, in `real_id_takes_over`.
+**With B45:** `viewed` with a temporary id that becomes a real one, in `real_id_takes_over`. Built in B45.
 
 **Interfaces:**
 - Consumes: `parse`, `Query::bind`, `Bound`, `Names`, `Index`, `Questions`, `details::Shown`, `FieldKind`.

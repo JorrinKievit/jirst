@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::{
     board::{Answer, Answers, BoardSettings, BoardView},
     duration::WorkTime,
-    edits::with_edits,
+    edits::{NOT_IN_JIRA, is_new, with_edits},
     facts::{self, Fact, Facts},
     model::{RefKind, Reference, WorkItem},
     query::{AnsweredBy, JqlWords, Results},
@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 7;
+const LAYOUT: i64 = 8;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -90,6 +90,16 @@ const LAYOUT_7: &str = "
         body TEXT NOT NULL, PRIMARY KEY (item, place));
     INSERT INTO draft SELECT item, 'comment', 'markdown', text FROM old_draft;
     DROP TABLE old_draft;";
+
+/// What an edit waits for. That was a part of a comment, for the move it was written with.
+const LAYOUT_8: &str = "
+    CREATE TABLE edit_after (edit INTEGER NOT NULL, waits_for INTEGER NOT NULL,
+        PRIMARY KEY (edit, waits_for)) WITHOUT ROWID;
+    CREATE INDEX edit_waited_for ON edit_after (waits_for);
+    INSERT INTO edit_after SELECT id, json_extract(change, '$.AddComment.after') FROM edit
+        WHERE json_extract(change, '$.AddComment.after') IN (SELECT id FROM edit);
+    UPDATE edit SET change = json_remove(change, '$.AddComment.after')
+        WHERE json_type(change, '$.AddComment') IS NOT NULL;";
 
 /// Jira's order of references.
 const IN_ORDER: &str = "position, id";
@@ -212,6 +222,8 @@ impl Store {
             // About 5 seconds.
             tries < 2500
         }))?;
+        // One change of an edit takes more than the usual 16, and then each is read again and again.
+        db.set_prepared_statement_cache_capacity(128);
         // The first read is what tells whether the key fits.
         let layout =
             |db: &Connection| db.pragma_query_value(None, "user_version", |row| row.get(0));
@@ -247,6 +259,9 @@ impl Store {
             }
             if found < 7 {
                 change.execute_batch(LAYOUT_7)?;
+            }
+            if found < 8 {
+                change.execute_batch(LAYOUT_8)?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -373,7 +388,7 @@ impl Store {
         Ok(())
     }
 
-    /// The newest work item for which `wanted` accepts the time it was created.
+    /// The newest work item in Jira for which `wanted` accepts the time it was created.
     pub(crate) fn newest_created(
         &self,
         wanted: impl Fn(DateTime<Utc>) -> bool,
@@ -383,6 +398,9 @@ impl Store {
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             let facts = read_facts(row)?;
+            if is_new(facts.id) {
+                continue;
+            }
             if let Some(Fact::Time(created)) = facts.get("created")
                 && wanted(*created)
             {
@@ -392,9 +410,11 @@ impl Store {
         Ok(None)
     }
 
+    /// Of the work items that Jira has. New ones aren't in it.
     pub fn work_item_ids(&self) -> Result<HashSet<u64>, StoreError> {
-        let mut query = self.db.prepare_cached("SELECT id FROM work_item")?;
-        let ids = query.query_map([], |row| row.get::<_, i64>(0))?;
+        let sql = "SELECT id FROM work_item WHERE id < ?1";
+        let mut query = self.db.prepare_cached(sql)?;
+        let ids = query.query_map([NOT_IN_JIRA as i64], |row| row.get::<_, i64>(0))?;
         Ok(ids
             .map(|id| Ok(id? as u64))
             .collect::<rusqlite::Result<_>>()?)
@@ -1154,9 +1174,10 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 8] = [
+        const NEW: [&str; 9] = [
             "query_answer",
             "viewed",
+            "edit_after",
             "edit",
             "transitions",
             "draft",
@@ -1306,7 +1327,7 @@ mod tests {
         assert_eq!(count(&store, "printer"), 1);
         // As in an old copy with a comment that still waits.
         let body = crate::adf::from_markdown("Extinguisher");
-        let comment = crate::edits::Change::AddComment { body, after: None };
+        let comment = crate::edits::Change::AddComment { body };
         store.add_edit(1, comment, Utc::now()).unwrap();
         store.db.execute("DELETE FROM words", []).unwrap();
         store.add_words(&[1, 2]).unwrap();
@@ -1351,7 +1372,41 @@ mod tests {
             let layout = store
                 .db
                 .pragma_query_value(None, "user_version", |row| row.get(0));
-            assert_eq!(layout, Ok(7));
+            assert_eq!(layout, Ok(LAYOUT));
+        }
+    }
+
+    #[test]
+    fn copy_with_layout_7() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.db");
+        let key = DbKey::random().unwrap();
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.to_hex()))
+            .unwrap();
+        for layout in [
+            LAYOUT_1, LAYOUT_2, LAYOUT_3, LAYOUT_4, LAYOUT_5, LAYOUT_6, LAYOUT_7,
+        ] {
+            old.execute_batch(layout).unwrap();
+        }
+        old.execute_batch(
+            r#"INSERT INTO edit (id, item, key, summary, change, state, made, marker) VALUES
+               (4, 1, 'AB-1', 'x', '{"Action":{"transition":"1","name":"Go","form":null}}',
+                '"Waiting"', 5, 'a'),
+               (5, 1, 'AB-1', 'x', '{"AddComment":{"body":{},"after":4}}', '"Waiting"', 5, 'b'),
+               (6, 1, 'AB-1', 'x', '{"AddComment":{"body":{},"after":null}}', '"Waiting"', 5, 'c');
+               PRAGMA user_version = 7;"#,
+        )
+        .unwrap();
+        drop(old);
+        for _ in 0..2 {
+            let store = Store::open(&path, &key).unwrap();
+            let edits = store.edits().unwrap();
+            let after: Vec<&[i64]> = edits.iter().map(|edit| &*edit.after).collect();
+            assert_eq!(after, [&[][..], &[4], &[]]);
+            let sql = "SELECT count(*) FROM edit WHERE instr(change, 'after')";
+            let left: i64 = store.db.query_row(sql, [], |row| row.get(0)).unwrap();
+            assert_eq!(left, 0);
         }
     }
 

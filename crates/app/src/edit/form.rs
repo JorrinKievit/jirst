@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, rc::Rc};
 
-use chrono::{DateTime, Local, NaiveDateTime, SecondsFormat, TimeZone, Weekday};
+use chrono::{DateTime, Local, NaiveDateTime, SecondsFormat, TimeZone, Utc, Weekday};
 use gpui_kit::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString,
     Subscription, Task, WeakEntity, Window,
@@ -435,7 +435,7 @@ impl Shell {
     fn comment_with(&self, id: i64) -> String {
         let mut edits = self.editing.edits.iter();
         let body = edits.find_map(|edit| match &edit.change {
-            Change::AddComment { body, after } if *after == Some(id) => Some(body),
+            Change::AddComment { body } if edit.after.contains(&id) => Some(body),
             _ => None,
         });
         body.map(|body| adf::to_markdown(body).unwrap_or_else(|| adf::plain(body)))
@@ -1071,8 +1071,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if let Some(body) = comment {
-            let after = Some(edit.id);
-            self.save_edit(edit.item, Change::AddComment { body, after }, None, cx)?;
+            let saved = match self.copy.store.borrow_mut().as_mut() {
+                Some(store) => store.add_after(edit.id, Change::AddComment { body }, Utc::now()),
+                None => return Err("Jirst is closing".into()),
+            };
+            saved.map_err(|error| error.to_string())?;
         }
         let done = match self.copy.store.borrow_mut().as_mut() {
             Some(store) => store.retry_edit(edit.id, Some(answers)),

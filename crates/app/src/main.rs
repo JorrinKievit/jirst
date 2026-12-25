@@ -785,7 +785,7 @@ mod tests {
             };
             store.save_work_items(&[item]).unwrap();
             let body = jirst_core::adf::from_markdown("Hello");
-            let change = Change::AddComment { body, after: None };
+            let change = Change::AddComment { body };
             store.add_edit(id, change, Utc::now()).unwrap();
         }
     }

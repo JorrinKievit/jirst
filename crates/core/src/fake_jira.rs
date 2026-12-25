@@ -64,8 +64,12 @@ struct State {
     old_keys: HashMap<String, String>,
     /// Method, path and body of every request that wanted to change something.
     writes: Vec<(String, Value)>,
-    /// The properties of comments, by comment.
+    /// The properties of comments and of the work items that were made here, by their id.
     properties: HashMap<String, Value>,
+    /// What a new work item has when nobody fills it in, such as its status.
+    defaults: Value,
+    /// Search doesn't find the work items that were made here.
+    search_is_behind: bool,
     last_id: u64,
     time_zone: Option<String>,
     /// The first day of the week. Sunday when not set.
@@ -452,6 +456,14 @@ impl State {
                         if body["expand"] == json!(["transitions"]) {
                             item["transitions"] = self.moves(at);
                         }
+                        for name in body["properties"].as_array().into_iter().flatten() {
+                            let all = self.properties.get(item["id"].as_str().unwrap());
+                            let mut all = all.and_then(Value::as_array).into_iter().flatten();
+                            if let Some(property) = all.find(|it| it["key"] == *name) {
+                                let name = name.as_str().unwrap();
+                                item["properties"][name] = property["value"].clone();
+                            }
+                        }
                         item
                     })
                     .collect();
@@ -484,11 +496,13 @@ impl State {
         let mut found: Vec<&Value> = self
             .items
             .iter()
+            .filter(|item| !self.search_is_behind || item["made_here"].is_null())
             .filter(|item| conditions.split(" AND ").all(|part| matches(item, part)))
             .collect();
         match order {
             "updated DESC" => found.sort_by_key(|item| std::cmp::Reverse(updated(item))),
             "" | "created ASC" => {}
+            "created DESC" => found.reverse(),
             other => panic!("the fake doesn't know this order: {other}"),
         }
         found
@@ -551,6 +565,12 @@ fn matches(item: &Value, condition: &str) -> bool {
     }
     if condition.starts_with("created >= ") {
         return true;
+    }
+    if condition == "creator = currentUser()" {
+        return item["fields"]["creator"]["accountId"] == ACCOUNT_ID;
+    }
+    if let Some(space) = condition.strip_prefix("project = ") {
+        return item["fields"]["project"]["id"] == *space;
     }
     let minutes = |text: &str| -> DateTime<Utc> {
         let minutes = text.trim_matches('"').trim_matches(['-', 'm']);

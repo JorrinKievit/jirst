@@ -44,6 +44,9 @@ Measured on the test site on 2026-12-24.
 - `bulkfetch` with `properties: ["jirst.edit"]` gives the property back. JQL can't search on it: `issue.property[jirst.edit].id = m1` finds nothing and gives no error.
 - Search finds a new work item within a second or two, but not at once.
 - `GET /rest/api/3/issue/createmeta/{space}/issuetypes/{type}` gives the fields sorted by id, so the order an admin chose is lost. It leaves out the estimate and time tracking.
+- `bulkfetch` gives it as `properties["jirst.edit"].id`, next to the key and id. Five seconds after a lost answer, search on `creator` and `project` found the new work item.
+- Making one and fetching it takes 1 to 1.5 seconds, and about a second more with a move to another status. In a company-managed space, no transition leads to a status of another workflow, so that move is refused and the work item stays in its first status.
+- The test account can't delete work items in BFOA.
 - A summary over 255 characters or with a line break gives 400. So does a label with a space.
 - A field outside the list gives 400 for the whole request, except some that Jira takes anyway, such as `environment`.
 
@@ -325,6 +328,7 @@ pub fn new_key(id: u64) -> String;                                              
 // store.rs
 impl Store {
     pub fn add_chain(&mut self, steps: Vec<Step>, now: DateTime<Utc>) -> Result<(), EditError>;     // all or none. Also for many work items
+    pub fn add_after(&mut self, id: i64, change: Change, now: DateTime<Utc>) -> Result<(), EditError>;  // waits for an edit that is there already
     pub fn new_item(&self, id: u64) -> Result<Option<NewItem>, StoreError>;      // what the dialog opens with: as it was filled in
     pub fn change_new(&mut self, id: u64, item: NewItem) -> Result<(), EditError>;                  // BeingSent when too late
     pub fn behind(&self, item: u64) -> Result<Vec<Edit>, StoreError>;            // everything that goes when this new work item is discarded
@@ -333,7 +337,7 @@ impl Store {
 pub enum SyncEvent { /* as before */ Created { was: u64, id: u64, key: String } }
 ```
 
-An edit on a new work item, or one that names it, waits for its `Create` without anyone saying so: the store adds that from `item` and `names`. `after` is only for the rest, such as a comment that waits for a move. A new work item is a normal row in `work_item` with `new_key` as its key, so `Store::work_item`, `Index::reload` and `WorkItemsChanged` need nothing special. Screens show "New" for it.
+An edit on a new work item, or one that names it, waits for its `Create` without anyone saying so: the store adds that from `item` and `names`. `after` is only for the rest, such as a comment that waits for a move. A new work item waits for no other new one than its parent, whatever `after` says. A new work item is a normal row in `work_item` with `new_key` as its key, so `Store::work_item`, `Index::reload` and `WorkItemsChanged` need nothing special. Screens show "New" for it.
 
 Everything that compares with Jira or asks Jira something does leave it out: `work_item_ids` (or `compare_ids` would remove it as gone), `newest_created`, `open_cards`, and `Ask`, which answers `Offline` for a temporary id without a request.
 
@@ -355,9 +359,9 @@ When the real id takes over, Jira may have filled in a default priority or assig
 
 A refused `Create` is still applied, unlike other refused edits: the card stays where it is, with the mark for a refused edit.
 
-These places hold the id of a work item, and `real_id_takes_over` covers each: `work_item`, `facts`, `words`, `transitions`, `draft`, `edit.item`, and inside a change `Place`, `parent` and everything else that `names` gives. A later block that stores an id somewhere adds it to this test. In the app, `Created` changes the open panel, its "Back" list, the selected cards, a drag and the last five of the palette (task 7).
+These places hold the id of a work item, and `real_id_takes_over` covers each: `work_item`, `facts`, `words`, `transitions`, `draft`, `edit.item`, and inside a change `Place`, `parent` and everything else that `names` gives. A temporary id is a number that is nowhere else, so it is replaced in the text of every change, draft and setting, also in the name of a setting. So a setting of a later block needs nothing. A block that stores an id in a table of its own adds that table to `take_over` and to this test. In the app, `Created` changes the open panel, its "Back" list, the selected cards, a drag and the last five of the palette (task 7).
 
-- [ ] **Step 1: Write the failing store tests**
+- [x] **Step 1: Write the failing store tests**
 
 | Test | Asserts |
 |---|---|
@@ -375,7 +379,7 @@ These places hold the id of a work item, and `real_id_takes_over` covers each: `
 | `thousand_in_one_chain` | 1,000 steps on 1,000 work items are saved in under 200 ms in a release build |
 | `copy_with_layout_7` | opens as layout 8, with what comments waited for in the new table |
 
-- [ ] **Step 2: Write the failing sending tests**
+- [x] **Step 2: Write the failing sending tests**
 
 | Test | Asserts |
 |---|---|
@@ -395,11 +399,11 @@ These places hold the id of a work item, and `real_id_takes_over` covers each: `
 | `chain_goes_in_order` | an edit is sent only after all it waits for; other work items go on |
 | `new_parent` | the parent of a new work item is new itself: it waits, and gets the real id; the same when the parent is chosen later in the panel or the dialog, and no request holds a temporary id |
 
-- [ ] **Step 3: Implement.** Layout 8 adds `edit_after(edit, waits_for, PRIMARY KEY(edit, waits_for))` and moves the old `after` there. `Create` sends `properties: [{"key": "jirst.edit", "value": {"id": marker}}]`. The search after a lost connection is `creator = currentUser() AND project = <id> AND created >= -<minutes>m`, then `bulkfetch` with `properties`. The minutes are those since the first try plus 5, and at least a day, so a clock that is wrong or was set right in between doesn't matter.
+- [x] **Step 3: Implement.** Layout 8 adds `edit_after(edit, waits_for, PRIMARY KEY(edit, waits_for))` and moves the old `after` there. `Create` sends `properties: [{"key": "jirst.edit", "value": {"id": marker}}]`. The search after a lost connection is `creator = currentUser() AND project = <id> AND created >= -<minutes>m`, then `bulkfetch` with `properties`. The minutes are those since the first try plus 5, and at least a day, so a clock that is wrong or was set right in between doesn't matter.
 
-- [ ] **Step 4: Try it on the test site** with `send_edits.rs`: a new work item while the network is cut off, one that waits for a new parent, and one with a chosen status that its workflow does and one that it doesn't allow. Write what is new under "What Jira really does".
+- [x] **Step 4: Try it on the test site** with `send_edits.rs`: a new work item while the network is cut off, one that waits for a new parent, and one with a chosen status that its workflow does and one that it doesn't allow. Write what is new under "What Jira really does".
 
-- [ ] **Step 5: Run all tests. Commit:** `feat: pending edits for new work items`.
+- [x] **Step 5: Run all tests. Commit:** `feat: pending edits for new work items`.
 
 ---
 

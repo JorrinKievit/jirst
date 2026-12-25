@@ -7,6 +7,9 @@
 //! HTTPS_PROXY=http://127.0.0.1:8899 JIRST_SITE=example JIRST_EMAIL=me@example.com \
 //!     JIRST_TOKEN_FILE=token.txt JIRST_ITEMS=AB-1,AB-2,CD-1 \
 //!     cargo run -p jirst-core --example send_edits
+//!
+//! With `JIRST_NEW=B45` it only makes new work items, with that label, in the space of the first one.
+//! That space is company-managed. Delete them afterwards.
 
 use std::{
     env,
@@ -22,8 +25,8 @@ use chrono::{TimeDelta, Utc};
 use jirst_core::{
     adf::from_markdown,
     api::Client,
-    edits::{Change, Person, Place, StatusRef, Transition},
-    model::{Credentials, Token, WorkItem},
+    edits::{Change, NewItem, Person, Place, StatusRef, Step, Transition, new_id, new_key},
+    model::{Credentials, RefKind, Token, WorkItem},
     site::SiteUrl,
     store::{DbKey, Store},
     sync::{Syncer, choose_spaces},
@@ -97,8 +100,12 @@ fn main() -> Result<(), Any> {
         key,
         id,
     };
-    let mut result = run.all(me, other);
-    if result.is_ok() {
+    let label = env::var("JIRST_NEW").ok();
+    let mut result = match &label {
+        Some(label) => run.new_ones(label),
+        None => run.all(me, other),
+    };
+    if result.is_ok() && label.is_none() {
         (run.id, run.key) = (commented_id, commented.into());
         result = run.comments();
     }
@@ -158,6 +165,94 @@ impl Run {
         self.delete_newest()?;
         self.trouble()?;
         self.conflict_and_form()
+    }
+
+    fn new_ones(&mut self, label: &str) -> Result<(), Any> {
+        OFFLINE.store(true, Ordering::Relaxed);
+        let id = self.create(self.new_one(label, "offline")?)?;
+        println!(
+            "offline: sync says '{:?}'",
+            self.syncer.send_edits(Utc::now())
+        );
+        self.states();
+        OFFLINE.store(false, Ordering::Relaxed);
+        self.new_send("back online", id, 130)?;
+
+        self.client.myself()?;
+        LOSE_ANSWERS.store(true, Ordering::Relaxed);
+        let id = self.create(self.new_one(label, "answer lost")?)?;
+        println!(
+            "answer lost: sync says '{:?}'",
+            self.syncer.send_edits(Utc::now())
+        );
+        self.states();
+        LOSE_ANSWERS.store(false, Ordering::Relaxed);
+        // Search needs a moment.
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        self.new_send("after the lost answer", id, 10)?;
+
+        let types = self.app.references(RefKind::WorkType)?;
+        let is_epic = |json: &Value| json["hierarchyLevel"] == 1 && json["scope"].is_null();
+        let epic_type = types.into_iter().find(|it| is_epic(&it.json));
+        let mut epic = self.new_one(label, "epic")?;
+        epic.work_type = epic_type.ok_or("no epics")?.json;
+        let mut story = self.new_one(label, "below the epic")?;
+        let (above, below) = (new_id(), new_id());
+        let parent = json!({"id": above.to_string(), "key": new_key(above), "fields": {}});
+        story.fields.insert("parent".into(), parent);
+        let step = |item, change| Step {
+            item,
+            change,
+            after: Vec::new(),
+        };
+        let steps = vec![
+            step(above, Change::Create(epic)),
+            step(below, Change::Create(story)),
+            step(below, say("B45 before it was there")),
+        ];
+        self.app.add_chain(steps, Utc::now())?;
+        self.new_send("a new parent", below, 0)?;
+
+        for status in self.app.references(RefKind::Status)? {
+            let name = format!("in status {}", status.id);
+            let mut new = self.new_one(label, &name)?;
+            (new.status, new.chosen) = (StatusRef::of(&status.json).ok_or("no status")?, true);
+            let id = self.create(new)?;
+            self.new_send(&name, id, 0)?;
+            self.discard()?;
+        }
+        Ok(())
+    }
+
+    fn new_one(&self, label: &str, summary: &str) -> Result<NewItem, Any> {
+        let like = self.app.work_item_in_jira(self.id)?.ok_or("gone")?.fields;
+        let fields = json!({"summary": format!("{label} {summary}"), "labels": [label]});
+        Ok(NewItem {
+            space: like["project"].clone(),
+            work_type: like["issuetype"].clone(),
+            fields: fields.as_object().cloned().unwrap_or_default(),
+            status: StatusRef::of(&like["status"]).ok_or("no status")?,
+            chosen: false,
+        })
+    }
+
+    fn create(&mut self, new: NewItem) -> Result<u64, Any> {
+        let id = new_id();
+        self.app.add_edit(id, Change::Create(new), Utc::now())?;
+        Ok(id)
+    }
+
+    fn new_send(&mut self, what: &str, id: u64, seconds: i64) -> Result<(), Any> {
+        let start = Instant::now();
+        let now = Utc::now() + TimeDelta::seconds(seconds);
+        let result = self.syncer.send_edits(now);
+        println!("{what}: {result:?} in {} ms", start.elapsed().as_millis());
+        self.states();
+        println!(
+            "  still new: {}",
+            self.app.work_item(&new_key(id))?.is_some()
+        );
+        Ok(())
     }
 
     fn comments(&mut self) -> Result<(), Any> {
@@ -344,7 +439,6 @@ impl Run {
 fn say(text: &str) -> Change {
     Change::AddComment {
         body: from_markdown(text),
-        after: None,
     }
 }
 

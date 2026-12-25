@@ -597,6 +597,7 @@ impl BoardArea {
         match event {
             SyncEvent::ReferencesChanged
             | SyncEvent::WorkItemsChanged { .. }
+            | SyncEvent::Created { .. }
             | SyncEvent::BoardChanged { .. }
             | SyncEvent::BoardFailed { .. }
             | SyncEvent::ChooseSpaces => {}

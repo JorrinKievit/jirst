@@ -369,11 +369,11 @@ fn form(cx: &mut TestAppContext) {
     };
     assert!(form["resolution"]["id"].is_string());
     assert_eq!(form["customfield_9"], 2.5);
-    let Change::AddComment { body, after } = &edits[1].change else {
+    let Change::AddComment { body } = &edits[1].change else {
         panic!("{:?}", edits[1])
     };
     assert_eq!(jirst_core::adf::plain(body), "It works");
-    assert_eq!(*after, Some(edits[0].id));
+    assert_eq!(edits[1].after, [edits[0].id]);
     assert_eq!(cards(&mut app)[DONE], [1]);
 }
 
@@ -703,8 +703,8 @@ fn keeps_failing() {
     );
     // Its time has come.
     assert_eq!(pending::acts(&edit, at), [Discard("Discard")]);
-    let (body, after) = (Value::Null, None);
-    let mut comment = made(Change::AddComment { body, after }, EditState::Waiting);
+    let body = Value::Null;
+    let mut comment = made(Change::AddComment { body }, EditState::Waiting);
     (comment.next_try, comment.may_have_arrived) = (Some(at), true);
     let text = pending::state_text(&comment, &crate::shell::Status::Starting, now);
     assert!(text.starts_with("Jirst doesn't know yet if this arrived"));

@@ -63,6 +63,13 @@ pub enum SyncEvent {
     WorkItemsChanged {
         keys: Vec<String>,
     },
+    /// Jira made a new work item, so its temporary id `was` is gone. The keys of both follow in
+    /// `WorkItemsChanged`.
+    Created {
+        was: u64,
+        id: u64,
+        key: String,
+    },
     Progress {
         done: u64,
         total: u64,
@@ -596,6 +603,7 @@ impl Syncer {
             let page = self.client.search(&jql, "*all", PAGE, next.as_deref())?;
             let items = self.complete(page.items)?;
             if let Some(oldest) = items.iter().map(|item| item.updated).min() {
+                let items = self.meet_new(items)?;
                 self.check_lists(&items)?;
                 let oldest = oldest.to_rfc3339();
                 let page = self
@@ -661,7 +669,9 @@ impl Syncer {
         // After reading, so a token that stopped working halfway is noticed too.
         self.check_sign_in()?;
 
-        let gone: Vec<u64> = here.difference(&there).copied().collect();
+        let mut gone: Vec<u64> = here.difference(&there).copied().collect();
+        let just_made = self.store.just_made(Utc::now())?;
+        gone.retain(|id| !just_made.contains(id));
         let keys = self.store.remove_work_items(&gone)?;
         if !keys.is_empty() {
             self.send(SyncEvent::WorkItemsChanged { keys });
@@ -709,7 +719,7 @@ impl Syncer {
     /// Saves work items and names only the ones that really changed.
     pub(crate) fn save(&mut self, items: Vec<WorkItem>) -> Result<(), SyncError> {
         let mut changed = Vec::new();
-        for item in items {
+        for item in self.meet_new(items)? {
             let stored = match self.store.work_item_in_jira(item.id) {
                 // This version takes the place of one that can't be read.
                 Err(StoreError::Damaged) => None,
@@ -1138,7 +1148,6 @@ mod tests {
         s.syncer.round().unwrap();
         let comment = |text: &str| crate::edits::Change::AddComment {
             body: crate::adf::from_markdown(text),
-            after: None,
         };
         let store = &mut s.syncer.store;
         store.add_edit(1, comment("One"), Utc::now()).unwrap();

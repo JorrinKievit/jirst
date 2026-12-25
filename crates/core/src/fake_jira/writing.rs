@@ -21,6 +21,23 @@ impl FakeJira {
         state.transitions.insert(status.into(), all);
     }
 
+    /// What a new work item has when nobody fills it in. Its status always comes from here.
+    pub fn set_defaults(&self, fields: Value) {
+        self.state.lock().unwrap().defaults = fields;
+    }
+
+    /// Whether search doesn't know yet what was made here.
+    pub fn search_is_behind(&self, behind: bool) {
+        self.state.lock().unwrap().search_is_behind = behind;
+    }
+
+    /// Every work item that was made here.
+    pub fn made(&self) -> Vec<Value> {
+        let mut items = self.state.lock().unwrap().items.clone();
+        items.retain(|item| !item["made_here"].is_null());
+        items
+    }
+
     /// For the next request that changes something.
     pub fn trouble(&self, trouble: Trouble) {
         self.state.lock().unwrap().troubles.push_back(trouble);
@@ -153,6 +170,12 @@ impl State {
             let value = self.items[at]["fields"][ESTIMATE].clone();
             return Some((200, json!({"fieldId": ESTIMATE, "value": value})));
         }
+        if path == "/rest/api/3/issue" {
+            return Some(match known {
+                true => self.make(body),
+                false => (401, json!({})),
+            });
+        }
         let rest = path.strip_prefix("/rest/api/3/issue/")?;
         // About forms, not about a work item.
         if rest.starts_with("createmeta/") {
@@ -280,6 +303,30 @@ impl State {
             (method, _) => panic!("the fake doesn't know {method} {path}"),
         };
         Some(answer)
+    }
+
+    /// Makes a work item. A field that isn't a real value is the mistake of whoever sent it.
+    fn make(&mut self, body: &Value) -> (u16, Value) {
+        self.last_id += 1;
+        let id = (1000 + self.last_id).to_string();
+        let mut item = super::item(1000 + self.last_id, chrono::Duration::zero());
+        item["made_here"] = json!(true);
+        item["fields"]["created"] = item["fields"]["updated"].clone();
+        item["fields"]["creator"] = json!({"accountId": ACCOUNT_ID, "displayName": "Sam Sample"});
+        for (field, value) in self.defaults.as_object().into_iter().flatten() {
+            item["fields"][field] = value.clone();
+        }
+        let answer = json!({"id": id, "key": item["key"]});
+        self.items.push(item);
+        let at = self.items.len() - 1;
+        for (field, value) in body["fields"].as_object().unwrap() {
+            match &**field {
+                "project" => assert_eq!(value["id"], "1"),
+                _ => self.put_field(at, field, value),
+            }
+        }
+        self.properties.insert(id, body["properties"].clone());
+        (201, answer)
     }
 
     /// Does what Jira does besides keeping the value.

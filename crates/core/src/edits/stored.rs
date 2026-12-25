@@ -8,8 +8,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::{
-    Change, Edit, EditError, EditState, Person, Transition, apply,
+    Change, Edit, EditError, EditState, Person, Step, Transition, apply,
+    create::{self, create_of},
     fields::{self, ORIGINAL, REMAINING},
+    is_new, new_key,
 };
 use crate::{
     api::Moves,
@@ -32,11 +34,13 @@ const TRANSITIONS_KEEP: TimeDelta = TimeDelta::hours(1);
 /// What Jira calls the kind of space in which comments go to customers.
 pub(super) const SERVICE_SPACE: &str = "service_desk";
 const MOVE_FAILED: &str = "The move didn't go through";
+pub(super) const CHANGE_FAILED: &str = "The change before this one didn't go through";
 
 /// The key and summary follow the work item for as long as it is here.
 const SELECT: &str = "SELECT edit.id, item, ifnull(work_item.key, edit.key),
         ifnull(iif(json_valid(fields), json_extract(fields, '$.summary'), NULL), summary), change, state, made, may_have_arrived,
-        tries, first_try, last_try, next_try, marker
+        tries, first_try, last_try, next_try, marker,
+        (SELECT json_group_array(waits_for) FROM edit_after WHERE edit_after.edit = edit.id)
     FROM edit LEFT JOIN work_item ON work_item.id = item";
 
 impl Store {
@@ -60,12 +64,61 @@ impl Store {
         comment: Option<Value>,
         now: DateTime<Utc>,
     ) -> Result<(), EditError> {
+        let step = |change, after| Step {
+            item,
+            change,
+            after,
+        };
+        let mut steps = vec![step(change, Vec::new())];
+        steps.extend(comment.map(|body| step(Change::AddComment { body }, vec![0])));
+        self.add_chain(steps, now)
+    }
+
+    /// A change of the same work item that waits for an edit that is here already, such as the
+    /// comment that someone writes when the move asks for more.
+    pub fn add_after(
+        &mut self,
+        id: i64,
+        change: Change,
+        now: DateTime<Utc>,
+    ) -> Result<(), EditError> {
         let saving = self.change()?;
-        let after = add(&saving, item, change, now)?;
-        if let Some(body) = comment {
-            add(&saving, item, Change::AddComment { body, after }, now)?;
+        let first = read_edit(&saving, id)?.ok_or(EditError::Gone)?;
+        // Jira has that one.
+        let is_done = first.state == EditState::Sent;
+        let after = if is_done { &[][..] } else { &[id] };
+        add(&saving, first.item, change, now, after)?;
+        refresh_facts(&saving, first.item)?;
+        if is_in_circle(&saving, first.item)? {
+            return Err(EditError::Circle);
         }
-        refresh_facts(&saving, item)?;
+        Ok(saving.commit()?)
+    }
+
+    /// Several changes, all or none, also of many work items. A step that waits for one with
+    /// nothing left to do doesn't wait.
+    pub fn add_chain(&mut self, steps: Vec<Step>, now: DateTime<Utc>) -> Result<(), EditError> {
+        let saving = self.change()?;
+        let mut ids: Vec<Option<i64>> = Vec::with_capacity(steps.len());
+        let mut items = Vec::new();
+        for step in steps {
+            let mut after = Vec::new();
+            for at in step.after {
+                after.extend(*ids.get(at).ok_or(StoreError::Damaged)?);
+            }
+            if !items.contains(&step.item) {
+                items.push(step.item);
+            }
+            ids.push(add(&saving, step.item, step.change, now, &after)?);
+        }
+        for item in &items {
+            refresh_facts(&saving, *item)?;
+        }
+        for item in items {
+            if is_in_circle(&saving, item)? {
+                return Err(EditError::Circle);
+            }
+        }
         Ok(saving.commit()?)
     }
 
@@ -75,30 +128,33 @@ impl Store {
     }
 
     /// Takes a change back. Also "use theirs", and "it's done" for one that nobody can check.
+    /// For a new work item, everything that [`Store::behind`] gives goes too.
     /// `false` when it is too late, because it is being sent or was sent.
-    pub fn discard_edit(&mut self, id: i64) -> Result<bool, StoreError> {
+    pub fn discard_edit(&mut self, id: i64) -> Result<bool, EditError> {
         let saving = self.change()?;
         let Some(edit) = read_edit(&saving, id)? else {
             return Ok(false);
         };
         match edit.state {
             EditState::Sending | EditState::Sent => return Ok(false),
-            EditState::Unsure => release_comments(&saving, id)?,
-            _ => undo(&saving, &edit)?,
+            _ if edit.is_create() => create::discard(&saving, edit.item)?,
+            // What waited for it can go.
+            EditState::Unsure => {}
+            _ => drop(undo(&saving, &edit)?),
         }
         delete(&saving, id)?;
-        for mut comment in written_with(&saving, id)? {
-            comment.change = without_move(comment.change);
-            write(&saving, &comment)?;
-        }
         refresh_facts(&saving, edit.item)?;
+        // Without this choice of a parent, two new ones would be below each other.
+        if is_in_circle(&saving, edit.item)? {
+            return Err(EditError::Circle);
+        }
         saving.commit()?;
         Ok(true)
     }
 
     /// Sends it again, from the value that Jira has now. Also "keep mine", and with the answers
     /// for a move that asks for more information.
-    pub fn retry_edit(&mut self, id: i64, form: Option<Value>) -> Result<(), StoreError> {
+    pub fn retry_edit(&mut self, id: i64, form: Option<Value>) -> Result<(), EditError> {
         let saving = self.change()?;
         let Some(mut edit) = read_edit(&saving, id)? else {
             return Ok(());
@@ -109,18 +165,11 @@ impl Store {
             EditState::Conflict { theirs } => edit.change.set_from(theirs),
             EditState::Unsure => edit.may_have_arrived = false,
             EditState::Refused { .. } => {
-                // On its own from now on, unless the move goes again and takes it along.
-                edit.change = without_move(edit.change);
-                if let Some(now) = value_before(&saving, &edit)? {
-                    edit.change.set_from(&now);
-                }
-                if let Some((_, to)) = edit.change.values() {
-                    rebase_next(&saving, &edit, &to)?;
-                }
-                for mut comment in written_with(&saving, id)? {
-                    comment.state = EditState::Waiting;
-                    write(&saving, &comment)?;
-                }
+                // On its own from now on, unless what it waited for goes again and takes it along.
+                let failed = failed_among(&saving, &edit.after)?;
+                edit.after.retain(|id| !failed.contains(id));
+                set_after(&saving, id, &edit.after)?;
+                go_again(&saving, &mut edit)?;
             }
             EditState::Waiting | EditState::NeedsForm => {}
         }
@@ -132,6 +181,9 @@ impl Store {
         (edit.tries, edit.next_try) = (0, None);
         write(&saving, &edit)?;
         refresh_facts(&saving, edit.item)?;
+        if is_in_circle(&saving, edit.item)? {
+            return Err(EditError::Circle);
+        }
         Ok(saving.commit()?)
     }
 
@@ -228,7 +280,8 @@ impl Store {
     }
 
     /// The first edit that can go out now and isn't in `tried`. Without one, the time at which
-    /// the next one can. An edit waits for earlier ones about the same thing.
+    /// the next one can. An edit waits for earlier ones about the same thing, and for those it
+    /// was told to wait for.
     pub(crate) fn next_edit(
         &self,
         now: DateTime<Utc>,
@@ -236,12 +289,26 @@ impl Store {
     ) -> Result<(Option<Edit>, Option<DateTime<Utc>>), StoreError> {
         let mut held_up = HashSet::new();
         let mut soonest: Option<DateTime<Utc>> = None;
+        // Work items with a place that waits for something. The places of others don't,
+        // unless they are next to one of these.
+        let mut unplaced = HashSet::new();
         for edit in self.edits()? {
+            let is_rank = matches!(edit.change, Change::Rank { .. });
             match &edit.state {
                 EditState::Refused { .. } | EditState::Unsure => continue,
                 EditState::Waiting
-                    if matches!(edit.change, Change::AddComment { after: Some(_), .. }) =>
+                    if is_rank
+                        && (unplaced.contains(&edit.item)
+                            || edit.change.names().iter().any(|id| unplaced.contains(id))) =>
                 {
+                    unplaced.insert(edit.item);
+                    continue;
+                }
+                EditState::Waiting if !edit.after.is_empty() => {
+                    match is_rank {
+                        true => unplaced.insert(edit.item),
+                        false => held_up.insert(edit.subject()),
+                    };
                     continue;
                 }
                 EditState::Waiting if held_up.contains(&edit.subject()) => continue,
@@ -280,7 +347,8 @@ impl Store {
     /// faster and took it back.
     pub(super) fn claim_edit(&mut self, id: i64) -> Result<Option<Edit>, StoreError> {
         self.on_edit(id, |_, edit| {
-            let waits = edit.state == EditState::Waiting;
+            // Someone can have given a new work item another parent just now.
+            let waits = edit.state == EditState::Waiting && edit.after.is_empty();
             if waits {
                 edit.state = EditState::Sending;
             }
@@ -344,34 +412,44 @@ impl Store {
         self.put_back_edit(id, Some(now))?;
         self.on_edit(id, |_, edit| {
             let done = edit.last_try.map(|last| last + STILL_WORKING);
+            // Later than that, only the usual wait keeps us from asking without a pause.
+            let done = done.filter(|done| *done > now);
             edit.next_try = edit.next_try.min(done).or(edit.next_try);
             Ok(())
         })?;
         Ok(())
     }
 
-    /// Jira has it. The comment that was written with it can go.
+    /// Jira has it. What waited for it can go.
     pub(super) fn edit_arrived(&mut self, id: i64) -> Result<(), StoreError> {
         self.on_edit(id, |saving, edit| {
             edit.state = EditState::Sent;
             (edit.tries, edit.next_try) = (0, None);
-            release_comments(saving, id)
+            let sql = "DELETE FROM edit_after WHERE waits_for = ?1";
+            saving.prepare_cached(sql)?.execute([id])?;
+            Ok(())
         })?;
         Ok(())
     }
 
-    /// The person has to look at it. Jira doesn't have it.
-    pub(super) fn stop_edit(&mut self, stopped: &Edit, state: EditState) -> Result<(), StoreError> {
-        self.on_edit(stopped.id, |saving, edit| {
-            if matches!(state, EditState::Refused { .. }) {
-                undo(saving, edit)?;
-            }
+    /// The person has to look at it. Jira doesn't have it. Gives the keys of the work items with
+    /// edits that waited for it.
+    pub(super) fn stop_edit(
+        &mut self,
+        stopped: &Edit,
+        state: EditState,
+    ) -> Result<Vec<String>, StoreError> {
+        let keys = self.on_edit(stopped.id, |saving, edit| {
+            let keys = match state {
+                EditState::Refused { .. } => undo(saving, edit)?,
+                _ => Vec::new(),
+            };
             edit.change = stopped.change.clone();
             (edit.state, edit.may_have_arrived) = (state, false);
             (edit.tries, edit.next_try) = (0, None);
-            Ok(())
+            Ok(keys)
         })?;
-        Ok(())
+        Ok(keys.unwrap_or_default())
     }
 
     /// What sync does to an edit, for tests of the app.
@@ -461,14 +539,17 @@ impl Store {
 pub(crate) fn with_edits(db: &Connection, mut item: WorkItem) -> Result<WorkItem, StoreError> {
     let edits = edits_of(db, item.id)?;
     if !edits.is_empty() {
-        let me = Person {
-            id: read_setting(db, MY_ID)?.unwrap_or_default(),
-            name: read_setting(db, MY_NAME)?.unwrap_or_default(),
-            email: None,
-        };
-        apply(db, &mut item, &edits, &me, &read_work_time(db)?)?;
+        apply(db, &mut item, &edits, &me(db)?, &read_work_time(db)?)?;
     }
     Ok(item)
+}
+
+pub(super) fn me(db: &Connection) -> Result<Person, StoreError> {
+    Ok(Person {
+        id: read_setting(db, MY_ID)?.unwrap_or_default(),
+        name: read_setting(db, MY_NAME)?.unwrap_or_default(),
+        email: None,
+    })
 }
 
 /// Jira gives the first of the two estimates to the other one too, without anyone asking. An edit
@@ -505,12 +586,66 @@ fn start_from_copy(
 }
 
 /// Adds a change, and gives the id of the edit it ended up in. `None` when nothing is left to do.
-fn add(
+/// It waits for these edits, and for the new work items that it is about.
+pub(super) fn add(
+    saving: &Transaction,
+    item: u64,
+    change: Change,
+    now: DateTime<Utc>,
+    after: &[i64],
+) -> Result<Option<i64>, EditError> {
+    let mut news = change.names();
+    news.extend((!matches!(change, Change::Create(_))).then_some(item));
+    news.retain(|id| is_new(*id));
+    let mut all = after.to_vec();
+    for new in news {
+        // Without it, Jira would get an id that doesn't exist.
+        all.push(create_of(saving, new)?.ok_or(EditError::Gone)?.id);
+    }
+    let is_parent = change.field() == Some("parent");
+    let Some(id) = add_or_merge(saving, item, change, now)? else {
+        return Ok(None);
+    };
+    let mut query = saving.prepare_cached("SELECT waits_for FROM edit_after WHERE edit = ?1")?;
+    let waited = query.query_map([id], |row| row.get(0))?;
+    let waited = waited.collect::<rusqlite::Result<Vec<i64>>>()?;
+    // It can have been about another new parent before.
+    let old = match is_parent {
+        true => creates(saving, &waited)?,
+        false => Vec::new(),
+    };
+    all.extend(waited.iter().filter(|id| !old.contains(id)));
+    all.retain(|it| *it != id);
+    all.sort_unstable();
+    all.dedup();
+    if all != waited {
+        set_after(saving, id, &all)?;
+    }
+    Ok(Some(id))
+}
+
+fn add_or_merge(
     saving: &Transaction,
     item: u64,
     mut change: Change,
     now: DateTime<Utc>,
 ) -> Result<Option<i64>, EditError> {
+    if let Change::Create(new) = &change {
+        let mut create = blank(
+            item,
+            new_key(item),
+            new.summary().into(),
+            change.clone(),
+            now,
+        );
+        // Twice the same one, or not a new one at all.
+        if !is_new(item) || crate::store::work_item_in_jira(saving, item)?.is_some() {
+            return Err(StoreError::Damaged.into());
+        }
+        create.id = insert(saving, &create)?;
+        create::save_row(saving, &create)?;
+        return Ok(Some(create.id));
+    }
     let is_text = matches!(
         change,
         Change::AddComment { .. } | Change::EditComment { .. }
@@ -546,21 +681,7 @@ fn add(
             }
         }
     }
-    let mut new = Edit {
-        id: 0,
-        item,
-        key,
-        summary,
-        change: change.clone(),
-        state: EditState::Waiting,
-        made: now,
-        may_have_arrived: false,
-        next_try: None,
-        tries: 0,
-        first_try: None,
-        last_try: None,
-        marker: String::new(),
-    };
+    let mut new = blank(item, key, summary, change.clone(), now);
     let mut earlier = edits_of(saving, item)?;
     earlier.retain(|edit| edit.subject() == new.subject());
     if change.values().is_some() || matches!(change, Change::Action { .. }) {
@@ -623,24 +744,49 @@ fn add(
             return Ok(None);
         }
     }
+    new.change = change;
+    Ok(Some(insert(saving, &new)?))
+}
+
+fn blank(item: u64, key: String, summary: String, change: Change, now: DateTime<Utc>) -> Edit {
+    Edit {
+        id: 0,
+        item,
+        key,
+        summary,
+        change,
+        state: EditState::Waiting,
+        made: now,
+        may_have_arrived: false,
+        next_try: None,
+        after: Vec::new(),
+        tries: 0,
+        first_try: None,
+        last_try: None,
+        marker: String::new(),
+    }
+}
+
+/// Gives the id of the edit, which gets a marker of its own.
+fn insert(saving: &Transaction, new: &Edit) -> Result<i64, StoreError> {
     let mut marker = [0; 16];
     getrandom::fill(&mut marker).map_err(|_| StoreError::Damaged)?;
-    new.marker = marker.iter().fold(String::new(), |mut hex, byte| {
+    let marker = marker.iter().fold(String::new(), |mut hex, byte| {
         let _ = write!(hex, "{byte:02x}");
         hex
     });
     let sql = "INSERT INTO edit (item, key, summary, change, state, made, marker)
                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
     saving.prepare_cached(sql)?.execute(params![
-        item as i64,
+        new.item as i64,
         new.key,
         new.summary,
-        to_json(&change)?,
+        to_json(&new.change)?,
         to_json(&new.state)?,
-        millis(now),
-        new.marker,
+        millis(new.made),
+        marker,
     ])?;
-    Ok(Some(saving.last_insert_rowid()))
+    Ok(saving.last_insert_rowid())
 }
 
 /// `before` is the list without either of them. `None` when the older one isn't about a list.
@@ -683,12 +829,16 @@ fn replace(
         Change::Items { add, remove, .. } => add.is_empty() && remove.is_empty(),
         _ => change.is_same(&from, &to) && !change.is_filled_in(),
     };
-    if is_undone || !change.is_same(&old_to, &to) {
+    let is_move = matches!(old.change, Change::Status { .. });
+    for mut next in waiting_for(saving, old.id)? {
         // It was written for another move.
-        for mut comment in written_with(saving, old.id)? {
-            comment.change = without_move(comment.change);
-            comment.state = refused(MOVE_FAILED);
-            write(saving, &comment)?;
+        let is_for_other = is_move
+            && matches!(next.change, Change::AddComment { .. })
+            && !change.is_same(&old_to, &to);
+        if is_undone || is_for_other {
+            next.after.retain(|id| *id != old.id);
+            set_after(saving, next.id, &next.after)?;
+            fail(saving, next, reason_behind(old))?;
         }
     }
     if is_undone {
@@ -708,12 +858,9 @@ fn make_way(saving: &Transaction, refused: &Edit, new: &Change) -> Result<(), St
     if refused.change.is_text() || (refused.change.is_filled_in() && !new.has_form()) {
         return Ok(());
     }
-    for mut comment in written_with(saving, refused.id)? {
-        if new.has_form() {
-            delete(saving, comment.id)?;
-        } else {
-            comment.change = without_move(comment.change);
-            write(saving, &comment)?;
+    for next in waiting_for(saving, refused.id)? {
+        if new.has_form() && matches!(next.change, Change::AddComment { .. }) {
+            delete(saving, next.id)?;
         }
     }
     delete(saving, refused.id)
@@ -731,9 +878,11 @@ fn change_unsent_comment(
         return Ok(None);
     };
     if edit.is_refused() {
-        edit.change = without_move(edit.change);
+        let failed = failed_among(saving, &edit.after)?;
+        edit.after.retain(|id| !failed.contains(id));
+        set_after(saving, id, &edit.after)?;
     }
-    if let Change::AddComment { body, .. } = &mut edit.change {
+    if let Change::AddComment { body } = &mut edit.change {
         *body = to;
     }
     edit.state = EditState::Waiting;
@@ -743,11 +892,13 @@ fn change_unsent_comment(
 }
 
 /// What follows when a change doesn't happen: the next one about the same thing starts from the
-/// value before it, and the comment that was written with it waits for the person.
-fn undo(saving: &Transaction, edit: &Edit) -> Result<(), StoreError> {
-    // A refused one already had this.
-    if edit.is_refused() {
-        return Ok(());
+/// value before it, and what waited for it waits for the person. Gives the keys of the work items
+/// with those.
+pub(super) fn undo(saving: &Transaction, edit: &Edit) -> Result<Vec<String>, StoreError> {
+    // A refused one already had this. What waits for a new work item goes on waiting, because
+    // that one stays where it is.
+    if edit.is_refused() || edit.is_create() {
+        return Ok(Vec::new());
     }
     if let Some((from, _)) = edit.change.values() {
         let before = match &edit.state {
@@ -756,9 +907,67 @@ fn undo(saving: &Transaction, edit: &Edit) -> Result<(), StoreError> {
         };
         rebase_next(saving, edit, before)?;
     }
-    for mut comment in written_with(saving, edit.id)? {
-        comment.state = refused(MOVE_FAILED);
-        write(saving, &comment)?;
+    let mut keys = Vec::new();
+    for next in waiting_for(saving, edit.id)? {
+        keys.extend(fail(saving, next, reason_behind(edit))?);
+    }
+    Ok(keys)
+}
+
+/// An edit can't go, because one that it waited for doesn't happen. The same for what waits for it.
+pub(super) fn fail(
+    saving: &Transaction,
+    edit: Edit,
+    reason: &str,
+) -> Result<Vec<String>, StoreError> {
+    if edit.is_refused() {
+        return Ok(Vec::new());
+    }
+    let mut stopped = edit.clone();
+    stopped.state = refused(reason);
+    write(saving, &stopped)?;
+    let mut keys = undo(saving, &edit)?;
+    refresh_facts(saving, edit.item)?;
+    // Without this choice of a parent, two new ones can be below each other. Then the other choice
+    // can't happen either.
+    if is_in_circle(saving, edit.item)?
+        && let Some(choice) = create::choice_above(saving, edit.item)?
+    {
+        keys.extend(fail(saving, choice, CHANGE_FAILED)?);
+    }
+    keys.push(edit.key);
+    Ok(keys)
+}
+
+fn reason_behind(edit: &Edit) -> &'static str {
+    match edit.change {
+        Change::Status { .. } | Change::Action { .. } => MOVE_FAILED,
+        _ => CHANGE_FAILED,
+    }
+}
+
+/// Lets a refused edit wait again, from the value of now, with what was refused because of it.
+fn go_again(saving: &Transaction, edit: &mut Edit) -> Result<(), EditError> {
+    edit.state = EditState::Waiting;
+    if let Some(now) = value_before(saving, edit)? {
+        edit.change.set_from(&now);
+    }
+    if let Some((_, to)) = edit.change.values() {
+        rebase_next(saving, edit, &to)?;
+    }
+    write(saving, edit)?;
+    if edit.is_create() {
+        // Nothing is refused because of it, so what is refused has a reason of its own.
+        return Ok(());
+    }
+    for mut next in waiting_for(saving, edit.id)? {
+        if next.is_refused() && failed_among(saving, &next.after)?.is_empty() {
+            go_again(saving, &mut next)?;
+            refresh_facts(saving, next.item)?;
+            if is_in_circle(saving, next.item)? {
+                return Err(EditError::Circle);
+            }
+        }
     }
     Ok(())
 }
@@ -779,7 +988,7 @@ fn rebase_next(saving: &Transaction, edit: &Edit, value: &Value) -> Result<(), S
 }
 
 /// The value that a change starts from: the one in Jira, with the earlier edits.
-fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<Value>, StoreError> {
+pub(super) fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<Value>, StoreError> {
     let Some(mut item) = crate::store::work_item_in_jira(saving, edit.item)? else {
         return Ok(None);
     };
@@ -803,7 +1012,10 @@ fn value_before(saving: &Transaction, edit: &Edit) -> Result<Option<Value>, Stor
         Change::Field { field, .. } | Change::Estimate { field, .. } => {
             Some(fields::only_open(saving, &item.fields[field.as_str()])?)
         }
-        Change::Action { .. } | Change::Rank { .. } | Change::AddComment { .. } => None,
+        Change::Action { .. }
+        | Change::Rank { .. }
+        | Change::AddComment { .. }
+        | Change::Create(_) => None,
     })
 }
 
@@ -825,43 +1037,75 @@ fn let_wait(edit: &mut Edit) {
     }
 }
 
-/// The comments that belong to a move.
-fn written_with(db: &Connection, id: i64) -> Result<Vec<Edit>, StoreError> {
-    let filter = "WHERE json_extract(change, '$.AddComment.after') = ?1";
+/// The edits that wait for this one.
+pub(super) fn waiting_for(db: &Connection, id: i64) -> Result<Vec<Edit>, StoreError> {
+    let filter = "WHERE edit.id IN (SELECT edit FROM edit_after WHERE waits_for = ?1)";
     read_edits(db, filter, [id])
 }
 
-fn release_comments(saving: &Transaction, id: i64) -> Result<(), StoreError> {
-    for mut comment in written_with(saving, id)? {
-        comment.change = without_move(comment.change);
-        write(saving, &comment)?;
+pub(super) fn set_after(saving: &Transaction, id: i64, after: &[i64]) -> Result<(), StoreError> {
+    let sql = "DELETE FROM edit_after WHERE edit = ?1";
+    saving.prepare_cached(sql)?.execute([id])?;
+    let sql = "INSERT OR IGNORE INTO edit_after (edit, waits_for) VALUES (?1, ?2)";
+    for waits_for in after {
+        saving.prepare_cached(sql)?.execute([id, *waits_for])?;
     }
     Ok(())
 }
 
-fn without_move(change: Change) -> Change {
-    match change {
-        Change::AddComment { body, .. } => Change::AddComment { body, after: None },
-        change => change,
-    }
+/// Whether an edit of this work item waits for itself, through others.
+pub(super) fn is_in_circle(db: &Connection, item: u64) -> Result<bool, StoreError> {
+    let sql = "WITH RECURSIVE reach (start, at) AS (
+                   SELECT edit, waits_for FROM edit_after
+                       WHERE edit IN (SELECT id FROM edit WHERE item = ?1)
+                   UNION SELECT start, waits_for FROM reach JOIN edit_after ON edit = at)
+               SELECT 1 FROM reach WHERE start = at";
+    Ok(db.prepare_cached(sql)?.exists([item as i64])?)
 }
 
-fn refresh_facts(saving: &Transaction, item: u64) -> Result<(), StoreError> {
+/// Which of these edits make a work item.
+pub(super) fn creates(db: &Connection, ids: &[i64]) -> Result<Vec<i64>, StoreError> {
+    those(db, ids, Edit::is_create)
+}
+
+/// Which of these edits are refused. A new work item isn't one, because what waits for it goes on
+/// waiting.
+fn failed_among(db: &Connection, ids: &[i64]) -> Result<Vec<i64>, StoreError> {
+    those(db, ids, |edit| edit.is_refused() && !edit.is_create())
+}
+
+fn those(
+    db: &Connection,
+    ids: &[i64],
+    wanted: impl Fn(&Edit) -> bool,
+) -> Result<Vec<i64>, StoreError> {
+    let mut found = Vec::new();
+    for id in ids {
+        found.extend(read_edit(db, *id)?.filter(&wanted).map(|edit| edit.id));
+    }
+    Ok(found)
+}
+
+/// Brings what follows from the edits of a work item up to date.
+pub(super) fn refresh_facts(saving: &Transaction, item: u64) -> Result<(), StoreError> {
+    if is_new(item) {
+        create::wait_for_parent(saving, item)?;
+    }
     if let Some(item) = crate::store::work_item_in_jira(saving, item)? {
         save_facts(saving, &item)?;
     }
     Ok(())
 }
 
-fn edits_of(db: &Connection, item: u64) -> Result<Vec<Edit>, StoreError> {
+pub(super) fn edits_of(db: &Connection, item: u64) -> Result<Vec<Edit>, StoreError> {
     read_edits(db, "WHERE item = ?1", [item as i64])
 }
 
-fn read_edit(db: &Connection, id: i64) -> Result<Option<Edit>, StoreError> {
+pub(super) fn read_edit(db: &Connection, id: i64) -> Result<Option<Edit>, StoreError> {
     Ok(read_edits(db, "WHERE edit.id = ?1", [id])?.pop())
 }
 
-fn read_edits(
+pub(super) fn read_edits(
     db: &Connection,
     filter: &str,
     values: impl rusqlite::Params,
@@ -891,10 +1135,11 @@ fn read(row: &Row) -> Result<Edit, StoreError> {
         last_try: time(10)?,
         next_try: time(11)?,
         marker: row.get(12)?,
+        after: from_json(&row.get::<_, String>(13)?)?,
     })
 }
 
-fn write(saving: &Transaction, edit: &Edit) -> Result<(), StoreError> {
+pub(super) fn write(saving: &Transaction, edit: &Edit) -> Result<(), StoreError> {
     let sql = "UPDATE edit SET change = ?2, state = ?3, may_have_arrived = ?4, tries = ?5,
                    first_try = ?6, last_try = ?7, next_try = ?8, made = ?9 WHERE id = ?1";
     saving.prepare_cached(sql)?.execute(params![
@@ -911,9 +1156,14 @@ fn write(saving: &Transaction, edit: &Edit) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn delete(saving: &Transaction, id: i64) -> Result<(), StoreError> {
-    let sql = "DELETE FROM edit WHERE id = ?1";
-    saving.prepare_cached(sql)?.execute([id])?;
+pub(super) fn delete(saving: &Transaction, id: i64) -> Result<(), StoreError> {
+    for sql in [
+        "DELETE FROM edit WHERE id = ?1",
+        // What waited for it goes on without it.
+        "DELETE FROM edit_after WHERE edit = ?1 OR waits_for = ?1",
+    ] {
+        saving.prepare_cached(sql)?.execute([id])?;
+    }
     Ok(())
 }
 

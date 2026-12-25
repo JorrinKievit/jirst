@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf,
-    edits::{Change, Edit, EditState, Person, StatusRef},
+    edits::{Change, Edit, EditState, Person, StatusRef, is_new},
     sync::Command,
 };
 use serde_json::Value;
@@ -79,7 +79,8 @@ pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> 
         Change::Action { .. }
         | Change::Rank { .. }
         | Change::AddComment { .. }
-        | Change::Items { .. } => return None,
+        | Change::Items { .. }
+        | Change::Create(_) => return None,
     })
 }
 
@@ -110,6 +111,7 @@ fn refused_title(edit: &Edit) -> String {
             format!("{key}: {name} isn't changed")
         }
         Change::Estimate { .. } => format!("{key}: Estimate isn't changed"),
+        Change::Create(_) => format!("Jira didn't create '{}'", edit.summary),
     }
 }
 
@@ -150,7 +152,10 @@ pub(super) fn state_text(edit: &Edit, sync: &Status, now: DateTime<Utc>) -> Stri
             }
             text
         }
-        (_, Change::AddComment { after: Some(_), .. }) => "Goes after the move".into(),
+        (_, Change::AddComment { .. }) if !edit.after.is_empty() && !is_new(edit.item) => {
+            "Goes after the move".into()
+        }
+        _ if !edit.after.is_empty() => "Goes after another change".into(),
         _ => match sync {
             Status::Offline => "Waiting for a connection".into(),
             Status::SignInNeeded => "Waiting until you sign in again".into(),
@@ -240,9 +245,8 @@ impl Shell {
             .filter(|_| !is_first)
             .filter(|it| !were.contains(&it.id))
         {
-            // The move it was written with has a message of its own.
-            let with_move = matches!(edit.change, Change::AddComment { after: Some(id), .. } if are.contains(&id));
-            if !with_move {
+            // The one it waited for has a message of its own.
+            if !edit.after.iter().any(|id| are.contains(id)) {
                 self.say_refused(edit, cx);
             }
         }

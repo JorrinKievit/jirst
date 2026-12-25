@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
@@ -375,7 +375,7 @@ impl Store {
         Ok(!query.exists(params![space, times[0], times[1]])?)
     }
 
-    fn ask_space_again(&mut self, space: &str) -> Result<(), StoreError> {
+    pub(crate) fn ask_space_again(&mut self, space: &str) -> Result<(), StoreError> {
         let sql = "UPDATE permission SET at = 0 WHERE space = ?1";
         self.db.execute(sql, [space])?;
         Ok(())
@@ -384,6 +384,19 @@ impl Store {
     pub(crate) fn levels(&self) -> Result<Option<Levels>, StoreError> {
         Ok(self.setting(LEVELS)?.and_then(|json| from_json(&json).ok()))
     }
+}
+
+/// The fields of the form for a new work item. Both are ids.
+pub(crate) fn create_fields(
+    db: &Connection,
+    space: &str,
+    work_type: &str,
+) -> Result<Option<Vec<FormField>>, StoreError> {
+    let sql = "SELECT fields FROM form WHERE space = ?1 AND work_type = ?2 AND purpose = ?3";
+    let mut query = db.prepare_cached(sql)?;
+    let found = query.query_row([space, work_type, Purpose::Create.name()], |row| row.get(0));
+    let found: Option<String> = found.optional()?;
+    Ok(found.and_then(|json| from_json(&json).ok()))
 }
 
 fn write_form(

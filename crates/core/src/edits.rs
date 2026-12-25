@@ -1,5 +1,6 @@
 //! Changes that Jira doesn't have yet, and how a work item looks with them.
 
+mod create;
 pub(crate) mod fields;
 mod send;
 mod stored;
@@ -15,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::{adf, duration::WorkTime, model::WorkItem, store::StoreError};
 
+pub use create::{NOT_IN_JIRA, NewItem, is_new, new_id, new_key};
 pub use fields::open_sprint;
 pub(crate) use stored::with_edits;
 
@@ -81,8 +83,6 @@ pub enum Change {
     },
     AddComment {
         body: Value,
-        /// The move it was written with, until that is through.
-        after: Option<i64>,
     },
     /// The id can be one of a comment that isn't sent yet.
     EditComment {
@@ -118,6 +118,19 @@ pub enum Change {
         from: Option<f64>,
         to: Option<f64>,
     },
+    /// The work item itself, with a temporary id from [`new_id`].
+    Create(NewItem),
+}
+
+/// One of several changes that are saved together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub item: u64,
+    pub change: Change,
+    /// The places of earlier steps that Jira has to have first. Waiting for a new work item that
+    /// the change is about or names goes without saying. A new work item itself waits for no
+    /// other one than its parent.
+    pub after: Vec<usize>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -153,6 +166,8 @@ pub struct Edit {
     pub may_have_arrived: bool,
     /// Jira gave an error on it, and it goes out again at this time.
     pub next_try: Option<DateTime<Utc>>,
+    /// The edits that Jira has to have first.
+    pub after: Vec<i64>,
     pub(crate) tries: u32,
     pub(crate) first_try: Option<DateTime<Utc>>,
     pub(crate) last_try: Option<DateTime<Utc>>,
@@ -170,6 +185,8 @@ pub enum EditError {
         "Jirst can't write comments in a service space yet, because the customer would see them"
     )]
     ServiceSpace,
+    #[error("These changes would wait for each other forever")]
+    Circle,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -194,6 +211,7 @@ macro_rules! debug_as {
 debug_as!(Person, it => "Person({})", it.id);
 debug_as!(StatusRef, it => "StatusRef({})", it.id);
 debug_as!(Transition, it => "Transition({} to {})", it.id, it.to.id);
+debug_as!(NewItem, it => "NewItem({})", it.space["id"]);
 debug_as!(Change, it => "{}", it.kind());
 debug_as!(EditState, it => "{}", it.name());
 debug_as!(Edit, it => "Edit({} {} {:?} {:?})", it.id, it.key, it.change, it.state);
@@ -250,9 +268,23 @@ enum Subject {
     Comment(String),
     NewComment(i64),
     Field(u64, String),
+    New(u64),
 }
 
 impl Change {
+    /// The other work items in it, such as a parent that it gets.
+    pub fn names(&self) -> Vec<u64> {
+        let id = match self {
+            Change::Create(new) => new.parent(),
+            Change::Field { field, to, .. } if field == "parent" => create::item_in(to),
+            Change::Rank { place, .. } => match place {
+                Place::Before(id) | Place::After(id) => Some(*id),
+            },
+            _ => None,
+        };
+        id.into_iter().collect()
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             Change::Status { .. } => "Status",
@@ -265,6 +297,7 @@ impl Change {
             Change::Field { .. } => "Field",
             Change::Items { .. } => "Items",
             Change::Estimate { .. } => "Estimate",
+            Change::Create(_) => "Create",
         }
     }
 
@@ -310,6 +343,12 @@ impl Change {
             Change::Estimate {
                 field, from, to, ..
             } => fields::words(field, "Estimate", &json!(from), &json!(to)),
+            Change::Create(new) => {
+                format!(
+                    "New {}",
+                    new.work_type["name"].as_str().unwrap_or("work item")
+                )
+            }
         }
     }
 
@@ -339,7 +378,8 @@ impl Change {
             Change::Action { .. }
             | Change::Rank { .. }
             | Change::AddComment { .. }
-            | Change::Items { .. } => None,
+            | Change::Items { .. }
+            | Change::Create(_) => None,
         }
     }
 
@@ -360,7 +400,8 @@ impl Change {
             Change::Action { .. }
             | Change::Rank { .. }
             | Change::AddComment { .. }
-            | Change::Items { .. } => {}
+            | Change::Items { .. }
+            | Change::Create(_) => {}
         }
     }
 
@@ -475,7 +516,12 @@ impl Edit {
             Change::Field { field, .. }
             | Change::Items { field, .. }
             | Change::Estimate { field, .. } => Subject::Field(self.item, field.clone()),
+            Change::Create(_) => Subject::New(self.item),
         }
+    }
+
+    fn is_create(&self) -> bool {
+        matches!(self.change, Change::Create(_))
     }
 
     /// Whether Jira certainly doesn't have it.
@@ -504,7 +550,8 @@ fn apply(
         }
         match &edit.change {
             Change::Status { to, .. } => item.fields["status"] = to.json.clone(),
-            Change::Action { .. } => {}
+            // A new one is stored the way it looks.
+            Change::Action { .. } | Change::Create(_) => {}
             Change::Assignee { to: Some(to), .. } => item.fields["assignee"] = to.json(),
             Change::Assignee { to: None, .. } => {
                 if let Some(fields) = item.fields.as_object_mut() {
@@ -512,7 +559,7 @@ fn apply(
                 }
             }
             Change::Rank { field, shown, .. } => item.fields[field.as_str()] = json!(shown),
-            Change::AddComment { body, .. } => change_comments(item, |comments| {
+            Change::AddComment { body } => change_comments(item, |comments| {
                 // It arrived, and we don't know that yet.
                 let is_here = comments.iter().any(|comment| {
                     edit.first_try.is_some()

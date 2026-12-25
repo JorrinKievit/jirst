@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::{
     api::{ApiError, BATCH, Client, list, text, work_item_id},
     editor::attachments,
-    edits::{Person, StatusRef, Transition},
+    edits::{Person, StatusRef, Transition, is_new},
     facts::Named,
     forms::{Learned, LearnedSlot, Levels, May, Purpose, form_fields},
     model::Account,
@@ -395,8 +395,20 @@ impl Ask {
         Ok((ids, next))
     }
 
+    /// The same for a question about one work item. Jira doesn't know a new one yet.
+    fn client_for(&self, item: u64) -> Result<&Client, ApiError> {
+        match is_new(item) {
+            true => Err(ApiError::Offline),
+            false => self.client(),
+        }
+    }
+
     /// `place` is the name of the key and the key itself.
     fn people(&self, path: &str, place: (&str, &str), text: &str) -> Result<Vec<Value>, ApiError> {
+        // The key of a new one. People ask with its space instead.
+        if place.1.contains(':') {
+            return Err(ApiError::Offline);
+        }
         let query = [place, ("query", text), ("maxResults", PEOPLE)];
         let answer = self.client()?.get(path, &query);
         self.sure(answer.and_then(|answer| match answer {
@@ -408,7 +420,7 @@ impl Ask {
 
 impl Questions for Ask {
     fn transitions(&self, item: u64) -> Result<Vec<Transition>, ApiError> {
-        self.sure(self.client()?.transitions(item))
+        self.sure(self.client_for(item)?.transitions(item))
     }
 
     fn form(&self, item: u64, transition: &str) -> Result<Vec<FormField>, ApiError> {
@@ -417,7 +429,7 @@ impl Questions for Ask {
             ("transitionId", transition),
             ("expand", "transitions.fields"),
         ];
-        let answer = self.client()?.get(&path, &query);
+        let answer = self.client_for(item)?.get(&path, &query);
         let all = self.sure(answer.and_then(|mut answer| list(&mut answer, "transitions")))?;
         let wanted = all.iter().find(|it| it["id"] == *transition);
         let fields = wanted.ok_or(ApiError::NotFound)?["fields"].as_object();
@@ -560,7 +572,7 @@ impl Questions for Ask {
 
     fn pictures(&self, item: u64, comment: Option<&str>) -> Result<Vec<String>, ApiError> {
         let path = format!("/rest/api/3/issue/{item}");
-        let client = self.client()?;
+        let client = self.client_for(item)?;
         let answer = match comment {
             Some(id) => client.get(
                 &format!("{path}/comment/{id}"),
@@ -605,7 +617,7 @@ impl Questions for Ask {
 
     fn edit_form(&self, item: u64) -> Result<Vec<FormField>, ApiError> {
         let mut found = None;
-        let fields = self.client()?.edit_form(item).map(|form| {
+        let fields = self.client_for(item)?.edit_form(item).map(|form| {
             found = Some((form.space, form.work_type));
             form.fields
         });
@@ -759,6 +771,7 @@ impl Cards {
     fn look(&mut self) {
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(mut ids) = slot.take() else { return };
+        ids.retain(|id| !is_new(*id));
         ids.truncate(CARDS);
         self.hidden.retain(|id| ids.contains(id));
         self.ids = ids;

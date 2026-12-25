@@ -1,3 +1,4 @@
+mod create;
 mod fields;
 
 use std::{
@@ -93,10 +94,7 @@ fn rank(place: Place, shown: &str) -> Change {
 }
 
 fn say(body: &str) -> Change {
-    Change::AddComment {
-        body: text(body),
-        after: None,
-    }
+    Change::AddComment { body: text(body) }
 }
 
 fn action() -> Change {

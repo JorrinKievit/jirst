@@ -865,7 +865,9 @@ impl Shell {
             // It has no event of its own when an edit goes on.
             SyncEvent::WorkItemsChanged { .. } => return self.read_edits(cx),
             // Only the board area shows these.
-            SyncEvent::BoardChanged { .. } | SyncEvent::BoardFailed { .. } => return,
+            SyncEvent::Created { .. }
+            | SyncEvent::BoardChanged { .. }
+            | SyncEvent::BoardFailed { .. } => return,
             SyncEvent::ChooseSpaces => return cx.emit(ShellEvent::ChooseSpaces),
             SyncEvent::Progress { done, total } => Status::Copying { done, total },
             SyncEvent::PreparingSearch => Status::PreparingSearch,
