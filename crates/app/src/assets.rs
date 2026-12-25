@@ -99,6 +99,7 @@ mod tests {
         let files = [
             src.to_string(),
             format!("{src}/board"),
+            format!("{src}/create"),
             format!("{src}/editor"),
             format!("{src}/panel"),
             format!("{src}/edit"),

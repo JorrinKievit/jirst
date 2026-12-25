@@ -68,7 +68,10 @@ use jirst_core::{
 use serde_json::{Value, json};
 
 use crate::{
-    board::{BoardArea, card::browse_url},
+    board::{
+        BoardArea,
+        card::{browse_url, shown_key},
+    },
     edit::{comment::CommentEditor, me},
     fields::Help,
     shell::{LocalCopy, Shell, ago},
@@ -221,6 +224,7 @@ pub struct Panel {
     is_wide: bool,
     /// Whether the board fits next to it.
     has_room: bool,
+    covered: Pixels,
     pub focus: FocusHandle,
     /// Until it is drawn for the first time.
     opened: Option<Instant>,
@@ -280,6 +284,7 @@ impl Panel {
             is_full,
             is_wide: false,
             has_room: true,
+            covered: px(0.),
             focus: cx.focus_handle(),
             opened: None,
             _following: following,
@@ -357,8 +362,10 @@ impl Panel {
         cx.notify();
     }
 
-    /// The main window says how much room there is, just before it draws the panel.
-    pub fn fits(&mut self, width: Pixels, has_room: bool) {
+    /// The main window says how much room there is, just before it draws the panel. Something is
+    /// over the bottom of it, as high as `covered`.
+    pub fn fits(&mut self, width: Pixels, has_room: bool, covered: Pixels) {
+        self.covered = covered;
         self.is_wide = width >= TWO_COLUMNS;
         self.has_room = has_room;
     }
@@ -532,6 +539,20 @@ impl Panel {
                 self.ask_form(cx);
             }
             _ => {}
+        }
+    }
+
+    /// Jira gave a new work item its real id, and everything here goes on with that.
+    pub fn is_real(&mut self, was: u64, id: u64, cx: &mut Context<Self>) {
+        for view in self.before.iter_mut().filter(|view| view.id == was) {
+            view.id = id;
+        }
+        if let Some(open) = self.open.as_mut().filter(|open| open.view.id == was) {
+            open.view.id = id;
+            for field in open.new_comment.iter().chain(&open.changing) {
+                field.update(cx, |field, _| field.is_real(id));
+            }
+            self.read(cx);
         }
     }
 
@@ -740,9 +761,9 @@ impl Panel {
             let choose = Shell::choose_status;
             self.choice("status", label, &self.status_at, choose, lozenge)
         });
-        let troubles = self
-            .shell
-            .update(cx, |shell, cx| shell.troubles(open.view.id, cx));
+        let (id, shell) = (open.view.id, self.shell.clone());
+        let troubles = shell.update(cx, |shell, cx| shell.troubles(id, cx));
+        let not_there = shell.update(cx, |shell, cx| shell.not_in_jira_line(id, cx));
         let head = v_flex()
             .gap_2()
             .child(
@@ -757,7 +778,8 @@ impl Panel {
                     .test_support(),
             )
             .children(lozenge)
-            .children(troubles.ok().flatten());
+            .children(troubles.ok().flatten())
+            .children(not_there.ok().flatten());
         let description = match content.description.is_empty() {
             true => div()
                 .text_sm()
@@ -799,7 +821,7 @@ impl Panel {
                 div()
                     .px(self.margin())
                     .pt_1()
-                    .pb_6()
+                    .pb(px(24.) + self.covered)
                     .child(self.centred(inside)),
             )
             .into_any_element()
@@ -880,7 +902,7 @@ impl Render for Panel {
         }
         let roles = cx.roles();
         let label = match self.open.as_ref().map(|open| &open.key) {
-            Some(key) if !key.is_empty() => format!("Work item {key}"),
+            Some(key) if !key.is_empty() => format!("Work item {}", shown_key(key)),
             _ => "Work item".into(),
         };
         let body = self.open.as_ref().map(|open| match &open.content {

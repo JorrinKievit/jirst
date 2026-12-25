@@ -471,6 +471,14 @@ impl CommentEditor {
         self.drafted = self.text.clone();
     }
 
+    /// Jira gave a new work item its real id. Its drafts in the local copy moved along, except one
+    /// that was saved in the meantime.
+    pub fn is_real(&mut self, id: u64) {
+        self.about.item = id;
+        self.drafted = self.start.clone();
+        self.save_draft();
+    }
+
     fn forget_draft(&mut self) {
         self.saving = Task::ready(());
         if !matches!(self.purpose, Purpose::Move { .. }) {
@@ -1222,6 +1230,7 @@ impl Shell {
         place: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let item = self.id_now(item);
         // Together, so what was sent can't come back as a draft.
         let drafts = [place, &format!("{place}{WAS}")];
         let saved = match self.copy.store.borrow_mut().as_mut() {
@@ -1294,6 +1303,7 @@ impl Shell {
                     Act::Retry(text) => ("retry", text),
                     Act::Discard(text) => ("discard", text),
                     Act::FillIn => ("fill-in", "Fill in"),
+                    Act::Change => ("change", "Change"),
                 };
                 button(key, text).on_click(cx.listener(move |this, _, window, cx| {
                     this.act_on(edit_id, act, window, cx);

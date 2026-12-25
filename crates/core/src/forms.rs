@@ -227,7 +227,13 @@ impl Client {
         let field = |field: &'_ Value| field["fieldId"].as_str().map(String::from);
         let all: Vec<(String, Value)> = all
             .into_iter()
-            .filter_map(|it| Some((field(&it)?, it)))
+            .filter_map(|mut it| {
+                // Jira fills it in, such as the reporter, and doesn't say with what.
+                if it["hasDefaultValue"] == true && it["defaultValue"].is_null() {
+                    it["required"] = false.into();
+                }
+                Some((field(&it)?, it))
+            })
             .collect();
         Ok(form_fields(all.iter().map(|(id, field)| (&**id, field))))
     }
@@ -334,6 +340,27 @@ impl Store {
         }))
     }
 
+    /// The work types that someone can create in the space with this id: the common ones first,
+    /// then the larger ones, and sub-tasks last. `None` when sync doesn't know yet.
+    pub fn create_types(&self, space: &str) -> Result<Option<Vec<Named>>, StoreError> {
+        // One form can be here without the others.
+        if self.may(space)?.is_none() {
+            return Ok(None);
+        }
+        let sql = "SELECT id, name FROM form JOIN reference ON id = work_type
+                   WHERE kind = 'work_type' AND space = ?1 AND purpose = ?2
+                   ORDER BY CASE coalesce(json_extract(json, '$.hierarchyLevel'), 0)
+                       WHEN 0 THEN 0 WHEN -1 THEN 2 ELSE 1 END, position";
+        let mut query = self.db.prepare_cached(sql)?;
+        let all = query.query_map([space, Purpose::Create.name()], |row| {
+            Ok(Named {
+                id: row.get::<_, String>(0)?.into(),
+                name: row.get::<_, String>(1)?.into(),
+            })
+        })?;
+        Ok(Some(all.collect::<rusqlite::Result<_>>()?))
+    }
+
     /// What this person may do in the space with this id. `None` when sync doesn't know yet.
     pub fn may(&self, space: &str) -> Result<Option<May>, StoreError> {
         let sql = "SELECT list FROM permission WHERE space = ?1";
@@ -386,7 +413,7 @@ impl Store {
     }
 
     /// Replaces everything about creating in a space, and what someone may do there.
-    pub(crate) fn save_space(
+    pub fn save_space(
         &mut self,
         space: &str,
         forms: &[(Named, Vec<FormField>)],
@@ -586,5 +613,51 @@ impl Syncer {
             Utc::now(),
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::{model::RefKind, store::DbKey};
+
+    #[test]
+    fn work_types_to_create() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jirst.db");
+        let mut store = Store::open(&path, &DbKey::random().unwrap()).unwrap();
+        let of = |(id, name, level): (&str, &str, i64)| Reference {
+            kind: RefKind::WorkType,
+            id: id.into(),
+            name: name.into(),
+            json: json!({"id": id, "name": name, "hierarchyLevel": level}),
+        };
+        let types = [
+            ("3", "Sub-task", -1),
+            ("1", "Epic", 1),
+            ("2", "Task", 0),
+            ("4", "Bug", 0),
+            ("5", "Of another space", 0),
+        ];
+        let all = types.map(of);
+        store.replace_references(RefKind::WorkType, &all).unwrap();
+        let form = |id: &str| {
+            let (id, name) = (id.into(), "Older name".into());
+            (Named { id, name }, Vec::new())
+        };
+        // One form that was asked for says nothing about the others.
+        store
+            .save_form("9", "2", Purpose::Create, &[], Utc::now())
+            .unwrap();
+        assert!(store.create_types("9").unwrap().is_none());
+        let forms = ["1", "2", "3", "4"].map(form);
+        store
+            .save_space("9", &forms, &Vec::new(), &May::default(), Utc::now())
+            .unwrap();
+        let types = store.create_types("9").unwrap().unwrap();
+        let names: Vec<&str> = types.iter().map(|it| &*it.name).collect();
+        assert_eq!(names, ["Task", "Bug", "Epic", "Sub-task"]);
     }
 }

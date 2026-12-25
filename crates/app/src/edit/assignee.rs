@@ -22,6 +22,7 @@ use jirst_core::{
 
 use super::{What, ask, note, why};
 use crate::{
+    board::card::is_new_key,
     shell::Shell,
     theme::ActiveRoles,
     ui::{name, person},
@@ -37,6 +38,8 @@ type Choose = Rc<dyn Fn(Option<Person>, &mut Window, &mut App)>;
 pub struct People {
     questions: Option<Arc<dyn Questions>>,
     key: String,
+    /// The key of the space, for a work item that Jira doesn't have yet.
+    space: Option<String>,
     /// The first one is the person who is signed in.
     known: Vec<Person>,
     /// The id of who it is now.
@@ -63,13 +66,20 @@ impl People {
         cx: &mut App,
     ) -> Entity<ListState<People>> {
         let mut known = vec![shell.me()];
+        let new = is_new_key(&key).then(|| {
+            let store = shell.copy.store.borrow();
+            Some(store.as_ref()?.work_item(&key).ok()??.space_key)
+        });
+        let new = new.flatten();
         let space = key.rsplit_once('-').map_or("", |(space, _)| space);
+        let space = new.as_deref().unwrap_or(space);
         known.extend(shell.board_area.read(cx).people_in(space));
         let mut seen = HashSet::new();
         known.retain(|it| seen.insert(it.id.clone()));
         let mut people = People {
             questions: shell.editing.questions.clone(),
             key,
+            space: new,
             known,
             current,
             query: String::new(),
@@ -107,15 +117,18 @@ impl People {
 
     fn ask(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>) {
         self.is_asking = true;
-        let (questions, key, query) =
-            (self.questions.clone(), self.key.clone(), self.query.clone());
+        let (questions, query) = (self.questions.clone(), self.query.clone());
+        let (key, space) = (self.key.clone(), self.space.clone());
         self.asking = cx.spawn_in(window, async move |list, cx| {
             cx.background_executor().timer(REST).await;
             let text = query.clone();
             let asking = cx.update(|_, cx| {
                 ask(
                     questions,
-                    move |it| it.assignable(Among::Item(&key), &text),
+                    move |it| {
+                        let among = space.as_deref().map_or(Among::Item(&key), Among::Space);
+                        it.assignable(among, &text)
+                    },
                     cx,
                 )
             });

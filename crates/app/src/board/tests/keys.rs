@@ -374,6 +374,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
     };
     let all = [
         "Search and commands: / or Ctrl+K",
+        "Create work item: C",
         "Show or hide the sidebar: [",
         "Keyboard shortcuts: ?",
         "Back: Alt+Left",

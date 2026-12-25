@@ -31,6 +31,9 @@ use crate::{
 
 pub(crate) type Answer<T> = Result<T, ApiError>;
 
+/// A work type with its fields and statuses.
+type Creatable = (Named, Vec<FormField>, Vec<StatusRef>);
+
 /// Jira, as far as questions go.
 #[derive(Default)]
 pub(crate) struct Fake {
@@ -47,6 +50,8 @@ pub(crate) struct Fake {
     pub changing: Mutex<VecDeque<Result<Option<String>, ChangeError>>>,
     /// What was sent.
     pub changes: Mutex<Vec<SiteChange>>,
+    /// What someone can create in every space: the work types, with their fields and statuses.
+    pub creates: Mutex<Vec<Creatable>>,
 }
 
 impl Questions for Fake {
@@ -103,9 +108,25 @@ impl Questions for Fake {
         let answer = self.changing.lock().unwrap().pop_front();
         answer.unwrap_or(Err(ChangeError::Offline))
     }
+    fn work_types(&self, _: &str) -> Answer<Vec<Named>> {
+        let all = self.creates.lock().unwrap();
+        match all.is_empty() {
+            true => Err(ApiError::Offline),
+            false => Ok(all.iter().map(|it| it.0.clone()).collect()),
+        }
+    }
+    fn create_form(&self, _: &str, work_type: &str) -> Answer<Vec<FormField>> {
+        let all = self.creates.lock().unwrap();
+        let found = all.iter().find(|it| *it.0.id == *work_type);
+        found.map(|it| it.1.clone()).ok_or(ApiError::Offline)
+    }
+    fn statuses(&self, _: &str) -> Answer<Vec<(Named, Vec<StatusRef>)>> {
+        let all = self.creates.lock().unwrap();
+        Ok(all.iter().map(|it| (it.0.clone(), it.2.clone())).collect())
+    }
 }
 
-fn status(id: usize) -> StatusRef {
+pub(crate) fn status(id: usize) -> StatusRef {
     let (name, category) = match id {
         TO_DO => ("To do", "new"),
         DOING => ("Doing", "indeterminate"),
@@ -167,7 +188,7 @@ pub(crate) fn jira(app: &mut TestApp, fake: Fake) -> Arc<Fake> {
 }
 
 /// Does something with the shell as a click would.
-fn with<R>(
+pub(crate) fn with<R>(
     app: &mut TestApp,
     act: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) -> R,
 ) -> R {
@@ -177,11 +198,11 @@ fn with<R>(
     done
 }
 
-fn choose_status(app: &mut TestApp, id: u64) {
+pub(crate) fn choose_status(app: &mut TestApp, id: u64) {
     with(app, |shell, window, cx| shell.choose_status(id, window, cx));
 }
 
-fn choose_assignee(app: &mut TestApp, id: u64) {
+pub(crate) fn choose_assignee(app: &mut TestApp, id: u64) {
     with(app, |shell, window, cx| {
         shell.choose_assignee(id, window, cx)
     });
@@ -192,7 +213,7 @@ pub(crate) fn edits(app: &mut TestApp) -> Vec<Edit> {
 }
 
 /// What a screen reader hears of the rows of the open menu.
-fn rows(app: &mut TestApp) -> Vec<String> {
+pub(crate) fn rows(app: &mut TestApp) -> Vec<String> {
     app.window(|window, _| {
         let rows = window.elements().into_iter().filter(|it| {
             let last = it.path().last().map(ToString::to_string);
@@ -221,13 +242,13 @@ fn move_1(app: &mut TestApp) -> i64 {
     edits(app)[0].id
 }
 
-fn pending(app: &mut TestApp) {
+pub(crate) fn pending(app: &mut TestApp) {
     app.wait(std::time::Duration::from_secs(1));
     app.click("pending");
 }
 
 /// The row in the list of pending edits.
-fn row(app: &mut TestApp) -> String {
+pub(crate) fn row(app: &mut TestApp) -> String {
     app.window(|window, _| {
         let all = window.elements().into_iter().filter(|it| {
             let last = it.path().last().map(ToString::to_string);
@@ -239,7 +260,7 @@ fn row(app: &mut TestApp) -> String {
     })
 }
 
-fn choice(names: &[&str]) -> FieldKind {
+pub(crate) fn choice(names: &[&str]) -> FieldKind {
     let all = names.iter().enumerate().map(|(at, name)| Named {
         id: at.to_string().into(),
         name: (*name).into(),
@@ -247,7 +268,7 @@ fn choice(names: &[&str]) -> FieldKind {
     FieldKind::Choice(all.collect())
 }
 
-fn field(id: &str, name: &str, required: bool, kind: FieldKind) -> FormField {
+pub(crate) fn field(id: &str, name: &str, required: bool, kind: FieldKind) -> FormField {
     FormField {
         id: id.into(),
         name: name.into(),

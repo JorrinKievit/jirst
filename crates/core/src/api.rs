@@ -845,8 +845,14 @@ pub(crate) fn messages(answer: &Value) -> Vec<String> {
         .as_object()
         .into_iter()
         .flat_map(|errors| errors.values());
-    let messages = general.chain(per_field).filter_map(Value::as_str);
-    messages.map(String::from).collect()
+    let mut messages = Vec::new();
+    for message in general.chain(per_field).filter_map(Value::as_str) {
+        // Jira can say the same about two fields, such as `parent` and `parentId`.
+        if !messages.iter().any(|it| it == message) {
+            messages.push(message.to_string());
+        }
+    }
+    messages
 }
 
 /// Gives everything that goes wrong before there is a connection its own error. Otherwise it
@@ -1007,7 +1013,7 @@ mod tests {
     #[test]
     fn refusal_keeps_jiras_reason() {
         let fake = FakeJira::start();
-        let body = r#"{"errorMessages":["No such field"],"errors":{"duedate":"Not a date"}}"#;
+        let body = r#"{"errorMessages":["No such field"],"errors":{"duedate":"Not a date","due":"Not a date"}}"#;
         fake.fail_next_with(400, &[], body);
         let messages = vec!["No such field".to_string(), "Not a date".to_string()];
         let expected = ApiError::Refused {

@@ -17,7 +17,7 @@ use super::{
     status::{UNKNOWN_OFFLINE, status_of},
     why,
 };
-use crate::{shell::Shell, theme::ActiveRoles};
+use crate::{board::card::shown_key, shell::Shell, theme::ActiveRoles};
 
 fn is_done(status: &StatusRef) -> bool {
     status.json["statusCategory"]["key"] == "done"
@@ -61,8 +61,7 @@ impl Shell {
             let area = self.board_area.clone();
             return area.update(cx, |area, cx| area.know_moves(item, Ok(known), cx));
         }
-        let questions = self.editing.questions.clone();
-        let asking = ask(questions, move |jira| jira.transitions(item), cx);
+        let asking = self.ask_transitions(item, cx);
         cx.spawn(async move |this, cx| {
             let answer = asking.await;
             // The answer can open a form.
@@ -112,7 +111,12 @@ impl Shell {
         let Some(transition) = transition else {
             return self.place(item, place, cx);
         };
-        if transition.id.is_empty() {
+        // A new one has moves without an id too.
+        let is_back = || {
+            self.status_in_jira(item)
+                .is_none_or(|it| it.id == transition.to.id)
+        };
+        if transition.id.is_empty() && is_back() {
             if let Some(was) = self.item(item).as_ref().and_then(status_of) {
                 self.take_back_move(item, &was, transition.to, cx);
             }
@@ -173,7 +177,7 @@ impl Shell {
                 let name = way.to.name.clone();
                 dialog
                     .bg(cx.roles().menu)
-                    .title(format!("All sub-tasks of {key} are done"))
+                    .title(format!("All sub-tasks of {} are done", shown_key(&key)))
                     .description(format!("Move it to {name} too?"))
                     .button_props(
                         DialogButtonProps::default()

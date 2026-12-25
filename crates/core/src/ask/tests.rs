@@ -1028,7 +1028,10 @@ fn forms_of_a_space(fake: &FakeJira) {
     for id in ["5", "6"] {
         let summary = json!({"fieldId": "summary", "name": "Summary", "required": true,
             "schema": {"type": "string", "system": "summary"}, "operations": ["set"]});
-        let answer = json!({"fields": [summary], "total": 1});
+        let reporter = json!({"fieldId": "reporter", "name": "Reporter", "required": true,
+            "hasDefaultValue": true, "schema": {"type": "user", "system": "reporter"},
+            "operations": ["set"]});
+        let answer = json!({"fields": [reporter, summary], "total": 2});
         fake.set_answer(&format!("{base}/{id}"), 200, answer);
     }
     let statuses = json!([{"id": "5", "name": "Task", "statuses": [status("1"), status("2")]}]);
@@ -1063,7 +1066,10 @@ fn forms_of_the_open_board() {
     assert_eq!(asked(&s), 4);
     let form = |s: &Setup, work_type| s.app.form("1", work_type, Purpose::Create).unwrap();
     let task = form(&s, "5").unwrap();
-    assert_eq!(describe(&task.fields), ["summary*: text"]);
+    assert_eq!(
+        describe(&task.fields),
+        ["summary*: text", "reporter: person"]
+    );
     assert_eq!(task.statuses.len(), 2);
     assert!(form(&s, "6").unwrap().statuses.is_empty());
     assert!(form(&s, "7").is_none());

@@ -573,6 +573,13 @@ impl Store {
         Ok(edits)
     }
 
+    /// What sync does when Jira made a new work item, for tests of the app.
+    #[doc(hidden)]
+    pub fn make_real(&mut self, create: i64, real: &WorkItem) -> Result<Vec<String>, StoreError> {
+        let taken = self.take_over(create, (real.id, &real.key), Some(real))?;
+        Ok(taken.map_or(Vec::new(), |it| it.keys))
+    }
+
     /// Puts the real id in every place that holds the temporary one, and the version of Jira in
     /// place of ours. `real` is `None` when we can't see the work item. Gives `None` when the
     /// edit is gone.

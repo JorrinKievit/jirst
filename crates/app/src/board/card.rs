@@ -62,6 +62,23 @@ pub fn browse_url(site: &SiteUrl, key: &str) -> SharedString {
     format!("{site}/browse/{key}").into()
 }
 
+pub fn is_new_key(key: &str) -> bool {
+    key.starts_with("new:")
+}
+
+/// The key as people see it. A new work item gets one from Jira.
+pub fn shown_key(key: &str) -> SharedString {
+    match is_new_key(key) {
+        true => "New".into(),
+        false => key.to_string().into(),
+    }
+}
+
+/// Where the key leads to. `None` for one that Jira doesn't have.
+pub fn link_to(site: &SiteUrl, key: &str) -> Option<SharedString> {
+    (!is_new_key(key)).then(|| browse_url(site, key))
+}
+
 /// The icon of a work type. Unknown ones get the grey square.
 pub fn work_type(item: &Facts, names: &Names) -> WorkType {
     let kind = item.first("issuetype");
@@ -113,7 +130,7 @@ pub fn content(
         match id.and_then(|id| index.item(id)) {
             Some(parent) => (work_type(parent, names), summary(parent)),
             // Not copied, so only its key is known.
-            None => (WorkType::Other, parent.name.clone().into()),
+            None => (WorkType::Other, shown_key(&parent.name)),
         }
     });
     let subtasks = card.subtasks.iter().filter_map(|id| {
@@ -133,7 +150,7 @@ pub fn content(
         assignee: item.first("assignee").map(|it| it.name.clone().into()),
         parent,
         is_done: is_done(item, names),
-        href: Some(browse_url(site, &item.key)),
+        href: link_to(site, &item.key),
         subtasks: subtasks.collect(),
     })
 }
@@ -407,7 +424,7 @@ impl RenderOnce for SubtaskRow {
         h_flex()
             .id(id)
             .role(Role::ListItem)
-            .aria_label(format!("{} {}", subtask.key, subtask.summary))
+            .aria_label(format!("{} {}", shown_key(&subtask.key), subtask.summary))
             .aria_description(if subtask.is_done { "Done" } else { "" })
             .aria_selected(self.is_selected)
             // As on a card. GPUI doesn't allow it on what has the focus itself.
@@ -442,7 +459,7 @@ impl RenderOnce for SubtaskRow {
                     .flex_shrink_0()
                     .text_color(roles.text_muted)
                     .when(subtask.is_done, |key| key.line_through())
-                    .child(subtask.key),
+                    .child(shown_key(&subtask.key)),
             )
             .child(
                 div()
@@ -507,6 +524,7 @@ impl RenderOnce for Card {
             _ => roles.raised,
         };
         let who = assignee.clone().unwrap_or("Unassigned".into());
+        let key = shown_key(&key);
         let label = format!("{key} {summary}");
         // What sighted people get from icons and colours.
         let mut description = vec![work_type.name().to_string()];

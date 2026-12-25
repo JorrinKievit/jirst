@@ -41,6 +41,7 @@ actions!(
         Back,
         Forward,
         ShowPalette,
+        Create,
     ]
 );
 
@@ -111,6 +112,13 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Everywhere,
             keys: &["/", "ctrl-k"],
             action: || Box::new(ShowPalette),
+        },
+        Shortcut {
+            name: "Create work item",
+            group: Everywhere,
+            place: Place::Main,
+            keys: &["c"],
+            action: || Box::new(Create),
         },
         Shortcut {
             name: "Show or hide the sidebar",

@@ -26,7 +26,7 @@ use jirst_core::{
 
 use super::{
     BoardArea, BoardEvent, Open, card,
-    card::{Carried, Grip},
+    card::{Carried, Grip, shown_key},
     moves::{Place, cell, place_of},
 };
 use crate::theme::ActiveRoles;
@@ -119,6 +119,21 @@ pub(super) struct Dragging {
     /// When the board scrolled last under a card at its edge.
     scrolled: Option<Instant>,
     is_scrolling: bool,
+}
+
+impl Dragging {
+    /// A card in the hand or on its way can be one that Jira just gave its real id.
+    pub(super) fn is_real(&mut self, was: u64, id: u64, key: &str) {
+        if let Some(hand) = self.hand.as_mut().filter(|it| it.item == was) {
+            (hand.item, hand.key) = (id, key.into());
+        }
+        for waits in self.waiting.iter_mut().filter(|it| it.item == was) {
+            (waits.item, waits.key) = (id, key.into());
+        }
+        if let Some(landing) = self.landing.as_mut().filter(|it| it.item == was) {
+            landing.item = id;
+        }
+    }
 }
 
 /// What a drop here would do.
@@ -569,7 +584,7 @@ impl BoardArea {
             Ok(Some((_, Target::Here))) => {}
             Ok(_) => {
                 let status = self.status_name(&status);
-                let text = format!("{} can't go to {status} from here", waits.key);
+                let text = format!("{} can't go to {status} from here", shown_key(&waits.key));
                 cx.emit(BoardEvent::Say(text));
             }
             Err(reason) => cx.emit(BoardEvent::Say(reason)),
@@ -736,7 +751,7 @@ impl BoardArea {
             Swimlanes::Queries => "The queries of the swimlanes decide",
             Swimlanes::Space => "Its space decides",
         };
-        let key = &hand.key;
+        let key = shown_key(&hand.key);
         Some(format!("{key} stays in its own swimlane. {decides} that."))
     }
 

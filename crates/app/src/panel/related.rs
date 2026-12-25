@@ -15,7 +15,7 @@ use jirst_core::{
 
 use super::Panel;
 use crate::{
-    board::card::{browse_url, is_done, summary, work_type},
+    board::card::{browse_url, is_done, shown_key, summary, work_type},
     theme::{ActiveRoles, ring},
     ui::{Lozenge, Priority, StatusCategory, WorkType, name, person},
 };
@@ -58,7 +58,7 @@ impl Row {
             .priority
             .iter()
             .map(|(_, name)| format!("{name} priority"));
-        let about = [format!("{} {}", self.key, self.summary)].into_iter();
+        let about = [format!("{} {}", shown_key(&self.key), self.summary)].into_iter();
         let about = about.chain(status).chain(priority);
         let about = about.chain(self.assignee.iter().map(ToString::to_string));
         about.collect::<Vec<_>>().join(", ")
@@ -150,7 +150,7 @@ impl Panel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(muted)
                     .when(row.is_done, |key| key.line_through())
-                    .child(row.key),
+                    .child(shown_key(&row.key)),
             )
             .child(summary)
             .children(priority)
@@ -173,7 +173,7 @@ impl Panel {
         summary: SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let label = format!("{key} {summary}");
+        let label = format!("{} {summary}", shown_key(&key));
         let facts = self.facts(cx);
         let kind = facts.and_then(|(index, names)| Some(work_type(index.by_key(&key)?, names)));
         let icon = kind.unwrap_or(WorkType::Other).icon(cx);

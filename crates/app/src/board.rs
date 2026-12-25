@@ -1,6 +1,7 @@
 //! The open board: its columns and cards, and what there is to say about them.
 
 pub mod card;
+mod create;
 mod drag;
 mod filters;
 mod lanes;
@@ -64,6 +65,7 @@ use crate::{
     ui::{ColumnHeader, Limit, column, count_text, name},
 };
 use card::{Card, CardState, InHand};
+pub use create::NewCard;
 pub use drag::{End, FASTEST, pull};
 pub use moves::Step;
 
@@ -97,6 +99,8 @@ pub enum BoardEvent {
         transition: Option<Transition>,
         place: Option<edits::Place>,
     },
+    /// Someone makes a work item in a column.
+    Create(NewCard),
     /// Something to know about a drop.
     Say(String),
     /// The same, and the card can't stay in the hand.
@@ -154,7 +158,8 @@ impl Column {
     fn new() -> Column {
         Column {
             cards: Vec::new(),
-            list: ListState::new(0, ListAlignment::Top, px(BEYOND_VIEW)),
+            // The last row is "+ Create".
+            list: ListState::new(1, ListAlignment::Top, px(BEYOND_VIEW)),
         }
     }
 
@@ -279,6 +284,8 @@ struct Open {
     expanded: HashSet<u64>,
     /// Until it is drawn for the first time.
     opened: Option<Instant>,
+    /// What someone was typing on it, while another board is open.
+    adding: Option<create::Adding>,
 }
 
 impl Open {
@@ -338,6 +345,7 @@ pub struct BoardArea {
     /// Where the selected card was drawn last.
     selected_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     dragging: drag::Dragging,
+    creating: create::Creating,
     _looking_away: Subscription,
     _reading: Task<()>,
     _ticking: Task<()>,
@@ -409,6 +417,7 @@ impl BoardArea {
             marks: HashMap::new(),
             selected_bounds: Rc::default(),
             dragging: drag::Dragging::default(),
+            creating: create::Creating::default(),
             _looking_away: looking_away,
             _reading: Task::ready(()),
             _ticking: ticking,
@@ -478,8 +487,10 @@ impl BoardArea {
                 selected: None,
                 expanded: HashSet::new(),
                 opened: Some(Instant::now()),
+                adding: None,
             },
         });
+        self.creating.adding = self.open.as_mut().and_then(|open| open.adding.take());
         self.refresh(cx);
     }
 
@@ -496,9 +507,11 @@ impl BoardArea {
         self.save_queries(cx);
         self.menu = None;
         self.let_go();
-        let Some(open) = self.open.take() else {
+        let creating = mem::take(&mut self.creating);
+        let Some(mut open) = self.open.take() else {
             return false;
         };
+        open.adding = creating.adding;
         if self.kept.len() == KEPT {
             self.kept.remove(0);
         }
@@ -594,6 +607,46 @@ impl BoardArea {
         }
         self.changed.extend(key);
         self.refresh(cx);
+    }
+
+    /// Whether a work item is on the board, as a card or in one.
+    pub fn has_card(&self, item: u64) -> bool {
+        let cards = self.open.as_ref().and_then(|open| open.cards.as_ref());
+        cards.is_some_and(|cards| cards.contains(&item))
+    }
+
+    /// Whether the filters of this person are on.
+    pub fn is_filtered(&self) -> bool {
+        self.open.as_ref().is_some_and(Open::is_filtered)
+    }
+
+    /// The name of the column that has a status.
+    pub fn column_of(&self, status: &str) -> Option<SharedString> {
+        let settings = self.open.as_ref()?.settings.as_ref()?;
+        let mut columns = settings.columns.iter();
+        let column = columns.find(|it| it.statuses.iter().any(|it| it == status))?;
+        Some(column.name.clone().into())
+    }
+
+    /// Jira gave a new work item its real id and key, and what someone does with it goes on.
+    pub fn is_real(&mut self, was: u64, id: u64, key: &str, cx: &mut Context<Self>) {
+        for open in self.open.iter_mut().chain(&mut self.kept) {
+            if open.selected == Some(was) {
+                open.selected = Some(id);
+            }
+            if open.expanded.remove(&was) {
+                open.expanded.insert(id);
+            }
+            if let Some(adding) = &mut open.adding {
+                adding.is_real(was, id);
+            }
+        }
+        if let Some(adding) = &mut self.creating.adding {
+            adding.is_real(was, id);
+        }
+        self.dragging.is_real(was, id, key);
+        self.changed.extend([edits::new_key(was), key.to_string()]);
+        self.refresh_soon(cx);
     }
 
     /// The people that work in a space is assigned to, by name.
@@ -766,6 +819,8 @@ impl BoardArea {
             return Ok(());
         };
         self.show_board(&mut open, cx);
+        let spaces = open.board.as_ref().map_or(&[][..], |it| &it.spaces);
+        self.creating.spaces = create::spaces_to_create(store, spaces)?;
         self.open = Some(open);
         Ok(())
     }
@@ -1336,10 +1391,15 @@ impl BoardArea {
             state.clone(),
             cx.processor(move |this, card: usize, _, cx| {
                 let open = this.open.as_ref();
-                let card = open.and_then(|open| open.columns.get(at)?.cards.get(card));
+                let row = card;
+                let card = open.and_then(|open| open.columns.get(at)?.cards.get(row));
                 match card {
-                    Some(card) => this.card(card, None, cx),
-                    None => div().into_any_element(),
+                    Some(card) => div()
+                        .relative()
+                        .child(this.card(card, None, cx))
+                        .children(this.new_between(0, at, row, cx))
+                        .into_any_element(),
+                    None => this.new_row(0, at, None, cx),
                 }
             }),
         );
@@ -1414,7 +1474,9 @@ impl BoardArea {
         // One of a sub-task shows here too, and says whose it is.
         let mark = mark.map(|(of, text)| {
             let subtask = content.subtasks.iter().find(|it| it.id == of);
-            subtask.map_or(text.clone(), |it| format!("{}: {text}", it.key).into())
+            subtask.map_or(text.clone(), |it| {
+                format!("{}: {text}", card::shown_key(&it.key)).into()
+            })
         });
         let card = Card::new(content)
             .state(state)
@@ -1484,7 +1546,7 @@ impl Render for BoardArea {
         }
         self.follow_view(window, cx);
         let nothing = self.nothing();
-        let is_filtered = self.open.as_ref().is_some_and(|open| open.is_filtered());
+        let is_filtered = self.is_filtered();
         let has_bar = nothing.is_none() || is_filtered;
         let bar = has_bar.then(|| self.filter_bar(cx)).flatten();
         let has_focus = self.focus.is_focused(window);
@@ -1494,6 +1556,8 @@ impl Render for BoardArea {
             self.revealing = moves::TRIES;
         }
         self.had_focus = has_focus;
+        self.creating.by_key =
+            self.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
         let has_cards = nothing.is_none();
         // With what the last frame drew, so before the columns are drawn again.
         let drag_layer = self.drag_layer(window, cx);

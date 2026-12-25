@@ -35,7 +35,10 @@ use super::{
     status, status_change, why,
 };
 use crate::{
-    board::{BoardArea, card::browse_url},
+    board::{
+        BoardArea,
+        card::{browse_url, shown_key},
+    },
     fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, can_edit, value_of},
     shell::Shell,
     theme::ActiveRoles,
@@ -554,7 +557,7 @@ fn quoted(names: &[String]) -> String {
 impl Render for MoveForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.roles().text_muted;
-        let about = format!("{} {}", self.key, self.summary);
+        let about = format!("{} {}", shown_key(&self.key), self.summary);
         let highest = window.viewport_size().height * 0.55;
         let shell = self.shell.upgrade();
         let url = shell.map(|shell| {

@@ -923,3 +923,36 @@ fn ranked_by_jiras_answer(cx: &mut TestAppContext) {
     release(&mut app, to);
     assert_eq!(cards(&mut app)[TO_DO], [3, 1, 2]);
 }
+
+/// Every status of its form takes it, and a drag goes on when Jira gives it its key.
+#[gpui_kit::test]
+fn drag_a_new_one(cx: &mut TestAppContext) {
+    use crate::create::tests::{is_made, know, make, story};
+    let mut app = six(cx);
+    store(&mut app, |store| know(store, "1", story()));
+    let id = make(&mut app, "Paint the shed");
+    let label = "New Paint the shed";
+    let to = column(&mut app, DONE);
+    let take = |app: &mut TestApp, label: &str| {
+        let at = app.window(|window, _| window.find_by_label(label).bounds().center());
+        app.window(|window, cx| {
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_move(at + point(px(4.), px(0.)), Some(MouseButton::Left), cx);
+        });
+        app.settle();
+    };
+    take(&mut app, label);
+    hold_at(&mut app, to);
+    assert!(parts(&mut app).is_empty());
+    release(&mut app, to);
+    assert_eq!(cards(&mut app)[DONE], [id]);
+    // Until the picture of it landed.
+    app.wait(Duration::from_secs(1));
+    let to = column(&mut app, DOING);
+    take(&mut app, label);
+    let real = item(9, TO_DO, json!({"status": status(TO_DO).json}));
+    is_made(&mut app, id, real);
+    release(&mut app, to);
+    assert_eq!(cards(&mut app)[DOING].last(), Some(&9));
+}

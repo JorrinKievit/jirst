@@ -249,7 +249,7 @@ pub enum Change {
 }
 
 /// One of several changes that are saved together.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub item: u64,
     pub change: Change,
@@ -371,7 +371,8 @@ impl Person {
         })
     }
 
-    fn json(&self) -> Value {
+    /// As Jira gives it.
+    pub fn json(&self) -> Value {
         json!({"accountId": self.id, "displayName": self.name})
     }
 }

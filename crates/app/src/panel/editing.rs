@@ -14,7 +14,7 @@ use gpui_kit::{
 use jirst_core::{
     api::ApiError,
     ask::{FieldKind, FormField},
-    edits::Change,
+    edits::{Change, is_new},
     forms::Purpose,
     model::WorkItem,
     store::Store,
@@ -151,11 +151,24 @@ impl Panel {
     /// The newest form that is here for this work item.
     pub(super) fn form_of(&self, store: &Store, item: &WorkItem) -> Option<Form> {
         let about = FormOf::of(item)?;
-        let stored = store.form(&about.space, &about.work_type, Purpose::Edit);
-        let stored = stored.ok().flatten().map(|form| Form {
+        // Until Jira has it, someone changes what it is made with.
+        let purpose = match is_new(item.id) {
+            true => Purpose::Create,
+            false => Purpose::Edit,
+        };
+        let stored = store.form(&about.space, &about.work_type, purpose);
+        let mut stored = stored.ok().flatten();
+        if let Some(form) = stored.as_mut().filter(|_| is_new(item.id)) {
+            // Those open in the browser, and it has no page yet.
+            form.fields.retain(|field| field.kind != FieldKind::Unknown);
+        }
+        let stored = stored.map(|form| Form {
             fields: form.fields.into(),
             at: form.at,
         });
+        if is_new(item.id) {
+            return stored;
+        }
         let heard = self.forms.get(&(about.space, about.work_type)).cloned();
         [stored, heard].into_iter().flatten().max_by_key(|it| it.at)
     }
@@ -165,7 +178,7 @@ impl Panel {
         let Some(open) = &mut self.open else { return };
         let Some(content) = &open.content else { return };
         let is_fresh = |at: DateTime<Utc>| (Utc::now() - at).abs() < KEEP;
-        if open.fields.has_asked || content.form_at.is_some_and(is_fresh) {
+        if open.fields.has_asked || is_new(open.view.id) || content.form_at.is_some_and(is_fresh) {
             return;
         }
         let Some(about) = FormOf::of(&content.item) else {
@@ -194,7 +207,8 @@ impl Panel {
         let Some((board, _)) = content.estimate.clone() else {
             return;
         };
-        if !content.lacks_estimate || open.fields.asking_estimate.is_some() {
+        if !content.lacks_estimate || is_new(open.view.id) || open.fields.asking_estimate.is_some()
+        {
             return;
         }
         let (id, questions) = (open.view.id, self.questions.clone());

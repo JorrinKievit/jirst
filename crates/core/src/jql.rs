@@ -6,6 +6,7 @@
 mod bind;
 mod dates;
 mod eval;
+mod fill;
 pub(crate) mod parse;
 pub(crate) mod pieces;
 mod write;
@@ -14,6 +15,7 @@ pub(crate) use bind::{Entry, Kind, category, flat, text};
 pub use bind::{Names, NotLocal, WorkType};
 pub use eval::Bound;
 pub(crate) use eval::split_key;
+pub use fill::fill_in;
 pub use parse::parse;
 pub use pieces::{Piece, PieceKind, pieces};
 pub use write::{quote, write};

@@ -4,6 +4,7 @@
 mod assets;
 mod board;
 mod charts;
+mod create;
 mod edit;
 mod editor;
 mod fields;
@@ -597,6 +598,7 @@ fn main() {
             jql_editor::init(cx);
             edit::comment::init(cx);
             fields::init(cx);
+            create::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -652,6 +654,7 @@ fn show_gallery() {
             jql_editor::init(cx);
             edit::comment::init(cx);
             fields::init(cx);
+            create::init(cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
                 ..WindowOptions::default()

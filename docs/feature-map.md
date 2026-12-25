@@ -61,7 +61,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F027 | Days in column | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/customize-cards/) |
 | F028 | Flag a work item | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/flag-an-issue/) |
 | F029 | Move several cards at once | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/change-the-status-of-multiple-issues/) |
-| F030 | Create a card on the board | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-edit-and-delete-work-items-on-the-board/) |
+| F030 | Create a card on the board | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-edit-and-delete-work-items-on-the-board/) |
 | F031 | Stand-up mode | 3 | Local | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/run-a-standup-meeting-in-jira/) |
 | F032 | Create a board from a filter | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-board-based-on-filters/) |
 | F126 | Search on the board | 1 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/show-or-hide-issues-on-your-board/) |
@@ -82,7 +82,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F037 | Comments in service spaces | 2 | API | todo |  |
 | F038 | Comments and mentions | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F039 | View images and attachments | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |
-| F040 | Create a work item or sub-task | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-work-item-and-a-subtask/) |
+| F040 | Create a work item or sub-task | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-work-item-and-a-subtask/) |
 | F041 | Edit summary and description | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/update-a-work-items-details/) |
 | F042 | Edit all other fields | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/update-a-work-items-details/) |
 | F043 | Upload and delete attachments | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/add-an-attachment-to-an-issue/) |

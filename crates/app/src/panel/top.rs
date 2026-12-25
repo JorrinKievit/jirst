@@ -14,9 +14,15 @@ use gpui_kit::{
     prelude::*,
     px,
 };
+use jirst_core::edits::is_new;
 
 use super::{Content, Panel, PanelEvent, below, parent};
-use crate::{board::card::work_type_of, shell::Shell, theme::ActiveRoles, ui::WorkType};
+use crate::{
+    board::card::{shown_key, work_type_of},
+    shell::Shell,
+    theme::ActiveRoles,
+    ui::WorkType,
+};
 
 pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> impl IntoElement + use<> {
     let muted = cx.roles().text_muted;
@@ -42,7 +48,7 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> impl IntoElement
         icon.aria_label(name.unwrap_or(kind.name()).to_string())
             .child(kind.icon(cx))
     });
-    let key = panel.open.as_ref().map(|open| open.key.clone());
+    let key = panel.open.as_ref().map(|open| shown_key(&open.key));
     let key = div()
         .id("key")
         .flex_shrink_0()
@@ -53,11 +59,12 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> impl IntoElement
         true => (IconName::Minimize2, "Show next to the board"),
         false => (IconName::Maximize2, "Full width"),
     };
+    let is_there = !panel.item().is_some_and(is_new);
     let tools = content.is_some().then(|| {
         h_flex()
             .flex_shrink_0()
             .children(content.and_then(|content| lock(panel, content, cx)))
-            .child(
+            .children(is_there.then(|| {
                 // Its "Copied" belongs to this work item.
                 div().id(("link-of", panel.item().unwrap_or(0))).child(
                     Clipboard::new("copy-link")
@@ -65,17 +72,17 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> impl IntoElement
                         .value(panel.url())
                         .tooltip("Copy link")
                         .accessibility_label("Copy link"),
-                ),
-            )
-            .child(
+                )
+            }))
+            .children(is_there.then(|| {
                 Button::new("open-item-in-browser")
                     .ghost()
                     .small()
                     .icon(IconName::ExternalLink)
                     .tooltip("Open in browser")
                     .accessibility_label("Open in browser")
-                    .on_click(cx.listener(|this, _, _, cx| cx.open_url(&this.url()))),
-            )
+                    .on_click(cx.listener(|this, _, _, cx| cx.open_url(&this.url())))
+            }))
             .child({
                 let (at, place) = (panel.menu_at.clone(), panel.menu_at.clone());
                 let button = Button::new("item-menu")

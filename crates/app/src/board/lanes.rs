@@ -53,7 +53,7 @@ pub struct Lanes {
 
 /// About as high as these rows are, for the ones that aren't drawn.
 pub(super) const TITLE: f32 = 36.;
-const AROUND_CARDS: f32 = 16.;
+const AROUND_CARDS: f32 = 16. + super::create::ROW;
 
 /// What a collapsed lane is remembered by. Two kinds of lanes can have the same ids.
 pub(super) fn key(by: Swimlanes, id: &str) -> String {
@@ -425,11 +425,11 @@ impl BoardArea {
             }));
         let link = item.map(|item| {
             let link = Link::new("link")
-                .href(card::browse_url(&self.site, &item.key))
+                .when_some(card::link_to(&self.site, &item.key), |it, url| it.href(url))
                 .text_xs()
                 .text_color(muted)
                 .text_decoration_0()
-                .child(SharedString::from(item.key.to_string()));
+                .child(card::shown_key(&item.key));
             let link = div().id("key").flex_shrink_0().child(link);
             link.test_support()
         });
@@ -481,9 +481,13 @@ impl BoardArea {
                 return self.opens_column(cell, at, cx).into_any_element();
             }
             let (shown, above, below) = in_view(cards.iter().map(height), &view);
-            let cards = cards[shown].iter().map(|card| {
+            let first = shown.start;
+            let cards = cards[shown].iter().enumerate().map(|(nth, card)| {
                 let (id, heights) = (card.id, heights.clone());
-                let card = div().relative().child(self.card(card, lane.item, cx));
+                let card = div()
+                    .relative()
+                    .child(self.card(card, lane.item, cx))
+                    .children(self.new_between(number, at, first + nth, cx));
                 card.on_prepaint(move |bounds, window, _| {
                     let height = f32::from(bounds.size.height);
                     let before = heights.borrow_mut().insert(id, height);
@@ -502,10 +506,16 @@ impl BoardArea {
                 .child(div().h(px(above)))
                 .children(cards)
                 .child(div().h(px(below)));
-            cell.child(cards).test_support().into_any_element()
+            let group = SharedString::from(format!("cell-{number}-{at}"));
+            let new = self.new_row(number, at, Some(group.clone()), cx);
+            let new = div().px_0p5().child(new);
+            let cell = cell.group(group).child(cards).child(new);
+            cell.test_support().into_any_element()
         });
         let cells: Vec<_> = cells.collect();
         let row = h_flex().w_full().items_stretch().gap_2().pb_2();
+        // Or the buttons in one lane would be those of another.
+        let row = row.id(("lane-cells", number));
         row.children(cells).into_any_element()
     }
 }

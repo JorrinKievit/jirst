@@ -1608,7 +1608,7 @@ fn thousands_of_cards_in_lanes(cx: &mut TestAppContext) {
     let check = |app: &mut TestApp| {
         app.window(|_, _| {});
         let count = drawn(app).len();
-        assert!((9..=90).contains(&count), "{count}");
+        assert!((8..=90).contains(&count), "{count}");
         // Nothing but cards from the top of the columns to the bottom.
         span(app)
     };
@@ -1630,8 +1630,8 @@ fn thousands_of_cards_in_lanes(cx: &mut TestAppContext) {
         offset_in_item: px(0.),
     });
     let (top, bottom) = check(&mut app);
-    // The title of the next lane can be below the last card.
-    assert!(top < px(250.) && bottom > px(690.), "{top} {bottom}");
+    // "+ Create" and the title of the next lane can be below the last card.
+    assert!(top < px(250.) && bottom > px(650.), "{top} {bottom}");
     // Collapsing the lane at the top while far down in it.
     list.scroll_to(ListOffset {
         item_ix: 1,

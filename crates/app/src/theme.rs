@@ -220,7 +220,12 @@ pub fn left_behind<E: Styled>(element: E) -> E {
 
 /// Around what is only a copy or on its way out. 1 shows it as it is, 0 not at all.
 pub fn faded(strength: f32) -> Div {
-    div().opacity(strength)
+    fade(div(), strength)
+}
+
+/// The same for what is there already, while it comes in.
+pub fn fade<T: Styled>(it: T, strength: f32) -> T {
+    it.opacity(strength)
 }
 
 /// Behind the text of an input, as GPUI Kit draws it. See-through in dark.

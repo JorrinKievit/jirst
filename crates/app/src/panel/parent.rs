@@ -11,7 +11,7 @@ use gpui_kit::{
 
 use super::{Panel, related::pressable};
 use crate::{
-    board::card::{summary, work_type, work_type_of},
+    board::card::{shown_key, summary, work_type, work_type_of},
     ui::WorkType,
 };
 
@@ -30,7 +30,7 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> Option<AnyElemen
             (kind, title.to_string().into())
         }
     };
-    let label = SharedString::from(format!("Parent {key} {title}"));
+    let label = SharedString::from(format!("Parent {} {title}", shown_key(&key)));
     let hint = title.clone();
     let line = pressable("parent", cx)
         .aria_label(label)
@@ -41,7 +41,7 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> Option<AnyElemen
         .gap_1p5()
         .font_weight(FontWeight::SEMIBOLD)
         .child(kind.icon(cx).flex_shrink_0())
-        .child(div().min_w_0().truncate().child(key.clone()))
+        .child(div().min_w_0().truncate().child(shown_key(&key)))
         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
         .on_click(cx.listener(move |this, _, _, cx| this.open_by_key(&key, cx)))
         .a11y_disabled(false);

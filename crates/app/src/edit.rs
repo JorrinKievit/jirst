@@ -34,7 +34,7 @@ use gpui_kit::{
 use jirst_core::{
     api::ApiError,
     ask::Questions,
-    edits::{Change, Edit, EditState, Person, Place, StatusRef, Transition},
+    edits::{self, Change, Edit, EditState, Person, Place, StatusRef, Transition},
     model::WorkItem,
     session::Session,
     sync::Command,
@@ -42,7 +42,11 @@ use jirst_core::{
 use serde_json::Value;
 
 use crate::{
-    board::card::browse_url, palette::Palette, shell::Shell, shortcuts, theme::ActiveRoles,
+    board::card::{browse_url, shown_key},
+    palette::Palette,
+    shell::Shell,
+    shortcuts,
+    theme::ActiveRoles,
 };
 pub(crate) use assignee::People;
 pub(crate) use status::Moves;
@@ -54,6 +58,9 @@ const LIST: Pixels = px(300.);
 pub struct Editing {
     /// `None` without sync. Then nothing can be asked.
     pub questions: Option<Arc<dyn Questions>>,
+    /// What Jira made of the new work items since the start, by their temporary ids. A menu or a
+    /// message can still have one of those.
+    made: HashMap<u64, (u64, String)>,
     /// As in the local copy.
     edits: Vec<Edit>,
     /// Whether `edits` was read since the start.
@@ -101,6 +108,7 @@ impl Editing {
     pub fn new(questions: Option<Arc<dyn Questions>>) -> Editing {
         Editing {
             questions,
+            made: HashMap::new(),
             edits: Vec::new(),
             is_read: false,
             floating: None,
@@ -168,6 +176,41 @@ impl Shell {
         self.window
     }
 
+    /// The id that a work item has now. A new one gets another when Jira has it.
+    pub(crate) fn id_now(&self, item: u64) -> u64 {
+        self.editing.made.get(&item).map_or(item, |(id, _)| *id)
+    }
+
+    /// The key that goes with [`Shell::id_now`].
+    pub(crate) fn key_now(&self, item: u64) -> String {
+        let made = || Some(self.editing.made.get(&item)?.1.clone());
+        let here = self.item_in_jira(item).map(|it| it.key);
+        here.or_else(made).unwrap_or_default()
+    }
+
+    /// Jira has a new work item now, and gave it an id and a key.
+    pub(crate) fn is_real(&mut self, was: u64, id: u64, key: String, cx: &mut Context<Self>) {
+        self.editing.made.insert(was, (id, key.clone()));
+        self.board_area
+            .update(cx, |area, cx| area.is_real(was, id, &key, cx));
+        self.panel
+            .update(cx, |panel, cx| panel.is_real(was, id, cx));
+        if let Some(palette) = self.palette().cloned() {
+            palette.update(cx, |palette, cx| palette.is_real(was, id, &key, cx));
+        }
+        self.read_edits(cx);
+        let form = self.creating.clone();
+        let act = move |window: &mut Window, cx: &mut App| {
+            if let Some(form) = form {
+                form.update(cx, |form, cx| form.is_real((was, id, &key), window, cx));
+            }
+            // A message can show the key.
+            window.refresh();
+        };
+        self.in_window(act, cx);
+        cx.notify();
+    }
+
     /// Saves a change, shows it and sends it. `false` when it couldn't be saved. Then a message
     /// says why.
     pub fn edit(&mut self, item: u64, change: Change, cx: &mut Context<Self>) -> bool {
@@ -193,6 +236,7 @@ impl Shell {
         comment: Option<Value>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        let item = self.id_now(item);
         let closes = drop::closes(&change);
         let newest = change.clone();
         let saved = match self.copy.store.borrow_mut().as_mut() {
@@ -211,9 +255,11 @@ impl Shell {
 
     /// Shows what changed, and has sync look at the edits. `change` when a dropped card that still
     /// waits for Jira has to know about it.
-    fn edited(&mut self, item: u64, change: Option<&Change>, cx: &mut Context<Self>) {
+    pub(crate) fn edited(&mut self, item: u64, change: Option<&Change>, cx: &mut Context<Self>) {
         self.read_edits(cx);
         let key = self.item(item).map(|item| item.key);
+        // One that was discarded has to go from the board.
+        let key = key.or_else(|| edits::is_new(item).then(|| edits::new_key(item)));
         self.board_area
             .update(cx, |area, cx| area.show_changes(item, key, change, cx));
         self.panel
@@ -280,6 +326,7 @@ impl Shell {
     /// The status that Jira has, as far as we know. Someone else's change can be known before the
     /// work item itself is fetched again.
     fn status_in_jira(&self, item: u64) -> Option<StatusRef> {
+        let item = self.id_now(item);
         let theirs = self.editing.edits.iter().find_map(|edit| {
             let is_it = edit.item == item && matches!(edit.change, Change::Status { .. });
             match &edit.state {
@@ -292,6 +339,7 @@ impl Shell {
 
     /// The moves of a work item that aren't done, the last one first.
     fn waiting_moves(&self, item: u64) -> Vec<Edit> {
+        let item = self.id_now(item);
         let moves = self.editing.edits.iter().rev().filter(|edit| {
             let is_refused = matches!(edit.state, EditState::Refused { .. });
             edit.item == item && !is_refused && matches!(edit.change, Change::Status { .. })
@@ -358,7 +406,7 @@ impl Shell {
 
     fn item_in_jira(&self, id: u64) -> Option<WorkItem> {
         let store = self.copy.store.borrow();
-        store.as_ref()?.work_item_in_jira(id).ok()?
+        store.as_ref()?.work_item_in_jira(self.id_now(id)).ok()?
     }
 
     /// Opens a work item in the panel, and selects it on the board when it is there.
@@ -369,6 +417,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let id = self.id_now(id);
         if self.item_in_jira(id).is_none() {
             let site = &self.session().credentials.site;
             return cx.open_url(&browse_url(site, key));
@@ -492,6 +541,7 @@ impl Shell {
         let shell = cx.weak_entity();
         let needs_you = self.marks().contains_key(&item);
         let (actions, has_shortcuts) = (self.actions(item, cx), self.has_shortcuts);
+        let key = shown_key(&key);
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
             type Act = fn(&mut Shell, u64, &mut Window, &mut Context<Shell>);
             let entry = |name: &'static str, keys: Option<&'static str>, act: Act| {

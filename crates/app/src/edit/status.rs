@@ -15,10 +15,12 @@ use gpui_kit::{
 };
 use jirst_core::{
     api::ApiError,
-    edits::{StatusRef, Transition},
+    edits::{StatusRef, Transition, is_new},
+    forms::Purpose,
     model::WorkItem,
     search::fit,
 };
+use serde_json::Value;
 
 use super::{What, ask, note, why};
 use crate::{
@@ -45,6 +47,19 @@ enum Row {
     /// The status that Jira has. With a waiting edit, it takes that back.
     Now,
     Move(Transition),
+}
+
+/// The moves of a new work item. Jira doesn't say where one can go, so it is any other status.
+fn every_status(all: Vec<StatusRef>, now: &StatusRef) -> Vec<Transition> {
+    let others = all.into_iter().filter(|it| it.id != now.id);
+    let moves = others.map(|to| Transition {
+        id: String::new(),
+        name: to.name.clone(),
+        to,
+        has_form: false,
+        looped: false,
+    });
+    moves.collect()
 }
 
 pub struct Moves {
@@ -202,6 +217,7 @@ impl ListDelegate for Moves {
             return None;
         }
         let title = match at {
+            0 if self.in_jira.id != self.shown.id && is_new(self.item) => "Before your change",
             0 if self.in_jira.id != self.shown.id => "In Jira now",
             0 => "Current status",
             1 => "Move to",
@@ -339,7 +355,43 @@ impl Shell {
             return None;
         }
         let store = self.copy.store.borrow();
-        store.as_ref()?.transitions(item).ok()?
+        let store = store.as_ref()?;
+        let item = self.id_now(item);
+        if !is_new(item) {
+            return store.transitions(item).ok()?;
+        }
+        let new = store.new_item(item).ok()??;
+        let id = |value: &Value| value["id"].as_str().map(String::from);
+        let (space, work_type) = (id(&new.space)?, id(&new.work_type)?);
+        let form = store.form(&space, &work_type, Purpose::Create).ok()??;
+        let all = every_status(form.statuses, &self.status_in_jira(item)?);
+        (!all.is_empty()).then_some(all)
+    }
+
+    /// Asks Jira for the moves of a work item, or of one that it doesn't have yet.
+    pub(super) fn ask_transitions(
+        &self,
+        item: u64,
+        cx: &App,
+    ) -> Task<Result<Vec<Transition>, ApiError>> {
+        let item = self.id_now(item);
+        let questions = self.editing.questions.clone();
+        let new = self.item_in_jira(item).filter(|_| is_new(item));
+        let Some(now) = new.as_ref().and_then(status_of) else {
+            return ask(questions, move |jira| jira.transitions(item), cx);
+        };
+        let fields = new.map(|it| it.fields).unwrap_or_default();
+        let id = |field: &str| fields[field]["id"].as_str().unwrap_or_default().to_string();
+        let (space, work_type) = (id("project"), id("issuetype"));
+        ask(
+            questions,
+            move |jira| {
+                let mut all = jira.statuses(&space)?.into_iter();
+                let all = all.find(|(it, _)| *it.id == *work_type);
+                Ok(every_status(all.map(|it| it.1).unwrap_or_default(), &now))
+            },
+            cx,
+        )
     }
 
     /// Opens the menu with the moves of a work item.
@@ -375,11 +427,7 @@ impl Shell {
             list
         });
         if !is_known {
-            let asking = ask(
-                self.editing.questions.clone(),
-                move |jira| jira.transitions(item),
-                cx,
-            );
+            let asking = self.ask_transitions(item, cx);
             let (shell, asked) = (cx.weak_entity(), list.downgrade());
             let asking = cx.spawn_in(window, async move |_, cx| {
                 let answer = asking.await;

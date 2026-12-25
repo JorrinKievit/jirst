@@ -4,7 +4,11 @@
 use gpui_kit::{
     Action, ClipboardItem, Context, Window, assets::IconName, component::notification::Notification,
 };
-use jirst_core::{edits::Person, forms::May, model::WorkItem};
+use jirst_core::{
+    edits::{Person, is_new},
+    forms::May,
+    model::WorkItem,
+};
 
 use crate::{
     board::{End, card::browse_url},
@@ -162,6 +166,8 @@ impl Shell {
         let mut all = entries();
         all.retain(|entry| {
             (entry.shown)(&item, &may)
+                // Jira doesn't have it yet, so it has no key and no page.
+                && !(entry.group == Group::Share && is_new(id))
                 && match entry.name {
                     TO_ME => !is_mine,
                     TO_TOP => area.place_at(id, End::Top).is_some(),

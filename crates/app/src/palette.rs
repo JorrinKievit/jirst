@@ -47,13 +47,14 @@ use jirst_core::{
 use crate::{
     board::{
         BoardArea, board_url,
-        card::{browse_url, summary, work_type},
+        card::{browse_url, shown_key, summary, work_type},
     },
+    create::Start,
     edit::{Moves, People, ask, assignee, note, status, why},
     panel::menu::{self, Entry},
     screens::Screen,
     shell::{Board, LocalCopy, Places, Shell},
-    shortcuts::{self, ShowShortcuts, ToggleSidebar},
+    shortcuts::{self, Create, ShowShortcuts, ToggleSidebar},
     theme::ActiveRoles,
     ui::{Lozenge, StatusCategory, WorkType, name},
 };
@@ -103,6 +104,7 @@ impl Kind {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Act {
+    Create,
     Star,
     Sync,
     Shortcuts,
@@ -111,7 +113,8 @@ enum Act {
 }
 
 impl Act {
-    const ALL: [Act; 5] = [
+    const ALL: [Act; 6] = [
+        Act::Create,
         Act::Star,
         Act::Sync,
         Act::Shortcuts,
@@ -121,6 +124,7 @@ impl Act {
 
     fn icon(self) -> IconName {
         match self {
+            Act::Create => IconName::Plus,
             Act::Star => IconName::Star,
             Act::Sync => IconName::RefreshCw,
             Act::Shortcuts => IconName::Info,
@@ -131,6 +135,7 @@ impl Act {
 
     fn keys(self, is_on: bool) -> Option<&'static str> {
         match self {
+            Act::Create => shortcuts::keys_of(&Create, is_on),
             Act::Shortcuts => shortcuts::keys_of(&ShowShortcuts, is_on),
             Act::Sidebar => shortcuts::keys_of(&ToggleSidebar, is_on),
             _ => None,
@@ -364,6 +369,19 @@ impl Palette {
         self.refresh(cx);
     }
 
+    /// Jira gave a new work item its real id.
+    pub fn is_real(&mut self, was: u64, id: u64, key: &str, cx: &mut Context<Self>) {
+        if self.item.as_ref().is_some_and(|(it, _)| *it == was) {
+            self.item = Some((id, key.into()));
+        }
+        let lines = self.groups.iter_mut().flat_map(|it| &mut it.lines);
+        let rows = lines.map(|line| &mut line.row).chain(&mut self.select);
+        for row in rows.filter(|row| **row == Row::Item(was)) {
+            *row = Row::Item(id);
+        }
+        self.refresh(cx);
+    }
+
     /// Makes the list again. The same row stays selected.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let is_ours = matches!(&self.page, Page::Filter(it) if matches!(it.answer, Answer::NotYet | Answer::Jirst { .. }));
@@ -586,7 +604,7 @@ impl Palette {
             };
             let mut line = plain(Row::Entry(entry.name), entry.name, Some(entry.icon), fit);
             if let Some((_, key)) = &self.item {
-                line.about(key.clone());
+                line.about(shown_key(key));
             }
             if [menu::STATUS, menu::ASSIGN].contains(&entry.name) {
                 line.asks_more();
@@ -599,9 +617,10 @@ impl Palette {
             let can = match act {
                 Act::Star => self.places.current.is_some(),
                 Act::Sync => self.places.can_sync,
-                Act::Shortcuts | Act::Settings | Act::Sidebar => true,
+                Act::Create | Act::Shortcuts | Act::Settings | Act::Sidebar => true,
             };
             let label = match act {
+                Act::Create => "Create work item",
                 Act::Star if self.places.current.as_ref().is_some_and(|it| it.1) => "Unstar board",
                 Act::Star => "Star board",
                 Act::Sync => "Sync now",
@@ -704,7 +723,7 @@ impl Palette {
         });
         let (key, summary) = (SharedString::from(item.key.clone()), summary(item));
         let kind = work_type(item, names);
-        let mut label = format!("{} {key} {summary}", kind.name());
+        let mut label = format!("{} {} {summary}", kind.name(), shown_key(&key));
         if let Some((name, _)) = &status {
             label += &format!(", {name}");
         }
@@ -1095,6 +1114,7 @@ impl Palette {
 
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         self.close_and(window, cx, |shell, window, cx| match act {
+            Act::Create => _ = shell.create(Start::default(), window, cx),
             Act::Star => {
                 if let Some(id) = shell.current_board().map(String::from) {
                     shell.star(&id, cx);

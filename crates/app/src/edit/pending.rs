@@ -30,7 +30,7 @@ use serde_json::Value;
 
 use super::{What, status_change};
 use crate::{
-    board::card::browse_url,
+    board::card::{link_to, shown_key},
     shell::{Shell, Status, ago},
     theme::ActiveRoles,
     ui::{clamped, name},
@@ -49,6 +49,8 @@ pub(super) enum Act {
     Retry(&'static str),
     Discard(&'static str),
     FillIn,
+    /// Of a new work item that Jira refused.
+    Change,
 }
 
 fn who(person: &Option<Person>) -> &str {
@@ -115,7 +117,7 @@ pub(super) fn trouble(edit: &Edit) -> Option<String> {
 
 /// What Jira didn't do.
 fn refused_title(edit: &Edit) -> String {
-    let key = &edit.key;
+    let key = &shown_key(&edit.key);
     match &edit.change {
         Change::Status { to, .. } => format!("{key} didn't move to {}", to.name),
         Change::Action { name, .. } => format!("{key}: {name} didn't go through"),
@@ -209,6 +211,9 @@ pub(super) fn acts(edit: &Edit, now: DateTime<Utc>) -> Vec<Act> {
         EditState::NeedsForm => vec![Act::FillIn, Act::Discard("Discard")],
         // The same answers would give the same reason, so they can be changed.
         EditState::Refused { .. } if has_form => vec![Act::FillIn, Act::Discard("Discard")],
+        EditState::Refused { .. } if matches!(edit.change, Change::Create(_)) => {
+            vec![Act::Change, Act::Discard("Discard")]
+        }
         EditState::Refused { .. } => vec![Act::Retry("Try again"), Act::Discard("Discard")],
     }
 }
@@ -229,6 +234,45 @@ fn summary(edits: &[Edit], now: DateTime<Utc>) -> Option<String> {
         need => text += &format!(", {need} need you"),
     }
     Some(text)
+}
+
+/// What else goes with a new work item, such as "ABC-3 loses its new link. 2 new sub-tasks go
+/// too." `behind` is from [`Store::behind`](jirst_core::store::Store::behind).
+fn lost_with(item: u64, behind: &[Edit]) -> String {
+    let is_new_one = |edit: &&Edit| matches!(edit.change, Change::Create(_));
+    let below: Vec<&Edit> = behind
+        .iter()
+        .filter(is_new_one)
+        .filter(|it| it.item != item)
+        .collect();
+    let is_below = |id: u64| id == item || below.iter().any(|it| it.item == id);
+    let mut lines = Vec::new();
+    for edit in behind.iter().filter(|it| !is_below(it.item)) {
+        let what = match &edit.change {
+            Change::Link { .. } => "its new link",
+            Change::Field { field, .. } if field == "parent" => "its new parent",
+            Change::Rank { .. } => "its new place",
+            _ => "a change",
+        };
+        let line = format!("{} loses {what}.", shown_key(&edit.key));
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    let is_subtask = |edit: &&Edit| match &edit.change {
+        Change::Create(new) => new.work_type["subtask"] == true,
+        _ => false,
+    };
+    let name = match below.iter().all(is_subtask) {
+        true => "sub-task",
+        false => "work item",
+    };
+    match below.len() {
+        0 => {}
+        1 => lines.push(format!("1 new {name} goes too.")),
+        count => lines.push(format!("{count} new {name}s go too.")),
+    }
+    lines.join(" ")
 }
 
 impl Shell {
@@ -287,20 +331,31 @@ impl Shell {
             return;
         };
         let (shell, item, key) = (cx.weak_entity(), edit.item, edit.key.clone());
-        let note = Notification::error(reason.clone())
+        let is_create = matches!(edit.change, Change::Create(_));
+        let (title, reason) = match self.not_in_column(edit, cx) {
+            Some(both) => both,
+            None => (refused_title(edit), reason.clone()),
+        };
+        let gone = edit.clone();
+        let note = Notification::error(reason)
             .id1::<RefusedNote>(("refused", edit.id as u64))
-            .title(refused_title(edit))
+            .title(title)
             .autohide(false)
             .content(move |_, _, cx| {
-                let (shell, key) = (shell.clone(), key.clone());
-                let open = Button::new("open-item")
-                    .small()
-                    .label("Open work item")
-                    .on_click(cx.listener(move |note, _, window, cx| {
+                let (shell, key, gone) = (shell.clone(), key.clone(), gone.clone());
+                let (id, label) = match is_create {
+                    true => ("change-item", "Change"),
+                    false => ("open-item", "Open work item"),
+                };
+                let open = Button::new(id).small().label(label).on_click(cx.listener(
+                    move |note, _, window, cx| {
                         note.dismiss(window, cx);
-                        let _ =
-                            shell.update(cx, |shell, cx| shell.open_edited(item, &key, window, cx));
-                    }));
+                        let _ = shell.update(cx, |shell, cx| match is_create {
+                            true => shell.change_refused(&gone, window, cx),
+                            false => shell.open_edited(item, &key, window, cx),
+                        });
+                    },
+                ));
                 // The kit's own button only shows under the pointer, so no key can get there.
                 let close = Button::new("close-note")
                     .small()
@@ -428,7 +483,7 @@ impl Shell {
         };
         let mut label = format!(
             "{} {}, {}. {state}",
-            edit.key,
+            shown_key(&edit.key),
             edit.summary,
             edit.change.words()
         );
@@ -444,13 +499,14 @@ impl Shell {
                 Act::Retry(text) => ("retry", text),
                 Act::Discard(text) => ("discard", text),
                 Act::FillIn => ("fill-in", "Fill in"),
+                Act::Change => ("change", "Change"),
             };
             // The list of all pending edits can be open too.
             let place = if in_panel { "panel-" } else { "" };
             Button::new(SharedString::from(format!("{place}{key}-{id}")))
                 .small()
                 .label(text)
-                .accessibility_label(format!("{text}: {}", edit.key))
+                .accessibility_label(format!("{text}: {}", shown_key(&edit.key)))
                 .on_click(cx.listener(move |this, _, window, cx| this.act_on(id, act, window, cx)))
         });
         let buttons: Vec<_> = buttons.collect();
@@ -488,11 +544,11 @@ impl Shell {
                     .text_color(muted)
                     .child(
                         Link::new("key")
-                            .href(browse_url(site, &edit.key))
+                            .when_some(link_to(site, &edit.key), |link, url| link.href(url))
                             .flex_shrink_0()
                             .text_color(muted)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(edit.key.clone()),
+                            .child(shown_key(&edit.key)),
                     )
                     .child(
                         div()
@@ -550,6 +606,14 @@ impl Shell {
             Act::FillIn => {
                 self.close_floating(window, cx);
                 self.fill_in(&edit, window, cx);
+            }
+            Act::Change => {
+                self.close_floating(window, cx);
+                self.change_refused(&edit, window, cx);
+            }
+            Act::Discard(_) if matches!(edit.change, Change::Create(_)) => {
+                self.close_floating(window, cx);
+                self.ask_discard_new(edit.item, window, cx);
             }
             Act::Discard(text) => {
                 let is_comment = matches!(
@@ -616,6 +680,105 @@ impl Shell {
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     let _ = shell.update(cx, |shell, cx| act(shell, cx));
+                    true
+                })
+        });
+    }
+
+    /// Where a card is that couldn't go to the column it was made in, or back to its old one: a
+    /// title and a reason. `None` for any other edit.
+    pub(crate) fn not_in_column(
+        &self,
+        edit: &Edit,
+        cx: &Context<Self>,
+    ) -> Option<(String, String)> {
+        let Change::Status { to, transition, .. } = &edit.change else {
+            return None;
+        };
+        let now = self
+            .status_in_jira(edit.item)
+            .filter(|_| transition.is_empty())?;
+        let column = self.board_area.read(cx).column_of(&now.id);
+        let title = format!("{} is in {}", edit.key, column.unwrap_or(now.name.into()));
+        Some((
+            title,
+            format!("Jira doesn't allow a move from there to {}", to.name),
+        ))
+    }
+
+    /// The line in the panel about a work item that Jira doesn't have yet. A refused one says more
+    /// itself.
+    pub(crate) fn not_in_jira_line(&self, item: u64, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let create = self.create_of(item).filter(|it| trouble(it).is_none())?;
+        let text = state_text(create, &self.status, Utc::now());
+        let dot = if text.ends_with('…') { "" } else { "." };
+        let text = format!("Jira doesn't have this yet. {text}{dot}");
+        let can_discard = !acts(create, Utc::now()).is_empty();
+        let discard = Button::new("discard-new-item")
+            .small()
+            .label("Discard")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.ask_discard_new(item, window, cx);
+            }));
+        let line = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .text_sm()
+            .text_color(cx.roles().text_muted)
+            .child(
+                div()
+                    .id("not-in-jira")
+                    .role(Role::Note)
+                    .aria_label(text.clone())
+                    .child(text)
+                    .test_support(),
+            )
+            .when(can_discard, |line| line.child(discard));
+        Some(line.into_any_element())
+    }
+
+    /// The edit that makes this work item.
+    pub(crate) fn create_of(&self, item: u64) -> Option<&Edit> {
+        let mut edits = self.editing.edits.iter();
+        edits.find(|it| it.item == item && matches!(it.change, Change::Create(_)))
+    }
+
+    /// Takes a new work item back, after saying what goes with it.
+    fn ask_discard_new(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.create_of(item).cloned() else {
+            return;
+        };
+        let behind = {
+            let store = self.copy.store.borrow();
+            store.as_ref().and_then(|it| it.behind(item).ok())
+        };
+        let behind = behind.unwrap_or_default();
+        let lost = lost_with(item, &behind);
+        let (shell, summary) = (cx.weak_entity(), edit.summary.clone());
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let (shell, edit, behind) = (shell.clone(), edit.clone(), behind.clone());
+            dialog
+                .bg(cx.roles().menu)
+                .title(format!("Discard '{summary}'?"))
+                .entrance(DialogEntrance::None)
+                .description(match lost.is_empty() {
+                    true => "It's nowhere else.".to_string(),
+                    false => lost.clone(),
+                })
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text("Discard")
+                        .ok_variant(ButtonVariant::Danger),
+                )
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.discard(&edit, cx);
+                        // The others look different now.
+                        for other in &behind {
+                            shell.edited(other.item, None, cx);
+                        }
+                    });
                     true
                 })
         });

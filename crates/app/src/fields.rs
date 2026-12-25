@@ -47,6 +47,7 @@ use jirst_core::{
 use serde_json::{Value, json};
 
 use crate::{
+    board::card::shown_key,
     edit::note,
     editor::{
         About, RichText, RichTextEvent,
@@ -299,7 +300,9 @@ impl FieldPlace {
                 look: look.map_or(Look::Plain, |it| Look::WorkType(*it)),
                 ..Pick::new(
                     id(&value["id"])?,
-                    format!("{key} {summary}").trim_end().to_string(),
+                    format!("{} {summary}", shown_key(key))
+                        .trim_end()
+                        .to_string(),
                     value.clone(),
                 )
             });
@@ -458,7 +461,7 @@ impl FieldPlace {
                             look: look.map_or(Look::Plain, |it| Look::WorkType(*it)),
                             ..Pick::new(
                                 it.id.to_string(),
-                                format!("{} {}", it.key, it.summary),
+                                format!("{} {}", shown_key(&it.key), it.summary),
                                 value,
                             )
                         }
@@ -622,6 +625,12 @@ impl FieldEditor {
         editor.show_day(window, cx);
         if editor.place.in_panel {
             editor.open(window, cx);
+        } else if let Control::Line { input, .. } = &editor.control {
+            // For someone who goes on with what is there.
+            input.update(cx, |input, cx| {
+                let end = input.value().len();
+                input.set_selected_range(end..end, cx);
+            });
         }
         editor
     }
@@ -985,6 +994,12 @@ impl FieldEditor {
     /// Whether someone changed something, right or wrong.
     pub fn is_changed(&self, cx: &App) -> bool {
         !self.is_same(cx)
+    }
+
+    /// Shows why Jira didn't take the value, until someone changes it.
+    pub fn refuse(&mut self, reason: SharedString, cx: &mut Context<Self>) {
+        self.wrong = Some(reason);
+        cx.notify();
     }
 
     /// Whether someone changed nothing.

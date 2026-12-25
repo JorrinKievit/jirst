@@ -43,15 +43,16 @@ use jirst_core::{
 
 use crate::{
     board::{BoardArea, BoardEvent, End, Step, board_url},
+    create::{CreateForm, Start, dock},
     edit::Editing,
     panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST},
     screens::{Screen, Screens},
     settings,
     shortcuts::{
-        self, Assign, AssignToMe, Back, CardMenu, Close, Comment, EditLabels, FirstRow, Forward,
-        LastRow, MoveToBottom, MoveToTop, NextCard, NextColumn, OpenCard, OpenRow, PreviousCard,
-        PreviousColumn, RowDown, RowUp, SIDEBAR, ShowPalette, ShowShortcuts, StarBoard,
-        ToggleSidebar,
+        self, Assign, AssignToMe, Back, CardMenu, Close, Comment, Create, EditLabels, FirstRow,
+        Forward, LastRow, MoveToBottom, MoveToTop, NextCard, NextColumn, OpenCard, OpenRow,
+        PreviousCard, PreviousColumn, RowDown, RowUp, SIDEBAR, ShowPalette, ShowShortcuts,
+        StarBoard, ToggleSidebar,
     },
     theme::{ActiveRoles, Appearance, ring},
     ui::{LONG_NAME, chosen, person, section},
@@ -248,6 +249,8 @@ pub struct Shell {
     pub(crate) sync: Option<SyncHandle>,
     pub(crate) window: AnyWindowHandle,
     pub(crate) editing: Editing,
+    /// A new work item that isn't created yet, in its dialog or in the bar.
+    pub(crate) creating: Option<Entity<CreateForm>>,
     spaces: Vec<Reference>,
     pub(crate) boards: Vec<Board>,
     starred: Vec<String>,
@@ -355,6 +358,7 @@ impl Shell {
                     transition,
                     place,
                 } => this.drop_item(*item, transition.clone(), *place, window, cx),
+                BoardEvent::Create(new) => this.create_on_board(new.clone(), window, cx),
                 BoardEvent::Say(text) => this.say(text.clone(), cx),
                 BoardEvent::LetGo(text) => {
                     cx.stop_active_drag(window);
@@ -386,6 +390,7 @@ impl Shell {
             session,
             window: window.window_handle(),
             editing: Editing::new(questions),
+            creating: None,
             starred,
             shown_recent: recent.clone(),
             recent,
@@ -417,6 +422,7 @@ impl Shell {
         shell.screens.here = shell.last_spot();
         shell.show_screen(window, cx);
         shell.read_edits(cx);
+        shell.restore_create(cx);
         shell
     }
 
@@ -439,8 +445,9 @@ impl Shell {
             && let Some(store) = self.copy.store.borrow_mut().as_mut()
         {
             // There is no window left to say that it failed, or that something else was wrong.
-            let _ = store.add_edit(item, change, Utc::now());
+            let _ = store.add_edit(self.id_now(item), change, Utc::now());
         }
+        self.save_create(cx);
         self.board_area
             .update(cx, |board_area, cx| board_area.save_queries(cx));
     }
@@ -567,6 +574,15 @@ impl Shell {
     fn is_copied(&self, space_id: &str) -> bool {
         let chosen = self.chosen_spaces.as_ref();
         chosen.is_none_or(|chosen| chosen.iter().any(|id| id == space_id))
+    }
+
+    pub(crate) fn copied_spaces(&self) -> impl Iterator<Item = &Reference> {
+        self.spaces.iter().filter(|it| self.is_copied(&it.id))
+    }
+
+    /// Where the open board is.
+    pub(crate) fn space_of_board(&self) -> Option<String> {
+        self.board(self.current_board()?)?.space_id.clone()
     }
 
     pub(crate) fn places(&self) -> Places {
@@ -718,6 +734,7 @@ impl Shell {
 
     /// Shows a work item in the panel. The keyboard stays on the board while that is there.
     pub fn open_item(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let item = self.id_now(item);
         self.panel.update(cx, |panel, cx| panel.open(item, cx));
         if self.panel_covers(window, cx) {
             self.panel.read(cx).focus.clone().focus(window, cx);
@@ -988,10 +1005,9 @@ impl Shell {
             }
             // It has no event of its own when an edit goes on.
             SyncEvent::WorkItemsChanged { .. } => return self.read_edits(cx),
+            SyncEvent::Created { was, id, key } => return self.is_real(was, id, key, cx),
             // Only the board area shows these.
-            SyncEvent::Created { .. }
-            | SyncEvent::HistoryChanged { .. }
-            | SyncEvent::BoardFailed { .. } => return,
+            SyncEvent::HistoryChanged { .. } | SyncEvent::BoardFailed { .. } => return,
             // A tab can depend on the settings.
             SyncEvent::BoardChanged { .. } => {
                 self.read_tabs();
@@ -1335,6 +1351,18 @@ impl Shell {
             .label("Search")
             .tooltip_with_action("Search and commands", &ShowPalette, None)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)));
+        let create = Button::new("create")
+            .primary()
+            .small()
+            .icon(IconName::Plus)
+            .label("Create")
+            .map(|create| match self.has_shortcuts {
+                true => create.tooltip_with_action("Create work item", &Create, None),
+                false => create.tooltip("Create work item"),
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.create(Start::default(), window, cx);
+            }));
         h_flex()
             .flex_shrink_0()
             .h(px(48.))
@@ -1345,6 +1373,7 @@ impl Shell {
             .child(toggle)
             .child(div().flex_1().min_w_0().children(title))
             .child(search)
+            .child(create)
     }
 
     fn main_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1466,8 +1495,13 @@ impl Render for Shell {
             (true, _) => chosen,
             _ => window.viewport_size().width - self.sidebar_width(cx),
         };
-        self.panel
-            .update(cx, |panel, _| panel.fits(panel_width, widest.is_some()));
+        let covered = match self.has_dock(cx) {
+            true => dock::ROOM,
+            false => px(0.),
+        };
+        self.panel.update(cx, |panel, _| {
+            panel.fits(panel_width, widest.is_some(), covered)
+        });
         let panel = resizable_panel()
             .size(chosen)
             .size_range(NARROWEST..most)
@@ -1523,6 +1557,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ShowPalette, window, cx| this.toggle_palette(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &Create, window, cx| {
+                this.create(Start::default(), window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close_top(window, cx)))
             .on_action(cx.listener(|this, _: &Assign, window, cx| {
                 if let Some(item) = this.selected_item(window, cx) {
@@ -1574,6 +1611,7 @@ impl Render for Shell {
             )
             .child(div().flex_1().min_h_0().child(panels))
             .child(self.status_bar(cx))
+            .children(self.dock(cx))
             .children(self.floating(window, cx))
     }
 }
