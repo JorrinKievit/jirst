@@ -948,7 +948,7 @@ impl Shell {
         });
     }
 
-    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel.update(cx, |panel, cx| panel.close(cx));
         let focus = match self.work_table(cx) {
             Some(table) => table.focus_handle(cx),

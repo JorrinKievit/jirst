@@ -412,6 +412,11 @@ impl Names {
         self.field_of_type(crate::development::FIELD_TYPE)
     }
 
+    /// Whether only Jira reads what is in this field, such as the rank.
+    pub fn is_code(&self, id: &str) -> bool {
+        crate::details::LEFT_OUT_TYPES.contains(&type_of(self.field_schema(id)))
+    }
+
     /// The id of the field that flags a work item. Many fields have its type, so it goes by the
     /// English name, whatever the site calls it.
     pub fn flag_field(&self) -> Option<&str> {

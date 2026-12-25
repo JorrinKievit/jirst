@@ -97,7 +97,7 @@ fn selected(app: &mut TestApp) -> Vec<u64> {
 }
 
 /// Selects these cards.
-fn select(app: &mut TestApp, ids: &[u64]) {
+pub(super) fn select(app: &mut TestApp, ids: &[u64]) {
     let area = area(app);
     area.update(app.cx, |area, cx| area.select(None, cx));
     for id in ids {
@@ -106,16 +106,16 @@ fn select(app: &mut TestApp, ids: &[u64]) {
     assert_eq!(selected(app), ids);
 }
 
-fn panel_item(app: &mut TestApp) -> Option<u64> {
+pub(super) fn panel_item(app: &mut TestApp) -> Option<u64> {
     let shell = app.shell();
     app.cx.read(|cx| shell.read(cx).panel.read(cx).item())
 }
 
-fn messages(app: &mut TestApp) -> usize {
+pub(super) fn messages(app: &mut TestApp) -> usize {
     app.window(|window, cx| window.notifications(cx).len())
 }
 
-fn of(edits: &[Edit], id: u64) -> Vec<&Change> {
+pub(super) fn of(edits: &[Edit], id: u64) -> Vec<&Change> {
     let edits = edits.iter().filter(|edit| edit.item == id);
     edits.map(|edit| &edit.change).collect()
 }
@@ -133,7 +133,7 @@ fn let_go(app: &mut TestApp, at: Point<Pixels>) {
     app.wait(Duration::from_secs(1));
 }
 
-fn menu_items(app: &mut TestApp) -> Vec<String> {
+pub(super) fn menu_items(app: &mut TestApp) -> Vec<String> {
     app.window(|window, _| {
         let rows = window.elements().into_iter();
         let rows = rows.filter(|it| it.role() == Some(Role::MenuItem));
@@ -441,6 +441,8 @@ fn escape_asks_before_it_loses_fields(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn everything_from_the_menu(cx: &mut TestAppContext) {
     let mut app = six(cx);
+    // "Archive" and "Delete" wait until Jira said that they are allowed.
+    super::remove::allow(&mut app, jirst_core::forms::May::everything());
     select(&mut app, &[1, 2]);
     press(&mut app, "shift-f10");
     let expected = [
@@ -451,6 +453,9 @@ fn everything_from_the_menu(cx: &mut TestAppContext) {
         "Comment",
         "Add flag",
         "Watch",
+        "Move",
+        "Archive",
+        "Delete",
     ];
     assert_eq!(menu_items(&mut app), expected);
     click_label(&mut app, "Watch");

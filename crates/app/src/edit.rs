@@ -3,13 +3,17 @@
 //! they all do the same.
 
 pub(crate) mod assignee;
+mod clone;
 pub(crate) mod comment;
 mod drop;
+mod fitting;
 mod form;
 mod link;
 pub(crate) mod log_time;
 pub(crate) mod many;
+pub(crate) mod move_item;
 mod pending;
+pub(crate) mod remove;
 pub(crate) mod status;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -306,13 +310,22 @@ impl Shell {
     /// waits for Jira has to know about it.
     pub(crate) fn edited(&mut self, item: u64, change: Option<&Change>, cx: &mut Context<Self>) {
         self.read_edits(cx);
-        let key = self.item(item).map(|item| item.key);
+        // Also of one that waits to be deleted, and has to go from the board.
+        let key = self.item_in_jira(item).map(|item| item.key);
         // One that was discarded has to go from the board.
         let key = key.or_else(|| edits::is_new(item).then(|| edits::new_key(item)));
+        let mut keys: Vec<String> = key.into_iter().collect();
+        let subtasks = self.subtask_keys(&keys);
+        keys.extend(subtasks.iter().cloned());
+        let changes = change.map(|change| (item, change));
         self.board_area
-            .update(cx, |area, cx| area.show_changes(item, key, change, cx));
-        self.panel
-            .update(cx, |panel, cx| panel.show_changes(item, cx));
+            .update(cx, |area, cx| area.show_all_changes(changes, keys, cx));
+        // A sub-task moves, goes and comes back with its parent.
+        let open = self.panel.read(cx).item();
+        let shown = open.filter(|it| self.is_one_of(*it, &subtasks));
+        self.panel.update(cx, |panel, cx| {
+            panel.show_changes(shown.unwrap_or(item), cx);
+        });
         // The other end of a link shows it too.
         if let Some(other) = change.and_then(Change::other_end).map(|it| it.id) {
             let key = self.item(other).map(|item| item.key);
@@ -324,6 +337,22 @@ impl Shell {
         if let Some(sync) = &self.sync {
             sync.send(Command::Send);
         }
+    }
+
+    /// The keys of the sub-tasks of these. They go along when a work item moves, is archived or is
+    /// deleted, and come back with it.
+    fn subtask_keys(&self, keys: &[String]) -> Vec<String> {
+        let store = self.copy.store.borrow();
+        let store = store.as_ref();
+        let of = |key: &String| store.and_then(|it| it.subtask_keys(key).ok());
+        keys.iter().filter_map(of).flatten().collect()
+    }
+
+    /// Whether a work item has one of these keys.
+    fn is_one_of(&self, item: u64, keys: &[String]) -> bool {
+        let store = self.copy.store.borrow();
+        let key = store.as_ref().and_then(|it| it.key_of(item).ok()?);
+        key.is_some_and(|key| keys.contains(&key))
     }
 
     /// Does what a transition does. One with a form asks for that first, and changes nothing
@@ -701,6 +730,8 @@ impl Shell {
     ) {
         let shell = cx.weak_entity();
         let has_shortcuts = self.has_shortcuts;
+        // It only scrolls when the window is too low for all of them.
+        let room = window.viewport_size().height - px(24.);
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
             let entry = |name: &'static str, keys: Option<&'static str>, act: Act| {
                 let shell = shell.clone();
@@ -721,13 +752,14 @@ impl Shell {
                 })
             };
             let pending: Act = Rc::new(|shell, window, cx| shell.show_pending(window, cx));
-            let mut menu =
-                menu.accessibility_label(label)
-                    .min_w(px(200.))
-                    .when(needs_you, |menu| {
-                        menu.item(entry("Show pending edit", None, pending))
-                            .separator()
-                    });
+            let mut menu = menu
+                .accessibility_label(label)
+                .min_w(px(200.))
+                .max_h(room)
+                .when(needs_you, |menu| {
+                    menu.item(entry("Show pending edit", None, pending))
+                        .separator()
+                });
             let mut before = None;
             for (action, act) in actions {
                 let is_next = before

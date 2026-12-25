@@ -113,7 +113,7 @@ pub(crate) fn make(app: &mut TestApp, summary: &str) -> u64 {
 }
 
 /// Chooses a row in the open list of a field.
-fn choose(app: &mut TestApp, list: &str, text: &str) {
+pub(crate) fn choose(app: &mut TestApp, list: &str, text: &str) {
     click_label(app, list);
     type_text(app, text);
     press(app, "enter");

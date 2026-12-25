@@ -231,7 +231,7 @@ Skills: `emil-gestures`, `emil-interaction-details`, `emil-forms-and-inputs`, `e
 
 - [x] **Step 4: Try it on Windows** in BFOA with 40 work items labelled with your block id: drag, a form, edit two fields, flag, move ten to BFOB, delete there. Then with `make_site`: select 1,000 and change the priority, and measure until it shows. Write the debug number here.
 
-  Measured on 2026-12-25 with a debug build on Windows, 10,000 made-up work items, while other builds ran: 1.6 seconds for 100 work items and 7.0 seconds for 1,000, until it showed. This was "Assign to me", because the made-up copy has no edit form to change the priority with. Both save the same way, and nearly all the time goes to saving. B41 measures the release build. Moving ten to BFOB and deleting there comes with B35.
+  Measured on 2026-12-25 with a debug build on Windows, 10,000 made-up work items, while other builds ran: 1.6 seconds for 100 work items and 7.0 seconds for 1,000, until it showed. This was "Assign to me", because the made-up copy has no edit form to change the priority with. Both save the same way, and nearly all the time goes to saving. B41 measures the release build. B35 moved ten from BFIK to BFOB and deleted them there: BFOA had no active sprint with cards.
 
   Different from this plan: "Clear" is a choice of its own in "Edit fields". The flag isn't a field there, because it has its own action. `flag` returns a `Result`.
 

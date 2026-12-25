@@ -14,8 +14,8 @@ use std::{
 
 use chrono::Utc;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, Focusable, IntoElement, Render, Role, SharedString,
-    Window,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role,
+    SharedString, Window,
     base::{ElementExt, TestSupportExt},
     component::{
         Sizable, WindowExt,
@@ -62,7 +62,7 @@ pub fn work_items(count: usize) -> String {
 }
 
 /// A dialog for several work items. `is_changed` says whether closing it loses something.
-fn show_dialog<V: Render>(
+pub(super) fn show_dialog<V: Render>(
     title: impl Into<SharedString>,
     lose: &'static str,
     view: &Entity<V>,
@@ -105,12 +105,27 @@ fn show_dialog<V: Render>(
 }
 
 /// The buttons at the bottom of such a dialog.
-fn buttons(send: Button) -> AnyElement {
+pub(super) fn buttons(send: Button) -> AnyElement {
     let cancel = Button::new("cancel")
         .label("Cancel")
         .on_click(|_, window, cx| window.close_dialog(cx));
     let line = h_flex().justify_end().gap_2().child(cancel);
     line.child(send.primary()).into_any_element()
+}
+
+/// The same for one that asks Jira first: what can't be done now isn't there. The keyboard goes to
+/// "Cancel" when another button goes away.
+pub(super) fn buttons_now(
+    cancel: &FocusHandle,
+    others: impl IntoIterator<Item = Option<AnyElement>>,
+) -> AnyElement {
+    let cancel = Button::new("cancel")
+        .label("Cancel")
+        .track_focus(cancel)
+        .on_click(|_, window, cx| window.close_dialog(cx));
+    let line = h_flex().justify_end().items_center().gap_2().child(cancel);
+    line.children(others.into_iter().flatten())
+        .into_any_element()
 }
 
 /// Where one of them can go, or why Jirst doesn't know.
@@ -121,7 +136,7 @@ pub(super) type ActOnAll = fn(&mut Shell, Vec<u64>, &mut Window, &mut Context<Sh
 
 impl Shell {
     /// Those that are here, as people see them.
-    fn items(&self, ids: &[u64], cx: &App) -> Vec<WorkItem> {
+    pub(super) fn items(&self, ids: &[u64], cx: &App) -> Vec<WorkItem> {
         let index = self.board_area.read(cx).index();
         let item = |id: &u64| {
             // The index knows the key, so each is read once.
@@ -135,7 +150,12 @@ impl Shell {
     }
 
     /// Those that this person may change in this way. A message says how many stay as they are.
-    fn allowed(&self, ids: &[u64], may: fn(&May) -> bool, cx: &mut Context<Self>) -> Vec<WorkItem> {
+    pub(super) fn allowed(
+        &self,
+        ids: &[u64],
+        may: fn(&May) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<WorkItem> {
         let mut all = self.items(ids, cx);
         let count = all.len();
         let mut spaces: HashMap<String, bool> = HashMap::new();
@@ -162,7 +182,11 @@ impl Shell {
     }
 
     /// Saves changes of several work items, all or none, and shows them.
-    fn save_steps(&mut self, mut steps: Vec<Step>, cx: &mut Context<Self>) -> Result<(), String> {
+    pub(super) fn save_steps(
+        &mut self,
+        mut steps: Vec<Step>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         for step in &mut steps {
             step.item = self.id_now(step.item);
         }
@@ -218,11 +242,15 @@ impl Shell {
                 |item| Some(item.key.to_string()),
             )
         });
-        let keys: Vec<String> = keys.collect();
+        let mut keys: Vec<String> = keys.collect();
+        let subtasks = self.subtask_keys(&keys);
+        keys.extend(subtasks.iter().cloned());
         let changes = changes.iter().map(|(item, change)| (*item, change));
         self.board_area
             .update(cx, |area, cx| area.show_all_changes(changes, keys, cx));
-        if let Some(open) = self.panel.read(cx).item().filter(|it| items.contains(it)) {
+        // A sub-task moves, goes and comes back with its parent.
+        let is_theirs = |it: &u64| items.contains(it) || self.is_one_of(*it, &subtasks);
+        if let Some(open) = self.panel.read(cx).item().filter(is_theirs) {
             self.panel
                 .update(cx, |panel, cx| panel.show_changes(open, cx));
         }

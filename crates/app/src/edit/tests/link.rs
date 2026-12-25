@@ -21,18 +21,18 @@ fn blocks() -> Value {
     json!({"id": "1", "name": "Blocks", "inward": "is blocked by", "outward": "blocks"})
 }
 
-fn end(id: u64) -> Value {
+pub(super) fn end(id: u64) -> Value {
     json!({"id": id.to_string(), "key": format!("AB-{id}"), "fields": {"summary": format!("Work item {id}")}})
 }
 
-fn epic(id: u64, fields: Value) -> WorkItem {
+pub(super) fn epic(id: u64, fields: Value) -> WorkItem {
     let mut all = fields;
     all["issuetype"] = json!({"id": "10", "name": "Epic"});
     item(id, TO_DO, all)
 }
 
 /// The board with these, room for a whole panel, and everything known and allowed.
-fn begin(cx: &mut TestAppContext, items: Vec<WorkItem>) -> TestApp<'_> {
+pub(super) fn begin(cx: &mut TestAppContext, items: Vec<WorkItem>) -> TestApp<'_> {
     let mut app = start(cx, settings("10"), items);
     store(&mut app, |store| {
         let kinds = [blocks(), relates()].map(|json| Reference {
@@ -72,7 +72,7 @@ fn show(app: &mut TestApp, id: u64) {
 }
 
 /// The dialogs and lists open a moment later.
-fn wait(app: &mut TestApp) {
+pub(super) fn wait(app: &mut TestApp) {
     app.window(|_, _| {});
     app.wait(std::time::Duration::from_millis(300));
     app.window(|_, _| {});

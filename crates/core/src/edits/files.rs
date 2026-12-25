@@ -231,6 +231,16 @@ pub fn without_waiting(document: &Value) -> Option<Value> {
     change_pictures(&mut document, &mut { name }).then_some(document)
 }
 
+/// The names of the pictures in a text, in the order that [`bring_along`] wants them.
+pub fn picture_names(document: &Value) -> Vec<String> {
+    let mut names = Vec::new();
+    change_pictures(&mut document.clone(), &mut |attrs| {
+        names.push(name_of(attrs));
+        None
+    });
+    names
+}
+
 /// Puts the name of its file in the place of every picture. Tells whether there was one.
 pub(crate) fn pictures_as_names(content: &mut Value) -> bool {
     change_pictures(content, &mut |attrs| Some(Real::Name(name_of(attrs))))

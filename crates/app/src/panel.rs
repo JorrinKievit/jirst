@@ -87,6 +87,7 @@ use crate::{
         levels,
         log_time::tracks_time,
         me,
+        remove::{Closed, closed},
     },
     fields::Help,
     shell::{LocalCopy, Shell, ago},
@@ -178,6 +179,8 @@ struct Content {
     level: i64,
     /// Someone can give it another parent.
     can_move: bool,
+    /// Nothing in it can change now.
+    closed: Option<Closed>,
     /// When Jira said what someone can change, if it did.
     form_at: Option<DateTime<Utc>>,
 }
@@ -287,6 +290,7 @@ pub struct Panel {
     assignee_at: Rc<Cell<Bounds<Pixels>>>,
     /// The same for its "...".
     menu_at: Rc<Cell<Bounds<Pixels>>>,
+    type_at: Rc<Cell<Bounds<Pixels>>>,
     /// And for the buttons that add something, the parent, and the columns of the tables.
     add_at: Rc<Cell<Bounds<Pixels>>>,
     existing_at: Rc<Cell<Bounds<Pixels>>>,
@@ -373,6 +377,7 @@ impl Panel {
             status_at: Rc::default(),
             assignee_at: Rc::default(),
             menu_at: Rc::default(),
+            type_at: Rc::default(),
             add_at: Rc::default(),
             existing_at: Rc::default(),
             parent_at: Rc::default(),
@@ -604,6 +609,8 @@ impl Panel {
             self.fields = Some(store.references(RefKind::Field)?);
         }
         let site = self.fields.as_deref().unwrap_or_default();
+        let closed = closed(&item, &store.edits()?);
+        let is_open = closed.is_none();
         let form = self.form_of(store, &item);
         let place = self.place(&item, None, Help::for_texts(&self.copy), cx);
         let may = place.as_ref().and_then(|it| store.may(&it.space).ok()?);
@@ -614,6 +621,7 @@ impl Panel {
             delete_all_entries: false,
             ..May::everything()
         });
+        let may = if is_open { may } else { May::default() };
         let heard = self.open.as_ref().and_then(|open| open.heard_web.as_ref());
         let web_links = match heard {
             Some(all) => store.web_links_in(id, all)?,
@@ -644,7 +652,10 @@ impl Panel {
             details::pinned_at_first(site, estimate.as_ref().map(|(_, field)| field.as_str()))
         });
         let rules = fields::Rules {
-            form: form.as_ref().map_or(&[], |form| &form.fields),
+            form: match &form {
+                Some(form) if is_open => &form.fields,
+                _ => &[],
+            },
             may: may.clone(),
             estimate: estimate.clone(),
             place: place.as_ref(),
@@ -676,6 +687,7 @@ impl Panel {
             may,
             level,
             can_move,
+            closed,
             item,
         }))
     }
@@ -971,18 +983,24 @@ impl Panel {
             let lozenge = Lozenge::new(name.to_string(), category);
             let label = format!("Status: {name}");
             let choose = Shell::choose_status;
-            self.choice("status", label, &self.status_at, choose, lozenge)
+            match content.closed {
+                Some(_) => h_flex().child(lozenge).into_any_element(),
+                None => self.choice("status", label, &self.status_at, choose, lozenge),
+            }
         });
         let (id, shell) = (open.view.id, self.shell.clone());
         let tab = self.looking().tab;
         let lists = (tab.has_comments(), tab.has_entries() && content.tracks_time);
         let troubles = shell.update(cx, |shell, cx| shell.troubles(id, lists, cx));
         let not_there = shell.update(cx, |shell, cx| shell.not_in_jira_line(id, cx));
+        let closed = shell.update(cx, |shell, cx| shell.closed_line(id, cx));
+        let may_add = content.closed.is_none();
         let head = v_flex()
             .gap_2()
+            .children(closed.ok().flatten())
             .child(self.summary(open, content, cx))
             .children(lozenge)
-            .child(add::render(self, content, cx))
+            .children(may_add.then(|| add::render(self, content, cx)))
             .children(troubles.ok().flatten())
             .children(not_there.ok().flatten());
         let main = v_flex()
@@ -1074,6 +1092,11 @@ pub(crate) fn day_text(date: NaiveDate) -> String {
 pub(crate) fn time_text(at: DateTime<Utc>) -> String {
     let at = at.with_timezone(&Local);
     at.format("%-d %b %Y, %H:%M").to_string()
+}
+
+/// The same for a time as Jira writes it.
+pub(crate) fn moment(value: &Value) -> Option<String> {
+    time_of(value).map(time_text)
 }
 
 /// How long ago, or the date after a week.

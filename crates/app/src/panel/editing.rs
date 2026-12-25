@@ -196,6 +196,10 @@ impl Panel {
         if open.fields.has_asked || is_new(open.view.id) || content.form_at.is_some_and(is_fresh) {
             return;
         }
+        // While it moves, Jira tells about another space or work type than the copy has.
+        if content.closed.is_some() {
+            return;
+        }
         let Some(about) = FormOf::of(&content.item) else {
             return;
         };
@@ -344,6 +348,11 @@ impl Panel {
     pub fn edit_soon(&mut self, field: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
         let Some(content) = &open.content else { return };
+        if let Some(closed) = &content.closed {
+            open.fields.wanted = None;
+            let reason = closed.reason();
+            return self.tell(reason.into(), cx);
+        }
         if content.form_at.is_some() || open.fields.no_form.is_some() {
             open.fields.wanted = None;
             if !self.edit(field, window, cx) {

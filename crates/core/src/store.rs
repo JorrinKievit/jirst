@@ -487,7 +487,7 @@ impl Store {
 
     /// The keys of the sub-tasks of a work item that are here. With a plain `id`, SQLite would
     /// compare as numbers and read every work item instead of the index.
-    pub(crate) fn subtask_keys(&self, key: &str) -> Result<Vec<String>, StoreError> {
+    pub fn subtask_keys(&self, key: &str) -> Result<Vec<String>, StoreError> {
         let sql = format!(
             "SELECT key FROM work_item
              WHERE {PARENT_OF_SUBTASK} = (SELECT +id FROM work_item WHERE key = ?1)"

@@ -311,7 +311,8 @@ impl Panel {
         content: &Content,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let can_write = !self.goes_to_a_customer(content, cx);
+        let is_open = content.closed.is_none();
+        let can_write = is_open && !self.goes_to_a_customer(content, cx);
         let place = (open.shows == Some(Goal::New)).then(|| open.field_at.clone());
         let field = match (&open.new_comment, can_write) {
             (Some(field), true) => field.clone().into_any_element(),
@@ -353,7 +354,8 @@ impl Panel {
         });
         let gone = gone.map(|it| div().pt_2().child(it.clone()).into_any_element());
         let gone: Vec<_> = gone.collect();
-        [field.into_any_element()].into_iter().chain(gone).collect()
+        let field = is_open.then(|| field.into_any_element());
+        field.into_iter().chain(gone).collect()
     }
 
     pub(super) fn comment(
@@ -367,7 +369,7 @@ impl Panel {
         let muted = cx.roles().text_muted;
         let names = self.board_area.read(cx).names();
         let is_service = names.is_some_and(|it| it.is_service_space(&content.item.space_key));
-        let can_write = !self.goes_to_a_customer(content, cx);
+        let can_write = content.closed.is_none() && !self.goes_to_a_customer(content, cx);
         let time = comment.created.map(|at| time(at, now));
         let edited = comment.edited.map(|at| {
             let whole = format!("Edited {}", time_text(at));

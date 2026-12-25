@@ -1130,6 +1130,7 @@ fn text_from_another_work_item() {
         picture(&media_id("9"), "lost.png"),
         picture(&media_id(&source), "a.png"),
     ]);
+    assert_eq!(picture_names(&text), ["a.png", "lost.png", "a.png"]);
     let found = Some((source, "a.png".to_string()));
     let (text, files) = bring_along(&text, &[found.clone(), None, found]);
     assert_eq!(files.len(), 1);

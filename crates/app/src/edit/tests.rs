@@ -1,7 +1,10 @@
+mod clone;
 mod comment;
 mod drag;
 mod link;
 mod many;
+mod move_item;
+mod remove;
 
 use std::{collections::VecDeque, sync::Mutex};
 
@@ -67,6 +70,9 @@ pub(crate) struct Fake {
     pub related: Mutex<Option<Vec<RelatedWork>>>,
     /// The rows that someone had Jirst go on with. The answers are in `changing`.
     pub went_on: Mutex<Vec<i64>>,
+    /// The attachments that the pictures in a text are, for every text. Without them, Jira is
+    /// offline.
+    pub pictures: Mutex<Option<Vec<String>>>,
 }
 
 impl Questions for Fake {
@@ -126,7 +132,8 @@ impl Questions for Fake {
         Ok(self.keys.lock().unwrap().get(key).copied())
     }
     fn pictures(&self, _: u64, _: Option<&str>) -> Answer<Vec<String>> {
-        unreachable!()
+        let all = self.pictures.lock().unwrap().clone();
+        all.ok_or(ApiError::Offline)
     }
     fn threads(&self, _: u64) -> Answer<jirst_core::ask::Threads> {
         Err(ApiError::Offline)

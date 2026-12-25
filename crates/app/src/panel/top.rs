@@ -19,6 +19,7 @@ use jirst_core::edits::is_new;
 use super::{Content, Panel, PanelEvent, below, parent};
 use crate::{
     board::card::{shown_key, work_type_of},
+    edit::move_item::may_move,
     shell::Shell,
     theme::ActiveRoles,
     ui::WorkType,
@@ -44,9 +45,29 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> impl IntoElement
     });
     let kind = kind.map(|kind| {
         let name = content.and_then(|it| it.item.fields["issuetype"]["name"].as_str());
-        let icon = div().id("type").role(Role::Image);
-        icon.aria_label(name.unwrap_or(kind.name()).to_string())
+        let name = name.unwrap_or(kind.name()).to_string();
+        let can_change = content.is_some_and(|it| {
+            it.closed.is_none() && (it.may.edit || may_move(&it.may)) && !is_new(it.item.id)
+        });
+        if !can_change {
+            let icon = div().id("type").role(Role::Image).aria_label(name);
+            return icon.child(kind.icon(cx)).into_any_element();
+        }
+        let place = panel.type_at.clone();
+        let button = Button::new("type")
+            .ghost()
+            .xsmall()
+            .tooltip("Change work type")
+            .accessibility_label(format!("Work type: {name}"))
             .child(kind.icon(cx))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.menu_here(&this.type_at.clone(), Shell::choose_type, window, cx);
+            }));
+        div()
+            .flex_shrink_0()
+            .on_prepaint(move |bounds, _, _| place.set(bounds))
+            .child(button)
+            .into_any_element()
     });
     let key = panel.open.as_ref().map(|open| shown_key(&open.key));
     let key = div()

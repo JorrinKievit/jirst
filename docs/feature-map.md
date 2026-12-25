@@ -94,10 +94,10 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F049 | Log time | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/log-time-on-an-issue/) |
 | F050 | Watch and vote | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F051 | Share by email | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
-| F052 | Clone | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/clone-an-issue/) |
-| F053 | Change work type or move to another space | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/move-multiple-issues/) |
-| F054 | Delete | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/delete-an-issue-with-your-keyboard/) |
-| F055 | Archive | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/archive-an-issue/) |
+| F052 | Clone | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/clone-an-issue/) |
+| F053 | Change work type or move to another space | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/move-multiple-issues/) |
+| F054 | Delete | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/delete-an-issue-with-your-keyboard/) |
+| F055 | Archive | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/archive-an-issue/) |
 | F056 | Edit several at once | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/edit-multiple-issues-at-the-same-time/) |
 | F057 | Estimate | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/estimate-an-issue/) |
 | F058 | Security level | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/view-and-change-a-work-items-security-level/) |

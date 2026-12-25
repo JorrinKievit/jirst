@@ -127,7 +127,7 @@ impl Shell {
     }
 
     /// A work item as the end of a link.
-    fn end_of(&self, item: &WorkItem) -> LinkEnd {
+    pub(super) fn end_of(&self, item: &WorkItem) -> LinkEnd {
         let mut fields = Map::new();
         for field in ["summary", "status", "priority", "issuetype"] {
             if let Some(value) = item.fields.get(field) {

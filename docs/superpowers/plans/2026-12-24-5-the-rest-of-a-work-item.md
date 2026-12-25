@@ -71,6 +71,7 @@ Measured on the test site on 2026-12-24.
 - With `inferStatusDefaults` false, a status that the new workflow doesn't have needs a `targetStatus`, or the whole request gives 400.
 - The target is `<space id>,<work type id>`, with `,<parent id>` for a sub-task. A work item becomes a sub-task that way, and the same without a parent makes it one of its own. `processedAccessibleIssues` holds numbers. An unknown task gives 404.
 - `targetStatus` has each new status with the old ones that become it. Sub-tasks don't need one of their own. A field in `targetMandatoryFields` that the new space doesn't require is ignored without a word, so `raw` and `adf` values are only tested against the fake.
+- A sub-task that moves along and has a status that isn't there gets the first one, without a word. The priority stays, also when the form for creating in the new space doesn't have it.
 - These requests give their reasons as `{"errors": [{"message": "…"}]}`.
 - `PUT /rest/api/3/issue/archive` worked for the site admin, although `mypermissions` says `ARCHIVE_ISSUES` is false. The documentation asks for a Jira admin. An archived work item is gone from search, its `updated` stays the same, and `bulkfetch` still gives it, with `softArchived.isArchived`. JQL can't list archived ones.
 - Archiving takes the sub-tasks along, and so does restoring. A sub-task by itself, one that is archived already and an unknown id all give the same 400. Just after restoring, search doesn't find them yet. `PUT /issue` on an archived one gives 400 about the field.
@@ -428,13 +429,13 @@ Skills: `emil-ui-polish`, `emil-forms-and-inputs`, `emil-touch-and-accessibility
 
 **Interfaces:**
 - Consumes: `add_chain`, `new_id`, `copy_fields`, `bring_along`, `Questions::pictures`, `Move`, `Archive`, `Restore`, `Delete`, `Questions::{statuses, create_form}`, `FieldEditor`.
-- Produces: `Shell::{clone_item, move_item, archive, delete}(&mut self, items: Vec<u64>, window, cx)`, for one or, in plan 6, several work items. Cloning takes one.
+- Produces: `Shell::{move_items, archive, delete}(&mut self, items: Vec<u64>, window, cx)`, for one or several work items, and `Shell::clone_item(&mut self, item: u64, window, cx)`.
 
-**With B32:** `ItemPicker` chooses the parent in "Move". Without it, the parent field of `FieldEditor` does.
+The parent in "Move" is chosen with the parent field of `FieldEditor`, as in every other form. It searches the same way as `ItemPicker`.
 
 Skills: `emil-forms-and-inputs`, `emil-surfaces`, `emil-interrupt-ui`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -454,9 +455,13 @@ Skills: `emil-forms-and-inputs`, `emil-surfaces`, `emil-interrupt-ui`.
 | `archive` | with `ADMINISTER` only, and "Archive in browser" with only `ARCHIVE_ISSUES`; not for a sub-task by itself; the message has "Restore"; an archived one opened by its key shows a banner with "Restore" and can't be changed |
 | `plan_without_archiving` | Jira's refusal shows with its reason, and the work item comes back |
 
-- [ ] **Step 2: Build it. Step 3: Try it on Windows** between BFOA and BFOB: clone with everything, move with a sub-task and another status, convert both ways, archive and restore in BFOA, delete in BFOB. Clone one with two pictures in its description. Count comments, files and links in Jira afterwards.
+- [x] **Step 2: Build it. Step 3: Try it on Windows** between BFOA and BFOB: clone with everything, move with a sub-task and another status, convert both ways, archive and restore in BFOA, delete in BFOB. Clone one with two pictures in its description. Count comments, files and links in Jira afterwards.
 
-- [ ] **Step 4: Commit:** `feat: clone, move, archive and delete`. Set F052 to F055 to `done`.
+  Done on 2026-12-25 on the test site, and counted in Jira: a clone with three files, two pictures in its text, a link, a comment and a sub-task; a move with a sub-task and another status to BFOB and back; both ways of converting; archiving and restoring in BFOA; deleting one with a sub-task in BFOB. Not tried there: a move with a required field that is filled in while another one has a default, because no space of the test site has those.
+
+  Different from this plan: a cloned sub-task or child item that misses a required field is named before you clone, and Jirst doesn't ask for it. "Move" can't say which sub-tasks get another status, so it says what happens to them.
+
+- [x] **Step 4: Commit:** `feat: clone, move, archive and delete`. Set F052 to F055 to `done`.
 
 ---
 

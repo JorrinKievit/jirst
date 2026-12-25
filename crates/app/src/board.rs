@@ -825,6 +825,12 @@ impl BoardArea {
         cards.is_some_and(|cards| cards.contains(&item))
     }
 
+    /// Whether the cards of a board are on the screen.
+    pub fn has_cards(&self) -> bool {
+        let open = self.open.as_ref();
+        open.is_some_and(|open| open.cards.is_some())
+    }
+
     /// Whether the filters of this person are on.
     pub fn is_filtered(&self) -> bool {
         self.open.as_ref().is_some_and(Open::is_filtered)

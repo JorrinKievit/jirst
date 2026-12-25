@@ -37,7 +37,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     api::ApiError,
-    ask::{FieldKind, FormField},
+    ask::{FieldKind, FormField, Questions},
     edits::{
         Change, Edit, EditError, EditState, NewItem, StatusRef, Step, is_new, new_id, new_key,
     },
@@ -45,6 +45,7 @@ use jirst_core::{
     forms::{Form, Purpose},
     model::{RefKind, Reference, WorkItem},
     site::SiteUrl,
+    store::Store,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -189,7 +190,7 @@ pub struct CreateForm {
     _typing: Vec<Subscription>,
 }
 
-fn is_empty(value: &Value) -> bool {
+pub(crate) fn is_empty(value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::Array(all) => all.is_empty(),
@@ -198,7 +199,7 @@ fn is_empty(value: &Value) -> bool {
     }
 }
 
-fn id_of(value: &Value) -> Option<String> {
+pub(crate) fn id_of(value: &Value) -> Option<String> {
     match &value["id"] {
         Value::String(id) => Some(id.clone()),
         Value::Number(id) => Some(id.to_string()),
@@ -207,7 +208,7 @@ fn id_of(value: &Value) -> Option<String> {
 }
 
 /// Whether everything in a value can still be chosen. A level is that of a work type.
-fn fits(kind: &FieldKind, value: &Value) -> bool {
+pub(crate) fn fits(kind: &FieldKind, value: &Value) -> bool {
     if is_empty(value) {
         return true;
     }
@@ -248,10 +249,6 @@ pub(crate) fn first_status(statuses: &[StatusRef]) -> Option<&StatusRef> {
 }
 
 /// The fields of a work item that this form has too, for a linked work item, a child or a clone.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "for a copy of a work item, B35")
-)]
 pub fn copy_fields(from: &WorkItem, form: &Form) -> Map<String, Value> {
     let fields = form.fields.iter().filter(|it| !is_apart(it));
     let fields = fields.filter_map(|field| {
@@ -264,6 +261,28 @@ pub fn copy_fields(from: &WorkItem, form: &Form) -> Map<String, Value> {
         (!is_empty(&value) && fits(&field.kind, &value)).then(|| (field.id.clone(), value))
     });
     fields.collect()
+}
+
+/// The create form of a space and work type, when all of it is here. Both are ids.
+pub(crate) fn form_here(store: &Store, space: &str, work_type: &str) -> Option<Form> {
+    let form = store.form(space, work_type, Purpose::Create).ok()??;
+    (!form.statuses.is_empty()).then_some(form)
+}
+
+/// The same, as Jira gives it now.
+pub(crate) fn form_in_jira(
+    jira: &dyn Questions,
+    space: &str,
+    work_type: &str,
+) -> Result<Form, ApiError> {
+    let fields = jira.create_form(space, work_type)?;
+    let mut statuses = jira.statuses(space)?.into_iter();
+    let statuses = statuses.find(|(it, _)| *it.id == *work_type);
+    Ok(Form {
+        fields,
+        statuses: statuses.map(|it| it.1).unwrap_or_default(),
+        at: Utc::now(),
+    })
 }
 
 /// At most [`SHORT`] characters.
@@ -531,6 +550,31 @@ impl Shell {
         json!({"id": &*kind.id, "name": &*kind.name, "subtask": is_subtask})
     }
 
+    /// Where the fields of a work item are that isn't there yet. Both are ids.
+    pub(crate) fn form_place(&self, space: &str, work_type: &str, cx: &App) -> Option<FieldPlace> {
+        let space = self.spaces().iter().find(|it| it.id == space)?;
+        let about = FormOf {
+            space: space.id.clone(),
+            space_key: space.json["key"].as_str().unwrap_or_default().into(),
+            work_type: work_type.into(),
+        };
+        let known = Known {
+            copy: &self.copy,
+            board_area: &self.board_area,
+            me: self.me(),
+            questions: self.editing.questions.clone(),
+        };
+        Some(FieldPlace {
+            help: Rc::new(Help::read(known, &about, Rc::default(), cx)),
+            is_subtask: about.is_subtask(self.board_area.read(cx)),
+            space: about.space,
+            space_key: about.space_key,
+            item: None,
+            in_panel: false,
+            estimate_of: None,
+        })
+    }
+
     /// The fact that a card isn't on the open board. `None` when it is.
     pub(crate) fn not_on_board(&self, item: u64, cx: &App) -> Option<String> {
         let area = self.board_area.read(cx);
@@ -538,7 +582,7 @@ impl Shell {
             true => "Your filters on this board hide it",
             false => "The filter of this board leaves it out",
         };
-        (!area.has_card(item)).then(|| why.into())
+        (area.has_cards() && !area.has_card(item)).then(|| why.into())
     }
 
     /// What to say about a new work item that isn't in the column where someone made it.
@@ -813,11 +857,8 @@ impl CreateForm {
                 return Some(None);
             };
             let store = shell.copy.store.borrow();
-            let form = store
-                .as_ref()?
-                .form(&space, &kind.id, Purpose::Create)
-                .ok()??;
-            (!form.statuses.is_empty()).then_some(Some((kind, form)))
+            let form = form_here(store.as_ref()?, &space, &kind.id)?;
+            Some(Some((kind, form)))
         });
         if let Some((types, form)) = types.clone().zip(here) {
             return self.show(Found { types, form }, window, cx);
@@ -832,14 +873,7 @@ impl CreateForm {
                 let Some(kind) = choose(&types) else {
                     return Ok(Found { types, form: None });
                 };
-                let fields = jira.create_form(&space, &kind.id)?;
-                let mut statuses = jira.statuses(&space)?.into_iter();
-                let statuses = statuses.find(|(it, _)| it.id == kind.id);
-                let form = Form {
-                    fields,
-                    statuses: statuses.map(|it| it.1).unwrap_or_default(),
-                    at: Utc::now(),
-                };
+                let form = form_in_jira(jira, &space, &kind.id)?;
                 let form = Some((kind, form));
                 Ok(Found { types, form })
             },
@@ -894,28 +928,7 @@ impl CreateForm {
     fn place(&self, cx: &App) -> Option<FieldPlace> {
         let shell = self.shell.upgrade()?;
         let shell = shell.read(cx);
-        let mut spaces = shell.spaces().iter();
-        let space = spaces.find(|it| it.id == self.draft.space)?;
-        let about = FormOf {
-            space: space.id.clone(),
-            space_key: space.json["key"].as_str().unwrap_or_default().into(),
-            work_type: self.draft.work_type.clone(),
-        };
-        let known = Known {
-            copy: &shell.copy,
-            board_area: &shell.board_area,
-            me: shell.me(),
-            questions: shell.editing.questions.clone(),
-        };
-        Some(FieldPlace {
-            help: Rc::new(Help::read(known, &about, Rc::default(), cx)),
-            is_subtask: about.is_subtask(shell.board_area.read(cx)),
-            space: about.space,
-            space_key: about.space_key,
-            item: None,
-            in_panel: false,
-            estimate_of: None,
-        })
+        shell.form_place(&self.draft.space, &self.draft.work_type, cx)
     }
 
     /// The lists of spaces and work types. One that shows the right thing stays, because the
@@ -1431,7 +1444,7 @@ impl Focusable for CreateForm {
     }
 }
 
-fn quoted(names: &[String]) -> String {
+pub(crate) fn quoted(names: &[String]) -> String {
     let names: Vec<_> = names.iter().map(|name| format!("'{name}'")).collect();
     match names.as_slice() {
         [all @ .., last] if !all.is_empty() => format!("{} and {last}", all.join(", ")),

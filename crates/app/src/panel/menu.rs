@@ -12,7 +12,11 @@ use jirst_core::{
 
 use crate::{
     board::{End, card::browse_url},
-    edit::comment::DESCRIPTION,
+    edit::{
+        comment::DESCRIPTION,
+        move_item::may_move,
+        remove::{Closed, is_subtask},
+    },
     shell::Shell,
     shortcuts::{
         Assign, AssignToMe, Comment, EditDescription, EditLabels, LogTime, MoveToBottom, MoveToTop,
@@ -27,6 +31,8 @@ pub enum Group {
     /// Only on this computer.
     Mine,
     Share,
+    /// What happens to the work item as a whole.
+    Whole,
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +62,8 @@ const TO_TOP: &str = "Move to top";
 const TO_BOTTOM: &str = "Move to bottom";
 const REMOVE_COVER: &str = "Remove cover";
 pub const LOG_TIME: &str = "Log time";
+const TO_SUBTASK: &str = "Convert to sub-task";
+const RESTORE: &str = "Restore";
 
 fn is_watched(item: &WorkItem) -> bool {
     item.fields["watches"]["isWatching"] == true
@@ -256,12 +264,89 @@ pub fn entries() -> Vec<Entry> {
             icon: IconName::ExternalLink,
             key: None,
             shown: |_, _| true,
-            run: |shell, item, _, cx| {
-                if let Some(key) = shell.item(item).map(|item| item.key) {
-                    cx.open_url(&browse_url(&shell.session().credentials.site, &key));
-                }
-            },
+            run: Shell::open_in_browser,
             several: None,
+        },
+        Entry {
+            name: "Clone",
+            group: Group::Whole,
+            icon: IconName::CopyPlus,
+            key: None,
+            shown: |_, may| may.create,
+            run: Shell::clone_item,
+            several: None,
+        },
+        Entry {
+            name: "Move",
+            group: Group::Whole,
+            icon: IconName::FolderInput,
+            key: None,
+            shown: |_, may| may_move(may),
+            run: |shell, item, window, cx| shell.move_items(vec![item], window, cx),
+            several: Some(Shell::move_items),
+        },
+        Entry {
+            name: "Move in browser",
+            group: Group::Whole,
+            icon: IconName::FolderInput,
+            key: None,
+            shown: |_, may| may.move_away && !may_move(may),
+            run: |shell, item, _, cx| shell.move_in_browser(item, cx),
+            several: None,
+        },
+        Entry {
+            name: "Convert to work item",
+            group: Group::Whole,
+            icon: IconName::CornerLeftUp,
+            key: None,
+            shown: |item, may| may_move(may) && is_subtask(item),
+            run: Shell::convert,
+            several: None,
+        },
+        Entry {
+            name: TO_SUBTASK,
+            group: Group::Whole,
+            icon: IconName::CornerDownRight,
+            key: None,
+            shown: |item, may| may_move(may) && !is_subtask(item),
+            run: Shell::convert,
+            several: None,
+        },
+        Entry {
+            name: "Archive",
+            group: Group::Whole,
+            icon: IconName::Archive,
+            key: None,
+            shown: |item, may| may.administer && !is_subtask(item),
+            run: |shell, item, window, cx| shell.archive(vec![item], window, cx),
+            several: Some(Shell::archive),
+        },
+        Entry {
+            name: "Archive in browser",
+            group: Group::Whole,
+            icon: IconName::Archive,
+            key: None,
+            shown: |item, may| may.archive && !may.administer && !is_subtask(item),
+            run: Shell::open_in_browser,
+            several: None,
+        },
+        Entry {
+            name: RESTORE,
+            group: Group::Whole,
+            icon: IconName::ArchiveRestore,
+            key: None,
+            shown: |item, may| may.administer && !is_subtask(item),
+            run: |shell, item, _, cx| shell.restore(vec![item], cx),
+            several: None,
+        },
+        Entry {
+            name: "Delete",
+            group: Group::Whole,
+            icon: IconName::Trash,
+            key: None,
+            shown: |_, may| may.delete,
+            run: |shell, item, window, cx| shell.delete(vec![item], window, cx),
+            several: Some(Shell::delete),
         },
     ]
 }
@@ -307,7 +392,12 @@ impl Shell {
         let store = self.copy.store.borrow();
         let space = item.fields["project"]["id"].as_str().unwrap_or_default();
         let may = store.as_ref().and_then(|store| store.may(space).ok()?);
-        may.unwrap_or_else(May::everything)
+        // What goes away waits until Jira said that it can.
+        may.unwrap_or_else(|| May {
+            delete: false,
+            administer: false,
+            ..May::everything()
+        })
     }
 
     fn actions_on(&self, id: u64, mut all: Vec<Entry>, cx: &Context<Self>) -> Vec<Entry> {
@@ -319,22 +409,34 @@ impl Shell {
         let is_mine = assignee.is_some_and(|it| it.id == self.me().id);
         let area = self.board_area.read(cx);
         let has_flags = area.names().is_some_and(|it| it.flag_field().is_some());
+        let closed = self.closed(&item);
+        let is_archived = closed == Some(Closed::Archived);
+        let is_plain = self.level_of(&item) == 0;
         all.retain(|entry| {
             (entry.shown)(&item, &may)
+                && (closed.is_none() || entry.group == Group::Share || entry.name == RESTORE)
                 // Jira doesn't have it yet, so it has no key and no page.
-                && !(entry.group == Group::Share && is_new(id))
+                && !(matches!(entry.group, Group::Share | Group::Whole) && is_new(id))
                 && match entry.name {
                     TO_ME => !is_mine,
                     ADD_FLAG => has_flags && !area.is_flagged(id),
                     REMOVE_FLAG => has_flags && area.is_flagged(id),
                     REMOVE_COVER => self.has_cover(id, cx),
                     LOG_TIME => self.has_time(&item),
+                    RESTORE => is_archived,
+                    TO_SUBTASK => is_plain,
                     TO_TOP => area.place_at(id, End::Top).is_some(),
                     TO_BOTTOM => area.place_at(id, End::Bottom).is_some(),
                     _ => true,
                 }
         });
         all
+    }
+
+    fn open_in_browser(&mut self, item: u64, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.item(item).map(|item| item.key) {
+            cx.open_url(&browse_url(&self.session().credentials.site, &key));
+        }
     }
 
     pub(crate) fn copy_text(&self, text: String, said: String, cx: &mut Context<Self>) {
