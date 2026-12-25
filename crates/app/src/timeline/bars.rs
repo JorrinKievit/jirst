@@ -32,11 +32,12 @@ use super::{
     LINE, OnTop, State, Timeline,
     axis::{Unit, number, parts},
     drag::grip_width,
+    lines::{HALF_DOT, sides},
 };
 use crate::{
     all_work::table::ROW,
     board::card::{shown_key, summary},
-    theme::{ActiveRoles, faded, lifted_shadow, raised_shadow, runs_out, stripes, tint_of},
+    theme::{ActiveRoles, Roles, faded, lifted_shadow, raised_shadow, runs_out, stripes, tint_of},
     ui::{self, Paint, StatusCategory, bar_colour, card_colour},
 };
 
@@ -44,7 +45,7 @@ type Press = Box<dyn Fn(&MouseDownEvent, &mut gpui_kit::Window, &mut App)>;
 
 /// Room above and below a bar.
 const GAP: f32 = 6.;
-const DOT: f32 = 14.;
+const DOT: f32 = 2. * HALF_DOT;
 /// Narrower than this, the edges of a bar can't be pulled.
 const NARROW: f32 = 24.;
 /// About how wide a letter above the bars is.
@@ -72,7 +73,7 @@ pub(super) fn done_of(items: &[u64], index: &Index, names: &Names) -> (usize, us
     (items.iter().filter(is_done).count(), items.len())
 }
 
-fn category(item: &Facts, names: &Names) -> StatusCategory {
+pub(super) fn category(item: &Facts, names: &Names) -> StatusCategory {
     let status = item.first("status");
     StatusCategory::of(status.and_then(|it| names.status_category(&it.id)))
 }
@@ -134,7 +135,7 @@ impl Timeline {
         .collect()
     }
 
-    fn paint(&self, item: &Facts, index: &Index, names: &Names, cx: &App) -> Paint {
+    pub(super) fn paint(&self, item: &Facts, index: &Index, names: &Names, cx: &App) -> Paint {
         match &self.view.colour {
             BarColour::Status => status_paint(category(item, names), cx),
             BarColour::Own => {
@@ -150,7 +151,14 @@ impl Timeline {
     }
 
     /// What a screen reader says about a line.
-    fn words(&self, item: &Facts, span: &Span, index: &Index, names: &Names, cx: &App) -> String {
+    fn words(
+        &self,
+        row: usize,
+        item: &Facts,
+        span: &Span,
+        (index, names): (&Index, &Names),
+        cx: &App,
+    ) -> String {
         let dates = dates(span, self.today(cx));
         let status = item.first("status").map_or("", |it| &*it.name);
         let mut words = vec![shown_key(&item.key).to_string(), summary(item).to_string()];
@@ -163,6 +171,7 @@ impl Timeline {
         if let (done, all @ 1..) = progress(item.id, index, names) {
             words.push(format!("{done} of {all} done"));
         }
+        words.extend(self.link_words(row, cx));
         words.join(", ")
     }
 
@@ -186,9 +195,7 @@ impl Timeline {
                 .left_0()
                 .top(px(at as f32 * row - scrolled))
                 .w_full()
-                .h(ROW)
-                .border_b_1()
-                .border_color(cx.roles().line);
+                .h(ROW);
             match item {
                 Some(item) => self.line(line, at, item, is_muted, cx),
                 None => line.into_any_element(),
@@ -199,19 +206,42 @@ impl Timeline {
             let it = div().absolute().left_0().w_full().h(ROW);
             it.top(px(at as f32 * row - scrolled)).bg(cx.roles().hover)
         });
+        // Where a link in the hand would go.
+        let target = self
+            .join_row(cx)
+            .filter(|(_, item)| self.can_join(*item, cx));
+        let target = target.map(|(at, _)| {
+            let it = div().absolute().left_0().w_full().h(ROW);
+            it.top(px(at as f32 * row - scrolled))
+                .bg(cx.roles().selected)
+        });
+        // Not a border of the rows, which would cover the links that run along it.
+        let below = (first..end).map(|at| {
+            let it = div().absolute().left_0().w_full().h_px();
+            it.top(px((at + 1) as f32 * row - scrolled - 1.))
+                .bg(cx.roles().line)
+        });
         div()
             .relative()
             .size_full()
             .children(chosen)
+            .children(target)
             .children(self.behind(cx))
+            .children(below)
             // Behind the bars, so it never runs through their words.
             .child(self.today_line(cx))
+            .children(self.draw_lines(cx))
             .children(rows)
+            .children(self.draw_joining(cx))
             .into_any_element()
     }
 
     /// The colour of the line that a bar lies on.
-    fn behind_row(&self, row: usize, cx: &App) -> Hsla {
+    pub(super) fn behind_row(&self, row: usize, cx: &App) -> Hsla {
+        let target = self.join_row(cx).filter(|it| self.can_join(it.1, cx));
+        if target.is_some_and(|(at, _)| at == row) {
+            return cx.roles().selected;
+        }
         match self.table.read(cx).chosen_row(cx) == Some(row) {
             true => cx.roles().hover,
             false => cx.roles().page,
@@ -258,7 +288,7 @@ impl Timeline {
         all
     }
 
-    fn units(&self, cx: &App) -> (Unit, Unit) {
+    pub(super) fn units(&self, cx: &App) -> (Unit, Unit) {
         let names = self.area.read(cx).names();
         let start = names.map_or(chrono::Weekday::Mon, |names| names.week_start());
         super::units(self.day_width(), start)
@@ -296,7 +326,7 @@ impl Timeline {
             return line.into_any_element();
         };
         let span = self.span(item).unwrap_or_default();
-        let words = self.words(facts, &span, index, names, cx);
+        let words = self.words(row, facts, &span, (index, names), cx);
         let paint = self.paint(facts, index, names, cx);
         let title = SharedString::from(summary(facts).to_string());
         let person = facts.first("assignee").cloned();
@@ -335,11 +365,13 @@ impl Timeline {
                             .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
                             .on_click(cx.listener(
                                 move |this, click: &gpui_kit::ClickEvent, _, cx| {
-                                    if this.closed_menu {
+                                    // A line runs over it, and that gets the click.
+                                    let at = click.position();
+                                    if this.closed_menu || this.is_on_link(at, cx) {
                                         return;
                                     }
                                     this.table.update(cx, |table, cx| table.choose_row(row, cx));
-                                    this.place(item, click.position().x, cx);
+                                    this.place(item, at.x, cx);
                                 },
                             ))
                     })
@@ -373,6 +405,13 @@ impl Timeline {
                 )
             }
         };
+        let bar = sides(&span, |day| self.x(day));
+        let has_keyboard = is_chosen && self.has_keyboard;
+        let of_links = bar.map(|bar| {
+            let handles = self.handles(row, item, bar, has_keyboard, cx);
+            [handles, self.badge(row, bar, cx)]
+        });
+        let line = line.children(of_links.into_iter().flatten().flatten());
         line.children(self.arrow(row, left, right, first, last, &title, cx))
             .children(self.held_dates(item, left, right, &span, cx))
             .test_support()
@@ -506,9 +545,10 @@ impl Timeline {
             .on_mouse_down(MouseButton::Left, self.on_take(row, item, Grip::Whole, cx))
             // A click on the bar isn't one on the empty line.
             .on_click(|_, _, cx| cx.stop_propagation())
-            .when(self.held.is_none() && !has_menu, |it| {
-                it.tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
-            })
+            .when(
+                self.held.is_none() && self.joining.is_none() && !has_menu,
+                |it| it.tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx)),
+            )
             .when(striped, |it| {
                 let over = div().absolute().inset_0().rounded(radius);
                 it.child(over.bg(stripes(paint.text)))
@@ -746,14 +786,7 @@ impl Timeline {
     fn top_part(&self, it: &OnTop, lane: usize, cx: &mut Context<Self>) -> AnyElement {
         let roles = cx.roles();
         let last = self.x(number(it.last) + 1);
-        let (tint, text) = match it.state {
-            State::Active => (roles.in_progress_tint, roles.in_progress),
-            State::Future => (roles.todo_tint, roles.todo),
-            State::Closed => (roles.done_tint, roles.done),
-            State::Released => (roles.page, roles.done),
-            State::Unreleased => (roles.page, roles.info),
-            State::Overdue => (roles.page, roles.danger),
-        };
+        let (tint, text) = it.state.colours(roles);
         let button = Button::new(SharedString::from(it.id.clone()))
             .ghost()
             .xsmall()
@@ -854,6 +887,18 @@ struct Bar {
 }
 
 impl State {
+    /// Behind its name, and of the name itself.
+    pub(super) fn colours(self, roles: &Roles) -> (Hsla, Hsla) {
+        match self {
+            State::Active => (roles.in_progress_tint, roles.in_progress),
+            State::Future => (roles.todo_tint, roles.todo),
+            State::Closed => (roles.done_tint, roles.done),
+            State::Released => (roles.page, roles.done),
+            State::Unreleased => (roles.page, roles.info),
+            State::Overdue => (roles.page, roles.danger),
+        }
+    }
+
     pub(super) fn words(self) -> &'static str {
         match self {
             State::Active => "Active",

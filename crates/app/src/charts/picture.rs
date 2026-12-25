@@ -12,14 +12,14 @@ const EDGE_ROOM: f32 = 24.;
 /// The title and the room below it.
 const TITLE: f32 = 32.;
 
-fn colour(colour: Hsla) -> String {
+pub(crate) fn colour(colour: Hsla) -> String {
     let it = Rgba::from(colour);
     let [r, g, b] = [it.r, it.g, it.b].map(|part| (part * 255.).round() as u8);
     format!("fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\"", it.a)
 }
 
 /// What the parts of a chart are written to.
-pub(super) struct Svg(String);
+pub(crate) struct Svg(pub String);
 
 impl Svg {
     pub fn rect(
@@ -51,8 +51,12 @@ impl Svg {
             TextAlign::Right => "end",
         };
         // Text from Jira can hold signs that an XML file can't.
-        let text: String = text.chars().filter(|it| !it.is_control()).collect();
-        let text = text.replace('&', "&amp;").replace('<', "&lt;");
+        let is_text = |it: &char| !it.is_control() && !matches!(it, '\u{fffe}' | '\u{ffff}');
+        let text: String = text.chars().filter(is_text).collect();
+        let text = text
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
         let (y, fill) = (y + size * 0.35, colour(fill));
         let _ = write!(
             self.0,

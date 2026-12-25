@@ -1,7 +1,10 @@
 //! What the table does more when its rows have children and groups: the first column with the type,
 //! key and summary, opening and closing, making work items, and dragging.
 
-use std::{collections::HashSet, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use gpui_kit::{
     AnyElement, AnyView, App, Context, CursorStyle, IntoElement, Pixels, Point, Render,
@@ -714,6 +717,34 @@ impl WorkTable {
             lines.push(Line::New(NewAt::End, 0));
         }
         self.show_lines(lines, Some(tree), cx);
+    }
+
+    /// The first row of each work item, and whether there is more below it that doesn't show.
+    pub fn places(&self, cx: &App) -> HashMap<u64, (usize, bool)> {
+        let mut places = HashMap::new();
+        for (row, line) in self.rows(cx).lines.iter().enumerate() {
+            if let Line::Row { .. } = line
+                && let Some(id) = line.item()
+            {
+                let is_closed = line.is_open() == Some(false);
+                places.entry(id).or_insert((row, is_closed));
+            }
+        }
+        places
+    }
+
+    /// How deep a row is, and its name when it isn't a work item. `None` for one to create.
+    pub fn title_at(&self, row: usize, cx: &App) -> Option<(u8, Option<String>)> {
+        let line = self.rows(cx).lines.get(row)?;
+        let Line::Row { row, .. } = line else {
+            return None;
+        };
+        let depth = (line.level() - 1) as u8;
+        Some(match row {
+            Row::Item { .. } => (depth, None),
+            Row::Group { name, count, .. } => (0, Some(format!("{name}, {}", counted(*count)))),
+            Row::Rest { count, .. } => (0, Some(format!("{} without a parent", counted(*count)))),
+        })
     }
 
     /// Opens or closes the row.

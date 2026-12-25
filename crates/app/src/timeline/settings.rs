@@ -23,12 +23,13 @@ use jirst_core::{
     board::CardColour,
     facts::Fact,
     query::Control,
-    timeline::{BarColour, By, DoneParents, TimelineView, Zoom, clear, into_sprint},
+    timeline::{BarColour, By, DoneParents, LinksAs, TimelineView, Zoom, clear, into_sprint},
 };
 
 use super::{
     State, Timeline, TimelineEvent,
     bars::{card_paint, release_mark},
+    lines::sample,
 };
 use crate::{
     fields::DateStyle,
@@ -50,7 +51,34 @@ pub(super) struct Period {
     _typing: [Subscription; 2],
 }
 
-fn zoom_name(zoom: Zoom) -> &'static str {
+/// A field with a date.
+pub(super) fn day_input(day: NaiveDate, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+    let style = DateStyle::of_system();
+    cx.new(|cx| {
+        let input = InputState::new(window, cx).placeholder(style.hint(false));
+        input.default_value(style.write(day))
+    })
+}
+
+/// The first and last day that someone typed, or what is wrong with them.
+pub(super) fn read_days(
+    from: &Entity<InputState>,
+    to: &Entity<InputState>,
+    cx: &App,
+) -> Result<(NaiveDate, NaiveDate), String> {
+    let style = DateStyle::of_system();
+    let day = |input: &Entity<InputState>| style.read(&input.read(cx).value());
+    match (day(from), day(to)) {
+        (Some(first), Some(last)) if first <= last => Ok((first, last)),
+        (Some(_), Some(_)) => Err("The last day is before the first".into()),
+        _ => {
+            let today = style.write(chrono::Utc::now().date_naive());
+            Err(format!("Enter dates like {today}"))
+        }
+    }
+}
+
+pub(super) fn zoom_name(zoom: Zoom) -> &'static str {
     match zoom {
         Zoom::Weeks => "Weeks",
         Zoom::Months => "Months",
@@ -129,6 +157,17 @@ impl Timeline {
             .into_any_element()
     }
 
+    pub(super) fn days_in_view(&self) -> (NaiveDate, NaiveDate) {
+        match self.view.zoom {
+            Zoom::Range(first, last) => (first, last),
+            _ => {
+                let left = self.left.unwrap_or_default();
+                let right = left + f64::from(self.width()) / self.day_width();
+                (super::date(left.ceil() as i64), super::date(right as i64))
+            }
+        }
+    }
+
     /// Opens the two dates of a period, or closes them.
     pub fn ask_period(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
@@ -137,22 +176,8 @@ impl Timeline {
             self.focus.focus(window, cx);
             return;
         }
-        let style = DateStyle::of_system();
-        let (first, last) = match self.view.zoom {
-            Zoom::Range(first, last) => (first, last),
-            _ => {
-                let left = self.left.unwrap_or_default();
-                let right = left + f64::from(self.width()) / self.day_width();
-                (super::date(left.ceil() as i64), super::date(right as i64))
-            }
-        };
-        let field = |day: NaiveDate, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                let input = InputState::new(window, cx).placeholder(style.hint(false));
-                input.default_value(style.write(day))
-            })
-        };
-        let (from, to) = (field(first, window, cx), field(last, window, cx));
+        let (first, last) = self.days_in_view();
+        let (from, to) = (day_input(first, window, cx), day_input(last, window, cx));
         let typing = [&from, &to].map(|input| {
             cx.subscribe_in(input, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -172,19 +197,10 @@ impl Timeline {
         let Some(period) = &mut self.period else {
             return;
         };
-        let style = DateStyle::of_system();
-        let day = |input: &Entity<InputState>| style.read(&input.read(cx).value());
-        let zoom = match (day(&period.from), day(&period.to)) {
-            (Some(first), Some(last)) if first <= last => Zoom::Range(first, last),
-            (Some(_), Some(_)) => {
-                period.wrong = Some("The last day is before the first".into());
-                return cx.notify();
-            }
-            _ => {
-                let today = style.write(self.today(cx));
-                if let Some(period) = &mut self.period {
-                    period.wrong = Some(format!("Enter dates like {today}"));
-                }
+        let zoom = match read_days(&period.from, &period.to, cx) {
+            Ok((first, last)) => Zoom::Range(first, last),
+            Err(why) => {
+                period.wrong = Some(why);
                 return cx.notify();
             }
         };
@@ -248,7 +264,7 @@ impl Timeline {
     /// What everything on the timeline means. The colours of a field are chosen here.
     fn legend(&self, this: &WeakEntity<Self>, cx: &App) -> AnyElement {
         let roles = cx.roles();
-        let line = |sample: AnyElement, text: SharedString| {
+        let row = |sample: AnyElement, text: SharedString| {
             h_flex()
                 .id(text.clone())
                 .role(Role::ListItem)
@@ -284,26 +300,26 @@ impl Timeline {
                         edge: text,
                         text,
                     };
-                    lines.push(line(bar(paint).into_any_element(), name.into()));
+                    lines.push(row(bar(paint).into_any_element(), name.into()));
                 }
             }
             BarColour::Own => {
                 let sample = bar(bar_colour("purple", cx)).into_any_element();
-                lines.push(line(sample, "The colour of its epic".into()));
+                lines.push(row(sample, "The colour of its epic".into()));
             }
             BarColour::Field(..) => {
                 for (value, colour) in &self.values {
                     let sample = self.colour_choice(this, value.id.to_string(), *colour, cx);
-                    lines.push(line(sample, value.name.to_string().into()));
+                    lines.push(row(sample, value.name.to_string().into()));
                 }
                 let none = bar(card_paint(CardColour::Grey, cx)).into_any_element();
-                lines.push(line(none, "Nothing filled in".into()));
+                lines.push(row(none, "Nothing filled in".into()));
             }
         }
         let paint = bar_colour("purple", cx);
         let over = div().absolute().inset_0().rounded(cx.theme().radius);
         let striped = bar(paint).child(over.bg(stripes(paint.text)));
-        lines.push(line(
+        lines.push(row(
             striped.into_any_element(),
             "The dates come from its child items".into(),
         ));
@@ -311,21 +327,26 @@ impl Timeline {
         let open = bar(paint)
             .border_r_0()
             .child(fade.w_4().bg(runs_out(roles.menu, false)));
-        lines.push(line(
+        lines.push(row(
             open.into_any_element(),
             "A child item has no date at this side".into(),
         ));
         let dot = div().size_3().rounded_full().bg(paint.fill);
         let dot = dot.border_2().border_color(paint.edge);
-        lines.push(line(dot.into_any_element(), "Only one date".into()));
+        lines.push(row(dot.into_any_element(), "Only one date".into()));
         let today = div().w(px(2.)).h_4().bg(roles.accent_text);
-        lines.push(line(today.into_any_element(), "Today".into()));
+        lines.push(row(today.into_any_element(), "Today".into()));
+        if self.view.links == LinksAs::Lines && self.has_link_types(cx) {
+            for (late, has_arrow, name) in self.meanings() {
+                lines.push(row(sample(late, has_arrow, cx), name.into()));
+            }
+        }
         for (name, state) in [
             ("A release that is out", State::Released),
             ("A release to come", State::Unreleased),
             ("A release that is late", State::Overdue),
         ] {
-            lines.push(line(release_mark(state, cx), name.into()));
+            lines.push(row(release_mark(state, cx), name.into()));
         }
         v_flex()
             .id("legend-lines")
@@ -411,6 +432,17 @@ impl Timeline {
             });
             fields.map(|it| (it.id, it.name)).collect()
         };
+        // The types of links that this site has, and whether they show.
+        let kinds: Vec<(String, String, bool)> = {
+            let names = self.area.read(cx).names();
+            let on = names.map(|it| view.kinds(it)).unwrap_or_default();
+            let all = names.into_iter().flat_map(|it| it.link_types());
+            all.map(|(id, it)| {
+                let name = it["name"].as_str().unwrap_or(id);
+                (id.into(), name.into(), on.iter().any(|on| on == id))
+            })
+            .collect()
+        };
         Button::new("timeline-settings")
             .ghost()
             .small()
@@ -482,6 +514,44 @@ impl Timeline {
                         })
                     })
                 });
+                // Without types, the site has links turned off.
+                let menu = menu.when(!kinds.is_empty(), |menu| {
+                    let (this, kinds) = (this.clone(), kinds.clone());
+                    let (links, counts) = (view.links, view.counts);
+                    menu.submenu("Dependencies", window, cx, move |menu, _, _| {
+                        let menu = menu.scrollable(true).max_h(px(360.));
+                        let ways = [
+                            ("Lines", LinksAs::Lines),
+                            ("Badges", LinksAs::Badges),
+                            ("Off", LinksAs::Off),
+                        ];
+                        let menu = ways.into_iter().fold(menu, |menu, (name, to)| {
+                            let change = move |it: &mut TimelineView| it.links = to;
+                            menu.item(entry(&this, name, links == to, change))
+                        });
+                        let count: Change = |it| it.counts = !it.counts;
+                        let menu = menu
+                            .separator()
+                            .item(
+                                entry(&this, "Number on badges", counts, count)
+                                    .disabled(links != LinksAs::Badges),
+                            )
+                            .separator();
+                        let on = kinds.iter().filter(|it| it.2).map(|it| it.0.clone());
+                        let on: Vec<String> = on.collect();
+                        kinds.iter().fold(menu, |menu, (id, name, is_on)| {
+                            let mut next = on.clone();
+                            match is_on {
+                                true => next.retain(|it| it != id),
+                                false => next.push(id.clone()),
+                            }
+                            let change = move |it: &mut TimelineView| {
+                                it.link_types = Some(next.clone());
+                            };
+                            menu.item(entry(&this, name.clone(), *is_on, change))
+                        })
+                    })
+                });
                 let (this, now, fields) = (this.clone(), view.colour.clone(), fields.clone());
                 menu.submenu("Colour of the bars", window, cx, move |menu, _, _| {
                     let own = |it: &mut TimelineView| it.colour = BarColour::Own;
@@ -505,10 +575,26 @@ impl Timeline {
             })
     }
 
-    /// What the menu of a work item has more here. `None` when its dates can't be changed.
+    /// `false` when the site has links turned off.
+    fn has_link_types(&self, cx: &App) -> bool {
+        let names = self.area.read(cx).names();
+        names.is_some_and(|names| names.link_types().next().is_some())
+    }
+
+    /// What the menu of a work item has more here. `None` when that is nothing.
     pub fn menu_of(&self, item: u64, this: &Entity<Self>, cx: &App) -> Option<ItemMenu> {
+        let links = self.has_links(item, cx);
         if !self.can_change(item, cx) {
-            return None;
+            return links.then(|| ItemMenu {
+                this: this.clone(),
+                shell: self.shell.clone(),
+                item,
+                links,
+                dates: None,
+                sprints: Vec::new(),
+                in_none: false,
+                colour: None,
+            });
         }
         let from = self.drag_from(&self.data.spans, cx)?;
         let facts = from.index.item(item)?;
@@ -534,6 +620,7 @@ impl Timeline {
             this: this.clone(),
             shell: self.shell.clone(),
             item,
+            links,
             dates: (!from.goes_by_sprint(facts)).then_some(dates),
             in_none,
             sprints: if level == 0 { open } else { Vec::new() },
@@ -566,6 +653,8 @@ pub struct ItemMenu {
     this: Entity<Timeline>,
     shell: WeakEntity<Shell>,
     item: u64,
+    /// Whether it has links that show here.
+    links: bool,
     /// Whether it has a start and an end of its own. `None` when it follows its sprint.
     dates: Option<(bool, bool)>,
     /// Those that it can go to, and whether it is there.
@@ -587,11 +676,23 @@ impl ItemMenu {
             this,
             shell,
             item,
+            links,
             dates,
             sprints,
             in_none,
             colour,
         } = self;
+        let menu = menu.when(links, |menu| {
+            let this = this.clone();
+            let show = PopupMenuItem::new("Show dependencies");
+            menu.item(show.on_click(move |_, window, cx| {
+                // This menu closes first, and gives the keyboard back.
+                let this = this.clone();
+                window.defer(cx, move |_, cx| {
+                    this.update(cx, |this, cx| this.look_at(item, cx))
+                });
+            }))
+        });
         let menu = menu.when_some(dates, |menu, (start, end)| {
             let this = this.clone();
             menu.submenu("Change dates", window, cx, move |menu, _, _| {

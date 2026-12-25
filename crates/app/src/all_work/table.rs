@@ -145,6 +145,8 @@ pub(super) struct Rows {
     pub(super) table: WeakEntity<WorkTable>,
     pub(super) area: Entity<BoardArea>,
     pub(super) lines: Vec<Line>,
+    /// Goes up when those are other ones.
+    layout: u64,
     /// The work items in those, each once.
     pub(super) ids: Vec<u64>,
     /// `None` for a plain list.
@@ -698,6 +700,7 @@ impl WorkTable {
             table: cx.weak_entity(),
             area: area.clone(),
             lines: Vec::new(),
+            layout: 0,
             ids: Vec::new(),
             tree: None,
             kept: HashMap::new(),
@@ -856,6 +859,7 @@ impl WorkTable {
             rows.ticked.keep(|id| here.contains(&id));
             let held = rows.tree.take().map(|it| it.held);
             (rows.lines, rows.tree) = (lines, tree);
+            rows.layout += 1;
             // They stay in the hand. What they are over can be another row now.
             if let Some((tree, held)) = rows.tree.as_mut().zip(held) {
                 tree.held = held;
@@ -953,6 +957,11 @@ impl WorkTable {
 
     pub fn row_count(&self, cx: &App) -> usize {
         self.rows(cx).lines.len()
+    }
+
+    /// Different whenever [`WorkTable::places`] can be.
+    pub fn layout(&self, cx: &App) -> u64 {
+        self.rows(cx).layout
     }
 
     /// `None` for a row that isn't a work item.
@@ -1228,6 +1237,7 @@ impl WorkTable {
             for line in &mut rows.lines {
                 line.is_real(was, id);
             }
+            rows.layout += 1;
             rows.ticked.is_real(was, id);
             if let Some(kept) = rows.kept.remove(&was) {
                 rows.kept.insert(id, kept);

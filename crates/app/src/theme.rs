@@ -199,11 +199,15 @@ pub fn tint_of(color: Hsla, cx: &App) -> Hsla {
 /// Over a bar whose dates come from its children. Lighter under dark words and darker under light
 /// ones, so they stay as easy to read.
 pub fn stripes(text: Hsla) -> Background {
-    let color = match text.l > 0.5 {
+    pattern_slash(stripe_colour(text.l > 0.5), 2., 6.)
+}
+
+/// What [`stripes`] are drawn in, for a bar with light or with dark words.
+pub fn stripe_colour(has_light_words: bool) -> Hsla {
+    match has_light_words {
         true => gpui_kit::black().alpha(0.25),
         false => gpui_kit::white().alpha(0.45),
-    };
-    pattern_slash(color, 2., 6.)
+    }
 }
 
 /// Over the side of a bar without a date. It goes to the colour that lies behind the bar.

@@ -190,21 +190,31 @@ impl Timeline {
             .unwrap_or_default()
     }
 
-    /// Scrolls while a bar is held near an edge.
-    fn pull(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Scrolls while a bar or a link is held near an edge.
+    pub(super) fn pull(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let by = pull(at.x, self.bounds.left(), self.bounds.right()) * FASTEST;
-        if by == 0. || self.is_pulling {
+        // Only a link goes to another row.
+        let down = match self.is_joining() {
+            true => pull(at.y, self.bounds.top(), self.bounds.bottom()) * FASTEST,
+            false => 0.,
+        };
+        if (by == 0. && down == 0.) || self.is_pulling {
             return;
         }
         self.is_pulling = true;
         let started = Instant::now();
         cx.on_next_frame(window, move |this, window, cx| {
             this.is_pulling = false;
+            // After a hiccup it doesn't jump.
+            let since = started.elapsed().as_secs_f32().clamp(0.004, 0.032);
             if this.held.as_ref().is_some_and(Held::is_moving) {
-                // After a hiccup it doesn't jump.
-                let since = started.elapsed().as_secs_f32().clamp(0.004, 0.032);
                 this.scroll(by * since, cx);
                 this.move_bar(window.mouse_position(), window, cx);
+            } else if this.is_joining() {
+                this.scroll(by * since, cx);
+                this.table
+                    .update(cx, |table, cx| table.scroll_by(-down * since, cx));
+                this.pull(window.mouse_position(), window, cx);
             }
         });
     }
@@ -241,6 +251,7 @@ impl Timeline {
     /// Puts back what is in the hand. `false` when that is nothing.
     pub fn let_go(&mut self, cx: &mut Context<Self>) -> bool {
         let had = self.held.take_if(|held| !held.is_dropped).is_some();
+        let had = self.joining.take().is_some() || had;
         if had {
             cx.notify();
         }

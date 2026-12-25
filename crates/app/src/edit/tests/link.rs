@@ -278,7 +278,10 @@ fn unlink(cx: &mut TestAppContext) {
     let mut app = begin(cx, items);
     show(&mut app, 1);
     click(&mut app, "remove-70");
-    assert!(has_label(&mut app, "Remove the link to AB-3?"));
+    assert!(has_label(
+        &mut app,
+        "Remove the link between AB-1 and AB-3?"
+    ));
     assert_eq!(links_of(&mut app, 1).len(), 1);
     click(&mut app, "ok");
     wait(&mut app);

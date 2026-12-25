@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use chrono::Utc;
 use gpui_kit::{
     AnyElement, Context, Entity, IntoElement, Subscription, Window,
+    assets::IconName,
     component::{
         Sizable,
         button::{Button, ButtonVariants},
@@ -16,11 +17,12 @@ use jirst_core::{
     board::{Answer, Answers, BoardKind, BoardSettings, Sprint, items_of},
     edits::Step,
     jql::parse,
+    model::RefKind,
     query::{Choice, FieldFilter, Test},
     rows::Column,
     spans::{DateRules, From, spans, sprint_days, start_field},
     sync::OpenBoard,
-    timeline::{By, DoneParents, TimelineView, Work, work},
+    timeline::{By, DoneParents, TimelineView, Work, dependencies, linked, work},
 };
 
 use super::{List, ListView, WORK};
@@ -307,7 +309,18 @@ impl List {
                 By::Dates => usual,
             },
         };
-        let spans = spans(&scope, &rules, index, names, names.zone());
+        let mut dates = spans(&scope, &rules, index, names, names.zone());
+        let kinds = view.kinds(names);
+        // The dates of what is somewhere else only say whether a link is late. Among the others,
+        // they would move along with a parent that is here.
+        let others = linked(&scope, &kinds, index);
+        dates.extend(spans(&others, &rules, index, names, names.zone()));
+        let same_sprint = view.by == By::Sprints;
+        let links = dependencies(&scope, &kinds, &dates, same_sprint, index, names);
+        let elsewhere = others
+            .iter()
+            .filter_map(|id| Some((*id, dates.remove(id)?)))
+            .collect();
         let sprints = self.sprints(names.sprints(), time.settings.as_ref());
         let of_board: Vec<Sprint> = sprints.iter().map(|(sprint, _)| sprint.clone()).collect();
         let sprint_days = sprint_days(&of_board, names.zone());
@@ -349,11 +362,26 @@ impl List {
 
         // Jira refuses dates from someone who may not schedule.
         let store = self.copy.store.borrow();
-        let is_fixed = |space: &&String| {
-            let may = store.as_ref().and_then(|it| it.may(space).ok()?);
-            may.is_some_and(|may| !may.edit || !may.schedule)
-        };
-        let fixed: HashSet<String> = spaces.iter().filter(is_fixed).cloned().collect();
+        let (mut fixed, mut unlinkable) = (HashSet::new(), HashSet::new());
+        for space in &spaces {
+            let Some(may) = store.as_ref().and_then(|it| it.may(space).ok()?) else {
+                continue;
+            };
+            if !may.edit || !may.schedule {
+                fixed.insert(space.clone());
+            }
+        }
+        let space_of = |id: &u64| Some(index.item(*id)?.first("project")?.id.to_string());
+        let linkable = others
+            .iter()
+            .filter_map(space_of)
+            .chain(spaces.iter().cloned());
+        for space in linkable.collect::<HashSet<String>>() {
+            let may = store.as_ref().and_then(|it| it.may(&space).ok()?);
+            if may.is_some_and(|may| !may.link) {
+                unlinkable.insert(space);
+            }
+        }
         drop(store);
 
         let mut choices: Vec<Option<Choice>> = Vec::new();
@@ -369,13 +397,16 @@ impl List {
         });
 
         let data = TimelineData {
-            spans,
+            spans: dates,
+            elsewhere,
             rules: Some(rules),
             sprints,
             sprint_days,
             versions,
             scope: scope.clone(),
             fixed: fixed.clone(),
+            unlinkable,
+            links,
         };
         let chart = time.chart.clone();
         if let Some(time) = &mut self.time {
@@ -460,7 +491,7 @@ impl List {
         &mut self,
         _: &Entity<Timeline>,
         event: &TimelineEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -475,6 +506,9 @@ impl List {
                     versions: was.versions,
                     progress: was.progress,
                     colour: was.colour.clone(),
+                    links: was.links,
+                    counts: was.counts,
+                    link_types: was.link_types.clone(),
                     ..(**view).clone()
                 };
                 self.view.rows = view.rows.clone();
@@ -483,7 +517,8 @@ impl List {
                     return self.changed(cx);
                 }
                 self.save(cx);
-                if was.colour != view.colour {
+                let links = |it: &TimelineView| (it.links, it.link_types.clone());
+                if was.colour != view.colour || links(&was) != links(view) {
                     self.read_time(cx);
                 }
                 if was.progress != view.progress {
@@ -497,6 +532,18 @@ impl List {
                 }
             }
             TimelineEvent::Change { item, steps } => self.save_dates(*item, steps.clone(), cx),
+            TimelineEvent::Link(step) => {
+                let (shell, steps) = (self.shell.clone(), vec![(**step).clone()]);
+                cx.defer(move |cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.move_dates(steps, None, cx));
+                });
+            }
+            TimelineEvent::Unlink { item, link } => {
+                let (shell, item, link) = (self.shell.clone(), *item, link.clone());
+                window.defer(cx, move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.ask_unlink(item, &link, window, cx));
+                });
+            }
         }
     }
 
@@ -645,6 +692,26 @@ impl List {
                 .into_any_element()
         });
         Some(button)
+    }
+
+    /// Makes a picture of the timeline.
+    pub(super) fn export_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        // Without rows there is nothing to see.
+        self.time.as_ref().filter(|_| !self.shown.is_empty())?;
+        let button = Button::new("export")
+            .ghost()
+            .small()
+            .icon(IconName::Download)
+            .label("Export");
+        Some(button.on_click(cx.listener(|this, _, window, cx| {
+            let Some(time) = &this.time else { return };
+            let names = this.area.read(cx).names();
+            let board = this.board.as_deref().zip(names);
+            let board = board.and_then(|(id, names)| names.thing(RefKind::Board, id));
+            let name = board.map_or_else(|| this.key.clone(), |(name, _)| name.into());
+            let chart = time.chart.clone();
+            chart.update(cx, |chart, cx| chart.ask_export(name, window, cx));
+        })))
     }
 
     /// The filters that the board has itself.

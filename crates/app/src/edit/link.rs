@@ -198,8 +198,9 @@ impl Shell {
                 shown: end.clone(),
             },
         };
+        let own = shown_key(&now.key).to_string();
         self.ask_first(
-            format!("Remove the link to {key}?"),
+            format!("Remove the link between {own} and {key}?"),
             (item, change),
             window,
             cx,

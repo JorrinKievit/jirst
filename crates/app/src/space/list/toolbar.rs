@@ -145,6 +145,7 @@ impl List {
                     .ml_auto()
                     .gap_2()
                     .children(self.time_settings(cx))
+                    .children(self.export_button(cx))
                     .child(self.group_button(cx))
                     .child(self.column_button(cx))
                     .child(self.views.clone())

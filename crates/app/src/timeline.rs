@@ -5,20 +5,24 @@
 mod axis;
 mod bars;
 mod drag;
+mod lines;
+mod picture;
 mod settings;
 
 use std::{
     collections::{HashMap, HashSet},
     env,
+    path::PathBuf,
     rc::Rc,
     time::Instant,
 };
 
 use chrono::{NaiveDate, Utc};
 use gpui_kit::{
-    AnyElement, AvailableSpace, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
-    IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Render, Role, ScrollEvent, StyleRefinement, Subscription, WeakEntity, Window,
+    AnyElement, AvailableSpace, Bounds, ClickEvent, Context, CursorStyle, Entity, EventEmitter,
+    FocusHandle, IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Render, Role, ScrollEvent, StyleRefinement, Subscription, WeakEntity,
+    Window,
     base::TestSupportExt,
     canvas,
     component::{ElementExt, h_flex, scroll::Scrollbar, v_flex},
@@ -30,14 +34,18 @@ use jirst_core::{
     board::{CardColour, Sprint},
     edits::Step,
     facts::Named,
+    files,
     spans::{DateRules, Grip, Span},
-    timeline::{DragFrom, TimelineView, Zoom, drag as steps_of, next_sprint},
+    timeline::{Dependencies, DragFrom, TimelineView, Zoom, drag as steps_of, next_sprint},
 };
 
 pub use self::bars::progress;
+#[cfg(test)]
+pub use self::picture::{Wanted, png};
 use self::{
     axis::{date, day_width, number, units},
     drag::Held,
+    lines::{Joining, Looking, Net},
     settings::Period,
 };
 use crate::{
@@ -69,6 +77,8 @@ const ZOOMS: [Zoom; 4] = [Zoom::Weeks, Zoom::Months, Zoom::Quarters, Zoom::Years
 pub struct TimelineData {
     /// The dates of everything that could move along, also what has no row.
     pub spans: HashMap<u64, Span>,
+    /// The dates of the other ends of links. Those never move along.
+    pub elsewhere: HashMap<u64, Span>,
     /// `start` is empty on a site without such a field.
     pub rules: Option<DateRules>,
     /// Those of the board, and whether they are closed.
@@ -79,6 +89,9 @@ pub struct TimelineData {
     pub scope: Vec<u64>,
     /// The ids of the spaces in which this person can't change dates.
     pub fixed: HashSet<String>,
+    /// And those in which they can't link work items.
+    pub unlinkable: HashSet<String>,
+    pub links: Dependencies,
 }
 
 /// A sprint or version above the bars.
@@ -111,6 +124,10 @@ pub enum TimelineEvent {
     /// Someone moved this one, and these are the edits, also those of its children. The bar stays
     /// where it was dropped until the next [`Timeline::show`].
     Change { item: u64, steps: Vec<Step> },
+    /// Someone drew this link.
+    Link(Box<Step>),
+    /// Someone wants to take away the link with this id. `item` is at one of its ends.
+    Unlink { item: u64, link: String },
     /// Someone wants to see it in another way.
     View(Box<TimelineView>),
     /// The line between the rows and the bars is somewhere else.
@@ -140,11 +157,23 @@ pub struct Timeline {
     is_pulling: bool,
     /// The last press closed a menu or a field, so it isn't for what lies below that.
     closed_menu: bool,
+    /// Whether it was a key that brought the focus to the bars.
+    has_keyboard: bool,
     /// What the keyboard moved. It stays in view.
     follow: Option<(u64, Grip)>,
     /// What was scrolled since it zoomed.
     wheel: f32,
     period: Option<Period>,
+    /// Which rows the links are between. `None` when that has to be worked out again.
+    net: Option<Net>,
+    /// What shows when every row is open. Empty while they all are.
+    below: HashSet<u64>,
+    /// The first link of the line under the pointer.
+    over_link: Option<usize>,
+    looking: Option<Looking>,
+    joining: Option<Joining>,
+    /// Where a picture goes.
+    pub(crate) downloads: Option<PathBuf>,
     _listening: Subscription,
 }
 
@@ -182,9 +211,16 @@ impl Timeline {
             held: None,
             is_pulling: false,
             closed_menu: false,
+            has_keyboard: false,
             follow: None,
             wheel: 0.,
             period: None,
+            net: None,
+            below: HashSet::new(),
+            over_link: None,
+            looking: None,
+            joining: None,
+            downloads: files::downloads(),
             _listening: listening,
         }
     }
@@ -195,6 +231,7 @@ impl Timeline {
             self.keep_place(None, view.zoom, cx);
         }
         (self.view, self.data) = (view, Rc::new(data));
+        (self.net, self.over_link) = (None, None);
         self.values = self.values_of(cx);
         self.follow_data(cx);
         if let Some((item, grip)) = self.follow.take() {
@@ -203,10 +240,21 @@ impl Timeline {
         cx.notify();
     }
 
+    /// Says what would have a row when nothing is closed.
+    pub fn set_below(&mut self, below: HashSet<u64>, cx: &mut Context<Self>) {
+        if self.below != below {
+            (self.below, self.net) = (below, None);
+            cx.notify();
+        }
+    }
+
     /// Jira gave a new work item its real id.
     pub fn is_real(&mut self, was: u64, id: u64, cx: &mut Context<Self>) {
         if let Some(held) = &mut self.held {
             held.is_real(was, id);
+        }
+        if let Some(joining) = self.joining.as_mut().filter(|it| it.item == was) {
+            joining.item = id;
         }
         cx.notify();
     }
@@ -283,6 +331,7 @@ impl Timeline {
             *left += f64::from(pixels) / day_width(self.view.zoom, self.bounds.size.width.into());
             // Beyond this no calendar has a day.
             *left = left.clamp(0., 3_000_000.);
+            self.stop_looking();
             cx.notify();
         }
     }
@@ -315,6 +364,7 @@ impl Timeline {
         if x.abs() > y.abs() {
             self.scroll(-x, cx);
         } else {
+            self.stop_looking();
             self.table.update(cx, |table, cx| table.scroll_by(y, cx));
         }
     }
@@ -354,7 +404,11 @@ impl Timeline {
     }
 
     /// The lines above the bars, without the days: one for each row of sprints or versions.
-    fn on_top(&self, cx: &gpui_kit::App) -> Vec<(&'static str, Vec<OnTop>, Vec<usize>)> {
+    fn on_top(
+        &self,
+        day_width: f64,
+        cx: &gpui_kit::App,
+    ) -> Vec<(&'static str, Vec<OnTop>, Vec<usize>)> {
         let lanes = |all: &[OnTop], width: f64| {
             let places = all.iter().map(|it| {
                 let last = number(it.last) as f64;
@@ -376,7 +430,7 @@ impl Timeline {
             ("Releases", self.view.versions, self.data.versions.clone()),
         ] {
             if shows && !all.is_empty() {
-                let lanes = lanes(&all, self.day_width());
+                let lanes = lanes(&all, day_width);
                 lines.push((name, all, lanes));
             }
         }
@@ -430,6 +484,7 @@ impl Timeline {
                 _ => self.go_to_today(cx),
             }
         }
+        self.follow_links(cx);
         let mut all = self.draw(cx);
         let room = size(
             AvailableSpace::Definite(bounds.size.width),
@@ -465,6 +520,10 @@ impl Timeline {
         let cursor = match (&it.splitting, &it.held) {
             (Some(_), _) => Some(CursorStyle::ResizeLeftRight),
             (_, Some(held)) => held.cursor(),
+            _ if it.joining.is_some() => Some(CursorStyle::Crosshair),
+            _ if it.over_link.is_some() => {
+                return window.set_window_cursor_style(CursorStyle::PointingHand);
+            }
             _ => return,
         };
         if let Some(cursor) = cursor {
@@ -484,6 +543,9 @@ impl Timeline {
                         cx.emit(TimelineEvent::Split(this.split));
                         return cx.notify();
                     }
+                    if this.joining.is_some() {
+                        return this.drop_link(event.position, window, cx);
+                    }
                     this.drop_bar(event.position, window, cx);
                 });
             }
@@ -499,6 +561,10 @@ impl Timeline {
         if let Some(from) = self.splitting {
             self.split = self.fitting(f32::from(at.x) - from);
             return cx.notify();
+        }
+        if self.joining.is_some() {
+            self.move_link(at, cx);
+            return self.pull(at, window, cx);
         }
         self.move_bar(at, window, cx);
     }
@@ -604,8 +670,10 @@ impl Timeline {
 
 impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The list of links is drawn before the bars.
+        self.follow_links(cx);
         let roles = cx.roles();
-        let on_top = self.on_top(cx);
+        let on_top = self.on_top(self.day_width(), cx);
         let count = |lanes: &[usize]| lanes.iter().max().map_or(0, |last| last + 1);
         let split = match self.total > 0. {
             true => self.fitting(self.split),
@@ -677,6 +745,7 @@ impl Render for Timeline {
             },
         );
         let has_ring = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        self.has_keyboard = has_ring;
         let scroll = self.table.read(cx).scroll_handle(cx);
         let bars = div()
             .id("bars")
@@ -689,6 +758,20 @@ impl Render for Timeline {
             .min_h_0()
             .overflow_hidden()
             .on_scroll(cx.listener(Self::on_wheel))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.hover_link(Some(event.position), cx);
+            }))
+            .on_hover(cx.listener(|this, is_over: &bool, _, cx| {
+                if !is_over {
+                    this.hover_link(None, cx);
+                }
+            }))
+            .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                // Space on the bars is a click too, but at no line.
+                if matches!(click, ClickEvent::Mouse(_)) {
+                    this.click_link(click.position(), cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextCard, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousCard, _, cx| this.step(false, cx)))
             .on_action(cx.listener(|this, _: &ScrollEarlier, _, cx| this.scroll(-80., cx)))
@@ -719,6 +802,7 @@ impl Render for Timeline {
                     .right_4()
                     .child(self.tools(window, cx)),
             )
+            .children(self.looked_at(cx))
             .test_support();
         let right = v_flex()
             .flex_1()

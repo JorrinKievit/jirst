@@ -41,6 +41,8 @@ pub struct TimelineView {
     pub sprints: bool,
     pub versions: bool,
     pub links: LinksAs,
+    /// Whether a badge says how many links it stands for.
+    pub counts: bool,
     /// The ids of the types of links to show. `None` is only the one called "Blocks".
     pub link_types: Option<Vec<String>>,
     pub progress: bool,
@@ -63,6 +65,7 @@ impl Default for TimelineView {
             sprints: true,
             versions: true,
             links: LinksAs::Lines,
+            counts: true,
             link_types: None,
             progress: true,
             colour: BarColour::Own,
@@ -79,6 +82,17 @@ impl TimelineView {
         }
         let blocks = names.link_types().filter(|(_, it)| it["name"] == "Blocks");
         blocks.map(|(id, _)| id.into()).collect()
+    }
+
+    /// The type of a link that someone draws: "Blocks", or else the first one that shows. `None`
+    /// when none shows, or when the site has links turned off.
+    pub fn new_link<'n>(&self, names: &'n Names) -> Option<&'n Value> {
+        let kinds = self.kinds(names);
+        let shown = names
+            .link_types()
+            .filter(|(id, _)| kinds.iter().any(|it| it == id));
+        let (_, kind) = shown.min_by_key(|(id, _)| !names.is_blocks(id))?;
+        Some(kind)
     }
 }
 
@@ -242,7 +256,7 @@ pub struct Dependency {
     pub arrow: bool,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Dependencies {
     /// Both ends are here.
     pub inside: Vec<Dependency>,

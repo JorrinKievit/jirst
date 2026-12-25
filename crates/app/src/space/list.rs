@@ -682,6 +682,21 @@ impl List {
         view.hide_done &= self.only.is_none();
         let scope = self.scope(cx);
         let mut rows = rows::rows(&scope, matches.as_ref(), &view, false, index, names);
+        if let Some(time) = &self.time {
+            // A closed row stands for the links of what would be below it.
+            let mut below = HashSet::new();
+            if !view.closed.is_empty() {
+                let open = RowsView {
+                    closed: Vec::new(),
+                    ..view.clone()
+                };
+                let all = rows::rows(&scope, matches.as_ref(), &open, false, index, names);
+                below = items_in(&all.rows);
+            }
+            let chart = time.chart.clone();
+            chart.update(cx, |chart, cx| chart.set_below(below, cx));
+        }
+        let index = self.area.read(cx).index()?;
         for row in &mut rows.rows {
             if let Row::Group { name, value, .. } = row {
                 let field = view.group.as_deref().unwrap_or_default();

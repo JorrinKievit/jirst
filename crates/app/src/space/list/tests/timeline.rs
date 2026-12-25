@@ -1,3 +1,5 @@
+mod links;
+
 use chrono::{NaiveDate, TimeDelta};
 use gpui_kit::{Bounds, Pixels, Point, ScrollDelta, test::TestQueryExt};
 use jirst_core::{
