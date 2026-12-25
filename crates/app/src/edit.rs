@@ -3,8 +3,10 @@
 //! they all do the same.
 
 pub(crate) mod assignee;
+pub(crate) mod comment;
 mod drop;
 mod form;
+mod markdown;
 mod pending;
 pub(crate) mod status;
 #[cfg(test)]
@@ -160,6 +162,10 @@ fn status_change(edit: &Edit) -> Option<&Change> {
 }
 
 impl Shell {
+    pub(crate) fn window_handle(&self) -> gpui_kit::AnyWindowHandle {
+        self.window
+    }
+
     /// Saves a change, shows it and sends it. `false` when it couldn't be saved. Then a message
     /// says why.
     pub fn edit(&mut self, item: u64, change: Change, cx: &mut Context<Self>) -> bool {

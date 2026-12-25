@@ -9,7 +9,7 @@ use jirst_core::{edits::Person, forms::May, model::WorkItem};
 use crate::{
     board::{End, card::browse_url},
     shell::Shell,
-    shortcuts::{Assign, AssignToMe, EditLabels, MoveToBottom, MoveToTop},
+    shortcuts::{Assign, AssignToMe, Comment, EditLabels, MoveToBottom, MoveToTop},
 };
 
 /// Actions of one group are together, with a line between the groups.
@@ -73,6 +73,14 @@ pub fn entries() -> Vec<Entry> {
             key: Some(|| Box::new(EditLabels)),
             shown: |_, may| may.edit,
             run: Shell::edit_labels,
+        },
+        Entry {
+            name: "Comment",
+            group: Group::Change,
+            icon: IconName::MessageSquare,
+            key: Some(|| Box::new(Comment)),
+            shown: |_, may| may.comment,
+            run: Shell::comment,
         },
         Entry {
             name: TO_TOP,

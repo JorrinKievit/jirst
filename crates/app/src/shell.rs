@@ -47,8 +47,8 @@ use crate::{
     panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST},
     screens::{Screen, Screens},
     shortcuts::{
-        self, Assign, AssignToMe, Back, CardMenu, Close, EditLabels, FirstRow, Forward, LastRow,
-        MoveToBottom, MoveToTop, NextCard, NextColumn, OpenCard, OpenRow, PreviousCard,
+        self, Assign, AssignToMe, Back, CardMenu, Close, Comment, EditLabels, FirstRow, Forward,
+        LastRow, MoveToBottom, MoveToTop, NextCard, NextColumn, OpenCard, OpenRow, PreviousCard,
         PreviousColumn, RowDown, RowUp, SIDEBAR, ShowPalette, ShowShortcuts, StarBoard,
         ToggleSidebar,
     },
@@ -420,6 +420,7 @@ impl Shell {
     /// Closes the local copy and gives back sync, so the caller can wait until it stops.
     pub fn close(&mut self, cx: &mut App) -> Option<SyncHandle> {
         self.save_typed(cx);
+        self.panel.update(cx, |panel, cx| panel.save_drafts(cx));
         self.copy.close();
         let sync = self.sync.take();
         if let Some(sync) = &sync {
@@ -718,6 +719,19 @@ impl Shell {
         if self.panel_covers(window, cx) {
             self.panel.read(cx).focus.clone().focus(window, cx);
         }
+    }
+
+    /// Opens a work item, ready to write a comment on it.
+    pub(crate) fn comment(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        // "Back" stays when it is open already.
+        if self.panel.read(cx).item() != Some(item) {
+            self.open_item(item, window, cx);
+        }
+        // It asks this one what kind of space it is in.
+        let panel = self.panel.clone();
+        window.defer(cx, move |window, cx| {
+            panel.update(cx, |panel, cx| panel.write_comment(window, cx));
+        });
     }
 
     fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1514,6 +1528,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &EditLabels, window, cx| {
                 if let Some(item) = this.selected_item(window, cx) {
                     this.edit_labels(item, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Comment, window, cx| {
+                if let Some(item) = this.selected_item(window, cx) {
+                    this.comment(item, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CardMenu, window, cx| {

@@ -100,6 +100,32 @@ impl Store {
     /// Several changes, all or none, also of many work items. A step that waits for one with
     /// nothing left to do doesn't wait.
     pub fn add_chain(&mut self, steps: Vec<Step>, now: DateTime<Utc>) -> Result<(), EditError> {
+        self.add_steps(steps, &[], now)
+    }
+
+    /// The change that someone wrote in these places, which are empty after it. Both or neither.
+    pub fn add_edit_of_draft(
+        &mut self,
+        item: u64,
+        change: Change,
+        places: &[&str],
+        now: DateTime<Utc>,
+    ) -> Result<(), EditError> {
+        let after = Vec::new();
+        let step = Step {
+            item,
+            change,
+            after,
+        };
+        self.add_steps(vec![step], places, now)
+    }
+
+    fn add_steps(
+        &mut self,
+        steps: Vec<Step>,
+        places: &[&str],
+        now: DateTime<Utc>,
+    ) -> Result<(), EditError> {
         let saving = self.change()?;
         let mut ids: Vec<Option<i64>> = Vec::with_capacity(steps.len());
         let mut items = Vec::new();
@@ -120,6 +146,10 @@ impl Store {
         for item in &items {
             files::follow_pictures(&saving, *item, rich.contains(item))?;
             refresh_facts(&saving, *item)?;
+            for place in places {
+                let sql = "DELETE FROM draft WHERE item = ?1 AND place = ?2";
+                saving.execute(sql, params![*item as i64, place])?;
+            }
         }
         for item in items {
             if is_in_circle(&saving, item)? {
@@ -279,6 +309,14 @@ impl Store {
             _ => Ok(Draft::Document(from_json(&body)?)),
         };
         found.map(read).transpose()
+    }
+
+    /// The places in which someone is still writing about this work item.
+    pub fn draft_places(&self, item: u64) -> Result<Vec<String>, StoreError> {
+        let sql = "SELECT place FROM draft WHERE item = ?1 ORDER BY place";
+        let mut query = self.db.prepare_cached(sql)?;
+        let places = query.query_map([item as i64], |row| row.get(0))?;
+        Ok(places.collect::<Result<_, _>>()?)
     }
 
     /// `None` removes it.

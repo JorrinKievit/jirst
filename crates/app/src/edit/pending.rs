@@ -177,7 +177,7 @@ pub(super) fn state_text(edit: &Edit, sync: &Status, now: DateTime<Utc>) -> Stri
     }
 }
 
-fn is_failing(edit: &Edit, now: DateTime<Utc>) -> bool {
+pub(super) fn is_failing(edit: &Edit, now: DateTime<Utc>) -> bool {
     edit.state == EditState::Waiting && edit.next_try.is_some_and(|at| at > now)
 }
 
@@ -373,7 +373,10 @@ impl Shell {
     /// The edits of a work item that someone has to look at, for the panel.
     pub(crate) fn troubles(&self, item: u64, cx: &mut Context<Self>) -> Option<AnyElement> {
         let edits = self.editing.edits.iter();
+        // A new comment says it in the list of comments.
+        let is_here = |edit: &&Edit| !matches!(edit.change, Change::AddComment { .. });
         let edits = edits.filter(|edit| edit.item == item && trouble(edit).is_some());
+        let edits = edits.filter(is_here);
         let rows = edits.enumerate();
         let rows: Vec<_> = rows
             .map(|(at, edit)| self.pending_row(at, edit, true, cx))
@@ -517,7 +520,13 @@ impl Shell {
             .into_any_element()
     }
 
-    fn act_on(&mut self, id: i64, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn act_on(
+        &mut self,
+        id: i64,
+        act: Act,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(edit) = self.editing.edits.iter().find(|it| it.id == id).cloned() else {
             return;
         };

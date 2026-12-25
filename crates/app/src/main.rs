@@ -594,6 +594,7 @@ fn main() {
             shortcuts::init(cx);
             editor::init(cx);
             jql_editor::init(cx);
+            edit::comment::init(cx);
             fields::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -648,6 +649,7 @@ fn show_gallery() {
             theme::init(cx);
             editor::init(cx);
             jql_editor::init(cx);
+            edit::comment::init(cx);
             fields::init(cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),

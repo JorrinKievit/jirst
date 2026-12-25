@@ -12,7 +12,6 @@ use gpui_kit::{
         button::{Button, ButtonVariant, ButtonVariants},
         dialog::{DialogButtonProps, DialogEntrance},
         form, h_flex,
-        input::{InputEvent, Textarea, TextareaState},
         link::Link,
         scroll::ScrollableElement,
         v_flex,
@@ -30,7 +29,11 @@ use jirst_core::{
 };
 use serde_json::{Value, json};
 
-use super::{ask, status, status_change, why};
+use super::{
+    ask,
+    comment::{About, CommentEditor, CommentEvent, Purpose},
+    status, status_change, why,
+};
 use crate::{
     board::{BoardArea, card::browse_url},
     fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, can_edit, value_of},
@@ -77,7 +80,7 @@ pub struct MoveForm {
     /// The others that it can't fill in.
     left_out: Vec<String>,
     /// Not for a service space, because the customer would see it.
-    comment: Option<Entity<TextareaState>>,
+    comment: Option<Entity<CommentEditor>>,
     /// It moves the work item to another status.
     is_move: bool,
     /// Of the whole form.
@@ -194,7 +197,7 @@ impl Shell {
             .unwrap_or_default()
     }
 
-    fn is_service_space(&self, key: &str) -> bool {
+    pub(crate) fn is_service_space(&self, key: &str) -> bool {
         let space = self.spaces().iter().find(|it| it.json["key"] == *key);
         // One we don't know can be a service space.
         space.is_none_or(|it| it.json["projectTypeKey"] == "service_desk")
@@ -221,14 +224,18 @@ impl Shell {
         let change = self.move_change(item, &transition, None);
         let is_move = matches!(change, Some(Change::Status { .. }));
         let shell = cx.weak_entity();
+        let about = About {
+            shell: shell.clone(),
+            copy: self.copy.clone(),
+            board_area: self.board_area.clone(),
+            questions: self.editing.questions.clone(),
+            item,
+        };
         let title: SharedString = transition.name.clone().into();
         let view = cx.new(|cx| {
             let comment = takes_comment.then(|| {
                 let text = typed.comment.clone();
-                cx.new(|cx| {
-                    let input = TextareaState::new(window, cx).auto_grow(3, 8);
-                    input.default_value(text)
-                })
+                cx.new(|cx| CommentEditor::new(about, Purpose::Move { text }, window, cx))
             });
             let mut form = MoveForm {
                 shell,
@@ -250,8 +257,17 @@ impl Shell {
                 cancel: cx.focus_handle(),
                 _asking: Task::ready(()),
             };
-            if let Some(comment) = form.comment.clone() {
-                form.send_with_ctrl_enter(&comment, window, cx);
+            if let Some(comment) = &form.comment {
+                let typing = cx.subscribe_in(
+                    comment,
+                    window,
+                    |form: &mut MoveForm, _, event, window, cx| match event {
+                        CommentEvent::Send => form.send(window, cx),
+                        CommentEvent::Changed => form.changed(cx),
+                        CommentEvent::Opened | CommentEvent::Saved | CommentEvent::Left => {}
+                    },
+                );
+                form._typing.push(typing);
             }
             form
         });
@@ -431,22 +447,6 @@ impl MoveForm {
         }
     }
 
-    fn send_with_ctrl_enter(
-        &mut self,
-        input: &Entity<TextareaState>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let typing = cx.subscribe_in(input, window, |this, _, event, window, cx| match event {
-            InputEvent::PressEnter {
-                secondary: true, ..
-            } => this.send(window, cx),
-            InputEvent::Change => this.changed(cx),
-            _ => {}
-        });
-        self._typing.push(typing);
-    }
-
     /// A field says itself what is wrong with it, and when that is over.
     fn changed(&mut self, cx: &mut Context<Self>) {
         if self.problem.take().is_some() {
@@ -456,8 +456,8 @@ impl MoveForm {
 
     /// Whether someone filled in something that isn't anywhere else.
     fn is_changed(&self, cx: &App) -> bool {
-        let comment = self.comment.as_ref().map(|it| it.read(cx).value());
-        comment.is_some_and(|it| *it != *self.typed.comment)
+        let comment = self.comment.as_ref();
+        comment.is_some_and(|it| it.read(cx).is_changed())
             || self
                 .rows
                 .iter()
@@ -490,9 +490,7 @@ impl MoveForm {
         if let Some(wrong) = first_wrong {
             return wrong.focus_handle(cx).focus(window, cx);
         }
-        let comment = self.comment.as_ref().map(|it| it.read(cx).value());
-        let comment = comment.filter(|it| !it.trim().is_empty());
-        let comment = comment.map(|it| adf::from_markdown(it.trim()));
+        let comment = self.comment.as_ref().and_then(|it| it.read(cx).body());
         let shell = self.shell.clone();
         let (item, then) = (self.item, self.then);
         let saved = shell.update(cx, |shell, cx| match &self.edit {
@@ -578,11 +576,10 @@ impl Render for MoveForm {
                         .child(row.editor.clone())
                 });
                 let rows: Vec<_> = rows.collect();
-                let comment = self.comment.as_ref().map(|input| {
-                    form::field()
-                        .label("Comment")
-                        .child(Textarea::new(input).aria_label("Comment"))
-                });
+                let comment = self
+                    .comment
+                    .as_ref()
+                    .map(|input| form::field().label("Comment").child(input.clone()));
                 let left_out = (!self.left_out.is_empty()).then(|| {
                     let text = format!("Not shown here: {}", self.left_out.join(", "));
                     div()

@@ -44,7 +44,7 @@ use jirst_core::{
 };
 use serde_json::Value;
 
-pub use self::insert::Mentionable;
+pub use self::insert::{Mentionable, is_called, only_known};
 use self::{
     element::{Geometry, Marked, Places},
     insert::{Asked, Suggest},

@@ -1,3 +1,4 @@
+mod comment;
 mod drag;
 
 use std::{collections::VecDeque, sync::Mutex};
@@ -61,8 +62,11 @@ impl Questions for Fake {
         let fits = |it: &Person| it.name.to_lowercase().contains(text);
         Ok(people.into_iter().filter(fits).collect())
     }
-    fn mentionable(&self, _: Among, _: &str) -> Answer<Vec<Person>> {
-        unreachable!()
+    fn mentionable(&self, _: Among, text: &str) -> Answer<Vec<Person>> {
+        self.asked.lock().unwrap().push(text.into());
+        let people = self.people.lock().unwrap().clone();
+        let fits = |it: &Person| it.name.to_lowercase().contains(text);
+        Ok(people.into_iter().filter(fits).collect())
     }
     fn query(&self, jql: &str, _: u32) -> Answer<Vec<u64>> {
         self.asked.lock().unwrap().push(jql.into());

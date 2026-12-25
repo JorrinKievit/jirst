@@ -385,9 +385,22 @@ fn drafts_side_by_side() {
         Some(description.clone())
     );
     assert_eq!(store.draft(2, "comment").unwrap(), None);
+    assert_eq!(store.draft_places(1).unwrap(), ["comment", "description"]);
+    assert!(store.draft_places(2).unwrap().is_empty());
     store.set_draft(1, "comment", None).unwrap();
     assert_eq!(store.draft(1, "comment").unwrap(), None);
     assert_eq!(store.draft(1, "description").unwrap(), Some(description));
+
+    // What was written is an edit or a draft, never both.
+    let comment = || Change::AddComment { body: text("Done") };
+    let gone = store.add_edit_of_draft(99, comment(), &["description"], Utc::now());
+    assert!(gone.is_err());
+    assert_eq!(store.draft_places(1).unwrap(), ["description"]);
+    store
+        .add_edit_of_draft(1, comment(), &["description"], Utc::now())
+        .unwrap();
+    assert!(store.draft_places(1).unwrap().is_empty());
+    assert_eq!(store.edits().unwrap().len(), 1);
 }
 
 #[test]

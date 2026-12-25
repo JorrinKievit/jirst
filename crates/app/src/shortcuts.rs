@@ -33,6 +33,7 @@ actions!(
         Assign,
         AssignToMe,
         EditLabels,
+        Comment,
         CardMenu,
         MoveToTop,
         MoveToBottom,
@@ -243,6 +244,13 @@ pub fn shortcuts() -> &'static [Shortcut] {
             place: Place::Main,
             keys: &["l"],
             action: || Box::new(EditLabels),
+        },
+        Shortcut {
+            name: "Comment",
+            group: Board,
+            place: Place::Main,
+            keys: &["m"],
+            action: || Box::new(Comment),
         },
         Shortcut {
             name: "Move to top",

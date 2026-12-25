@@ -180,7 +180,7 @@ fn before_typing(cx: &mut TestAppContext) {
         "Assign to, AB-1",
         "Assign to me, AB-1",
         "Edit labels, AB-1",
-        "Move to bottom, AB-1",
+        "Comment, AB-1",
         "Show all actions",
         "Beta board, Alpha",
     ];
@@ -378,6 +378,7 @@ fn palette_knows_them(cx: &mut TestAppContext) {
     assert_eq!(key("Assign to me", true), Some("i"));
     assert_eq!(key("Assign to me", false), None);
     assert_eq!(key("Edit labels", true), Some("l"));
+    assert_eq!(key("Comment", true), Some("m"));
     assert_eq!(Act::Shortcuts.keys(true), Some("?"));
     press(&mut app, "ctrl-k");
     type_text(&mut app, "keyboard");

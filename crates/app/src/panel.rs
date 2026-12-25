@@ -33,7 +33,7 @@ use std::{
 
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight,
+    AnyElement, App, Bounds, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, FontWeight,
     IntoElement, KeyDownEvent, Keystroke, Pixels, Point, Render, Role, ScrollHandle, SharedString,
     Subscription, Task, WeakEntity, Window,
     assets::IconName,
@@ -67,7 +67,7 @@ use serde_json::{Value, json};
 
 use crate::{
     board::{BoardArea, card::browse_url},
-    edit::me,
+    edit::{comment::CommentEditor, me},
     fields::Help,
     shell::{LocalCopy, Shell, ago},
     shortcuts::PANEL,
@@ -167,6 +167,15 @@ struct Open {
     no_replies: Option<&'static str>,
     /// The local copy couldn't be read, so it isn't known whether the work item is there.
     is_unread: bool,
+    /// The field for a new comment. Made when the panel is drawn.
+    new_comment: Option<Entity<CommentEditor>>,
+    /// The comments that someone is changing.
+    changing: Vec<Entity<CommentEditor>>,
+    /// Someone went to a field for a comment, so it has to come into view. `None` is the one for a
+    /// new comment, or the link that is in its place.
+    shows: Option<Option<EntityId>>,
+    /// Where that field is.
+    field_at: Rc<Cell<Bounds<Pixels>>>,
     _viewing: Task<()>,
 }
 
@@ -392,6 +401,10 @@ impl Panel {
             has_asked_threads: false,
             no_replies: None,
             is_unread: false,
+            new_comment: None,
+            changing: Vec::new(),
+            field_at: Rc::default(),
+            shows: None,
             _viewing: viewing,
         });
         self.read_threads();
@@ -414,6 +427,7 @@ impl Panel {
         open.content = content;
         self.place_fields(cx);
         self.finish_hidden(cx);
+        self.follow_comments(cx);
         self.load(cx);
         self.ask_form(cx);
         self.ask_estimate(cx);
@@ -459,6 +473,9 @@ impl Panel {
             place: place.as_ref(),
             names: board_area.names(),
         };
+        let mut comments = comments::read(comments);
+        let refused = comments::refused(store.edits()?, id, &self.session.account);
+        comments.extend(refused);
         Ok(Some(Content {
             form_at: form.as_ref().map(|form| form.at),
             description: adf::read(&item.fields["description"]).into(),
@@ -469,7 +486,7 @@ impl Panel {
                 .names()
                 .and_then(|names| open_sprint(&item, names)),
             attachments: attachments::read(&item.fields["attachment"]),
-            comments: comments::read(comments),
+            comments,
             links: links::read(&item.fields["issuelinks"]),
             item,
         }))
@@ -829,6 +846,13 @@ fn when(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.edit_wanted(window, cx);
+        self.prepare_writing(window, cx);
+        if self.open.as_ref().is_some_and(|open| open.shows.is_some()) {
+            let this = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                let _ = this.update(cx, |this, cx| this.show_field(cx));
+            });
+        }
         if let Some(opened) = self.opened.take() {
             window.on_next_frame(move |_, _| {
                 println!("panel drawn after {} ms", opened.elapsed().as_millis());

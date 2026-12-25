@@ -147,6 +147,7 @@ impl<'a> TestApp<'a> {
             crate::editor::init(cx);
             crate::jql_editor::init(cx);
             crate::fields::init(cx);
+            crate::edit::comment::init(cx);
         });
         let events = Arc::new(Mutex::new(None));
         let to_sync = events.clone();

@@ -80,7 +80,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F035 | Change status, with required fields | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/transition-an-issue/) |
 | F036 | Change assignee | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/edit-the-assignee-of-an-issue-with-your-keyboard/) |
 | F037 | Comments in service spaces | 2 | API | todo |  |
-| F038 | Comments and mentions | 1 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
+| F038 | Comments and mentions | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |
 | F039 | View images and attachments | 1 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/download-an-attachment-from-an-issue/) |
 | F040 | Create a work item or sub-task | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-work-item-and-a-subtask/) |
 | F041 | Edit summary and description | 2 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/update-a-work-items-details/) |

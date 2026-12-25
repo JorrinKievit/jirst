@@ -538,15 +538,15 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 
 ### Task 6: Comments and mentions (B20)
 
-**Files:** Create `crates/app/src/edit/comment.rs`. Modify `crates/app/src/panel/comments.rs`, `crates/app/src/edit/form.rs`
+**Files:** Create `crates/app/src/edit/{comment,markdown}.rs`. Modify `crates/app/src/panel/comments.rs`, `crates/app/src/edit/form.rs`
 
 **Interfaces:**
 - Consumes: `from_markdown`, `to_markdown`, `Store::{draft, set_draft}`, `Questions::mentionable`, `Shell::edit`.
-- Produces: `CommentEditor::new(item, purpose, window, cx)` with `pub fn body(&self) -> Option<Value>`, used for new comments, edits and the form of a transition, and `Panel::write_comment(window, cx)`.
+- Produces: `CommentEditor::new(about, purpose, window, cx)`, where `about` has the work item and what the field needs from the window, with `pub fn body(&self) -> Option<Value>`, used for new comments, edits and the form of a transition, and `Panel::write_comment(window, cx)`.
 
 Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-touch-and-accessibility`.
 
-- [ ] **Step 1: Write the failing screen tests**
+- [x] **Step 1: Write the failing screen tests**
 
 | Test | Asserts |
 |---|---|
@@ -563,13 +563,14 @@ Skills: `emil-forms-and-inputs`, `emil-interaction-details`, `emil-touch-and-acc
 | `edit_that_would_lose_something` | "Edit in browser" when `to_markdown` gives `None` |
 | `only_your_own` | no edit or delete for comments of others |
 | `delete_asks_first` | "Delete this comment?"; it disappears at once and comes back when Jira refuses |
+| `deleted_while_changing` | the text stays with "This comment is gone", and saving it adds a new comment |
 | `service_space` | "Comment in browser" instead of the field, and no editing |
 
-- [ ] **Step 2: Build it** on `Textarea` with an inline token per mention, whose text is `[@Name](mention:<account id>)`.
+- [x] **Step 2: Build it** on `Textarea` with an inline token per mention, whose text is `[@Name](mention:<account id>)`.
 
-- [ ] **Step 3: Try it on Windows** in BTHR. Compare each comment with how Jira gives it back. Kill Jirst right after "Save", start it again, and count the comments.
+- [x] **Step 3: Try it on Windows** in BTHR. Compare each comment with how Jira gives it back. Kill Jirst right after "Save", start it again, and count the comments.
 
-- [ ] **Step 4: Commit:** `feat: comments and mentions`. Set F038 to `done`.
+- [x] **Step 4: Commit:** `feat: comments and mentions`. Set F038 to `done`.
 
 ---
 

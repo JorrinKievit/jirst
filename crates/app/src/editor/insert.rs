@@ -334,7 +334,7 @@ pub struct Suggest {
 }
 
 /// One line each, so that one can take the place of another.
-fn why(error: &ApiError) -> &'static str {
+pub fn only_known(error: &ApiError) -> &'static str {
     match error {
         ApiError::Offline => "No connection: only people Jirst knows",
         _ => "Jira error: only people Jirst knows",
@@ -404,7 +404,7 @@ fn people(found: Vec<Person>) -> Vec<Choice> {
 }
 
 /// Whether a word of the name starts with this.
-fn is_called(person: &Person, typed: &str) -> bool {
+pub fn is_called(person: &Person, typed: &str) -> bool {
     format!(" {}", person.name.to_lowercase()).contains(&format!(" {typed}"))
 }
 
@@ -521,7 +521,7 @@ impl RichText {
         let note = match &asked.answer {
             _ if found.is_empty() && !is_one_word => None,
             None => Some("Looking in Jira…"),
-            Some(Err(error)) => Some(why(error)),
+            Some(Err(error)) => Some(only_known(error)),
             Some(Ok(())) if found.is_empty() => Some("Nobody found"),
             Some(Ok(())) => None,
         };
@@ -570,7 +570,7 @@ impl RichText {
                 all.any(|it| it.id == person.id && (!is_double || is_shown(it)))
             };
             suggest.note = Some(match &asked.answer {
-                Some(Err(error)) => why(error),
+                Some(Err(error)) => only_known(error),
                 _ if asked.people.iter().all(shown) => "Nobody else found",
                 _ => "Move away to see more from Jira",
             });
