@@ -279,6 +279,28 @@ impl Store {
         Ok(())
     }
 
+    /// For tests of the app.
+    #[doc(hidden)]
+    pub fn add_unfinished(
+        &mut self,
+        change: &SiteChange,
+        stuck: Option<&Stuck>,
+    ) -> Result<i64, StoreError> {
+        let id = self.write_down(change, &[], Utc::now())?;
+        let sql = "UPDATE unfinished SET stuck = ?2 WHERE id = ?1";
+        self.db
+            .execute(sql, params![id, stuck.map(to_json).transpose()?])?;
+        Ok(id)
+    }
+
+    /// For tests of the app: what an unfinished change made on the way.
+    #[doc(hidden)]
+    pub fn set_made(&mut self, unfinished: i64, made: &str) -> Result<(), StoreError> {
+        let sql = "UPDATE unfinished SET made = ?2 WHERE id = ?1";
+        self.db.execute(sql, params![unfinished, made])?;
+        Ok(())
+    }
+
     fn write_down(
         &mut self,
         change: &SiteChange,
@@ -1332,7 +1354,7 @@ fn filter(id: &str) -> String {
     format!("/rest/api/3/filter/{id}")
 }
 
-fn related_work_of(version: &str) -> String {
+pub(crate) fn related_work_of(version: &str) -> String {
     format!("/rest/api/3/version/{version}/relatedwork")
 }
 

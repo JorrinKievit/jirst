@@ -721,7 +721,7 @@ fn prefix(text: &str, first: &str, rest: &str, blank: &str) -> String {
 
 /// Adds text so that Markdown leaves it as it is, with as few backslashes as possible.
 /// `at_end`: nothing comes after it on this line.
-fn escape(text: &str, in_link: bool, at_end: bool, out: &mut String) {
+pub(crate) fn escape(text: &str, in_link: bool, at_end: bool, out: &mut String) {
     let mut before = out.chars().next_back();
     for (i, c) in text.char_indices() {
         let after = text[i + c.len_utf8()..].chars().next();

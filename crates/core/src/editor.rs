@@ -3,7 +3,7 @@
 
 mod act;
 mod history;
-mod html;
+pub(crate) mod html;
 mod line;
 mod lists;
 mod paste;

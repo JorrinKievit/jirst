@@ -57,6 +57,7 @@ use jirst_core::{
     jql::Names,
     query::JqlWords,
     rank,
+    releases::{self, Finished},
     session::Session,
     site::SiteUrl,
     store::{DbKey, Store, StoreError},
@@ -132,6 +133,8 @@ pub enum BoardEvent {
     LetGo(String),
     /// Someone wants the board to fill the window, or not any more.
     FullScreen(bool),
+    /// Someone wants to release this version, or the finished work without one.
+    Release(Option<String>),
     /// The time of someone in the stand-up is up.
     Bell,
 }
@@ -408,6 +411,8 @@ pub struct BoardArea {
     creating: create::Creating,
     /// Whether it fills the window. The main window decides.
     pub is_full: bool,
+    /// The space whose versions it can release, if someone may do that.
+    pub releases: Option<String>,
     standup_choices: standup::Choices,
     /// Of the button "Next" of a stand-up.
     next_focus: FocusHandle,
@@ -498,6 +503,7 @@ impl BoardArea {
             dragging: drag::Dragging::default(),
             creating: create::Creating::default(),
             is_full: false,
+            releases: None,
             standup_choices,
             next_focus: cx.focus_handle(),
             _looking_away: looking_away,
@@ -634,6 +640,24 @@ impl BoardArea {
 
     pub fn board(&self) -> Option<&Board> {
         self.open.as_ref()?.board.as_ref()
+    }
+
+    /// What this board can release. `None` when it doesn't do that.
+    pub fn finished(&self) -> Option<Finished> {
+        let (open, space) = (self.open.as_ref()?, self.releases.as_ref()?);
+        let (index, names) = (self.index.as_ref()?, self.names.as_ref()?);
+        let settings = open.settings.as_ref()?;
+        // A sprint is what finishes work on the others.
+        if settings.kind.has_sprints() {
+            return None;
+        }
+        let view = BoardView {
+            filters: Filters::default(),
+            ..open.lasting_view()
+        };
+        let now = (self.clock)();
+        let board = board::build(settings, &view, index, names, &open.answers, now);
+        Some(releases::finished(&board, settings, index, names, space))
     }
 
     /// Changes how this person looks at the open board, and remembers it.

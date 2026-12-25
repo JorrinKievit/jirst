@@ -16,7 +16,7 @@ use jirst_core::{
     facts::Named,
     model::{RefKind, Reference},
     query::{Columns, Suggestion},
-    site_changes::{ChangeError, SiteChange},
+    site_changes::{ChangeError, RelatedWork, SiteChange},
     store::Store,
     sync::SyncEvent,
 };
@@ -57,6 +57,10 @@ pub(crate) struct Fake {
     pub creates: Mutex<Vec<Creatable>>,
     /// The links to other sites of every work item. Without them, Jira is offline.
     pub web_links: Mutex<Option<Vec<WebLink>>>,
+    /// What is linked to every version. Without it, Jira is offline.
+    pub related: Mutex<Option<Vec<RelatedWork>>>,
+    /// The rows that someone had Jirst go on with. The answers are in `changing`.
+    pub went_on: Mutex<Vec<i64>>,
 }
 
 impl Questions for Fake {
@@ -124,6 +128,18 @@ impl Questions for Fake {
         self.changes.lock().unwrap().push(change.clone());
         let answer = self.changing.lock().unwrap().pop_front();
         answer.unwrap_or(Err(ChangeError::Offline))
+    }
+    fn go_on(&self, unfinished: i64) -> Result<Option<String>, ChangeError> {
+        self.went_on.lock().unwrap().push(unfinished);
+        let answer = self.changing.lock().unwrap().pop_front();
+        answer.unwrap_or(Err(ChangeError::Offline))
+    }
+    fn related_work(&self, _: &str) -> Answer<Vec<RelatedWork>> {
+        self.related
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(ApiError::Offline)
     }
     fn work_types(&self, _: &str) -> Answer<Vec<Named>> {
         let all = self.creates.lock().unwrap();

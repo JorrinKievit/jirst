@@ -20,6 +20,7 @@ pub mod model;
 pub mod month;
 pub mod query;
 pub mod rank;
+pub mod releases;
 pub mod reports;
 pub mod rows;
 pub mod search;

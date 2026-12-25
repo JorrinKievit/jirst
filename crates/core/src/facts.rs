@@ -242,6 +242,11 @@ impl Facts {
         found.ok().map(|at| &self.fields[at].1)
     }
 
+    /// Whether one of the values of a field has this id.
+    pub fn has(&self, field: &str, id: &str) -> bool {
+        matches!(self.get(field), Some(Fact::Items(all)) if all.iter().any(|it| *it.id == *id))
+    }
+
     /// The only or first item of a field such as status, issuetype, priority, assignee or parent.
     pub fn first(&self, field: &str) -> Option<&Named> {
         match self.get(field)? {

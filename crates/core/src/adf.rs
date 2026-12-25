@@ -1,6 +1,6 @@
 //! Rich text as Jira keeps it: the Atlassian Document Format.
 
-mod markdown;
+pub(crate) mod markdown;
 
 use chrono::{DateTime, NaiveDate};
 use serde_json::{Value, json};

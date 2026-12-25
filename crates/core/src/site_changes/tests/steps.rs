@@ -786,6 +786,26 @@ fn release_finished_after_a_stop() {
 }
 
 #[test]
+fn someone_released_it_first() {
+    let mut s = planned();
+    s.change(release("2.1", &[1])).unwrap();
+    let mut theirs = s.versions_named("2.1").remove(0);
+    let id = theirs["id"].as_str().unwrap().to_string();
+    assert_eq!(theirs["released"], false);
+    theirs["released"] = json!(true);
+    theirs["releaseDate"] = json!("2020-01-01");
+    let mut all = s.fake.list(RefKind::Version);
+    all.retain(|it| it["id"] != *id);
+    all.push(theirs.clone());
+    s.fake.set_references(RefKind::Version, all);
+    s.round();
+    s.round();
+    assert_eq!(s.versions_named("2.1"), [theirs]);
+    assert_eq!(s.versions_in_jira(1), [id]);
+    assert!(s.rows().is_empty());
+}
+
+#[test]
 fn another_choice_the_second_time() {
     let mut s = planned();
     s.lose_connection();

@@ -40,6 +40,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     ask::Questions,
+    edits::Person,
     site_changes::{ChangeError, SiteChange},
 };
 use serde_json::Value;
@@ -54,6 +55,7 @@ type Content = Rc<dyn Fn(&WaitingDialog, &Window, &mut Context<WaitingDialog>) -
 type Press = Rc<dyn Fn(&mut WaitingDialog, &mut Window, &mut Context<WaitingDialog>)>;
 type IsChanged = Rc<dyn Fn(&App) -> bool>;
 type Fill = Rc<dyn Fn(&Value, &mut Window, &mut App)>;
+type Had = Rc<dyn Fn(&mut App)>;
 type Done = Box<dyn FnOnce(&mut Shell, Option<String>, &mut Window, &mut Context<Shell>)>;
 
 /// Marks the message about a change that failed after its dialog was closed.
@@ -73,6 +75,12 @@ pub struct WaitingDialog {
     press: Press,
     is_changed: Option<IsChanged>,
     fill: Option<Fill>,
+    /// Runs when Jira has it, also after someone closed the dialog.
+    had: Option<Had>,
+    /// Whether the button deletes something.
+    is_danger: bool,
+    /// To say who someone is, because Jira gives only ids.
+    people: Vec<Person>,
     /// Has the keyboard while the fields are off, so Escape still works.
     focus: FocusHandle,
     /// The fields that `content` shows, by the name that Jira gives them.
@@ -109,6 +117,9 @@ impl WaitingDialog {
             press: Rc::new(press),
             is_changed: None,
             fill: None,
+            had: None,
+            is_danger: false,
+            people: Vec::new(),
             focus: cx.focus_handle(),
             fields: Vec::new(),
             wrong: Vec::new(),
@@ -139,6 +150,23 @@ impl WaitingDialog {
     /// Every dialog that edits something needs it, because "Use theirs" is only there with it.
     pub fn fill(mut self, fill: impl Fn(&Value, &mut Window, &mut App) + 'static) -> WaitingDialog {
         self.fill = Some(Rc::new(fill));
+        self
+    }
+
+    /// For what sync doesn't tell about: runs when Jira has it, also after someone closed this.
+    pub fn when_done(&mut self, had: impl Fn(&mut App) + 'static) {
+        self.had = Some(Rc::new(had));
+    }
+
+    /// For a button that deletes something.
+    pub fn danger(mut self) -> WaitingDialog {
+        self.is_danger = true;
+        self
+    }
+
+    /// Who can be in the values of someone else.
+    pub fn knows(mut self, people: Vec<Person>) -> WaitingDialog {
+        self.people = people;
         self
     }
 
@@ -241,12 +269,19 @@ impl WaitingDialog {
                 async move { questions.ok_or(ChangeError::Offline)?.change(&to_send) },
             );
         let title = self.title.clone();
+        let had = self.had.clone();
+        let is_releasing = matches!(change, SiteChange::ReleaseFinished { .. });
         let answering = cx.spawn_in(window, async move |this, cx| {
             let answer = asking.await;
             let _ = cx.update(|window, cx| {
+                if let Some(had) = had.filter(|_| answer.is_ok()) {
+                    had(cx);
+                }
                 let this = this.upgrade().filter(|this| !this.read(cx).is_closed);
                 let Some(this) = this else {
                     let message = match &answer {
+                        // It has only begun, and a line above the board says how it goes.
+                        Ok(_) if is_releasing => return,
                         Ok(_) => Notification::success("Jira has it now"),
                         Err(error) => failed_note(error),
                     };
@@ -333,7 +368,8 @@ impl WaitingDialog {
         !self.is_locked() && self.again_at().is_none()
     }
 
-    fn press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// As the button does. For what needs no question, right after it opened.
+    pub fn press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_send() {
             self.press.clone()(self, window, cx);
         }
@@ -427,6 +463,11 @@ impl WaitingDialog {
     /// Both values of everything that two people changed.
     fn both(&self, theirs: &Value, change: &SiteChange, cx: &mut Context<Self>) -> AnyElement {
         let mine = change.wanted();
+        let said = |value: &Value| {
+            let id = value["id"].as_str().filter(|_| value["name"] == "");
+            let person = id.and_then(|id| self.people.iter().find(|it| it.id == id));
+            person.map_or_else(|| said(value), |it| it.name.clone().into())
+        };
         let muted = cx.roles().text_muted;
         let fields = theirs.as_object().into_iter().flatten();
         let fields = fields.map(|(name, theirs)| {
@@ -531,7 +572,7 @@ fn why(error: &ChangeError, is_shown: impl Fn(&str) -> bool) -> String {
 
 /// For when someone closed the dialog before the answer. It stays until they close it, because
 /// nothing else says that the change isn't there.
-fn failed_note(error: &ChangeError) -> Notification {
+pub(crate) fn failed_note(error: &ChangeError) -> Notification {
     let text = match error {
         ChangeError::SignIn => {
             "Jira didn't accept your token. Sign in again at the bottom of the window.".into()
@@ -597,8 +638,8 @@ fn label(name: &str) -> SharedString {
 }
 
 /// The value of a field of a form, for people.
-// ponytail: someone else's person or sharing has only ids, so it says that it's another one. The
-// first dialog with a person or sharing can look up the name.
+// ponytail: someone else's sharing has only ids, so it says how many there are. The first dialog
+// with sharing can look up the names, as `knows` does for people.
 fn said(value: &Value) -> SharedString {
     if let Some(name) = value["name"].as_str().filter(|name| !name.is_empty()) {
         return name.to_string().into();
@@ -641,7 +682,10 @@ impl Render for WaitingDialog {
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
         let send = Button::new("send")
             .min_w(px(96.))
-            .primary()
+            .map(|send| match self.is_danger {
+                true => send.danger(),
+                false => send.primary(),
+            })
             .label(self.button.clone())
             .loading(self.is_busy)
             .disabled(self.again_at().is_some())

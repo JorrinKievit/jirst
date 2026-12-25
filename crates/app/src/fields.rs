@@ -1037,6 +1037,23 @@ impl FieldEditor {
         cx.notify();
     }
 
+    /// Puts another value in it, such as what someone else saved. Not for a long text.
+    pub fn set(&mut self, value: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = &self.field.kind;
+        match &self.control {
+            Control::List { list, .. } => {
+                let chosen = self.place.picks(kind, value);
+                list.update(cx, |list, _| list.delegate_mut().chosen = chosen);
+            }
+            Control::Line { input, .. } | Control::Day { input, .. } => {
+                let text = self.place.text(kind, value);
+                input.update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+            Control::Long(_) | Control::Title(_) | Control::Nothing => {}
+        }
+        cx.notify();
+    }
+
     /// Whether someone changed nothing.
     fn is_same(&self, cx: &App) -> bool {
         match &self.control {

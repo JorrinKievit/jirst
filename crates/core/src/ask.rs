@@ -24,7 +24,7 @@ use crate::{
     history::{self, Event},
     model::{Account, RefKind},
     query::{Columns, ColumnsFrom, Suggestion, SuggestionKind, suggest::without_tags},
-    site_changes::{ChangeError, Changing, SiteChange},
+    site_changes::{ChangeError, Changing, RelatedWork, SiteChange, related_work_of},
     sync::{IDS_PAGE, RETRY_PART, SyncError, Syncer, or_stop},
 };
 
@@ -130,6 +130,10 @@ pub trait Questions: Send + Sync {
         Err(ChangeError::Offline)
     }
 
+    /// What people linked to a version, with an address or without one.
+    fn related_work(&self, _version: &str) -> Result<Vec<RelatedWork>, ApiError> {
+        Err(ApiError::Offline)
+    }
     /// The web links that Jira has. The store has the waiting ones too.
     fn web_links(&self, _item: u64) -> Result<Vec<WebLink>, ApiError> {
         Err(ApiError::Offline)
@@ -841,6 +845,11 @@ impl Questions for Ask {
         let links = all.iter().filter_map(WebLink::of).collect();
         self.learn(Learned::WebLinks(item, all, asked));
         Ok(links)
+    }
+
+    fn related_work(&self, version: &str) -> Result<Vec<RelatedWork>, ApiError> {
+        let all = self.client()?.whole_list(&related_work_of(version));
+        Ok(self.sure(all)?.iter().map(RelatedWork::of).collect())
     }
 
     fn history(&self, item: u64) -> Result<Vec<Event>, ApiError> {

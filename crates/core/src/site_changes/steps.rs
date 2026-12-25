@@ -847,7 +847,15 @@ impl Run<'_> {
             }
         }
         let made = job.row.made.clone().ok_or(ApiError::NotFound)?;
-        self.release(&made, date, None)?;
+        // While the edits were on their way, someone can have released it with another date.
+        let there = match job.asked {
+            true => None,
+            false => self.client.one(RefKind::Version, &made)?,
+        };
+        match there.filter(|it| it.json["released"] == true) {
+            Some(there) => self.keep(RefKind::Version, &made, &there.json)?,
+            None => self.release(&made, date, None)?,
+        }
         self.home.store(|store| store.drop_unfinished(row))?;
         Ok(Some(made))
     }

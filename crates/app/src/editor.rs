@@ -2,7 +2,7 @@
 //! [`jirst_core::editor`], this draws it and says where the caret is.
 
 mod blocks;
-mod clipboard;
+pub(crate) mod clipboard;
 mod element;
 mod insert;
 mod look;

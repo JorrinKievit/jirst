@@ -264,6 +264,13 @@ impl Names {
             })
     }
 
+    /// The versions of a space with what Jira says about them, in its order.
+    pub(crate) fn versions_of(&self, space: &str) -> impl Iterator<Item = (&str, &Json)> {
+        let all = self.versions.all.iter();
+        let here = move |it: &&Thing| id_in(&it.json["projectId"]).as_deref() == Some(space);
+        all.filter(here).map(|it| (&*it.id, &it.json))
+    }
+
     /// The first day of a week on this site. Monday while it isn't known.
     pub(crate) fn week_start(&self) -> Weekday {
         self.week_start.unwrap_or(Weekday::Mon)
@@ -347,6 +354,11 @@ impl Names {
         let mut all = self.fields.all.iter();
         let field = all.find(|it| type_of(&it.json["schema"]) == custom)?;
         Some(&field.id)
+    }
+
+    /// The id of the field with branches, commits and pull requests.
+    pub fn development_field(&self) -> Option<&str> {
+        self.field_of_type(crate::development::FIELD_TYPE)
     }
 
     /// The id of the field that flags a work item. Many fields have its type, so it goes by the

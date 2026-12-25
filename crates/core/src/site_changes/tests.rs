@@ -435,6 +435,26 @@ fn sends_each_change() {
 }
 
 #[test]
+fn related_work_of_a_version() {
+    let s = setup();
+    let all = || s.ask.related_work("21").unwrap();
+    let was = all().len();
+    s.change(SiteChange::AddRelatedWork {
+        version: "21".into(),
+        work: work("One"),
+    })
+    .unwrap();
+    let all = all();
+    assert_eq!(all.len(), was + 1);
+    let new = all.iter().find(|it| it.title == "One").unwrap();
+    assert!(new.id.is_some());
+    assert_eq!(
+        (&*new.category, &*new.url),
+        ("Design", "https://example.com")
+    );
+}
+
+#[test]
 fn makes_each_thing() {
     let s = setup();
     s.sent();

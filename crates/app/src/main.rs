@@ -14,6 +14,7 @@ mod item_picker;
 mod jql_editor;
 mod palette;
 mod panel;
+mod releases;
 mod sample;
 mod sample_charts;
 mod sample_fields;

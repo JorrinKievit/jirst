@@ -37,6 +37,7 @@ use jirst_core::{
     ask::Questions,
     model::{RefKind, Reference},
     session::Session,
+    site_changes::Unfinished,
     store::{Store, StoreError},
     sync::{Command, SyncEvent, SyncHandle, chosen_spaces},
 };
@@ -284,6 +285,10 @@ pub struct Shell {
     /// The screen fills the window. Only for this session.
     is_full: bool,
     pub(crate) has_shortcuts: bool,
+    /// Releases of finished kanban work that aren't done yet.
+    pub(crate) releasing: Vec<Unfinished>,
+    /// The one of those that someone has Jirst go on with.
+    pub(crate) going_on: Option<i64>,
     _tasks: [Task<()>; 2],
     _panel: [Subscription; 2],
     _subscriptions: [Subscription; 5],
@@ -386,6 +391,9 @@ impl Shell {
                 BoardEvent::Selected(item) => this.open_item(*item, window, cx),
                 BoardEvent::FullScreen(on) => this.full_screen(*on, window, cx),
                 BoardEvent::Bell => window.play_system_bell(),
+                BoardEvent::Release(version) => {
+                    this.release_on_board(version.as_deref(), window, cx)
+                }
             },
         );
         let shell = cx.weak_entity();
@@ -436,6 +444,8 @@ impl Shell {
             is_sidebar_hidden,
             is_full: false,
             has_shortcuts: !shortcuts_off,
+            releasing: Vec::new(),
+            going_on: None,
             _tasks: [listening, ticking],
             _panel: [following, closing],
             _subscriptions: [active, watching, quitting, lost, entering],
@@ -444,6 +454,7 @@ impl Shell {
         shell.screens.here = shell.last_spot();
         shell.show_screen(window, cx);
         shell.read_edits(cx);
+        shell.read_releasing(cx);
         shell.restore_create(cx);
         shell
     }
@@ -505,10 +516,14 @@ impl Shell {
     /// Has the board area show the open board, and reads its tabs.
     pub(crate) fn show_board(&mut self, cx: &mut Context<Self>) {
         self.read_tabs();
+        let releases = self.space_to_release();
         let board = self.current_board().filter(|_| self.screens.is_board());
-        self.board_area.update(cx, |area, cx| match board {
-            Some(id) => area.open(id, cx),
-            None => area.close(cx),
+        self.board_area.update(cx, |area, cx| {
+            area.releases = releases;
+            match board {
+                Some(id) => area.open(id, cx),
+                None => area.close(cx),
+            }
         });
     }
 
@@ -1103,6 +1118,9 @@ impl Shell {
     fn on_sync(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
         let is_news = !matches!(event, SyncEvent::Progress { .. });
         self.take_in(event, cx);
+        if is_news {
+            self.read_releasing(cx);
+        }
         if let Some(palette) = self.palette().filter(|_| is_news).cloned() {
             let places = self.places(cx);
             palette.update(cx, |palette, cx| palette.news(places, cx));
@@ -1504,6 +1522,7 @@ impl Shell {
         let area = area.when(!self.is_full, |area| {
             area.child(self.header(title, cx)).children(self.tabs(cx))
         });
+        let area = area.children(self.releasing(cx));
         let view = self.screens.view();
         let view = view.or_else(|| board.map(|_| self.board_area.clone().into()));
         match view {

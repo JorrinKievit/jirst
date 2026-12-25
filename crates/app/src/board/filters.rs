@@ -25,13 +25,15 @@ use jirst_core::{
     board::{BoardView, MOST_FIELDS, fields_to_show},
     facts::Named,
     jql::Names,
+    model::RefKind,
     query::{FieldFilter, FilterOn, Found, Test},
 };
 
-use super::{Action, BoardArea, BoardEvent, card::work_type_of, flip, standup_label};
+use super::{Action, BoardArea, BoardEvent, Connection, card::work_type_of, flip, standup_label};
 use crate::{
     fields::choice::Look,
     filter_bar::{FilterPanel, Offers, PanelEvent, Setup},
+    releases::{OFFLINE, work_items},
     theme::{ActiveRoles, ring},
     ui::{Priority, chosen, name, person},
 };
@@ -709,6 +711,52 @@ impl BoardArea {
             })
     }
 
+    /// Releases what is finished on a kanban board. What there is, it works out when it opens.
+    fn release_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let settings = self.open.as_ref()?.settings.as_ref()?;
+        if self.releases.is_none() || settings.kind.has_sprints() {
+            return None;
+        }
+        let area = cx.weak_entity();
+        let release = Button::new("release")
+            .ghost()
+            .label("Release")
+            .dropdown_caret(true);
+        let release = release.dropdown_menu(move |menu, _, cx| {
+            let Some(this) = area.upgrade() else {
+                return menu;
+            };
+            let this = this.read(cx);
+            let is_offline = this.connection != Connection::Fine;
+            let found = this.finished().unwrap_or_default();
+            let item = |label: String, version: Option<String>| {
+                let area = area.clone();
+                PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    let _ = area.update(cx, |_, cx| cx.emit(BoardEvent::Release(version.clone())));
+                })
+            };
+            let named = |id: &str| {
+                let store = this.copy.store.borrow();
+                let all = store.as_ref()?.references(RefKind::Version).ok()?;
+                all.into_iter().find(|it| it.id == id).map(|it| it.name)
+            };
+            let versions = found.versions.iter();
+            let versions = versions
+                .filter_map(|id| Some(item(format!("Release {}…", named(id)?), Some(id.clone()))))
+                .map(|it| it.disabled(is_offline));
+            let menu = menu.when(is_offline, |menu| menu.label(OFFLINE));
+            let menu = versions.fold(menu, |menu, it| menu.item(it));
+            let count = found.without.len();
+            let label = match count {
+                0 => "New version, for finished work without one".into(),
+                count => format!("New version with {}…", work_items(count)),
+            };
+            let new = item(label, None).disabled(count == 0 || is_offline);
+            menu.item(new)
+        });
+        Some(release.into_any_element())
+    }
+
     pub(super) fn filter_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.open.as_ref()?;
         open.board.as_ref()?;
@@ -793,6 +841,7 @@ impl BoardArea {
             .child(clear.flex_shrink_0())
             .children(lanes)
             .child(panel)
+            .children(self.release_button(cx))
             .child(settings)
             .child(full_screen)
             .child(more)

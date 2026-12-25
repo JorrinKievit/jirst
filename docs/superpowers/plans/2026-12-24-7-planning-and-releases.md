@@ -502,22 +502,24 @@ Skills: `emil-gestures`, `emil-color` for the 14 colours, `emil-component-design
 
 ### Task 8: Releases (B53)
 
-**Files:** Create `crates/app/src/releases.rs`, `crates/app/src/releases/{page,dialog,release}.rs`, `crates/core/src/releases.rs`. Modify `crates/app/src/{screens,palette,board}.rs`, `crates/core/src/{ask,api,fake_jira,lib}.rs`
+**Files:** Create `crates/app/src/releases.rs`, `crates/app/src/releases/{page,dialog,release}.rs`, `crates/core/src/releases.rs`. Modify `crates/app/src/{screens,shell,board,table,fields,waiting_dialog}.rs`, `crates/core/src/{ask,facts,site_changes,lib}.rs`
 
 **Interfaces:**
 - Consumes: `SiteChange`, `Store::{unfinished, drop_unfinished}`, `Ask::go_on`, `BoardSettings::last_column`, `WaitingDialog`, `Names`, `Index`, `ItemTable` of plan 5 (see what its task 5 produces).
 - Produces:
 
 ```rust
-pub fn releases(index: &Index, names: &Names, space: &str) -> Vec<Release>;
+pub fn releases(index: &Index, names: &Names, space: &str, today: NaiveDate) -> Vec<Release>;
 pub struct Release { pub id: String, pub counts: [usize; 3], pub overdue: bool, pub days_left: Option<i64> }
-pub fn notes(index: &Index, store: &Store, version: &str, format: NotesFormat) -> Result<String, StoreError>;   // Markdown or html
+pub fn notes(index: &Index, names: &Names, site: &SiteUrl, version: (&str, &str), format: NotesFormat) -> String;   // Markdown or html
+/// What a kanban board can release: the versions in its last column, and the work there without one.
+pub fn finished(board: &Board, settings: &BoardSettings, index: &Index, names: &Names, space: &str) -> Finished;
 pub trait Questions { /* as before */ fn related_work(&self, version: &str) -> Result<Vec<RelatedWork>, ApiError>; }
 ```
 
 Skills: `emil-design-foundations`, `emil-typography`, `emil-forms-and-inputs`, `emil-unslop-design`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
@@ -533,9 +535,11 @@ Skills: `emil-design-foundations`, `emil-typography`, `emil-forms-and-inputs`, `
 | `release_notes` | done work items by work type, with key and summary; as Markdown or html on the clipboard; keys are links |
 | `releases_tab` | with the feature on; a board of several spaces has the releases of the space it belongs to; without the feature or a space there is no tab |
 
-- [ ] **Step 2: Build it. Step 3: Try it on Windows** in BFIB, where the test account may delete, and BFIK for the kanban board. Turn the releases of BFIB on first: `PUT /rest/api/3/project/BFIB/features/jsw.agility.releases` with `{"state": "ENABLED"}`. Release with open work and compare in Jira.
+- [x] **Step 2: Build it. Step 3: Try it on Windows** in BFIB, where the test account may delete, and BFIK for the kanban board. Turn the releases of BFIB on first: `PUT /rest/api/3/project/BFIB/features/jsw.agility.releases` with `{"state": "ENABLED"}`. Release with open work and compare in Jira.
 
-- [ ] **Step 4: Commit:** `feat: releases`. Set F088, F089 and F141 to `done`.
+- [x] **Step 4: Commit:** `feat: releases`. Set F088, F089 and F141 to `done`.
+
+Known limits: a driver who is on no work item here shows as "Someone without work items here", because Jira gives only an account id. "Undo" doesn't bring back the release date from before the release.
 
 ---
 

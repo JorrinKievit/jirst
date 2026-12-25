@@ -160,10 +160,10 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 
 | ID | Feature | Part | Source | Status | Jira help |
 |---|---|---|---|---|---|
-| F088 | Release list and progress | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/use-the-release-page-to-check-the-progress-of-a-version/) |
-| F089 | Create, edit and release versions | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/release-your-teams-work-in-versions/) |
+| F088 | Release list and progress | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-the-release-page-to-check-the-progress-of-a-version/) |
+| F089 | Create, edit and release versions | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/release-your-teams-work-in-versions/) |
 | F090 | Components | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/view-a-projects-components/) |
-| F141 | Related work and release notes | 3 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-version-in-a-classic-project/) |
+| F141 | Related work and release notes | 3 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/create-a-version-in-a-classic-project/) |
 | F142 | Approvals, warnings, release stages and the text section of a release. Related work without an address, or with a work item of its own | - | Browser | - | [page](https://support.atlassian.com/jira-software-cloud/docs/use-the-release-page-to-check-the-progress-of-a-version/) |
 
 ## Reports and dashboards

@@ -29,6 +29,7 @@ use jirst_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    releases::{self, Releases, page::Page},
     shell::Shell,
     shortcuts, space,
     theme::{ActiveRoles, ring},
@@ -68,6 +69,12 @@ pub enum Screen {
         /// Only these work items, with what to call them.
         only: Option<(String, Vec<u64>)>,
     },
+    /// The versions of a space, or the page of one.
+    Releases {
+        space: String,
+        board: Option<String>,
+        version: Option<String>,
+    },
     #[cfg(test)]
     MadeUp(String),
 }
@@ -79,7 +86,8 @@ impl Screen {
             Screen::Summary { space, board }
             | Screen::Timeline { space, board }
             | Screen::Calendar { space, board }
-            | Screen::SpaceList { space, board, .. } => Some((space, board.as_deref())),
+            | Screen::SpaceList { space, board, .. }
+            | Screen::Releases { space, board, .. } => Some((space, board.as_deref())),
             Screen::Board(_) => None,
             #[cfg(test)]
             Screen::MadeUp(_) => None,
@@ -110,14 +118,15 @@ pub struct Tab {
     pub screen: fn(Option<&BoardSettings>, &str) -> Screen,
 }
 
-/// In the order on screen. A later screen adds its line here: Backlog comes after Board, and
-/// Reports, Releases and Components after List.
+/// In the order on screen. A later screen adds its line here: Backlog comes after Board, Reports
+/// after List, and Components after Releases.
 const TABS: &[Tab] = &[
     space::SUMMARY,
     BOARD,
     space::TIMELINE,
     space::CALENDAR,
     space::LIST,
+    releases::RELEASES,
 ];
 
 const BOARD: Tab = Tab {
@@ -215,13 +224,29 @@ impl Screens {
 }
 
 /// `None` for a board, because [`BoardArea`](crate::board::BoardArea) shows those.
-fn make(screen: &Screen, _window: &mut Window, cx: &mut Context<Shell>) -> Option<AnyView> {
+fn make(
+    screen: &Screen,
+    shell: &Shell,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Option<AnyView> {
     match screen {
         Screen::Board(_) => None,
         Screen::Summary { .. } => Some(cx.new(|_| space::summary::Summary).into()),
         Screen::Timeline { .. } => Some(cx.new(|_| space::timeline::Timeline).into()),
         Screen::Calendar { .. } => Some(cx.new(|_| space::calendar::Calendar).into()),
         Screen::SpaceList { .. } => Some(cx.new(|_| space::list::List).into()),
+        Screen::Releases {
+            space,
+            board,
+            version,
+        } => {
+            let place = (space.clone(), board.clone());
+            Some(match version {
+                None => Releases::new(shell, place, window, cx).into(),
+                Some(version) => Page::new(shell, place, version.clone(), window, cx).into(),
+            })
+        }
         #[cfg(test)]
         Screen::MadeUp(name) => Some(cx.new(|_| tests::MadeUp::new(name)).into()),
     }
@@ -277,7 +302,8 @@ impl Shell {
             Screen::Summary { board, .. }
             | Screen::Timeline { board, .. }
             | Screen::Calendar { board, .. }
-            | Screen::SpaceList { board, .. } => board.clone(),
+            | Screen::SpaceList { board, .. }
+            | Screen::Releases { board, .. } => board.clone(),
             #[cfg(test)]
             Screen::MadeUp(name) if name == "Alone" => None,
             #[cfg(test)]
@@ -383,7 +409,7 @@ impl Shell {
             let old = views.iter().position(|(it, _)| *it == screen);
             let view = match old.map(|at| views.remove(at)) {
                 Some((_, view)) => Some(view),
-                None => make(&screen, window, cx),
+                None => make(&screen, self, window, cx),
             };
             if let Some(view) = view {
                 let views = &mut self.screens.views;

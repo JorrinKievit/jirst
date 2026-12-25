@@ -234,6 +234,18 @@ impl Form for VersionForm {
     }
 }
 
+impl RelatedWork {
+    /// From the list of a version. One that was made in Jira for a work item has no address.
+    pub fn of(json: &Value) -> RelatedWork {
+        RelatedWork {
+            id: json["relatedWorkId"].as_str().map(String::from),
+            category: text(json, "category"),
+            title: text(json, "title"),
+            url: text(json, "url"),
+        }
+    }
+}
+
 impl ComponentForm {
     /// From a component in the lists.
     pub fn of(json: &Value) -> ComponentForm {
