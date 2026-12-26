@@ -683,6 +683,7 @@ impl BoardArea {
         if index.reload(store, &keys).is_err() {
             return Vec::new();
         }
+        self.version += 1;
         let settings = self.open.as_ref().and_then(|open| open.settings.as_ref());
         let board = match (&self.open, &self.names, settings) {
             (Some(open), Some(names), Some(settings)) => {

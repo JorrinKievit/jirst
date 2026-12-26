@@ -523,3 +523,64 @@ fn keys_on_other_tabs(cx: &mut TestAppContext) {
     assert_eq!(edits(&mut app).len(), 0);
     assert_eq!(on(&mut app), RELEASES);
 }
+
+/// Only the rows in the window are drawn. What is below them stays in it too.
+#[gpui_kit::test]
+fn thousands_of_releases(cx: &mut TestAppContext) {
+    let mut with_release = spring();
+    with_release.releases = vec![jirst_core::plan::CrossRelease {
+        name: "Together".into(),
+        versions: vec!["2".into(), "2999".into()],
+    }];
+    let mut app = begin_more(cx, with_release, work_of_plan(), |store| {
+        let all: Vec<_> = (1..=3000)
+            .map(|id| version(&id.to_string(), None))
+            .collect();
+        store.replace_references(RefKind::Version, &all).unwrap();
+    });
+    tab(&mut app, "releases");
+    let drawn = labels(&mut app, ", Alpha, Unreleased").len();
+    assert!((3..100).contains(&drawn), "{drawn}");
+    assert!(is_on_screen(&mut app, "version-row-1"));
+    let row = labels(&mut app, "Together, ");
+    assert!(
+        row[0].ends_with("Version 2 (Alpha), Version 2999 (Alpha)"),
+        "{row:?}"
+    );
+    assert!(is_on_screen(&mut app, "create-release"));
+
+    let screen = plan(&mut app);
+    app.window(|window, cx| {
+        let page = screen.read(cx).pages.releases.clone().unwrap();
+        page.read(cx).row_focus.clone().focus(window, cx);
+    });
+    frames(&mut app);
+    press(&mut app, "end");
+    frames(&mut app);
+    assert!(is_on_screen(&mut app, "version-row-3000"));
+    assert!(!is_on_screen(&mut app, "version-row-1"));
+    app.click("leave-out-3000");
+    frames(&mut app);
+    assert_eq!(stored_plan(&mut app).leave_out.versions, ["3000"]);
+    assert!(!labels(&mut app, "Version 3000, Alpha, Left out").is_empty());
+}
+
+/// The list has to know how high a row is before it draws it.
+#[gpui_kit::test]
+fn rows_of_releases_fit(cx: &mut TestAppContext) {
+    let mut app = begin_released(cx, spring());
+    tab(&mut app, "releases");
+    for width in [1400., 900., 720.] {
+        let size = gpui_kit::size(gpui_kit::px(width), gpui_kit::px(800.));
+        app.cx.simulate_window_resize(app.handle, size);
+        frames(&mut app);
+        for id in ["70", "71"] {
+            let row = bounds(&mut app, SharedString::from(format!("version-row-{id}")));
+            let cell = bounds(&mut app, SharedString::from(format!("version-cell-{id}")));
+            assert!(
+                cell.top() >= row.top() && cell.bottom() <= row.bottom(),
+                "{width} {id} {row:?} {cell:?}"
+            );
+        }
+    }
+}

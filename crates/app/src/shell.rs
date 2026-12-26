@@ -62,7 +62,7 @@ use crate::{
     new_files,
     notifications::Notices,
     panel::{Kept, NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST, pictures},
-    releases::OFFLINE,
+    releases::{OFFLINE, Versions},
     reports::Source,
     screens::{Screen, Screens},
     settings,
@@ -422,6 +422,8 @@ pub struct Shell {
     pub(crate) releasing: Vec<Unfinished>,
     /// The one of those that someone has Jirst go on with.
     pub(crate) going_on: Option<i64>,
+    /// The versions of the site, once something asked for them.
+    pub(crate) versions: RefCell<Versions>,
     _tasks: [Task<()>; 2],
     _panel: [Subscription; 3],
     _subscriptions: [Subscription; 5],
@@ -669,6 +671,7 @@ impl Shell {
             synced_at: None,
             wallboard: None,
             going_on: None,
+            versions: RefCell::default(),
             _tasks: [listening, ticking],
             _panel: [following, closing, closing_insights],
             _subscriptions: [active, watching, quitting, lost, entering],
@@ -1915,6 +1918,9 @@ impl Shell {
     }
 
     fn take_in(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
+        if let SyncEvent::ReferencesChanged = event {
+            self.forget_versions();
+        }
         let of_board = match &event {
             SyncEvent::BoardChanged { id } => Some((id, None)),
             SyncEvent::BoardFailed { id, reason } => Some((id, Some(&**reason))),

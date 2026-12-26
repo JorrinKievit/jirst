@@ -6,16 +6,17 @@ mod release;
 #[cfg(test)]
 mod tests;
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, collections::HashMap, ops::Range, rc::Rc};
 
 use chrono::{Local, NaiveDate};
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Context, Div, Entity, FontWeight, IntoElement, Pixels, Render,
-    Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window,
+    AnyElement, App, BoxShadow, Context, Div, Entity, FocusHandle, FontWeight, IntoElement,
+    KeyDownEvent, Pixels, Render, Role, ScrollStrategy, SharedString, Subscription, WeakEntity,
+    Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Disableable, ElementExt, Icon, Sizable,
+        ActiveTheme, Disableable, ElementExt, Icon, Sizable, VirtualListScrollHandle,
         button::{Button, ButtonVariants},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
@@ -23,17 +24,17 @@ use gpui_kit::{
         menu::{DropdownMenu, PopupMenuItem},
         scroll::ScrollableElement,
         tooltip::Tooltip,
-        v_flex,
+        v_flex, v_virtual_list,
     },
     div, point,
     prelude::*,
-    px,
+    px, size,
 };
 use jirst_core::{
     facts::Named,
     forms::May,
-    model::RefKind,
-    releases::releases,
+    model::{RefKind, Reference},
+    releases::{Release, releases},
     site_changes::{Features, VersionForm},
 };
 use serde_json::Value;
@@ -41,8 +42,9 @@ use serde_json::Value;
 use crate::{
     screens::{Screen, Tab},
     shell::Shell,
+    shortcuts::LIST,
     theme::{ActiveRoles, left_behind, lifted_shadow, seen, track, unseen},
-    ui::{Hint, chosen, clamped, name, person, search_icon},
+    ui::{Hint, chosen, clamped, name, person, search_icon, stay_in_view},
 };
 use release::version_menu;
 pub use release::{OFFLINE, done, first, work_items};
@@ -51,8 +53,7 @@ pub use release::{OFFLINE, done, first, work_items};
 // ponytail: someone who drives a version and has no work item here keeps this name. Asking Jira for
 // it needs a question of its own.
 const SOMEONE: &str = "Someone without work items here";
-/// More versions than this are behind a button, because the others are rarely looked at.
-const FEW: usize = 100;
+const ROW: Pixels = px(48.);
 
 pub const RELEASES: Tab = Tab {
     name: "Releases",
@@ -106,6 +107,43 @@ impl Approver {
             reason: json["declineReason"].as_str().unwrap_or_default().into(),
         })
     }
+}
+
+/// The versions of the site by the id of their space. `None` until something asks.
+#[derive(Default)]
+pub(crate) struct Versions {
+    by_space: Option<HashMap<String, OfSpace>>,
+}
+
+#[derive(Default)]
+struct OfSpace {
+    all: Rc<Vec<Version>>,
+    /// From which work items the numbers in them are, and on which day.
+    counted: Option<((u64, u64), NaiveDate)>,
+}
+
+fn by_space(all: Vec<Reference>) -> HashMap<String, OfSpace> {
+    let mut spaces: HashMap<String, OfSpace> = HashMap::new();
+    for it in all {
+        let space = it.json["projectId"]
+            .to_string()
+            .trim_matches('"')
+            .to_string();
+        let approvers = it.json["approvers"].as_array().into_iter().flatten();
+        let version = Version {
+            form: VersionForm::of(&it.json),
+            is_released: it.json["released"] == true,
+            is_archived: it.json["archived"] == true,
+            counts: [0; 3],
+            overdue: false,
+            days_left: None,
+            approvers: approvers.filter_map(Approver::of).collect(),
+            space: space.clone(),
+            id: it.id,
+        };
+        Rc::make_mut(&mut spaces.entry(space).or_default().all).push(version);
+    }
+    spaces
 }
 
 impl Version {
@@ -204,36 +242,44 @@ fn release_date(version: &Version, cx: &App) -> Div {
 }
 
 impl Shell {
-    /// The versions of a space, in Jira's order.
-    pub(crate) fn versions(&self, space: &str, cx: &App) -> Vec<Version> {
-        let store = self.copy.store.borrow();
-        let all = store
-            .as_ref()
-            .and_then(|it| it.references_in_order(RefKind::Version).ok());
+    /// The versions of a space, in Jira's order. Every frame asks for them, so they are kept until
+    /// sync brings others.
+    pub(crate) fn versions(&self, space: &str, cx: &App) -> Rc<Vec<Version>> {
+        let mut kept = self.versions.borrow_mut();
+        if kept.by_space.is_none() {
+            let store = self.copy.store.borrow();
+            let all = store
+                .as_ref()
+                .and_then(|it| it.references_in_order(RefKind::Version).ok());
+            kept.by_space = all.map(by_space);
+        }
+        let all = kept.by_space.as_mut().and_then(|it| it.get_mut(space));
+        let Some(OfSpace { all, counted }) = all else {
+            return Rc::default();
+        };
         let area = self.board_area.read(cx);
-        let counted = area.index().zip(area.names()).map(|(index, names)| {
+        if let Some((index, names)) = area.index().zip(area.names()) {
             let today = Local::now().date_naive();
-            releases(index, names, space, today)
-        });
-        let counted = counted.unwrap_or_default();
-        let all = all.unwrap_or_default().into_iter();
-        let here = |json: &Value| json.to_string().trim_matches('"') == space;
-        let all = all.filter(|it| here(&it.json["projectId"])).map(|it| {
-            let release = counted.iter().find(|release| release.id == it.id);
-            let approvers = it.json["approvers"].as_array().into_iter().flatten();
-            Version {
-                space: space.into(),
-                form: VersionForm::of(&it.json),
-                is_released: it.json["released"] == true,
-                is_archived: it.json["archived"] == true,
-                counts: release.map(|it| it.counts).unwrap_or_default(),
-                overdue: release.is_some_and(|it| it.overdue),
-                days_left: release.and_then(|it| it.days_left),
-                approvers: approvers.filter_map(Approver::of).collect(),
-                id: it.id,
+            let now = Some((area.version_with_plans(), today));
+            if *counted != now {
+                let releases = releases(index, names, space, today).into_iter();
+                let mut releases: HashMap<String, Release> =
+                    releases.map(|it| (it.id.clone(), it)).collect();
+                for version in Rc::make_mut(all) {
+                    let release = releases.remove(&version.id);
+                    version.counts = release.as_ref().map(|it| it.counts).unwrap_or_default();
+                    version.overdue = release.as_ref().is_some_and(|it| it.overdue);
+                    version.days_left = release.and_then(|it| it.days_left);
+                }
+                *counted = now;
             }
-        });
-        all.collect()
+        }
+        all.clone()
+    }
+
+    /// The next one who asks reads them from the local copy again.
+    pub(crate) fn forget_versions(&self) {
+        self.versions.borrow_mut().by_space = None;
     }
 
     /// What this person may do in a space. Until sync knows, Jira refuses what they may not.
@@ -290,6 +336,37 @@ fn place(all: &[&str], id: &str, target: &str, is_after: bool) -> Option<Option<
     (after != Some(id) && after != before(id)).then(|| after.map(String::from))
 }
 
+/// Where the row with this id is now, for a cursor that stays on it. `id` gives the one in a row.
+pub fn still_at<'a>(
+    cursor: usize,
+    was: Option<String>,
+    count: usize,
+    id: impl Fn(usize) -> &'a String,
+) -> usize {
+    let is_it = |row: &usize| was.as_ref() == Some(id(*row));
+    if cursor < count && is_it(&cursor) {
+        return cursor;
+    }
+    let now = (0..count).find(is_it);
+    now.unwrap_or(cursor.min(count.saturating_sub(1)))
+}
+
+/// Where the arrow keys, Home and End go from this row. `None` for other keys.
+pub fn row_after(cursor: usize, count: usize, event: &KeyDownEvent) -> Option<usize> {
+    let key = &event.keystroke;
+    if key.modifiers.modified() {
+        return None;
+    }
+    let last = count.saturating_sub(1);
+    match &*key.key {
+        "up" => Some(cursor.saturating_sub(1)),
+        "down" => Some((cursor + 1).min(last)),
+        "home" => Some(0),
+        "end" => Some(last),
+        _ => None,
+    }
+}
+
 /// The state that a version is in, to filter on.
 const STATES: [&str; 3] = ["Unreleased", "Released", "Archived"];
 
@@ -326,13 +403,22 @@ pub struct Releases {
     search: Entity<InputState>,
     /// The states that show.
     states: Vec<&'static str>,
-    shows_all: bool,
+    /// All of them, as in the last frame.
+    all: Rc<Vec<Version>>,
+    /// The places in `all` of those that show, in the order on screen.
+    shown: Vec<usize>,
+    /// The row that the keyboard is on. Tab goes only through the buttons of that one.
+    cursor: usize,
+    /// Someone put the cursor there. Only then the list goes along with that version.
+    is_pointed: bool,
+    /// The name in that row.
+    row_focus: FocusHandle,
     /// The one that Jira is moving, and after which one it goes. It shows there already.
     moving: Option<(String, Option<String>)>,
     /// Escape lets go of what is in the hand.
     _keys: Option<Subscription>,
     width: Rc<Cell<Pixels>>,
-    scroll: ScrollHandle,
+    scroll: VirtualListScrollHandle,
     _listening: [Subscription; 2],
 }
 
@@ -346,9 +432,9 @@ impl Releases {
         let (this, area) = (cx.weak_entity(), shell.board_area.clone());
         cx.new(|cx| {
             let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search versions"));
-            let typing = cx.subscribe(&search, |_, _, event, cx| {
+            let typing = cx.subscribe(&search, |this: &mut Releases, _, event, cx| {
                 if let InputEvent::Change = event {
-                    cx.notify();
+                    this.start_over(cx);
                 }
             });
             Releases {
@@ -357,25 +443,69 @@ impl Releases {
                 board,
                 search,
                 states: vec![STATES[0]],
-                shows_all: false,
+                all: Rc::default(),
+                shown: Vec::new(),
+                cursor: 0,
+                is_pointed: false,
+                row_focus: cx.focus_handle(),
                 moving: None,
                 _keys: None,
                 // Close enough for the first frame, beside the sidebar.
                 width: Rc::new(Cell::new(window.viewport_size().width - px(260.))),
-                scroll: ScrollHandle::new(),
+                scroll: VirtualListScrollHandle::new(),
                 // It has the work items, and hears of every change.
                 _listening: [typing, cx.observe(&area, |_, _, cx| cx.notify())],
             }
         })
     }
 
-    fn shown<'a>(&self, all: &'a [Version], cx: &App) -> Vec<&'a Version> {
+    /// Takes the versions as they are now, and works out which show.
+    fn arrange(&mut self, shell: &Shell, cx: &App) {
+        let was = self.version_at(self.cursor).filter(|_| self.is_pointed);
+        let was = was.map(|it| it.id.clone());
+        self.all = shell.versions(&self.space, cx);
+        let all = &self.all;
+        let place = |id: &str| all.iter().position(|it| it.id == id);
+        let mut order: Vec<usize> = (0..all.len()).collect();
+        if let Some((id, after)) = &self.moving
+            && let Some(from) = place(id)
+        {
+            order.remove(from);
+            let after = after.as_deref().and_then(place);
+            let at = order.iter().position(|it| Some(*it) == after);
+            order.insert(at.map_or(0, |at| at + 1), from);
+        }
         let words = self.search.read(cx).value().trim().to_lowercase();
-        let fits = |it: &&Version| {
-            let has = |text: &str| text.to_lowercase().contains(&words);
+        order.retain(|at| {
+            let it = &all[*at];
+            let has = |text: &str| words.is_empty() || text.to_lowercase().contains(&words);
             self.states.contains(&it.state()) && (has(&it.form.name) || has(&it.form.description))
-        };
-        all.iter().filter(fits).collect()
+        });
+        self.shown = order;
+        let id = |row: usize| &self.all[self.shown[row]].id;
+        let now = still_at(self.cursor, was, self.shown.len(), id);
+        if now != self.cursor {
+            // Outside the window the cursor would go to another one.
+            self.cursor = now;
+            self.scroll.scroll_to_item(now, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Other versions show now.
+    fn start_over(&mut self, cx: &mut Context<Self>) {
+        (self.cursor, self.is_pointed) = (0, false);
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(to) = row_after(self.cursor, self.shown.len(), event) {
+            (self.cursor, self.is_pointed) = (to, true);
+            cx.stop_propagation();
+            self.scroll.scroll_to_item(to, ScrollStrategy::Nearest);
+            self.row_focus.focus(window, cx);
+            cx.notify();
+        }
     }
 
     fn open(&self, version: &str, window: &mut Window, cx: &mut App) {
@@ -436,7 +566,7 @@ impl Releases {
                         Some(at) => drop(this.states.remove(at)),
                         None => this.states.push(state),
                     }
-                    cx.notify();
+                    this.start_over(cx);
                 }))
         });
         h_flex()
@@ -514,19 +644,28 @@ impl Releases {
         empty.into_any_element()
     }
 
+    fn version_at(&self, row: usize) -> Option<&Version> {
+        self.all.get(*self.shown.get(row)?)
+    }
+
     fn row(
         &self,
-        version: &Version,
-        (at, shown): (usize, &[&Version]),
+        at: usize,
         can_move: bool,
-        driver: Option<SharedString>,
+        shell: &Entity<Shell>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        let version = self.version_at(at)?;
+        let driver = version.form.driver.as_ref();
+        let driver = driver.map(|it| shell.read(cx).person_name(&it.id, cx));
+        let has_cursor = at == self.cursor;
         let roles = cx.roles();
         let id = version.id.clone();
         let title = version.form.name.clone();
         let link = Button::new(SharedString::from(format!("open-{id}")))
             .link()
+            .tab_stop(has_cursor)
+            .when(has_cursor, |link| link.track_focus(&self.row_focus))
             .accessibility_label(format!("Open {title}"))
             .min_w_0()
             .max_w_full()
@@ -542,13 +681,14 @@ impl Releases {
             });
         let menu = {
             let (shell, version) = (self.shell.clone(), version.clone());
-            let beside = |at: Option<usize>| Some(shown.get(at?)?.id.clone());
+            let beside = |at: Option<usize>| Some(self.version_at(at?)?.id.clone());
             let (above, below) = (beside(at.checked_sub(1)), beside(Some(at + 1)));
             let this = cx.weak_entity();
             Button::new(SharedString::from(format!("more-{id}")))
                 .ghost()
                 .small()
                 .icon(IconName::Ellipsis)
+                .tab_stop(has_cursor)
                 .accessibility_label(format!("More actions for {title}"))
                 .hint("More actions")
                 .dropdown_menu(move |menu, _, cx| {
@@ -617,14 +757,14 @@ impl Releases {
             inset: true,
         };
         let (target, this) = (id.clone(), cx.weak_entity());
-        h_flex()
+        let row = h_flex()
             .id(group.clone())
             .group(group)
             .role(Role::Row)
+            .aria_position_in_set(at)
             .aria_label(label.join(", "))
             .test_support()
-            .flex_shrink_0()
-            .min_h(px(48.))
+            .size_full()
             .gap_3()
             .px_1()
             .bg(roles.page)
@@ -686,8 +826,15 @@ impl Releases {
                 });
                 row.child(columns.cell(40., div().children(driver)))
             })
-            .child(menu)
-            .into_any_element()
+            .child(menu);
+        // Beside the scrollbar.
+        let row = div().w_full().h(ROW).px_4().child(row);
+        // Before its buttons get it, because those keep it to themselves.
+        let row = row.capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+            (this.cursor, this.is_pointed) = (at, true);
+            cx.notify();
+        }));
+        Some(row.into_any_element())
     }
 
     fn pick_up(&mut self, cx: &mut Context<Self>) {
@@ -755,61 +902,46 @@ impl Columns {
 }
 
 impl Render for Releases {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(shell) = self.shell.upgrade() else {
             return div().into_any_element();
         };
-        let (mut all, may, is_offline) = {
+        self.is_pointed |= self.row_focus.is_focused(window);
+        let (may, is_offline) = {
             let shell = shell.read(cx);
-            let all = shell.versions(&self.space, cx);
-            (all, shell.may_in(&self.space).versions, shell.is_offline())
+            self.arrange(shell, cx);
+            (shell.may_in(&self.space).versions, shell.is_offline())
         };
-        if let Some((id, after)) = &self.moving
-            && let Some(from) = all.iter().position(|it| it.id == *id)
-        {
-            let version = all.remove(from);
-            let at = all.iter().position(|it| Some(&it.id) == after.as_ref());
-            all.insert(at.map_or(0, |at| at + 1), version);
-        }
-        let shown = self.shown(&all, cx);
+        let has_some = !self.all.is_empty();
         // One at a time, because the next one goes by the order that Jira then has.
         let can_move = may && !is_offline && self.moving.is_none();
-        let limit = if self.shows_all { usize::MAX } else { FEW };
-        let rows: Vec<_> = shown
-            .iter()
-            .enumerate()
-            .take(limit)
-            .map(|(at, version)| {
-                let driver = version.form.driver.as_ref();
-                let driver = driver.map(|it| shell.read(cx).person_name(&it.id, cx));
-                self.row(version, (at, &shown), can_move, driver, cx)
-            })
-            .collect();
-        let more = (shown.len() > limit).then(|| {
-            let label = format!("Show all {}", shown.len());
-            let more = Button::new("show-all").link().small().label(label);
-            h_flex().child(more.on_click(cx.listener(|this, _, _, cx| {
-                this.shows_all = true;
-                cx.notify();
-            })))
-        });
-        let body = match rows.is_empty() {
-            true => self.nothing(!all.is_empty(), may, is_offline, cx),
+        let body = match self.shown.is_empty() {
+            true => self.nothing(has_some, may, is_offline, cx),
             false => {
-                let list = v_flex()
+                let sizes = vec![size(px(0.), ROW); self.shown.len()];
+                let rows = v_virtual_list(
+                    cx.entity(),
+                    "version-rows",
+                    Rc::new(sizes),
+                    move |this, range: Range<usize>, _, cx| {
+                        stay_in_view(&mut this.cursor, &range, this.shown.len());
+                        range
+                            .filter_map(|at| this.row(at, can_move, &shell, cx))
+                            .collect::<Vec<_>>()
+                    },
+                );
+                let list = div()
                     .id("versions")
                     .role(Role::Table)
                     .aria_label("Versions")
+                    .aria_size_of_set(self.shown.len())
+                    .key_context(LIST)
+                    .on_key_down(cx.listener(Self::on_key))
                     .test_support()
-                    .size_full()
-                    .px_4()
-                    .pb_4()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(rows)
-                    .children(more);
-                let list = div().flex_1().min_h_0().child(list);
-                let list = list.vertical_scrollbar(&self.scroll);
+                    .flex_1()
+                    .min_h_0()
+                    .child(rows.size_full().pb_4().track_scroll(&self.scroll))
+                    .vertical_scrollbar(&self.scroll);
                 // It stays while the rows scroll.
                 let head = div().flex_shrink_0().px_4();
                 let head = head.child(Columns::at(self.width.get()).head(cx));
@@ -829,9 +961,7 @@ impl Render for Releases {
                     cx.defer(move |cx| drop(this.update(cx, |_, cx| cx.notify())));
                 }
             })
-            .when(!all.is_empty(), |list| {
-                list.child(self.tools(may, is_offline, cx))
-            })
+            .when(has_some, |list| list.child(self.tools(may, is_offline, cx)))
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }

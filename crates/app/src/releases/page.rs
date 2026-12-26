@@ -631,8 +631,8 @@ impl Render for Page {
         };
         let (version, may, is_offline, driver) = {
             let shell = shell.read(cx);
-            let mut all = shell.versions(&self.space, cx).into_iter();
-            let version = all.find(|it| it.id == self.version);
+            let all = shell.versions(&self.space, cx);
+            let version = all.iter().find(|it| it.id == self.version).cloned();
             let driver = version.as_ref().and_then(|it| it.form.driver.as_ref());
             let driver = driver.map(|it| shell.person_name(&it.id, cx));
             let may = shell.may_in(&self.space).versions;

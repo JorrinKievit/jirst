@@ -100,6 +100,8 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let answer = asking.await;
             let _ = this.update(cx, |shell, cx| {
+                // The news of sync can come after this.
+                shell.forget_versions();
                 if let Err(error) = &answer {
                     shell.notify(failed_note(error).title(title), cx);
                 }
@@ -185,9 +187,10 @@ impl Shell {
 
     /// The other versions that work can go to.
     fn other_versions(&self, version: &Version, cx: &App) -> Vec<Version> {
-        let mut all = self.versions(&version.space, cx);
-        all.retain(|it| it.id != version.id && !it.is_archived);
-        all
+        let all = self.versions(&version.space, cx);
+        let others = all.iter();
+        let others = others.filter(|it| it.id != version.id && !it.is_archived);
+        others.cloned().collect()
     }
 
     pub(crate) fn release_version(
@@ -577,9 +580,9 @@ impl Shell {
             let items = found.unwrap_or_default().without;
             return self.release_finished(&space, items, window, cx);
         };
-        let mut all = self.versions(&space, cx).into_iter();
-        if let Some(version) = all.find(|it| it.id == id) {
-            self.release_version(&version, window, cx);
+        let all = self.versions(&space, cx);
+        if let Some(version) = all.iter().find(|it| it.id == id) {
+            self.release_version(version, window, cx);
         }
     }
 

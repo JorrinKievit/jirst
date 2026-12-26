@@ -420,6 +420,8 @@ pub struct BoardArea {
     index: Option<Index>,
     /// The same with the changes of a plan, while that is what someone looks at.
     over: Option<Arc<Index>>,
+    /// Goes up when something else lies over the index.
+    laid: u64,
     /// Goes up when the index or the names have something new.
     version: u64,
     names: Option<Arc<Names>>,
@@ -598,6 +600,7 @@ impl BoardArea {
             account_id: session.account.account_id.clone(),
             index: None,
             over: None,
+            laid: 0,
             version: 0,
             names: None,
             words: JqlWords::default(),
@@ -893,6 +896,9 @@ impl BoardArea {
 
     /// Lays the work items of a plan over the others, or takes them away.
     pub fn lay_over(&mut self, over: Option<Arc<Index>>) {
+        if self.over.as_ref().map(Arc::as_ptr) != over.as_ref().map(Arc::as_ptr) {
+            self.laid += 1;
+        }
         self.over = over;
     }
 
@@ -909,6 +915,11 @@ impl BoardArea {
     /// A number that changes when [`index`](Self::index) or [`names`](Self::names) does.
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// The same, also when a plan is laid over the index or taken away.
+    pub fn version_with_plans(&self) -> (u64, u64) {
+        (self.version, self.laid)
     }
 
     /// Whether Jira can't be asked now.

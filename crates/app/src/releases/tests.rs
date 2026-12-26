@@ -821,3 +821,94 @@ fn releases_tab(cx: &mut TestAppContext) {
     app.sync_says(SyncEvent::ReferencesChanged);
     assert!(!is_on_screen(&mut app, "tab-releases"));
 }
+
+/// Only the rows in the window are drawn, and the keyboard gets to all of them.
+#[gpui_kit::test]
+fn thousands_of_versions(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let many = (1..=3000).map(|id| version(&id.to_string(), json!({})));
+    save(&mut app, many.collect());
+    let drawn = rows(&mut app);
+    assert!((5..100).contains(&drawn.len()), "{}", drawn.len());
+    assert!(drawn[0].starts_with("Version 1,"));
+
+    let far = gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-48. * 1000.)));
+    app.window(|window, cx| window.scroll("versions", far, cx));
+    app.settle();
+    assert!(!is_on_screen(&mut app, "version-1"));
+    click_label(&mut app, "Search versions");
+    type_text(&mut app, "version 2999");
+    assert_eq!(rows(&mut app).len(), 1);
+    press(&mut app, "secondary-a");
+    press(&mut app, "backspace");
+    assert!(is_on_screen(&mut app, "version-1"));
+
+    with(&mut app, |shell, window, cx| {
+        let view = shell.screens.view().unwrap();
+        let view = view.downcast::<Releases>().ok().unwrap();
+        view.read(cx).row_focus.clone().focus(window, cx);
+    });
+    press(&mut app, "end");
+    assert!(is_on_screen(&mut app, "version-3000"));
+    press(&mut app, "up");
+    press(&mut app, "enter");
+    assert_eq!(label(&mut app, "version-title").unwrap(), "Version 2999");
+}
+
+/// The keyboard stays on its version when that moves, or when sync brings one above it.
+#[gpui_kit::test]
+fn cursor_stays_on_its_version(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let many = |from: usize| (from..=300).map(|id| version(&id.to_string(), json!({})));
+    save(&mut app, many(2).collect());
+    let _fake = answers(&mut app, vec![Ok(None)]);
+    let at = |app: &mut TestApp| {
+        with(app, |shell, _, cx| {
+            let view = shell.screens.view().unwrap();
+            let view = view.downcast::<Releases>().ok().unwrap();
+            let list = view.read(cx);
+            (
+                list.cursor,
+                list.version_at(list.cursor).unwrap().id.clone(),
+            )
+        })
+    };
+    let far = gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-48. * 100.)));
+    app.window(|window, cx| window.scroll("versions", far, cx));
+    app.settle();
+    // The first row in the window goes up, out of it.
+    choose(&mut app, "102", "Move up");
+    assert_eq!(at(&mut app).1, "102");
+    assert!(is_on_screen(&mut app, "version-102"));
+
+    let (was, _) = at(&mut app);
+    // More than fit in the window, above it.
+    let above = (1000..1100).map(|id| version(&id.to_string(), json!({})));
+    save(&mut app, above.chain(many(2)).collect());
+    // Jira didn't really move it.
+    assert_eq!(at(&mut app), (200, "102".into()), "{was}");
+    assert!(is_on_screen(&mut app, "version-102"));
+}
+
+/// They are read once, until sync brings others. The numbers follow the work items.
+#[gpui_kit::test]
+fn versions_are_kept(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let all = |app: &mut TestApp| with(app, |shell, _, cx| shell.versions("1", cx));
+    let first = all(&mut app);
+    app.click("tab-releases");
+    assert!(Rc::ptr_eq(&first, &all(&mut app)));
+
+    let mut finished = item(1, DONE, fixed("71"));
+    finished.updated += chrono::TimeDelta::seconds(5);
+    store(&mut app, |store| {
+        store.save_work_items(&[finished]).unwrap()
+    });
+    news(&mut app, changed(&[1]));
+    assert_eq!(all(&mut app)[0].counts, [0, 1, 3]);
+
+    save(&mut app, versions().split_off(1));
+    let ids: Vec<_> = all(&mut app).iter().map(|it| it.id.clone()).collect();
+    assert_eq!(ids, ["72", "70", "69"]);
+    assert!(with(&mut app, |shell, _, cx| shell.versions("2", cx)).is_empty());
+}
