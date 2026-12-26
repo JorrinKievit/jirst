@@ -640,8 +640,12 @@ impl ListDelegate for Picks {
         self.selected = at;
     }
 
-    fn confirm(&mut self, _: bool, _: &mut Window, _: &mut Context<ListState<Self>>) {
+    fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
         self.choose();
+        // A click takes the keyboard out of the search, and the list stays open for the next one.
+        if self.offer.several && !window.last_input_was_keyboard() {
+            cx.defer_in(window, |list, window, cx| list.focus(window, cx));
+        }
     }
 }
 

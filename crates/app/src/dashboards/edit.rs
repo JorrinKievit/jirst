@@ -10,7 +10,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -42,6 +42,7 @@ use crate::{
     },
     shell::Shell,
     theme::{ActiveRoles, lifted_shadow},
+    ui::search_icon,
 };
 
 /// The list of gadgets to add.
@@ -885,11 +886,7 @@ impl DashboardPage {
             .id("search-gadgets")
             .aria_label("Search gadgets")
             .cleanable(true)
-            .prefix(
-                Icon::new(IconName::Search)
-                    .small()
-                    .text_color(roles.text_muted),
-            );
+            .prefix(search_icon(cx));
         let list = v_flex()
             .id("gadget-kinds")
             .role(Role::List)

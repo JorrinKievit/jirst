@@ -110,14 +110,14 @@ fn is_over(period: &Period) -> bool {
 }
 
 /// How much too much is planned.
-fn too_many(period: &Period, load: &Load) -> Option<f64> {
+pub(super) fn too_many(period: &Period, load: &Load) -> Option<f64> {
     let over = load.planned - period.capacity;
     // Not a rest of rounding.
     (over >= 0.005 && !is_over(period)).then_some(over)
 }
 
 /// Such as "34 of 30, 4 too many".
-fn words(period: &Period, load: &Load) -> String {
+pub(super) fn words(period: &Period, load: &Load) -> String {
     if is_over(period) {
         return format!("{} done", number(load.done));
     }

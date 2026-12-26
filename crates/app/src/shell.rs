@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use gpui_kit::{
     AnyElement, AnyView, AnyWindowHandle, App, ClickEvent, Context, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, NavigationDirection, Pixels,
-    Render, Role, ScrollStrategy, SharedString, Subscription, Task, Window,
+    Render, Role, ScrollStrategy, SharedString, Subscription, Task, WeakEntity, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable, VirtualListScrollHandle, WindowExt,
@@ -51,7 +51,7 @@ use jirst_core::{
 use crate::{
     all_work::table::{WorkTable, WorkTableEvent},
     avatars::Avatars,
-    board::{BoardArea, BoardEvent, End, Step, board_url},
+    board::{BoardArea, BoardEvent, End, Step, board_url, full_screen_button},
     create::{CreateForm, Start, dock},
     create_board,
     edit::Editing,
@@ -74,6 +74,7 @@ use crate::{
         ToggleEpics, ToggleRead, ToggleSidebar, ToggleVersions, ToggleWatch, UndoPlan, ZoomMonths,
         ZoomPeriod, ZoomQuarters, ZoomWeeks, ZoomYears,
     },
+    space::list::List,
     theme::{ActiveRoles, Appearance, ring, seen, unseen},
     timeline::Timeline,
     ui::{LONG_NAME, SpaceIcon, chosen, person, section},
@@ -884,6 +885,7 @@ impl Shell {
                 .others()
                 .into_iter()
                 .chain(self.reports_here())
+                .chain(self.other_plans())
                 .chain(
                     self.screens
                         .notifications()
@@ -891,7 +893,7 @@ impl Shell {
                         .then(|| ("Go to Notifications".into(), Screen::Notifications)),
                 )
                 .collect(),
-            is_full: self.can_be_full().then_some(self.is_full),
+            is_full: self.can_be_full(cx).then_some(self.is_full),
             has_standup: match self.screens.is_board() {
                 true => cx.read_entity(&self.board_area, |area, _| area.has_standup()),
                 false => None,
@@ -956,13 +958,27 @@ impl Shell {
     }
 
     /// Whether the open screen can fill the window.
-    pub(crate) fn can_be_full(&self) -> bool {
-        self.screens.is_board() || self.screens.is_backlog()
+    pub(crate) fn can_be_full(&self, cx: &App) -> bool {
+        let has_bars = |list: Entity<List>| list.read(cx).chart().is_some();
+        self.screens.is_board()
+            || self.screens.is_backlog()
+            || self.screens.plan().is_some()
+            || self.screens.list().is_some_and(has_bars)
+    }
+
+    /// The button for that, for a screen that isn't a board.
+    pub(crate) fn full_screen_button(this: &WeakEntity<Shell>, cx: &App) -> Option<Button> {
+        let is_full = this.upgrade()?.read(cx).is_full;
+        let this = this.clone();
+        let button = full_screen_button(is_full).small();
+        Some(button.on_click(move |_, window, cx| {
+            let _ = this.update(cx, |this, cx| this.full_screen(!is_full, window, cx));
+        }))
     }
 
     /// Takes away everything around the screen, or brings it back.
     pub fn full_screen(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let on = on && self.can_be_full();
+        let on = on && self.can_be_full(cx);
         if self.is_full == on {
             return;
         }
@@ -971,11 +987,16 @@ impl Shell {
         let had_keyboard = gone.iter().any(|it| it.is_focused(window));
         self.board_area.update(cx, |area, cx| {
             area.is_full = on;
-            if on && had_keyboard {
-                area.focus.focus(window, cx);
-            }
             cx.notify();
         });
+        if on && had_keyboard {
+            let focus = match (self.screens.plan(), self.work_table(cx)) {
+                (Some(plan), _) => plan.read(cx).focus_now(cx),
+                (None, Some(table)) => table.focus_handle(cx),
+                (None, None) => self.board_area.read(cx).focus.clone(),
+            };
+            focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -1078,7 +1099,10 @@ impl Shell {
         {
             return plan.read(cx).focus_now(cx).focus(window, cx);
         }
-        if self.is_full && !is_typing && !self.board_area.read(cx).has_panel() {
+        // The board keeps its panel under another screen.
+        let is_board = self.screens.is_board() || self.screens.is_backlog();
+        let has_settings = is_board && self.board_area.read(cx).has_panel();
+        if self.is_full && !is_typing && !has_settings {
             return self.full_screen(false, window, cx);
         }
         if let Some(table) = table {
@@ -1421,7 +1445,7 @@ impl Shell {
 
     /// Whether there are insights about the open screen.
     fn can_have_insights(&self, cx: &App) -> bool {
-        self.can_be_full()
+        (self.screens.is_board() || self.screens.is_backlog())
             && self.current_board().is_some()
             && self.board_area.read(cx).can_have_insights()
     }

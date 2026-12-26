@@ -376,7 +376,7 @@ impl Summary {
                 // Every work item that the filters leave has a place in the types of work.
                 let left = summary.work_types.iter().flat_map(|it| &it.items);
                 let mut left: Vec<_> = left.filter_map(|id| index.item(*id)).collect();
-                left.sort_by_key(|it| std::cmp::Reverse((updated(it), it.id)));
+                left.sort_by_cached_key(|it| std::cmp::Reverse((updated(it), it.id)));
                 left.truncate(LATEST);
                 let ids: Vec<u64> = left.iter().map(|it| it.id).collect();
                 let entries = store.history_of(&ids);

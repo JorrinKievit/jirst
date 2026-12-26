@@ -74,7 +74,7 @@ const SCROLL: Duration = Duration::from_millis(16);
 const NEWS: Duration = Duration::from_secs(2);
 const DUE: &str = "duedate";
 /// Those that always have a button.
-const ALWAYS: [&str; 3] = ["issuetype", "status", "assignee"];
+const ALWAYS: [&str; 3] = ["assignee", "issuetype", "status"];
 
 const NO_START: &str = "This site has no field \"Start date\"";
 const START_NOT_ON_FORM: &str = "This work type has no start date here";
@@ -343,7 +343,7 @@ impl Calendar {
             let text = view.filter.text.clone();
             let search = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Search calendar")
+                    .placeholder("Search this calendar")
                     .default_value(text)
             });
             let listening = vec![
@@ -450,12 +450,14 @@ impl Calendar {
     }
 
     /// Brings what is on the calendar up to date with the work items and the choices.
+    /// With `JIRST_TIMING=1`, prints how long working out a month took.
     fn refresh(&mut self, cx: &App) {
         let area = self.area.read(cx);
         let (Some(index), Some(names)) = (self.index(cx), area.names()) else {
             return;
         };
         let now = Utc::now();
+        let started = std::env::var_os("JIRST_TIMING").map(|_| std::time::Instant::now());
         let version = (area.version(), now.timestamp() / 60);
         if self.known.as_ref().is_none_or(|it| it.version != version) {
             let is_news = self
@@ -512,6 +514,9 @@ impl Calendar {
                 it.1 = moving.to.0.filter(|it| *it <= moving.to.1).unwrap_or(it.2);
             }
             self.weeks = Some(month(&entries, self.month, known.first_day).into());
+            if let Some(started) = started {
+                println!("calendar: {} ms", started.elapsed().as_millis());
+            }
         }
     }
 

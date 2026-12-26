@@ -13,7 +13,7 @@ use gpui_kit::{
     App, Context, DispatchPhase, Global, IntoElement, MouseButton, MouseMoveEvent, Role,
     ScrollHandle, SharedString, Task, Window, anchored,
     assets::IconName,
-    base::TestSupportExt,
+    base::{POPUP_PRIORITY, TestSupportExt, layer_priority},
     canvas,
     component::{ActiveTheme, Icon, ThemeStyled, h_flex, tooltip::Tooltip, v_flex},
     deferred, div,
@@ -928,6 +928,7 @@ impl RichText {
             .attach(caret, gpui_kit::Anchor::BottomLeft)
             .offset(gpui_kit::point(px(0.), px(4.)))
             .child(list);
-        Some(deferred(list).with_priority(1))
+        // Also above the dialog that the editor is in.
+        Some(deferred(list).with_priority(layer_priority(POPUP_PRIORITY) + 1))
     }
 }

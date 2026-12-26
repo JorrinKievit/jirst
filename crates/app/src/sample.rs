@@ -4,7 +4,6 @@ use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, IntoElement, Render, SharedString, Window,
     assets::IconName,
     component::{
-        Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         input::{Input, InputState},
@@ -26,7 +25,7 @@ use crate::{
     theme::ActiveRoles,
     ui::{
         ColumnHeader, Limit, Lozenge, Priority, READING, StatusCategory, WorkType, chosen, column,
-        name, person, section,
+        name, person, search_icon, section,
     },
 };
 
@@ -302,11 +301,7 @@ impl SampleBoard {
                     .child(
                         Input::new(&self.search)
                             .w(px(240.))
-                            .prefix(
-                                Icon::new(IconName::Search)
-                                    .small()
-                                    .text_color(cx.roles().text_muted),
-                            )
+                            .prefix(search_icon(cx))
                             .suffix(Kbd::label("Ctrl+K")),
                     ),
             )

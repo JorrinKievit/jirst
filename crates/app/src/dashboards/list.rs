@@ -31,7 +31,7 @@ use crate::{
     shell::{LocalCopy, Shell},
     shortcuts::LIST,
     theme::ActiveRoles,
-    ui::{name, person, section},
+    ui::{name, person, search_icon, section},
 };
 
 const ROW: Pixels = px(40.);
@@ -372,11 +372,7 @@ impl Render for Dashboards {
             .aria_label("Search dashboards")
             .w(px(240.))
             .cleanable(true)
-            .prefix(
-                Icon::new(IconName::Search)
-                    .small()
-                    .text_color(cx.roles().text_muted),
-            );
+            .prefix(search_icon(cx));
         let slides = (!self.all.is_empty()).then(|| {
             Button::new("slide-show")
                 .ghost()

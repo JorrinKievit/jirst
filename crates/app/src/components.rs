@@ -45,7 +45,7 @@ use crate::{
     shell::{Shell, thousands},
     shortcuts::LIST,
     theme::ActiveRoles,
-    ui::{name, person},
+    ui::{name, person, search_icon},
     waiting_dialog::said,
 };
 
@@ -539,11 +539,7 @@ impl Components {
             .aria_label("Search components")
             .w(px(240.))
             .cleanable(true)
-            .prefix(
-                Icon::new(IconName::Search)
-                    .small()
-                    .text_color(cx.roles().text_muted),
-            );
+            .prefix(search_icon(cx));
         let all = match self.all.len() {
             1 => "1 component".to_string(),
             count => format!("{} components", thousands(count as u64)),

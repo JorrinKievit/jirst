@@ -170,7 +170,7 @@ fn list_and_timeline(cx: &mut TestAppContext) {
     press(&mut app, "enter");
     frames(&mut app);
     assert_eq!(items(&mut app), [1, 2]);
-    app.click("show-as-Timeline");
+    app.click("show-as-Bars");
     frames(&mut app);
     assert_eq!(items(&mut app), [1, 2]);
     assert_eq!(columns(&mut app)[1..], ["status"]);
@@ -395,20 +395,72 @@ fn filters(cx: &mut TestAppContext) {
     // From the menu.
     app.click("plan-filter");
     frames(&mut app);
-    // The first one is the tab.
-    app.window(|window, cx| {
-        let at = window.find_all_by_label("Releases")[1].bounds().center();
-        window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
-        window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
-    });
-    frames(&mut app);
+    // It stays open for the next choice.
     click_label(&mut app, "1.0");
     frames(&mut app);
-    assert_eq!(view(&mut app).narrow.versions, ["70"]);
-    assert!(has_label(&mut app, "In the plan: 1"));
+    click_label(&mut app, "No release");
+    frames(&mut app);
+    assert_eq!(view(&mut app).narrow.versions, ["70", ""]);
+    click_label(&mut app, "No release, chosen");
+    frames(&mut app);
+    // One way to look at dependencies takes the place of the other.
+    type_text(&mut app, "dependency");
+    frames(&mut app);
+    click_label(&mut app, "With a dependency");
+    frames(&mut app);
+    click_label(&mut app, "With a late dependency");
+    frames(&mut app);
+    let now = view(&mut app).narrow;
+    assert_eq!(now.dependencies, Some(ByDependency::Late));
+    assert_eq!(now.versions, ["70"]);
+    click_label(&mut app, "With a late dependency, chosen");
+    frames(&mut app);
+    // With the keyboard, by name.
+    press(&mut app, "secondary-a");
+    type_text(&mut app, "crew");
+    press(&mut app, "enter");
+    frames(&mut app);
+    assert_eq!(view(&mut app).narrow.teams, ["plan:crew"]);
+    press(&mut app, "escape");
+    frames(&mut app);
+    assert!(has_label(&mut app, "In the plan: 2"));
+    // What is gone has its own heading, and "Only these" can come back.
+    look(&mut app, |view| {
+        view.narrow = PlanFilter {
+            versions: vec!["99".into()],
+            only: vec![1, 3],
+            ..PlanFilter::default()
+        };
+    });
     app.click("plan-filter");
     frames(&mut app);
-    click_label(&mut app, "Dates…");
+    type_text(&mut app, "gone");
+    frames(&mut app);
+    click_label(&mut app, "Gone (99), chosen");
+    frames(&mut app);
+    press(&mut app, "secondary-a");
+    type_text(&mut app, "only");
+    frames(&mut app);
+    click_label(&mut app, "Only these 2, chosen");
+    frames(&mut app);
+    assert_eq!(view(&mut app).narrow, PlanFilter::default());
+    click_label(&mut app, "Only these 2");
+    frames(&mut app);
+    assert_eq!(view(&mut app).narrow.only, [1, 3]);
+    press(&mut app, "escape");
+    frames(&mut app);
+    look(&mut app, |view| view.narrow = PlanFilter::default());
+    app.click("plan-filter");
+    frames(&mut app);
+    app.click("plan-dates");
+    frames(&mut app);
+    // Without dates, the keyboard is back on the button.
+    press(&mut app, "escape");
+    frames(&mut app);
+    assert!(!is_on_screen(&mut app, "set-period"));
+    press(&mut app, "enter");
+    frames(&mut app);
+    app.click("plan-dates");
     frames(&mut app);
     app.click("set-period");
     frames(&mut app);
@@ -425,6 +477,73 @@ fn filters(cx: &mut TestAppContext) {
     // Looking at it changed no date and no sum.
     assert_eq!(known(&mut app), before);
     assert!(steps(&mut app).is_empty());
+}
+
+#[gpui_kit::test]
+fn full_screen(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    let around = |app: &mut TestApp| ["boards", "search"].map(|id| is_on_screen(app, id));
+    app.click("full-screen");
+    frames(&mut app);
+    assert_eq!(around(&mut app), [false, false]);
+    assert!(is_on_screen(&mut app, "bars"));
+    // The other parts of the plan are still there.
+    click_label(&mut app, "Program board");
+    frames(&mut app);
+    assert_eq!(around(&mut app), [false, false]);
+    press(&mut app, "escape");
+    frames(&mut app);
+    assert_eq!(around(&mut app), [true, true]);
+
+    // A page without this gives everything back.
+    app.click("full-screen");
+    open(&mut app, Screen::Plans);
+    frames(&mut app);
+    assert_eq!(around(&mut app), [true, true]);
+}
+
+#[gpui_kit::test]
+fn from_the_palette(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    let names = |app: &mut TestApp| {
+        let all = with(app, |shell, _, _| shell.other_plans());
+        all.into_iter()
+            .map(|it| it.0.to_string())
+            .collect::<Vec<_>>()
+    };
+    // It is open already.
+    assert!(names(&mut app).is_empty());
+    open(&mut app, Screen::Plans);
+    frames(&mut app);
+    assert_eq!(names(&mut app), ["Go to Spring"]);
+    press(&mut app, "secondary-k");
+    type_text(&mut app, "spring");
+    press(&mut app, "enter");
+    frames(&mut app);
+    assert!(is_on_screen(&mut app, "bars"));
+}
+
+#[gpui_kit::test]
+fn settings_without_bars(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    let settings = |app: &mut TestApp| {
+        app.click("timeline-settings");
+        frames(app);
+        let all = entries(app);
+        press(app, "escape");
+        frames(app);
+        all
+    };
+    let of_bars = ["Sprints", "Releases", "Colour of the bars"].map(String::from);
+    let all = settings(&mut app);
+    assert!(of_bars.iter().all(|it| all.contains(it)), "{all:?}");
+    app.click("show-as-List");
+    frames(&mut app);
+    let all = settings(&mut app);
+    assert!(!of_bars.iter().any(|it| all.contains(it)), "{all:?}");
+    for name in ["Show inline hierarchy", "Progress"] {
+        assert!(all.contains(&name.to_string()), "{name}: {all:?}");
+    }
 }
 
 #[gpui_kit::test]
@@ -465,7 +584,10 @@ fn several_at_once(cx: &mut TestAppContext) {
     // Dates, with the dialog.
     several(&mut app, &[2, 3], "Set dates");
     assert!(has_label(&mut app, "Set dates of 2 work items"));
-    app.click("Start date Clear");
+    // The keyboard starts at the first choice.
+    press(&mut app, "tab");
+    press(&mut app, "enter");
+    frames(&mut app);
     app.click("End date Set");
     frames(&mut app);
     type_text(&mut app, "soon");

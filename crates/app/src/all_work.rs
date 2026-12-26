@@ -914,7 +914,7 @@ impl AllWork {
         let editor = self.editor.read(cx);
         let wrong = editor.wrong().filter(|_| !is_basic).map(String::from);
         let search = match is_basic {
-            true => self.basic_line().into_any_element(),
+            true => self.basic_line(cx).into_any_element(),
             false => self.editor.clone().into_any_element(),
         };
         let is_everything = parse(&self.search.jql).is_ok_and(|it| it.clause.is_none());

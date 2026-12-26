@@ -42,7 +42,7 @@ use crate::{
     screens::{Screen, Tab},
     shell::Shell,
     theme::{ActiveRoles, left_behind, lifted_shadow, seen, track, unseen},
-    ui::{chosen, clamped, name, person},
+    ui::{chosen, clamped, name, person, search_icon},
 };
 use release::version_menu;
 pub use release::{OFFLINE, done, first, work_items};
@@ -424,11 +424,7 @@ impl Releases {
             .aria_label("Search versions")
             .w(px(if is_narrow { 136. } else { 200. }))
             .cleanable(true)
-            .prefix(
-                Icon::new(IconName::Search)
-                    .small()
-                    .text_color(cx.roles().text_muted),
-            );
+            .prefix(search_icon(cx));
         let states = STATES.map(|state| {
             let is_on = self.states.contains(&state);
             chosen(Button::new(state), is_on, cx)

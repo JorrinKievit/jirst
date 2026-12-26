@@ -28,6 +28,12 @@ use crate::{
     theme::{ActiveRoles, Roles, focus_ring, tint_edge},
 };
 
+/// In front of every field to search in.
+pub fn search_icon(cx: &App) -> Icon {
+    let icon = Icon::new(IconName::Search).small();
+    icon.text_color(cx.roles().text_muted)
+}
+
 /// Line height of text that wraps in a small space, such as the summary on a card.
 pub const TIGHT: f32 = 1.4;
 /// Line height of text to read, such as a description.

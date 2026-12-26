@@ -35,7 +35,7 @@ use crate::{
     shell::{Shell, thousands},
     shortcuts::CARDS,
     theme::{ActiveRoles, ring},
-    ui::section,
+    ui::{search_icon, section},
 };
 
 /// Jira shows the versions of at most this many other spaces.
@@ -260,7 +260,8 @@ impl Calendar {
         let search = Input::new(&self.unscheduled.search)
             .id("search-unscheduled")
             .aria_label("Search unscheduled work")
-            .cleanable(true);
+            .cleanable(true)
+            .prefix(search_icon(cx));
         let count = match found.len() {
             1 => "1 work item without a due date".into(),
             count => format!("{} work items without a due date", thousands(count as u64)),

@@ -7,7 +7,7 @@ use gpui_kit::{
     AnyElement, Context, Entity, IntoElement, Subscription, Window,
     assets::IconName,
     component::{
-        Sizable,
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenuItem},
     },
@@ -73,7 +73,7 @@ fn by_of(settings: &BoardSettings) -> By {
 /// How a timeline starts.
 pub(super) fn first_view(settings: Option<&BoardSettings>) -> ListView {
     let by = settings.map_or(By::Dates, by_of);
-    let columns = [(WORK, 220.), ("status", 140.), ("assignee", 80.)];
+    let columns = [(WORK, 310.), ("status", 140.), ("assignee", 80.)];
     let columns = columns.map(|(field, width)| Column {
         field: field.into(),
         width: Some(width),
@@ -267,7 +267,8 @@ impl List {
     }
 
     /// Has sync keep the board fresh, with the answers it has and those it needs.
-    fn watch(&mut self, spaces: &HashSet<String>, cx: &mut Context<Self>) {
+    /// `is_unknown` when nothing here could say what is on the board, also with the answers of Jira.
+    fn watch(&mut self, spaces: &HashSet<String>, is_unknown: bool, cx: &mut Context<Self>) {
         let (Some(time), Some(board)) = (&mut self.time, &self.board) else {
             return;
         };
@@ -279,8 +280,12 @@ impl List {
         // Sync forgets answers that nobody asks for, and the board needs them again.
         let mut asks: Vec<String> = time.answers.queries().cloned().collect();
         if let Some(settings) = &time.settings {
-            let unknown = Answers::default();
-            if items_of(settings, index, names, &unknown, now).is_err() {
+            // Without answers, that is what was just found out.
+            let asks_jira = match asks.is_empty() {
+                true => is_unknown,
+                false => items_of(settings, index, names, &Answers::default(), now).is_err(),
+            };
+            if asks_jira {
                 asks.push(String::new());
             }
             let chosen = settings.custom_filters.iter();
@@ -435,7 +440,7 @@ impl List {
             time.has_start = start.is_some();
         }
         chart.update(cx, |chart, cx| chart.show(view, data, cx));
-        self.watch(&spaces, cx);
+        self.watch(&spaces, trouble.is_some(), cx);
         if let Some((title, text)) = trouble {
             self.trouble = Some((title, text.into()));
             return false;
@@ -719,12 +724,16 @@ impl List {
 
     /// Makes a picture of the timeline.
     pub(super) fn export_button(&self, cx: &mut Context<Self>) -> Option<Button> {
-        // Without rows there is nothing to see.
-        self.time.as_ref().filter(|_| !self.shown.is_empty())?;
+        self.time.as_ref()?;
+        let is_empty = self.shown.is_empty();
         let button = Button::new("export")
             .ghost()
             .small()
             .icon(IconName::Download)
+            .disabled(is_empty)
+            .when(is_empty, |it| {
+                it.tooltip("There are no work items to export")
+            })
             .label("Export");
         Some(button.on_click(cx.listener(|this, _, window, cx| {
             let Some(time) = &this.time else { return };

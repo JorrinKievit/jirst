@@ -9,7 +9,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        Icon, IndexPath, Sizable,
+        IndexPath, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         input::Input,
@@ -37,7 +37,7 @@ use crate::{
     filter_bar::{FilterPanel, Offers, PanelEvent, Setup, side_switch},
     releases::{OFFLINE, work_items},
     theme::{ActiveRoles, ring},
-    ui::{Priority, chosen, name, person},
+    ui::{Priority, chosen, name, person, search_icon},
 };
 
 /// More people than this are in a list behind "+7".
@@ -260,6 +260,20 @@ impl Choices {
             open.is_some_and(|open| is_chosen(&open.view, self.field, &choice.id))
         })
     }
+}
+
+/// The button that fills the window with a screen, or gives the rest back. What it does follows.
+pub fn full_screen_button(is_full: bool) -> Button {
+    let label = full_screen_label(is_full);
+    let icon = match is_full {
+        true => IconName::Minimize2,
+        false => IconName::Maximize2,
+    };
+    Button::new("full-screen")
+        .ghost()
+        .icon(icon)
+        .tooltip(label)
+        .accessibility_label(label)
 }
 
 /// What the button or action does.
@@ -767,16 +781,7 @@ impl BoardArea {
 
     pub(super) fn full_screen_button(&self, cx: &mut Context<Self>) -> Button {
         let is_full = self.is_full;
-        let label = full_screen_label(is_full);
-        let icon = match is_full {
-            true => IconName::Minimize2,
-            false => IconName::Maximize2,
-        };
-        Button::new("full-screen")
-            .ghost()
-            .icon(icon)
-            .tooltip(label)
-            .accessibility_label(label)
+        full_screen_button(is_full)
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(BoardEvent::FullScreen(!is_full))))
     }
 
@@ -872,17 +877,12 @@ impl BoardArea {
     pub(super) fn filter_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.open.as_ref()?;
         self.options()?;
-        let roles = cx.roles();
         let search = Input::new(&self.search)
             .id("search-board")
-            .aria_label("Search board")
+            .aria_label("Search this board")
             .w(px(200.))
             .cleanable(true)
-            .prefix(
-                Icon::new(IconName::Search)
-                    .small()
-                    .text_color(roles.text_muted),
-            );
+            .prefix(search_icon(cx));
         let fields = [Field::Parent, Field::Label, Field::WorkType, Field::Sprint];
         let lists: Vec<_> = fields
             .into_iter()

@@ -7,7 +7,7 @@ use gpui_kit::{
     Context, Entity, Focusable, IntoElement, MouseButton, Role, SharedString, Subscription, Window,
     anchored,
     assets::IconName,
-    base::TestSupportExt,
+    base::{POPUP_PRIORITY, TestSupportExt, layer_priority},
     component::{
         FocusTrapElement, Sizable, ThemeStyled,
         button::{Button, ButtonVariants},
@@ -617,7 +617,8 @@ impl RichText {
             .offset(point(px(0.), px(4.)))
             .snap_to_window_with_margin(px(8.))
             .child(popup);
-        Some(deferred(popup).with_priority(1))
+        // Also above the dialog that the editor is in.
+        Some(deferred(popup).with_priority(layer_priority(POPUP_PRIORITY) + 1))
     }
 }
 

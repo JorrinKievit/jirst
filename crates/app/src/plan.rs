@@ -135,6 +135,7 @@ const TEAMS: &str = "Teams";
 const CALENDAR: &str = "Calendar";
 const DEPENDENCIES: &str = "Dependencies";
 const RELEASES: &str = "Releases";
+
 /// The tabs of a plan, and whether they are there yet. The timeline is the plan itself.
 const TABS: [(&str, bool); 7] = [
     (OVERVIEW, overview::READY),
@@ -306,6 +307,8 @@ pub struct PlanScreen {
     fields: Vec<Reference>,
     offers: Rc<InSpaces>,
     choosing: Option<(Choosing, Adding)>,
+    /// The list behind "In the plan" while it is open, and what its button says.
+    narrowing: Option<(sources::Choices, String, Subscription)>,
     views: Entity<Views<PlanView>>,
     words: Entity<InputState>,
     bar: Entity<FilterBar>,
@@ -324,6 +327,8 @@ pub struct PlanScreen {
     capacity: Option<Entity<Capacity>>,
     /// The keyboard on "Add team".
     adds_team: FocusHandle,
+    /// The keyboard on "In the plan".
+    narrows: FocusHandle,
     scheduling: Option<Scheduling>,
     /// How the plan was before and after each change.
     undo: Vec<(Plan, Plan)>,
@@ -422,6 +427,7 @@ impl PlanScreen {
             fields: Vec::new(),
             offers,
             choosing: None,
+            narrowing: None,
             views,
             words,
             bar,
@@ -434,6 +440,7 @@ impl PlanScreen {
             card: None,
             capacity: None,
             adds_team: cx.focus_handle().tab_stop(true),
+            narrows: cx.focus_handle().tab_stop(true),
             scheduling: None,
             undo: Vec::new(),
             version: 0,
@@ -470,6 +477,9 @@ impl PlanScreen {
     /// Whether the plan is on the screen with nothing over it. Only then its changes show.
     pub fn is_on_top(&mut self, is_top: bool, cx: &mut Context<Self>) {
         let was = std::mem::replace(&mut self.is_top, is_top);
+        if !is_top {
+            self.narrowing = None;
+        }
         if is_top {
             self.lay_over(cx);
         }
@@ -797,7 +807,9 @@ impl PlanScreen {
         let widths = columns.iter();
         let widths = widths.filter_map(|it| Some((it.field.clone(), it.width?)));
         let mut widths: HashMap<String, f32> = widths.collect();
-        widths.entry(WORK.into()).or_insert(340.);
+        // Beside the bars there is room for a status next to it.
+        let of_work = if self.view.list { 340. } else { 310. };
+        widths.entry(WORK.into()).or_insert(of_work);
         let sortable = fields.iter().map(|it| it.id.clone());
         let sortable = sortable.filter(|it| !is_own(it)).collect();
         let sort = self.view.timeline.rows.sort.as_ref();
@@ -1787,9 +1799,12 @@ impl PlanScreen {
             .child(undo)
             .children(self.warnings_button(cx));
         let right = h_flex()
+            .ml_auto()
+            .justify_end()
             .gap_1()
             .flex_wrap()
             .children(of_timeline.into_iter().flatten())
+            .children(Shell::full_screen_button(&self.shell, cx))
             .child(page::more_button(
                 plan,
                 self.shell.clone(),
@@ -1808,7 +1823,6 @@ impl PlanScreen {
                 .pb_2()
                 .gap_2()
                 .child(left)
-                .child(div().flex_1())
                 .child(right)
                 .test_support()
                 .into_any_element(),
@@ -2509,6 +2523,19 @@ impl Shell {
         let is_open = |plan: &Plan| plan.state == PlanState::Active;
         let mut all = stored(&self.copy).into_iter();
         all.any(|(it, plan)| it == id && plan.is_ok_and(|it| is_open(&it)))
+    }
+
+    /// The plans to go to, for the palette. Not the open one, and not those that are put away.
+    pub(crate) fn other_plans(&self) -> Vec<(SharedString, Screen)> {
+        let on = self.screens.here.as_ref().and_then(|it| match &it.screen {
+            Screen::Plan { id } => Some(id),
+            _ => None,
+        });
+        let all = stored(&self.copy).into_iter();
+        let all = all.filter_map(|(id, plan)| Some((id, plan.ok()?)));
+        let all = all.filter(|(id, plan)| plan.state == PlanState::Active && on != Some(id));
+        all.map(|(id, plan)| (format!("Go to {}", plan.name).into(), Screen::Plan { id }))
+            .collect()
     }
 
     pub(crate) fn open_plan(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

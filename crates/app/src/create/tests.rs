@@ -302,6 +302,23 @@ pub(crate) fn is_made(app: &mut TestApp, was: u64, real: WorkItem) {
     news(app, SyncEvent::WorkItemsChanged { keys });
 }
 
+/// The list that opens at `/` lies above the dialog, so a click on it arrives.
+#[gpui_kit::test]
+fn insert_with_the_mouse(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    press(&mut app, "c");
+    type_text(&mut app, "Paint the shed");
+    app.click("editor");
+    type_text(&mut app, "/quote");
+    click_label(&mut app, "Quote");
+    press(&mut app, "secondary-enter");
+    let new = &new_ones(&mut app)[0].1;
+    assert_eq!(
+        new.fields["description"]["content"][0]["type"],
+        "blockquote"
+    );
+}
+
 #[gpui_kit::test]
 fn create_another(cx: &mut TestAppContext) {
     let mut app = start(cx);

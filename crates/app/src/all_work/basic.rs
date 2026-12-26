@@ -28,7 +28,7 @@ use crate::{
     board::BoardArea,
     fields::choice::Look,
     filter_bar::{FilterBar, FilterChanged, Offers},
-    ui::{chosen, problem},
+    ui::{chosen, problem, search_icon},
 };
 
 /// Those that always have a button, as in Jira.
@@ -298,9 +298,10 @@ impl AllWork {
             .child(mode("mode-jql", "JQL", false, cx))
     }
 
-    pub(super) fn basic_line(&self) -> impl IntoElement + use<> {
+    pub(super) fn basic_line(&self, cx: &App) -> impl IntoElement + use<> {
         let words = Input::new(&self.basic.words)
             .cleanable(true)
+            .prefix(search_icon(cx))
             .aria_label("Search work items");
         // The filters go below the search when there is no room beside it.
         let bar = div().flex_1().min_w(px(240.));

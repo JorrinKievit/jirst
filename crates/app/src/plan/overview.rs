@@ -27,7 +27,10 @@ use jirst_core::{
     summary::{DATES, period},
 };
 
-use super::PlanScreen;
+use super::{
+    PlanScreen,
+    capacity::{too_many, words},
+};
 use crate::{
     all_work::basic::InSpaces,
     board::card::{shown_key, summary as title_of},
@@ -93,21 +96,6 @@ fn days(dates: &RangeInclusive<NaiveDate>) -> String {
         (_, NaiveDate::MAX) => format!("from {}", day(dates.start())),
         (start, end) if start == end => format!("on {}", day(&start)),
         _ => format!("from {} to {}", day(dates.start()), day(dates.end())),
-    }
-}
-
-/// A number without ".0".
-fn amount(number: f64) -> String {
-    let number = (number * 10.).round() / 10.;
-    number.to_string()
-}
-
-/// Such as "34 of 30, 4 over".
-pub(super) fn how_full(planned: f64, capacity: f64) -> String {
-    let text = format!("{} of {}", amount(planned), amount(capacity));
-    match planned - capacity {
-        over if over > 0.05 => format!("{text}, {} over", amount(over)),
-        _ => text,
     }
 }
 
@@ -508,8 +496,7 @@ impl Overview {
         let rows = lines.iter().enumerate();
         let rows = rows.map(|(at, (team, period, load))| {
             let roles = cx.roles();
-            let is_closed = period.state == PeriodState::Closed;
-            let is_over = !is_closed && load.planned > period.capacity + 0.05;
+            let is_over = too_many(period, load).is_some();
             let when = match period.name.is_empty() {
                 true => format!(
                     "{} to {}",
@@ -518,10 +505,7 @@ impl Overview {
                 ),
                 false => period.name.clone(),
             };
-            let words = match period.state {
-                PeriodState::Closed => format!("{} done", amount(load.done)),
-                _ => how_full(load.planned, period.capacity),
-            };
+            let words = words(period, load);
             let items: Vec<u64> = load.items.iter().map(|it| it.0).collect();
             let part = |it: f64| (it.max(0.) * 100.) as usize;
             let taken = load.planned.min(period.capacity);
@@ -549,13 +533,13 @@ impl Overview {
                 )))
                 .when(is_over, |it| {
                     let icon = Icon::new(IconName::TriangleAlert).xsmall();
-                    it.child(icon.text_color(roles.danger))
+                    it.child(icon.text_color(roles.warning))
                 })
                 .child(
                     div()
                         .flex_shrink_0()
                         .text_xs()
-                        .when(is_over, |it| it.text_color(roles.danger))
+                        .when(is_over, |it| it.text_color(roles.warning))
                         .child(words),
                 );
             let row = match items.is_empty() {

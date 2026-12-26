@@ -214,6 +214,11 @@ impl PlanScreen {
     pub(super) fn export_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let is_list = self.view.list;
         let (this, count) = (cx.weak_entity(), self.table.read(cx).selected(cx).len());
+        let why_not = match () {
+            () if self.exporting.is_some() => Some("Jirst is writing the file"),
+            () if self.shown.is_empty() => Some("There are no work items to export"),
+            () => None,
+        };
         type Act = fn(&mut PlanScreen, &mut Window, &mut Context<PlanScreen>);
         Button::new("export")
             .ghost()
@@ -221,7 +226,8 @@ impl PlanScreen {
             .icon(IconName::Download)
             .label("Export")
             .dropdown_caret(true)
-            .disabled(self.shown.is_empty() || self.exporting.is_some())
+            .disabled(why_not.is_some())
+            .when_some(why_not, |it, why| it.tooltip(why))
             .dropdown_menu(move |menu, _, _| {
                 let item = |label: &'static str, act: Act| {
                     let this = this.clone();

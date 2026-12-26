@@ -28,9 +28,9 @@ use crate::{
     filter_bar::{Adding, Offers, add_button},
     jql_editor,
     screens::Screen,
-    shell::{ago, thousands},
+    shell::{Shell, ago, thousands},
     theme::ActiveRoles,
-    ui::{Note, chosen, name, problem},
+    ui::{Note, chosen, name, problem, search_icon},
 };
 
 impl List {
@@ -59,6 +59,7 @@ impl List {
             None => {
                 let words = Input::new(&self.words)
                     .cleanable(true)
+                    .prefix(search_icon(cx))
                     .aria_label(match self.time {
                         Some(_) => "Search this timeline",
                         None => "Search this list",
@@ -145,10 +146,15 @@ impl List {
                     .ml_auto()
                     .gap_2()
                     .children(self.time_settings(cx))
-                    .children(self.export_button(cx))
                     .child(self.group_button(cx))
                     .child(self.column_button(cx))
                     .child(self.views.clone())
+                    .children(self.export_button(cx))
+                    .children(
+                        self.time
+                            .as_ref()
+                            .and_then(|_| Shell::full_screen_button(&self.shell, cx)),
+                    )
                     .child(self.menu_button(cx)),
             )
     }

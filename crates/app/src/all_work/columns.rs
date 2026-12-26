@@ -32,7 +32,7 @@ use jirst_core::{
 use serde_json::json;
 
 use super::AllWork;
-use crate::{edit::ask, theme::ActiveRoles, waiting_dialog::WaitingDialog};
+use crate::{edit::ask, theme::ActiveRoles, ui::search_icon, waiting_dialog::WaitingDialog};
 
 /// The setting with the columns that Jira gave last, by filter. Those of the account have an empty
 /// name, and those that someone chose for the filter of someone else start with [`OURS`].
@@ -573,6 +573,7 @@ fn draw(
         .child(
             Input::new(&it.search)
                 .aria_label("Search fields")
+                .prefix(search_icon(cx))
                 .disabled(is_locked),
         )
         .child(list)

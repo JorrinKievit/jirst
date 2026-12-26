@@ -604,7 +604,6 @@ fn line(cx: &App) -> Div {
         .flex_shrink_0()
         .min_h(px(48.))
         .gap_3()
-        .px_1()
         .py_1()
         .border_b_1()
         .border_color(cx.roles().line)

@@ -100,6 +100,17 @@ pub fn several(known: Vec<Pick>, chosen: &[String], window: &mut Window, cx: &mu
     )
 }
 
+/// The same with headings of its own. The section of each says below which one it is.
+pub fn with_headings(
+    known: Vec<Pick>,
+    chosen: &[String],
+    headings: &'static [&'static str],
+    window: &mut Window,
+    cx: &mut App,
+) -> Choices {
+    choices(known, chosen, headings, true, window, cx)
+}
+
 /// A list to choose one from.
 pub fn one(known: Vec<Pick>, chosen: &str, window: &mut Window, cx: &mut App) -> Choices {
     choices(known, &[chosen.into()], &[], false, window, cx)
@@ -116,7 +127,17 @@ fn choices(
     let chosen = chosen.iter().map(|id| {
         let found = known.iter().find(|it| it.id == *id).cloned();
         // It is gone in Jira, and has to be there to be taken away.
-        found.unwrap_or_else(|| Pick::new(id.clone(), format!("Gone ({id})"), Value::Null))
+        found.unwrap_or_else(|| {
+            // With headings, the place of its heading comes first.
+            let (section, name) = match id.split_once(':').filter(|_| !headings.is_empty()) {
+                Some((at, name)) => (at.parse().unwrap_or_default(), name),
+                None => (0, &**id),
+            };
+            Pick {
+                section,
+                ..Pick::new(id.clone(), format!("Gone ({name})"), Value::Null)
+            }
+        })
     });
     let chosen = chosen.collect();
     let offer = Offer {

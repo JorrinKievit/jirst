@@ -427,6 +427,17 @@ fn full_screen(cx: &mut TestAppContext) {
     press(&mut app, "escape");
     assert_eq!(around(&mut app), [true, true]);
 
+    // The panel of the board doesn't count on another screen.
+    app.click("view-settings");
+    assert!(is_on_screen(&mut app, "settings-panel"));
+    app.click("tab-timeline");
+    assert!(!is_on_screen(&mut app, "settings-panel"));
+    app.click("full-screen");
+    assert_eq!(around(&mut app), [false, false]);
+    press(&mut app, "escape");
+    assert_eq!(around(&mut app), [true, true]);
+    app.click("tab-board");
+
     // Asking for the sidebar gives it, whether it was hidden or not.
     for is_hidden in [false, true] {
         if is_hidden {

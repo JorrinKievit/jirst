@@ -18,8 +18,9 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         h_flex,
         input::{Input, InputState},
-        list::List,
-        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        list::{List, ListEvent},
+        popover::Popover,
+        switch::Switch,
         v_flex,
     },
     div,
@@ -46,11 +47,14 @@ use crate::{
     all_work::basic::InSpaces,
     board::card::shown_key,
     edit::many::{buttons, show_dialog},
-    fields::choice::{Look, Pick},
+    fields::{
+        DateStyle,
+        choice::{Look, Pick},
+    },
     filter_bar::{Adding, Offers, add_button},
     shell::thousands,
     theme::ActiveRoles,
-    ui::{chosen, name, problem},
+    ui::{chosen, name, problem, search_icon},
 };
 
 const PROGRESS: &str = "plan:progress";
@@ -322,6 +326,47 @@ fn by_name(all: impl Iterator<Item = Named>) -> Vec<Named> {
     all
 }
 
+/// The headings of the list behind "In the plan".
+const IN_THE_PLAN: &[&str] = &["Levels", "Releases", "Teams", "Dependencies", "Other"];
+
+/// The ids of what is on, as [`PlanScreen::to_narrow`] writes them. Dates aren't in that list.
+fn narrowed(filter: &PlanFilter) -> Vec<String> {
+    let levels = filter.levels.iter().map(|it| format!("0:{it}"));
+    let versions = filter.versions.iter().map(|it| format!("1:{it}"));
+    let teams = filter.teams.iter().map(|it| format!("2:{it}"));
+    let links = filter.dependencies.map(|it| match it {
+        ByDependency::Any => "3:any".to_string(),
+        ByDependency::Late => "3:late".into(),
+        ByDependency::Of(id) => format!("3:{id}"),
+    });
+    let other = [
+        (filter.warnings, "4:warnings"),
+        (filter.future_sprints, "4:future"),
+        (!filter.only.is_empty(), "4:only"),
+    ];
+    let other = other.into_iter().filter(|it| it.0).map(|it| it.1.into());
+    levels
+        .chain(versions)
+        .chain(teams)
+        .chain(links)
+        .chain(other)
+        .collect()
+}
+
+/// Says how many kinds of filters are on, not how many choices.
+fn narrow_label(filter: &PlanFilter) -> String {
+    let ids = narrowed(filter);
+    let mut kinds: Vec<&str> = ids
+        .iter()
+        .map(|it| if it.starts_with('4') { it } else { &it[..1] })
+        .collect();
+    kinds.dedup();
+    match kinds.len() + usize::from(filter.dates.is_some()) {
+        0 => "In the plan".into(),
+        on => format!("In the plan: {on}"),
+    }
+}
+
 impl PlanScreen {
     pub(crate) fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.words.focus_handle(cx).focus(window, cx);
@@ -474,10 +519,10 @@ impl PlanScreen {
 
     // On the screen.
 
-    /// Whether the bars show.
+    /// With bars or without. The tab has the name "Timeline" already.
     pub(super) fn ways_to_look(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let is_list = self.view.list;
-        let all = [("Timeline", false), ("List", true)].map(|(name, list)| {
+        let all = [("Bars", false), ("List", true)].map(|(name, list)| {
             let button = Button::new(SharedString::from(format!("show-as-{name}")))
                 .ghost()
                 .small()
@@ -557,7 +602,7 @@ impl PlanScreen {
         let button = Button::new("plan-columns")
             .ghost()
             .small()
-            .icon(IconName::Plus)
+            .icon(IconName::Columns2)
             .label("Add column");
         let act = |this: &mut Self, is_open: bool, window: &mut Window, cx: &mut Context<Self>| {
             this.choose(Choosing::Column, is_open, window, cx);
@@ -579,6 +624,7 @@ impl PlanScreen {
         let words = Input::new(&self.words)
             .id("plan-search")
             .cleanable(true)
+            .prefix(search_icon(cx))
             .aria_label("Search this plan");
         let clear = self.view.is_filtered().then(|| {
             let clear = Button::new("clear-all")
@@ -618,172 +664,186 @@ impl PlanScreen {
         Some(line.into_any_element())
     }
 
-    /// The levels, versions and teams of the plan, and the work item to see the dependencies of.
-    #[allow(clippy::type_complexity)]
-    fn to_filter_on(
-        &self,
-        cx: &App,
-    ) -> Option<(
-        Vec<(i8, String)>,
-        Vec<Named>,
-        Vec<Named>,
-        Option<(u64, String)>,
-    )> {
-        let (opened, plan) = self.opened.as_ref().zip(self.plan.as_ref())?;
-        let names = self.area.read(cx).names();
-        let teams = names.map(|names| opened.teams(plan, names));
+    /// Everything that only a plan can filter on, by heading. The place in [`IN_THE_PLAN`] and what
+    /// it is make the id.
+    fn to_narrow(&self, cx: &App) -> Vec<Pick> {
+        let Some((opened, plan)) = self.opened.as_ref().zip(self.plan.as_ref()) else {
+            return Vec::new();
+        };
+        let now = &self.view.narrow;
+        let pick = |section: usize, id: &str, name: String| Pick {
+            section,
+            ..Pick::new(format!("{section}:{id}"), name, Value::Null)
+        };
+        let levels = self.level_names(cx).into_iter();
+        let mut all: Vec<Pick> = levels
+            .map(|(level, name)| pick(0, &level.to_string(), name))
+            .collect();
+        let teams = self.area.read(cx).names();
+        let teams = teams.map(|names| opened.teams(plan, names));
         let teams = by_name(teams.unwrap_or_default().into_values());
+        let versions = values(opened, "fixVersions");
+        for (section, of, none) in [(1, versions, "No release"), (2, teams, "No team")] {
+            all.extend(
+                of.iter()
+                    .map(|it| pick(section, &it.id, it.name.to_string())),
+            );
+            all.push(pick(section, "", none.into()));
+        }
+        all.push(pick(3, "any", "With a dependency".into()));
+        all.push(pick(3, "late", "With a late dependency".into()));
         // The row that the keyboard is at, or the one that is on.
-        let of = match self.view.narrow.dependencies {
+        let of = match now.dependencies {
             Some(ByDependency::Of(id)) => Some(id),
             _ => self.table.read(cx).current(cx),
         };
-        let of = of.and_then(|id| Some((id, shown_key(&opened.index.item(id)?.key).to_string())));
-        let versions = values(opened, "fixVersions");
-        Some((self.level_names(cx), versions, teams, of))
+        if let Some(it) = of.and_then(|id| opened.index.item(id)) {
+            let name = format!("Dependencies of {}", shown_key(&it.key));
+            all.push(pick(3, &it.id.to_string(), name));
+        }
+        all.push(pick(4, "warnings", "With a warning".into()));
+        all.push(pick(4, "future", "In a future sprint".into()));
+        if !now.only.is_empty() {
+            all.push(pick(4, "only", format!("Only these {}", now.only.len())));
+        }
+        all
     }
 
-    /// What a plan can filter on besides fields.
-    fn in_the_plan_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let now = self.view.narrow.clone();
-        let is_whole = self.view.full_hierarchy;
-        let on = [
-            !now.levels.is_empty(),
-            !now.versions.is_empty(),
-            !now.teams.is_empty(),
-            now.dependencies.is_some(),
-            now.warnings,
-            now.dates.is_some(),
-            now.future_sprints,
-            !now.only.is_empty(),
-        ];
-        let on = on.into_iter().filter(|it| *it).count();
-        let label = match on {
-            0 => "In the plan".to_string(),
-            on => format!("In the plan: {on}"),
+    fn open_narrow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = narrowed(&self.view.narrow);
+        let list = sources::with_headings(self.to_narrow(cx), &now, IN_THE_PLAN, window, cx);
+        // Taken away, they are still in the list and can come back.
+        let only = self.view.narrow.only.clone();
+        let choosing = cx.subscribe(&list, move |this, list, event, cx| {
+            if matches!(event, ListEvent::Confirm(_)) {
+                this.narrow(&list, &only, cx);
+            }
+        });
+        list.focus_handle(cx).focus(window, cx);
+        // Until it closes the button says this, or what is beside it would move.
+        self.narrowing = Some((list, narrow_label(&self.view.narrow), choosing));
+        cx.notify();
+    }
+
+    /// Someone chose something in that list, or took it away. `only` are the work items of "Only
+    /// these".
+    fn narrow(&mut self, list: &Choices, only: &[u64], cx: &mut Context<Self>) {
+        let mut ids = sources::ids(list, cx);
+        // Only one way to look at dependencies is on at a time.
+        let links = ids.iter().filter(|it| it.starts_with("3:")).cloned();
+        let links: Vec<String> = links.collect();
+        if links.len() > 1 {
+            let before = narrowed(&self.view.narrow);
+            ids.retain(|it| !(links.contains(it) && before.contains(it)));
+            list.update(cx, |list, cx| {
+                let chosen = &mut list.delegate_mut().chosen;
+                chosen.retain(|it| ids.iter().any(|id| **id == *it.id));
+                cx.notify();
+            });
+        }
+        let filter = &mut self.view.narrow;
+        *filter = PlanFilter {
+            dates: filter.dates,
+            ..PlanFilter::default()
         };
-        let this = cx.weak_entity();
+        for id in &ids {
+            match id.split_once(':') {
+                Some(("0", level)) => filter.levels.extend(level.parse::<i8>().ok()),
+                Some(("1", version)) => filter.versions.push(version.into()),
+                Some(("2", team)) => filter.teams.push(team.into()),
+                Some(("3", "any")) => filter.dependencies = Some(ByDependency::Any),
+                Some(("3", "late")) => filter.dependencies = Some(ByDependency::Late),
+                Some(("3", item)) => {
+                    filter.dependencies = item.parse().ok().map(ByDependency::Of);
+                }
+                Some((_, "warnings")) => filter.warnings = true,
+                Some((_, "future")) => filter.future_sprints = true,
+                _ => filter.only = only.to_vec(),
+            }
+        }
+        self.view_changed(cx);
+    }
+
+    /// What a plan can filter on besides fields. The list stays open for the next choice.
+    fn in_the_plan_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let now = &self.view.narrow;
+        let open = self.narrowing.as_ref();
+        let label = open.map_or_else(|| narrow_label(now), |it| it.1.clone());
         let button = Button::new("plan-filter").ghost().dropdown_caret(true);
-        let button = chosen(button.label(label), on > 0, cx);
-        let menu = move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
-            // Not while the button is drawn: this goes through the whole plan.
-            let lists = this.read_with(cx, |this, cx| this.to_filter_on(cx));
-            let Some((levels, versions, teams, of)) = lists.ok().flatten() else {
-                return menu;
-            };
-            let line = {
-                let this = this.clone();
-                move |label: String, is_on: bool, change: Rc<dyn Fn(&mut PlanView)>| {
+        let button = button.track_focus(&self.narrows);
+        let button = chosen(button.label(label), !now.is_empty(), cx);
+        let popover = Popover::new("in-the-plan")
+            .p_0()
+            .open(open.is_some())
+            .on_open_change(cx.listener(|this, is_open: &bool, window, cx| {
+                match is_open {
+                    true => this.open_narrow(window, cx),
+                    false => this.narrowing = None,
+                }
+                cx.notify();
+            }))
+            .trigger(button);
+        let Some((list, ..)) = open else {
+            return popover.into_any_element();
+        };
+        let (list, this) = (list.clone(), cx.weak_entity());
+        let line = cx.roles().line;
+        let dates = match now.dates {
+            Some((first, last)) => {
+                let style = DateStyle::of_system();
+                format!("Dates: {} to {}", style.write(first), style.write(last))
+            }
+            None => "Dates…".into(),
+        };
+        let (has_dates, is_whole) = (now.dates.is_some(), self.view.full_hierarchy);
+        popover
+            .track_focus(&list.focus_handle(cx))
+            .content(move |_, _, cx| {
+                let days = {
                     let this = this.clone();
-                    let line = PopupMenuItem::new(label).checked(is_on);
-                    line.on_click(move |_, _, cx| {
+                    let days = Button::new("plan-dates").ghost().small();
+                    let days = chosen(days.label(dates.clone()), has_dates, cx);
+                    days.on_click(move |_, window, cx| {
                         let _ = this.update(cx, |this, cx| {
-                            change(&mut this.view);
-                            this.view_changed(cx);
+                            this.narrowing = None;
+                            // The dialog gives the keyboard back to what has it now.
+                            this.narrows.focus(window, cx);
+                            ask_period(this, window, cx);
                         });
                     })
-                }
-            };
-            // The lists that people can choose several from.
-            type Part = fn(&mut PlanFilter) -> &mut Vec<String>;
-            let of_ids = |all: &[Named], none: &str, on: &[String], part: Part| {
-                let all = all
-                    .iter()
-                    .map(|it| (it.id.to_string(), it.name.to_string()));
-                let all = all.chain([(String::new(), none.to_string())]);
-                let lines = all.map(|(id, name)| {
-                    let is_on = on.contains(&id);
-                    let change: Rc<dyn Fn(&mut PlanView)> = Rc::new(move |view| {
-                        let ids = part(&mut view.narrow);
-                        match is_on {
-                            true => ids.retain(|it| *it != id),
-                            false => ids.push(id.clone()),
-                        }
-                    });
-                    (name, is_on, change)
-                });
-                lines.collect::<Vec<_>>()
-            };
-            let of_levels = levels.iter().map(|(level, name)| {
-                let (level, is_on) = (*level, now.levels.contains(level));
-                let change: Rc<dyn Fn(&mut PlanView)> = Rc::new(move |view| match is_on {
-                    true => view.narrow.levels.retain(|it| *it != level),
-                    false => view.narrow.levels.push(level),
-                });
-                (name.clone(), is_on, change)
-            });
-            let by = |to: Option<ByDependency>| -> Rc<dyn Fn(&mut PlanView)> {
-                Rc::new(move |view| view.narrow.dependencies = to)
-            };
-            let mut of_links = vec![
-                ("All work", None),
-                ("With a dependency", Some(ByDependency::Any)),
-                ("With a late dependency", Some(ByDependency::Late)),
-            ]
-            .into_iter()
-            .map(|(name, to)| (name.to_string(), now.dependencies == to, by(to)))
-            .collect::<Vec<_>>();
-            if let Some((id, key)) = &of {
-                let to = Some(ByDependency::Of(*id));
-                of_links.push((
-                    format!("Dependencies of {key}"),
-                    now.dependencies == to,
-                    by(to),
-                ));
-            }
-            let lists = [
-                ("Levels", of_levels.collect()),
-                (
-                    "Releases",
-                    of_ids(&versions, "No release", &now.versions, |it| {
-                        &mut it.versions
-                    }),
-                ),
-                (
-                    "Teams",
-                    of_ids(&teams, "No team", &now.teams, |it| &mut it.teams),
-                ),
-                ("Dependencies", of_links),
-            ];
-            let menu = lists.into_iter().fold(menu, |menu, (name, lines)| {
-                let line = line.clone();
-                menu.submenu(name, window, cx, move |menu, _, _| {
-                    let menu = menu.scrollable(true).max_h(px(360.));
-                    lines.iter().fold(menu, |menu, (name, is_on, change)| {
-                        menu.item(line(name.clone(), *is_on, change.clone()))
-                    })
-                })
-            });
-            let days = {
+                };
                 let this = this.clone();
-                let days = PopupMenuItem::new("Dates…").checked(now.dates.is_some());
-                days.on_click(move |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| ask_period(this, window, cx));
-                })
-            };
-            let warnings = line("With a warning".into(), now.warnings, {
-                Rc::new(|view: &mut PlanView| view.narrow.warnings = !view.narrow.warnings)
-            });
-            let future = line("In a future sprint".into(), now.future_sprints, {
-                Rc::new(|view: &mut PlanView| {
-                    view.narrow.future_sprints = !view.narrow.future_sprints;
-                })
-            });
-            let only = (!now.only.is_empty()).then(|| {
-                let label = format!("Only these {}", now.only.len());
-                line(label, true, Rc::new(|view| view.narrow.only.clear()))
-            });
-            let whole = line("Show full hierarchy".into(), is_whole, {
-                Rc::new(|view: &mut PlanView| view.full_hierarchy = !view.full_hierarchy)
-            });
-            menu.item(days)
-                .item(warnings)
-                .item(future)
-                .when_some(only, |menu, only| menu.item(only))
-                .separator()
-                .item(whole)
-        };
-        button.dropdown_menu(menu).into_any_element()
+                let whole = Switch::new("full-hierarchy")
+                    .label("Show full hierarchy")
+                    .checked(is_whole)
+                    .on_change(move |is_on, _, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.view.full_hierarchy = *is_on;
+                            this.view_changed(cx);
+                        });
+                    });
+                v_flex()
+                    .w(px(296.))
+                    .child(
+                        List::new(&list)
+                            .search_placeholder("Search levels, releases and teams")
+                            .w_full()
+                            .max_h(px(360.))
+                            .p_1(),
+                    )
+                    .child(
+                        v_flex()
+                            .items_start()
+                            .gap_2()
+                            .px_1()
+                            .py_2()
+                            .border_t_1()
+                            .border_color(line)
+                            .child(days)
+                            .child(h_flex().px_2().child(whole)),
+                    )
+            })
+            .into_any_element()
     }
 
     /// The views of Jirst itself filter too, so it may be a filter that nobody chose.

@@ -36,7 +36,7 @@ use crate::{
     fields::Help,
     shell::thousands,
     theme::ActiveRoles,
-    ui::{name as cut_off, problem},
+    ui::{name as cut_off, problem, search_icon},
 };
 
 const CHANGED: &str = "The plan changed in the meantime. Close this and look again.";
@@ -650,7 +650,8 @@ impl Render for ReviewForm {
         let filter = Input::new(&self.filter)
             .id("filter-changes")
             .aria_label("Search these changes")
-            .cleanable(true);
+            .cleanable(true)
+            .prefix(search_icon(cx));
         let sizes = self.rows.iter().map(|row| match row {
             Row::Line(at, place) if self.groups[*at].lines[*place].note().is_some() => TWO_LINES,
             _ => ROW,

@@ -467,7 +467,9 @@ impl Timeline {
             })
             .collect()
         };
-        let capacity = self.data.capacity;
+        // Rows alone have no bars to change.
+        let has_bars = !self.is_hidden;
+        let capacity = self.data.capacity.filter(|_| has_bars);
         Button::new("timeline-settings")
             .ghost()
             .small()
@@ -478,10 +480,13 @@ impl Timeline {
                     entry(&this, label, is_on, change)
                 };
                 let menu = menu
-                    .item(flip("Sprints", view.sprints, |it| it.sprints = !it.sprints))
-                    .item(flip("Releases", view.versions, |it| {
-                        it.versions = !it.versions
-                    }))
+                    .when(has_bars, |menu| {
+                        menu.item(flip("Sprints", view.sprints, |it| it.sprints = !it.sprints))
+                            .item(flip("Releases", view.versions, |it| {
+                                it.versions = !it.versions
+                            }))
+                    })
+                    // The rows show it too, next to a status.
                     .item(flip("Progress", view.progress, |it| {
                         it.progress = !it.progress
                     }))
@@ -563,18 +568,20 @@ impl Timeline {
                             ("Badges", LinksAs::Badges),
                             ("Off", LinksAs::Off),
                         ];
-                        let menu = ways.into_iter().fold(menu, |menu, (name, to)| {
-                            let change = move |it: &mut TimelineView| it.links = to;
-                            menu.item(entry(&this, name, links == to, change))
+                        // The columns with dependencies follow the types too.
+                        let menu = menu.when(has_bars, |menu| {
+                            let menu = ways.into_iter().fold(menu, |menu, (name, to)| {
+                                let change = move |it: &mut TimelineView| it.links = to;
+                                menu.item(entry(&this, name, links == to, change))
+                            });
+                            let count: Change = |it| it.counts = !it.counts;
+                            menu.separator()
+                                .item(
+                                    entry(&this, "Number on badges", counts, count)
+                                        .disabled(links != LinksAs::Badges),
+                                )
+                                .separator()
                         });
-                        let count: Change = |it| it.counts = !it.counts;
-                        let menu = menu
-                            .separator()
-                            .item(
-                                entry(&this, "Number on badges", counts, count)
-                                    .disabled(links != LinksAs::Badges),
-                            )
-                            .separator();
                         let on = kinds.iter().filter(|it| it.2).map(|it| it.0.clone());
                         let on: Vec<String> = on.collect();
                         kinds.iter().fold(menu, |menu, (id, name, is_on)| {
@@ -590,6 +597,9 @@ impl Timeline {
                         })
                     })
                 });
+                if !has_bars {
+                    return menu;
+                }
                 let (this, now, fields) = (this.clone(), view.colour.clone(), fields.clone());
                 menu.submenu("Colour of the bars", window, cx, move |menu, _, _| {
                     let own = |it: &mut TimelineView| it.colour = BarColour::Own;

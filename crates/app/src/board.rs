@@ -83,7 +83,7 @@ pub use create::NewCard;
 pub(crate) use drag::hint;
 pub use drag::{EdgeScroll, End, FASTEST, cannot_go, pull};
 pub use face::LinkedItem;
-pub use filters::full_screen_label;
+pub use filters::{full_screen_button, full_screen_label};
 pub(crate) use lanes::in_view;
 pub use moves::Step;
 use selection::Selection;
@@ -544,7 +544,7 @@ impl BoardArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> BoardArea {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search board"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search this board"));
         let typing = cx.subscribe(&search, |this, search, event, cx| {
             if matches!(event, InputEvent::Change) {
                 let text = search.read(cx).value().to_string();

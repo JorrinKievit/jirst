@@ -615,7 +615,7 @@ impl PlanScreen {
         let button = Button::new("program-view")
             .ghost()
             .small()
-            .dropdown_caret(true)
+            .icon(IconName::SlidersHorizontal)
             .label("View settings");
         button.dropdown_menu(move |menu: PopupMenu, _, _| {
             let entry = |menu: PopupMenu,
@@ -685,10 +685,14 @@ impl PlanScreen {
                 .pb_2()
                 .gap_2()
                 .child(left)
-                .child(div().flex_1())
                 // It has its own room, so the first filter doesn't move the board.
-                .child(h_flex().w(px(96.)).justify_end().children(clear))
-                .child(self.view_button(cx))
+                .child(
+                    h_flex()
+                        .ml_auto()
+                        .gap_2()
+                        .child(h_flex().w(px(96.)).justify_end().children(clear))
+                        .child(self.view_button(cx)),
+                )
                 .into_any_element(),
         )
     }

@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::{collections::HashSet, fmt, sync::LazyLock};
+use std::{cell::LazyCell, collections::HashSet, fmt, sync::LazyLock};
 
 use chrono::{DateTime, Datelike, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -551,8 +551,13 @@ fn changed(
     list(&others)
 }
 
-/// What an id in the history of this work item is called now.
-fn name_of(db: &Connection, item: &WorkItem, field: &Logged, id: &str) -> Option<String> {
+/// What an id in the history of a work item with these fields is called now.
+fn name_of<'i>(
+    db: &Connection,
+    fields: impl Fn() -> Option<&'i Value>,
+    field: &Logged,
+    id: &str,
+) -> Option<String> {
     let find = |sql: &str, values: &[&str]| -> Option<String> {
         let mut query = db.prepare_cached(sql).ok()?;
         let values = rusqlite::params_from_iter(values);
@@ -572,18 +577,18 @@ fn name_of(db: &Connection, item: &WorkItem, field: &Logged, id: &str) -> Option
             return Some(duration::write(id.parse().ok()?, &time));
         }
         Logged::Assignee => {
-            let now = &item.fields["assignee"];
+            let now = &fields()?["assignee"];
             return match now["accountId"] == *id {
                 true => text(&now["displayName"]),
                 false => find("SELECT name FROM person WHERE id = ?1", &[id]),
             };
         }
         Logged::Resolution => {
-            let now = &item.fields["resolution"];
+            let now = &fields()?["resolution"];
             return text(&now["name"]).filter(|_| now["id"] == *id);
         }
         Logged::Attachment => {
-            let mut all = item.fields["attachment"].as_array().into_iter().flatten();
+            let mut all = fields()?["attachment"].as_array().into_iter().flatten();
             return text(&all.find(|it| it["id"] == *id)?["filename"]);
         }
         _ => return None,
@@ -727,7 +732,7 @@ pub(crate) fn on_history(
                 since,
                 own: *OWN_CHANGES,
             };
-            let name = |field: &Logged, id: &str| name_of(change, &item, field, id);
+            let name = |field: &Logged, id: &str| name_of(change, || Some(&item.fields), field, id);
             keep(change, &reader.told_by_log(&item, &entries, last, &name))?;
             is_followed = self::is_followed(&item, &me);
         }
@@ -819,10 +824,14 @@ impl Store {
     /// What someone did in one change of a work item, such as "changed the status to Done", with
     /// the names of today.
     pub fn words_of(&self, item: u64, change: &[Entry]) -> Result<String, StoreError> {
-        let Some(item) = work_item_in_jira(&self.db, item)? else {
+        let sql = "SELECT 1 FROM work_item WHERE id = ?1";
+        if !self.db.prepare_cached(sql)?.exists([item as i64])? {
             return Ok(String::new());
-        };
-        let name = |field: &Logged, id: &str| name_of(&self.db, &item, field, id);
+        }
+        // Few changes need it, and one with many comments takes long to read.
+        let whole = LazyCell::new(|| work_item_in_jira(&self.db, item).ok().flatten());
+        let fields = || whole.as_ref().map(|it| &it.fields);
+        let name = |field: &Logged, id: &str| name_of(&self.db, fields, field, id);
         let change: Vec<&Entry> = change.iter().collect();
         Ok(all_words(&change, &name))
     }

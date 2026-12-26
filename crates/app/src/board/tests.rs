@@ -1276,7 +1276,7 @@ fn filters_stay_after_a_restart(cx: &mut TestAppContext) {
     assert_eq!(cards(&mut app)[TO_DO], [2]);
     let text = |app: &mut TestApp| {
         app.window(|window, _| {
-            let search = window.find_by_label("Search board");
+            let search = window.find_by_label("Search this board");
             search.value().unwrap_or_default().to_string()
         })
     };

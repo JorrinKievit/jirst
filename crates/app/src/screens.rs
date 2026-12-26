@@ -774,7 +774,7 @@ impl Shell {
             self.close_asking(window, cx);
         }
         self.tell_spaces(cx);
-        if !self.can_be_full() {
+        if !self.can_be_full(cx) {
             self.full_screen(false, window, cx);
         }
         if let Some(on) = self.screens.on() {

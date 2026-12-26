@@ -38,7 +38,7 @@ use crate::{
     shell::{LocalCopy, Shell, thousands},
     shortcuts::LIST,
     theme::ActiveRoles,
-    ui::name,
+    ui::{name, search_icon},
 };
 
 const ROW: Pixels = px(40.);
@@ -506,11 +506,7 @@ impl Render for FiltersPage {
             .aria_label("Search filters")
             .w(px(240.))
             .cleanable(true)
-            .prefix(
-                Icon::new(IconName::Search)
-                    .small()
-                    .text_color(cx.roles().text_muted),
-            );
+            .prefix(search_icon(cx));
         let all = match self.all.len() {
             1 => "1 filter".to_string(),
             count => format!("{} filters", thousands(count as u64)),

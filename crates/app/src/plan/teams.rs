@@ -342,7 +342,7 @@ impl PlanScreen {
         let about = [style, capacity_of(team, plan.estimate), source, people].join(" · ");
         let faces = team.people.iter().take(FACES).map(|it| {
             let face = person(Some(it.name.clone().into()), cx);
-            face.of(Some(it.id.clone())).tiny()
+            face.of(Some(it.id.clone()))
         });
         let faces: Vec<_> = faces.collect();
         let more = team.people.len().saturating_sub(FACES);

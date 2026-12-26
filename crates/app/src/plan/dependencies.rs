@@ -57,7 +57,7 @@ use crate::{
         category,
         lines::{DASHES, Look, MEANINGS, Place, line_colour, paint, route, sample},
     },
-    ui::{Lozenge, name},
+    ui::{Lozenge, name, search_icon},
 };
 
 /// Whether the tab shows.
@@ -450,16 +450,11 @@ impl DependenciesPage {
     // What is on the screen.
 
     fn tools(&self, screen: &Entity<PlanScreen>, cx: &mut Context<Self>) -> impl IntoElement {
-        let roles = cx.roles();
         let search = Input::new(&self.search)
             .id("search-dependencies")
             .aria_label("Search work items")
             .cleanable(true)
-            .prefix(
-                Icon::new(IconName::Search)
-                    .small()
-                    .text_color(roles.text_muted),
-            );
+            .prefix(search_icon(cx));
         let menu = |id: &'static str, about: &str, value: String| {
             Button::new(id)
                 .ghost()
@@ -473,7 +468,7 @@ impl DependenciesPage {
             .iter()
             .find(|it| it.1 == now)
             .map_or("None", |it| it.0);
-        let group = menu("group-tiles", "Group by", named.into());
+        let group = menu("group-tiles", "Group", named.into());
         let group = group.dropdown_menu({
             let this = this.clone();
             move |menu, _, _| {
@@ -561,12 +556,10 @@ impl DependenciesPage {
             .pb_2()
             .gap_x_2()
             .gap_y_1()
-            .child(div().w(px(220.)).child(search))
+            .child(div().w(px(200.)).child(search))
             .child(self.bar.clone())
             .child(kinds)
-            .child(div().flex_1())
-            .children(level)
-            .child(group)
+            .child(h_flex().ml_auto().gap_2().children(level).child(group))
     }
 
     /// How much there is, and what the lines mean.

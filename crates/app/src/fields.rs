@@ -19,7 +19,7 @@ use gpui_kit::{
     IntoElement, KeyBinding, Pixels, Render, Role, SharedString, Subscription, Task, Window,
     actions, anchored,
     assets::IconName,
-    base::{DeferredPopover, GlobalState, POPUP_PRIORITY, TestSupportExt},
+    base::{DeferredPopover, GlobalState, POPUP_PRIORITY, TestSupportExt, layer_priority},
     component::{
         ElementExt, Icon, Sizable, ThemeStyled, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
@@ -1713,7 +1713,8 @@ impl FieldEditor {
             .attach(at, Anchor::BottomLeft)
             .offset(point(px(0.), px(8.)))
             .child(popup);
-        Some(deferred(popup).with_priority(POPUP_PRIORITY))
+        // Also above the dialog that the field is in.
+        Some(deferred(popup).with_priority(layer_priority(POPUP_PRIORITY)))
     }
 }
 

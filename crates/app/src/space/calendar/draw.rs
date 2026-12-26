@@ -31,7 +31,7 @@ use crate::{
     plan::Marks,
     shortcuts::CARDS,
     theme::{ActiveRoles, left_behind, lifted_shadow, ring},
-    ui::{StatusCategory, chosen},
+    ui::{StatusCategory, chosen, search_icon},
 };
 
 /// The height of a line in a week, with the room below it.
@@ -287,7 +287,8 @@ impl Calendar {
         let is_filtered = !filter.fields.is_empty() || !filter.text.trim().is_empty();
         let clear = is_filtered.then(|| {
             Button::new("clear-filters")
-                .ghost()
+                .link()
+                .small()
                 .label("Clear filters")
                 .on_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx)))
         });
@@ -295,19 +296,16 @@ impl Calendar {
             let is_on = self.side == Some(side);
             chosen(Button::new(id), is_on, cx)
                 .ghost()
+                .small()
                 .toggled(is_on)
                 .label(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_side(side, cx)))
         };
         let search = Input::new(&self.search)
             .id("search-calendar")
-            .aria_label("Search calendar")
+            .aria_label("Search this calendar")
             .cleanable(true)
-            .prefix(
-                Icon::new(IconName::Search)
-                    .small()
-                    .text_color(cx.roles().text_muted),
-            );
+            .prefix(search_icon(cx));
         h_flex()
             .flex_shrink_0()
             .flex_wrap()
@@ -315,6 +313,8 @@ impl Calendar {
             .gap_x_2()
             .gap_y_1()
             .px_4()
+            // In a plan the tabs above it already have this room.
+            .when(self.plan.is_none(), |it| it.pt_2())
             .pb_2()
             .child(
                 h_flex()
@@ -351,7 +351,10 @@ impl Calendar {
                         "unscheduled-work",
                         "Unscheduled work",
                     ))
-                    .child(toggle(Side::Settings, "view-settings", "View settings")),
+                    .child({
+                        let settings = toggle(Side::Settings, "view-settings", "View settings");
+                        settings.icon(IconName::SlidersHorizontal)
+                    }),
             )
             .into_any_element()
     }

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use chrono::{Days, NaiveDate, Utc};
 use gpui_kit::{
-    Context, Entity, Focusable, IntoElement, Render, Role, SharedString, Window,
+    Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role, SharedString, Window,
     base::TestSupportExt,
     component::{
         Sizable, WindowExt,
@@ -183,8 +183,10 @@ impl Shell {
             ],
             problem: None,
             wrong: [false; 2],
+            first: cx.focus_handle(),
         });
         show_dialog(title, "", &form, |_, _| false, DatesForm::send, window, cx);
+        form.read(cx).first.clone().focus(window, cx);
     }
 
     pub(super) fn choose_sprint_in_plan(
@@ -243,6 +245,8 @@ struct DatesForm {
     problem: Option<SharedString>,
     /// Which of the two it is about.
     wrong: [bool; 2],
+    /// The first choice, where the keyboard starts.
+    first: FocusHandle,
 }
 
 impl DatesForm {
@@ -307,6 +311,7 @@ impl DatesForm {
                 .small()
                 .label(way)
                 .aria_selected(to == *now)
+                .when(at == 0 && to == To::Keep, |it| it.track_focus(&self.first))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     (this.sides[at].0, this.problem) = (to, None);
                     this.wrong = [false; 2];
