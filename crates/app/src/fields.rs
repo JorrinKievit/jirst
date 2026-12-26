@@ -3,6 +3,7 @@
 
 pub(crate) mod choice;
 mod date;
+pub(crate) mod goals;
 mod help;
 pub(crate) mod people;
 #[cfg(test)]
@@ -15,8 +16,8 @@ use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
 use chrono::Weekday;
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    IntoElement, KeyBinding, Pixels, Render, Role, SharedString, Subscription, Window, actions,
-    anchored,
+    IntoElement, KeyBinding, Pixels, Render, Role, SharedString, Subscription, Task, Window,
+    actions, anchored,
     assets::IconName,
     base::{DeferredPopover, GlobalState, POPUP_PRIORITY, TestSupportExt},
     component::{
@@ -42,13 +43,14 @@ use jirst_core::{
     duration::WorkTime,
     edits::{Change, Person},
     facts::Named,
+    goals::{Goal, HomeKind},
     model::Reference,
 };
 use serde_json::{Value, json};
 
 use crate::{
     board::card::shown_key,
-    edit::{comment::DISCARD, note},
+    edit::{ask, comment::DISCARD, note},
     editor::{
         About, RichText, RichTextEvent,
         popup::{from_jiff, to_jiff},
@@ -256,6 +258,9 @@ pub struct FieldEditor {
     nested: Option<DeferredPopover>,
     /// It said that it is done.
     is_done: bool,
+    /// Making a goal, and how someone left the field meanwhile.
+    making: Option<Task<()>>,
+    leaving: Option<Left>,
     _listening: Vec<Subscription>,
 }
 
@@ -287,6 +292,7 @@ fn is_several(kind: &FieldKind) -> bool {
             | FieldKind::Versions(_)
             | FieldKind::Components(_)
             | FieldKind::Restriction
+            | FieldKind::Goals
     )
 }
 
@@ -314,6 +320,9 @@ impl FieldPlace {
         }
         if let Some(person) = Person::of(value) {
             return Some(people::pick(&person));
+        }
+        if goals::kind_of(kind).is_some() {
+            return goals::pick(value);
         }
         let id = |value: &Value| match value {
             Value::String(id) => Some(id.clone()),
@@ -463,6 +472,14 @@ impl FieldPlace {
                     all.sort_by_key(|it| !it.active);
                     Ok(all.iter().map(pick).collect())
                 }));
+                Vec::new()
+            }
+            FieldKind::Goals => {
+                source = Source::Typed(goals::find(HomeKind::Goal));
+                Vec::new()
+            }
+            FieldKind::AtlassianProject => {
+                source = Source::Typed(goals::find(HomeKind::Project));
                 Vec::new()
             }
             FieldKind::Classification => {
@@ -670,6 +687,8 @@ impl FieldEditor {
             popup_at: Rc::default(),
             nested: None,
             is_done: false,
+            making: None,
+            leaving: None,
             _listening: listening,
             place,
         };
@@ -764,6 +783,9 @@ impl FieldEditor {
         let Control::List { list, rest, .. } = &mut self.control else {
             return;
         };
+        if let Some(goal) = list.read(cx).delegate().making().cloned() {
+            return self.make(goal, window, cx);
+        }
         if !list.read(cx).delegate().is_several() {
             return self.save(Left::Here, window, cx);
         }
@@ -779,6 +801,48 @@ impl FieldEditor {
             list.selected_index()
         });
         self.changed(cx);
+    }
+
+    /// Makes a goal, and then chooses it.
+    fn make(&mut self, goal: (String, String), window: &mut Window, cx: &mut Context<Self>) {
+        if self.making.is_some() {
+            return;
+        }
+        let questions = self.place.help.questions.clone();
+        let making = ask(
+            questions,
+            move |jira| jira.create_goal(&goal.1, &goal.0),
+            cx,
+        );
+        self.making = Some(cx.spawn_in(window, async move |this, cx| {
+            let made = making.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.making = None;
+                let Control::List { list, .. } = &this.control else {
+                    return;
+                };
+                let is_made = made.is_ok();
+                let made = made.map(|it: Goal| {
+                    let new = || Pick::new(&*it.id, it.name.clone(), it.json());
+                    goals::pick(&it.json()).unwrap_or_else(new)
+                });
+                list.update(cx, |list, cx| {
+                    list.delegate_mut().made(made);
+                    cx.notify();
+                });
+                let leaving = this.leaving.take();
+                if this.wrong.is_some() {
+                    this.check(cx);
+                }
+                if is_made {
+                    this.chose(window, cx);
+                    if let Some(left) = leaving {
+                        this.save(left, window, cx);
+                    }
+                }
+            });
+        }));
+        cx.notify();
     }
 
     fn typed(
@@ -815,7 +879,10 @@ impl FieldEditor {
 
     /// Says what is wrong, if anything is. A form does this when it's sent.
     pub fn check(&mut self, cx: &mut Context<Self>) -> bool {
-        self.wrong = self.value(cx).err().map(Into::into);
+        self.wrong = match self.making {
+            Some(_) => Some(STILL_MAKING.into()),
+            None => self.value(cx).err().map(Into::into),
+        };
         cx.notify();
         self.wrong.is_none()
     }
@@ -835,6 +902,10 @@ impl FieldEditor {
     /// Someone goes away without leaving the field first. Gives what is wrong with what they
     /// changed, because that can't be saved.
     pub fn end(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.making.is_some() {
+            self.check(cx);
+            return Err(STILL_MAKING.into());
+        }
         if let Control::List { list, is_open, .. } = &self.control
             && *is_open
         {
@@ -903,6 +974,11 @@ impl FieldEditor {
     /// the text and the keyboard stay.
     fn save(&mut self, left: Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_done {
+            return;
+        }
+        if self.making.is_some() {
+            // The new goal has to come along.
+            self.leaving = Some(left);
             return;
         }
         let in_panel = self.place.in_panel;
@@ -995,8 +1071,15 @@ impl FieldEditor {
                 if picks.is_several() && picks.query().is_empty() && is_done {
                     return self.save(Left::Here, window, cx);
                 }
+                if picks.is_off() {
+                    return cx.open_url(goals::HOME);
+                }
+                let new = picks.first_new();
                 if list.update(cx, |list, _| list.delegate_mut().take()) {
                     self.chose(window, cx);
+                } else if new.is_some() {
+                    // Jira makes it at once, so only the next Enter does that.
+                    list.update(cx, |list, cx| list.set_selected_index(new, window, cx));
                 }
             }
             Control::Day { is_open: true, .. } => self.save(Left::Here, window, cx),
@@ -1043,6 +1126,10 @@ impl FieldEditor {
     }
 
     fn on_escape(&mut self, _: &Leave, window: &mut Window, cx: &mut Context<Self>) {
+        if self.making.is_some() {
+            // Jira can't take it back, so first show what came of it.
+            return;
+        }
         if self.place.in_panel {
             return self.cancel(cx);
         }
@@ -1087,6 +1174,11 @@ impl FieldEditor {
             calendar.read(cx).focus_handle.clone().focus(window, cx);
             cx.notify();
         }
+    }
+
+    /// Whether Atlassian is still making a goal for it.
+    pub fn is_making(&self) -> bool {
+        self.making.is_some()
     }
 
     /// Whether someone changed something, right or wrong.
@@ -1238,6 +1330,9 @@ impl FieldEditor {
     }
 }
 
+/// Why a field with a goal that Atlassian is making can't be left.
+const STILL_MAKING: &str = "The new goal isn't ready yet";
+
 /// How several work items get a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How {
@@ -1255,6 +1350,7 @@ pub fn takes_more(kind: &FieldKind) -> bool {
             | FieldKind::Choices(_)
             | FieldKind::Versions(_)
             | FieldKind::Components(_)
+            | FieldKind::Goals
     )
 }
 
@@ -1268,7 +1364,9 @@ impl FieldPlace {
             return Some(Change::Assignee { from, to });
         }
         let can = |act: &str| field.operations.iter().any(|it| it == act);
-        if takes_more(kind) && can("add") && can("remove") {
+        // Jira says that it only replaces all goals, but they come and go one by one.
+        let one_by_one = can("add") && can("remove") || *kind == FieldKind::Goals;
+        if takes_more(kind) && one_by_one {
             let (old, new) = (self.picks(kind, &from), self.picks(kind, &to));
             let add = without(&new, &old);
             let remove = without(&old, &new);
@@ -1427,6 +1525,7 @@ impl FieldEditor {
         let hint = match self.field.kind {
             FieldKind::Parent => "Search by key or words",
             FieldKind::Labels => "Search or type a label",
+            FieldKind::Goals | FieldKind::AtlassianProject => "Search or paste a link",
             _ => "Search",
         };
         let own = self.at.get().size.width;
@@ -1436,6 +1535,7 @@ impl FieldEditor {
             own
         };
         let content = list.clone();
+        let is_off = picks.is_off();
         let popover = match is_open {
             false => popover,
             true => popover
@@ -1452,6 +1552,13 @@ impl FieldEditor {
                         .child(list.max_h(px(320.)).p_1())
                         .children(wrong)
                         .children(about)
+                        .when(is_off, |it| {
+                            let open = Button::new("open-goals")
+                                .small()
+                                .label("Open in browser")
+                                .on_click(|_, _, cx| cx.open_url(goals::HOME));
+                            it.child(h_flex().px_3().pb_3().child(open))
+                        })
                 }),
         };
         match self.wrong {

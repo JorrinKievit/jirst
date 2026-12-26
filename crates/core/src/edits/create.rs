@@ -21,6 +21,7 @@ use crate::{
     api::{ApiError, BATCH, Client, list, text, work_item_id},
     details,
     forms::create_fields,
+    goals,
     model::WorkItem,
     store::{
         Store, StoreError, read_setting, read_work_time, save_work_item, set_setting,
@@ -132,7 +133,8 @@ struct Changed {
     misfits: Vec<(String, String)>,
 }
 
-/// `only_alone` leaves out the edits that wait for something besides this work item.
+/// `only_alone` is for what goes to Jira with it: it leaves out goals, and the edits that wait for
+/// something besides this work item.
 fn with_changes(db: &Connection, create: &Edit, only_alone: bool) -> Result<Changed, StoreError> {
     let old = new_in(create)?;
     let mut waiting = edits_of(db, create.item)?;
@@ -177,6 +179,8 @@ fn with_changes(db: &Connection, create: &Edit, only_alone: bool) -> Result<Chan
         let fits = match &edit.change {
             _ if is_time && logged => false,
             Change::Status { .. } => !edit.change.is_filled_in(),
+            // Jira would say nothing, and not have them. People do see them.
+            Change::Items { field, .. } if only_alone && goals::is_goals(db, field)? => false,
             Change::Assignee { .. } | Change::Field { .. } | Change::Items { .. } => {
                 let field = edit.change.field().unwrap_or(ASSIGNEE);
                 // What it already has goes to Jira anyway, so rather the new value.
@@ -391,6 +395,13 @@ pub(super) fn discard(saving: &Transaction, item: u64) -> Result<(), StoreError>
     crate::plan::take_back(saving, taken_back)
 }
 
+/// What the site calls a field.
+fn name_of(db: &Connection, field: &str) -> Result<String, StoreError> {
+    let sql = "SELECT name FROM reference WHERE kind = 'field' AND id = ?1";
+    let name = db.prepare_cached(sql)?.query_row([field], |row| row.get(0));
+    Ok(name.optional()?.unwrap_or_else(|| field.into()))
+}
+
 /// What the new work item in a plan differs in from the one that was saved out of another
 /// scenario, as changes of that one.
 pub(crate) fn differences(
@@ -402,11 +413,6 @@ pub(crate) fn differences(
         return Ok(Vec::new());
     };
     let saved = with_changes(db, &create, false)?.new;
-    let name = |field: &str| -> Result<String, StoreError> {
-        let sql = "SELECT name FROM reference WHERE kind = 'field' AND id = ?1";
-        let name = db.prepare_cached(sql)?.query_row([field], |row| row.get(0));
-        Ok(name.optional()?.unwrap_or_else(|| field.into()))
-    };
     let change = |field: &str, from: &Value, to: &Value| -> Result<Option<Change>, StoreError> {
         if fields::same(field, from, to) {
             return Ok(None);
@@ -418,7 +424,7 @@ pub(crate) fn differences(
             },
             _ => Change::Field {
                 field: field.into(),
-                name: name(field)?,
+                name: name_of(db, field)?,
                 from: from.clone(),
                 to: to.clone(),
             },
@@ -474,11 +480,19 @@ fn leave(
         }
         return write(saving, &edit);
     }
-    let change = Change::Field {
-        field: field.into(),
-        name: name.into(),
-        from: Value::Null,
-        to: value,
+    let change = match value {
+        Value::Array(add) if goals::is_goals(saving, field)? => Change::Items {
+            field: field.into(),
+            name: name.into(),
+            add,
+            remove: Vec::new(),
+        },
+        to => Change::Field {
+            field: field.into(),
+            name: name.into(),
+            from: Value::Null,
+            to,
+        },
     };
     match add(saving, create.item, change, create.made, &[]) {
         Ok(_) => Ok(()),
@@ -571,6 +585,15 @@ impl Store {
         }
         for (field, name) in misfits {
             if let Some(value) = new.fields.remove(&field) {
+                leave(&saving, &create, &field, &name, value)?;
+            }
+        }
+        // Jira would say nothing, and not have them.
+        for field in new.fields.keys().cloned().collect::<Vec<_>>() {
+            if goals::is_goals(&saving, &field)?
+                && let Some(value) = new.fields.remove(&field)
+            {
+                let name = name_of(&saving, &field)?;
                 leave(&saving, &create, &field, &name, value)?;
             }
         }

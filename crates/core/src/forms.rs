@@ -19,6 +19,7 @@ use crate::{
         fields::{ORIGINAL, REMAINING},
     },
     facts::Named,
+    goals::{Goal, HomeKind},
     history::Event,
     model::Reference,
     store::{Store, StoreError, set_setting},
@@ -165,6 +166,7 @@ pub(crate) enum Learned {
     History(u64, Vec<Event>),
     /// The title of a page in Confluence. `None` when this person can't read it.
     Page(String, Option<String>),
+    Homes(HomeKind, Vec<Goal>),
 }
 
 /// When Jira gave the classification levels, and those.
@@ -388,10 +390,10 @@ impl Store {
         Ok(query.query_row([id], |row| row.get(0)).optional()?)
     }
 
-    /// Whether this field holds a team, which Jira takes as only its id.
-    pub(crate) fn is_team(&self, field: &str) -> Result<bool, StoreError> {
+    /// Whether Jira takes the value of this field as only its id: a team or an Atlassian project.
+    pub(crate) fn takes_only_id(&self, field: &str) -> Result<bool, StoreError> {
         let sql = "SELECT 1 FROM reference WHERE kind = 'field' AND id = ?1
-                   AND json_extract(json, '$.schema.type') = 'team'";
+                   AND json_extract(json, '$.schema.type') IN ('team', 'atlas-project')";
         Ok(self.db.prepare_cached(sql)?.exists([field])?)
     }
 
@@ -547,6 +549,7 @@ impl Syncer {
                         self.store.save_web_links(item, &all)?;
                     }
                 }
+                Learned::Homes(kind, all) => self.keep_homes(kind, &all)?,
                 Learned::History(item, all) => {
                     self.store.save_history(item, &all, Utc::now())?;
                 }

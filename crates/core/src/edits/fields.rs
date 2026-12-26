@@ -46,7 +46,7 @@ pub fn open_sprint(item: &WorkItem, names: &Names) -> Option<u64> {
 }
 
 /// A value with several, or the only one.
-fn list(value: &Value) -> &[Value] {
+pub(super) fn list(value: &Value) -> &[Value] {
     match value {
         Value::Null => &[],
         Value::Array(all) => all,

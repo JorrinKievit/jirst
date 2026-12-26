@@ -21,6 +21,7 @@ use jirst_core::{
     ask::{Among, FieldKind, FormField, Level, Questions, SprintChoice},
     edits::{Change, Person, Transition},
     facts::Named,
+    goals::{Goal, HomeKind},
     model::{RefKind, Reference},
     query::{Columns, Suggestion},
 };
@@ -110,6 +111,36 @@ impl Questions for SampleJira {
         ])
     }
 
+    fn goals(&self, kind: HomeKind, text: &str) -> Answer<Vec<Goal>> {
+        think();
+        match text {
+            "No connection" => return Err(ApiError::Offline),
+            "No goals on this site" => {
+                return Err(ApiError::Refused {
+                    status: 500,
+                    messages: vec![kind.not_used().into()],
+                });
+            }
+            _ => {}
+        }
+        let text = text.to_lowercase();
+        let all = sample_homes(kind).into_iter();
+        // A link has the key at its end.
+        Ok(all
+            .filter(|it| it.name.to_lowercase().contains(&text) || it.url.to_lowercase() == text)
+            .collect())
+    }
+    fn goal_types(&self) -> Answer<Vec<Named>> {
+        Ok(vec![named("1", "Objective")])
+    }
+    fn create_goal(&self, name: &str, _: &str) -> Answer<Goal> {
+        think();
+        match name {
+            "Refuse this" => Err(ApiError::NotAllowed),
+            name => Ok(home(HomeKind::Goal, 9, name, "pending")),
+        }
+    }
+
     fn transitions(&self, _: u64) -> Answer<Vec<Transition>> {
         Err(ApiError::Offline)
     }
@@ -143,6 +174,40 @@ impl Questions for SampleJira {
     fn file(&self, _: &str, _: bool) -> Answer<Vec<u8>> {
         Err(ApiError::Offline)
     }
+}
+
+fn home(kind: HomeKind, at: usize, name: &str, status: &str) -> Goal {
+    let word = match kind {
+        HomeKind::Goal => "goal",
+        HomeKind::Project => "project",
+    };
+    Goal {
+        id: format!("ari:cloud:townsquare:sample:{word}/{at}"),
+        key: format!("FERRY-{at}"),
+        name: name.into(),
+        url: format!("https://home.atlassian.com/{word}/FERRY-{at}"),
+        status: Some(status.into()),
+        target: None,
+        owner: None,
+    }
+}
+
+fn sample_homes(kind: HomeKind) -> Vec<Goal> {
+    let all = match kind {
+        HomeKind::Goal => [
+            ("Every boat on time", "on_track"),
+            ("Half the waste", "off_track"),
+            ("Tickets without paper", "done"),
+        ],
+        HomeKind::Project => [
+            ("New harbour", "on_track"),
+            ("Night boats", "pending"),
+            ("Winter timetable", "paused"),
+        ],
+    };
+    let all = all.iter().zip(1..);
+    all.map(|((name, status), at)| home(kind, at, name, status))
+        .collect()
 }
 
 fn named(id: &str, name: &str) -> Named {
@@ -343,6 +408,18 @@ pub fn samples() -> Vec<(FormField, Value)> {
         (
             field("customfield_12", "Remarks", FieldKind::LongText),
             text,
+        ),
+        (
+            field("customfield_14", "Goals", FieldKind::Goals),
+            json!([sample_homes(HomeKind::Goal)[0].json()]),
+        ),
+        (
+            field(
+                "customfield_15",
+                "Atlassian project",
+                FieldKind::AtlassianProject,
+            ),
+            sample_homes(HomeKind::Project)[0].json(),
         ),
         (
             field("customfield_13", "Severity matrix", FieldKind::Unknown),

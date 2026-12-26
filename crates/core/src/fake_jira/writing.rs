@@ -615,6 +615,10 @@ impl State {
     fn put_field(&mut self, at: usize, field: &str, value: &Value) {
         let fields = &mut self.items[at]["fields"];
         match field {
+            // Jira takes only the id, and gives it back in an object.
+            super::PROJECT => {
+                fields[field] = value.as_str().map_or(Value::Null, |id| json!({"id": id}));
+            }
             SPRINT => {
                 let old = fields[SPRINT].as_array().cloned().unwrap_or_default();
                 let mut sprints = old;

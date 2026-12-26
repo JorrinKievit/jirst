@@ -17,7 +17,7 @@ use crate::{
     adf,
     api::{ApiError, messages},
     board::BoardKind,
-    facts, service,
+    facts, goals, service,
     store::StoreError,
     sync::{SyncError, SyncEvent, Syncer, or_stop},
 };
@@ -25,6 +25,8 @@ use crate::{
 /// The property of a comment, logged time or a new work item that says which edit made it.
 pub(super) const MARKER: &str = "jirst.edit";
 const COMMENTS: usize = 100;
+/// How often Jirst looks whether Jira shows a goal that it has linked.
+const CATCHES_UP: u32 = 4;
 
 const GONE: &str = "This work item is gone, or you can't see it any more";
 const COMMENT_GONE: &str = "This comment is gone, or you can't see it any more";
@@ -385,6 +387,18 @@ impl Syncer {
         self.check_stop()?;
         self.store.trying_edit(edit.id, now())?;
         match self.client.change(method, path, body.as_ref()) {
+            Ok(answer) if path == goals::GRAPHQL => match goals::not_done(&answer) {
+                None => Ok(Next::Arrived),
+                Some(error) => {
+                    // One of several can be done, and doing it again changes nothing.
+                    self.store.tried_edit(edit.id, true, now())?;
+                    self.keep_done(
+                        edit,
+                        &goals::done(body.as_ref().unwrap_or(&Value::Null), &answer),
+                    )?;
+                    Err(error.into())
+                }
+            },
             Ok(answer) => {
                 // Both names, because the two parts of Jira each have their own.
                 let shows = answer["public"] == true || answer["jsdPublic"] == true;
@@ -421,6 +435,32 @@ impl Syncer {
                 Err(failed.error.into())
             }
         }
+    }
+
+    /// Puts the goals that were linked or unlinked in the local copy, when others of the same edit
+    /// were refused. Jira itself can show them later.
+    fn keep_done(&mut self, edit: &Edit, done: &[String]) -> Result<(), StoreError> {
+        let Change::Items {
+            field, add, remove, ..
+        } = &edit.change
+        else {
+            return Ok(());
+        };
+        let is_done = |goal: &&Value| {
+            goal["id"]
+                .as_str()
+                .is_some_and(|id| done.iter().any(|it| it == id))
+        };
+        let of = |all: &[Value]| Vec::from_iter(all.iter().filter(is_done).cloned());
+        let (add, remove) = (of(add), of(remove));
+        if add.is_empty() && remove.is_empty() {
+            return Ok(());
+        }
+        if let Some(mut item) = self.store.work_item_in_jira(edit.item)? {
+            fields::put_items(&mut item.fields, field, &add, &remove);
+            self.store.save_work_items(&[item])?;
+        }
+        Ok(())
     }
 
     /// Compares an edit with what Jira has now, and works out the request for it.
@@ -588,7 +628,7 @@ impl Syncer {
                 if let Some(next) = compare(field, from, to, theirs) {
                     return Ok(next);
                 }
-                let body = fields::body(field, to, self.store.is_team(field)?);
+                let body = fields::body(field, to, self.store.takes_only_id(field)?);
                 Next::Send(Method::PUT, path, Some(body))
             }
             Change::Items {
@@ -596,9 +636,24 @@ impl Syncer {
             } => {
                 let item = self.client.get(&path, &[("fields", field)])?;
                 let theirs = &item["fields"][field.as_str()];
-                let (add, remove) = fields::still_to_do(theirs, add, remove);
+                let is_goals = goals::is_goals(&self.store.db, field)?;
+                let (add, mut left) = fields::still_to_do(theirs, add, remove);
+                if is_goals && let Some(here) = self.store.work_item_in_jira(edit.item)? {
+                    // Jira can still have to hear that these are linked. Unlinking one that isn't
+                    // changes nothing.
+                    left = remove.clone();
+                    let here = &here.fields[field.as_str()];
+                    let has = |all: &Value, it: &Value| fields::has(fields::list(all), it);
+                    left.retain(|it| has(here, it) || has(theirs, it));
+                }
+                let remove = left;
                 if add.is_empty() && remove.is_empty() {
                     return Ok(Next::Arrived);
+                }
+                if is_goals {
+                    let body = goals::link_body(edit.item, &add, &remove);
+                    let body = body.ok_or(StoreError::Damaged)?;
+                    return Ok(Next::Send(Method::POST, goals::GRAPHQL.into(), Some(body)));
                 }
                 let body = fields::items_body(field, &add, &remove);
                 Next::Send(Method::PUT, path, Some(body))
@@ -778,7 +833,7 @@ impl Syncer {
         for (field, value) in fields {
             match fields::time_name(field) {
                 Some(name) => all[TIME][name] = json!(fields::minutes(value)),
-                None => all[field] = fields::for_jira(value, self.store.is_team(field)?),
+                None => all[field] = fields::for_jira(value, self.store.takes_only_id(field)?),
             }
         }
         Ok(all)
@@ -951,6 +1006,19 @@ impl Syncer {
         ids.sort_unstable();
         ids.dedup();
         let mut items = self.client.work_items(&ids)?;
+        for edit in edits.iter().filter(|edit| edit.tries < CATCHES_UP) {
+            // Jira takes a few seconds to hear about a goal, and until then it would seem undone.
+            if let Change::Items {
+                field, add, remove, ..
+            } = &edit.change
+                && goals::is_goals(&self.store.db, field)?
+                && let Some(item) = items.iter().find(|item| item.id == edit.item)
+                && fields::still_to_do(&item.fields[field.as_str()], add, remove)
+                    != (Vec::new(), Vec::new())
+            {
+                return Err(ApiError::Offline.into());
+            }
+        }
         // Jira can still give them for a moment. A sub-task that someone gave another parent is still
         // there, with what waits for it.
         items.retain(|item| {

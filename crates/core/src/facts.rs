@@ -15,6 +15,7 @@ use crate::{
     board::{Cover, StatusChange, time_in_column::History},
     details::name_of,
     development::{self, Development},
+    goals::HomeKind,
     model::{RefKind, Reference, WorkItem},
     store::{Store, StoreError},
 };
@@ -146,7 +147,11 @@ impl Named {
             name: match field {
                 "parent" => value["key"].as_str()?.into(),
                 _ if value["child"].is_object() => name_of(value)?.into(),
-                _ => first(&["name", "displayName", "value"])?,
+                _ => match first(&["name", "displayName", "value"]) {
+                    Some(name) => name,
+                    // Jira has only the id of a goal, and its name comes later.
+                    None => HomeKind::of(value["id"].as_str()?)?.unknown().into(),
+                },
             },
         })
     }

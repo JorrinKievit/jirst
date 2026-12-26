@@ -6,7 +6,7 @@ mod tests;
 use std::{
     collections::{HashMap, HashSet},
     fmt,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::Instant,
 };
 
@@ -21,6 +21,7 @@ use crate::{
     edits::{Person, StatusRef, Transition, WebLink, is_new},
     facts::Named,
     forms::{Learned, LearnedSlot, Levels, May, Purpose, form_fields},
+    goals::{Goal, HomeKind},
     history::{self, Event},
     model::{Account, RefKind},
     plan::Taken,
@@ -135,6 +136,19 @@ pub trait Questions: Send + Sync {
     }
     /// The classification levels of the site. None when it doesn't have any.
     fn levels(&self) -> Result<Vec<Level>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// Goals or Atlassian projects with this text in their name, or the one with this address or
+    /// key. The first ones by name for an empty text.
+    fn goals(&self, _kind: HomeKind, _text: &str) -> Result<Vec<Goal>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// The kinds of goals that someone can make. None for who can't.
+    fn goal_types(&self) -> Result<Vec<Named>, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// Makes a goal at once, so it waits for Jira. `kind` is the id of its type.
+    fn create_goal(&self, _name: &str, _kind: &str) -> Result<Goal, ApiError> {
         Err(ApiError::Offline)
     }
     /// Changes something that isn't a work item, and stores what came of it. Gives the id of what
@@ -309,6 +323,8 @@ pub enum FieldKind {
     /// The same in a team-managed space, by role.
     Restriction,
     Classification,
+    Goals,
+    AtlassianProject,
     /// Jirst can't fill it in yet.
     Unknown,
 }
@@ -352,6 +368,8 @@ impl FieldKind {
             return Some(FieldKind::Classification);
         }
         Some(match kind {
+            _ if custom == HomeKind::Goal.field_type() => FieldKind::Goals,
+            _ if custom == HomeKind::Project.field_type() => FieldKind::AtlassianProject,
             "resolution" | "priority" | "option" | "version" | "component" => {
                 FieldKind::Choice(choices(field)?)
             }
@@ -423,6 +441,7 @@ pub struct Ask {
     account_id: String,
     learned: LearnedSlot,
     levels: Arc<Mutex<Option<Levels>>>,
+    goal_types: Arc<OnceLock<Vec<Named>>>,
     pub(crate) changing: Changing,
 }
 
@@ -433,6 +452,7 @@ impl Ask {
             account_id: account.account_id.clone(),
             learned: LearnedSlot::default(),
             levels: Arc::default(),
+            goal_types: Arc::default(),
             changing: Changing::default(),
         }
     }
@@ -455,6 +475,7 @@ impl Ask {
             account_id: String::new(),
             learned: LearnedSlot::default(),
             levels: Arc::default(),
+            goal_types: Arc::default(),
             changing: Changing::default(),
         }
     }
@@ -920,6 +941,30 @@ impl Questions for Ask {
             Err(ApiError::SignIn) => Err(ApiError::SignIn),
             Err(_) => Ok(old.map(|(_, levels)| levels).unwrap_or_default()),
         }
+    }
+
+    fn goals(&self, kind: HomeKind, text: &str) -> Result<Vec<Goal>, ApiError> {
+        let found = self.client()?.goals(kind, text)?;
+        // So one that someone chooses keeps its name when Jira gives only the id.
+        self.learn(Learned::Homes(kind, found.clone()));
+        Ok(found)
+    }
+
+    fn goal_types(&self) -> Result<Vec<Named>, ApiError> {
+        if let Some(known) = self.goal_types.get() {
+            return Ok(known.clone());
+        }
+        let found = self.client()?.goal_types()?;
+        if !found.is_empty() {
+            let _ = self.goal_types.set(found.clone());
+        }
+        Ok(found)
+    }
+
+    fn create_goal(&self, name: &str, kind: &str) -> Result<Goal, ApiError> {
+        let made = self.client()?.create_goal(name, kind)?;
+        self.learn(Learned::Homes(HomeKind::Goal, vec![made.clone()]));
+        Ok(made)
     }
 
     fn change(&self, change: &SiteChange) -> Result<Option<String>, ChangeError> {

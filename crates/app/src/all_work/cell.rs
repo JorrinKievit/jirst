@@ -17,7 +17,7 @@ use jirst_core::{
 
 use crate::{
     board::card::{shown_key, work_type_of},
-    fields::Help,
+    fields::{Help, goals},
     panel::{day_text, time_text},
     theme::ActiveRoles,
     ui::{Lozenge, Priority, StatusCategory, name, person},
@@ -28,6 +28,10 @@ const LONGEST: usize = 300;
 
 /// All of it as text.
 pub fn words(item: &WorkItem, field: &Reference, help: &Help) -> String {
+    let homes = goals::homes(&item.fields[&field.id]);
+    if !homes.is_empty() {
+        return goals::words(&homes);
+    }
     match query::cell(item, field) {
         Shown::Text(_) if field.id == "issuekey" => shown_key(&item.key).to_string(),
         Shown::Text(text) | Shown::Link(text) => text,
@@ -92,6 +96,10 @@ pub fn draw(
     }
     let value = &item.fields[&field.id];
     let id = value["id"].as_str().unwrap_or_default();
+    let homes = goals::homes(value);
+    if !homes.is_empty() {
+        return goals::cell(&homes, cx);
+    }
     match &*field.id {
         "issuekey" => return key(&item.key, cx),
         "status" => {
@@ -126,5 +134,36 @@ pub fn draw(
             .child(text)
             .into_any_element(),
         _ => name("value", text),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jirst_core::model::RefKind;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn goals_with_their_status() {
+        let id = "ari:cloud:townsquare:site:goal/1";
+        let goal = json!({"id": id, "key": "BOAT-1", "name": "On time", "url": "x",
+            "status": "off_track"});
+        let gone = json!({"id": "ari:cloud:townsquare:site:goal/2"});
+        let item = WorkItem {
+            id: 1,
+            key: "AB-1".into(),
+            space_key: "AB".into(),
+            updated: "2026-12-24T10:00:00Z".parse().unwrap(),
+            fields: json!({"customfield_1": [goal, gone]}),
+        };
+        let field = Reference {
+            kind: RefKind::Field,
+            id: "customfield_1".into(),
+            name: "Goals".into(),
+            json: json!({}),
+        };
+        let words = words(&item, &field, &Help::default());
+        assert_eq!(words, "On time (Off track), Unknown goal");
     }
 }

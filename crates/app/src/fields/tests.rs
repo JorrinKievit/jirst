@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    edit::why,
     sample::PEOPLE,
     sample_fields::{SampleFields, help, samples},
     theme,
@@ -10,6 +11,7 @@ use gpui_kit::{
     size,
     test::{TestEventExt, TestQueryExt, TestWindowExt},
 };
+use jirst_core::{api::ApiError, goals::HomeKind};
 
 /// The fields as in the gallery.
 struct Page<'a> {
@@ -231,6 +233,7 @@ fn each_list(cx: &mut TestAppContext) {
         ("customfield_3", "Harbour - Pier 2", "Boat"),
         ("customfield_9", "Captains", "Ticket office"),
         ("customfield_11", "Ticket office", "None"),
+        ("customfield_15", "Night boats", "New harbour"),
         ("issuetype", "Bug", "Task"),
         ("security", "Management", "Crew only"),
         ("classification", "Secret", "Public"),
@@ -692,6 +695,113 @@ fn labels(cx: &mut TestAppContext) {
     page.click_elsewhere();
     let words = "Labels: add red, green; remove night";
     assert_eq!(page.words(), [words]);
+}
+
+#[gpui_kit::test]
+fn goals(cx: &mut TestAppContext) {
+    let mut page = Page::one(cx, "customfield_14");
+    let first = "Every boat on time, On track, chosen";
+    let all = [
+        first,
+        "Half the waste, Off track",
+        "Tickets without paper, Done",
+    ];
+    assert_eq!(page.rows(), all);
+    // A link finds one, and Enter links it.
+    page.write("https://home.atlassian.com/goal/FERRY-2");
+    page.wait(300);
+    assert_eq!(page.rows(), ["Half the waste, Off track"]);
+    page.press("enter enter");
+    assert_eq!(page.words(), ["Goals: add Half the waste"]);
+
+    page.edit(0);
+    page.click_row(first);
+    page.click_elsewhere();
+    assert_eq!(page.words(), ["Goals: remove Every boat on time"]);
+
+    // Making one is never the first choice: Enter goes to it, and Tab doesn't make it.
+    page.edit(0);
+    page.write("Quiet nights");
+    page.wait(300);
+    let new = "Create Objective \"Quiet nights\"";
+    assert_eq!(page.rows(), [new]);
+    page.press("enter");
+    assert!(page.is_open() && page.rows() == [new]);
+    page.press("tab");
+    assert!(page.saved().is_empty());
+
+    page.edit(0);
+    page.write("Quiet nights");
+    page.wait(300);
+    page.press("enter enter enter");
+    assert_eq!(page.words(), ["Goals: add Quiet nights"]);
+    // One that is there isn't offered again.
+    page.edit(0);
+    page.write("half the waste");
+    page.wait(300);
+    assert_eq!(page.rows(), ["Half the waste, Off track, chosen"]);
+}
+
+/// A form that is sent, or a panel that shows another work item, can't go on without the goal.
+#[gpui_kit::test]
+fn goal_on_its_way(cx: &mut TestAppContext) {
+    let mut page = Page::one(cx, "customfield_14");
+    page.write("Quiet nights");
+    page.wait(300);
+    page.press("enter");
+    let fields = page.fields.clone();
+    let editor = fields.read_with(page.cx, |it, _| it.open.as_ref().unwrap().1.clone());
+    page.window(|window, cx| {
+        window.press("enter", cx);
+        editor.update(cx, |it, cx| {
+            assert!(it.end(cx).is_err() && !it.check(cx));
+            // Asking twice doesn't let it go either.
+            assert!(it.end(cx).is_err() && !it.check(cx));
+        });
+    });
+    page.window(|_, cx| editor.update(cx, |it, cx| assert!(it.end(cx).is_ok() && it.check(cx))));
+    page.click_elsewhere();
+    assert_eq!(page.words(), ["Goals: add Quiet nights"]);
+}
+
+#[gpui_kit::test]
+fn refused_new_goal(cx: &mut TestAppContext) {
+    let mut page = Page::one(cx, "customfield_14");
+    page.write("Refuse this");
+    page.wait(300);
+    page.click_row("Create Objective \"Refuse this\"");
+    assert!(page.is_open());
+    assert!(page.has(&why(&ApiError::NotAllowed)));
+    page.click_elsewhere();
+    assert!(page.saved().is_empty());
+}
+
+#[gpui_kit::test]
+fn without_goals(cx: &mut TestAppContext) {
+    let mut page = Page::one(cx, "customfield_14");
+    page.write("No goals on this site");
+    page.wait(300);
+    assert!(page.has(HomeKind::Goal.not_used()) && page.has("Open in browser"));
+    // It doesn't keep asking, or this would find one.
+    page.fill("waste");
+    page.wait(300);
+    assert!(page.rows().is_empty());
+    assert!(page.has(HomeKind::Goal.not_used()));
+    page.press("enter");
+    assert_eq!(page.cx.opened_url().as_deref(), Some(goals::HOME));
+}
+
+#[gpui_kit::test]
+fn goals_offline(cx: &mut TestAppContext) {
+    let mut page = Page::one(cx, "customfield_14");
+    page.write("No connection");
+    page.wait(300);
+    assert!(page.rows().is_empty());
+    assert!(page.has("No connection, so you can't search or create goals"));
+    assert!(!page.has("Open in browser"));
+    page.fill("waste");
+    page.wait(300);
+    assert_eq!(page.rows()[0], "Half the waste, Off track");
 }
 
 #[gpui_kit::test]

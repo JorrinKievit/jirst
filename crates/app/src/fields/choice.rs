@@ -12,7 +12,7 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use jirst_core::{api::ApiError, ask::Questions, board::CardColour};
+use jirst_core::{api::ApiError, ask::Questions, board::CardColour, goals::HomeKind};
 use serde_json::{Value, json};
 
 use crate::{
@@ -72,6 +72,8 @@ pub struct Pick {
     pub section: usize,
     /// As Jira gives it.
     pub value: Value,
+    /// It isn't there yet. Choosing it makes a goal of this type, with this name.
+    pub makes: Option<(String, String)>,
 }
 
 impl Pick {
@@ -84,6 +86,7 @@ impl Pick {
             look: Look::Plain,
             section: 0,
             value,
+            makes: None,
         }
     }
 
@@ -158,6 +161,10 @@ pub struct Picks {
     /// A new question takes the place of the last one, so an old answer never comes in.
     asking: Task<()>,
     is_asking: bool,
+    /// What someone chose to make, until Jira has it.
+    making: Option<(String, String)>,
+    /// The site doesn't have what this looks for, so asking again is no use.
+    is_off: bool,
 }
 
 impl Picks {
@@ -179,6 +186,8 @@ impl Picks {
             selected: None,
             asking: Task::ready(()),
             is_asking: false,
+            making: None,
+            is_off: false,
         };
         picks.look(cx);
         picks
@@ -195,6 +204,9 @@ impl Picks {
 
     /// What the line below the list says.
     pub fn below(&self) -> Option<SharedString> {
+        if self.making.is_some() {
+            return Some("Creating the goal…".into());
+        }
         let has_rows = self.rows.iter().any(|it| !it.is_empty());
         let asking = (self.is_asking && has_rows).then(|| "Asking Jira…".into());
         asking.or(self.note.clone())
@@ -207,6 +219,38 @@ impl Picks {
 
     pub fn creates(&self) -> bool {
         self.offer.creates
+    }
+
+    /// The first row that makes something.
+    pub fn first_new(&self) -> Option<IndexPath> {
+        self.rows.iter().enumerate().find_map(|(section, rows)| {
+            let is_new = |row: &Row| matches!(row, Row::Pick(it) if it.makes.is_some());
+            let row = rows.iter().position(is_new)?;
+            Some(IndexPath::default().section(section).row(row))
+        })
+    }
+
+    /// Whether the site doesn't use Goals.
+    pub fn is_off(&self) -> bool {
+        self.is_off
+    }
+
+    /// The type and the name of the goal that has to be made.
+    pub fn making(&self) -> Option<&(String, String)> {
+        self.making.as_ref()
+    }
+
+    /// What came of making it. A new one is chosen at once.
+    pub fn made(&mut self, made: Result<Pick, ApiError>) {
+        self.making = None;
+        match made {
+            Ok(pick) => self.chosen.push(pick),
+            Err(ApiError::Offline) => {
+                self.note =
+                    Some("Lost the connection. Search for the goal before you try again".into());
+            }
+            Err(error) => self.note = Some(why(&error).into()),
+        }
     }
 
     pub fn query(&self) -> &str {
@@ -282,6 +326,9 @@ impl Picks {
 
     /// Asks Jira for more, if it has any.
     pub fn ask(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>) {
+        if self.is_off {
+            return;
+        }
         let (find, rest) = match &self.offer.source {
             Source::Once(find) if self.heard.is_empty() && !self.is_asking => {
                 (find.clone(), Duration::ZERO)
@@ -324,6 +371,11 @@ impl Picks {
             }
             Err(error) => Some(why(error).into()),
         };
+        self.is_off = self.note.as_ref().is_some_and(|it| {
+            HomeKind::ALL
+                .iter()
+                .any(|kind| kind.not_used() == it.as_ref())
+        });
         self.heard = answer.unwrap_or_default();
         // The new label turned out to exist.
         let made = self.query.clone();
@@ -365,7 +417,10 @@ impl Picks {
         if let Some(exact) = self.exact_row() {
             return Some(exact);
         }
-        let section = self.rows.iter().position(|it| !it.is_empty())?;
+        // Making something is only for who goes to it.
+        let is_there = |row: &Row| !matches!(row, Row::Pick(it) if it.makes.is_some());
+        let mut rows = self.rows.iter();
+        let section = rows.position(|it| it.first().is_some_and(is_there))?;
         Some(IndexPath::default().section(section))
     }
 
@@ -386,6 +441,10 @@ impl Picks {
             None => {}
             Some(Row::Nothing(_)) => self.chosen.clear(),
             Some(Row::New(text)) => self.add_labels(&text),
+            Some(Row::Pick(pick)) if pick.makes.is_some() => {
+                // Twice would make two.
+                self.making = self.making.take().or(pick.makes);
+            }
             Some(Row::Pick(pick)) if self.offer.several => {
                 match self.chosen.iter().position(|it| it.id == pick.id) {
                     Some(at) => drop(self.chosen.remove(at)),
@@ -499,17 +558,18 @@ impl ListDelegate for Picks {
     ) -> Option<ListItem> {
         let row = self.row(at)?;
         let text = self.text(row);
+        let plus = || {
+            let icon = Icon::new(IconName::Plus).size_3p5();
+            icon.text_color(cx.roles().text_muted).into_any_element()
+        };
         let (look, detail) = match row {
+            Row::Pick(it) if it.makes.is_some() => (Some(plus()), None),
             Row::Pick(it) => {
                 // An empty field has no id, and nobody's picture.
                 let who = (!it.id.is_empty()).then_some(&it.name);
                 (it.look.draw(who, Some(&it.id), cx), self.detail(it))
             }
-            Row::New(_) => {
-                let icon = Icon::new(IconName::Plus).size_3p5();
-                let icon = icon.text_color(cx.roles().text_muted);
-                (Some(icon.into_any_element()), None)
-            }
+            Row::New(_) => (Some(plus()), None),
             Row::Nothing(_) => (self.offer.look.draw(None, None, cx), None),
         };
         let count = match row {
@@ -558,6 +618,10 @@ impl ListDelegate for Picks {
         _: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> impl IntoElement {
+        if self.is_off {
+            // The line below the list says why.
+            return div();
+        }
         let text = match self.is_asking {
             true => "Asking Jira…",
             false if self.offer.creates && self.query.is_empty() => "Type a label",
@@ -592,7 +656,8 @@ impl Picks {
     /// Leaving chooses what is selected too, but never takes away one of several.
     pub fn take_new(&mut self) {
         let row = self.selected.and_then(|at| self.row(at));
-        if row.is_some_and(|row| !self.is_on(row)) {
+        let makes = matches!(row, Some(Row::Pick(it)) if it.makes.is_some());
+        if !makes && row.is_some_and(|row| !self.is_on(row)) {
             self.choose();
         }
     }

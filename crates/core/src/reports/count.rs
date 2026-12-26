@@ -215,6 +215,8 @@ pub(crate) fn can_count(names: &Names, field: &str) -> bool {
                 | Kind::Label
                 | Kind::Option
                 | Kind::Sprint
+                | Kind::Goal
+                | Kind::AtlassianProject
         )
     )
 }

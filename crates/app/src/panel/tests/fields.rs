@@ -8,6 +8,7 @@ use jirst_core::{
     edits::Change,
     facts::Named,
     forms::May,
+    goals::{Goal, HomeKind},
     model::RefKind,
 };
 
@@ -47,6 +48,9 @@ impl Questions for Jira {
     }
     fn labels(&self, _: &str) -> Answer<Vec<String>> {
         Ok(vec!["harbour".into()])
+    }
+    fn goals(&self, kind: HomeKind, _: &str) -> Answer<Vec<Goal>> {
+        Ok(vec![home(kind, "Night boats", "pending")])
     }
     fn groups(&self, _: &str) -> Answer<Vec<Named>> {
         Ok(vec![named("g", "Captains")])
@@ -116,6 +120,22 @@ pub(super) fn named(id: &str, name: &str) -> Named {
     Named {
         id: id.into(),
         name: name.into(),
+    }
+}
+
+fn home(kind: HomeKind, name: &str, status: &str) -> Goal {
+    let word = match kind {
+        HomeKind::Goal => "goal",
+        HomeKind::Project => "project",
+    };
+    Goal {
+        id: format!("ari:cloud:townsquare:site:{word}/{name}"),
+        key: "BOAT-1".into(),
+        name: name.into(),
+        url: format!("https://home.atlassian.com/{word}/{name}"),
+        status: Some(status.into()),
+        target: None,
+        owner: None,
     }
 }
 
@@ -560,6 +580,47 @@ fn cannot_edit_yet(cx: &mut TestAppContext) {
     app.click("browse-customfield_29");
     let url = "https://example.atlassian.net/browse/AB-1";
     assert_eq!(app.cx.opened_url().as_deref(), Some(url));
+}
+
+/// They open in the browser, so a pencil changes them.
+#[gpui_kit::test]
+fn goals_and_projects(cx: &mut TestAppContext) {
+    let harbour = home(HomeKind::Project, "New harbour", "at_risk").json();
+    let gone = json!({"id": "ari:cloud:townsquare:site:goal/gone"});
+    let goals = json!([home(HomeKind::Goal, "On time", "on_track").json(), gone]);
+    let mut app = open(
+        cx,
+        json!({"customfield_30": goals, "customfield_31": harbour}),
+        vec![
+            field("customfield_30", "Goals", FieldKind::Goals),
+            field("customfield_31", "Project", FieldKind::AtlassianProject),
+        ],
+    );
+    app.click("home-customfield_30-0");
+    let url = "https://home.atlassian.com/goal/On time";
+    assert_eq!(app.cx.opened_url().as_deref(), Some(url));
+    // Nothing to open for one that this person can't see.
+    assert!(!is_on_screen(&mut app, "home-customfield_30-1"));
+    assert!(has(&mut app, "Open New harbour (At risk) in browser"));
+    app.click("update-customfield_31-0");
+    let url = "https://home.atlassian.com/project/New harbour";
+    assert_eq!(app.cx.opened_url().as_deref(), Some(url));
+
+    edit(&mut app, "customfield_30");
+    type_text(&mut app, "night");
+    wait(&mut app);
+    press(&mut app, "enter");
+    press(&mut app, "enter");
+    app.window(|_, _| {});
+    assert!(has(&mut app, "Open Night boats (Pending) in browser"));
+    assert!(matches!(saved(&mut app), Change::Items { add, remove, .. }
+        if add.len() == 1 && remove.is_empty()));
+
+    edit(&mut app, "customfield_31");
+    type_text(&mut app, "night");
+    wait(&mut app);
+    press(&mut app, "enter");
+    assert!(matches!(saved(&mut app), Change::Field { to, .. } if to["name"] == "Night boats"));
 }
 
 /// Also when it isn't on the screen of the work item.

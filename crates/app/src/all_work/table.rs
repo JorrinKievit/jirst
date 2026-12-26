@@ -963,7 +963,18 @@ impl WorkTable {
         let stays = |it: &InCell| lines.iter().any(|line| line.item() == Some(it.item));
         if !rows.editing.as_ref().is_some_and(stays) && !self.finish(cx) {
             // What it says can't be saved, and there is no row left to show it in.
-            self.change(|rows| rows.editing = None, cx);
+            let gone = self.change(|rows| rows.editing.take(), cx);
+            let wrong = gone.and_then(|it| it.editor.update(cx, |it, cx| it.end(cx)).err());
+            if let Some(wrong) = wrong {
+                let (shell, text) = (
+                    self.shell.clone(),
+                    format!("What you changed isn't saved. {wrong}"),
+                );
+                // The shell can be what shows these.
+                cx.defer(move |cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.say(text, cx));
+                });
+            }
         }
         let rows = self.rows(cx);
         let in_view = rows

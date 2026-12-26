@@ -77,6 +77,10 @@ pub enum RefKind {
     LinkType,
     /// Its JSON has `systemDashboard` and `isWritable`.
     Dashboard,
+    /// Only those that a work item here has, or that someone looked for. Its JSON is
+    /// [`Goal::json`](crate::goals::Goal::json), also for the next one.
+    Goal,
+    AtlassianProject,
 }
 
 impl RefKind {

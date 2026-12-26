@@ -122,6 +122,10 @@ The part of a plan with teams as rows and periods as columns.
 **Goal**:
 Something the company wants to reach, from Atlassian Goals, that work items can be linked to.
 
+**Atlassian project**:
+A piece of work that people post updates about in Atlassian Projects. A work item has at most one.
+_Avoid_: Project alone, which is Jira's old word for a space
+
 **Format rule**:
 A condition that colours a row or cell of a list.
 

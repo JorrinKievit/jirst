@@ -514,7 +514,8 @@ impl MoveForm {
         });
         let items = items.unwrap_or_default();
         for field in fields {
-            if !can_edit(&field.kind, place.is_subtask) {
+            // Jira takes goals in a move and then doesn't have them.
+            if !can_edit(&field.kind, place.is_subtask) || field.kind == FieldKind::Goals {
                 match field.required {
                     true => self.blocked.push(field.name),
                     false => self.left_out.push(field.name),

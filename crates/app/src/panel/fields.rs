@@ -10,7 +10,9 @@ use gpui_kit::{
     component::{
         ElementExt, Sizable,
         button::{Button, ButtonVariants},
-        h_flex, v_flex,
+        h_flex,
+        tooltip::Tooltip,
+        v_flex,
     },
     div,
     prelude::*,
@@ -22,6 +24,7 @@ use jirst_core::{
     details::{Shown, details},
     edits::Person,
     forms::May,
+    goals::HomeKind,
     jql::Names,
     model::{Reference, WorkItem},
 };
@@ -35,7 +38,11 @@ use super::{
 };
 use crate::{
     edit::comment::DESCRIPTION,
-    fields::{FieldPlace, can_edit, value_of},
+    fields::{
+        FieldPlace, can_edit,
+        goals::{self, Home},
+        value_of,
+    },
     shell::Shell,
     theme::ActiveRoles,
     ui::{Priority, name, person},
@@ -82,6 +89,8 @@ pub(super) enum Value {
         key: String,
         summary: SharedString,
     },
+    /// Goals, or an Atlassian project.
+    Homes(Vec<Home>),
     /// Jirst can't show it.
     Unknown,
 }
@@ -137,7 +146,9 @@ pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Fie
                 let text = rules.place.map(|place| place.text(kind, value));
                 text.unwrap_or_default()
             };
+            let homes = goals::homes(&item.fields[&id]);
             let value = match (detail.value, &how) {
+                _ if !homes.is_empty() => Some(Value::Homes(homes)),
                 (None, _) => None,
                 (Some(value), How::Edit(field)) => editable(&id, value, item, || {
                     text(&field.kind, &value_of(item, field, rules.names))
@@ -256,7 +267,10 @@ impl Field {
     /// link or selects the text.
     pub(super) fn has_pencil(&self) -> bool {
         matches!(self.how, How::Edit(_))
-            && matches!(self.value, Some(Value::Text(_) | Value::WorkItem { .. }))
+            && matches!(
+                self.value,
+                Some(Value::Text(_) | Value::WorkItem { .. } | Value::Homes(_))
+            )
     }
 
     /// Whether the list of details has it.
@@ -288,6 +302,7 @@ impl Field {
                 names.join(", ").into()
             }
             Some(Value::WorkItem { key, summary }) => format!("{key} {summary}").into(),
+            Some(Value::Homes(all)) => goals::words(all).into(),
             Some(Value::Text(_) | Value::Unknown) => "".into(),
         }
     }
@@ -523,6 +538,15 @@ impl Panel {
                 let id = SharedString::from(format!("field-item-{key}"));
                 self.link_to(id, key.clone(), summary.clone(), cx)
             }
+            Some(Value::Homes(all)) => {
+                let all = all.iter().enumerate();
+                let all = all.map(|(at, home)| home_line(&field.id, at, home, cx));
+                v_flex()
+                    .gap_1()
+                    .items_start()
+                    .children(all)
+                    .into_any_element()
+            }
             Some(Value::Unknown) => {
                 let kind = "field".into();
                 let blocks = [Block::Paragraph(vec![Inline::Unknown { kind }])].into();
@@ -535,6 +559,50 @@ impl Panel {
                 .into_any_element(),
         }
     }
+}
+
+/// A goal or project, which opens in the browser. Updates about a project are written there too.
+fn home_line(field: &str, at: usize, home: &Home, cx: &App) -> AnyElement {
+    let Some(url) = home.url.clone() else {
+        return home.draw();
+    };
+    let link = |id: String, label: String| {
+        let url = url.clone();
+        pressable(SharedString::from(id), cx)
+            .aria_label(label)
+            .test_support()
+            .on_click(move |_, _, cx| cx.open_url(&url))
+    };
+    let label = format!("Open {} in browser", home.words());
+    let line = link(format!("home-{field}-{at}"), label);
+    let line = line
+        .max_w_full()
+        .tooltip(|window, cx| Tooltip::new("Open in browser").build(window, cx))
+        .child(
+            div()
+                .max_w_full()
+                .hover(|it| it.underline())
+                .child(home.draw()),
+        )
+        .a11y_disabled(false);
+    let update = (home.kind == HomeKind::Project).then(|| {
+        let label = "Post an update".to_string();
+        link(
+            format!("update-{field}-{at}"),
+            format!("{label} in browser"),
+        )
+        .underline()
+        .text_color(cx.roles().accent_text)
+        .child(label)
+        .a11y_disabled(false)
+    });
+    v_flex()
+        .min_w_0()
+        .max_w_full()
+        .items_start()
+        .child(line)
+        .children(update)
+        .into_any_element()
 }
 
 /// A value that someone can press to change it, over the whole width. Its text stays in line with

@@ -1161,6 +1161,9 @@ impl CreateForm {
         let mut old = std::mem::take(&mut self.rows);
         let now = (self.draft.space.clone(), self.draft.work_type.clone());
         if self.rows_of != now {
+            if old.iter().any(|row| row.editor.read(cx).is_making()) {
+                self.problem = Some("The new goal wasn't ready yet. Choose it again".into());
+            }
             old.clear();
             self.rows_of = now;
         }

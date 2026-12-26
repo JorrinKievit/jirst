@@ -2,11 +2,13 @@
 
 mod dashboards;
 mod files;
+mod goals;
 mod lifecycle;
 mod lists;
 mod writing;
 
 pub use files::media_id;
+pub use goals::{GOALS, PROJECT, goal, home_id};
 pub use lists::NOT_YOUR_ROLE;
 pub use writing::{COLOUR, EPIC_STATUS, ESTIMATE, REQUEST, SPRINT, TIME_BOARD, comment, sprint};
 
@@ -96,6 +98,7 @@ struct State {
     after_references: Option<(RefKind, Hook)>,
     files: files::FakeFiles,
     dashboards: dashboards::FakeDashboards,
+    homes: goals::FakeHomes,
     moves: lifecycle::Moves,
     time_zone: Option<String>,
     /// The first day of the week. Sunday when not set.
@@ -348,7 +351,10 @@ impl FakeJira {
             header.field.equiv("Authorization") && header.value.as_str() == AUTHORIZATION
         });
 
-        let is_write = is_write(&method, &path);
+        let asks = body["query"]
+            .as_str()
+            .is_some_and(|it| it.starts_with("query"));
+        let is_write = is_write(&method, &path) && !asks;
         let hook = {
             let mut state = self.state.lock().unwrap();
             let mut line = format!("{method} {path}");
@@ -434,6 +440,7 @@ impl FakeJira {
                 let seen_by_all = answer.filter(|_| !known && !is_write);
                 let own = state.issue(&method, &path, &query, &body, known);
                 let own = own.or_else(|| state.lists(&method, &path, &query, &body, known));
+                let own = own.or_else(|| state.graphql(&path, &body, known));
                 let answer = match own {
                     Some(answer) => seen_by_all.unwrap_or(answer),
                     None => state.route(&method, &path, &query, &body, known),

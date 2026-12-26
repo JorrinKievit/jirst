@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 21;
+const LAYOUT: i64 = 22;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -478,6 +478,13 @@ impl Store {
             }
             if (2..21).contains(&found) {
                 synced::fill(&change)?;
+            }
+            if (2..22).contains(&found) {
+                // Facts have goals and Atlassian projects now, and forms say which fields those are.
+                add_facts(&change, "WHERE instr(fields, 'ari:cloud:townsquare:')")?;
+                change.execute_batch(
+                    "DELETE FROM form WHERE instr(fields, 'Unknown'); UPDATE permission SET at = 0;",
+                )?;
             }
             change.pragma_update(None, "user_version", LAYOUT)?;
             change.commit()?;
@@ -1201,6 +1208,8 @@ impl RefKind {
             RefKind::Sprint => "sprint",
             RefKind::LinkType => "link_type",
             RefKind::Dashboard => "dashboard",
+            RefKind::Goal => "goal",
+            RefKind::AtlassianProject => "atlassian_project",
         }
     }
 }

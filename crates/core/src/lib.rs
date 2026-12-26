@@ -17,6 +17,7 @@ pub mod files;
 pub mod for_you;
 pub mod format;
 pub mod forms;
+pub mod goals;
 pub mod history;
 pub mod jql;
 pub mod log;

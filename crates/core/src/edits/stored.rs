@@ -19,6 +19,7 @@ use crate::{
     board::{Backlog, BoardSettings},
     duration::WorkTime,
     for_you::save_worked,
+    goals,
     model::WorkItem,
     search::save_words,
     service,
@@ -384,8 +385,15 @@ impl Store {
                 {
                     continue;
                 }
-                // Jira has it, so the later ones can go.
-                EditState::Sent => {}
+                // Jira has it, so the later ones can go. Only a goal shows a few seconds later, and
+                // until then unlinking it again would seem done.
+                EditState::Sent => {
+                    if let Change::Items { field, .. } = &edit.change
+                        && goals::is_goals(&self.db, field)?
+                    {
+                        held_up.insert(edit.queue());
+                    }
+                }
                 EditState::Waiting => {}
                 EditState::Sending | EditState::Conflict { .. } | EditState::NeedsForm => {
                     held_up.insert(edit.queue());
@@ -764,11 +772,21 @@ fn finish_edit(
 ) -> Result<bool, StoreError> {
     delete(saving, edit.id)?;
     // What came in was fetched after these arrived too.
+    let mut goals = HashSet::new();
+    for other in edits_of(saving, edit.item)? {
+        if let Change::Items { field, .. } = &other.change
+            && goals::is_goals(saving, field)?
+        {
+            goals.insert(other.id);
+        }
+    }
     let (mut arrived, waiting): (Vec<_>, Vec<_>) =
         edits_of(saving, edit.item)?.into_iter().partition(|other| {
             // The work item doesn't have these, or others have them too.
             let is_apart = other.change.link().is_some()
                 || other.change.is_web_link()
+                // Jira can be behind with these.
+                || goals.contains(&other.id)
                 || matches!(other.change, Change::OnBoard { .. });
             other.state == EditState::Sent && !is_apart
         });
@@ -869,6 +887,7 @@ fn with_edits_and(
             lifecycle::apply(db, &mut item, edit)?;
         }
     }
+    goals::fill_in(db, &mut item.fields)?;
     Ok(item)
 }
 

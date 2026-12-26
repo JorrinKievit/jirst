@@ -444,27 +444,46 @@ Skills: `emil-surfaces` for the frame, `emil-forms-and-inputs`, `emil-interactio
 
 The test site has Goals and Projects since 2026-12-25, with "B206 goal" and "B206 project". What that showed: an administrator turns them on under Apps, Platform experiences, and every person needs access to the apps Goals and Projects. Without access, `goals_goalTypes` gives an empty list and `projects_create` answers "Access Denied" with `success: false`, not an error. A new site has the goal types "Objective" and "Key result".
 
-**Files:** Create `crates/core/src/goals.rs`, `crates/app/src/fields/goals.rs`. Modify `crates/core/src/{api,ask,edits,facts,details,store,fake_jira,lib}.rs`, `crates/core/src/edits/send.rs`, `crates/app/src/fields.rs`
+**Files:** Create `crates/core/src/goals.rs`, `crates/app/src/fields/goals.rs`, `crates/core/src/fake_jira/goals.rs`. Modify `crates/core/src/{api,ask,facts,forms,rows,store,sync,fake_jira,lib}.rs`, `crates/core/src/edits/{create,send,stored}.rs`, `crates/core/src/jql/bind.rs`, `crates/app/src/{fields,sample_fields}.rs`, `crates/app/src/fields/choice.rs`, `crates/app/src/panel/fields.rs`, `crates/app/src/all_work/cell.rs`
 
 **Interfaces:**
 - Produces:
 
 ```rust
 pub struct Goal { pub id: String, pub key: String, pub name: String, pub url: String, pub status: Option<String>, pub target: Option<NaiveDate>, pub owner: Option<Person> }
-pub enum HomeKind { Goal, Project }                                              // every function and edit here takes which of the two
+pub enum HomeKind { Goal, Project }                                              // every function here takes which of the two
 pub enum FieldKind { /* as before */ Goals, AtlassianProject }
-pub enum Change { /* as before */ LinkHome { kind: HomeKind, to: Goal, on: bool } }
-pub trait Questions { /* as before */ fn goals(&self, kind: HomeKind, text: &str) -> Result<Vec<Goal>, ApiError>; fn goals_by_id(&self, kind: HomeKind, ids: &[String]) -> Result<Vec<Goal>, ApiError>;
-    fn goal_types(&self) -> Result<Vec<Named>, ApiError>; }
-impl Ask { pub fn create_goal(&self, name: &str, kind: &str) -> Result<Goal, ApiError>; }   // waits for Jira, like a sprint
-impl Client { fn graphql(&self, name: &str, query: &str, variables: Value) -> Result<Value, ApiError>; }   // POST /gateway/api/graphql, `errors` in a 200 is an error
+pub trait Questions { /* as before */ fn goals(&self, kind: HomeKind, text: &str) -> Result<Vec<Goal>, ApiError>;   // words, a key or a link
+    fn goal_types(&self) -> Result<Vec<Named>, ApiError>; fn create_goal(&self, name: &str, kind: &str) -> Result<Goal, ApiError>; }   // waits for Jira, like a sprint
+impl Client { fn graphql(&self, name: &str, query: &str, variables: &Value) -> Result<Value, ApiError>; fn goals_by_id(&self, kind: HomeKind, ids: &[String]) -> Result<Vec<Goal>, ApiError>; }   // POST /gateway/api/graphql, `errors` in a 200 is an error
 ```
+
+There is no `Change::LinkHome`. A project is a `Change::Field`, because Jira's REST API takes it. Goals are a `Change::Items`, which goes out as one GraphQL request with all links and unlinks in it.
 
 Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-details`. When this block comes after the polish block, it also does step 1 of that one for its own parts.
 
-- [ ] **Step 1: Find out how it really works**, and write it down here: the value of the field on a work item with one and with two goals; whether linking changes `updated`; the form of `workItemId` (`ari:cloud:jira:<cloud id>:issue/<id>` is the usual one); what `goals_search` gives with a dead token and as someone without Goals; whether `editmeta` lists the field once it is on the screen. Do the same for the field "Atlassian project". Use only operations that are on Atlassian's documentation pages for [Goals](https://developer.atlassian.com/platform/goals/graphql/) and [Projects](https://developer.atlassian.com/platform/projects/graphql/).
+- [x] **Step 1: Find out how it really works**, and write it down here: the value of the field on a work item with one and with two goals; whether linking changes `updated`; the form of `workItemId` (`ari:cloud:jira:<cloud id>:issue/<id>` is the usual one); what `goals_search` gives with a dead token and as someone without Goals; whether `editmeta` lists the field once it is on the screen. Do the same for the field "Atlassian project". Use only operations that are on Atlassian's documentation pages for [Goals](https://developer.atlassian.com/platform/goals/graphql/) and [Projects](https://developer.atlassian.com/platform/projects/graphql/).
 
-- [ ] **Step 2: Write the failing tests**
+Measured on 2026-12-25 and 26:
+
+| Question | Answer |
+|---|---|
+| The fields | Goals has the custom type `goals`, and Atlassian project `atlas-project`. Their names are translated, and so is `items` in the schema of Goals ("Doelen"), so only the custom type tells what a field is |
+| The value | A project is `{"id": "ari:cloud:townsquare:<cloud id>:project/<uuid>"}` without a name. Goals on a work item were never seen, because linking doesn't work on the test site. Jirst expects a list of the same objects |
+| Linking a project | `PUT /rest/api/3/issue/{id}` takes the id as a plain string, and `null` clears it. An object is refused with 400. `updated` changes and the change is in the history. `projects_addJiraWorkItemLink` works too, but Jira shows it 2 to 6 seconds later. Jirst uses the REST API |
+| Linking a goal | Jira's REST API answers 204 and does nothing. `goals_linkWorkItem` is the only way. On the test site it answers `success: false` with `INTEGRATION_DISABLED`, in BSVA and in BSVC, also with the field on the screen |
+| `workItemId` | `ari:cloud:jira:<cloud id>:issue/<id>` |
+| Unlinking a goal that isn't linked | `success: true` |
+| Errors | A change gives `{success, errors: [{message, extensions: {statusCode, errorType}}]}` inside `data`. A question gives `errors` next to `data`. Both come with HTTP 200 |
+| Dead token | HTTP 401, so `SignIn` |
+| Without access to Goals | `goals_goalTypes` gives an empty list |
+| `editmeta` | Lists the field once it is on the screen, with only `set` as operation and no allowed values. `createmeta` lists both fields |
+| Search | `name LIKE "..."` finds a part of a name, in capitals or not. `\"` and `\\` stay text. Archived ones are left out. `goals_byKey` and `projects_byKey` give 404 for a key that doesn't exist |
+| Queries | `Goals = "<id>"` works. The key and the name find nothing, so the filter puts the id in the query |
+
+For the tests the field Goals was added to three screens of BSVC (10080, 10081 and 10082). BSVA has no goals field in its layout.
+
+- [x] **Step 2: Write the failing tests**
 
 | Test | Asserts |
 |---|---|
@@ -476,10 +495,11 @@ Skills: `emil-forms-and-inputs`, `emil-component-design`, `emil-interaction-deta
 | `site_without_goals` | "Could not find activation id record": the field shows "Your site doesn't use Goals yet" with "Open in browser", and nothing keeps asking |
 | `search_text_is_quoted` | a quote and a backslash in what someone types stay text in `searchString` |
 | `goals_everywhere` | a column with name and status, a group, a filter, and cells that can be changed |
-| `create_goal` | name and type, then linked; offline the button is off, with the reason |
+| `create_goal` | name and type, then linked; offline the list has no row to create one, and says why |
 | `paste_a_link` | the address of a goal finds it by its key |
-| `atlassian_project` | the field with custom type `atlas-project`: shows name and status, search with `projects_search`, link and unlink with `projects_addJiraWorkItemLink` and `projects_removeJiraWorkItemLink`; a column, group and filter like goals; "Post an update" opens the browser |
+| `goals_follow_a_new_work_item` | goals that are filled in for a new work item are linked right after Jira made it |
+| `atlassian_project` | the field with custom type `atlas-project`: shows name and status, search with `projects_search`, link and unlink with Jira's REST API; a column, group and filter like goals; "Post an update" opens the browser |
 
-- [ ] **Step 3: Build it, and try it on Windows** in BSVA and BSVC.
+- [x] **Step 3: Build it, and try it on Windows** in BSVA and BSVC. Linking a goal still has to be tried: on 2026-12-26 the test site refused every link with `INTEGRATION_DISABLED`, also outside Jirst.
 
-- [ ] **Step 4: Commit:** `feat: goals and Atlassian projects`. Set F064 and F204 to `done`.
+- [ ] **Step 4: Commit:** `feat: goals and Atlassian projects`. Set F204 to `done`, and F064 once a goal was linked on the test site.

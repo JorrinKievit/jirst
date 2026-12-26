@@ -432,6 +432,11 @@ impl Finder<'_> {
                     self.add(it.name, it.id, Value);
                 }
             }
+            Kind::Goal | Kind::AtlassianProject => {
+                for it in self.names.entries(kind) {
+                    self.add(it.name, &quote(it.id), Value);
+                }
+            }
             Kind::Space => {
                 for it in self.names.entries(kind) {
                     let key = it.space.unwrap_or(it.id);

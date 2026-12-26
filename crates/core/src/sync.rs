@@ -193,6 +193,11 @@ pub struct Syncer {
     lists_asked: Option<Instant>,
     /// A work item refers to something that they don't have.
     lists_incomplete: bool,
+    /// Goals and Atlassian projects without a name here.
+    pub(crate) homes_unnamed: HashSet<String>,
+    homes_due: Instant,
+    /// After it went wrong, also for new ones. By [`HomeKind`], because a site can have one of them.
+    pub(crate) homes_not_before: [Instant; 2],
     week_start_due: Instant,
     jql_words_due: Instant,
     /// What the last refresh of the lists still has to fetch.
@@ -302,6 +307,9 @@ impl Syncer {
             references_due: Instant::now(),
             lists_asked: None,
             lists_incomplete: false,
+            homes_unnamed: HashSet::new(),
+            homes_due: Instant::now(),
+            homes_not_before: [Instant::now(); 2],
             week_start_due: Instant::now(),
             jql_words_due: Instant::now(),
             lists_left: Vec::new(),
@@ -425,6 +433,11 @@ impl Syncer {
             {
                 self.week_start_due = Instant::now() + WEEK_START_EVERY;
             }
+        }
+        if !offline && (self.homes_due <= Instant::now() || self.has_new_homes()) {
+            self.homes_due = Instant::now() + RETRY_PART;
+            // Not worth a message: the ids stay, and only their names are missing.
+            or_stop(self.fetch_homes(Utc::now()))?;
         }
         if self.jql_words_due <= Instant::now() {
             self.jql_words_due = Instant::now() + RETRY_PART;
@@ -984,6 +997,9 @@ impl Syncer {
     /// Remembers whether the lists of the site miss something that these work items have.
     pub(crate) fn check_lists(&mut self, items: &[WorkItem]) -> Result<(), SyncError> {
         for item in items {
+            self.note_homes(&item.fields)?;
+        }
+        for item in items {
             if self.lists_incomplete {
                 break;
             }
@@ -1023,7 +1039,7 @@ impl Syncer {
         })
     }
 
-    fn time(&self, setting: &str) -> Result<Option<DateTime<Utc>>, SyncError> {
+    pub(crate) fn time(&self, setting: &str) -> Result<Option<DateTime<Utc>>, SyncError> {
         let time = self.store.setting(setting)?.map(|time| time.parse());
         Ok(time.transpose().map_err(|_| StoreError::Damaged)?)
     }

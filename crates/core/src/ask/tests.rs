@@ -147,6 +147,8 @@ fn describe(fields: &[FormField]) -> Vec<String> {
         FieldKind::Security(all) => format!("security, {}", all.len()),
         FieldKind::Restriction => "restriction".into(),
         FieldKind::Classification => "classification".into(),
+        FieldKind::Goals => "goals".into(),
+        FieldKind::AtlassianProject => "atlassian project".into(),
         FieldKind::Unknown => "unknown".into(),
     };
     let describe = |field: &FormField| {

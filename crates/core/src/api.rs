@@ -4,12 +4,12 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     io::Read,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use chrono::DateTime;
+use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use ureq::{
@@ -33,7 +33,7 @@ const FILTER_PARTS: &str =
 pub(crate) const DASHBOARDS: &str = "/rest/api/3/dashboard";
 const VERSION_PARTS: &str = "driver,approvers";
 /// How long to wait when Jira says to slow down without saying how long.
-const DEFAULT_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 /// A page of 100 work items with long descriptions can be tens of megabytes.
 const MAX_ANSWER: u64 = 512 * 1024 * 1024;
 /// An answer that sends us to another address has almost nothing in it.
@@ -103,6 +103,8 @@ struct Shared {
     wait_until: Mutex<Option<Instant>>,
     /// How often a list was changed from here.
     changes: Mutex<HashMap<RefKind, u64>>,
+    /// What Atlassian calls this site, outside of Jira.
+    cloud_id: OnceLock<String>,
 }
 
 /// How often some lists were changed from here, at one moment.
@@ -179,6 +181,15 @@ impl Client {
         );
         self.quiet = limit;
         self
+    }
+
+    pub(crate) fn cloud_id(&self) -> &OnceLock<String> {
+        &self.shared.cloud_id
+    }
+
+    /// Such as `example.atlassian.net`.
+    pub(crate) fn host(&self) -> &str {
+        self.base.split_once("://").map_or(&*self.base, |it| it.1)
     }
 
     /// Asks again at once, although Jira wanted us to wait.
@@ -375,7 +386,11 @@ impl Client {
             }
             // The only list that says which one is the default.
             RefKind::Dashboard => self.pages(DASHBOARDS, "dashboards", 100, &[])?,
-            RefKind::Version | RefKind::Component | RefKind::Sprint => {
+            RefKind::Version
+            | RefKind::Component
+            | RefKind::Sprint
+            | RefKind::Goal
+            | RefKind::AtlassianProject => {
                 return Err(ApiError::Unexpected("not a list of the whole site".into()));
             }
         };
@@ -864,13 +879,24 @@ fn for_reading<T: DeserializeOwned>(answer: Result<Vec<u8>, Failed>) -> Result<T
     serde_json::from_slice(&answer).map_err(|_| ApiError::Unexpected("not JSON".into()))
 }
 
+/// Jira says how many seconds, and GraphQL until when, with or without the seconds in it.
+fn wait_in(text: &str, now: DateTime<Utc>) -> Option<Duration> {
+    if let Ok(seconds) = text.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let until = DateTime::parse_from_rfc3339(text).map(|it| it.to_utc());
+    let until = until
+        .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%MZ").map(|it| it.and_utc()));
+    // Clocks differ, so it can be over already here.
+    let wait = (until.ok()? - now).to_std().unwrap_or_default();
+    Some(wait.max(Duration::from_secs(1)))
+}
+
 fn read(answer: Result<Response<Body>, ureq::Error>, max: u64) -> Result<Vec<u8>, Failed> {
     let mut answer = answer.map_err(connection_error)?;
     let status = answer.status().as_u16();
     let wait = answer.headers().get("Retry-After");
-    let wait = wait
-        .and_then(|value| value.to_str().ok()?.trim().parse().ok())
-        .map(Duration::from_secs);
+    let wait = wait.and_then(|value| wait_in(value.to_str().ok()?.trim(), Utc::now()));
     let mut body = || {
         let body = answer.body_mut();
         if body.content_length().is_some_and(|length| length > max) {

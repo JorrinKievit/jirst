@@ -712,6 +712,10 @@ impl<'a> Values<'a> {
             let order: HashMap<String, usize> = order.collect();
             entries.sort_by_key(|it| order.get(it.id));
         }
+        if matches!(kind, Some(Kind::Goal | Kind::AtlassianProject)) {
+            // Their list is in the order in which Jirst came across them.
+            entries.sort_by_cached_key(|it| (it.name.to_lowercase(), it.id));
+        }
         let entries = entries.into_iter().zip(0u32..);
         entries
             .map(|(it, at)| (it.id, (at.into(), it.name)))

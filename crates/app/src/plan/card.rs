@@ -271,7 +271,17 @@ impl Card {
     /// What someone was still typing.
     pub fn take_change(&mut self, cx: &mut Context<Self>) -> Option<(u64, Change)> {
         let done = self.editing.take()?;
-        done.editor.update(cx, |it, cx| it.end(cx)).ok()?;
+        if let Err(wrong) = done.editor.update(cx, |it, cx| it.end(cx)) {
+            // The plan or the shell can be what closes it.
+            cx.defer({
+                let shell = self.shell.clone();
+                move |cx| {
+                    let text = format!("What you changed isn't saved. {wrong}");
+                    let _ = shell.update(cx, |shell, cx| shell.say(text, cx));
+                }
+            });
+            return None;
+        }
         Some((self.item, done.editor.read(cx).change(cx)?))
     }
 

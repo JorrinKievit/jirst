@@ -44,6 +44,8 @@ pub struct Names {
     boards: List,
     link_types: List,
     dashboards: List,
+    goals: List,
+    atlassian_projects: List,
     account_id: Arc<str>,
     zone: Option<Tz>,
     week_start: Option<Weekday>,
@@ -172,6 +174,8 @@ impl Names {
             boards: list(RefKind::Board)?,
             link_types: list(RefKind::LinkType)?,
             dashboards: list(RefKind::Dashboard)?,
+            goals: list(RefKind::Goal)?,
+            atlassian_projects: list(RefKind::AtlassianProject)?,
             account_id: account_id.into(),
             zone: store.time_zone()?,
             week_start: store.week_start()?,
@@ -205,6 +209,8 @@ impl Names {
             RefKind::Sprint => &self.sprints,
             RefKind::LinkType => &self.link_types,
             RefKind::Dashboard => &self.dashboards,
+            RefKind::Goal => &self.goals,
+            RefKind::AtlassianProject => &self.atlassian_projects,
         }
     }
 
@@ -521,6 +527,8 @@ impl Names {
             Kind::Component => &self.components,
             Kind::Sprint => &self.sprints,
             Kind::Filter => &self.filters,
+            Kind::Goal => &self.goals,
+            Kind::AtlassianProject => &self.atlassian_projects,
             Kind::Category => return self.categories(),
             _ => return Vec::new(),
         };
@@ -701,6 +709,8 @@ fn custom_kind(custom: &str) -> Option<Kind> {
             Some("select" | "radiobuttons" | "multiselect" | "multicheckboxes" | "jwm-category"),
             _,
         ) => Kind::Option,
+        (Some("goals"), _) => Kind::Goal,
+        (Some("atlas-project"), _) => Kind::AtlassianProject,
         (Some("float"), _) => Kind::Number,
         (Some("datepicker"), _) => Kind::Day,
         (Some("datetime"), _) => Kind::Time,
@@ -736,6 +746,8 @@ pub(crate) enum Kind {
     ParentEpic,
     Key,
     Filter,
+    Goal,
+    AtlassianProject,
     /// Only for sorting.
     Summary,
     /// Only for sorting.
@@ -1133,6 +1145,10 @@ impl<'a> Binder<'a> {
             // Whatever the option is, nothing has it.
             Kind::Option if self.index.ids_in(field).next().is_none() => Some(Vec::new()),
             Kind::Option => self.used(&[field], text),
+            // Jira finds these by nothing else.
+            Kind::Goal | Kind::AtlassianProject => {
+                crate::goals::is_id(text).then(|| vec![text.into()])
+            }
             Kind::Parent => {
                 let item = self.work_item(value).ok()?;
                 Some(vec![item.id.to_string().into()])
