@@ -53,7 +53,7 @@ use crate::{
     all_work::table::{WorkTable, WorkTableEvent},
     avatars::Avatars,
     board::{BoardArea, BoardEvent, End, Step, board_url, full_screen_button},
-    create::{CreateForm, Start, dock},
+    create::{CreateForm, dock},
     create_board,
     dashboards::waiting::Sending,
     edit::Editing,
@@ -2503,7 +2503,7 @@ impl Shell {
                 false => create.tooltip("Create work item"),
             })
             .on_click(cx.listener(|this, _, window, cx| {
-                this.create(Start::default(), window, cx);
+                this.create_here(window, cx);
             }));
         h_flex()
             .flex_shrink_0()
@@ -2810,7 +2810,7 @@ impl Render for Shell {
                 cx.listener(|this, _: &ShowPalette, window, cx| this.toggle_palette(window, cx)),
             )
             .on_action(cx.listener(|this, _: &Create, window, cx| {
-                this.create(Start::default(), window, cx);
+                this.create_here(window, cx);
             }))
             .on_action(cx.listener(|this, _: &PasteFiles, _, cx| this.paste_files(cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close_top(window, cx)))

@@ -1089,6 +1089,20 @@ pub(crate) fn click_label(app: &mut TestApp, label: &str) {
     app.settle();
 }
 
+/// For a name that something outside the menu has too.
+fn click_in_menu(app: &mut TestApp, label: &str) {
+    app.window(|window, cx| {
+        let mut all = window.find_all_by_label(label).into_iter();
+        let is_item = |it: &ElementSnapshot| {
+            matches!(it.role(), Some(Role::MenuItem | Role::MenuItemCheckBox))
+        };
+        let at = all.find(is_item).unwrap().bounds().center();
+        window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+    });
+    app.settle();
+}
+
 fn view(app: &mut TestApp) -> BoardView {
     let area = area(app);
     app.cx
@@ -1395,7 +1409,7 @@ fn lanes_collapse(cx: &mut TestAppContext) {
     let mut app = start(cx, settings("10"), people_items());
     app.click("view-settings");
     app.click("group-by");
-    click_label(&mut app, "Assignee");
+    click_in_menu(&mut app, "Assignee");
     let lane = |name: &str, count: &str, is_open| (format!("{name}, {count}"), is_open);
     let all = |a, b, c| {
         [
@@ -1404,6 +1418,12 @@ fn lanes_collapse(cx: &mut TestAppContext) {
             lane("Unassigned", "1 work item", c),
         ]
     };
+    assert_eq!(lanes(&mut app), all(true, true, true));
+    app.click("unassigned");
+    click_label(&mut app, "Above the people");
+    assert_eq!(lanes(&mut app)[0], lane("Unassigned", "1 work item", true));
+    app.click("unassigned");
+    click_label(&mut app, "Below the people");
     assert_eq!(lanes(&mut app), all(true, true, true));
     assert_eq!(drawn(&mut app).len(), 5);
     app.window(|window, _| {
@@ -1958,7 +1978,7 @@ fn colours_on_cards(cx: &mut TestAppContext) {
     assert_eq!(colour(&mut app, 1), None);
     app.click("view-settings");
     app.click("colours");
-    click_label(&mut app, "Assignee");
+    click_in_menu(&mut app, "Assignee");
     assert_eq!(colour(&mut app, 1), colour(&mut app, 2));
     assert_eq!(colour(&mut app, 5), Some(CardColour::Grey));
 

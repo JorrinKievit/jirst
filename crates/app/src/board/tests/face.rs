@@ -95,7 +95,7 @@ fn view_settings(cx: &mut TestAppContext) {
     app.click("view-settings");
     let mine = "Only you see these settings. Jira doesn't share its own with other apps.";
     assert!(has_label(&mut app, mine));
-    assert!(has_label(&mut app, "Show fields: None"));
+    assert!(has_label(&mut app, "Show more fields: None"));
     // A filter that hides every card doesn't change what there is to choose.
     change_view(&mut app, |view| {
         view.filters.labels = vec![Some("nobody".into())]
@@ -115,7 +115,10 @@ fn view_settings(cx: &mut TestAppContext) {
     let chosen = view(&mut app).fields;
     assert_eq!(chosen, ["labels", "duedate", "customfield_5"]);
     assert_eq!(chosen.len(), MOST_FIELDS);
-    assert!(has_label(&mut app, "Show fields: Labels, Due date, Notes"));
+    assert!(has_label(
+        &mut app,
+        "Show more fields: Labels, Due date, Notes"
+    ));
     // The keyboard skips what can't be chosen now: Enter turns off each one it comes to.
     for _ in 0..5 {
         press(&mut app, "down");
@@ -148,6 +151,47 @@ fn view_settings(cx: &mut TestAppContext) {
     let view = view(&mut app);
     assert_eq!(view.days, Some(false));
     assert!(!view.links && !view.development && !view.covers && view.estimate);
+}
+
+#[gpui_kit::test]
+fn hide_what_every_card_has(cx: &mut TestAppContext) {
+    let mut one = full();
+    let parent = json!({"id": "900", "key": "ZZ-9", "fields": {"summary": "x"}});
+    one.fields["parent"] = parent;
+    let mut app = begin(cx, vec![one]);
+    let about = |app: &mut TestApp| {
+        let card = find(app, "card-AB-1");
+        card.description().unwrap().to_string()
+    };
+    let parts = ["Hoog priority", "Ann", "Parent ZZ-9"];
+    assert!(parts.iter().all(|it| about(&mut app).contains(it)));
+    app.click("view-settings");
+    for (switch, part) in [
+        ("show-key", Some("key")),
+        ("show-parent", None),
+        ("show-priority", Some("priority")),
+        ("show-assignee", Some("person")),
+        ("show-type", None),
+    ] {
+        assert!(part.is_none_or(|it| is_on_screen(&mut app, it)), "{switch}");
+        app.click(switch);
+        assert!(
+            part.is_none_or(|it| !is_on_screen(&mut app, it)),
+            "{switch}"
+        );
+    }
+    let said = about(&mut app);
+    assert!(!parts.iter().any(|it| said.contains(it)), "{said}");
+    // A card is still told apart by its key.
+    assert_eq!(
+        find(&mut app, "card-AB-1").label(),
+        Some("AB-1 Work item 1")
+    );
+    app.restart();
+    assert!(!is_on_screen(&mut app, "key"));
+    app.click("view-settings");
+    app.click("show-key");
+    assert!(is_on_screen(&mut app, "key"));
 }
 
 #[gpui_kit::test]

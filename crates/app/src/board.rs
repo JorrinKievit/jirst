@@ -1021,7 +1021,7 @@ impl BoardArea {
         let Some(open) = &mut self.open else { return };
         let on_cards = |view: &BoardView| {
             let on = [view.estimate, view.links, view.covers, view.development];
-            (view.fields.clone(), view.days, on)
+            (view.fields.clone(), view.hidden.clone(), view.days, on)
         };
         let before = on_cards(&open.view);
         open.opened = Some(Instant::now());

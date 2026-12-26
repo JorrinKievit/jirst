@@ -48,7 +48,6 @@ use crate::{
         card::{browse_url, shown_key, summary, work_type},
         full_screen_label, standup_label,
     },
-    create::Start,
     create_board,
     edit::{Moves, People, ask, assignee, many::work_items, note, status},
     panel::menu::{self, Entry},
@@ -1178,7 +1177,7 @@ impl Palette {
 
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         self.close_and(window, cx, |shell, window, cx| match act {
-            Act::Create => _ = shell.create(Start::default(), window, cx),
+            Act::Create => shell.create_here(window, cx),
             Act::DeleteBoard => {
                 if let Some(id) = shell.current_board().map(String::from) {
                     shell.delete_board(&id, window, cx);

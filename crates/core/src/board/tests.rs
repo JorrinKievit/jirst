@@ -1092,6 +1092,36 @@ fn view_from_before_faces() {
     assert!(view.swimlanes == Swimlanes::Epic && view.collapsed_columns == ["Done"]);
     assert!(view.fields.is_empty() && view.days.is_none());
     assert!(view.estimate && view.links && !view.covers && view.development);
+    assert!(view.hidden.is_empty() && !view.unassigned_first);
+}
+
+#[test]
+fn unassigned_first() {
+    let mut s = setup(vec![
+        item(1, TO_DO, TASK, person("a")),
+        item(2, TO_DO, TASK, json!({})),
+    ]);
+    s.view.unassigned_first = true;
+    s.view.swimlanes = Swimlanes::Assignee;
+    assert_eq!(s.cards(), "Unassigned: 2 |  |\nPerson a: 1 |  |");
+    // Only of the people.
+    s.view.swimlanes = Swimlanes::Epic;
+    s.view.queries.clear();
+    assert_eq!(s.cards(), "Work items without parent: 1 2 |  |");
+    s.view.swimlanes = Swimlanes::Queries;
+    s.view.queries = vec![NamedQuery {
+        name: "a".into(),
+        jql: "assignee = \"Person a\"".into(),
+    }];
+    assert_eq!(s.cards(), "a: 1 |  |\nEverything else: 2 |  |");
+}
+
+#[test]
+fn hidden_on_cards() {
+    let mut s = setup(vec![item(1, TO_DO, TASK, json!({}))]);
+    s.view.hidden = vec![CardField::Key];
+    let face = face(&s, 1);
+    assert!(!face.shows(CardField::Key) && face.shows(CardField::Assignee));
 }
 
 /// The face of the card of this work item.

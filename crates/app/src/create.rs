@@ -37,7 +37,8 @@ use jirst_core::{
     api::ApiError,
     ask::{FieldKind, FormField, Questions},
     edits::{
-        Change, Edit, EditError, EditState, NewItem, StatusRef, Step, is_new, new_id, new_key,
+        Change, Edit, EditError, EditState, NewItem, Place, StatusRef, Step, is_new, new_id,
+        new_key,
     },
     facts::Named,
     forms::{Form, Purpose},
@@ -49,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    board::card::shown_key,
+    board::{BoardArea, card::shown_key},
     edit::{ask, attach::add_change, note, why},
     editor::{RichTextEvent, clipboard},
     fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, can_edit},
@@ -134,6 +135,8 @@ pub struct Start {
     pub then: Vec<Step>,
     /// The name of the column of the open board that someone makes it in.
     pub column: Option<String>,
+    /// The id of the board, when it has a place on the backlog of that.
+    pub backlog: Option<String>,
 }
 
 /// What is filled in, in a way that can be stored.
@@ -147,6 +150,8 @@ struct Draft {
     status: Option<StatusRef>,
     then: Vec<Step>,
     column: Option<String>,
+    #[serde(default)]
+    backlog: Option<String>,
     /// The new work item that Jira refused, when this changes it.
     item: Option<u64>,
     /// Why it did.
@@ -384,6 +389,7 @@ impl Shell {
             status: start.status,
             then: start.then,
             column: start.column,
+            backlog: start.backlog,
             plan: self.plan_now(),
             ..Draft::default()
         };
@@ -671,6 +677,34 @@ impl Shell {
         let kind = item.fields["issuetype"]["name"].as_str()?;
         let text = format!("It is in {now}. A new {kind} can't go to {column} right away");
         (*now != *column).then_some(text)
+    }
+
+    /// What to say about one from the dialog that isn't where that would put it.
+    fn not_in_place(
+        &self,
+        item: u64,
+        column: Option<&str>,
+        backlog: Option<&str>,
+        cx: &App,
+    ) -> Option<String> {
+        if let Some(column) = column {
+            return self.not_where_made(item, column, cx);
+        }
+        let area = self.board_area.read(cx);
+        // Someone can have gone elsewhere while the dialog was in the bar.
+        if !self.screens.is_backlog() || !area.has_open(backlog?) || area.page().is_none() {
+            return None;
+        }
+        // An epic is no row, and there it says nothing about the filters.
+        let known = self.item(item)?;
+        let kind = known.fields["issuetype"]["id"].as_str()?;
+        if area.names()?.work_type(kind).is_some_and(|it| it.is_epic) {
+            return None;
+        }
+        // Someone can have chosen another sprint, so every list is fine.
+        let is_gone = area.list_of(item).is_none();
+        let why = is_gone.then(|| self.not_on_board(item, cx));
+        why.map(|why| why.unwrap_or("It isn't on this page".into()))
     }
 
     /// Says that a new work item is there. `more` is something to know about it.
@@ -1064,6 +1098,7 @@ impl CreateForm {
                     {
                         this.collect(cx);
                         this.draft.space = space;
+                        this.leave_place(cx);
                         // It says which type to look for by name in the next space.
                         this.work_type = None;
                         this.reload(window, cx);
@@ -1419,6 +1454,15 @@ impl CreateForm {
                 return shell.change_new(id, new, &draft.files, cx).map(|()| id);
             }
             let mut then = draft.then;
+            // The one it goes next to can be discarded meanwhile, such as the one before it with
+            // "Create another". Then it goes where Jira puts it.
+            then.retain(|step| match step.change {
+                Change::Rank {
+                    place: Place::Before(next) | Place::After(next),
+                    ..
+                } => next == 0 || shell.item(next).is_some(),
+                _ => true,
+            });
             let files = draft.files.iter().filter_map(|it| new_files::file(it, cx));
             then.extend(files.map(|file| Step {
                 item: 0,
@@ -1435,13 +1479,61 @@ impl CreateForm {
         })
     }
 
+    /// Another space can be one that the open board doesn't have. There it has no sprint of this
+    /// board and no place among its work items.
+    fn leave_place(&mut self, cx: &App) {
+        if self.draft.column.is_none() && self.draft.backlog.is_none() {
+            return;
+        }
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
+        let area = shell.read(cx).board_area.read(cx);
+        let board = self.draft.backlog.as_deref();
+        if board.is_none_or(|it| area.has_open(it)) && area.can_create_in(&self.draft.space) {
+            return;
+        }
+        let is_place =
+            |step: &Step| matches!(step.change, Change::Rank { .. } | Change::OnBoard { .. });
+        self.draft.then.retain(|step| !is_place(step));
+        (self.draft.column, self.draft.backlog) = (None, None);
+        // One that someone chose stays, and the form says it when that doesn't fit.
+        let sprint = area.names().and_then(|it| it.sprint_field());
+        if let Some(field) = sprint
+            && self.draft.fields.get(field) == self.start.get(field)
+        {
+            self.draft.fields.remove(field);
+            self.start.remove(field);
+            // It would put the sprint back.
+            self.rows.retain(|row| row.field.id != field);
+        }
+    }
+
+    /// With "Create another", each one comes below the one before it.
+    fn next_goes_below(&mut self, id: u64, area: &BoardArea) {
+        let mut steps = self.draft.then.iter_mut();
+        let rank = steps.find(|it| it.item == 0 && matches!(it.change, Change::Rank { .. }));
+        if let Some(step) = rank
+            && let Some((_, change)) = area.rank_changes(&[0], Place::After(id)).pop()
+        {
+            step.change = change;
+        }
+    }
+
     /// It is saved, so the dialog closes or makes room for the next one.
     fn is_sent(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.draft.another && self.draft.item.is_none() {
             let created = format!("Created '{}'", shortened(&self.summary(cx)));
             let shell = self.shell.upgrade();
-            let more = shell.zip(self.draft.column.as_ref());
-            let more = more.and_then(|(shell, it)| shell.read(cx).not_where_made(id, it, cx));
+            let more = shell.as_ref().and_then(|shell| {
+                let (column, backlog) = (&self.draft.column, &self.draft.backlog);
+                shell
+                    .read(cx)
+                    .not_in_place(id, column.as_deref(), backlog.as_deref(), cx)
+            });
+            if let Some(shell) = shell {
+                self.next_goes_below(id, shell.read(cx).board_area.read(cx));
+            }
             self.made = Some(match more {
                 Some(more) => format!("{created}. {more}").into(),
                 None => created.into(),
@@ -1463,12 +1555,12 @@ impl CreateForm {
         self.is_open = false;
         self._saving = Task::ready(());
         let is_change = self.draft.item.is_some();
-        let column = self.draft.column.take();
+        let (column, backlog) = (self.draft.column.take(), self.draft.backlog.take());
         let plan = self.draft.plan.take();
         let _ = self.shell.update(cx, |shell, cx| {
             shell.forget_create(cx);
             if !is_change {
-                let more = column.and_then(|it| shell.not_where_made(id, &it, cx));
+                let more = shell.not_in_place(id, column.as_deref(), backlog.as_deref(), cx);
                 match plan {
                     // Its row says so. It has no page to open.
                     Some(_) => shell.inform("Created in the plan".into(), cx),

@@ -14,6 +14,7 @@ use jirst_core::{
 use super::BoardArea;
 use crate::{
     board::{filters::Field, flip},
+    settings::group,
     theme::ActiveRoles,
     ui::section,
 };
@@ -148,9 +149,8 @@ impl BoardArea {
                     .child(v_flex().gap_2().children(sides)),
             )
             .child(
-                v_flex()
+                group("Show on rows", cx)
                     .gap_1p5()
-                    .child(section("Show on rows", cx))
                     .child(v_flex().gap_2().children(fields)),
             )
             .child(more)

@@ -21,7 +21,7 @@ use gpui_kit::{
     px, relative,
 };
 use jirst_core::{
-    board::{self, CardColour, Face},
+    board::{self, CardColour, CardField, Face},
     facts::{Fact, Facts, Index},
     jql::Names,
     site::SiteUrl,
@@ -667,10 +667,14 @@ impl RenderOnce for Card {
         let who = assignee.clone().unwrap_or("Unassigned".into());
         let key = shown_key(&key);
         let label = format!("{key} {summary}");
-        // What sighted people get from icons and colours.
+        let parent = parent.filter(|_| face.shows(CardField::Parent));
+        let priority = priority.filter(|_| face.shows(CardField::Priority));
+        let shows_person = face.shows(CardField::Assignee);
+        // What sighted people get from icons and colours. The work type stays when it is hidden, as
+        // on a row of the backlog.
         let mut description = vec![work_type.name().to_string()];
         description.extend(priority.iter().map(|(_, name)| format!("{name} priority")));
-        description.push(who.to_string());
+        description.extend(shows_person.then(|| who.to_string()));
         description.extend(parent.iter().map(|(_, parent)| format!("Parent {parent}")));
         description.extend(is_done.then(|| "Done".into()));
         description.extend(face::in_words(&face, cx));
@@ -697,6 +701,14 @@ impl RenderOnce for Card {
             .when_some(href, |link, href| link.href(href))
             .child(key.clone());
         let key_text = div().id("key").min_w_0().child(key_text).test_support();
+        let key_text = face.shows(CardField::Key).then_some(key_text);
+        let type_icon = face.shows(CardField::WorkType).then(|| work_type.icon(cx));
+        let has_start = type_icon.is_some() || key_text.is_some();
+        let has_end = self.sign.is_some()
+            || !signs.is_empty()
+            || self.mark.is_some()
+            || priority.is_some()
+            || shows_person;
         v_flex()
             // The card that stays on the board while this one is in the hand has that id.
             .id(match state {
@@ -768,21 +780,24 @@ impl RenderOnce for Card {
                     cx,
                 ))
             })
-            .child(
+            // With everything hidden there is no empty line.
+            .children((has_start || has_end).then(|| {
                 // What doesn't fit next to the key goes below it, so the key can still be read.
                 h_flex()
                     .flex_wrap()
                     .gap_1p5()
-                    .child(
-                        h_flex()
-                            .flex_auto()
-                            .min_w_0()
-                            .max_w_full()
-                            .gap_1p5()
-                            .child(work_type.icon(cx))
-                            .child(key_text),
-                    )
-                    .child(
+                    .when(has_start, |row| {
+                        row.child(
+                            h_flex()
+                                .flex_auto()
+                                .min_w_0()
+                                .max_w_full()
+                                .gap_1p5()
+                                .children(type_icon)
+                                .children(key_text),
+                        )
+                    })
+                    .children(has_end.then(|| {
                         h_flex()
                             .flex_wrap()
                             .justify_end()
@@ -801,17 +816,17 @@ impl RenderOnce for Card {
                                     })
                                     .test_support()
                             }))
-                            .child(
+                            .children(shows_person.then(|| {
                                 div()
                                     .id("person")
                                     .child(person(assignee, cx).of(assignee_id))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(who.clone()).build(window, cx)
                                     })
-                                    .test_support(),
-                            ),
-                    ),
-            )
+                                    .test_support()
+                            }))
+                    }))
+            }))
             .children(linked.map(|all| {
                 let is_tinted = ![roles.raised, roles.raised_hover].contains(&background);
                 face::linked(all, is_current, is_tinted, self.on_links, cx)

@@ -197,6 +197,9 @@ pub struct BoardView {
     pub filters: Filters,
     #[serde(deserialize_with = "or_default")]
     pub swimlanes: Swimlanes,
+    /// Whether "Unassigned" comes above the people, with a swimlane per assignee.
+    #[serde(deserialize_with = "or_default")]
+    pub unassigned_first: bool,
     /// For [`Swimlanes::Queries`].
     #[serde(deserialize_with = "or_default")]
     pub queries: Vec<NamedQuery>,
@@ -214,6 +217,9 @@ pub struct BoardView {
     pub collapsed_columns: Vec<String>,
     #[serde(deserialize_with = "or_default")]
     pub collapsed_lanes: Vec<String>,
+    /// What every card has, except what someone turned off.
+    #[serde(deserialize_with = "or_default")]
+    pub hidden: Vec<CardField>,
     /// Ids of the fields that cards show, at most [`MOST_FIELDS`].
     #[serde(deserialize_with = "or_default")]
     pub fields: Vec<String>,
@@ -239,6 +245,7 @@ impl Default for BoardView {
         BoardView {
             filters: Filters::default(),
             swimlanes: Swimlanes::default(),
+            unassigned_first: false,
             queries: Vec::new(),
             colours: Colours::default(),
             hide_done_after: HideDone::default(),
@@ -246,6 +253,7 @@ impl Default for BoardView {
             epics: None,
             collapsed_columns: Vec::new(),
             collapsed_lanes: Vec::new(),
+            hidden: Vec::new(),
             fields: Vec::new(),
             days: None,
             estimate: true,
@@ -306,6 +314,16 @@ pub enum Swimlanes {
 pub struct NamedQuery {
     pub name: String,
     pub jql: String,
+}
+
+/// What a card shows until someone hides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CardField {
+    WorkType,
+    Key,
+    Parent,
+    Priority,
+    Assignee,
 }
 
 /// When finished work leaves a board without sprints.
@@ -1633,10 +1651,11 @@ fn lanes(
         });
     }
     let mut lanes: Vec<_> = lanes.into_values().collect();
-    // The rest last, then by number, by text and by id.
+    let rest_first = view.swimlanes == Swimlanes::Assignee && view.unassigned_first;
+    // The rest first or last, then by number, by text and by id.
     lanes.sort_by_cached_key(|(about, lane)| {
         let Some(Ref { id, name }) = *about else {
-            return (true, 0, String::new(), String::new());
+            return (!rest_first, 0, String::new(), String::new());
         };
         let (number, text) = match view.swimlanes {
             Swimlanes::Epic | Swimlanes::Stories => {
@@ -1656,7 +1675,7 @@ fn lanes(
             }
             _ => (0, name.to_lowercase()),
         };
-        (false, number, text, id.to_string())
+        (rest_first, number, text, id.to_string())
     });
     lanes.into_iter().map(|(_, lane)| lane).collect()
 }

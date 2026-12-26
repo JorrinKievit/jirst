@@ -5,7 +5,7 @@ use std::{collections::HashMap, fmt, sync::Arc};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::{BoardKind, BoardSettings, BoardView, CardColour, Column, days_in_column};
+use super::{BoardKind, BoardSettings, BoardView, CardColour, CardField, Column, days_in_column};
 use crate::{
     adf,
     details::{LEFT_OUT_TYPES, Shown, is_time, type_of},
@@ -19,7 +19,7 @@ use crate::{
 /// How many fields someone can add to the cards of a board.
 pub const MOST_FIELDS: usize = 3;
 
-/// Every card has these in a place of their own, or they hold what only Jira reads.
+/// These have a place of their own on a card, see [`CardField`], or they hold what only Jira reads.
 const NOT_CHOSEN: [&str; 7] = [
     "assignee",
     "issuetype",
@@ -53,6 +53,14 @@ pub struct Face {
     pub flagged: bool,
     pub cover: Option<Cover>,
     pub development: Option<Development>,
+    /// What every card has, but not these.
+    pub hidden: Arc<[CardField]>,
+}
+
+impl Face {
+    pub fn shows(&self, field: CardField) -> bool {
+        !self.hidden.contains(&field)
+    }
 }
 
 /// Without the values, so Jira content can't end up in a log.
@@ -131,6 +139,7 @@ pub(crate) struct Faces<'a> {
     days: bool,
     links: bool,
     covers: bool,
+    hidden: Arc<[CardField]>,
 }
 
 impl<'a> Faces<'a> {
@@ -177,6 +186,7 @@ impl<'a> Faces<'a> {
             days: view.days.unwrap_or(!settings.kind.has_sprints()),
             links: view.links,
             covers: view.covers,
+            hidden: view.hidden.as_slice().into(),
         }
     }
 
@@ -213,6 +223,7 @@ impl<'a> Faces<'a> {
                 Some(Fact::Development(development)) => Some(*development),
                 _ => None,
             },
+            hidden: self.hidden.clone(),
         }
     }
 

@@ -21,8 +21,8 @@ use crate::{
         DOING, DONE, TO_DO, area, change_view, changed, click_label, has_label, is_on_screen, item,
         news, person, press, settings, start, store, subtask, type_text,
     },
-    create::tests::{know as know_forms, may_create, new_ones, story},
-    edit::tests::{Fake, choice, field, jira},
+    create::tests::{choose as choose_in, know as know_forms, make, may_create, new_ones, story},
+    edit::tests::{Fake, choice, edits, field, jira},
     fields::FormOf,
     screens::Screen,
     testing::{TestApp, space},
@@ -867,13 +867,7 @@ fn edit_in_the_row(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn create_here(cx: &mut TestAppContext) {
     let mut app = open(cx);
-    store(&mut app, |store| {
-        store
-            .replace_references(RefKind::Space, &[space("1", "AB", "Alpha")])
-            .unwrap();
-        know_forms(store, "1", story(), &may_create());
-    });
-    news(&mut app, jirst_core::sync::SyncEvent::ReferencesChanged);
+    can_create(&mut app);
     click_label(&mut app, "Create a work item in Sprint 6");
     type_text(&mut app, "Paint the shed");
     press(&mut app, "enter");
@@ -1073,6 +1067,168 @@ fn menu_takes_folded_sub_tasks(cx: &mut TestAppContext) {
     // The parent of 4 can't go, so 4 stays with it.
     assert_eq!(statuses, ["0", "0", "9", "9"]);
     assert!(said(&mut app, "AB-3") && !said(&mut app, "AB-4 can't"));
+}
+
+/// Has this person create stories in the space of these work items.
+fn can_create(app: &mut TestApp) {
+    store(app, |store| {
+        store
+            .replace_references(RefKind::Space, &[space("1", "AB", "Alpha")])
+            .unwrap();
+        know_forms(store, "1", story(), &may_create());
+    });
+    news(app, jirst_core::sync::SyncEvent::ReferencesChanged);
+}
+
+#[gpui_kit::test]
+fn create_with_the_dialog(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    can_create(&mut app);
+    // Without a chosen row it comes at the top of the backlog.
+    let top = make(&mut app, "Paint the shed");
+    let backlog = format!("Backlog: {top} 3 4 5 6");
+    assert_eq!(
+        rows(&mut app),
+        format!("Sprint 5: 1 2 | Sprint 6: | {backlog}")
+    );
+    // Below the chosen one, also in a sprint and as the last of its list.
+    select(&mut app, &[1]);
+    let second = make(&mut app, "Sand the door");
+    let sprint = format!("Sprint 5: 1 {second} 2");
+    assert_eq!(rows(&mut app), format!("{sprint} | Sprint 6: | {backlog}"));
+    select(&mut app, &[6]);
+    app.click("create");
+    type_text(&mut app, "Oil the gate");
+    press(&mut app, "secondary-enter");
+    let last = new_ones(&mut app).last().unwrap().0;
+    assert_eq!(
+        rows(&mut app),
+        format!("{sprint} | Sprint 6: | {backlog} {last}")
+    );
+    // On the board it has no place.
+    go(&mut app, Screen::Board("10".into()));
+    let on_board = make(&mut app, "Fix the lock");
+    let edits = edits(&mut app);
+    let of_it = edits.iter().filter(|it| it.item == on_board).count();
+    assert_eq!(of_it, 1, "only that it is new");
+}
+
+#[gpui_kit::test]
+fn create_another_goes_below(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    can_create(&mut app);
+    select(&mut app, &[3]);
+    press(&mut app, "c");
+    app.click("another");
+    app.click("edit-summary");
+    for summary in ["One", "Two", "Three"] {
+        type_text(&mut app, summary);
+        press(&mut app, "secondary-enter");
+    }
+    let new: Vec<u64> = new_ones(&mut app).iter().map(|it| it.0).collect();
+    let [one, two, three] = new[..] else {
+        panic!("three new ones")
+    };
+    let backlog = format!("Backlog: 3 {one} {two} {three} 4 5 6");
+    assert_eq!(
+        rows(&mut app),
+        format!("Sprint 5: 1 2 | Sprint 6: | {backlog}")
+    );
+    // One that a filter hides says so.
+    press(&mut app, "escape");
+    change_view(&mut app, |view| view.filters.text = "item 4".into());
+    make(&mut app, "Four");
+    assert!(said(&mut app, "Your filters on this board hide it"));
+}
+
+#[gpui_kit::test]
+fn create_another_after_a_discard(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    can_create(&mut app);
+    select(&mut app, &[3]);
+    press(&mut app, "c");
+    app.click("another");
+    app.click("edit-summary");
+    type_text(&mut app, "One");
+    press(&mut app, "secondary-enter");
+    let one = new_ones(&mut app)[0].0;
+    let first = edits(&mut app).remove(0).id;
+    store(&mut app, |store| store.discard_edit(first).unwrap());
+    let shell = app.shell();
+    app.cx
+        .update(|cx| shell.update(cx, |shell, cx| shell.edited(one, None, cx)));
+    app.settle();
+    type_text(&mut app, "Two");
+    press(&mut app, "secondary-enter");
+    let left = new_ones(&mut app);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].1.fields["summary"], "Two");
+}
+
+#[gpui_kit::test]
+fn dialog_from_the_backlog_elsewhere(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    can_create(&mut app);
+    press(&mut app, "c");
+    type_text(&mut app, "Paint the shed");
+    press(&mut app, "escape");
+    go(&mut app, Screen::Board("10".into()));
+    press(&mut app, "c");
+    press(&mut app, "secondary-enter");
+    assert_eq!(new_ones(&mut app).len(), 1);
+    assert!(said(&mut app, "Paint the shed"));
+    assert!(!said(&mut app, "It isn't on this page"));
+    // An epic has no row, and no filter is to blame for that.
+    go(&mut app, Screen::Backlog("10".into()));
+    press(&mut app, "c");
+    choose_in(&mut app, "Work type, required: Story", "Epic");
+    app.click("edit-summary");
+    type_text(&mut app, "Garden");
+    press(&mut app, "secondary-enter");
+    assert_eq!(new_ones(&mut app).len(), 2);
+    assert!(!said(&mut app, "leaves it out"));
+}
+
+#[gpui_kit::test]
+fn another_space_has_no_place_here(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    store(&mut app, |store| {
+        let spaces = [space("1", "AB", "Alpha"), space("2", "CD", "Beta")];
+        store.replace_references(RefKind::Space, &spaces).unwrap();
+        for id in ["1", "2"] {
+            let mut form = story();
+            form.push(field(SPRINT, "Sprint", false, FieldKind::Sprint));
+            know_forms(store, id, form, &may_create());
+        }
+    });
+    news(&mut app, jirst_core::sync::SyncEvent::ReferencesChanged);
+    select(&mut app, &[1]);
+    press(&mut app, "c");
+    choose_in(&mut app, "Space, required: Alpha", "Beta");
+    app.click("edit-summary");
+    type_text(&mut app, "Paint the shed");
+    press(&mut app, "secondary-enter");
+    let (id, new) = new_ones(&mut app).pop().unwrap();
+    assert_eq!(new.space["id"], "2");
+    assert_eq!(new.fields.get(SPRINT), None);
+    let edits = edits(&mut app);
+    let of_it = edits.iter().filter(|it| it.item == id).count();
+    assert_eq!(of_it, 1, "no sprint and no place");
+}
+
+#[gpui_kit::test]
+fn create_with_the_dialog_on_kanban(cx: &mut TestAppContext) {
+    let items = vec![
+        item(1, TO_DO, json!({})),
+        item(2, 9, json!({"parent": {"id": "1", "key": "AB-1"}})),
+        item(3, 9, json!({})),
+    ];
+    let mut app = open_with(cx, kanban(), items);
+    can_create(&mut app);
+    assert_eq!(rows(&mut app), "To do: 1 | Backlog: 2 3");
+    select(&mut app, &[1]);
+    let new = make(&mut app, "Paint the shed");
+    assert_eq!(rows(&mut app), format!("To do: 1 {new} | Backlog: 2 3"));
 }
 
 #[gpui_kit::test]

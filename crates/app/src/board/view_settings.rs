@@ -24,16 +24,17 @@ use gpui_kit::{
 use jirst_core::{
     ask::Questions,
     board::{
-        Backlog, BoardKind, BoardView, CardColour, ColourBy, ColourQuery, Colours, HideDone,
-        MOST_FIELDS, NamedQuery, Note, Subtasks, Swimlanes,
+        Backlog, BoardKind, BoardView, CardColour, CardField, ColourBy, ColourQuery, Colours,
+        HideDone, MOST_FIELDS, NamedQuery, Note, Subtasks, Swimlanes,
     },
     jql::{Query, parse},
     query::{Asked, PersonIn, people, suggest},
 };
 
-use super::{BoardArea, filters::Field, lanes::key};
+use super::{BoardArea, filters::Field, flip, lanes::key};
 use crate::{
     jql_editor::{JqlEditor, JqlEvent, Knows, help},
+    settings::group,
     theme::ActiveRoles,
     ui::{colour_button, colour_square, section},
 };
@@ -47,6 +48,15 @@ const GROUPS: &[(&str, Swimlanes)] = &[
     ("Priority", Swimlanes::Priority),
     ("Queries", Swimlanes::Queries),
     ("Space", Swimlanes::Space),
+];
+const UNASSIGNED: &[(&str, bool)] = &[("Above the people", true), ("Below the people", false)];
+/// What a card shows until someone hides it. As on the rows of the backlog.
+const ALWAYS_THERE: [(&str, &str, CardField); 5] = [
+    ("show-type", "Work type", CardField::WorkType),
+    ("show-key", "Key", CardField::Key),
+    ("show-parent", "Parent", CardField::Parent),
+    ("show-priority", "Priority", CardField::Priority),
+    ("show-assignee", "Assignee", CardField::Assignee),
 ];
 const HIDE: &[(&str, HideDone)] = &[
     ("1 day", HideDone::After(1)),
@@ -690,7 +700,7 @@ impl BoardArea {
         };
         let button = Button::new("show-fields")
             .w_full()
-            .accessibility_label(format!("Show fields: {text}"))
+            .accessibility_label(format!("Show more fields: {text}"))
             .child(div().flex_1().min_w_0().truncate().child(text))
             .child(Icon::new(IconName::ChevronDown).xsmall());
         let hint = format!("Up to {MOST_FIELDS}, from what the cards of this board have.");
@@ -700,7 +710,7 @@ impl BoardArea {
             .child(hint);
         let fields = v_flex()
             .gap_1()
-            .child(section("Show fields", cx))
+            .child(section("Show more fields", cx))
             // Above, because the open list covers what is below.
             .child(hint)
             .child(self.menu(Field::OnCards, button, cx));
@@ -740,16 +750,23 @@ impl BoardArea {
                     this.change_view(|view| turn(view, *on), cx);
                 }))
         });
-        let switches = v_flex().gap_2().children(switches.collect::<Vec<_>>());
-        let switches = v_flex()
-            .gap_1p5()
-            .child(section("Show on cards", cx))
-            .child(switches);
+        let switches: Vec<_> = switches.collect();
+        let always = ALWAYS_THERE.into_iter().map(|(id, label, field)| {
+            Checkbox::new(id)
+                .label(label)
+                .checked(!view.hidden.contains(&field))
+                .on_change(cx.listener(move |this, _: &bool, _, cx| {
+                    this.change_view(|view| flip(&mut view.hidden, field), cx);
+                }))
+        });
+        let always: Vec<_> = always.collect();
+        let switches = v_flex().gap_2().children(always).children(switches);
+        let switches = group("Show on cards", cx).gap_1p5().child(switches);
         Some(
             v_flex()
                 .gap_4()
-                .child(fields)
                 .child(switches)
+                .child(fields)
                 .into_any_element(),
         )
     }
@@ -794,6 +811,16 @@ impl BoardArea {
         );
         let lanes =
             (view.swimlanes == Swimlanes::Queries).then(|| self.query_rows(Queries::Lanes, cx));
+        let unassigned = (view.swimlanes == Swimlanes::Assignee).then(|| {
+            self.choice(
+                "unassigned",
+                "Unassigned work items",
+                view.unassigned_first,
+                UNASSIGNED,
+                |this, first, _, cx| this.change_view(|view| view.unassigned_first = first, cx),
+                cx,
+            )
+        });
         // A board with sprints keeps finished work until the sprint ends.
         let hide = (!settings.kind.has_sprints()).then(|| {
             self.choice(
@@ -860,7 +887,13 @@ impl BoardArea {
                 .pb_4()
                 .gap_4()
                 // What belongs together is closer together.
-                .child(v_flex().gap_2().child(group).children(lanes.flatten()))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(group)
+                        .children(lanes.flatten())
+                        .children(unassigned),
+                )
                 .children(hide)
                 .children(subtasks)
                 .children(epics)

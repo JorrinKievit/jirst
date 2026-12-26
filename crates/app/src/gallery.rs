@@ -682,6 +682,7 @@ impl Gallery {
                     state: Some(PullRequestState::Merged),
                     ..Development::default()
                 }),
+                ..Face::default()
             },
             ..short(key)
         };

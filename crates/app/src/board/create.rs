@@ -36,7 +36,7 @@ use serde_json::{Map, Value, json};
 
 use super::{BoardArea, BoardEvent, card, moves::cell};
 use crate::{
-    create::{Start, first_status, is_apart, last_type},
+    create::{Start, first_status, form_here, is_apart, last_type},
     shell::Shell,
     theme::{ActiveRoles, raised_shadow},
 };
@@ -49,6 +49,9 @@ const GAP: f32 = 6.;
 const PLUS: f32 = 20.;
 /// Of the row below the last card.
 pub(super) const ROW: f32 = 32.;
+/// A status, and whether that is another one than a new work item starts in.
+type Goes = (StatusRef, bool);
+
 /// How many work items are asked where a new one could go.
 const SAMPLES: usize = 200;
 
@@ -421,6 +424,56 @@ impl BoardArea {
         let last = last.filter(|last| types.iter().any(|it| *it.id == **last));
         let first = last.or_else(|| Some(types.first()?.id.to_string()))?;
         Some((types, first))
+    }
+
+    /// Whether this board has this space, and this person can create something there.
+    pub(crate) fn can_create_in(&self, space: &str) -> bool {
+        self.creating.spaces.iter().any(|it| *it.id == *space)
+    }
+
+    /// Whether this is the open board.
+    pub(crate) fn has_open(&self, board: &str) -> bool {
+        self.open.as_ref().is_some_and(|open| open.id == board)
+    }
+
+    /// Where on the backlog the dialog makes one: below the chosen row, or at the top of the
+    /// backlog without one, and then in the space `home`.
+    fn spot_of_dialog(&self, home: Option<String>) -> Option<(NewCard, Option<edits::Place>)> {
+        let page = self.page()?;
+        let chosen = self.open.as_ref()?.selection.last();
+        let chosen = chosen.and_then(|id| {
+            let mut rows = page
+                .lists
+                .iter()
+                .flat_map(|list| list.rows.iter().map(move |row| (list, row)));
+            // A sub-task is with its parent.
+            let (list, row) = rows.find(|(_, it)| it.id == id || it.subtasks.contains(&id))?;
+            Some((list, Some(row.id), edits::Place::After as fn(u64) -> _))
+        });
+        let of_chosen = chosen.and_then(|(_, row, _)| {
+            let project = self.index.as_ref()?.item(row?)?.first("project")?;
+            Some(project.id.to_string())
+        });
+        let (list, near, place) = chosen.or_else(|| {
+            let list = page.lists.iter().find(|it| it.kind == ListKind::Backlog)?;
+            let first = list.rows.first().map(|it| it.id);
+            Some((list, first, edits::Place::Before as fn(u64) -> _))
+        })?;
+        let mut spaces = of_chosen.into_iter().chain(home);
+        let space = spaces.find(|it| self.can_create_in(it));
+        let space = space.or_else(|| Some(self.creating.spaces.first()?.id.to_string()))?;
+        let work_type = self.types_at(&space, "").and_then(|(types, last)| {
+            let mut types = types.into_iter();
+            types.find(|it| *it.id == *last)
+        });
+        let new = NewCard {
+            spot: Spot::in_list(list.kind, list.name.clone(), None),
+            space,
+            work_type,
+            summary: String::new(),
+        };
+        // Without an order of its own, the filter decides where it goes.
+        Some((new, near.filter(|_| page.is_ranked).map(place)))
     }
 
     /// Opens the field there. What is typed already goes along.
@@ -1013,6 +1066,102 @@ impl Shell {
         Some(id)
     }
 
+    /// What a new work item in this spot starts with. With it the form, when that is known, and the
+    /// status that it gets there.
+    fn start_at(
+        &self,
+        new: NewCard,
+        place: Option<edits::Place>,
+        cx: &App,
+    ) -> Option<(Start, Option<Form>, Option<Goes>)> {
+        let NewCard {
+            spot,
+            space,
+            work_type,
+            summary,
+        } = new;
+        let me = self.me();
+        let (form, all_statuses) = {
+            let store = self.copy.store.borrow();
+            let store = store.as_ref()?;
+            let form = work_type
+                .as_ref()
+                .and_then(|kind| form_here(store, &space, &kind.id));
+            (form, store.references(RefKind::Status).unwrap_or_default())
+        };
+        let on_form = form.as_ref().map_or(&[][..], |it| it.fields.as_slice());
+        let area = self.board_area.read(cx);
+        let settings = area.open.as_ref()?.settings.as_ref()?;
+        let column = match spot.list {
+            Some(list) => column_of(settings, list, &spot.column),
+            None => {
+                let mut columns = settings.columns.iter();
+                columns.find(|it| it.name == spot.column)?.clone()
+            }
+        };
+        let mut fields = area.starts_with(&spot, &space, on_form, &me);
+        // An epic isn't in another one. Someone can choose the filter after the work type.
+        let kind = work_type.as_ref().zip(area.names.as_ref());
+        let kind = kind.and_then(|(kind, names)| names.work_type(&kind.id));
+        if spot.list.is_some() && kind.is_some_and(|it| it.is_epic) {
+            fields.remove("parent");
+        }
+        if !summary.is_empty() {
+            fields.insert("summary".into(), json!(summary));
+        }
+        let place = place.and_then(|place| {
+            let (_, change) = area.rank_changes(&[0], place).pop()?;
+            Some(Step {
+                item: 0,
+                change,
+                after: Vec::new(),
+            })
+        });
+        let status = form.as_ref().and_then(|form| {
+            let kind = work_type.as_ref()?;
+            let first = first_status(&form.statuses)?;
+            let seen = area.moves_of_others(&space, &kind.id, &first.id);
+            status_in(&column, form, &seen)
+        });
+        // The dialog leaves it out when the form doesn't have this status.
+        let in_column = || {
+            column.statuses.iter().find_map(|id| {
+                let status = all_statuses.iter().find(|it| it.id == *id)?;
+                StatusRef::of(&status.json)
+            })
+        };
+        let start = Start {
+            space: Some(space),
+            work_type: work_type.map(|it| it.id.to_string()),
+            fields,
+            status: match form {
+                Some(_) => status.clone().filter(|it| it.1).map(|it| it.0),
+                None => in_column(),
+            },
+            then: place.into_iter().chain(area.on_board(&spot)).collect(),
+            // A list of a backlog can hold every status.
+            backlog: spot.list.map(|_| settings.id.clone()),
+            column: spot.list.is_none().then_some(spot.column),
+        };
+        Some((start, form, status))
+    }
+
+    /// Opens the dialog for a new work item. On a backlog it comes below the chosen row, or at the
+    /// top without one, as in Jira.
+    pub(crate) fn create_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_backlog = self.screens.is_backlog() && self.creating.is_none();
+        let spot = on_backlog.then(|| {
+            self.board_area
+                .read(cx)
+                .spot_of_dialog(self.space_of_board())
+        });
+        let start = spot.flatten().and_then(|(new, place)| {
+            let (start, ..) = self.start_at(new, place, cx)?;
+            Some(start)
+        });
+        self.create(start.unwrap_or_default(), window, cx);
+    }
+
     /// Makes what someone typed on the board, or opens the dialog when it needs more than that.
     pub(crate) fn create_on_board(
         &mut self,
@@ -1024,75 +1173,15 @@ impl Shell {
             spot,
             space,
             work_type,
-            summary,
-        } = new;
-        let me = self.me();
-        let (form, all_statuses) = {
-            let store = self.copy.store.borrow();
-            let Some(store) = store.as_ref() else { return };
-            let form = work_type.as_ref().and_then(|kind| {
-                let form = store.form(&space, &kind.id, Purpose::Create).ok()??;
-                (!form.statuses.is_empty()).then_some(form)
-            });
-            (form, store.references(RefKind::Status).unwrap_or_default())
+            ..
+        } = new.clone();
+        let place = spot.before.map(edits::Place::Before);
+        let Some((start, form, status)) = self.start_at(new, place, cx) else {
+            return;
         };
         let on_form = form.as_ref().map_or(&[][..], |it| it.fields.as_slice());
-        let area = self.board_area.read(cx);
-        let settings = area.open.as_ref().and_then(|it| it.settings.as_ref());
-        let Some(settings) = settings else { return };
-        let found = match spot.list {
-            Some(list) => Some(column_of(settings, list, &spot.column)),
-            None => settings
-                .columns
-                .iter()
-                .find(|it| it.name == spot.column)
-                .cloned(),
-        };
-        let Some(column) = &found else { return };
-        let mut fields = area.starts_with(&spot, &space, on_form, &me);
-        // An epic isn't in another one. Someone can choose the filter after the work type.
-        let kind = work_type.as_ref().zip(area.names.as_ref());
-        let kind = kind.and_then(|(kind, names)| names.work_type(&kind.id));
-        if spot.list.is_some() && kind.is_some_and(|it| it.is_epic) {
-            fields.remove("parent");
-        }
-        if !summary.is_empty() {
-            fields.insert("summary".into(), json!(summary));
-        }
-        let place = spot.before.and_then(|next| {
-            let (_, change) = area.rank_changes(&[0], edits::Place::Before(next)).pop()?;
-            Some(Step {
-                item: 0,
-                change,
-                after: Vec::new(),
-            })
-        });
-        let status = form.as_ref().and_then(|form| {
-            let kind = work_type.as_ref()?;
-            let first = first_status(&form.statuses)?;
-            let seen = area.moves_of_others(&space, &kind.id, &first.id);
-            status_in(column, form, &seen)
-        });
-        let on_board = area.on_board(&spot);
-        let needs_more = needs_more(on_form, &fields);
+        let needs_more = needs_more(on_form, &start.fields);
         let (Some(form), Some(kind), false) = (&form, &work_type, needs_more) else {
-            // The dialog leaves it out when the form doesn't have this status.
-            let in_column = column.statuses.iter().find_map(|id| {
-                let status = all_statuses.iter().find(|it| it.id == *id)?;
-                StatusRef::of(&status.json)
-            });
-            let start = Start {
-                space: Some(space),
-                work_type: work_type.map(|it| it.id.to_string()),
-                fields,
-                status: match form {
-                    Some(_) => status.filter(|it| it.1).map(|it| it.0),
-                    None => in_column,
-                },
-                then: place.into_iter().chain(on_board).collect(),
-                // A list of a backlog can hold every status.
-                column: spot.list.is_none().then_some(spot.column),
-            };
             return match self.create(start, window, cx) {
                 true => {
                     let area = self.board_area.clone();
@@ -1106,7 +1195,11 @@ impl Shell {
                 false => self.say("Finish or discard this new work item first".into(), cx),
             };
         };
-        let mut then: Vec<Step> = place.into_iter().chain(on_board).collect();
+        let Start {
+            mut fields,
+            mut then,
+            ..
+        } = start;
         then.extend(self.sprint_after(&fields, form, cx));
         fields.retain(|id, _| on_form.iter().any(|it| it.id == *id));
         let first = || first_status(&form.statuses).map(|it| (it.clone(), false));
