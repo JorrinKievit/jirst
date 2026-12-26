@@ -145,9 +145,9 @@ impl State {
                 ]}})
             }
             "Make" => {
-                let made = goal("goal", 900, variables["n"].as_str().unwrap());
+                let made = goal(kind, 900, variables["n"].as_str().unwrap());
                 self.homes.all.push(made.clone());
-                json!({"made": {"success": true, "errors": [], "goal": made}})
+                json!({"made": {"success": true, "errors": [], "home": made}})
             }
             "Link" => {
                 assert!(query.contains("createRelationships(input: $add)"));

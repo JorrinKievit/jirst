@@ -481,6 +481,9 @@ Measured on 2026-12-25 and 26:
 | `editmeta` | Lists the field once it is on the screen, with only `set` as operation and no allowed values. `createmeta` lists both fields |
 | Search | `name LIKE "..."` finds a part of a name, in capitals or not. `\"` and `\\` stay text. Archived ones are left out. `goals_byKey` and `projects_byKey` give 404 for a key that doesn't exist |
 | Queries | `Goals = "<id>"` works. The key and the name find nothing, so the filter puts the id in the query |
+| Making a project | `projects_create(input: {containerId, name})`, with `containerId` as a `String!`. The answer has the project, with status `pending` |
+| Using a new project | Jira refuses it on a work item with 400 for 1.2 to 2 seconds. Jirst waits 3 seconds before it goes on |
+| A project of the parent | The field of a child item is `null`, and a query for the project finds only the parent. Jirst looks it up in the local copy, in the panel only |
 
 For the tests the field Goals was added to three screens of BSVC (10080, 10081 and 10082). BSVA has no goals field in its layout.
 

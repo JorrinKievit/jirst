@@ -463,6 +463,15 @@ fn keeps_the_value(cx: &mut TestAppContext) {
     assert_eq!(page.saved().len(), 1);
 }
 
+/// Clearing it for several work items gives the same as taking all roles away here.
+#[test]
+fn clear_restriction() {
+    let (field, value) = sample("issuerestriction");
+    let change = place(dutch()).change_how(&field, How::Clear, value, &Value::Null);
+    let to = json!({"issuerestrictions": {}});
+    assert!(matches!(change, Some(Change::Field { to: it, .. }) if it == to));
+}
+
 /// Without roles it's what Jira gives for everyone.
 #[gpui_kit::test]
 fn restriction(cx: &mut TestAppContext) {
@@ -740,6 +749,22 @@ fn goals(cx: &mut TestAppContext) {
     page.write("half the waste");
     page.wait(300);
     assert_eq!(page.rows(), ["Half the waste, Off track, chosen"]);
+}
+
+/// A work item has one, so a new one takes the place of what it had.
+#[gpui_kit::test]
+fn new_project(cx: &mut TestAppContext) {
+    let mut page = Page::one(cx, "customfield_15");
+    page.write("Quiet ferry");
+    page.wait(300);
+    let new = "Create Atlassian project \"Quiet ferry\"";
+    assert_eq!(page.rows(), [new]);
+    // Jira makes it at once, so the first Enter only goes to it.
+    page.press("enter");
+    assert!(page.is_open() && page.saved().is_empty());
+    page.press("enter");
+    page.window(|_, _| {});
+    assert_eq!(page.to()["name"], "Quiet ferry");
 }
 
 /// A form that is sent, or a panel that shows another work item, can't go on without the goal.

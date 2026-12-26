@@ -276,7 +276,9 @@ pub(super) fn for_jira(value: &Value, only_id: bool) -> Value {
             if value["type"] == "doc" {
                 return value.clone();
             }
-            // Such as the roles that a work item is restricted to.
+            if let Some(known) = fields.get("issuerestrictions").and_then(restriction) {
+                return known;
+            }
             let fields = fields.iter().filter(|(name, _)| *name != "shouldDisplay");
             let fields: Map<_, _> = fields
                 .map(|(name, value)| (name.clone(), for_jira(value, false)))
@@ -285,6 +287,30 @@ pub(super) fn for_jira(value: &Value, only_id: bool) -> Value {
         }
         value => value.clone(),
     }
+}
+
+/// The roles that a work item is restricted to. Jira takes them in another shape than it gives
+/// them, and nothing at all for everyone. `None` for something that isn't a role: that must never
+/// turn into "everyone".
+// Measured on 2026-12-26: Jira wants `projectrole` on top, and takes `null`. The free test site
+// refuses every role, so `restrictionValue` comes from Atlassian's community.
+fn restriction(kinds: &Value) -> Option<Value> {
+    let kinds = kinds.as_object()?;
+    let is_empty = |all: &Value| all.as_array().is_some_and(Vec::is_empty);
+    let mut used = kinds.iter().filter(|(_, all)| !is_empty(all));
+    let Some((kind, roles)) = used.next() else {
+        return Some(Value::Null);
+    };
+    if kind != "projectrole" || used.next().is_some() {
+        return None;
+    }
+    let role = |role: &Value| match &role["id"] {
+        Value::String(id) => Some(json!({"restrictionValue": id})),
+        Value::Number(id) => Some(json!({"restrictionValue": id.to_string()})),
+        _ => None,
+    };
+    let roles: Option<Vec<Value>> = roles.as_array()?.iter().map(role).collect();
+    Some(json!({"projectrole": roles?}))
 }
 
 /// The body that gives a field this value.

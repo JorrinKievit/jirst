@@ -544,7 +544,7 @@ pub fn entries() -> Vec<Entry>;
 
 B28 fills in `Help` from the local copy. Three parts need more than that:
 
-- The roles for `Restriction` need a question to Jira that doesn't exist yet. Without roles, the list only has the ones the work item has.
+- The roles for `Restriction` come from `Questions::roles`. Measured on 2026-12-26: Jira takes `{"projectrole": [...]}` and `null`, and refuses the `issuerestrictions` that it gives itself. The test site is on the Free plan. It has no such field in its forms and refuses every role, so `restrictionValue` for the id of a role comes from an answer on Atlassian's community and was never accepted by a real site.
 - A sprint that was closed can still be "active" in the work item. Give the editor only the one that `open_sprint` of the core gives.
 - `find_parents` offers epics of other spaces too, below those of the space itself. Jira refuses some of them, such as one of a team-managed space, and then the edit is `Refused` with its reason.
 

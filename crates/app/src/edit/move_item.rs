@@ -417,14 +417,36 @@ impl Shell {
             }
             Closed::Archived => {
                 // A sub-task comes back with its parent.
-                let can = self.may_with(&item).administer && !is_subtask(&item);
-                let restore = can.then(|| {
+                let is_below = is_subtask(&item);
+                let parent = || {
+                    let parent = self.item(item.fields["parent"]["id"].as_str()?.parse().ok()?)?;
+                    (self.closed(&parent) == Some(Closed::Archived)).then_some(parent)
+                };
+                let whole = if is_below {
+                    parent()
+                } else {
+                    Some(item.clone())
+                };
+                let mut text = "This work item is archived, so nobody can change it.".to_string();
+                if is_below {
+                    text += " It comes back with its parent";
+                    if let Some(it) = &whole {
+                        text += &format!(", {}", shown_key(&it.key));
+                    }
+                    text += ".";
+                }
+                let whole = whole.filter(|it| self.may_with(it).administer);
+                let restore = whole.map(|whole| {
+                    let label = match is_below {
+                        true => format!("Restore {}", shown_key(&whole.key)),
+                        false => "Restore".into(),
+                    };
+                    let id = whole.id;
                     Button::new("restore-item")
-                        .label("Restore")
+                        .label(label)
                         .on_click(cx.listener(move |this, _, _, cx| this.restore(vec![id], cx)))
                 });
-                let text = "This work item is archived, so nobody can change it.";
-                (text.to_string(), restore)
+                (text, restore)
             }
         };
         let line = h_flex()

@@ -520,6 +520,22 @@ fn restricted_to_roles(cx: &mut TestAppContext) {
     assert!(has(&mut app, "Restrict to: Only Members can see this"));
 }
 
+/// A lock would say that everyone can see it, or lose a part when someone changes it.
+#[gpui_kit::test]
+fn restricted_to_something_else(cx: &mut TestAppContext) {
+    let kinds =
+        json!({"projectrole": [{"id": "4", "name": "Members"}], "group": [{"name": "Crew"}]});
+    let form = vec![field(
+        "issuerestriction",
+        "Restrict to",
+        FieldKind::Restriction,
+    )];
+    let fields = json!({"issuerestriction": {"issuerestrictions": kinds}});
+    let mut app = open(cx, fields, form);
+    assert!(!is_on_screen(&mut app, "lock"));
+    assert!(has(&mut app, "Edit Restrict to in browser"));
+}
+
 /// Without the field in the form there is no lock. A value still shows.
 #[gpui_kit::test]
 fn no_lock(cx: &mut TestAppContext) {
@@ -621,6 +637,90 @@ fn goals_and_projects(cx: &mut TestAppContext) {
     wait(&mut app);
     press(&mut app, "enter");
     assert!(matches!(saved(&mut app), Change::Field { to, .. } if to["name"] == "Night boats"));
+}
+
+/// A press shows the work items with a label, and the pencil changes them.
+#[gpui_kit::test]
+fn labels_lead_to_work_items(cx: &mut TestAppContext) {
+    let form = vec![field("labels", "Labels", FieldKind::Labels)];
+    let mut app = open(cx, json!({"labels": ["night", "and"]}), form);
+    app.click("change-labels");
+    assert!(is_on_screen(&mut app, "edit-labels"));
+    press(&mut app, "escape");
+    app.click("label-1");
+    wait(&mut app);
+    let jql = crate::edit::tests::with(&mut app, |shell, _, cx| {
+        shell.screens.all_work().unwrap().read(cx).jql().to_string()
+    });
+    // A word of JQL needs quotes.
+    assert_eq!(jql, "labels = \"and\"");
+}
+
+/// Jira gives a child item nothing. What it has itself goes first.
+#[gpui_kit::test]
+fn inherited_project(cx: &mut TestAppContext) {
+    let harbour = home(HomeKind::Project, "New harbour", "at_risk").json();
+    let below = |id: u64| json!({"parent": {"id": id.to_string(), "key": format!("AB-{id}")}});
+    let items = vec![
+        item(1, TO_DO, below(2)),
+        item(2, TO_DO, below(3)),
+        item(3, TO_DO, json!({"customfield_31": harbour})),
+    ];
+    let mut app = start(cx, settings("10"), items);
+    store(&mut app, |store| {
+        let custom = "com.atlassian.jira.plugin.system.customfieldtypes:atlas-project";
+        let mut all = store.references(RefKind::Field).unwrap();
+        all.push(Reference {
+            kind: RefKind::Field,
+            id: "customfield_31".into(),
+            name: "Projet".into(),
+            json: json!({"id": "customfield_31", "name": "Projet", "clauseNames": ["Projet"],
+                "schema": {"type": "atlas-project", "custom": custom}}),
+        });
+        store.replace_references(RefKind::Field, &all).unwrap();
+    });
+    app.sync_says(SyncEvent::ReferencesChanged);
+    let form = vec![field(
+        "customfield_31",
+        "Projet",
+        FieldKind::AtlassianProject,
+    )];
+    asks(&mut app, Some(Ok(form)));
+    show(&mut app);
+    assert!(has(&mut app, "Open New harbour (At risk) in browser"));
+    assert!(has(&mut app, "Inherited from AB-3"));
+    // The one between them gets its own, while AB-1 stays open.
+    for (project, from) in [
+        (home(HomeKind::Project, "Old pier", "done").json(), "AB-2"),
+        (Value::Null, "AB-3"),
+    ] {
+        let mut fields = below(3);
+        fields["customfield_31"] = project;
+        store(&mut app, |store| {
+            store.save_work_items(&[item(2, TO_DO, fields)]).unwrap()
+        });
+        app.sync_says(SyncEvent::WorkItemsChanged {
+            keys: vec!["AB-2".into()],
+        });
+        app.window(|_, _| {});
+        assert!(has(&mut app, &format!("Inherited from {from}")));
+    }
+
+    edit(&mut app, "customfield_31");
+    assert!(has(&mut app, "Inherited from AB-3, chosen"));
+    type_text(&mut app, "night");
+    wait(&mut app);
+    press(&mut app, "enter");
+    app.window(|_, _| {});
+    assert!(has(&mut app, "Open Night boats (Pending) in browser"));
+    assert!(!is_on_screen(&mut app, "inherited"));
+
+    app.click("card-AB-2");
+    app.wait(REST);
+    app.click("inherited");
+    app.wait(REST);
+    assert!(!is_on_screen(&mut app, "inherited"));
+    assert!(has(&mut app, "Open New harbour (At risk) in browser"));
 }
 
 /// Also when it isn't on the screen of the work item.

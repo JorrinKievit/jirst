@@ -474,6 +474,24 @@ fn create_goal() {
 }
 
 #[test]
+fn create_project() {
+    let s = setup();
+    let client = s.fake.client();
+    let made = client.create_project(" New ferry ").unwrap();
+    assert_eq!(made.name, "New ferry");
+    assert_eq!(HomeKind::of(&made.id), Some(HomeKind::Project));
+    // As someone without access to Atlassian Projects gets it, with a 200.
+    let error = json!({"message": "Access Denied", "extensions": {"statusCode": 403}});
+    let answer = json!({"made": {"success": false, "errors": [error], "home": null}});
+    s.fake.answer_homes_with(Some(json!({ "data": answer })));
+    let refused = client.create_project("Another").unwrap_err();
+    assert!(
+        matches!(refused, ApiError::Refused { status: 403, .. }),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn goals_everywhere() {
     let s = setup();
     let (index, names) = s.known();

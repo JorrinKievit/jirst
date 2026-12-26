@@ -26,7 +26,7 @@ use jirst_core::{
     edits::Person,
     forms::May,
     goals::HomeKind,
-    jql::Names,
+    jql::{Names, quote},
     model::{Reference, WorkItem},
 };
 
@@ -38,6 +38,8 @@ use super::{
     time_text, with_icon,
 };
 use crate::{
+    all_work::Search,
+    board::card::shown_key,
     edit::comment::DESCRIPTION,
     fields::{
         FieldPlace, can_edit,
@@ -62,6 +64,8 @@ pub(super) struct Field {
     /// The board that this is the estimate of.
     pub estimate_of: Option<String>,
     pub is_pinned: bool,
+    /// The key of the work item above it that the value comes from.
+    pub inherited: Option<String>,
 }
 
 /// How someone changes it.
@@ -92,6 +96,8 @@ pub(super) enum Value {
     },
     /// Goals, or an Atlassian project.
     Homes(Vec<Home>),
+    /// Pressing one opens the work items with it.
+    Labels(Vec<SharedString>),
     /// Jirst can't show it.
     Unknown,
 }
@@ -104,6 +110,8 @@ pub(super) struct Rules<'a> {
     pub estimate: Option<(String, String)>,
     pub place: Option<&'a FieldPlace>,
     pub names: Option<&'a Names>,
+    /// The Atlassian project of the nearest work item above this one, with the key of that.
+    pub project_above: Option<(String, serde_json::Value)>,
 }
 
 /// The fields in Jira's order. `site` are all fields that the site has.
@@ -138,6 +146,13 @@ pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Fie
             let how = match in_form {
                 _ if id == "assignee" && rules.may.assign => How::Assignee,
                 _ if id == "assignee" => How::Plain,
+                // The lock would say that everyone can see it, and an edit would lose it.
+                Some(field)
+                    if field.kind == FieldKind::Restriction
+                        && !has_only_roles(&item.fields[&id]) =>
+                {
+                    How::Browser
+                }
                 Some(field) if can_edit(&field.kind, is_subtask) => How::Edit(field.clone()),
                 Some(field) if field.kind == FieldKind::Unknown => How::Browser,
                 None if schema.is_some_and(is_classification) => How::Browser,
@@ -148,8 +163,22 @@ pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Fie
                 text.unwrap_or_default()
             };
             let homes = goals::homes(&item.fields[&id]);
+            // Jira gives a child item nothing, and shows the project of its parent.
+            let above = rules.project_above.as_ref().filter(|_| {
+                let is_project = schema.is_some_and(is_atlassian_project)
+                    || in_form.is_some_and(|it| it.kind == FieldKind::AtlassianProject);
+                is_project && homes.is_empty()
+            });
+            let (homes, inherited) = match above {
+                Some((key, project)) => (goals::homes(project), Some(key.clone())),
+                None => (homes, None),
+            };
             let value = match (detail.value, &how) {
+                (Some(Shown::Tags(all)), _) if id == "labels" => {
+                    Some(Value::Labels(all.into_iter().map(Into::into).collect()))
+                }
                 _ if !homes.is_empty() => Some(Value::Homes(homes)),
+                (Some(_), How::Browser) if id == "issuerestriction" => Some(Value::Unknown),
                 (None, _) => None,
                 (Some(value), How::Edit(field)) => editable(&id, value, item, || {
                     text(&field.kind, &value_of(item, field, rules.names))
@@ -166,6 +195,7 @@ pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Fie
                 how,
                 estimate_of: board.map(|(board, _)| board.clone()),
                 is_pinned: false,
+                inherited,
                 id,
             }
         })
@@ -179,6 +209,7 @@ pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Fie
         how: How::Edit(field.clone()),
         estimate_of: None,
         is_pinned: false,
+        inherited: None,
     }));
     // An empty one that nobody can fill in says nothing.
     fields.retain(|field| field.value.is_some() || !matches!(field.how, How::Plain));
@@ -195,6 +226,7 @@ pub(super) fn read(item: &WorkItem, site: &[Reference], rules: Rules) -> Vec<Fie
             },
             estimate_of: None,
             is_pinned: false,
+            inherited: None,
         };
         fields.insert(0, assignee);
     }
@@ -271,7 +303,7 @@ impl Field {
         matches!(self.how, How::Edit(_))
             && matches!(
                 self.value,
-                Some(Value::Text(_) | Value::WorkItem { .. } | Value::Homes(_))
+                Some(Value::Text(_) | Value::WorkItem { .. } | Value::Homes(_) | Value::Labels(_))
             )
     }
 
@@ -305,6 +337,7 @@ impl Field {
             }
             Some(Value::WorkItem { key, summary }) => format!("{key} {summary}").into(),
             Some(Value::Homes(all)) => goals::words(all).into(),
+            Some(Value::Labels(all)) => all.join(", ").into(),
             Some(Value::Text(_) | Value::Unknown) => "".into(),
         }
     }
@@ -542,10 +575,23 @@ impl Panel {
             }
             Some(Value::Homes(all)) => {
                 let all = all.iter().enumerate();
-                let all = all.map(|(at, home)| home_line(&field.id, at, home, cx));
+                let from = field.inherited.clone();
+                let mut from = from.map(|key| self.inherited(key, cx));
+                let all = all.map(|(at, home)| home_line(&field.id, at, home, from.take(), cx));
                 v_flex()
                     .gap_1()
                     .items_start()
+                    .children(all)
+                    .into_any_element()
+            }
+            Some(Value::Labels(all)) => {
+                let all = all.iter().enumerate();
+                let all = all.map(|(at, label)| self.label(at, label.clone(), cx));
+                let all: Vec<_> = all.collect();
+                h_flex()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .gap_y_1()
                     .children(all)
                     .into_any_element()
             }
@@ -563,10 +609,80 @@ impl Panel {
     }
 }
 
+impl Panel {
+    /// A label, which opens the work items that have it.
+    fn label(&self, at: usize, label: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let jql = format!("labels = {}", quote(&label));
+        let hint = format!("Work items with label {label}");
+        let line = pressable(SharedString::from(format!("label-{at}")), cx)
+            .aria_label(hint.clone())
+            .test_support()
+            .max_w_full()
+            .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let (shell, jql) = (this.shell.clone(), jql.clone());
+                // The shell reads the panel again.
+                window.defer(cx, move |window, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.search_for(Search { jql, base: None }, window, cx);
+                    });
+                });
+            }));
+        line.child(
+            // Without an id it doesn't know that the pointer is over it.
+            div()
+                .id("text")
+                .truncate()
+                .hover(|it| it.underline())
+                .child(label),
+        )
+        .a11y_disabled(false)
+        .into_any_element()
+    }
+
+    /// Says that a value is that of a work item above this one, and opens that.
+    fn inherited(&self, key: String, cx: &mut Context<Self>) -> AnyElement {
+        let text = format!("Inherited from {}", shown_key(&key));
+        pressable("inherited", cx)
+            .aria_label(text.clone())
+            .test_support()
+            .text_xs()
+            .text_color(cx.roles().text_muted)
+            .on_click(cx.listener(move |this, _, _, cx| this.open_by_key(&key, cx)))
+            .child(div().id("text").hover(|it| it.underline()).child(text))
+            .a11y_disabled(false)
+            .into_any_element()
+    }
+}
+
+/// Whether Jirst can read all of who a work item is restricted to.
+fn has_only_roles(value: &serde_json::Value) -> bool {
+    let kinds = value["issuerestrictions"].as_object().into_iter().flatten();
+    let mut all = kinds.flat_map(|(kind, all)| {
+        let all = all.as_array().into_iter().flatten();
+        all.map(move |one| kind == "projectrole" && !one["id"].is_null())
+    });
+    all.all(|is_role| is_role)
+}
+
+/// Whether this is the field for an Atlassian project. Its name is translated.
+pub(super) fn is_atlassian_project(schema: &serde_json::Value) -> bool {
+    let custom = schema["custom"].as_str().unwrap_or_default();
+    custom.rsplit(':').next() == Some(HomeKind::Project.field_type())
+}
+
 /// A goal or project, which opens in the browser. Updates about a project are written there too.
-fn home_line(field: &str, at: usize, home: &Home, cx: &App) -> AnyElement {
+/// `from` says where it is inherited from.
+fn home_line(
+    field: &str,
+    at: usize,
+    home: &Home,
+    from: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let Some(url) = home.url.clone() else {
-        return home.draw();
+        let lines = v_flex().min_w_0().items_start().child(home.draw());
+        return lines.children(from).into_any_element();
     };
     let link = |id: String, label: String| {
         let url = url.clone();
@@ -582,6 +698,7 @@ fn home_line(field: &str, at: usize, home: &Home, cx: &App) -> AnyElement {
         .tooltip(|window, cx| Tooltip::new("Open in browser").build(window, cx))
         .child(
             div()
+                .id("text")
                 .max_w_full()
                 .hover(|it| it.underline())
                 .child(home.draw()),
@@ -603,6 +720,7 @@ fn home_line(field: &str, at: usize, home: &Home, cx: &App) -> AnyElement {
         .max_w_full()
         .items_start()
         .child(line)
+        .children(from)
         .children(update)
         .into_any_element()
 }

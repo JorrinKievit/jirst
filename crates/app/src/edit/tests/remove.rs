@@ -237,6 +237,25 @@ fn archive(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn restore_from_a_subtask(cx: &mut TestAppContext) {
+    let mut app = begin(cx, vec![plain(1), subtask(11, 1)]);
+    menu(&mut app, 1);
+    click_label(&mut app, "Archive");
+    wait(&mut app);
+    press(&mut app, "secondary-k");
+    type_text(&mut app, "AB-11");
+    press(&mut app, "enter");
+    wait(&mut app);
+    let line =
+        "This work item is archived, so nobody can change it. It comes back with its parent, AB-1.";
+    assert!(has_label(&mut app, line) && has_label(&mut app, "Restore AB-1"));
+    app.click("restore-item");
+    wait(&mut app);
+    assert!(is_known(&mut app, 1) && is_known(&mut app, 11));
+    assert!(!has_label(&mut app, line));
+}
+
+#[gpui_kit::test]
 fn restore_in_the_message(cx: &mut TestAppContext) {
     let mut app = begin(cx, vec![plain(1), plain(2)]);
     with(&mut app, |shell, window, cx| {

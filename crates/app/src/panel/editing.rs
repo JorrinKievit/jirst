@@ -16,7 +16,7 @@ use jirst_core::{
     ask::{FieldKind, FormField},
     edits::{Change, is_new},
     forms::Purpose,
-    model::WorkItem,
+    model::{RefKind, WorkItem},
     store::Store,
 };
 use serde_json::Value;
@@ -25,6 +25,7 @@ use super::{
     Content, Panel, REST,
     fields::{Field, How},
     pictures::can_pass,
+    project_above,
 };
 use crate::{
     edit::{comment::DESCRIPTION, why},
@@ -359,9 +360,19 @@ impl Panel {
         };
         let around = self.open.as_ref().map(|it| it.around.clone());
         let around = around.unwrap_or_default();
-        let help = Help::read(known, &about, around, cx);
+        let mut help = Help::read(known, &about, around, cx);
+        if form.kind == FieldKind::AtlassianProject {
+            help.project_from = self.project_from(item);
+        }
         let place = self.place(item, estimate_of, help, cx)?;
         Some(cx.new(|cx| FieldEditor::new(form, &value, place, window, cx)))
+    }
+
+    fn project_from(&self, item: &WorkItem) -> Option<String> {
+        let store = self.copy.store.borrow();
+        let store = store.as_ref()?;
+        let site = store.references(RefKind::Field).ok()?;
+        Some(project_above(store, &site, item).ok()?.1?.0)
     }
 
     fn form_came(

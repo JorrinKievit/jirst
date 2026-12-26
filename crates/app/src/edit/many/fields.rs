@@ -294,6 +294,10 @@ impl FieldsDialog {
         let flag = area.names().and_then(|names| names.flag_field());
         // The flag has an action of its own.
         fields.retain(|field| can_edit(&field.kind, is_subtask) && Some(&*field.id) != flag);
+        // Every team-managed space has roles of its own.
+        if abouts.iter().any(|it| it.space != about.space) {
+            fields.retain(|field| field.kind != FieldKind::Restriction);
+        }
         // Here they are only required when someone changes them.
         fields.sort_by_cached_key(|field| field.name.to_lowercase());
         self.rows = fields

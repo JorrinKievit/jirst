@@ -809,6 +809,11 @@ fn link_a_page(cx: &mut TestAppContext) {
         matches!(&all[0].change, Change::WebLink { id: None, url, title }
         if title == "Prices" && url.ends_with("/pages/8"))
     );
+    app.click("add-page");
+    app.click("create-page");
+    let new = "https://example.atlassian.net/wiki/create-content/page";
+    assert_eq!(app.cx.opened_url().as_deref(), Some(new));
+    assert!(!is_on_screen(&mut app, "create-page"));
 }
 
 /// `M` opens the work item of the selected card with the keyboard in the field, and scrolls there.

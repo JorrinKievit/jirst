@@ -5,7 +5,9 @@ use std::{rc::Rc, sync::Arc};
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, SharedString, Task, Window,
     component::{
-        ActiveTheme, IndexPath,
+        ActiveTheme, IndexPath, Sizable,
+        button::{Button, ButtonVariants},
+        h_flex,
         list::{List, ListDelegate, ListItem, ListState},
         v_flex,
     },
@@ -149,7 +151,20 @@ impl ListDelegate for Pages {
     }
 }
 
-pub(super) fn menu(list: &Entity<ListState<Pages>>, cx: &App) -> AnyElement {
+/// Where Confluence makes a new page.
+const NEW_PAGE: &str = "/wiki/create-content/page";
+
+pub(super) fn menu(list: &Entity<ListState<Pages>>, cx: &mut Context<Shell>) -> AnyElement {
+    // The list closes, because it opens again with the new page on top.
+    let create = Button::new("create-page")
+        .link()
+        .small()
+        .label("Create page in browser")
+        .on_click(cx.listener(|shell, _, window, cx| {
+            let site = &shell.session().credentials.site;
+            cx.open_url(&format!("{site}{NEW_PAGE}"));
+            shell.close_floating(window, cx);
+        }));
     let pages = list.read(cx).delegate();
     // The ones above are of the words before these.
     let is_old = pages.is_asking && !pages.found.is_empty();
@@ -160,7 +175,17 @@ pub(super) fn menu(list: &Entity<ListState<Pages>>, cx: &App) -> AnyElement {
                 .max_h(px(320.))
                 .p_1(),
         )
-        .children(is_old.then(|| note("Asking Confluence…", cx)))
+        .child(
+            // The line about asking is in here, so the link stays where it is.
+            h_flex()
+                .h_10()
+                .px_3()
+                .justify_between()
+                .border_t_1()
+                .border_color(cx.roles().line)
+                .child(create)
+                .children(is_old.then(|| note("Asking Confluence…", cx))),
+        )
         .into_any_element()
 }
 

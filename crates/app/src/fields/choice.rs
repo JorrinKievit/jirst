@@ -76,8 +76,26 @@ pub struct Pick {
     pub section: usize,
     /// As Jira gives it.
     pub value: Value,
-    /// It isn't there yet. Choosing it makes a goal of this type, with this name.
-    pub makes: Option<(String, String)>,
+    /// It isn't there yet. Choosing it makes it.
+    pub makes: Option<New>,
+}
+
+/// A goal or an Atlassian project to make.
+#[derive(Clone)]
+pub struct New {
+    pub name: String,
+    /// The id of the type of a goal. `None` for a project.
+    pub goal_type: Option<String>,
+}
+
+impl New {
+    fn word(&self) -> &'static str {
+        match self.goal_type {
+            Some(_) => HomeKind::Goal,
+            None => HomeKind::Project,
+        }
+        .word_for()
+    }
 }
 
 impl Pick {
@@ -166,7 +184,7 @@ pub struct Picks {
     asking: Task<()>,
     is_asking: bool,
     /// What someone chose to make, until Jira has it.
-    making: Option<(String, String)>,
+    making: Option<New>,
     /// The site doesn't have what this looks for, so asking again is no use.
     is_off: bool,
 }
@@ -208,8 +226,8 @@ impl Picks {
 
     /// What the line below the list says.
     pub fn below(&self) -> Option<SharedString> {
-        if self.making.is_some() {
-            return Some("Creating the goal…".into());
+        if let Some(new) = &self.making {
+            return Some(format!("Creating the {}…", new.word()).into());
         }
         let has_rows = self.rows.iter().any(|it| !it.is_empty());
         let asking = (self.is_asking && has_rows).then(|| "Asking Jira…".into());
@@ -239,19 +257,21 @@ impl Picks {
         self.is_off
     }
 
-    /// The type and the name of the goal that has to be made.
-    pub fn making(&self) -> Option<&(String, String)> {
+    /// What has to be made.
+    pub fn making(&self) -> Option<&New> {
         self.making.as_ref()
     }
 
     /// What came of making it. A new one is chosen at once.
     pub fn made(&mut self, made: Result<Pick, ApiError>) {
-        self.making = None;
+        let word = self.making.take().map_or("goal", |new| new.word());
         match made {
-            Ok(pick) => self.chosen.push(pick),
+            Ok(pick) if self.offer.several => self.chosen.push(pick),
+            Ok(pick) => self.chosen = vec![pick],
             Err(ApiError::Offline) => {
-                self.note =
-                    Some("Lost the connection. Search for the goal before you try again".into());
+                let text =
+                    format!("Lost the connection. Search for the {word} before you try again");
+                self.note = Some(text.into());
             }
             Err(error) => self.note = Some(why(&error).into()),
         }

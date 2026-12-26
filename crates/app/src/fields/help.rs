@@ -141,8 +141,6 @@ impl Help {
                 .map(|it| it.name.to_string())
                 .collect(),
             teams: teams.flat_map(|field| named(&field.id)).collect(),
-            // Jirst can't ask for them yet, so the list has only those of the work item.
-            roles: Vec::new(),
             versions,
             priorities: priorities.collect(),
             work_types: work_types.collect(),

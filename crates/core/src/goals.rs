@@ -81,6 +81,14 @@ impl HomeKind {
         }
     }
 
+    /// What people call one.
+    pub fn word_for(self) -> &'static str {
+        match self {
+            HomeKind::Goal => "goal",
+            HomeKind::Project => "Atlassian project",
+        }
+    }
+
     /// The type of the field, at the end of its full name.
     pub fn field_type(self) -> &'static str {
         match self {
@@ -473,15 +481,31 @@ impl Client {
         let query = format!(
             "mutation Make($c: ID!, $n: String!, $t: ID!) {{ made: goals_create(input: \
              {{containerId: $c, name: $n, goalTypeId: $t}}) {{ success errors {{ message \
-             extensions {{ statusCode errorType }} }} goal {{ {} }} }} }}",
+             extensions {{ statusCode errorType }} }} home: goal {{ {} }} }} }}",
             HomeKind::Goal.parts()
         );
-        let variables = json!({"c": self.home_site()?, "n": name.trim(), "t": kind});
-        let body = request("Make", &query, &variables);
-        let answer: Value = self.post(GRAPHQL, &body)?;
+        self.create_home(&query, name, Some(kind))
+    }
+
+    pub(crate) fn create_project(&self, name: &str) -> Result<Goal, ApiError> {
+        let query = format!(
+            "mutation Make($c: String!, $n: String!) {{ made: projects_create(input: \
+             {{containerId: $c, name: $n}}) {{ success errors {{ message \
+             extensions {{ statusCode errorType }} }} home: project {{ {} }} }} }}",
+            HomeKind::Project.parts()
+        );
+        self.create_home(&query, name, None)
+    }
+
+    fn create_home(&self, query: &str, name: &str, kind: Option<&str>) -> Result<Goal, ApiError> {
+        let mut variables = json!({"c": self.home_site()?, "n": name.trim()});
+        if let Some(kind) = kind {
+            variables["t"] = json!(kind);
+        }
+        let answer: Value = self.post(GRAPHQL, &request("Make", query, &variables))?;
         match not_done(&answer) {
             Some(error) => Err(error),
-            None => Goal::of(&answer["data"]["made"]["goal"]),
+            None => Goal::of(&answer["data"]["made"]["home"]),
         }
     }
 }

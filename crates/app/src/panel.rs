@@ -75,7 +75,7 @@ use jirst_core::{
     search::{self, Part, Typed},
     session::Session,
     site::SiteUrl,
-    store::{StoreError, Viewed},
+    store::{Store, StoreError, Viewed},
     sync::SyncEvent,
 };
 use serde_json::{Value, json};
@@ -194,6 +194,8 @@ struct Content {
     has_pages: bool,
     /// Nothing in it can change now.
     closed: Option<Closed>,
+    /// The keys of the work items that its Atlassian project can come from.
+    above: Vec<String>,
     /// When Jira said what someone can change, if it did.
     form_at: Option<DateTime<Utc>>,
 }
@@ -851,6 +853,7 @@ impl Panel {
         let pins = Pins::of(store, &item, || {
             details::pinned_at_first(site, estimate.as_ref().map(|(_, field)| field.as_str()))
         });
+        let (above, project_above) = project_above(store, site, &item)?;
         let rules = fields::Rules {
             form: match &form {
                 Some(form) if is_open => &form.fields,
@@ -860,6 +863,7 @@ impl Panel {
             estimate: estimate.clone(),
             place: place.as_ref(),
             names: board_area.names(),
+            project_above,
         };
         let mut comments = comments::read(comments);
         let edits = store.edits()?;
@@ -891,6 +895,7 @@ impl Panel {
             has_pages: store.has_confluence()?,
             is_request: store.is_request(&item)?,
             closed,
+            above,
             item,
         }))
     }
@@ -922,12 +927,16 @@ impl Panel {
                 self.read(cx);
             }
             SyncEvent::WorkItemsChanged { keys } => {
+                let inherits = open
+                    .content
+                    .as_ref()
+                    .is_some_and(|it| it.above.iter().any(|key| keys.contains(key)));
                 let has_moved = || {
                     let copy = self.copy.store.borrow();
                     let key = copy.as_ref().map(|store| store.key_of(open.view.id));
                     matches!(key, Some(Ok(key)) if key.as_ref() != Some(&open.key))
                 };
-                if keys.contains(&open.key) || has_moved() {
+                if keys.contains(&open.key) || inherits || has_moved() {
                     self.ask_estimate_again();
                     self.read(cx);
                 }
@@ -1390,4 +1399,36 @@ impl Render for Panel {
             .children(ring)
             .children(drop_hint)
     }
+}
+
+/// The Atlassian project of the nearest work item above this one that has one, with the key of
+/// that. Jira's API doesn't give it to the ones below. Before it the keys of all that were looked at.
+#[allow(clippy::type_complexity)]
+fn project_above(
+    store: &Store,
+    site: &[Reference],
+    item: &WorkItem,
+) -> Result<(Vec<String>, Option<(String, Value)>), StoreError> {
+    let is_it = |field: &&Reference| fields::is_atlassian_project(&field.json["schema"]);
+    let mut seen = Vec::new();
+    let Some(field) = site.iter().find(is_it) else {
+        return Ok((seen, None));
+    };
+    let mut next = item.fields["parent"]["key"].as_str().map(String::from);
+    while let Some(key) = next.take() {
+        // Two that have each other as parent would go on forever.
+        if key == item.key || seen.contains(&key) {
+            break;
+        }
+        seen.push(key.clone());
+        let Some(above) = store.work_item(&key)? else {
+            break;
+        };
+        let project = &above.fields[&field.id];
+        if !project.is_null() {
+            return Ok((seen, Some((key, project.clone()))));
+        }
+        next = above.fields["parent"]["key"].as_str().map(String::from);
+    }
+    Ok((seen, None))
 }

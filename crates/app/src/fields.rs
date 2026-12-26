@@ -59,7 +59,7 @@ use crate::{
     theme::ActiveRoles,
     ui::{Priority, WorkType, month, name as cut_off, wrong, wrong_control},
 };
-use choice::{Look, Offer, Pick, Picks, Search, Source};
+use choice::{Look, New, Offer, Pick, Picks, Search, Source};
 pub use date::DateStyle;
 pub use help::{FormOf, Known, value_of};
 use text::{LONGEST, number};
@@ -109,10 +109,10 @@ pub struct Help {
     pub labels: Vec<String>,
     /// Those that some work item has, because Jira doesn't list them for us.
     pub teams: Vec<Named>,
-    /// The roles of a team-managed space, for who can see a work item.
-    pub roles: Vec<Named>,
     /// Those of the space, to know which are released or archived.
     pub versions: Vec<Reference>,
+    /// The key of the work item above it, whose Atlassian project it has without one of its own.
+    pub project_from: Option<String>,
     /// Work items that can be the parent, by key or words. See
     /// [`find_parents`](jirst_core::search::find_parents).
     pub parents: Search<Above>,
@@ -141,8 +141,8 @@ impl Default for Help {
             people: Vec::new(),
             labels: Vec::new(),
             teams: Vec::new(),
-            roles: Vec::new(),
             versions: Vec::new(),
+            project_from: None,
             parents: Rc::new(|_, _| Vec::new()),
             priorities: HashMap::new(),
             work_types: HashMap::new(),
@@ -258,7 +258,7 @@ pub struct FieldEditor {
     nested: Option<DeferredPopover>,
     /// It said that it is done.
     is_done: bool,
-    /// Making a goal, and how someone left the field meanwhile.
+    /// Making a goal or a project, and how someone left the field meanwhile.
     making: Option<Task<()>>,
     leaving: Option<Left>,
     _listening: Vec<Subscription>,
@@ -398,7 +398,7 @@ impl FieldPlace {
         };
         let mut headings: &[&str] = &[];
         let mut source = Source::Known;
-        let mut none = "None";
+        let mut none = SharedString::from("None");
         let known: Vec<Pick> = match kind {
             FieldKind::Choice(all)
             | FieldKind::Choices(all)
@@ -406,7 +406,17 @@ impl FieldPlace {
             | FieldKind::WorkType(all)
             | FieldKind::Security(all) => all.iter().map(pick).collect(),
             FieldKind::Team => help.teams.iter().map(pick).collect(),
-            FieldKind::Restriction => help.roles.iter().map(pick).collect(),
+            FieldKind::Restriction => {
+                let space = self.space.clone();
+                source = Source::Once(Arc::new(move |jira, _| {
+                    let pick = |it: &Named| {
+                        let value = json!({"id": &*it.id, "name": &*it.name});
+                        Pick::new(&*it.id, it.name.to_string(), value)
+                    };
+                    Ok(jira.roles(&space)?.iter().map(pick).collect())
+                }));
+                Vec::new()
+            }
             FieldKind::Cascade(all) => {
                 let with_children = |(above, below): &(Named, Vec<Named>)| {
                     let below = below.iter().map(|it| {
@@ -448,7 +458,7 @@ impl FieldPlace {
             }
             FieldKind::Person | FieldKind::People => {
                 let is_assignee = field.id == "assignee";
-                none = if is_assignee { "Unassigned" } else { "Nobody" };
+                none = if is_assignee { "Unassigned" } else { "Nobody" }.into();
                 source = Source::Typed(people::find(self));
                 // The first one is who is signed in.
                 let known = help.people.iter().skip(help.is_for_others.into());
@@ -479,11 +489,14 @@ impl FieldPlace {
                 Vec::new()
             }
             FieldKind::AtlassianProject => {
+                if let Some(key) = &help.project_from {
+                    none = format!("Inherited from {}", shown_key(key)).into();
+                }
                 source = Source::Typed(goals::find(HomeKind::Project));
                 Vec::new()
             }
             FieldKind::Classification => {
-                none = "Space default";
+                none = "Space default".into();
                 source = Source::Once(Arc::new(|jira, _| {
                     let levels = jira.levels()?.into_iter().map(|it| Pick {
                         detail: it.description.map(Into::into),
@@ -526,7 +539,7 @@ impl FieldPlace {
             || matches!(kind, FieldKind::WorkType(_))
             || *kind == FieldKind::Parent && self.is_subtask;
         Some(Offer {
-            none: (!several && !has_one).then(|| none.into()),
+            none: (!several && !has_one).then_some(none),
             look: match kind {
                 FieldKind::Person => Look::Person,
                 _ => Look::Plain,
@@ -783,8 +796,8 @@ impl FieldEditor {
         let Control::List { list, rest, .. } = &mut self.control else {
             return;
         };
-        if let Some(goal) = list.read(cx).delegate().making().cloned() {
-            return self.make(goal, window, cx);
+        if let Some(new) = list.read(cx).delegate().making().cloned() {
+            return self.make(new, window, cx);
         }
         if !list.read(cx).delegate().is_several() {
             return self.save(Left::Here, window, cx);
@@ -803,15 +816,18 @@ impl FieldEditor {
         self.changed(cx);
     }
 
-    /// Makes a goal, and then chooses it.
-    fn make(&mut self, goal: (String, String), window: &mut Window, cx: &mut Context<Self>) {
+    /// Makes a goal or an Atlassian project, and then chooses it.
+    fn make(&mut self, new: New, window: &mut Window, cx: &mut Context<Self>) {
         if self.making.is_some() {
             return;
         }
         let questions = self.place.help.questions.clone();
         let making = ask(
             questions,
-            move |jira| jira.create_goal(&goal.1, &goal.0),
+            move |jira| match &new.goal_type {
+                Some(kind) => jira.create_goal(&new.name, kind),
+                None => jira.create_project(&new.name),
+            },
             cx,
         );
         self.making = Some(cx.spawn_in(window, async move |this, cx| {
@@ -977,7 +993,7 @@ impl FieldEditor {
             return;
         }
         if self.making.is_some() {
-            // The new goal has to come along.
+            // The new one has to come along.
             self.leaving = Some(left);
             return;
         }
@@ -1331,7 +1347,7 @@ impl FieldEditor {
 }
 
 /// Why a field with a goal that Atlassian is making can't be left.
-const STILL_MAKING: &str = "The new goal isn't ready yet";
+const STILL_MAKING: &str = "What you're creating isn't ready yet";
 
 /// How several work items get a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1406,6 +1422,7 @@ impl FieldPlace {
                 Value::Array(all)
             }
             How::Remove => Value::Array(without(&old, &given)),
+            How::Clear if field.kind == FieldKind::Restriction => json!({"issuerestrictions": {}}),
             How::Clear if is_several(&field.kind) => json!([]),
             How::Clear => Value::Null,
         };

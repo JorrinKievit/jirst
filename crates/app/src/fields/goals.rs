@@ -15,7 +15,7 @@ use jirst_core::{
 };
 use serde_json::{Value, json};
 
-use super::choice::{Find, Pick};
+use super::choice::{Find, New, Pick};
 use crate::{
     theme::ActiveRoles,
     ui::{Lozenge, StatusCategory, name},
@@ -140,7 +140,7 @@ pub fn pick(value: &Value) -> Option<Pick> {
     })
 }
 
-/// Looks for a name, a key or a link. For a goal that isn't there, the rows to make it are below
+/// Looks for a name, a key or a link. For one that isn't there, the rows to make it are below
 /// what was found.
 pub fn find(kind: HomeKind) -> Find {
     Arc::new(move |jira, text| {
@@ -148,7 +148,7 @@ pub fn find(kind: HomeKind) -> Find {
             Err(ApiError::Offline) => {
                 let what = match kind {
                     HomeKind::Goal => "search or create goals",
-                    HomeKind::Project => "search Atlassian projects",
+                    HomeKind::Project => "search or create Atlassian projects",
                 };
                 return Err(ApiError::Refused {
                     status: 0,
@@ -161,17 +161,30 @@ pub fn find(kind: HomeKind) -> Find {
         let text = text.trim();
         let is_it = |name: &str| name.eq_ignore_ascii_case(text);
         let is_there = found.iter().any(|it| is_it(&it.name) || is_it(&it.key));
-        if kind == HomeKind::Goal && !text.is_empty() && !text.contains("://") && !is_there {
-            // Who can't make a goal can still choose one.
-            let types = jira.goal_types().unwrap_or_default();
-            picks.extend(types.iter().map(|it| Pick {
-                makes: Some((it.id.to_string(), text.into())),
+        if !text.is_empty() && !text.contains("://") && !is_there {
+            let new = |goal_type: Option<String>, word: &str| Pick {
+                makes: Some(New {
+                    name: text.into(),
+                    goal_type: goal_type.clone(),
+                }),
                 ..Pick::new(
-                    format!("new/{}", it.id),
-                    format!("Create {} \"{text}\"", it.name),
+                    format!("new/{}", goal_type.unwrap_or_default()),
+                    format!("Create {word} \"{text}\""),
                     json!(null),
                 )
-            }));
+            };
+            match kind {
+                HomeKind::Goal => {
+                    // Who can't make a goal can still choose one.
+                    let types = jira.goal_types().unwrap_or_default();
+                    picks.extend(
+                        types
+                            .iter()
+                            .map(|it| new(Some(it.id.to_string()), &it.name)),
+                    );
+                }
+                HomeKind::Project => picks.push(new(None, kind.word_for())),
+            }
         }
         Ok(picks)
     })

@@ -456,6 +456,18 @@ fn words_for_every_kind() {
 
 // Sending.
 
+/// Jira refuses its own empty shape.
+#[test]
+fn no_restriction() {
+    let nobody = json!({"issuerestrictions": {}, "shouldDisplay": true});
+    let sent = |value: &Value| crate::edits::fields::for_jira(value, false);
+    assert_eq!(sent(&nobody), Value::Null);
+    // What Jirst can't read never opens the work item to everyone.
+    let groups = json!({"issuerestrictions": {"group": [{"name": "Crew"}]}});
+    let nameless = json!({"issuerestrictions": {"projectrole": [{"name": "Crew"}]}});
+    assert!(sent(&groups) == groups && sent(&nameless) == nameless);
+}
+
 #[test]
 fn sends_each_field() {
     let kim = json!({"accountId": "kim", "displayName": "Kim"});
@@ -515,7 +527,7 @@ fn sends_each_field() {
             roles,
             one(
                 "issuerestriction",
-                json!({"issuerestrictions": {"projectrole": [{"id": "1"}]}}),
+                json!({"projectrole": [{"restrictionValue": "1"}]}),
             ),
         ),
         (

@@ -81,6 +81,10 @@ impl Questions for SampleJira {
         let all = with_text(&["Captains", "Harbour masters", "Ticket office"], text);
         Ok(all.iter().map(|it| named(it, it)).collect())
     }
+    fn roles(&self, _: &str) -> Answer<Vec<Named>> {
+        think();
+        Ok(all(&["Administrators", "Members"]))
+    }
     fn sprints(&self, _: &str) -> Answer<Vec<SprintChoice>> {
         think();
         let sprint = |id, name: &str, active| SprintChoice {
@@ -139,6 +143,10 @@ impl Questions for SampleJira {
             "Refuse this" => Err(ApiError::NotAllowed),
             name => Ok(home(HomeKind::Goal, 9, name, "pending")),
         }
+    }
+    fn create_project(&self, name: &str) -> Answer<Goal> {
+        think();
+        Ok(home(HomeKind::Project, 9, name, "pending"))
     }
 
     fn transitions(&self, _: u64) -> Answer<Vec<Transition>> {
@@ -239,7 +247,6 @@ pub fn help() -> Help {
         people: vec![person(0), person(1)],
         labels: ["boats", "night", "quotes"].map(Into::into).into(),
         teams: all(&["Captains", "Ticket office"]),
-        roles: all(&["Administrators", "Members"]),
         versions: vec![
             version("0", "0.9"),
             version("1", "1.0"),

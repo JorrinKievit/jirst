@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     sync::{Arc, Mutex, OnceLock, PoisonError},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use chrono::{TimeDelta, Utc};
@@ -29,6 +29,10 @@ use crate::{
     site_changes::{ChangeError, Changing, RelatedWork, SiteChange, related_work_of},
     sync::{IDS_PAGE, RETRY_PART, SyncError, Syncer, or_stop},
 };
+
+/// Jira refuses a new Atlassian project on a work item for 1.2 to 2 seconds, measured four times on
+/// 2026-12-26.
+const NEW_PROJECT: Duration = Duration::from_secs(3);
 
 /// How many cards of a board keep their transitions.
 const CARDS: usize = 1000;
@@ -149,6 +153,10 @@ pub trait Questions: Send + Sync {
     }
     /// Makes a goal at once, so it waits for Jira. `kind` is the id of its type.
     fn create_goal(&self, _name: &str, _kind: &str) -> Result<Goal, ApiError> {
+        Err(ApiError::Offline)
+    }
+    /// Makes an Atlassian project at once, so it waits for Jira.
+    fn create_project(&self, _name: &str) -> Result<Goal, ApiError> {
         Err(ApiError::Offline)
     }
     /// Changes something that isn't a work item, and stores what came of it. Gives the id of what
@@ -964,6 +972,14 @@ impl Questions for Ask {
     fn create_goal(&self, name: &str, kind: &str) -> Result<Goal, ApiError> {
         let made = self.client()?.create_goal(name, kind)?;
         self.learn(Learned::Homes(HomeKind::Goal, vec![made.clone()]));
+        Ok(made)
+    }
+
+    fn create_project(&self, name: &str) -> Result<Goal, ApiError> {
+        let made = self.client()?.create_project(name)?;
+        self.learn(Learned::Homes(HomeKind::Project, vec![made.clone()]));
+        // ponytail: a fixed wait. A slower site refuses the edit, which then has "Try again".
+        std::thread::sleep(NEW_PROJECT);
         Ok(made)
     }
 
