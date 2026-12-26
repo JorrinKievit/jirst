@@ -639,7 +639,7 @@ impl Shell {
                     .h_9()
                     .gap_2()
                     .text_sm()
-                    .child(person(who, cx))
+                    .child(person(who, cx).of(load.person.as_ref().map(|it| it.id.to_string())))
                     .child(div().flex_1().min_w_0().child(name("name", shown)))
                     .children(numbers(load))
             };

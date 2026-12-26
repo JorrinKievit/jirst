@@ -4,7 +4,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use chrono::{Utc, Weekday};
 use gpui_kit::{
-    App, Context, Entity, IntoElement, Role, WeakEntity, Window,
+    App, Context, Entity, Focusable, IntoElement, Role, WeakEntity, Window,
     base::TestSupportExt,
     component::{
         Sizable,
@@ -276,6 +276,10 @@ impl AllWork {
         self.basic.is_too_complex = false;
         self.write_query(window, cx);
         self.save(cx);
+        if !on {
+            // They want to write, and here a letter could be a shortcut.
+            self.editor.focus_handle(cx).focus(window, cx);
+        }
     }
 
     /// "Basic" and "JQL", next to the search.

@@ -59,7 +59,7 @@ use crate::{
     shell::Shell,
     shortcuts::PasteFiles,
     theme::ActiveRoles,
-    ui::{name as cut_off, problem, web_link},
+    ui::{name as cut_off, problem, time_until_drawn, web_link},
 };
 
 /// What is in the dialog while it isn't created, as [`Draft`].
@@ -97,6 +97,7 @@ pub fn init(cx: &mut App) {
         "NoteField",
         "ShareForm",
         "SplitForm",
+        "WaitingDialog",
     ];
     let mut keys: Vec<_> = forms
         .map(|form| bind("secondary-enter", Box::new(Send), form))
@@ -353,6 +354,7 @@ impl Shell {
     /// Opens the dialog, or the one in the bar: there is one at a time. `false` when what it had
     /// to start with isn't in it.
     pub fn create(&mut self, start: Start, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        time_until_drawn("create", window);
         if let Some(form) = self.creating.clone() {
             self.open_create(&form, window, cx);
             return false;

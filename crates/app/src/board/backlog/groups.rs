@@ -6,7 +6,7 @@ use std::{cell::Cell, collections::HashSet, rc::Rc, time::Instant};
 
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, FocusHandle, FontWeight,
-    IntoElement, Pixels, Role, ScrollHandle, SharedString, Window,
+    IntoElement, KeyDownEvent, MouseDownEvent, Pixels, Role, ScrollHandle, SharedString, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -40,6 +40,7 @@ use crate::{
     releases::{progress, progress_text},
     reports::{Report, Subject},
     shell::thousands,
+    shortcuts::LIST,
     theme::{ActiveRoles, veil},
     ui::{StatusCategory, chosen, epic_square, name},
 };
@@ -49,7 +50,7 @@ pub const WIDTH: Pixels = px(280.);
 /// The panels with view settings and filters, on the right.
 const SETTINGS: f32 = 320.;
 /// What the backlog keeps at least. With less than this the panel waits for a wider window.
-const LEAST: Pixels = px(280.);
+const LEAST: Pixels = px(320.);
 
 /// What someone does in the panel that isn't only about how the backlog looks.
 #[derive(Clone)]
@@ -97,6 +98,10 @@ pub(in crate::board) struct Groups {
     /// When it scrolled last under what is held at its edge.
     scrolled: Option<Instant>,
     focus: FocusHandle,
+    /// The row that the keyboard is on. Tab goes only through the buttons of that one.
+    cursor: usize,
+    /// The name in that row.
+    row_focus: FocusHandle,
     /// "Create epic" or "Create version".
     pub(super) opener: FocusHandle,
     /// How wide it and everything right of it were together in the last frame.
@@ -112,6 +117,8 @@ impl Groups {
             scroll: ScrollHandle::new(),
             scrolled: None,
             focus: cx.focus_handle(),
+            cursor: 0,
+            row_focus: cx.focus_handle(),
             opener: cx.focus_handle(),
             room: Rc::default(),
         }
@@ -179,6 +186,11 @@ impl BoardArea {
         is_kanban && open.view.epics == Some(true)
     }
 
+    /// Whether the focus is in the panel.
+    pub(super) fn is_in_groups(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.groups.focus.contains_focused(window, cx)
+    }
+
     /// Whether the backlog keeps enough room next to the panel.
     fn has_room_beside(&self) -> bool {
         let right = [self.panel.is_some(), self.filter_panel.is_some()];
@@ -186,6 +198,46 @@ impl BoardArea {
         let room = self.groups.room.get();
         // Before the first frame nobody knows it.
         room == px(0.) || room - right - WIDTH >= LEAST
+    }
+
+    /// Whether the panel is open, but doesn't show because something else took its room.
+    pub(in crate::board) fn is_side_waiting(&self) -> bool {
+        self.side().is_some() && !self.has_room_beside()
+    }
+
+    /// Goes through the rows. With Ctrl or Shift, Enter filters on several, as a click does.
+    fn on_group_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(side) = self.side() else { return };
+        let (key, groups) = (&event.keystroke, self.groups_of(side));
+        let last = groups.len().saturating_sub(1);
+        let now = self.groups.cursor.min(last);
+        let with = key.modifiers;
+        if &*key.key == "enter" && (with.shift || with.secondary(cx)) {
+            let is_here = self.groups.row_focus.is_focused(window);
+            if let Some(group) = groups.get(now).filter(|_| is_here) {
+                let id = group.id.clone();
+                cx.stop_propagation();
+                self.choose_group(side, id, true, cx);
+            }
+            return;
+        }
+        if with.modified() {
+            return;
+        }
+        self.groups.cursor = match &*key.key {
+            "up" => now.saturating_sub(1),
+            "down" => (now + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            _ => return,
+        };
+        cx.stop_propagation();
+        // Without epics or versions there is a text above "No epic".
+        let above = usize::from(last == 0);
+        let to = self.groups.cursor + above;
+        self.groups.scroll.scroll_to_item(to);
+        self.groups.row_focus.focus(window, cx);
+        cx.notify();
     }
 
     /// Remembers how much room there is, and draws again when the panel now fits or doesn't.
@@ -351,9 +403,10 @@ impl BoardArea {
         let is_held = self.rows_in_hand.is_some();
         // ponytail: all of them are drawn, also those out of view. With hundreds of open epics on
         // one board this needs a virtual list.
-        let rows = groups.iter().map(|group| {
+        let cursor = self.groups.cursor.min(groups.len().saturating_sub(1));
+        let rows = groups.iter().enumerate().map(|(at, group)| {
             let takes = !is_held || self.takes_from(side, group, &spaces);
-            self.group(side, group, takes, cx)
+            self.group(side, (at, at == cursor), group, takes, cx)
         });
         let rows: Vec<_> = rows.collect();
         let nothing = (groups.len() <= 1).then(|| {
@@ -384,6 +437,8 @@ impl BoardArea {
             .id("groups")
             .role(Role::List)
             .aria_label(title)
+            .key_context(LIST)
+            .on_key_down(cx.listener(Self::on_group_key))
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.groups.scroll)
@@ -426,6 +481,7 @@ impl BoardArea {
     fn group(
         &self,
         side: SidePanel,
+        (at, has_cursor): (usize, bool),
         group: &Group,
         takes: bool,
         cx: &mut Context<Self>,
@@ -451,8 +507,10 @@ impl BoardArea {
                 .xsmall()
                 .icon(Icon::new(icon).text_color(roles.text_muted))
                 .aria_expanded(is_open)
+                .tab_stop(has_cursor)
                 .accessibility_label(format!("{does} {title}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.groups.cursor = at;
                     flip(&mut this.groups.open, place.clone());
                     cx.notify();
                 }))
@@ -481,6 +539,8 @@ impl BoardArea {
             .px_2()
             .justify_start()
             .toggled(is_on)
+            .tab_stop(has_cursor)
+            .when(has_cursor, |it| it.track_focus(&self.groups.row_focus))
             .accessibility_label(format!("{title}: {}", progress_text(group.counts)))
             .child(
                 v_flex()
@@ -491,11 +551,12 @@ impl BoardArea {
                     .child(progress(part("progress"), group.counts, cx)),
             )
             .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                this.groups.cursor = at;
                 let with = click.modifiers();
                 let more = with.shift || with.secondary(cx);
                 this.choose_group(side, id.clone(), more, cx);
             }));
-        let menu = self.group_menu(side, group, part("more"), cx);
+        let menu = self.group_menu(side, group, (part("more"), has_cursor), cx);
         // On the line of the name, and not halfway the bar.
         let by_name = || div().size_5().flex_shrink_0().mt_2();
         let head = h_flex()
@@ -504,8 +565,14 @@ impl BoardArea {
             // So "No epic" lines up with the others.
             .child(by_name().children(fold))
             .child(chosen(choose, is_on, cx))
-            .children(menu.map(|menu| by_name().child(menu)));
-        let details = is_open.then(|| self.details(side, group, &key, cx));
+            .children(menu.map(|menu| {
+                // The keys go on from here.
+                let here = cx.listener(move |this, _: &MouseDownEvent, _, _| {
+                    this.groups.cursor = at;
+                });
+                by_name().capture_any_mouse_down(here).child(menu)
+            }));
+        let details = is_open.then(|| self.details(side, group, (&key, has_cursor), cx));
 
         let to = group.id.clone();
         let row = v_flex()
@@ -541,7 +608,7 @@ impl BoardArea {
         &self,
         side: SidePanel,
         group: &Group,
-        key: &str,
+        (key, has_cursor): (&str, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let roles = cx.roles();
@@ -598,6 +665,7 @@ impl BoardArea {
             Button::new(SharedString::from(format!("view-{key}")))
                 .small()
                 .label("View details")
+                .tab_stop(has_cursor)
                 .accessibility_label(format!("View details of {}", group.name))
                 .on_click(cx.listener(move |_, _, _, cx| match side {
                     SidePanel::Epics => {
@@ -619,6 +687,7 @@ impl BoardArea {
             Button::new(SharedString::from(format!("create-in-{key}")))
                 .small()
                 .label("Create work item")
+                .tab_stop(has_cursor)
                 .accessibility_label(format!("Create work item in {}", group.name))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     let group = id.clone();
@@ -652,7 +721,7 @@ impl BoardArea {
         &self,
         side: SidePanel,
         group: &Group,
-        id: SharedString,
+        (id, has_cursor): (SharedString, bool),
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let group_id = group.id.clone()?;
@@ -669,6 +738,7 @@ impl BoardArea {
             .xsmall()
             .icon(Icon::new(IconName::Ellipsis).text_color(cx.roles().text_muted))
             .tooltip("More actions")
+            .tab_stop(has_cursor)
             .accessibility_label(format!("More actions for {}", group.name))
             .dropdown_menu(move |menu, window, cx| {
                 let menu = match epic {

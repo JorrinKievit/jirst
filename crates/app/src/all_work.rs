@@ -186,6 +186,8 @@ pub struct AllWork {
     filter_jql: Option<String>,
     /// The new query of a filter, on its way to Jira.
     saving: Option<Entity<WaitingDialog>>,
+    /// That query, or the one that was opened since.
+    sent: Option<String>,
     save_focus: FocusHandle,
     /// The file that is being written.
     export: Option<export::Export>,
@@ -265,6 +267,7 @@ impl AllWork {
             own_order: order_of(saved.own_order.as_ref().unwrap_or(&saved.search.jql)),
             filter_jql: saved.filter_jql,
             saving: None,
+            sent: None,
             save_focus: cx.focus_handle(),
             export: None,
             export_focus: cx.focus_handle(),
@@ -361,6 +364,8 @@ impl AllWork {
         self.typing = Task::ready(());
         let is_other = self.search.filter() != search.filter();
         self.filter_jql = search.filter().map(|_| search.jql.clone());
+        // Only what is typed from here on is someone's own.
+        self.sent = Some(search.jql.clone());
         self.search = search;
         if let Some(id) = self.search.filter().map(String::from) {
             if let Some(store) = self.copy.store.borrow_mut().as_mut() {

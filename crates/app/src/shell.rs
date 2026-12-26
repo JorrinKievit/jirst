@@ -502,6 +502,11 @@ impl Shell {
                         sync.open_cards(cards.clone());
                     }
                 }
+                BoardEvent::Backlog => {
+                    if let Some(id) = this.current_board().map(String::from) {
+                        this.go(Screen::Backlog(id), window, cx);
+                    }
+                }
                 BoardEvent::Menu(item) => {
                     this.open_card_menu(*item, window, cx);
                     if this.has_floating() {

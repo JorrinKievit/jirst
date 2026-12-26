@@ -177,6 +177,7 @@ pub(crate) fn setup(items: Vec<WorkItem>) -> Setup {
         id: "3".into(),
         kind: BoardKind::Kanban,
         filter: Some("ORDER BY Rank".into()),
+        filter_id: None,
         sub_filter: None,
         columns: vec![
             column("To Do", TO_DO),

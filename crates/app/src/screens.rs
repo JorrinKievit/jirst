@@ -16,7 +16,7 @@ use gpui_kit::{
     assets::IconName,
     base::{self, TestSupportExt},
     component::{
-        ActiveTheme,
+        ActiveTheme, ElementExt,
         scroll::{Scrollbar, ScrollbarMode},
     },
     div,
@@ -45,6 +45,7 @@ use crate::{
     shortcuts,
     space::{self, list::List},
     theme::{ActiveRoles, ring},
+    ui::time_until_drawn,
 };
 
 /// The setting with the [`Spot`] that was open last.
@@ -533,6 +534,7 @@ impl Shell {
         if self.screens.here.as_ref() == Some(&to) {
             return;
         }
+        time_until_drawn("screen", window);
         if let Some(here) = self.screens.here.clone() {
             self.screens.before.push(here);
             let extra = self.screens.before.len().saturating_sub(STEPS);
@@ -943,8 +945,20 @@ pub fn counted_tabs(
                 .thumb_hover(|thumb| thumb.width(px(6.)).inset(px(1.)))
                 .thumb_active(|thumb| thumb.width(px(6.)).inset(px(1.)))
         });
+    let scroll = scroll.clone();
     div()
         .id("tab-row")
+        // The open tab can be out of view when it opens or when the window gets smaller.
+        .on_prepaint(move |bounds, window, cx| {
+            let now = (on, bounds.size.width);
+            let seen = window.use_keyed_state("open-tab", cx, |_, _| (None, px(0.)));
+            if let Some(at) = on
+                && seen.update(cx, |seen, _| std::mem::replace(seen, now) != now)
+            {
+                scroll.scroll_to_item(at);
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        })
         .relative()
         .flex_shrink_0()
         // The names line up with the filters below.

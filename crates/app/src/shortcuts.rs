@@ -79,6 +79,8 @@ actions!(
         PlanColumns,
         ReviewPlan,
         SearchPlan,
+        TabInBacklog,
+        BackInBacklog,
     ]
 );
 
@@ -742,6 +744,9 @@ pub fn init(cx: &mut App) {
         bindings.push(KeyBinding::new(key, NoAction, Some(CHART)));
     }
     bindings.push(KeyBinding::new("escape", NoAction, Some("ChartPoint")));
+    // Only what is in view is drawn there, and Tab has to go on to what is below it.
+    bindings.push(KeyBinding::new("tab", TabInBacklog, Some(BACKLOG)));
+    bindings.push(KeyBinding::new("shift-tab", BackInBacklog, Some(BACKLOG)));
     cx.bind_keys(bindings);
 }
 

@@ -78,7 +78,14 @@ impl AllWork {
         let is_new = !is_same(&jql, &self.search.jql);
         // Or someone opened it again, with the query from before.
         let is_old = is_new && !self.is_edited();
-        if !is_theirs && !is_old {
+        // What someone typed since is theirs to keep, also when they chose the query of another.
+        let sent = self.sent.take();
+        let now = match self.shows_basic() {
+            true => self.search.jql.clone(),
+            false => self.editor.read(cx).text(),
+        };
+        let is_typed = is_new && sent.is_some_and(|sent| !is_same(&sent, &now));
+        if is_typed || !is_theirs && !is_old {
             self.filter_jql = Some(jql);
             return self.save(cx);
         }
@@ -168,6 +175,7 @@ impl AllWork {
         let Some((filter, was)) = self.filter().cloned().zip(self.filter_jql.clone()) else {
             return;
         };
+        self.sent = Some(jql.clone());
         let this = cx.weak_entity();
         let save = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
             let saving = shell.save_query(&filter, was, jql, window, cx);

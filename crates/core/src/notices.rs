@@ -797,6 +797,10 @@ pub(crate) fn start_notices(db: &Connection, now: DateTime<Utc>) -> Result<(), S
     Ok(())
 }
 
+/// Not archived or waiting to be deleted. With `IN`, SQLite goes through all work items, for a few
+/// notices.
+const IS_HERE: &str = "EXISTS (SELECT 1 FROM facts WHERE facts.id = notice.item)";
+
 const COLUMNS: &str = "notice.id, notice.item, kind, person, at, words, direct, read";
 
 fn read_notice(row: &Row) -> Result<Notice, StoreError> {
@@ -841,7 +845,7 @@ impl Store {
     pub fn notice_groups(&self, which: Which, max: usize) -> Result<Vec<Group>, StoreError> {
         let sql = format!(
             "WITH shown AS (SELECT * FROM notice WHERE (?1 IS NULL OR direct = ?1)
-                 AND NOT (?2 AND read) AND item IN (SELECT id FROM facts)),
+                 AND NOT (?2 AND read) AND {IS_HERE}),
              groups AS (SELECT item, max(at) AS last FROM shown
                  GROUP BY item ORDER BY last DESC, item DESC LIMIT ?3)
              SELECT {COLUMNS} FROM shown AS notice JOIN groups ON groups.item = notice.item
@@ -872,7 +876,7 @@ impl Store {
     pub fn notices(&self, ids: &[String]) -> Result<Vec<Notice>, StoreError> {
         let sql = format!(
             "SELECT {COLUMNS} FROM notice WHERE id IN (SELECT value FROM json_each(?1))
-                 AND item IN (SELECT id FROM facts) ORDER BY at DESC, id DESC"
+                 AND {IS_HERE} ORDER BY at DESC, id DESC"
         );
         let mut query = self.db.prepare_cached(&sql)?;
         let rows = query.query_map([json!(ids).to_string()], |row| Ok(read_notice(row)))?;
@@ -881,9 +885,11 @@ impl Store {
 
     /// How many direct ones and how many others aren't read.
     pub fn unread(&self) -> Result<(usize, usize), StoreError> {
-        let sql = "SELECT ifnull(sum(direct), 0), ifnull(sum(NOT direct), 0) FROM notice
-                   WHERE NOT read AND item IN (SELECT id FROM facts)";
-        let mut query = self.db.prepare_cached(sql)?;
+        let sql = format!(
+            "SELECT ifnull(sum(direct), 0), ifnull(sum(NOT direct), 0) FROM notice
+             WHERE NOT read AND {IS_HERE}"
+        );
+        let mut query = self.db.prepare_cached(&sql)?;
         Ok(query.query_row([], |row| {
             Ok((
                 row.get::<_, i64>(0)? as usize,

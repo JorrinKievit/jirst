@@ -8,7 +8,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use super::{
-    Change, Edit, EditError, EditState, Person, Step, Transition, apply, batch,
+    Change, Edit, EditError, EditState, Person, Place, Step, Transition, apply, batch,
     create::{self, create_of},
     epics,
     fields::{self, ORIGINAL, REMAINING},
@@ -579,7 +579,7 @@ impl Store {
             (edit.tries, edit.next_try) = (0, None);
             let sql = "DELETE FROM edit_after WHERE waits_for = ?1";
             saving.prepare_cached(sql)?.execute([edit.id])?;
-            Ok(())
+            keep_order(saving, edit)
         })
     }
 
@@ -700,6 +700,33 @@ impl Store {
         }
         Ok(saving.commit()?)
     }
+}
+
+/// For a place in the order that Jira has now. One that was given earlier, next to the same work
+/// item, can still wait for something. In between came this one, so that one goes next to this one.
+fn keep_order(saving: &Transaction, arrived: &Edit) -> Result<(), StoreError> {
+    let Change::Rank { field, place, .. } = &arrived.change else {
+        return Ok(());
+    };
+    let filter = "WHERE edit.id < ?1 AND change LIKE '{\"Rank\"%'";
+    for mut earlier in read_edits(saving, filter, [arrived.id])? {
+        let is_waiting = earlier.state == EditState::Waiting && earlier.item != arrived.item;
+        if let Change::Rank {
+            field: its_field,
+            place: its_place,
+            ..
+        } = &mut earlier.change
+            && is_waiting
+            && (&*its_field, &*its_place) == (field, place)
+        {
+            *its_place = match place {
+                Place::Before(_) => Place::Before(arrived.item),
+                Place::After(_) => Place::After(arrived.item),
+            };
+            write(saving, &earlier)?;
+        }
+    }
+    Ok(())
 }
 
 /// Several changes, as part of something larger that is saved.

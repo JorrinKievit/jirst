@@ -242,7 +242,7 @@ impl Page {
             .title(EmptyTitle::new().child("This version is gone"))
             .description(EmptyDescription::new().child("Someone deleted it or merged it."));
         let back = Button::new("to-releases")
-            .label("Show all releases")
+            .label("Show all versions")
             .on_click(cx.listener(|this, _, window, cx| this.to_list(window, cx)));
         let empty = Empty::new().header(header);
         empty

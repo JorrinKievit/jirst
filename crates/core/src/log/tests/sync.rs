@@ -278,6 +278,7 @@ fn board(estimate: &str) -> BoardSettings {
         id: "3".into(),
         kind: BoardKind::Scrum,
         filter: None,
+        filter_id: None,
         sub_filter: None,
         columns: vec![],
         limits: LimitCounts::None,

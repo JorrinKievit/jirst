@@ -144,8 +144,11 @@ pub enum Backlog {
 pub struct BoardSettings {
     pub id: String,
     pub kind: BoardKind,
-    /// `None` when Jira doesn't show us the filter.
+    /// The query of its filter. `None` when Jira doesn't show us that.
     pub filter: Option<String>,
+    /// Its id, which a copy from before this has after the next refresh.
+    #[serde(default)]
+    pub filter_id: Option<String>,
     pub sub_filter: Option<String>,
     /// Without the backlog of a kanban board.
     pub columns: Vec<Column>,

@@ -219,7 +219,8 @@ impl Shell {
     ) {
         let form_of = Form {
             title: title.into(),
-            button: title,
+            // The first word, as in the other dialogs.
+            button: title.split(' ').next().unwrap_or(title),
             is_danger: false,
             about: None,
             rows: self.filter_rows(name, description, None),
@@ -392,7 +393,7 @@ impl Shell {
         let mut users = Vec::new();
         for board in &self.boards {
             let settings = store.board_settings(&board.id).ok().flatten();
-            if settings.is_some_and(|it| it.filter.as_deref() == Some(&*filter.id)) {
+            if settings.is_some_and(|it| it.filter_id.as_deref() == Some(&*filter.id)) {
                 users.push(format!("The board {} uses this filter.", board.name));
             }
             let view = store.board_view(&board.id).unwrap_or_default();

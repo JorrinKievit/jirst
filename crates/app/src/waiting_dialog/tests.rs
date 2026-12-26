@@ -214,7 +214,7 @@ fn dialog_errors(cx: &mut TestAppContext) {
     // Until then it can't be sent again.
     let count = sent(&fake).len();
     app.click("send");
-    press(&mut app, "enter");
+    press(&mut app, "secondary-enter");
     assert_eq!(sent(&fake).len(), count);
     // It may still happen, so there is nothing to discard.
     rename(&mut app, "2.1");
@@ -292,6 +292,26 @@ fn edits_go_first(cx: &mut TestAppContext) {
     let shell = app.shell();
     let item = app.cx.read(|cx| shell.read(cx).panel.read(cx).item());
     assert_eq!(item, Some(2));
+}
+
+#[gpui_kit::test]
+fn makes_way_for_a_work_item(cx: &mut TestAppContext) {
+    let items = vec![2];
+    let answers = vec![Err(ChangeError::EditsFirst { items }), Ok(None)];
+    let (mut app, fake, made) = open(cx, answers);
+    rename(&mut app, "2.1");
+    app.click("send");
+    click_label(&mut app, "Open AB-2 Work item 2");
+    assert!(!is_on_screen(&mut app, "send"));
+    app.click("go-on");
+    // The message takes a moment to leave.
+    app.wait(Duration::from_secs(1));
+    assert!(!is_on_screen(&mut app, "go-on"));
+    let name = app.window(|window, _| window.find("name").value().map(|it| it.to_string()));
+    assert_eq!(name.as_deref(), Some("2.1"));
+    app.click("send");
+    assert_eq!(sent(&fake)[1], pair("2.0", "2.1"));
+    assert_eq!(*made.lock().unwrap(), [None]);
 }
 
 #[test]

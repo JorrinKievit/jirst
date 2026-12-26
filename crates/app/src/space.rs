@@ -68,7 +68,7 @@ fn shows(is_ready: bool, features: &Features, names: &[&str]) -> bool {
 pub(crate) mod tests {
     use std::cell::Cell;
 
-    use gpui_kit::{Context, TestAppContext, Window, test::TestWindowExt};
+    use gpui_kit::{Context, TestAppContext, Window, px, size, test::TestWindowExt};
     use jirst_core::{model::RefKind, sync::SyncEvent};
     use serde_json::json;
 
@@ -165,6 +165,28 @@ pub(crate) mod tests {
         ALL_READY.set(false);
         app.sync_says(SyncEvent::ReferencesChanged);
         assert_eq!(tabs(&mut app), ["Summary", "Board", "Calendar", "Reports"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_open_tab_is_in_view(cx: &mut TestAppContext) {
+        let mut app = start_ready(cx);
+        let to = Screen::Reports {
+            board: "10".into(),
+            report: None,
+            about: None,
+        };
+        with(&mut app, |shell, window, cx| shell.go(to, window, cx));
+        let end = |app: &mut TestApp| {
+            app.settle();
+            app.window(|window, _| {
+                let row = window.find("tab-row").bounds();
+                row.right() - window.find("tab-reports").bounds().right()
+            })
+        };
+        assert!(end(&mut app) > px(0.));
+        let small = size(px(600.), px(600.));
+        app.cx.simulate_window_resize(app.handle, small);
+        assert!(end(&mut app) >= px(0.), "{:?}", end(&mut app));
     }
 
     #[gpui_kit::test]

@@ -122,6 +122,7 @@ fn site(mut items: Vec<WorkItem>) -> Site {
             id: id.into(),
             kind,
             filter: Some(filter.into()),
+            filter_id: None,
             sub_filter: None,
             columns: Vec::new(),
             limits: LimitCounts::None,

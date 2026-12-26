@@ -143,6 +143,32 @@ fn waits_for_who_has_it() {
 }
 
 #[test]
+fn mention_added_later() {
+    let (_dir, mut store) = new_store();
+    store
+        .db
+        .execute("INSERT INTO notice_since (space, at) VALUES ('1', 0)", [])
+        .unwrap();
+    let asked = comment("1", "kim", at(2, 9), text("Who knows?"));
+    let answer = comment("2", ME, at(2, 10), text("Not me"));
+    let mut save = |comments: &[Value]| {
+        let mut item = with_comments(7, "kim", comments);
+        item.fields["project"] = json!({"id": "1"});
+        store.save_work_items(&[item]).unwrap();
+        waiting(&store)
+    };
+    assert_eq!(save(&[asked.clone(), answer.clone()]), []);
+    let mut again = asked;
+    again["body"] = mention_in(&[]);
+    again["updated"] = json!(at(2, 11).to_rfc3339());
+    assert_eq!(save(&[again.clone(), answer.clone()]), [on(7, "1")]);
+    // Answered, and then only corrected.
+    let more = comment("3", ME, at(2, 12), text("Yes"));
+    again["updated"] = json!(at(2, 13).to_rfc3339());
+    assert_eq!(save(&[again, answer, more]), []);
+}
+
+#[test]
 fn your_own_words_dont_count() {
     let (_dir, mut store) = new_store();
     let mine = comment("1", ME, at(2, 9), mention_in(&[]));

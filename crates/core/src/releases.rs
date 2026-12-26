@@ -400,6 +400,7 @@ mod tests {
             id: "3".into(),
             kind: BoardKind::Kanban,
             filter: Some(String::new()),
+            filter_id: None,
             sub_filter: None,
             columns: vec![
                 column("Open", &["1", "2"]),

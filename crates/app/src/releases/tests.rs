@@ -659,6 +659,21 @@ fn kanban_release(cx: &mut TestAppContext) {
     assert_eq!((date, version.release), (today, Some(today)));
 }
 
+/// Its work items can be unfinished after someone looked at them, so it starts again.
+#[gpui_kit::test]
+fn release_of_finished_work_is_not_kept(cx: &mut TestAppContext) {
+    let mut app = open_with(cx, settings("10"));
+    let items = vec![5];
+    let fake = answers(&mut app, vec![Err(ChangeError::EditsFirst { items })]);
+    app.click("release");
+    click_label(&mut app, "New version with 1 work item…");
+    type_text(&mut app, "2.1");
+    app.click("send");
+    assert!(matches!(sent(&fake), SiteChange::ReleaseFinished { .. }));
+    click_label(&mut app, "Open AB-5 Work item 5");
+    assert!(!is_on_screen(&mut app, "send") && !is_on_screen(&mut app, "go-on"));
+}
+
 #[gpui_kit::test]
 fn boards_that_release_nothing(cx: &mut TestAppContext) {
     let mut scrum = settings("10");

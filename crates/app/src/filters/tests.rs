@@ -364,6 +364,67 @@ fn changed_elsewhere(cx: &mut TestAppContext) {
     assert_eq!(rows(&mut app), [4]);
 }
 
+/// What someone did with the query between "Save" and "Use theirs".
+#[gpui_kit::test]
+fn changed_while_saving(cx: &mut TestAppContext) {
+    let mine = filter("7", "Of Kim", json!({}));
+    let theirs = |jql: &str| {
+        Err(ChangeError::Changed {
+            theirs: json!({ "jql": jql }),
+        })
+    };
+    let answers = vec![
+        theirs("assignee = Ann"),
+        Ok(None),
+        theirs("assignee = Bob"),
+        Ok(None),
+        theirs("assignee = Ann"),
+        Ok(None),
+    ];
+    let (mut app, _) = open(cx, &[mine], answers);
+    let change = |app: &mut TestApp, jql: &str| {
+        let view = view(app);
+        app.window(|window, cx| view.update(cx, |view, cx| view.change_query(jql, window, cx)));
+        frames(app);
+    };
+    let query = |app: &mut TestApp| {
+        let view = view(app);
+        app.cx.read(|cx| view.read(cx).jql().to_string())
+    };
+    // Typed since, so it stays, as an edit.
+    open_filter(&mut app, "7");
+    change(&mut app, "labels = roof");
+    app.click("save-changes");
+    frames(&mut app);
+    change(&mut app, "labels = door");
+    app.click("use-theirs");
+    frames(&mut app);
+    assert_eq!(query(&mut app), "labels = door");
+    assert!(is_on_screen(&mut app, "filter-edited"));
+
+    // Opened again, so nothing of it is typed.
+    open_filter(&mut app, "7");
+    change(&mut app, "labels = roof");
+    app.click("save-changes");
+    frames(&mut app);
+    assert!(is_on_screen(&mut app, "use-theirs"));
+    open_filter(&mut app, "7");
+    app.click("use-theirs");
+    frames(&mut app);
+    assert_eq!(query(&mut app), "assignee = Bob");
+    assert!(!is_on_screen(&mut app, "filter-edited"));
+
+    // Typed after opening it again.
+    change(&mut app, "labels = roof");
+    app.click("save-changes");
+    frames(&mut app);
+    open_filter(&mut app, "7");
+    change(&mut app, "labels = door");
+    app.click("use-theirs");
+    frames(&mut app);
+    assert_eq!(query(&mut app), "labels = door");
+}
+
 #[gpui_kit::test]
 fn share(cx: &mut TestAppContext) {
     let mine = filter("7", "Of Kim", json!({}));
@@ -567,6 +628,28 @@ fn many_filters(cx: &mut TestAppContext) {
     // Only what is in view.
     let drawn = page(&mut app).len();
     assert!((10..60).contains(&drawn), "{drawn}");
+    // After the wheel, a key still finds a row, and goes on from there.
+    app.click("search-filters");
+    for _ in 0..10 {
+        press(&mut app, "tab");
+        press(&mut app, "down");
+    }
+    app.window(|window, cx| {
+        let down = gpui_kit::point(px(0.), px(-4000.));
+        window.scroll("filters-table", gpui_kit::ScrollDelta::Pixels(down), cx);
+    });
+    frames(&mut app);
+    press(&mut app, "down");
+    let focused = app.window(|window, _| {
+        let near = 95..115;
+        let mut near = near.map(|id| SharedString::from(format!("open-filter-{id}")));
+        near.any(|id| {
+            window
+                .try_find(id)
+                .is_some_and(|it| it.focused() == Some(true))
+        })
+    });
+    assert!(focused);
 }
 
 #[gpui_kit::test]
@@ -631,7 +714,8 @@ fn delete(cx: &mut TestAppContext) {
     let (mut app, fake) = open(cx, &[filter("7", "Mine", json!({}))], vec![Ok(None)]);
     store(&mut app, |store| {
         let mut settings = crate::board::tests::settings("10");
-        settings.filter = Some("7".into());
+        settings.filter = Some("status = Done".into());
+        settings.filter_id = Some("7".into());
         store.save_board(&settings, &[]).unwrap();
         let mut board = store.board_view("20").unwrap();
         board.queries = vec![jirst_core::board::NamedQuery {

@@ -609,7 +609,7 @@ impl Shell {
             date: day(values),
         };
         // The line above the board says how it goes on.
-        self.ask(
+        let dialog = self.ask(
             space,
             form,
             make,
@@ -617,6 +617,8 @@ impl Shell {
             window,
             cx,
         );
+        // What someone looks at first can turn out not to be finished.
+        dialog.update(cx, |dialog, _| dialog.is_of_now = true);
     }
 
     /// Reads which releases of finished work and which sprints aren't done yet.

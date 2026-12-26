@@ -1052,7 +1052,8 @@ fn create_refused() {
     assert_eq!(texts(&made["fields"]), ["Hello"]);
     let places = s.bodies("PUT /rest/agile/1.0/issue/rank");
     assert_eq!(places[1]["rankAfterIssue"], made["id"]);
-    assert_eq!(places[2]["rankAfterIssue"], "3");
+    // 2 went after 3 later than 1 did, so it stays between them.
+    assert_eq!(places[2]["rankAfterIssue"], "2");
     s.no_temporary_id_was_sent();
 }
 
@@ -1083,6 +1084,31 @@ fn behind_a_refusal() {
     assert_eq!(s.shown(2).fields["priority"], high());
     s.send().unwrap();
     assert_eq!((s.edits(), s.writes().len()), (vec![], 4));
+}
+
+#[test]
+fn late_one_keeps_its_place() {
+    // As after a split: the last one goes below 1 first, and the others in between.
+    let mut s = setup();
+    let new = [new_id(), new_id(), new_id()];
+    let mut steps: Vec<Step> = new
+        .iter()
+        .map(|id| step(*id, Change::Create(new_one("Part")), &[]))
+        .collect();
+    let ranks = (0..3).rev();
+    steps.extend(ranks.map(|at| step(new[at], rank(Place::After(1), "0|z"), &[at])));
+    let store = &mut s.syncer.store;
+    store.add_chain(steps, Utc::now()).unwrap();
+    let ids: Vec<i64> = store.edits().unwrap().iter().map(|it| it.id).collect();
+    let place = |store: &Store, at: usize| match store.edits().unwrap()[at].change {
+        Change::Rank { place, .. } => place,
+        _ => unreachable!(),
+    };
+    // Jira refuses the second one at first, so its place comes after that of the first.
+    store.edits_arrived(&[ids[3]]).unwrap();
+    store.edits_arrived(&[ids[5]]).unwrap();
+    assert_eq!(place(store, 4), Place::After(new[0]));
+    assert_eq!(place(store, 3), Place::After(1));
 }
 
 #[test]

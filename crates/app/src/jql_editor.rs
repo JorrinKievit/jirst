@@ -37,7 +37,7 @@ use jirst_core::{
 
 use crate::{
     theme::{ActiveRoles, Roles, focus_ring, input_background},
-    ui::{enter_bar, name, web_link},
+    ui::{enter_bar, name, time_until_drawn, web_link},
 };
 
 actions!(jirst, [ShowSuggestions]);
@@ -274,6 +274,7 @@ impl JqlEditor {
         let input = self.input.read(cx);
         let (text, caret) = (input.value(), input.cursor());
         if text != self.text {
+            time_until_drawn("JQL", window);
             (self.text, self.caret) = (text, caret);
             self.tried = false;
             self.refused = None;
@@ -367,6 +368,10 @@ impl JqlEditor {
 
     /// Opens the list at the caret. `asked`: someone pressed the key for it.
     fn suggest(&mut self, asked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Someone can have left before the last key was worked out.
+        if !self.input.focus_handle(cx).is_focused(window) {
+            return;
+        }
         let Some(found) = self.knows.suggest(&self.text, self.caret, cx) else {
             return;
         };

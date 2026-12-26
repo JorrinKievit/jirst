@@ -16,7 +16,7 @@ use std::{
 use chrono::{DateTime, Local, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Tz;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, IntoElement,
+    AnyElement, App, Bounds, Context, Div, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyDownEvent, ListAlignment, ListOffset, ListState, Pixels, Render, Role, ScrollHandle,
     SharedString, Stateful, Subscription, WeakEntity, Window,
     assets::IconName,
@@ -26,7 +26,8 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
-        menu::{DropdownMenu, PopupMenuItem},
+        list::List,
+        popover::Popover,
         scroll::ScrollableElement,
         tooltip::Tooltip,
         v_flex,
@@ -51,8 +52,10 @@ use crate::{
         BoardArea,
         card::{summary, work_type_of},
     },
+    fields::choice::{Look, Pick},
     jql_editor::Knows,
     panel::{day_text, time_text},
+    reports::source::Choosing,
     screens::counted_tabs,
     shell::{LocalCopy, Shell, ago, thousands},
     shortcuts::LIST,
@@ -240,12 +243,18 @@ pub struct ForYou {
     /// Where the rows are.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     tabs_scroll: ScrollHandle,
+    /// The list of all spaces, while it is open, and its button.
+    choosing: Option<Choosing>,
+    every_space: FocusHandle,
     asking: Option<Asking>,
     /// When Jira was asked last, also without an answer.
     asked: Option<DateTime<Utc>>,
     /// When Jira last gave everything that it found, as of the last rows of "Worked on".
     answered: Option<DateTime<Utc>>,
     was_offline: bool,
+    /// Work items of "Worked on" whose history isn't here, and those that sync was asked for.
+    unknown: Vec<u64>,
+    wanted: Vec<u64>,
     _following: Subscription,
 }
 
@@ -285,10 +294,14 @@ impl ForYou {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             bounds: Rc::default(),
             tabs_scroll: ScrollHandle::new(),
+            choosing: None,
+            every_space: cx.focus_handle(),
             asking: None,
             asked: None,
             answered: None,
             was_offline: false,
+            unknown: Vec::new(),
+            wanted: Vec::new(),
         })
     }
 
@@ -479,6 +492,8 @@ impl ForYou {
                     AnsweredBy::Jirst => None,
                 });
                 let ids = answer.map(|it| it.ids).unwrap_or_default();
+                // Without it nobody knows when someone changed one of them.
+                self.unknown = store.without_history(&ids).unwrap_or_default();
                 let days = (self.answered.unwrap_or(now) - LATELY, now - LATELY);
                 let all = worked_on(store, index, &self.me, &ids, days);
                 let all = all.unwrap_or_default().into_iter();
@@ -516,6 +531,21 @@ impl ForYou {
             }
         }
         Some(rows)
+    }
+
+    /// Has sync fetch the histories that say when this person changed something.
+    fn want_histories(&mut self, cx: &App) {
+        if self.tab != Tab::WorkedOn || self.wanted == self.unknown {
+            return;
+        }
+        if let Some(shell) = self.shell.upgrade()
+            && let Some(sync) = &shell.read(cx).sync
+        {
+            self.wanted = self.unknown.clone();
+            if !self.wanted.is_empty() {
+                sync.want_history(self.wanted.clone());
+            }
+        }
     }
 
     /// Asks Jira what this person changed outside Jirst.
@@ -1006,6 +1036,36 @@ impl ForYou {
             .into_any_element()
     }
 
+    fn list_spaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shell) = self.shell.upgrade() else {
+            return;
+        };
+        let spaces = shell.read(cx).copied_spaces();
+        let mut all: Vec<Pick> = spaces
+            .map(|it| Pick {
+                look: Look::Space,
+                ..Pick::new(it.id.clone(), it.name.clone(), it.json.clone())
+            })
+            .collect();
+        all.sort_by_key(|it| it.name.to_lowercase());
+        self.choosing = Some(Choosing::new(all, &[], "", Self::chose_space, window, cx));
+        cx.notify();
+    }
+
+    /// Closes the list, and opens what someone chose in it.
+    fn chose_space(&mut self, space: Option<Pick>, window: &mut Window, cx: &mut Context<Self>) {
+        self.choosing = None;
+        self.every_space.focus(window, cx);
+        if let Some(space) = space {
+            self.with_shell(
+                move |shell, window, cx| shell.open_any_space(&space.id, window, cx),
+                window,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
     /// The spaces at the top.
     fn spaces(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let shell = self.shell.upgrade()?;
@@ -1041,30 +1101,30 @@ impl ForYou {
                 }))
         });
         let spaces: Vec<_> = spaces.collect();
-        let shell = self.shell.clone();
         let every = Button::new("all-spaces")
             .ghost()
+            .track_focus(&self.every_space)
             .label("All spaces")
             .flex_shrink_0()
-            .dropdown_caret(true)
-            .dropdown_menu(move |menu, _, cx| {
-                let menu = menu.scrollable(true).max_h(px(420.));
-                let mut all: Vec<Reference> = match shell.upgrade() {
-                    Some(shell) => shell.read(cx).copied_spaces().cloned().collect(),
-                    None => Vec::new(),
-                };
-                all.sort_by_key(|it| it.name.to_lowercase());
-                all.iter().fold(menu, |menu, space| {
-                    let (shell, id) = (shell.clone(), space.id.clone());
-                    let item = PopupMenuItem::new(space.name.clone());
-                    menu.item(item.on_click(move |_, window, cx| {
-                        let id = id.clone();
-                        let _ = shell.update(cx, |shell, cx| {
-                            shell.open_any_space(&id, window, cx);
-                        });
-                    }))
-                })
-            });
+            .dropdown_caret(true);
+        let every = Popover::new("all-spaces-list")
+            .p_0()
+            .open(self.choosing.is_some())
+            .on_open_change(cx.listener(|this, open: &bool, window, cx| match open {
+                true => this.list_spaces(window, cx),
+                false => this.chose_space(None, window, cx),
+            }))
+            .trigger(every);
+        let list = self.choosing.as_ref().map(|it| it.list.clone());
+        let every = match list {
+            None => every,
+            Some(list) => every
+                .track_focus(&list.focus_handle(cx))
+                .content(move |_, _, _| {
+                    let list = List::new(&list).search_placeholder("Search spaces");
+                    list.w(px(320.)).max_h(px(420.)).p_1()
+                }),
+        };
         let row = h_flex()
             .id("last-spaces")
             .role(Role::Group)
@@ -1216,6 +1276,7 @@ impl Render for ForYou {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow(window, cx);
         self.ask(cx);
+        self.want_histories(cx);
         self.has_ring = self.focus.is_focused(window) && window.last_input_was_keyboard();
         self.here = self.at_cursor().map(|at| self.rows[at].id());
         let tabs = Tab::ALL.map(|tab| {

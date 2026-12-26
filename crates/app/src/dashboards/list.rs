@@ -31,7 +31,7 @@ use crate::{
     shell::{LocalCopy, Shell},
     shortcuts::LIST,
     theme::ActiveRoles,
-    ui::{name, person, search_icon, section},
+    ui::{name, person, search_icon, section, stay_in_view},
 };
 
 const ROW: Pixels = px(40.);
@@ -419,6 +419,10 @@ impl Render for Dashboards {
                     "all-dashboards",
                     Rc::new(sizes.collect()),
                     |this, range: Range<usize>, _, cx| {
+                        stay_in_view(&mut this.cursor, &range, this.rows.len());
+                        if let Some(Row::Heading(_)) = this.rows.get(this.cursor) {
+                            this.cursor += 1;
+                        }
                         let rows = range.clone().zip(&this.rows[range]);
                         rows.map(|(at, row)| this.row(at, row, cx))
                             .collect::<Vec<_>>()

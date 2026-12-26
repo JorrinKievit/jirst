@@ -100,6 +100,7 @@ pub(super) fn board(id: &str, kind: BoardKind) -> BoardSettings {
         id: id.into(),
         kind,
         filter: None,
+        filter_id: None,
         sub_filter: None,
         columns: Vec::new(),
         limits: LimitCounts::None,

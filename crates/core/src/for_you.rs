@@ -7,7 +7,7 @@ mod tests;
 use std::{cmp::Reverse, collections::HashMap, fmt};
 
 use chrono::{DateTime, Days, NaiveDate, TimeDelta, Utc};
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::{
     edits::Person,
@@ -145,9 +145,7 @@ pub fn worked_on(
             by.is_some_and(|by| by.id == me)
         });
         // Jira doesn't say when it was, only that it was in these days. Without a moment in them
-        // of our own, this is the latest it can be.
-        // ponytail: someone else's later change moves it up. The history of these items, fetched
-        // through `SyncHandle::want_history`, would say.
+        // of our own, this is the latest it can be. The page has sync fetch what is missing.
         let known = mine.map(|entry| entry.at).max();
         let known = known.max(all.get(&item).copied());
         let at = known.filter(|at| *at > jira_since);
@@ -205,6 +203,14 @@ pub(crate) fn save_talk(change: &Transaction, item: &WorkItem) -> Result<(), Sto
             continue;
         };
         let mentions_me = mentions(&comment["body"], &me);
+        // Someone can add a mention to an old comment. Jira only says that the comment changed, so
+        // the notice of it says when. Without notices about mentions it counts as an old one.
+        let added = "SELECT max(at, ?2) FROM notice WHERE id = 'mention:' || ?1";
+        let mut query = change.prepare_cached(added)?;
+        let values = params![comment_id, at.timestamp_millis()];
+        let added: Option<i64> = query.query_row(values, |row| row.get(0)).optional()?;
+        let added = added.and_then(DateTime::from_timestamp_millis);
+        let at = added.filter(|_| mentions_me).unwrap_or(at);
         if !(mentions_me || is_mine) || Some(at) <= answered {
             continue;
         }

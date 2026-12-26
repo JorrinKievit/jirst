@@ -16,6 +16,7 @@ fn settings(filter: Option<&str>, estimate: Option<&str>) -> BoardSettings {
         id: "3".into(),
         kind: BoardKind::Scrum,
         filter: filter.map(String::from),
+        filter_id: None,
         sub_filter: None,
         columns: vec![Column {
             name: "To Do".into(),

@@ -12,14 +12,16 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use jirst_core::{api::ApiError, ask::Questions, board::CardColour, goals::HomeKind};
+use jirst_core::{
+    api::ApiError, ask::Questions, avatars::address_of, board::CardColour, goals::HomeKind,
+};
 use serde_json::{Value, json};
 
 use crate::{
     edit::{ask, why},
     shell::thousands,
     theme::ActiveRoles,
-    ui::{Priority, WorkType, card_colour, enter_bar, name, person, section},
+    ui::{Priority, SpaceIcon, WorkType, card_colour, enter_bar, name, person, section},
 };
 
 /// How long after the last key Jira is asked.
@@ -30,6 +32,8 @@ const REST: Duration = Duration::from_millis(250);
 pub enum Look {
     Plain,
     Person,
+    /// Its picture is in the value.
+    Space,
     Priority(Priority),
     WorkType(WorkType),
     Colour(CardColour),
@@ -43,7 +47,7 @@ impl Look {
         cx: &App,
     ) -> Option<AnyElement> {
         Some(match self {
-            Look::Plain => return None,
+            Look::Plain | Look::Space => return None,
             Look::Person => person(name.cloned(), cx)
                 .of(id.map(String::from))
                 .into_any_element(),
@@ -567,7 +571,15 @@ impl ListDelegate for Picks {
             Row::Pick(it) => {
                 // An empty field has no id, and nobody's picture.
                 let who = (!it.id.is_empty()).then_some(&it.name);
-                (it.look.draw(who, Some(&it.id), cx), self.detail(it))
+                let look = match it.look {
+                    Look::Space => {
+                        let (name, address) = (it.name.clone(), address_of(&it.value));
+                        let address = address.map(Into::into);
+                        Some(SpaceIcon { name, address }.into_any_element())
+                    }
+                    look => look.draw(who, Some(&it.id), cx),
+                };
+                (look, self.detail(it))
             }
             Row::New(_) => (Some(plus()), None),
             Row::Nothing(_) => (self.offer.look.draw(None, None, cx), None),

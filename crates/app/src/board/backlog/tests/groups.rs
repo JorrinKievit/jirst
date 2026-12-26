@@ -391,6 +391,27 @@ fn filter_by_epic(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn keys_in_the_panel(cx: &mut TestAppContext) {
+    let mut app = board(cx);
+    show(&mut app, SidePanel::Epics);
+    // One row has the tab stops.
+    while !app.window(|window, _| window.find("choose-epic-20").focused() == Some(true)) {
+        press(&mut app, "tab");
+    }
+    press(&mut app, "down");
+    press(&mut app, "enter");
+    let second = parents(&mut app);
+    assert!(second.len() == 1 && second != [Some("20".into())]);
+    press(&mut app, "end");
+    press(&mut app, "secondary-enter");
+    assert_eq!(parents(&mut app), [second[0].clone(), None]);
+    press(&mut app, "home");
+    press(&mut app, "tab");
+    let is_menu = app.window(|window, _| window.find("more-epic-20").focused());
+    assert_eq!(is_menu, Some(true));
+}
+
+#[gpui_kit::test]
 fn epic_order(cx: &mut TestAppContext) {
     let mut app = board(cx);
     show(&mut app, SidePanel::Epics);
@@ -442,7 +463,14 @@ fn narrow_window(cx: &mut TestAppContext) {
         // What someone chose stays.
         assert_eq!(side(&mut app), Some(SidePanel::Epics));
         assert_eq!(is_on_screen(&mut app, "side-panel"), fits, "{width}");
+        assert_eq!(is_on_screen(&mut app, "hide-side"), !fits);
     }
+    let size = gpui_kit::size(px(720.), px(800.));
+    app.cx.simulate_window_resize(window, size);
+    app.settle();
+    app.window(|_, _| {});
+    app.click("hide-side");
+    assert_eq!(side(&mut app), None);
 }
 
 #[gpui_kit::test]

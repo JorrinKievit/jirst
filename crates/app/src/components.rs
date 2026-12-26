@@ -45,7 +45,7 @@ use crate::{
     shell::{Shell, thousands},
     shortcuts::LIST,
     theme::ActiveRoles,
-    ui::{name, person, search_icon},
+    ui::{name, person, search_icon, stay_in_view},
     waiting_dialog::said,
 };
 
@@ -765,6 +765,7 @@ impl Render for Components {
                     "component-rows",
                     Rc::new(sizes),
                     move |this, range: Range<usize>, _, cx| {
+                        stay_in_view(&mut this.cursor, &range, this.shown.len());
                         let rows = this.shown.get(range.clone()).unwrap_or_default().to_vec();
                         let rows = range.zip(&rows);
                         rows.map(|(at, it)| this.row(at, it, may, cx))

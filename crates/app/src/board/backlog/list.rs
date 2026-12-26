@@ -46,7 +46,7 @@ pub fn amount(sum: f64, field: &str) -> String {
     match field.starts_with("time") {
         true => duration::write(sum as i64, &duration::WorkTime::default()),
         false if sum == 1. => "1 point".into(),
-        false => format!("{} points", rounded(sum)),
+        false => format!("{} points", points(sum)),
     }
 }
 
@@ -54,6 +54,14 @@ pub fn amount(sum: f64, field: &str) -> String {
 fn rounded(sum: f64) -> f64 {
     // The sum of nothing is -0, and adding 0 makes it 0.
     (sum * 100.).round() / 100. + 0.
+}
+
+/// Such as "1,149" or "0.5".
+fn points(sum: f64) -> String {
+    let text = rounded(sum.abs()).to_string();
+    let part = text.find('.').map_or("", |at| &text[at..]);
+    let sign = if rounded(sum) < 0. { "-" } else { "" };
+    format!("{sign}{}{part}", thousands(rounded(sum.abs()) as u64))
 }
 
 /// Such as "8 work items", or "3 of 8" while a filter hides some.
@@ -105,7 +113,7 @@ impl BoardArea {
             };
             let short = match field.starts_with("time") {
                 true => amount(sum, field),
-                false => rounded(sum).to_string(),
+                false => points(sum),
             };
             div()
                 .min_w_5()
@@ -297,7 +305,7 @@ impl BoardArea {
         Some(h_flex().px_4().child(button).into_any_element())
     }
 
-    fn line(&self, at: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn line(&self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let line = self
             .open
             .as_ref()
@@ -313,7 +321,16 @@ impl BoardArea {
             }
             Line::New(list) => self.new_line(list, cx),
         });
-        div().size_full().children(line).into_any_element()
+        let next = self.open.as_ref().and_then(|it| it.backlog.next.as_ref());
+        let next = next.filter(|next| next.line == at);
+        if next.is_some() {
+            self.go_on_from(window, cx);
+        }
+        div()
+            .size_full()
+            .when_some(next, |line, next| line.track_focus(&next.handle))
+            .children(line)
+            .into_any_element()
     }
 
     /// Everything below the filters.
@@ -325,6 +342,9 @@ impl BoardArea {
             "backlog-lines",
             shown.sizes.clone(),
             |this, range, window, cx| {
+                if let Some(open) = &this.open {
+                    open.backlog.drawn.set((range.start, range.end));
+                }
                 let lines = range.map(|at| this.line(at, window, cx));
                 lines.collect::<Vec<_>>()
             },

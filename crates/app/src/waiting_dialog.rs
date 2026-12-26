@@ -46,6 +46,7 @@ use jirst_core::{
 use serde_json::Value;
 
 use crate::{
+    create::Send,
     shell::Shell,
     theme::ActiveRoles,
     ui::{clamped, problem, section},
@@ -67,6 +68,9 @@ const LOOK_EVERY: Duration = Duration::from_millis(300);
 
 /// Marks the message about a change that failed after its dialog was closed.
 struct FailedNote;
+
+/// Marks the message about a dialog that made way for a work item.
+struct SetAside;
 
 /// What Jira didn't do.
 struct Failed {
@@ -130,6 +134,8 @@ pub struct WaitingDialog {
     content: Content,
     press: Press,
     is_changed: Option<IsChanged>,
+    /// It is about what is on the screen now, so it can't come back later.
+    pub is_of_now: bool,
     fill: Option<Fill>,
     check: Option<Check>,
     /// The fields that `check` had a problem with. Each of them can solve it.
@@ -186,6 +192,7 @@ impl WaitingDialog {
             content: Rc::new(content),
             press: Rc::new(press),
             is_changed: None,
+            is_of_now: false,
             fill: None,
             check: None,
             checked: &[],
@@ -325,6 +332,8 @@ impl WaitingDialog {
         });
         let first = this.update(cx, |this, _| {
             this.id = Some(id);
+            // It can come back after it made way for a work item.
+            this.is_closed = false;
             this.fields.first().map(|(_, focus)| focus.clone())
         });
         if let Some(first) = first {
@@ -445,7 +454,15 @@ impl WaitingDialog {
                 if let Some(had) = had.filter(|_| answer.is_ok()) {
                     had(cx);
                 }
-                let this = this.upgrade().filter(|this| !this.read(cx).is_closed);
+                let this = this.upgrade();
+                if let Some(this) = &this {
+                    // Who opened it can keep it, and waits for this.
+                    this.update(cx, |this, cx| {
+                        this.is_busy = false;
+                        cx.notify();
+                    });
+                }
+                let this = this.filter(|this| !this.read(cx).is_closed);
                 let Some(this) = this else {
                     let message = match &answer {
                         // It has only begun, and a line above the board says how it goes.
@@ -507,6 +524,44 @@ impl WaitingDialog {
         if let Some(id) = self.id.take() {
             window.close_dialog_by_id(id, cx);
         }
+    }
+
+    /// Makes way for a work item that someone has to look at first. What they filled in stays, and
+    /// a message brings it back.
+    fn set_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_changed = self.is_changed.clone().is_some_and(|it| it(cx));
+        self.close(window, cx);
+        if !is_changed || self.is_of_now {
+            return;
+        }
+        let this = cx.entity();
+        let note = Notification::info("What you filled in is still here.")
+            .title(self.title.clone())
+            .id1::<SetAside>(("set-aside", this.entity_id()))
+            .autohide(false)
+            // Its cross would throw away what they filled in without a word.
+            .closable(false)
+            .content(move |_, _, cx| {
+                let this = this.clone();
+                let back = Button::new("go-on")
+                    .small()
+                    .label("Continue")
+                    .on_click(cx.listener(move |note, _, window, cx| {
+                        note.dismiss(window, cx);
+                        let this = this.clone();
+                        window.defer(cx, move |window, cx| {
+                            WaitingDialog::open(&this, window, cx);
+                        });
+                    }));
+                let discard = Button::new("discard-aside")
+                    .ghost()
+                    .small()
+                    .label("Discard")
+                    .on_click(cx.listener(|note, _, window, cx| note.dismiss(window, cx)));
+                let line = h_flex().pt_2().gap_2().child(back).child(discard);
+                line.into_any_element()
+            });
+        window.push_notification(note, cx);
     }
 
     /// Shows why this change didn't happen.
@@ -755,7 +810,7 @@ impl WaitingDialog {
                         ),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.close(window, cx);
+                    this.set_aside(window, cx);
                     let _ = this.shell.update(cx, |shell, cx| {
                         shell.open_edited(id, &key, window, cx);
                         shell.panel.read(cx).focus.clone().focus(window, cx);
@@ -992,6 +1047,9 @@ impl Render for WaitingDialog {
         v_flex()
             .id("waiting-dialog")
             .track_focus(&self.focus)
+            // Enter is a new line in a long text.
+            .key_context("WaitingDialog")
+            .on_action(cx.listener(|this, _: &Send, window, cx| this.press(window, cx)))
             .gap_4()
             .child(content)
             .children(stopped)

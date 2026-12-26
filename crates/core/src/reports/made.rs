@@ -349,6 +349,7 @@ impl Made {
                 id: "3".into(),
                 kind: BoardKind::Kanban,
                 filter: None,
+                filter_id: None,
                 sub_filter: None,
                 columns: vec![
                     column("To Do", &[TODO]),

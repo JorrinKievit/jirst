@@ -43,13 +43,13 @@ use crate::{
 };
 
 /// A list with a search, that closes after a choice.
-struct Choosing {
-    list: Entity<ListState<Picks>>,
+pub(crate) struct Choosing {
+    pub(crate) list: Entity<ListState<Picks>>,
     _listening: Subscription,
 }
 
 impl Choosing {
-    fn new<V: 'static>(
+    pub(crate) fn new<V: 'static>(
         known: Vec<Pick>,
         headings: &'static [&'static str],
         chosen: &str,

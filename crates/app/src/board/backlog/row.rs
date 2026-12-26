@@ -38,6 +38,11 @@ use crate::{
 
 /// From these widths a row has room for more than its summary, status and assignee.
 const MIDDLE: f32 = 560.;
+const FOR_EPIC: f32 = 700.;
+/// Beside the epics, where the one of each row says the most.
+const FOR_EPIC_BESIDE: f32 = 640.;
+/// With less than this only the summary, a short status and the assignee stay.
+const TIGHT: f32 = 500.;
 const WIDE: f32 = 800.;
 
 /// The room beside the rows.
@@ -221,6 +226,7 @@ impl BoardArea {
         let width = f32::from(open.backlog.scroll.bounds().size.width);
         // Before the first frame nobody knows it, and a wide one is most likely.
         let (is_middle, is_wide) = (width == 0. || width >= MIDDLE, width == 0. || width >= WIDE);
+        let is_tight = width > 0. && width < TIGHT;
         let roles = cx.roles();
         let is_current = open.selection.last() == Some(id);
         let is_selected = open.selection.has(id);
@@ -326,8 +332,11 @@ impl BoardArea {
                 cells.push(cell.child(name("version", versions)).into_any_element());
             }
         }
+        let is_beside = width >= FOR_EPIC_BESIDE && view.panel == Some(SidePanel::Epics);
+        let has_room = width == 0. || width >= FOR_EPIC;
+        let most = px(if has_room { 140. } else { 80. });
         // The one above a sub-task is the row above it.
-        if shows(RowField::Epic) && subtask.is_none() && is_middle {
+        if shows(RowField::Epic) && subtask.is_none() && (has_room || is_beside) {
             let parent = facts.first("parent");
             let title = parent.map(|parent| {
                 let known = parent.id.parse().ok().and_then(|id| index.item(id));
@@ -344,10 +353,10 @@ impl BoardArea {
                 Some(title) if epic.is_some() => {
                     let colour = epic.and_then(|epic| colour_of(epic, names));
                     let lozenge = EpicLozenge::new(title, colour);
-                    h_flex().max_w(px(140.)).child(lozenge).into_any_element()
+                    h_flex().max_w(most).child(lozenge).into_any_element()
                 }
                 Some(title) => div()
-                    .max_w(px(140.))
+                    .max_w(most)
                     .truncate()
                     .text_xs()
                     .text_color(roles.note)
@@ -360,7 +369,8 @@ impl BoardArea {
             };
             let cell = self.cell(id, "parent".into(), label, is_current, content, cx);
             let is_empty = parent.is_none() && !has_ring;
-            let cell = div().min_w_0().child(cell).when(is_empty, |it| {
+            // Squeezed, a button cuts its text off in the middle of a letter.
+            let cell = div().flex_shrink_0().child(cell).when(is_empty, |it| {
                 it.invisible().group_hover("row", |it| it.visible())
             });
             cells.push(cell.into_any_element());
@@ -396,9 +406,11 @@ impl BoardArea {
                 .unwrap_or(&status.name)
                 .to_string();
             let label = format!("Status: {title}");
-            let content = div().max_w(px(140.)).child(Lozenge::new(title, category));
+            let most = px(if is_tight { 70. } else { 140. });
+            let content = div().max_w(most).child(Lozenge::new(title, category));
             let content = content.into_any_element();
-            cells.push(self.cell(id, "status".into(), label, is_current, content, cx));
+            let cell = self.cell(id, "status".into(), label, is_current, content, cx);
+            cells.push(div().flex_shrink_0().child(cell).into_any_element());
         }
         if let Some(priority) = facts
             .first("priority")
@@ -418,7 +430,7 @@ impl BoardArea {
         if let Some(field) = page
             .estimate
             .as_deref()
-            .filter(|_| shows(RowField::Estimate))
+            .filter(|_| shows(RowField::Estimate) && !is_tight)
         {
             // The same for every row, so the values left of it are below each other.
             let width = if field.starts_with("time") { 64. } else { 36. };
@@ -532,13 +544,13 @@ impl BoardArea {
             .when(shows(RowField::WorkType), |row| {
                 row.child(kind.icon(cx).size_4().flex_shrink_0())
             })
-            .when(shows(RowField::Key), |row| {
+            .when(shows(RowField::Key) && !is_tight, |row| {
                 row.child(div().id("key").flex_shrink_0().child(link))
             })
             .child(
                 h_flex()
                     .flex_1()
-                    .min_w(px(80.))
+                    .min_w(px(if is_tight { 40. } else { 80. }))
                     .gap_1()
                     .text_sm()
                     .child(div().min_w_0().child(name("summary", summary)))

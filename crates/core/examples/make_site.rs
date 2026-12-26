@@ -1,5 +1,5 @@
 //! Fills a folder with a made-up local copy, to measure Jirst with a lot of work items:
-//! 10,000 work items with their history, 40 spaces and 200 boards. Boards 1 and 2 find all of them,
+//! 10,000 work items with their history, 40 spaces, 200 boards and 2,000 filters. Boards 1 and 2 find all of them,
 //! and the others those of one space. Board 1 has 20 closed sprints and an active one. Open it with
 //! the same `JIRST_DIR`.
 //!
@@ -37,6 +37,7 @@ use serde_json::{Value, json};
 const SPACES: u64 = 40;
 const BOARDS: u64 = 200;
 const WORK_ITEMS: u64 = 10_000;
+const FILTERS: u64 = 2_000;
 const LINKS: u64 = 300;
 const VERSIONS: u64 = 4;
 
@@ -534,6 +535,7 @@ fn board_settings(id: u64, now: DateTime<Utc>) -> BoardSettings {
             1 | 2 => "ORDER BY Rank ASC".into(),
             _ => format!("project = S{} ORDER BY Rank ASC", id % (SPACES - 1) + 1),
         }),
+        filter_id: None,
         sub_filter: None,
         columns: columns.collect(),
         limits: LimitCounts::All,
@@ -780,7 +782,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             RefKind::Version,
             (1..=VERSIONS).map(|id| version(id, now)).collect(),
         ),
-        (RefKind::Filter, vec![everything]),
+        (
+            RefKind::Filter,
+            std::iter::once(everything)
+                .chain((2..=FILTERS).map(|id| {
+                    json!({"id": id.to_string(), "name": format!("Filter {id}"),
+                        "jql": format!("project = S{} ORDER BY Rank ASC", id % SPACES + 1)})
+                }))
+                .collect(),
+        ),
         (
             RefKind::LinkType,
             vec![

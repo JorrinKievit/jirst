@@ -572,6 +572,32 @@ pub fn section(text: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
         .child(text.into())
 }
 
+/// Keeps the row that Tab goes to in the rows that a virtual list draws, also after the wheel. Give
+/// it what the list asks for. `count` is how many rows there are.
+pub fn stay_in_view(cursor: &mut usize, drawn: &std::ops::Range<usize>, count: usize) {
+    // To measure, the list asks for only the first row.
+    let is_measuring = drawn.len() == 1 && count > 1;
+    if !is_measuring && !drawn.contains(cursor) {
+        // The first one can be cut off.
+        *cursor = (drawn.start + 1).min(drawn.end.saturating_sub(1));
+    }
+}
+
+/// With `JIRST_TIMING=1`, prints how long it takes from now until this is drawn.
+pub fn time_until_drawn(what: &'static str, window: &Window) {
+    if std::env::var_os("JIRST_TIMING").is_none() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    // The first of these runs before the frame with the change in it, and the second after it.
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |_, _| {
+            let time = started.elapsed().as_secs_f32() * 1000.;
+            println!("{what} drawn after {time:.1} ms");
+        });
+    });
+}
+
 /// Something about what is above it that isn't as in Jira, on one line.
 pub struct Note {
     pub text: SharedString,

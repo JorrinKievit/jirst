@@ -38,7 +38,7 @@ use crate::{
     shell::{LocalCopy, Shell, thousands},
     shortcuts::LIST,
     theme::ActiveRoles,
-    ui::{name, search_icon},
+    ui::{name, search_icon, stay_in_view},
 };
 
 const ROW: Pixels = px(40.);
@@ -534,9 +534,14 @@ impl Render for FiltersPage {
                     .text_color(cx.roles().text_muted)
                     .child(count),
             )
-            .child(div().flex_1())
-            .child(self.create_board(is_offline, cx))
-            .child(self.create(cx));
+            .child(
+                // They stay together at the right when there is no room next to the search field.
+                h_flex()
+                    .ml_auto()
+                    .gap_3()
+                    .child(self.create_board(is_offline, cx))
+                    .child(self.create(cx)),
+            );
         let body = match self.shown.is_empty() {
             true => self.nothing(cx),
             false => {
@@ -548,6 +553,7 @@ impl Render for FiltersPage {
                     |this, range: Range<usize>, _, cx| {
                         let shell = this.shell.upgrade();
                         let is_offline = shell.is_some_and(|it| it.read(cx).is_offline());
+                        stay_in_view(&mut this.cursor, &range, this.shown.len());
                         let rows = this.shown.get(range.clone()).unwrap_or_default().to_vec();
                         let rows = range.zip(&rows);
                         rows.map(|(at, it)| this.row(at, it, is_offline, cx))

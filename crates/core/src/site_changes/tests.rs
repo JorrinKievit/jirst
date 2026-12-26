@@ -1797,6 +1797,7 @@ fn boards_know_a_change_at_once() {
         id: id.into(),
         kind: crate::board::BoardKind::Scrum,
         filter: None,
+        filter_id: None,
         sub_filter: None,
         columns: vec![column.clone()],
         limits: crate::board::LimitCounts::None,

@@ -14,10 +14,10 @@ mod settings;
 mod tests;
 mod versions;
 
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{
-    Context, Pixels, Size, Window, component::VirtualListScrollHandle, point, px, size,
+    Context, FocusHandle, Pixels, Size, Window, component::VirtualListScrollHandle, point, px, size,
 };
 use jirst_core::{
     backlog::{self, BacklogPage, Dropped, List, ListKind, Spot},
@@ -26,7 +26,10 @@ use jirst_core::{
 };
 
 use super::{BoardArea, BoardEvent, End, Note, Nothing, Open, Step, create};
-use crate::shell::thousands;
+use crate::{
+    shell::thousands,
+    shortcuts::{BackInBacklog, TabInBacklog},
+};
 pub use boundary::Boundary;
 pub use drag::Hand;
 pub(super) use groups::Groups;
@@ -92,6 +95,16 @@ pub(super) struct Shown {
     tops: Vec<f32>,
     sizes: Rc<Vec<Size<Pixels>>>,
     pub scroll: VirtualListScrollHandle,
+    /// The first line that is drawn, and the one after the last.
+    drawn: Cell<(usize, usize)>,
+    /// Tab goes on from this line once it is drawn, into it or back to the one above it.
+    next: Option<Next>,
+}
+
+struct Next {
+    line: usize,
+    handle: FocusHandle,
+    is_back: bool,
 }
 
 impl Shown {
@@ -103,6 +116,8 @@ impl Shown {
             tops: vec![0.],
             sizes: Rc::default(),
             scroll: VirtualListScrollHandle::new(),
+            drawn: Cell::default(),
+            next: None,
         }
     }
 
@@ -475,6 +490,99 @@ impl BoardArea {
         let Some(at) = shown.line_of(id) else { return };
         shown.reveal(at);
         cx.notify();
+    }
+
+    /// Tab, which finds only what is drawn. When that ends, it goes on with the next line that
+    /// has buttons.
+    pub(super) fn tab_in_backlog(
+        &mut self,
+        _: &TabInBacklog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The window moves the focus.
+        cx.propagate();
+        if !self.focus.contains_focused(window, cx) {
+            return;
+        }
+        let area = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let _ = area.update(cx, |area, cx| {
+                if !area.focus.contains_focused(window, cx) {
+                    area.go_past(false, window, cx);
+                }
+            });
+        });
+    }
+
+    /// The same with Shift, for the lines above.
+    pub(super) fn back_in_backlog(
+        &mut self,
+        _: &BackInBacklog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.propagate();
+        // Not the ring around everything, or the panel with epics.
+        let is_in_lines = |area: &Self, window: &Window, cx: &Context<Self>| {
+            area.focus.contains_focused(window, cx)
+                && !area.focus.is_focused(window)
+                && !area.is_in_groups(window, cx)
+        };
+        if !is_in_lines(self, window, cx) {
+            return;
+        }
+        let area = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let _ = area.update(cx, |area, cx| {
+                if !is_in_lines(area, window, cx) {
+                    area.go_past(true, window, cx);
+                }
+            });
+        });
+    }
+
+    /// Goes on with the nearest line with buttons that isn't drawn yet.
+    fn go_past(&mut self, is_back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let can_create = !self.creating.spaces.is_empty();
+        let Some(open) = &mut self.open else { return };
+        let shown = &mut open.backlog;
+        let has_buttons = |at: &usize| match shown.lines.get(*at) {
+            Some(Line::Head(_)) => true,
+            Some(Line::New(_)) => can_create,
+            _ => false,
+        };
+        let (first, end) = shown.drawn.get();
+        let next = match is_back {
+            true => (0..first).rev().find(has_buttons),
+            false => (end..shown.lines.len()).find(has_buttons),
+        };
+        let Some(next) = next else { return };
+        shown.reveal(next);
+        let handle = cx.focus_handle();
+        handle.focus(window, cx);
+        shown.next = Some(Next {
+            // From the line below it, Shift+Tab finds its last button.
+            line: next + usize::from(is_back),
+            handle,
+            is_back,
+        });
+        cx.notify();
+    }
+
+    /// The line that Tab waits for is drawn.
+    fn go_on_from(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let area = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let _ = area.update(cx, |area, cx| {
+                let next = area.open.as_mut().and_then(|open| open.backlog.next.take());
+                match next.filter(|next| next.handle.is_focused(window)) {
+                    Some(next) if next.is_back => window.focus_prev(cx),
+                    Some(_) => window.focus_next(cx),
+                    None => {}
+                }
+            });
+        });
     }
 
     /// Moves work items to a list, as a drop there would.

@@ -54,12 +54,12 @@ use gpui_kit::{
 };
 use jirst_core::{
     ask::Questions,
-    backlog::Dropped,
+    backlog::{Dropped, SidePanel},
     board::{self, Answers, Board, BoardSettings, BoardView, Filters, HideDone, Note, Swimlanes},
     edits::{self, Change, Person, Transition},
     facts::{Fact, Index, Named},
     jql::Names,
-    query::JqlWords,
+    query::{JqlWords, basic::Test},
     rank,
     releases::{self, Finished},
     session::{self, Secrets, Session},
@@ -110,6 +110,8 @@ pub enum BoardEvent {
     Extended,
     /// What sync has to keep fresh from now on.
     Watch(Option<OpenBoard>),
+    /// Someone wants the backlog of this board.
+    Backlog,
     /// The work items on the board, in its order. Sync keeps their moves.
     Cards(Vec<u64>),
     /// Someone wants to do something with this work item.
@@ -197,6 +199,9 @@ enum Action {
     ShowEpics,
     ShowFinished,
     ClearFilters,
+    GoToBacklog,
+    /// The panel with epics or versions.
+    HideSide,
 }
 
 /// Something about the board that isn't as in Jira, on one line.
@@ -1214,16 +1219,30 @@ impl BoardArea {
             }
             // Someone can filter on an epic that Jira doesn't have yet.
             let (old, new) = (Some(was.to_string()), Some(id.to_string()));
-            let before = open.standup.as_mut().map(|it| &mut it.before.parents);
-            let parents = [&mut open.view.filters.parents].into_iter().chain(before);
-            let mut parents = parents.flatten().filter(|it| **it == old).peekable();
-            if parents.peek().is_some() {
-                parents.for_each(|it| it.clone_from(&new));
-                if let Some(store) = self.copy.store.borrow_mut().as_mut()
-                    && let Err(error) = store.set_board_view(&open.id, &open.lasting_view())
-                {
-                    self.unreadable = Some(error.to_string());
+            let before = open.standup.as_mut().map(|it| &mut it.before);
+            let mut has_it = false;
+            for filters in [&mut open.view.filters].into_iter().chain(before) {
+                for parent in filters.parents.iter_mut().filter(|it| **it == old) {
+                    parent.clone_from(&new);
+                    has_it = true;
                 }
+                // Such as "Parent is not".
+                for filter in &mut filters.more {
+                    let (Test::Any(all) | Test::NoneOf(all)) = &mut filter.test else {
+                        continue;
+                    };
+                    let ids = all.iter_mut().flatten().flat_map(|it| &mut it.ids);
+                    for it in ids.filter(|it| Some(&**it) == old.as_ref()) {
+                        *it = id.to_string();
+                        has_it = true;
+                    }
+                }
+            }
+            if has_it
+                && let Some(store) = self.copy.store.borrow_mut().as_mut()
+                && let Err(error) = store.set_board_view(&open.id, &open.lasting_view())
+            {
+                self.unreadable = Some(error.to_string());
             }
         }
         self.groups.is_real(was, id);
@@ -1524,10 +1543,12 @@ impl BoardArea {
                 }
             }
             Action::ShowEpics => self.change_view(|view| view.epics = Some(true), cx),
+            Action::HideSide => self.change_view(|view| view.backlog.panel = None, cx),
             Action::ShowFinished => {
                 self.change_view(|view| view.hide_done_after = HideDone::Never, cx)
             }
             Action::ClearFilters => self.change_view(|view| view.filters = Filters::default(), cx),
+            Action::GoToBacklog => cx.emit(BoardEvent::Backlog),
         }
         cx.notify();
     }
@@ -1616,7 +1637,7 @@ impl BoardArea {
         }
         if settings.kind.has_sprints() && settings.active_sprints().next().is_none() {
             let text = "Cards show up here when someone starts a sprint.";
-            return nothing("No active sprint", text, &[]);
+            return nothing("No active sprint", text, &[Action::GoToBacklog]);
         }
         let text = "Work items that match the filter of this board show up here by themselves.";
         nothing("No work items on this board", text, &[])
@@ -1648,6 +1669,15 @@ impl BoardArea {
         let Some(notes) = self.notes_here() else {
             return lines;
         };
+        if self.is_side_waiting() {
+            let what = match self.side() {
+                Some(SidePanel::Versions) => "versions",
+                _ => "epics",
+            };
+            let text =
+                format!("No room for the {what}. Close another panel or make the window wider.");
+            add(text, "", false, Some(Action::HideSide));
+        }
         if self.is_copying {
             let text = "Still copying work items. Some cards may be missing.";
             add(text.into(), "", false, None);
@@ -1753,6 +1783,11 @@ impl BoardArea {
             Action::ShowEpics => ("show-epics", "Show them", "Show epics"),
             Action::ShowFinished => ("show-finished", "Show", "Show finished work items"),
             Action::ClearFilters => ("clear-filters", "Clear filters", "Clear filters"),
+            Action::GoToBacklog => ("go-to-backlog", "Go to backlog", "Go to backlog"),
+            Action::HideSide => match self.side() {
+                Some(SidePanel::Versions) => ("hide-side", "Hide versions", "Hide versions"),
+                _ => ("hide-side", "Hide epics", "Hide epics"),
+            },
         };
         let act = cx.listener(move |this, _, window: &mut Window, cx| {
             this.act(action, cx);
@@ -2164,13 +2199,7 @@ impl Render for BoardArea {
         };
         // Around everything, until a card is selected.
         let ring = (self.has_ring && has_cards && !self.shows_selected()).then(|| {
-            let ring = div()
-                .absolute()
-                .inset_0()
-                .mx_2()
-                .mt_neg_1()
-                .mb_1()
-                .border_2();
+            let ring = div().absolute().inset_0().mx_2().mt_neg_1().border_2();
             ring.rounded(cx.theme().radius_lg)
                 .border_color(cx.roles().accent_text)
         });
@@ -2213,6 +2242,10 @@ impl Render for BoardArea {
         };
         v_flex()
             .size_full()
+            .when(is_backlog, |area| {
+                area.on_action(cx.listener(Self::tab_in_backlog))
+                    .on_action(cx.listener(Self::back_in_backlog))
+            })
             // Otherwise the header above it gives this room.
             .when(self.is_full, |area| area.pt_2())
             .children((!is_backlog).then(|| self.active_sprints(cx)).flatten())

@@ -451,8 +451,7 @@ impl Shell {
         };
         let shell = cx.weak_entity();
         let dialog = cx.new(|cx| {
-            let dialog =
-                WaitingDialog::new(shell, "Create board", "Create board", content, press, cx);
+            let dialog = WaitingDialog::new(shell, "Create board", "Create", content, press, cx);
             let all = [&fields.name, &fields.spaces, &fields.filter, &fields.place];
             let dialog = all
                 .into_iter()

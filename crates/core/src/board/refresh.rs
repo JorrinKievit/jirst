@@ -414,6 +414,7 @@ impl Syncer {
             id: id.into(),
             kind,
             filter,
+            filter_id: json["filter"]["id"].as_str().map(String::from),
             sub_filter: text(&json["subQuery"]["query"]),
             columns,
             limits: match json["columnConfig"]["constraintType"].as_str() {

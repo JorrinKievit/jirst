@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     ask::FieldKind,
-    backlog::{ListKind, Spot},
+    backlog::{ListKind, SidePanel, Spot},
     board::{Backlog, BoardKind, BoardSettings, Sprint},
     edits::{StatusRef, Transition},
     model::{RefKind, Reference, WorkItem},
@@ -151,7 +151,10 @@ fn row(app: &mut TestApp, id: u64) -> Bounds<Pixels> {
 }
 
 fn pick(app: &mut TestApp, id: u64) {
-    let at = row(app, id).center();
+    // At the summary, because the buttons in a row don't drag it.
+    let pencil = format!("edit-summary-{id}");
+    let pencil = app.window(|window, _| window.find(SharedString::from(pencil)).bounds());
+    let at = point(pencil.left() - px(12.), row(app, id).center().y);
     app.window(|window, cx| {
         window.pointer_move(at, None, cx);
         window.pointer_down(at, MouseButton::Left, cx);
@@ -639,6 +642,79 @@ fn empty(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn tab_goes_past_what_is_in_view(cx: &mut TestAppContext) {
+    let items = (10..200).map(|id| item(id, TO_DO, json!({SPRINT: within(5)})));
+    let mut app = open_with(cx, scrum(), items.collect());
+    assert!(!is_on_screen(&mut app, ("fold", 2_usize)));
+    let mut steps = 0;
+    let is_last = |app: &mut TestApp| {
+        app.window(|window, _| {
+            let last = window.try_find(("fold", 2_usize));
+            last.is_some_and(|it| it.focused() == Some(true))
+        })
+    };
+    while !is_last(&mut app) {
+        press(&mut app, "tab");
+        app.settle();
+        steps += 1;
+        assert!(steps < 80, "Tab never gets to the backlog");
+    }
+    // And back to the name of the sprint, which is out of view by now.
+    let is_first = |app: &mut TestApp| {
+        app.window(|window, _| {
+            let first = window.try_find(("fold", 0_usize));
+            first.is_some_and(|it| it.focused() == Some(true))
+        })
+    };
+    assert!(!is_first(&mut app));
+    let mut steps = 0;
+    while !is_first(&mut app) {
+        press(&mut app, "shift-tab");
+        app.settle();
+        steps += 1;
+        assert!(steps < 10, "Shift+Tab doesn't go back to the sprint");
+    }
+}
+
+/// Nothing of a row is cut off, however long its status and parent are.
+#[gpui_kit::test]
+fn rows_fit(cx: &mut TestAppContext) {
+    let long = "Something with quite a long name that never fits";
+    let epic = item(
+        9,
+        TO_DO,
+        json!({"summary": long, "issuetype": {"id": "10", "name": "Epic"}}),
+    );
+    let of_epic = json!({SPRINT: within(5), POINTS: 1000, "summary": long, "parent": {"id": "9", "key": "AB-9"}});
+    let mut app = open_with(cx, scrum(), vec![epic, item(1, DONE, of_epic)]);
+    store(&mut app, |store| {
+        let mut all = store.references(RefKind::Status).unwrap();
+        assert!(!all.is_empty());
+        all.iter_mut().for_each(|it| it.name = long.into());
+        store.replace_references(RefKind::Status, &all).unwrap();
+    });
+    let window = app.handle;
+    for panel in [None, Some(SidePanel::Epics)] {
+        change_view(&mut app, |view| view.backlog.panel = panel);
+        for width in (580..1500).step_by(40) {
+            let size = gpui_kit::size(px(width as f32), px(800.));
+            app.cx.simulate_window_resize(window, size);
+            app.settle();
+            app.window(|_, _| {});
+            app.settle();
+            let (row, more) = app.window(|window, _| {
+                let row = window.find(("row", 1_usize)).bounds();
+                (row, window.find(("row-menu", 1_usize)).bounds())
+            });
+            assert!(
+                more.right() <= row.right(),
+                "{panel:?} {width}: {more:?} in {row:?}"
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn news_keeps_the_place(cx: &mut TestAppContext) {
     let items = (10..200).map(|id| item(id, TO_DO, json!({})));
     let mut app = open_with(cx, scrum(), items.collect());
@@ -843,6 +919,7 @@ fn sums_of_nothing(_: &mut TestAppContext) {
     let nothing: f64 = std::iter::empty::<f64>().sum();
     assert_eq!(list::amount(nothing, POINTS), "0 points");
     assert_eq!(list::amount(0.1 + 0.2, POINTS), "0.3 points");
+    assert_eq!(list::amount(1149.5, POINTS), "1,149.5 points");
 }
 
 #[gpui_kit::test]

@@ -74,6 +74,7 @@ pub(crate) fn settings(id: &str) -> BoardSettings {
         id: id.into(),
         kind: BoardKind::Kanban,
         filter: Some("ORDER BY Rank".into()),
+        filter_id: None,
         sub_filter: None,
         columns: vec![
             column("To do", TO_DO),
@@ -519,6 +520,15 @@ fn during_the_first_copy(cx: &mut TestAppContext) {
     news(&mut app, changed(&[1]));
     app.sync_says(SyncEvent::Progress { done: 1, total: 9 });
     assert_eq!(nothing(&mut app).unwrap().0, "Still copying work items");
+}
+
+#[gpui_kit::test]
+fn a_board_without_a_sprint_leads_to_the_backlog(cx: &mut TestAppContext) {
+    let mut scrum = settings("10");
+    scrum.kind = BoardKind::Scrum;
+    let mut app = start(cx, scrum, vec![]);
+    app.click("go-to-backlog");
+    assert!(app.window(|window, _| window.try_find("backlog").is_some()));
 }
 
 #[gpui_kit::test]
