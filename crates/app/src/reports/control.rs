@@ -1,9 +1,13 @@
 //! Control chart: how long each work item was in the chosen columns, with the rolling average.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use gpui_kit::{
-    AnyElement, App, Entity, Role, SharedString, WeakEntity, base::TestSupportExt,
-    component::h_flex, div, prelude::*,
+    AnyElement, App, Entity, Role, SharedString, WeakEntity,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{button::Button, h_flex},
+    div,
+    prelude::*,
 };
 use jirst_core::reports::{About, Days, Missing, Window as Time, control};
 use serde::{Deserialize, Serialize};
@@ -32,6 +36,8 @@ pub struct ControlChart;
 #[serde(default)]
 pub struct Options {
     pub time: Time,
+    /// What that was before someone zoomed in.
+    pub before: Option<Time>,
     pub refine: Refine,
     pub counts_days_off: bool,
 }
@@ -123,6 +129,7 @@ pub fn row(item: u64, at: DateTime<Utc>, days: f64, known: &Known) -> Row {
         ..Cell::text(write_days(days))
     });
     Row {
+        is_sum: false,
         cells,
         opens: Opens::Items(vec![item]),
         at: Some(seconds(at)),
@@ -138,6 +145,7 @@ pub fn columns(at: &'static str) -> Vec<Column> {
 
 impl ReportView for ControlChart {
     const REPORT: Report = Report::Control;
+    const CAN_ZOOM: bool = true;
     type Options = Options;
     type Numbers = Numbers;
 
@@ -166,6 +174,12 @@ impl ReportView for ControlChart {
         }
     }
 
+    fn zoom(options: &mut Options, (from, to): (NaiveDate, NaiveDate)) {
+        // Further in goes back to the start too.
+        options.before.get_or_insert(options.time);
+        options.time = Time::Own(from, to);
+    }
+
     fn missing(numbers: &Numbers) -> Missing {
         numbers.control.missing
     }
@@ -188,8 +202,25 @@ impl ReportView for ControlChart {
         known: &Known,
         frame: &WeakEntity<Frame<Self>>,
     ) -> Vec<AnyElement> {
-        let set = |options: &mut Options, time| options.time = time;
+        let set = |options: &mut Options, time| (options.time, options.before) = (time, None);
         let mut all = refine::times(options.time, known, set, frame);
+        if options.before.is_some() {
+            let frame = frame.clone();
+            let out = Button::new("zoom-out")
+                .icon(IconName::ZoomOut)
+                .label("Zoom out");
+            // First, so the other choices stay in their place.
+            let out = out.on_click(move |_, window, cx| {
+                let _ = frame.update(cx, |frame, cx| {
+                    let out = |options: &mut Options| {
+                        options.time = options.before.take().unwrap_or(options.time);
+                    };
+                    frame.change(out, cx);
+                    frame.focus_chart(window, cx);
+                });
+            });
+            all.insert(0, out.into_any_element());
+        }
         all.push(refine::control(
             &options.refine,
             known,

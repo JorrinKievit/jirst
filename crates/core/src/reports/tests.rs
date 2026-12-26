@@ -44,8 +44,21 @@ fn site(items: &[Value]) -> (Index, Names, Store, tempfile::TempDir) {
         name: name.into(),
         json: json!({"id": id, "name": name, "clauseNames": [name]}),
     };
+    let typed = |id: &str, name: &str, kind: &str, english: &str| {
+        let mut field = field(id, name);
+        field.json["schema"] = json!({"type": "number", "custom": format!("com.x:{kind}")});
+        field.json["untranslatedName"] = json!(english);
+        field
+    };
     let fields = [
-        field("customfield_1", "Points"),
+        typed("customfield_1", "Points", "float", "Story Points"),
+        typed(
+            "customfield_2",
+            "Team points",
+            "jsw-story-points",
+            "Story point estimate",
+        ),
+        typed("customfield_3", "Number", "float", "Number"),
         field("timeoriginalestimate", "Original estimate"),
         field("timeestimate", "Time left"),
         field("labels", "labels"),
@@ -87,7 +100,16 @@ fn the_boards_own_measure_first() {
     let all = look(std::slice::from_ref(&timed), Some("customfield_1"));
     assert_eq!(all, [points, items.clone(), original.clone(), left.clone()]);
     let all = look(&[timed], Some("timeoriginalestimate"));
-    assert_eq!(all, [original, items, left]);
+    assert_eq!(all, [original.clone(), items.clone(), left.clone()]);
+    // The board estimates in time, and someone also fills in story points.
+    let both = json!({"timeoriginalestimate": 60, "customfield_1": 3, "customfield_2": 5});
+    let team = (
+        Measure::Number("customfield_2".into()),
+        "Team points".into(),
+    );
+    let all = look(&[both], Some("timeoriginalestimate"));
+    let points = (Measure::Number("customfield_1".into()), "Points".into());
+    assert_eq!(all, [original, items, team, points]);
 }
 
 #[test]

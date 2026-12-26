@@ -10,12 +10,17 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Opens, Report,
-    frame::{Chart, Frame, ReportView, Row, Section, item_cells, item_columns, nothing_here},
+    frame::{
+        Chart, Frame, ReportView, Row, Section, Title, item_cells, item_columns, nothing_here,
+    },
     known::{Known, MOST, Scope},
     over_time::{missing, scope, source_field, subject},
     pie::{field_of, field_picker, title_of},
 };
-use crate::{charts::ChartState, shell::thousands};
+use crate::{
+    charts::{ChartState, share},
+    shell::thousands,
+};
 
 pub struct GroupBy;
 
@@ -32,7 +37,8 @@ pub struct Numbers {
     missing: Missing,
     subject: Option<String>,
     field: String,
-    groups: Vec<Slice>,
+    /// Each with how many are to do, in progress and done.
+    groups: Vec<(Slice, [usize; 3])>,
     /// How many didn't fit.
     left_out: usize,
 }
@@ -51,10 +57,24 @@ impl ReportView for GroupBy {
     fn compute(options: &Options, known: &Known, now: DateTime<Utc>) -> Numbers {
         let field = field_of(&options.field, known);
         let shown = &known.items[..known.items.len().min(MOST)];
+        let counted = |group: Slice| {
+            let mut counts = [0; 3];
+            for item in group.items.iter().filter_map(|id| known.index.item(*id)) {
+                let status = item.first("status").map(|it| &*it.id);
+                let category = status.and_then(|id| known.names.status_category(id));
+                counts[match category {
+                    Some("done") => 2,
+                    Some("indeterminate") => 1,
+                    _ => 0,
+                }] += 1;
+            }
+            (group, counts)
+        };
+        let groups = by_field(shown, &field, &known.about(now).lookup());
         Numbers {
             missing: missing(known, now, false),
             subject: subject(known),
-            groups: by_field(shown, &field, &known.about(now).lookup()),
+            groups: groups.into_iter().map(counted).collect(),
             left_out: known.items.len() - shown.len(),
             field,
         }
@@ -104,13 +124,21 @@ impl ReportView for GroupBy {
     }
 
     fn sections(numbers: &Numbers, known: &Known) -> Vec<Section> {
-        let groups = numbers.groups.iter().map(|group| Section {
-            title: Some(title_of(group, &numbers.field)),
+        let groups = numbers.groups.iter().map(|(group, counts)| Section {
+            title: Some(Title {
+                detail: Some(format!(
+                    "{} done",
+                    share(counts[2] as f64, group.count() as f64)
+                )),
+                progress: Some(*counts),
+                ..title_of(group, &numbers.field)
+            }),
             columns: item_columns(),
             rows: group
                 .items
                 .iter()
                 .map(|id| Row {
+                    is_sum: false,
                     cells: item_cells(*id, None, known),
                     opens: Opens::Items(vec![*id]),
                     at: None,

@@ -79,7 +79,7 @@ struct State {
     /// The fields and work items of every request for them.
     asked_histories: Vec<(Vec<String>, Vec<u64>)>,
     /// Jira gives an error on a request for histories with this one.
-    refused_history: Option<u64>,
+    refused_history: Option<(u64, Option<&'static str>)>,
     /// Method, path and body of every request that wanted to change something.
     writes: Vec<(String, Value)>,
     /// The properties of comments and of the work items that were made here, by their id.
@@ -220,7 +220,12 @@ impl FakeJira {
 
     /// Gives an error on every request for histories with this work item.
     pub fn refuse_history(&self, item: Option<u64>) {
-        self.state.lock().unwrap().refused_history = item;
+        self.state.lock().unwrap().refused_history = item.map(|id| (id, None));
+    }
+
+    /// The same, only when the request is for this field.
+    pub fn refuse_history_of(&self, item: u64, field: &'static str) {
+        self.state.lock().unwrap().refused_history = Some((item, Some(field)));
     }
 
     /// The fields and work items of every request for histories since the last time.
@@ -635,7 +640,10 @@ impl State {
                 assert!(ids.len() <= 1000, "Jira takes at most 1,000 ids");
                 let fields = body["fieldIds"].as_array().unwrap();
                 assert!(fields.len() <= 10, "Jira takes at most 10 fields");
-                let is_refused = |id: u64| ids.contains(&json!(id.to_string()));
+                let is_refused = |(id, field): (u64, Option<&str>)| {
+                    ids.contains(&json!(id.to_string()))
+                        && field.is_none_or(|it| fields.contains(&json!(it)))
+                };
                 if self.refused_history.is_some_and(is_refused) {
                     return (400, json!({"errorMessages": ["Not this one"]}));
                 }

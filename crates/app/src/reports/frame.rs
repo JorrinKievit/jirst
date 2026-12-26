@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Utc, Weekday};
+use chrono::{DateTime, NaiveDate, Utc, Weekday};
 use chrono_tz::Tz;
 use gpui_kit::{
     AnyElement, AnyView, App, ClipboardItem, Context, Div, Entity, FontWeight, IntoElement,
@@ -56,7 +56,7 @@ use crate::{
         self, BarChart, BubbleChart, ChartState, Dot, DotChart, Marked, PieChart, TimeChart, Unit,
     },
     message::Notification,
-    releases::work_items,
+    releases::{progress as progress_bar, work_items},
     screens::Screen,
     shell::{LocalCopy, Shell, ago, thousands},
     theme::{ActiveRoles, raised_shadow},
@@ -161,6 +161,8 @@ pub trait ReportView: Sized + 'static {
     const HAS_CHART: bool = true;
     /// Whether a click in the chart chooses something. See `press`.
     const CAN_PRESS: bool = false;
+    /// Whether dragging over the chart chooses days. See `zoom`.
+    const CAN_ZOOM: bool = false;
     /// What someone chose. Stored per board.
     type Options: Clone + Default + PartialEq + Serialize + DeserializeOwned + Send + 'static;
     type Numbers: Send + 'static;
@@ -219,6 +221,8 @@ pub trait ReportView: Sized + 'static {
     fn press(_: &Self::Numbers, _: Marked) -> Option<Box<Change<Self>>> {
         None
     }
+    /// Someone dragged from the first of these days to the last one.
+    fn zoom(_: &mut Self::Options, _: (NaiveDate, NaiveDate)) {}
     /// The queries of what someone chose that only Jira can answer.
     fn asks(_: &Self::Numbers) -> &[String] {
         &[]
@@ -238,6 +242,8 @@ pub struct Title {
     pub text: SharedString,
     /// What someone wants to know of it while it is folded, such as "4h left".
     pub detail: Option<String>,
+    /// How many are to do, in progress and done, for a bar.
+    pub progress: Option<[usize; 3]>,
 }
 
 /// A table below the chart.
@@ -305,6 +311,8 @@ pub struct Row {
     pub opens: Opens,
     /// The x of its point in the chart.
     pub at: Option<f64>,
+    /// Of the rows above it.
+    pub is_sum: bool,
 }
 
 pub enum Look {
@@ -451,6 +459,11 @@ pub struct Frame<R: ReportView> {
 }
 
 impl<R: ReportView> Frame<R> {
+    /// For a button that goes when someone presses it.
+    pub(super) fn focus_chart(&self, window: &mut Window, cx: &mut App) {
+        self.chart.read(cx).focus_handle().focus(window, cx);
+    }
+
     pub fn view(
         shell: &Shell,
         board: &str,
@@ -1169,6 +1182,17 @@ impl<R: ReportView> Frame<R> {
             Line::Chart => {
                 let this = cx.weak_entity();
                 let chart = R::chart(&self.options, &worked.numbers, &worked.known, &self.chart);
+                let zoomed = this.clone();
+                let chart = match chart {
+                    Chart::Dots(chart) if R::CAN_ZOOM => {
+                        Chart::Dots(chart.on_days(move |days, _, cx| {
+                            let _ = zoomed.update(cx, |this, cx| {
+                                this.change(|options| R::zoom(options, days), cx);
+                            });
+                        }))
+                    }
+                    chart => chart,
+                };
                 let below = R::below(&self.options, &worked.numbers, &worked.known, &this);
                 let second = R::second(&worked.numbers, &worked.known, &self.second);
                 let draw = |chart: Chart| {
@@ -1207,11 +1231,13 @@ impl<R: ReportView> Frame<R> {
                     .into_any_element()
             }
             Line::Title(section) => {
+                let is_roomy = is_roomy(section);
                 let section = &worked.sections[section];
                 let Some(Title {
                     id,
                     text: title,
                     detail,
+                    progress,
                 }) = section.title.clone()
                 else {
                     return div().into_any_element();
@@ -1261,6 +1287,7 @@ impl<R: ReportView> Frame<R> {
                             .small()
                             .ml(px(-8.))
                             .min_w_0()
+                            .flex_shrink(1.)
                             .accessibility_label(format!("{act} {title}"))
                             .aria_expanded(is_open)
                             .child(Icon::new(icon).xsmall())
@@ -1282,8 +1309,20 @@ impl<R: ReportView> Frame<R> {
                     .gap_2()
                     .items_center()
                     .child(name)
-                    .child(div().text_xs().text_color(roles.text_muted).child(count))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(roles.text_muted)
+                            .child(count),
+                    )
                     .child(div().flex_1())
+                    // Below each other, so they can be compared.
+                    .children(progress.filter(|_| is_roomy).map(|counts| {
+                        let id = SharedString::from(format!("progress-{at}"));
+                        let bar = progress_bar(id, counts, cx);
+                        div().w_24().mr_4().flex_shrink_0().child(bar)
+                    }))
                     .children(list)
                     .into_any_element()
             }
@@ -1359,7 +1398,7 @@ impl<R: ReportView> Frame<R> {
             _ => cell.text.to_string(),
         });
         let label = label.collect::<Vec<_>>().join(", ");
-        let opens = row.opens.clone();
+        let (opens, is_sum) = (row.opens.clone(), row.is_sum);
         let row = h_flex()
             .id(SharedString::from(format!("row-{section_at}-{at}")))
             .role(Role::Row)
@@ -1373,6 +1412,7 @@ impl<R: ReportView> Frame<R> {
             .text_sm()
             .border_b_1()
             .border_color(roles.line)
+            .when(is_sum, |row| row.font_weight(FontWeight::SEMIBOLD))
             .when(is_marked, |row| row.bg(roles.selected))
             .when(can_open, |row| {
                 row.cursor_pointer()

@@ -34,6 +34,14 @@ const RESOLUTION: &str = "resolution";
 const FIX_VERSIONS: &str = "fixVersions";
 /// Only in the history of a parent. No work item has a field with this id.
 const CHILD: &str = "child";
+const DESCRIPTION: &str = "description";
+
+/// The fields with story points, by their type and English name: the one of team-managed spaces, and
+/// a plain number in the others.
+pub(crate) const STORY_POINTS: [fn(&str, &str) -> bool; 2] = [
+    |kind, _| kind == "jsw-story-points",
+    |kind, name| kind == "float" && name == "Story Points",
+];
 
 /// When the closed sprints of a board came in, per board, in milliseconds. Gone once another one is
 /// closed.
@@ -63,6 +71,8 @@ pub enum Logged {
     Labels,
     Attachment,
     Space,
+    /// Without its texts.
+    Description,
 }
 
 /// One field in one change. `from` and `to` are ids for a status, person, version, component or
@@ -114,10 +124,7 @@ impl Fields {
             found.map(|field| field.id.clone())
         };
         // As in `Names::flag_field`: many fields have the type of a flag, so its name tells.
-        let points = [
-            find(&|kind, _| kind == "jsw-story-points"),
-            find(&|kind, name| kind == "float" && name == "Story Points"),
-        ];
+        let points = STORY_POINTS.map(|is_it| find(&is_it));
         Ok(Fields {
             sprint: find(&|kind, _| kind == "gh-sprint"),
             flag: find(&|kind, name| kind == "multicheckboxes" && name == "Flagged"),
@@ -150,6 +157,13 @@ impl Fields {
         all.chain(self.flag.clone()).collect()
     }
 
+    /// Only of work whose description changed. The history has both texts whole, so for every work
+    /// item it is as much as all fields of [`Fields::second`] together, and one more is too many for
+    /// that request.
+    pub fn texts() -> Vec<String> {
+        vec![DESCRIPTION.into()]
+    }
+
     pub fn logged(&self, field: &str) -> Logged {
         match field {
             STATUS => Logged::Status,
@@ -168,6 +182,7 @@ impl Fields {
             "labels" => Logged::Labels,
             "attachment" => Logged::Attachment,
             "project" => Logged::Space,
+            DESCRIPTION => Logged::Description,
             _ if self.sprint.as_deref() == Some(field) => Logged::Sprint,
             _ if self.flag.as_deref() == Some(field) => Logged::Flag,
             _ => Logged::Estimate(field.into()),
@@ -196,6 +211,7 @@ impl Fields {
             Logged::Labels => "labels",
             Logged::Attachment => "attachment",
             Logged::Space => "project",
+            Logged::Description => DESCRIPTION,
         })
     }
 }
@@ -388,6 +404,42 @@ impl Store {
         let values = params![json!(without).to_string(), max as i64];
         let rows = query.query_map(values, |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.map(|row| dated(row?)).collect()
+    }
+
+    /// The work items whose description changed, and nobody knows yet by whom. With when each was
+    /// updated.
+    pub(crate) fn texts_wanted(
+        &self,
+        max: usize,
+        without: &[u64],
+    ) -> Result<Vec<(u64, DateTime<Utc>)>, StoreError> {
+        let sql = format!(
+            "SELECT id, work_item.updated FROM notice_state JOIN work_item ON id = notice_state.item
+             LEFT JOIN log_state ON log_state.item = id
+             WHERE has_new_text AND {IS_MISSING}
+                 AND id NOT IN (SELECT value FROM json_each(?2))
+             ORDER BY work_item.updated DESC LIMIT ?3"
+        );
+        let mut query = self.db.prepare_cached(&sql)?;
+        let values = params![
+            json!(Fields::texts()).to_string(),
+            json!(without).to_string(),
+            max as i64
+        ];
+        let rows = query.query_map(values, |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.map(|row| dated(row?)).collect()
+    }
+
+    /// Jira doesn't give who changed the description of these work items.
+    pub(crate) fn without_texts(&mut self, items: &[u64]) -> Result<(), StoreError> {
+        let fields = Fields::load(self)?;
+        let change = self.change()?;
+        let sql = "UPDATE notice_state SET has_new_text = 0
+                   WHERE item IN (SELECT value FROM json_each(?1))";
+        change.execute(sql, [json!(items).to_string()])?;
+        on_history(&change, &fields, items.iter().copied())?;
+        change.commit()?;
+        Ok(())
     }
 
     /// Has sync fetch the second set of history of these work items too.

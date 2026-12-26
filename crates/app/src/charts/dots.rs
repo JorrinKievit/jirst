@@ -143,6 +143,18 @@ impl DotChart {
         self
     }
 
+    /// Someone drags over the chart, from the first of these days to the last.
+    pub fn on_days(
+        self,
+        on_days: impl Fn((NaiveDate, NaiveDate), &mut Window, &mut App) + 'static,
+    ) -> DotChart {
+        let on_days: time::OnDays = Rc::new(on_days);
+        self.with(|mut it| {
+            it.on_days = Some(on_days);
+            it
+        })
+    }
+
     /// A click on a dot, or Enter.
     pub fn on_open(mut self, on_open: impl Fn(&Dot, &mut Window, &mut App) + 'static) -> DotChart {
         self.on_open = Some(Rc::new(on_open));

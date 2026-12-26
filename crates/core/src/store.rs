@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 24;
+const LAYOUT: i64 = 25;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -237,6 +237,10 @@ const LAYOUT_21: &str = "
 const LAYOUT_24: &str = "
     CREATE TABLE waiting_change (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
         change TEXT NOT NULL, copy TEXT, before TEXT, made INTEGER NOT NULL);";
+
+/// Whether the description changed since the version that `notice_state` is about.
+const LAYOUT_25: &str =
+    "ALTER TABLE notice_state ADD COLUMN has_new_text INTEGER NOT NULL DEFAULT 0;";
 
 /// The parent of a sub-task, and nothing for any other work item. The index has the same words.
 const PARENT_OF_SUBTASK: &str = "iif(json_valid(fields),
@@ -474,6 +478,9 @@ impl Store {
             }
             if found < 24 {
                 change.execute_batch(LAYOUT_24)?;
+            }
+            if found < 25 {
+                change.execute_batch(LAYOUT_25)?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -2180,7 +2187,7 @@ mod tests {
             .execute_batch(
                 "DROP TABLE avatar; DROP TABLE new_file; DROP TRIGGER talk_deleted; DROP TABLE talk;
                  DROP TABLE worked; DROP TABLE talk_left; DROP TRIGGER synced_deleted; DROP TABLE synced;
-                 DROP TABLE waiting_change;
+                 DROP TABLE waiting_change; ALTER TABLE notice_state DROP COLUMN has_new_text;
                  PRAGMA user_version = 17;",
             )
             .unwrap();

@@ -4,7 +4,12 @@
 #[cfg(test)]
 mod tests;
 
-use std::{cell::LazyCell, collections::HashSet, fmt, sync::LazyLock};
+use std::{
+    cell::LazyCell,
+    collections::{BTreeMap, HashSet},
+    fmt,
+    sync::LazyLock,
+};
 
 use chrono::{DateTime, Datelike, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -109,6 +114,9 @@ pub struct Wishes {
     pub unassigned: Wish,
     /// Whether the desktop shows the summary and the text of a comment.
     pub details: bool,
+    /// What someone chose for one space, by its id. Of these, only the wishes per kind count.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub spaces: BTreeMap<String, Wishes>,
 }
 
 impl Default for Wishes {
@@ -122,11 +130,26 @@ impl Default for Wishes {
             attached: Wish::List,
             unassigned: Wish::List,
             details: true,
+            spaces: BTreeMap::new(),
         }
     }
 }
 
 impl Wishes {
+    /// What counts in this space.
+    pub fn in_space(&self, space: Option<&str>) -> &Wishes {
+        space.and_then(|id| self.spaces.get(id)).unwrap_or(self)
+    }
+
+    /// The choices of this space, which start as those of all spaces.
+    pub fn own(&mut self, space: &str) -> &mut Wishes {
+        let all = Wishes {
+            spaces: BTreeMap::new(),
+            ..self.clone()
+        };
+        self.spaces.entry(space.into()).or_insert(all)
+    }
+
     pub fn of(&self, kind: &NoticeKind) -> Wish {
         match kind {
             NoticeKind::Assigned => self.assigned,
@@ -139,9 +162,10 @@ impl Wishes {
         }
     }
 
-    /// Whether this one gets a message on the desktop.
-    pub fn on_desktop(&self, notice: &Notice) -> bool {
-        notice.direct && !notice.read && self.of(&notice.kind) == Wish::ListAndDesktop
+    /// Whether this one gets a message on the desktop. `space` is the id of where its work item is.
+    pub fn on_desktop(&self, notice: &Notice, space: Option<&str>) -> bool {
+        let wish = self.in_space(space).of(&notice.kind);
+        notice.direct && !notice.read && wish == Wish::ListAndDesktop
     }
 
     fn load(db: &Connection) -> Result<Wishes, StoreError> {
@@ -509,6 +533,7 @@ fn changed(
             Logged::Components => "component",
             Logged::Labels => "labels",
             Logged::Space => "space",
+            Logged::Description => "description",
         };
         let values: Vec<String> = match &entry.field {
             // The whole list is in both.
@@ -534,10 +559,10 @@ fn changed(
             }
             field => to.iter().filter_map(|to| name(field, to)).collect(),
         };
-        // Of these, one that went can leave others.
+        // Of these, one that went can leave others. And nobody knows what a description became.
         let is_list = matches!(
             entry.field,
-            Logged::Sprint | Logged::FixVersions | Logged::Components
+            Logged::Sprint | Logged::FixVersions | Logged::Components | Logged::Description
         );
         fields.push(match values.is_empty() {
             false => format!("{field} to {}", list(&values)),
@@ -597,13 +622,15 @@ fn name_of<'i>(
     find(sql, &[kind.name(), id])
 }
 
+/// The id of the space that it is in.
+fn space_of(item: &WorkItem) -> Option<&str> {
+    item.fields["project"]["id"].as_str()
+}
+
 /// The account that is signed in, and since when changes in this space count. `None` when they
 /// don't yet, or not for a work item that Jira doesn't have.
 fn reader(db: &Connection, item: &WorkItem) -> Result<Option<(String, DateTime<Utc>)>, StoreError> {
-    let Some(space) = item.fields["project"]["id"]
-        .as_str()
-        .filter(|_| !is_new(item.id))
-    else {
+    let Some(space) = space_of(item).filter(|_| !is_new(item.id)) else {
         return Ok(None);
     };
     // What was in the last version of a work item that went isn't news when it comes back.
@@ -652,7 +679,8 @@ pub(crate) fn on_version(
         since,
         own: *OWN_CHANGES,
     };
-    keep(change, &reader.told_by_texts(before.as_ref(), after, wrote))?;
+    let told = reader.told_by_texts(before.as_ref(), after, wrote);
+    keep(change, space_of(after), &told)?;
 
     let id = after.id as i64;
     let was = before.as_ref().map(|it| it.updated.timestamp_millis());
@@ -671,6 +699,12 @@ pub(crate) fn on_version(
     }
     let sql = "INSERT OR IGNORE INTO notice_state (item, updated) VALUES (?1, ?2)";
     change.prepare_cached(sql)?.execute(params![id, was])?;
+    let is_same = |it: &WorkItem| it.fields["description"] == after.fields["description"];
+    if before.as_ref().is_some_and(|it| !is_same(it)) {
+        // Only the history knows who did that.
+        let sql = "UPDATE notice_state SET has_new_text = 1 WHERE item = ?1";
+        change.prepare_cached(sql)?.execute([id])?;
+    }
     want_history(change, id)
 }
 
@@ -681,7 +715,7 @@ fn want_history(change: &Transaction, item: i64) -> Result<(), StoreError> {
 }
 
 /// After histories were saved: works out what they tell about the work items for which both sets are
-/// in.
+/// in, and who changed the description if someone did.
 pub(crate) fn on_history(
     change: &Transaction,
     fields: &Fields,
@@ -691,25 +725,27 @@ pub(crate) fn on_history(
     let mut ready = Vec::new();
     for item in items {
         let sql = "SELECT notice_state.updated, log_state.fields,
-                       log_state.updated = work_item.updated
+                       log_state.updated = work_item.updated, has_new_text
                    FROM notice_state JOIN work_item ON id = notice_state.item
                    JOIN log_state ON log_state.item = id
                    WHERE id = ?1 AND notice_state.updated IS NOT work_item.updated";
         let row = change
             .prepare_cached(sql)?
             .query_row([item as i64], |row| {
-                Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?))
+                let known = row.get::<_, String>(1)?;
+                Ok((row.get(0)?, known, row.get(2)?, row.get::<_, bool>(3)?))
             })
             .optional()?;
-        let Some((last, known, is_of_now)) = row else {
+        let Some((last, known, is_of_now, has_new_text)) = row else {
             continue;
         };
         let known: HashSet<String> =
             serde_json::from_str(&known).map_err(|_| StoreError::Damaged)?;
-        if !second.iter().all(|it| known.contains(it)) {
+        let has = |fields: &[String]| fields.iter().all(|it| known.contains(it));
+        if !has(&second) {
             // It was here, and went when the history had to be asked again.
             want_history(change, item as i64)?;
-        } else if is_of_now && first.iter().all(|it| known.contains(it)) {
+        } else if is_of_now && has(&first) && (!has_new_text || has(&Fields::texts())) {
             let last: Option<i64> = last;
             ready.push((item, last.and_then(DateTime::from_timestamp_millis)));
         }
@@ -733,12 +769,13 @@ pub(crate) fn on_history(
                 own: *OWN_CHANGES,
             };
             let name = |field: &Logged, id: &str| name_of(change, || Some(&item.fields), field, id);
-            keep(change, &reader.told_by_log(&item, &entries, last, &name))?;
+            let told = reader.told_by_log(&item, &entries, last, &name);
+            keep(change, space_of(&item), &told)?;
             is_followed = self::is_followed(&item, &me);
         }
         let id = id as i64;
         if is_followed {
-            let sql = "UPDATE notice_state SET updated = ?2 WHERE item = ?1";
+            let sql = "UPDATE notice_state SET updated = ?2, has_new_text = 0 WHERE item = ?1";
             let updated = item.updated.timestamp_millis();
             change.prepare_cached(sql)?.execute([id, updated])?;
         } else {
@@ -749,12 +786,13 @@ pub(crate) fn on_history(
     Ok(())
 }
 
-/// Stores the ones that someone wants. One that is here already stays as it is.
-fn keep(change: &Connection, all: &[Notice]) -> Result<(), StoreError> {
+/// Stores the ones that someone wants in this space. One that is here already stays as it is.
+fn keep(change: &Connection, space: Option<&str>, all: &[Notice]) -> Result<(), StoreError> {
     if all.is_empty() {
         return Ok(());
     }
     let wishes = Wishes::load(change)?;
+    let wishes = wishes.in_space(space);
     for notice in all {
         let sql = "SELECT 1 FROM muted WHERE item = ?1";
         let is_muted = !matches!(notice.kind, NoticeKind::Mentioned { .. })
@@ -1011,7 +1049,11 @@ impl Store {
     #[doc(hidden)]
     pub fn add_notices(&mut self, all: &[Notice]) -> Result<(), StoreError> {
         let change = self.change()?;
-        keep(&change, all)?;
+        for notice in all {
+            let item = work_item_in_jira(&change, notice.item)?;
+            let space = item.as_ref().and_then(space_of);
+            keep(&change, space, std::slice::from_ref(notice))?;
+        }
         Ok(change.commit()?)
     }
 

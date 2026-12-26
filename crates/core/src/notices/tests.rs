@@ -797,6 +797,14 @@ fn refused_history_holds_up_nothing() {
     s.fake.refuse_history(Some(MINE));
     s.comment(MINE, 20, kim(), text("Hi"));
     assert_eq!(s.sync(), [["comment:20"]]);
+
+    // Only the description: the rest is told without it.
+    s.fake.refuse_history_of(WATCHED, "description");
+    let new = json!({"description": text("New")});
+    let changes = [("description", "a", "b"), ("priority", "3", "4")];
+    let id = s.change(WATCHED, kim(), new, &changes);
+    s.sync();
+    assert!(s.ids().contains(&format!("log:{id}:changed")));
 }
 
 #[test]
@@ -872,10 +880,98 @@ fn by_wish() {
     s.comment(MINE, 21, kim(), text("Hi"));
     s.sync();
     let mut all = s.all();
-    let on_desktop = |it: &Notice| Wishes::default().on_desktop(it);
+    let on_desktop = |it: &Notice| Wishes::default().on_desktop(it, None);
     assert_eq!((on_desktop(&all[0]), on_desktop(&all[1])), (false, true));
     all[1].read = true;
     assert!(!on_desktop(&all[1]));
+}
+
+#[test]
+fn wishes_of_one_space() {
+    let mut s = setup();
+    let own = Wishes {
+        status: Wish::Nothing,
+        commented: Wish::List,
+        ..Wishes::default()
+    };
+    let wishes = Wishes {
+        spaces: [("1".to_string(), own)].into(),
+        ..Wishes::default()
+    };
+    s.store().set_wishes(&wishes).unwrap();
+    assert_eq!(s.store().wishes().unwrap(), wishes);
+    let entries = [("status", "1", "2"), ("priority", "3", "4")];
+    let id = s.change(MINE, kim(), json!({}), &entries);
+    s.comment(MINE, 20, kim(), text("Hi"));
+    s.sync();
+    assert_eq!(s.ids(), [format!("log:{id}:changed"), "comment:20".into()]);
+    let comment = &s.all()[1];
+    assert!(!wishes.on_desktop(comment, Some("1")));
+    assert!(wishes.on_desktop(comment, Some("2")) && wishes.on_desktop(comment, None));
+
+    // Another space goes on as before.
+    let other = [("2".to_string(), wishes.spaces["1"].clone())].into();
+    let wishes = Wishes {
+        spaces: other,
+        ..Wishes::default()
+    };
+    s.store().set_wishes(&wishes).unwrap();
+    let id = s.change(MINE, kim(), json!({}), &[("status", "2", "1")]);
+    s.sync();
+    assert_eq!(s.ids()[2..], [format!("log:{id}:status")]);
+}
+
+#[test]
+fn changed_description() {
+    let mut s = setup();
+    let texts = [("description", "old", "a text of someone")];
+    let asked = |s: &Setup| {
+        let all = s.fake.asked_histories().into_iter();
+        let all = all.filter(|(fields, _)| *fields == ["description"]);
+        all.flat_map(|(_, items)| items).collect::<Vec<_>>()
+    };
+    asked(&s);
+    let written = |words: &str| json!({"description": text(words)});
+    let mut ids = Vec::new();
+    for id in [MINE, REPORTED, WATCHED, OTHER] {
+        ids.push(s.change(id, kim(), written("One"), &texts));
+    }
+    s.sync();
+    let told = |id: &u64| format!("log:{id}:changed Kim: changed description");
+    let expected: Vec<_> = ids[..3].iter().map(told).collect();
+    assert_eq!(s.list(), expected);
+    let mut items = asked(&s);
+    items.sort();
+    assert_eq!(items, [MINE, REPORTED, WATCHED]);
+
+    // The text isn't kept, and nobody asks who changed it when nobody did.
+    let log = s.store().history_of(&[MINE]).unwrap().remove(0).1;
+    assert!(log.iter().all(|it| it.from.is_none() && it.to.is_none()));
+    s.change(MINE, kim(), json!({}), &[("priority", "3", "4")]);
+    s.sync();
+    assert_eq!((asked(&s), s.ids().len()), (vec![], 4));
+
+    // By me in the browser.
+    s.change(MINE, me(), written("Two"), &texts);
+    s.sync();
+    assert_eq!((asked(&s), s.ids().len()), (vec![MINE], 4));
+
+    // Together with something else it is one notice, also when another version comes in between
+    // and Jirst starts again before the history is there.
+    let both = [texts[0], ("duedate", "2026-01-03", "")];
+    let id = s.change(MINE, kim(), written("Three"), &both);
+    s.syncer.fetch_changes(Utc::now()).unwrap();
+    s.restart();
+    s.comment(MINE, 20, kim(), text("Look"));
+    s.sync();
+    let words = "changed description and due date to none";
+    assert_eq!(
+        s.list()[4..],
+        [
+            format!("log:{id}:changed Kim: {words}"),
+            "!comment:20 Kim: Look".into()
+        ]
+    );
 }
 
 fn notice(id: usize, item: u64, at: DateTime<Utc>) -> Notice {

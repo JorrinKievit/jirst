@@ -26,6 +26,7 @@ use super::{
     source::{Choice, pick, switch},
 };
 use crate::{
+    board::card::shown_key,
     charts::{ChartState, Unit},
     shell::thousands,
     theme::ActiveRoles,
@@ -319,25 +320,36 @@ impl ReportView for TimeTracking {
                 accuracy.unwrap_or_else(|| Cell::text("–")),
             ]
         };
-        let rows = numbers.tracking.rows.iter().map(|row| {
-            let mut cells = item_cells(row.id, None, known);
-            cells.extend(times(&row.time));
-            Row {
-                cells,
-                opens: Opens::Items(vec![row.id]),
-                at: None,
-            }
-        });
-        let mut rows: Vec<Row> = rows.collect();
-        if rows.len() > 1 {
+        let sum = |name: &'static str, about: String, time: &Time| {
             let mut cells: Vec<Cell> = item_columns().iter().map(|_| Cell::text("")).collect();
-            cells[0] = Cell::text("Total");
-            cells.extend(times(&numbers.tracking.total));
-            rows.push(Row {
+            (cells[0], cells[1]) = (Cell::text(name), Cell::text(about));
+            cells.extend(times(time));
+            Row {
+                is_sum: true,
                 cells,
                 opens: Opens::Items(Vec::new()),
                 at: None,
+            }
+        };
+        let mut rows: Vec<Row> = Vec::new();
+        for row in &numbers.tracking.rows {
+            let mut cells = item_cells(row.id, None, known);
+            cells.extend(times(&row.time));
+            rows.push(Row {
+                is_sum: false,
+                cells,
+                opens: Opens::Items(vec![row.id]),
+                at: None,
             });
+            if let Some((parent, time)) = &row.together
+                && let Some(parent) = known.index.item(*parent)
+            {
+                let about = format!("{} and the sub-tasks above", shown_key(&parent.key));
+                rows.push(sum("Together", about, time));
+            }
+        }
+        if rows.len() > 1 {
+            rows.push(sum("Total", String::new(), &numbers.tracking.total));
         }
         let mut columns = item_columns();
         // The status: four numbers leave the summary too little room beside it.

@@ -12,6 +12,8 @@
 //! The plan "Made-up plan" has the first and fifth space, each with a team. One goes by the sprints
 //! of board 1 and the other by those of board 4.
 //!
+//! The first two spaces have estimates and logged time.
+//!
 //! Dashboard 1 has twelve gadgets, 2 has every kind, and 3 has what can go wrong.
 //!
 //! JIRST_DIR=/some/empty/folder cargo run -p jirst-core --example make_site
@@ -355,6 +357,14 @@ fn work_item(id: u64, now: DateTime<Utc>) -> (WorkItem, Vec<Entry>) {
         let length = if kind == 0 { 42 } else { 3 + (mix % 9) as i64 };
         fields[START] = json!(day(start));
         fields["duedate"] = json!(day(start + Duration::days(length)));
+    }
+    // The first two spaces estimate and log time.
+    if space <= 2 && !id.is_multiple_of(4) {
+        let hours = 1 + mix % 24;
+        let logged = mix / 3 % (hours + 4);
+        fields["timeoriginalestimate"] = json!(hours * 3600);
+        fields["timeestimate"] = json!(hours.saturating_sub(logged) * 3600);
+        fields["timespent"] = json!(logged * 3600);
     }
     if space == 1 && mix.is_multiple_of(2) {
         fields["fixVersions"] = json!([version(mix / 2 % VERSIONS + 1, now)]);

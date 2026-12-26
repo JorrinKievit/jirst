@@ -17,7 +17,7 @@ use super::*;
 use crate::{
     board::tests::{
         TO_DO, changed, click_label, has_label, is_on_screen, item, news, press, settings, start,
-        store,
+        store, type_text,
     },
     edit::tests::with,
     testing::TestApp,
@@ -597,6 +597,61 @@ fn choices(cx: &mut TestAppContext) {
 
     click_label(&mut app, "Unmute AB-5");
     assert!(store(&mut app, |store| store.muted().unwrap()).is_empty());
+}
+
+#[gpui_kit::test]
+fn choices_of_a_space(cx: &mut TestAppContext) {
+    let mut app = open(cx, &[]);
+    app.click("notifications");
+    app.click("notification-settings");
+    let space = store(&mut app, |store| {
+        let item = store.work_item("AB-1").unwrap().unwrap();
+        item.fields["project"]["id"].as_str().unwrap().to_string()
+    });
+    let name = with(&mut app, |shell, _, _| {
+        let name = shell.copied_spaces().find(|it| it.id == space).unwrap();
+        name.name.clone()
+    });
+    app.click("wishes-space");
+    type_text(&mut app, &name);
+    press(&mut app, "enter");
+    assert!(has_label(&mut app, &format!("Choices for: {name}")));
+    assert!(!is_on_screen(&mut app, "wishes-reset"));
+    let wish = |app: &mut TestApp, downs| {
+        app.click("Mentions of you");
+        for _ in 0..downs {
+            press(app, "down");
+        }
+        press(app, "enter");
+    };
+    wish(&mut app, 2);
+    let label = format!("Mentions of you in {name}: Only in the list");
+    assert!(has_label(&mut app, &label));
+    let wishes = store(&mut app, |store| store.wishes().unwrap());
+    assert_eq!(wishes.mentioned, Wish::ListAndDesktop);
+    assert_eq!(wishes.spaces[&space].mentioned, Wish::List);
+    assert_eq!(wishes.spaces[&space].assigned, Wish::ListAndDesktop);
+    // This space is the one of the work items.
+    come_in(&mut app, &[mention(1, 1), assigned(2, 1)], false);
+    assert_eq!(desktop(&mut app).len(), 1);
+    assert_eq!(unread(&mut app), (2, 0));
+
+    app.click("wishes-reset");
+    // The keyboard goes to the button beside it.
+    press(&mut app, "enter");
+    assert!(has_label(&mut app, "Search spaces"));
+    press(&mut app, "escape");
+    assert!(store(&mut app, |store| store
+        .wishes()
+        .unwrap()
+        .spaces
+        .is_empty()));
+    assert!(has_label(
+        &mut app,
+        &format!("Mentions of you in {name}: List and desktop")
+    ));
+    come_in(&mut app, &[mention(3, 1)], false);
+    assert_eq!(desktop(&mut app).len(), 2);
 }
 
 #[gpui_kit::test]

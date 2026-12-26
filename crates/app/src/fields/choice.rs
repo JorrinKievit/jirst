@@ -11,6 +11,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
+    relative,
 };
 use jirst_core::{
     api::ApiError, ask::Questions, avatars::address_of, board::CardColour, goals::HomeKind,
@@ -618,8 +619,10 @@ impl ListDelegate for Picks {
             .when(self.selected == Some(at), |line| line.child(enter_bar(cx)))
             .children(look)
             .child(div().min_w_0().child(name("name", text)))
-            .children(detail.map(|detail| {
-                let detail = div().flex_1().min_w_0().child(name("detail", detail));
+            .children(detail.map(|detail_text| {
+                // A long name leaves room for it.
+                let detail = div().flex_grow(1.).flex_shrink_0().max_w(relative(0.5));
+                let detail = detail.child(name("detail", detail_text));
                 detail.text_xs().text_color(cx.roles().text_muted)
             }))
             .children(count.map(|count| {
@@ -628,10 +631,21 @@ impl ListDelegate for Picks {
                     .flex_shrink_0()
                     .child(thousands(count as u64));
                 count.text_xs().text_color(cx.roles().text_muted)
-            }));
+            }))
+            // The one of `ListItem` goes off the row after a long name.
+            .child(
+                div()
+                    .w_4()
+                    .flex_shrink_0()
+                    .when(count.is_none(), |check| check.ml_auto())
+                    .when(self.is_on(row), |check| {
+                        let icon = Icon::new(IconName::Check).size_4();
+                        check.child(icon.text_color(cx.roles().text_muted))
+                    }),
+            );
         let item = ListItem::new(at).h_8().px_2().rounded(cx.theme().radius);
         let item = item.confirmed(self.is_on(row));
-        Some(item.check_icon(IconName::Check).child(line))
+        Some(item.child(line))
     }
 
     fn item_accessibility_label(&self, at: IndexPath, _: &App) -> Option<SharedString> {

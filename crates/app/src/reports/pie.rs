@@ -88,6 +88,7 @@ pub fn title_of(slice: &Slice, field: &str) -> Title {
         id: format!("{field}:{}", ids.unwrap_or_default()),
         text: name_of(slice, field),
         detail: None,
+        progress: None,
     }
 }
 
@@ -197,6 +198,7 @@ impl Parts {
                 false => 0.,
             };
             Row {
+                is_sum: false,
                 cells: vec![
                     Cell::new(part.name.clone(), Look::Link),
                     Cell::number(part.items.len() as f64, Unit::Number),

@@ -1,6 +1,9 @@
 //! Numbers over time: lines, areas on top of each other, bands, dots, and moments with a name.
 
-use gpui_kit::{IntoElement, RenderOnce};
+use gpui_kit::{
+    CursorStyle, DispatchPhase, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, RenderOnce,
+};
 
 use super::*;
 use crate::theme::{band_wash, chart_wash};
@@ -14,6 +17,8 @@ pub struct Band {
     pub points: Vec<(f64, f64, f64)>,
 }
 
+/// How far someone drags before it is more than a click, in pixels.
+const LEAST_DRAG: f32 = 4.;
 /// The colour before the name of an area, with the room after it.
 const SIGN: f32 = 7.;
 /// The most room for the names of areas.
@@ -61,7 +66,10 @@ pub struct TimeChart {
     pub(super) bend: Bend,
     /// The axis goes at least this far, also when dots that are one now don't.
     pub(super) highest: f64,
+    pub(super) on_days: Option<OnDays>,
 }
+
+pub(super) type OnDays = Rc<dyn Fn((NaiveDate, NaiveDate), &mut Window, &mut App)>;
 
 impl TimeChart {
     /// `label` is for screen readers and says what the chart shows. `why_empty` is on the chart
@@ -95,6 +103,7 @@ impl TimeChart {
             dots_name: SharedString::default(),
             bend: Bend::Straight,
             highest: 0.,
+            on_days: None,
         }
     }
 
@@ -681,6 +690,84 @@ impl TimeChart {
         }
     }
 
+    /// The days that someone drags over, and what happens when they let go.
+    fn drag_days(&self, placed: &Placed, on_days: OnDays, ink: &mut Ink) {
+        let (state, x, plan) = (&self.frame.state, placed.x, &placed.plan);
+        let Some(drag) = state.read(ink.cx).drag else {
+            return;
+        };
+        let zone = self.zone;
+        if drag.is_real {
+            let days = days_between(x, (drag.from, drag.to), zone);
+            let edge = |at: f64| x.at(at).clamp(plan.left, plan.right);
+            let from = edge(day_start(days.0, zone));
+            let to = edge(day_start(days.1 + Days::new(1), zone));
+            let (roles, height) = (ink.roles, plan.bottom - plan.top);
+            let colour = band_wash(roles.accent_text);
+            ink.rect((from, plan.top), (to - from, height), colour);
+            for edge in [from, to] {
+                ink.rect((edge - 0.5, plan.top), (1., height), roles.text_muted);
+            }
+            let write = |day: NaiveDate| day.format("%-d %b %Y").to_string();
+            let text = match days.0 == days.1 {
+                true => write(days.0),
+                false => format!("{} – {}", write(days.0), write(days.1)),
+            };
+            let half = ink.measure(&text) / 2. + 4.;
+            let middle = ((from + to) / 2.).min(ink.width - half).max(half);
+            // The dots go on behind it.
+            ink.rect((middle - half, plan.top), (half * 2., 16.), roles.raised);
+            let at = (middle, plan.top + 8.);
+            ink.text(&text, at, TextAlign::Center, roles.text);
+        }
+
+        ink.window.set_window_cursor_style(CursorStyle::Crosshair);
+        let (left, scale) = (ink.origin.x, ink.scale);
+        let ends = (plan.left, plan.right);
+        // Also outside the chart.
+        let moving = state.downgrade();
+        ink.window
+            .on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let _ = moving.update(cx, |state, cx| {
+                    let Some(drag) = &mut state.drag else { return };
+                    // They let go outside the window.
+                    if !event.dragging() {
+                        state.drag = None;
+                        return cx.notify();
+                    }
+                    let place = |it: f32| it.clamp(ends.0, ends.1);
+                    // It can start on the numbers beside the chart.
+                    drag.from = place(drag.from);
+                    drag.to = place((event.position.x - left).as_f32() / scale);
+                    drag.is_real |= (drag.to - drag.from).abs() >= LEAST_DRAG;
+                    if drag.is_real {
+                        state.marked = None;
+                    }
+                    cx.notify();
+                });
+            });
+        let ended = state.downgrade();
+        ink.window
+            .on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+                    return;
+                }
+                let drag = ended.update(cx, |state, cx| {
+                    cx.notify();
+                    let drag = state.drag.take().filter(|drag| drag.is_real);
+                    state.was_drag |= drag.is_some();
+                    drag
+                });
+                // Escape can have stopped it since this was drawn.
+                if let Ok(Some(drag)) = drag {
+                    on_days(days_between(x, (drag.from, drag.to), zone), window, cx);
+                }
+            });
+    }
+
     /// The names of areas next to the middle of their right end.
     fn paint_names(&self, placed: &Placed, ink: &mut Ink) {
         let plan = &placed.plan;
@@ -707,6 +794,17 @@ pub(super) struct Placed {
     stack: Vec<Vec<(f64, f64, f64)>>,
     names: f32,
     points: Rc<[Point<f32>]>,
+}
+
+/// The first and the last day between two places, whichever comes first.
+pub(super) fn days_between(x: Scale, (one, other): (f32, f32), zone: Tz) -> (NaiveDate, NaiveDate) {
+    let (from, to) = (x.ends.0, x.ends.1);
+    let width = f64::from((x.pixels.1 - x.pixels.0).max(1.));
+    let at = |place: f32| from + (to - from) * f64::from(place - x.pixels.0) / width;
+    let first = moment(at(one.min(other)), zone).date_naive();
+    // The end is the first moment of the next day.
+    let last = moment(at(one.max(other)).min(to - 1.), zone).date_naive();
+    (first, last.max(first))
 }
 
 /// The value of a line at a moment, and nothing before its start or after its end.
@@ -860,20 +958,51 @@ impl RenderOnce for TimeChart {
             is_list: false,
         };
         let has_axis = axis.is_some() && !moments.is_empty();
+        let can_drag = chart.on_days.is_some() && !moments.is_empty();
+        let held = state.clone();
         let frame = frame.render(points, window, cx, |marked, _, _| {
             plot(state, high, move |size, ink| {
                 let placed = chart.plan(size, &moments, &mut |text| ink.measure(text));
                 chart.paint(&placed, &moments, marked, ink);
+                if let Some(on_days) = chart.on_days.clone() {
+                    chart.drag_days(&placed, on_days, ink);
+                }
                 placed.points
             })
         });
+        let frame = match can_drag {
+            false => frame,
+            true => div()
+                .w_full()
+                .cursor_crosshair()
+                .child(frame)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    move |event: &MouseDownEvent, window, cx| {
+                        let scale = scale(window);
+                        held.update(cx, |state, cx| {
+                            let from = (event.position.x - state.bounds.left()).as_f32() / scale;
+                            state.was_drag = false;
+                            state.drag = Some(Drag {
+                                from,
+                                to: from,
+                                is_real: false,
+                            });
+                            cx.notify();
+                        });
+                    },
+                )
+                .into_any_element(),
+        };
         v_flex()
             .w_full()
             .when(fills, |it| it.h_full())
             .gap_2()
             .children(legend)
             .when(has_axis, |chart| {
-                chart.child(div().text_xs().text_color(muted).children(axis))
+                let line = h_flex().justify_between().gap_2().text_xs();
+                let line = line.text_color(muted).child(div().children(axis));
+                chart.child(line.when(can_drag, |line| line.child("Drag to zoom in")))
             })
             .child(frame)
     }

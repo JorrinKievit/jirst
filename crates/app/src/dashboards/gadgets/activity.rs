@@ -193,6 +193,7 @@ fn change(entry: &Entry, known: &Known, person: &dyn Fn(&str) -> Option<String>)
             None => "removed the flag".into(),
         },
         Logged::Summary => "changed the summary".into(),
+        Logged::Description => "changed the description".into(),
         Logged::Labels => "changed the labels".into(),
         Logged::DueDate => match to {
             Some(_) => "changed the due date".into(),

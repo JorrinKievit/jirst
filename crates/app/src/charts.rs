@@ -433,6 +433,19 @@ pub struct ChartState {
     names: Bounds<Pixels>,
     /// Which dots are one depends on the size of the chart.
     groups: bool,
+    /// Someone drags over it, to choose days.
+    drag: Option<Drag>,
+    /// The click that ends a drag isn't one.
+    was_drag: bool,
+}
+
+/// From where to where someone drags, in pixels from the left of the chart.
+#[derive(Clone, Copy)]
+struct Drag {
+    from: f32,
+    to: f32,
+    /// It went far enough. A hand moves a little during a click too.
+    is_real: bool,
 }
 
 impl ChartState {
@@ -445,10 +458,11 @@ impl ChartState {
             points: Rc::new([]),
             names: Bounds::default(),
             groups: false,
+            drag: None,
+            was_drag: false,
         }
     }
 
-    #[cfg(test)]
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus.clone()
     }
@@ -651,10 +665,12 @@ impl Frame {
             .aria_label(self.label)
             .test_support()
             .track_focus(&self.state.read(cx).focus)
-            .key_context(match index {
-                Some(_) => shortcuts::CHART_POINT,
-                None => shortcuts::CHART,
-            })
+            .key_context(
+                match index.is_some() || self.state.read(cx).drag.is_some() {
+                    true => shortcuts::CHART_POINT,
+                    false => shortcuts::CHART,
+                },
+            )
             .relative()
             .w_full()
             .when(self.fills, |chart| chart.flex_1().min_h_0())
@@ -688,6 +704,14 @@ impl Frame {
                 if keystroke.modifiers.modified() {
                     return;
                 }
+                if keystroke.key == "escape" && pressed.read(cx).drag.is_some() {
+                    pressed.update(cx, |state, cx| {
+                        // Letting go after that isn't a click either.
+                        (state.drag, state.was_drag) = (None, true);
+                        cx.notify();
+                    });
+                    return cx.stop_propagation();
+                }
                 let key = match keystroke.key.as_str() {
                     "up" if points.is_list => "left",
                     "down" if points.is_list => "right",
@@ -712,6 +736,9 @@ impl Frame {
                 chart.on_click(move |event, window, cx| {
                     // The first click can have moved something else to this place.
                     if event.click_count() > 1 {
+                        return;
+                    }
+                    if !event.is_keyboard() && clicked.read(cx).was_drag {
                         return;
                     }
                     let marked = match event.is_keyboard() {

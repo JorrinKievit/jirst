@@ -56,6 +56,7 @@ fn rows(loads: &[Load], field: &str, unit: Unit, opens: impl Fn(&Load) -> Opens)
     let mut rows: Vec<Row> = loads
         .iter()
         .map(|load| Row {
+            is_sum: false,
             cells: cells(
                 Cell::new(name_of(&load.slice, field), Look::Link),
                 load.slice.count(),
@@ -68,6 +69,7 @@ fn rows(loads: &[Load], field: &str, unit: Unit, opens: impl Fn(&Load) -> Opens)
         .collect();
     if loads.len() > 1 {
         rows.push(Row {
+            is_sum: true,
             cells: cells(
                 Cell::text("Total"),
                 loads.iter().map(|it| it.slice.count()).sum(),
@@ -230,6 +232,8 @@ pub struct VersionNumbers {
     version: (String, String),
     /// Each person with their work types.
     people: Vec<(Load, Vec<Load>)>,
+    /// The work types of everyone together.
+    all: Vec<Load>,
 }
 
 impl ReportView for VersionWorkload {
@@ -246,7 +250,8 @@ impl ReportView for VersionWorkload {
     fn compute(options: &OfVersion, known: &Known, now: DateTime<Utc>) -> VersionNumbers {
         let version = version_of(&options.version, known);
         let about = known.about(now).lookup();
-        let people = workload(&items_in(&version.0, known), &about, "assignee", false);
+        let items = items_in(&version.0, known);
+        let people = workload(&items, &about, "assignee", false);
         let people = people.into_iter().map(|person| {
             let types = workload(&person.slice.items, &about, "issuetype", false);
             (person, types)
@@ -255,6 +260,7 @@ impl ReportView for VersionWorkload {
             missing: missing(known, now, false),
             version,
             people: people.collect(),
+            all: workload(&items, &about, "issuetype", false),
         }
     }
 
@@ -297,18 +303,28 @@ impl ReportView for VersionWorkload {
     fn sections(numbers: &VersionNumbers, known: &Known) -> Vec<Section> {
         let unit = known.unit(&Measure::TimeLeft);
         let opens = |load: &Load| Opens::Items(load.slice.items.clone());
-        let people = numbers.people.iter().map(|(person, types)| Section {
+        let section = |title: Title, types: &[Load]| Section {
             title: Some(Title {
-                detail: Some(match left([person]) {
+                detail: Some(match left(types) {
                     Some(left) => format!("{} left", unit.write(left)),
                     None => "no estimates".into(),
                 }),
-                ..title_of(&person.slice, "assignee")
+                ..title
             }),
             columns: columns("Work type"),
             rows: rows(types, "issuetype", unit, opens),
-        });
-        people.collect()
+        };
+        let everyone = Title {
+            id: "everyone".into(),
+            text: "Everyone".into(),
+            detail: None,
+            progress: None,
+        };
+        // One person is everyone.
+        let all = (numbers.people.len() > 1).then(|| section(everyone, &numbers.all));
+        let people = numbers.people.iter();
+        let people = people.map(|(it, types)| section(title_of(&it.slice, "assignee"), types));
+        all.into_iter().chain(people).collect()
     }
 
     fn points(_: &VersionNumbers) -> Vec<(f64, Opens)> {

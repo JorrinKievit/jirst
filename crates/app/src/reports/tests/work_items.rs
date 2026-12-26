@@ -468,8 +468,10 @@ fn without_history(cx: &mut TestAppContext) {
 fn group_by(cx: &mut TestAppContext) {
     let mut app = open_four(cx);
     shown(&mut app, Report::GroupBy);
-    assert!(has_label(&mut app, "KIM: 2 work items"));
-    assert!(has_label(&mut app, "Unassigned: 1 work item"));
+    assert!(has_label(&mut app, "KIM: 2 work items, 50% done"));
+    assert!(has_label(&mut app, "1 to do, 0 in progress, 0 done"));
+    assert!(has_label(&mut app, "0 to do, 1 in progress, 1 done"));
+    assert!(has_label(&mut app, "Unassigned: 1 work item, 0% done"));
     let first = "AB-3, Work item 3, Story, Hoog, Done";
     assert_eq!(rows(&mut app)[0], first);
     app.click("more-report");
@@ -542,8 +544,10 @@ fn time_tracking(cx: &mut TestAppContext) {
         "To do",
         "Estimate: 2h, Left: 3h, Logged: 1h, Accuracy: 2h behind",
     );
-    let total = "Total, Estimate: 1d 2h, Left: 7h, Logged: 3h, Accuracy: On track";
-    assert_eq!(rows(&mut app), [one, two, total.into()]);
+    let sums = "Estimate: 1d 2h, Left: 7h, Logged: 3h, Accuracy: On track";
+    let together = format!("Together, AB-1 and the sub-tasks above, {sums}");
+    let total = format!("Total, {sums}");
+    assert_eq!(rows(&mut app), [one, two, together, total]);
 
     choose(&mut app, "version", "No version");
     assert_eq!(rows(&mut app).len(), 3);
@@ -577,6 +581,20 @@ fn workloads(cx: &mut TestAppContext) {
     assert_eq!(rows(&mut app), [row]);
     let options = worked::<VersionWorkload, _>(&mut app, |_, options, _| json!(options));
     assert_eq!(options["version"], Value::Null);
+    // With one person, theirs is the total.
+    assert!(!has_label(&mut app, "Everyone: 1 work item, 4h left"));
+    choose(&mut app, "version", "No version");
+    assert!(has_label(&mut app, "Everyone: 2 work items, 3h left"));
+    let first = rows(&mut app)[..3].to_vec();
+    let of = |name: &str, count, without, left: &str| {
+        format!("{name}, Work items: {count}, Without estimate: {without}, Time left: {left}")
+    };
+    let all = [
+        of("Story", 1, 1, "–"),
+        of("Sub-task", 1, 0, "3h"),
+        of("Total", 2, 1, "3h"),
+    ];
+    assert_eq!(first, all);
 
     shown(&mut app, Report::WorkloadPie);
     let left = [

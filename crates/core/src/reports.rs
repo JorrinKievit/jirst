@@ -80,7 +80,11 @@ pub fn measures(settings: &BoardSettings, index: &Index, names: &Names) -> Vec<(
     let mut all: Vec<_> = own.into_iter().collect();
     all.push((Measure::Items, "Work items".into()));
     // Only when someone uses it.
-    for (field, one) in [ORIGINAL, REMAINING].into_iter().zip(time) {
+    let points = names
+        .story_points()
+        .map(|id| (id, named(Measure::Number, id)));
+    let time = [ORIGINAL, REMAINING].into_iter().zip(time);
+    for (field, one) in points.chain(time) {
         if index.shared(field).is_some() && !all.contains(&one) {
             all.push(one);
         }

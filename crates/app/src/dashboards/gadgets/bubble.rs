@@ -83,6 +83,7 @@ pub fn bubbles(filled: &Filled, around: &Around) -> Option<Shown> {
             let item = known.index.item(it.item)?;
             let count = |count: usize| Cell::number(count as f64, Unit::Number);
             Some(Row {
+                is_sum: false,
                 cells: vec![
                     Cell::new(shown_key(&item.key), Look::Link),
                     Cell::text(summary(item)),

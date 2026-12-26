@@ -112,6 +112,7 @@ icon_assets!(
         VolumeX,
         X,
         Zap,
+        ZoomOut,
     ]
 );
 

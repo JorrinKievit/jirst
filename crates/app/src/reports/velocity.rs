@@ -98,6 +98,7 @@ impl ReportView for Velocity {
         let rows = all
             .enumerate()
             .map(|(at, ((id, committed, completed), name))| Row {
+                is_sum: false,
                 cells: vec![
                     Cell::new(name.clone(), Look::Link),
                     Cell::number(*committed, unit),

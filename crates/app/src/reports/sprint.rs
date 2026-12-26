@@ -280,6 +280,7 @@ pub fn changes(
         ];
         own.extend(cells(step, unit));
         Row {
+            is_sum: false,
             cells: own,
             opens: Opens::Items(step.items.clone()),
             at: Some(seconds(step.at)),
@@ -355,6 +356,7 @@ pub fn item_sections<const N: usize>(
             id: title.into(),
             text: title.into(),
             detail: None,
+            progress: None,
         }),
         columns: columns.clone(),
         rows: rows
@@ -378,6 +380,7 @@ impl SprintReport {
             });
         }
         Row {
+            is_sum: false,
             cells,
             opens: Opens::Items(vec![row.id]),
             at: None,

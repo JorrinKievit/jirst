@@ -21,6 +21,7 @@ use crate::{
     details::type_of,
     duration::WorkTime,
     facts::{Facts, Index, Named, date},
+    log::STORY_POINTS,
     model::{RefKind, Reference},
     store::{Store, StoreError},
     sync::chosen_spaces,
@@ -408,6 +409,18 @@ impl Names {
         let mut all = self.fields.all.iter();
         let field = all.find(|it| type_of(&it.json["schema"]) == custom)?;
         Some(&field.id)
+    }
+
+    /// The ids of the fields with story points, of which the log keeps the history.
+    pub(crate) fn story_points(&self) -> impl Iterator<Item = &str> {
+        STORY_POINTS.into_iter().filter_map(|is_it| {
+            let mut all = self.fields.all.iter();
+            let field = all.find(|it| {
+                let name = it.json["untranslatedName"].as_str();
+                is_it(type_of(&it.json["schema"]), name.unwrap_or(&it.shown))
+            })?;
+            Some(&*field.id)
+        })
     }
 
     /// The id of the field with the short name that epics of company-managed spaces used to have.

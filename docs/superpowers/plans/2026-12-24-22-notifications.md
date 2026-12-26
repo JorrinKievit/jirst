@@ -37,7 +37,8 @@ From the test site and Jira's help, on 2026-12-24.
 - Jira's description of its API has nothing about that list or what is read in it.
 - `watches.isWatching` is in the fields of a work item, also through `bulkfetch`. You start watching what you create or comment on, unless you turned that off.
 - A comment has `created` and `updated`, which are equal until it is edited, and an author.
-- A change of the description is in the history, with both texts whole. Jirst doesn't ask for that field, so a mention in a description is found by comparing the two versions of the work item. Who did it isn't known then.
+- A change of the description is in the history, with both texts whole. Jirst only asks for that field when the description of work you follow differs from the version before (B227). A mention in a description is still found by comparing the two versions, so who did it isn't known then.
+- What asking for that field costs, measured on the test site on 2026-12-26 with 688 work items: the ten fields of the second set take 0.27 seconds and 400 KB, and the description alone 0.25 seconds and 403 KB. One work item with a text of 11 KB that was changed ten times takes 0.2 seconds and 225 KB. Jira refuses an eleventh field, so the description needs a request of its own. That is too much for all work, and little for one work item that you follow.
 - GPUI has `show_system_notification`, `dismiss_system_notification` and `on_system_notification_response`, with a tag, title, body and buttons. On Windows it needs `set_app_identity` first. A click comes in only while Jirst runs.
 
 ## Different from Jira
@@ -45,6 +46,8 @@ From the test site and Jira's help, on 2026-12-24.
 - **Read here isn't read there**, and the other way round.
 - **Nothing comes while Jirst is closed.** What happened then is in the list at the next start.
 - **A mention of yourself that you write in a description** is told, unless you wrote it in Jirst, because Jirst doesn't know who did it. Such a notice says "You were mentioned in the description" without a name.
+- **A space with its own choices** has all of them, so a later change for all spaces doesn't reach it. "Use the choices of all spaces" undoes that. Jira has the same per space.
+- **A changed description** says so without the text, and never before the history of that change is here. When Jira refuses that history, the other changes are told without it. Someone who also mentions you in the text gives two notices, because only the comparison knows about the mention and only the history knows who it was.
 - **A space that is new in Jira** starts to count once it is in the list of spaces and a comparison is done, which can take an hour. Jirst can't tell it from an old space that someone may see from now on, and that one has to be quiet.
 - **Work that goes away and comes back** has lost its notices, read or not. Only what is newer than the version that went is told, without a mention that someone added to an older comment meanwhile.
 - **A change to an estimate in a field that only some boards use** can go untold, because that field comes after the others.

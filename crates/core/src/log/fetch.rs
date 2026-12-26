@@ -19,6 +19,9 @@ use crate::{
 
 /// The most changes that Jira gives per page.
 const CHANGES_PAGE: usize = 10_000;
+/// The most work items per request for descriptions. An answer has both texts of every change: ten
+/// changes of a long one are 225 KB, and a request that takes a minute fails.
+const TEXTS_BATCH: usize = 50;
 /// The most fields that Jira takes in one request.
 const FIELDS: usize = 10;
 /// How long a work item waits whose history Jira refuses.
@@ -144,6 +147,8 @@ impl OneChange {
                 Logged::Estimate(_) | Logged::Summary | Logged::Labels => {
                     (change.from_string, change.to_string)
                 }
+                // Nobody reads them, and they can be long.
+                Logged::Description => (None, None),
                 _ => (change.from, change.to),
             };
             let filled = |text: &String| !text.is_empty();
@@ -214,7 +219,7 @@ impl Syncer {
         self.check_stop()?;
         match or_stop(self.fetch_histories(&request))? {
             None => self.histories.refusals = 0,
-            Some(SyncError::Api(ApiError::Refused { status: 400, .. })) => self.halve(request),
+            Some(SyncError::Api(ApiError::Refused { status: 400, .. })) => self.halve(request)?,
             Some(error) => {
                 if matches!(error, SyncError::Api(ApiError::Offline)) {
                     self.check_sign_in()?;
@@ -246,6 +251,11 @@ impl Syncer {
             let fields = known.second();
             return Ok(Some(Request { fields, items }));
         }
+        let items = self.store.texts_wanted(TEXTS_BATCH, &without)?;
+        if !items.is_empty() {
+            let fields = Fields::texts();
+            return Ok(Some(Request { fields, items }));
+        }
         let first = known.first();
         let mut others = self.store.estimate_fields()?;
         others.retain(|field| !first.contains(field));
@@ -267,26 +277,41 @@ impl Syncer {
     }
 
     /// Jira doesn't say which work item it can't give, so this looks for it.
-    fn halve(&mut self, mut request: Request) {
+    fn halve(&mut self, mut request: Request) -> Result<(), SyncError> {
         self.histories.refusals += 1;
         if self.histories.refusals > REFUSALS {
             self.histories.refusals = 0;
-            let retry = Instant::now() + RETRY_REST;
-            let rest = std::mem::take(&mut self.histories.halves);
-            let rest = rest.into_iter().chain([request]).flat_map(|it| it.items);
-            let rest = rest.map(|(id, _)| (id, retry));
-            self.histories.refused.extend(rest);
-            return;
+            let mut rest = std::mem::take(&mut self.histories.halves);
+            rest.push(request);
+            for request in rest {
+                self.refused(request, RETRY_REST)?;
+            }
+            return Ok(());
         }
-        if let [(id, _)] = *request.items {
-            let retry = Instant::now() + RETRY_ONE;
-            self.histories.refused.insert(id, retry);
-            return;
+        if request.items.len() == 1 {
+            return self.refused(request, RETRY_ONE);
         }
         let items = request.items.split_off(request.items.len() / 2);
         let fields = request.fields.clone();
         self.histories.halves.push(Request { fields, items });
         self.histories.halves.push(request);
+        Ok(())
+    }
+
+    /// Leaves these work items alone for a while.
+    fn refused(&mut self, request: Request, wait: Duration) -> Result<(), SyncError> {
+        let ids: Vec<u64> = request.items.iter().map(|(id, _)| *id).collect();
+        if request.fields != Fields::texts() {
+            let retry = Instant::now() + wait;
+            let all = ids.into_iter().map(|id| (id, retry));
+            self.histories.refused.extend(all);
+            return Ok(());
+        }
+        // The other changes are worth telling without it.
+        self.store.without_texts(&ids)?;
+        let state = self.store.history_state()?;
+        self.send(SyncEvent::HistoryChanged { items: ids, state });
+        Ok(())
     }
 
     fn fetch_histories(&mut self, request: &Request) -> Result<(), SyncError> {

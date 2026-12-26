@@ -180,7 +180,13 @@ impl Shell {
         }
         // A wallboard is for everyone in the room.
         let is_quiet = is_paused || self.wallboard.is_some();
-        all.retain(|it| !is_quiet && !seen.contains(&it.item) && wishes.on_desktop(it));
+        all.retain(|it| {
+            let item = self.item(it.item);
+            let space = item
+                .as_ref()
+                .and_then(|it| it.fields["project"]["id"].as_str());
+            !is_quiet && !seen.contains(&it.item) && wishes.on_desktop(it, space)
+        });
         let messages: Vec<(Vec<Notice>, bool)> = match all.len() {
             0 => Vec::new(),
             count if count >= MANY || (is_first && count > 1) => vec![(all, true)],

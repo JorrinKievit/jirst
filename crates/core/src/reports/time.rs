@@ -84,6 +84,9 @@ pub struct Tracked {
     pub id: u64,
     pub is_subtask: bool,
     pub time: Time,
+    /// Only on the last sub-task of a work item that is here too: that one, and the time of it and
+    /// its sub-tasks that are here.
+    pub together: Option<(u64, Time)>,
 }
 
 /// Which work items come first. Sub-tasks stay with their parent, and their time counts for it here.
@@ -118,6 +121,7 @@ pub fn tracking(
             id,
             is_subtask,
             time,
+            together: None,
         };
         seen.insert(id).then_some(row)
     };
@@ -137,6 +141,13 @@ pub fn tracking(
             if is_in {
                 group.extend(row(child, true));
             }
+        }
+        let time = Time::sum(group.iter().map(|it| it.time));
+        if let [first, .., last] = &mut group[..]
+            && first.id == item.id
+            && time != Time::default()
+        {
+            last.together = Some((item.id, time));
         }
         groups.push(group);
     }
@@ -237,6 +248,15 @@ mod tests {
         assert!(own.rows[2].is_subtask);
         let (ids, all) = look(&version, SubTasks::All);
         assert_eq!(ids, [2, 1, 3, 4, 5]);
+        // After the last sub-task, and not after the one whose parent isn't in the list.
+        let together: Vec<_> = all.rows.iter().map(|it| it.together).collect();
+        let time = Time {
+            original: Some(110.),
+            left: Some(37.),
+            spent: Some(75.),
+        };
+        assert_eq!(together, [None, None, None, Some((1, time)), None]);
+        assert!(none.rows.iter().all(|it| it.together.is_none()));
         let time = Time {
             original: Some(115.),
             left: Some(42.),
@@ -283,6 +303,8 @@ mod tests {
         ]);
         let all = tracking(&[1], &made.lookup(), SubTasks::All, false, Order::List);
         assert_eq!(all.rows.iter().map(|it| it.id).collect::<Vec<_>>(), [2]);
+        // Only a part of it.
+        assert_eq!(all.rows[0].together, None);
     }
 
     #[test]

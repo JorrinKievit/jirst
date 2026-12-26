@@ -401,6 +401,7 @@ impl Periods {
                 false => Cell::number((it * 10.).round() / 10., Unit::Number),
             }));
             Row {
+                is_sum: false,
                 cells,
                 opens: opens(self, at),
                 at: Some(self.x(at)),

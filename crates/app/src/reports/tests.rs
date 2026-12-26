@@ -513,6 +513,32 @@ fn time_left(cx: &mut TestAppContext) {
     assert_eq!(spent, 2. * hour);
 }
 
+/// The board estimates in time, and its work has story points too.
+#[gpui_kit::test]
+fn story_points_beside_time(cx: &mut TestAppContext) {
+    let settings = BoardSettings {
+        estimate: Some("timeoriginalestimate".into()),
+        ..scrum(Vec::new())
+    };
+    let mut app = open(cx, settings, &[closed()], &work());
+    store(&mut app, |store| {
+        let mut points = store.references(RefKind::Field).unwrap();
+        points.retain(|it| it.id == POINTS);
+        points[0].json["schema"] = json!({"type": "number", "custom": "x:float"});
+        points[0].json["untranslatedName"] = json!("Story Points");
+        store.save_references(&points).unwrap();
+    });
+    news(&mut app, SyncEvent::ReferencesChanged);
+    for report in [Report::Burndown, Report::Burnup] {
+        show(&mut app, report);
+        app.click("count-by");
+        click_label(&mut app, "Story Points");
+        assert!(has_label(&mut app, "Count by: Story Points"));
+        let first = &rows(&mut app)[0];
+        assert!(first.contains(": 8"), "{first}");
+    }
+}
+
 #[gpui_kit::test]
 fn burnup(cx: &mut TestAppContext) {
     let mut app = open(cx, scrum(Vec::new()), &[closed()], &work());

@@ -283,6 +283,7 @@ impl<K: Kind> ReportView for Burndown<K> {
         let bars = numbers.forecast.iter().flat_map(|it| &it.bars);
         let rows = bars.zip(&numbers.names).enumerate();
         let rows = rows.map(|(at, (bar, name))| Row {
+            is_sum: false,
             cells: vec![
                 Cell::new(name.clone(), Look::Link),
                 Cell::number(bar.done, unit),

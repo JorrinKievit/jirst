@@ -1,6 +1,9 @@
 //! Cumulative flow, control chart and cycle time.
 
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Role, point,
+    test::{TestQueryExt, TestWindowExt},
+};
 use jirst_core::{
     board::{Answer, Backlog, BoardView, CustomFilter, NamedQuery},
     reports::Window as Time,
@@ -318,6 +321,115 @@ fn control_dots(cx: &mut TestAppContext) {
     press(&mut app, "end");
     press(&mut app, "enter");
     assert_eq!(in_panel(&mut app), Some(3));
+}
+
+/// Someone presses at one part of the width of the chart, moves to another, and lets go.
+fn drag_over(app: &mut TestApp, from: f32, to: f32, lets_go: bool) {
+    let bounds = app.window(|window, _| {
+        let all = window.find_all_by_role(Role::ListBox).into_iter();
+        let mut chart = all.filter(|it| it.label().is_some_and(|it| it == "Control chart"));
+        chart.next_back().unwrap().bounds()
+    });
+    let at = |part: f32| bounds.origin + point(bounds.size.width * part, bounds.size.height / 3.);
+    let button = MouseButton::Left;
+    let down = PlatformInput::MouseDown(MouseDownEvent {
+        position: at(from),
+        button,
+        click_count: 1,
+        ..Default::default()
+    });
+    let moved = |part| {
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: at(part),
+            pressed_button: Some(button),
+            ..Default::default()
+        })
+    };
+    let up = PlatformInput::MouseUp(MouseUpEvent {
+        position: at(to),
+        button,
+        click_count: 1,
+        ..Default::default()
+    });
+    let send = |app: &mut TestApp, event| {
+        app.window(|window, cx| {
+            window.dispatch_event(event, cx);
+        });
+        app.settle();
+    };
+    for event in [down, moved((from + to) / 2.), moved(to)] {
+        send(app, event);
+    }
+    if !lets_go {
+        press(app, "escape");
+    }
+    send(app, up);
+}
+
+#[gpui_kit::test]
+fn zoom(cx: &mut TestAppContext) {
+    let work = [
+        went(1, 20., &[(13., DOING), (12., DONE)]),
+        went(2, 20., &[(13., DOING), (2., DONE)]),
+    ];
+    let mut app = open(cx, kanban(), &[], &work);
+    show(&mut app, Report::Control);
+    app.click("days-off");
+    let look = |app: &mut TestApp| {
+        worked::<ControlChart, _>(app, |numbers, options, _| {
+            let items: Vec<u64> = numbers.items().into_iter().map(|it| it.0).collect();
+            (items, options.time)
+        })
+    };
+    assert_eq!(look(&mut app), (vec![1, 2], Time::TwoWeeks));
+    assert!(!is_on_screen(&mut app, "zoom-out"));
+
+    // From right to left is the same. Two weeks end with today.
+    drag_over(&mut app, 0.99, 0.6, true);
+    let (items, time) = look(&mut app);
+    assert_eq!(items, [2]);
+    let Time::Own(from, to) = time else {
+        panic!("{time:?}")
+    };
+    let today = worked::<ControlChart, _>(&mut app, |_, _, known| known.days.day(Utc::now()));
+    assert_eq!(to, today);
+    assert!((4..=6).contains(&(to - from).num_days()), "{from}");
+    // The end of the drag isn't a click on a dot.
+    assert_eq!(in_panel(&mut app), None);
+
+    // Further in, and then all the way out.
+    drag_over(&mut app, 0.3, 0.7, true);
+    assert_ne!(look(&mut app).1, time);
+    app.click("zoom-out");
+    assert_eq!(look(&mut app), (vec![1, 2], Time::TwoWeeks));
+    assert!(!is_on_screen(&mut app, "zoom-out"));
+
+    // Escape stops it, and a hand that shakes doesn't start it.
+    drag_over(&mut app, 0.2, 0.99, false);
+    assert_eq!(in_panel(&mut app), None);
+    drag_over(&mut app, 0.5, 0.501, true);
+    assert_eq!(look(&mut app).1, Time::TwoWeeks);
+
+    // On the numbers beside the chart is on its first day.
+    drag_over(&mut app, 0.002, 0.3, true);
+    let Time::Own(from, _) = look(&mut app).1 else {
+        panic!("no days")
+    };
+    assert_eq!((today - from).num_days(), 13);
+    app.click("zoom-out");
+
+    // Another time is a new start.
+    drag_over(&mut app, 0.6, 0.99, true);
+    app.click("time");
+    click_label(&mut app, "Past month");
+    assert!(!is_on_screen(&mut app, "zoom-out"));
+
+    // The keyboard goes to the chart when the button goes.
+    drag_over(&mut app, 0.6, 0.99, true);
+    app.click("zoom-out");
+    press(&mut app, "end");
+    press(&mut app, "enter");
+    assert!(in_panel(&mut app).is_some());
 }
 
 #[gpui_kit::test]

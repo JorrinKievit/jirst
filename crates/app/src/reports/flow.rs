@@ -247,6 +247,7 @@ impl ReportView for Flow {
             let counts = counts.iter();
             cells.extend(counts.map(|it| Cell::number(*it as f64, Unit::Number)));
             Row {
+                is_sum: false,
                 cells,
                 opens: Opens::Items(Vec::new()),
                 at: Some(place(*at, known)),
