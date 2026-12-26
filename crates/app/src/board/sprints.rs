@@ -28,7 +28,7 @@ use super::{BoardArea, BoardEvent, backlog::amount, days_left};
 use crate::{
     releases::{OFFLINE, work_items},
     theme::ActiveRoles,
-    ui::{self, name},
+    ui::{self, Hint, name},
 };
 
 /// More people than this are a number.
@@ -254,8 +254,8 @@ impl BoardArea {
             .icon(IconName::Ellipsis)
             .loading(matches!(self.sprints.busy, Some(SprintAct::Move(moved, _)) if moved == id))
             .tab_stop(tab_stop)
-            .tooltip("More actions")
             .accessibility_label(format!("More actions for {}", sprint.name))
+            .hint("More actions")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let Some(this) = area.upgrade() else {
                     return menu;

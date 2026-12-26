@@ -28,7 +28,7 @@ use crate::{
     screens::Screen,
     shell::{LocalCopy, Shell},
     theme::ActiveRoles,
-    ui::{name as cut_off, section},
+    ui::{Hint, name as cut_off, section},
 };
 
 /// How long a plan stays in the trash. The core empties it.
@@ -320,8 +320,8 @@ pub(super) fn more_button(
         .ghost()
         .small()
         .icon(IconName::Ellipsis)
-        .tooltip("More actions")
         .accessibility_label(format!("More actions for {title}"))
+        .hint("More actions")
         .dropdown_menu(move |menu: PopupMenu, _, _| {
             type Act = fn(&mut Shell, &str, &mut Window, &mut Context<Shell>);
             let entry = |menu: PopupMenu, label: &'static str, act: Act| {

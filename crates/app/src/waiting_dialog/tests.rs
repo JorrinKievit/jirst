@@ -336,3 +336,25 @@ fn values_for_people() {
     assert_eq!(left(now + TimeDelta::seconds(100), now), "1:40");
     assert_eq!(left(now + TimeDelta::milliseconds(4100), now), "0:05");
 }
+
+#[gpui_kit::test]
+fn long_title(cx: &mut TestAppContext) {
+    let (mut app, ..) = open(cx, vec![]);
+    let long = "Delete the version with every last thing that someone wanted for next summer?";
+    for (title, is_long) in [("Edit version", false), (long, true)] {
+        app.window(|window, cx| {
+            window.open_dialog(cx, move |dialog, window, cx| {
+                dialog.titled(title, px(360.), window, cx)
+            });
+        });
+        app.settle();
+        let shown = app.window(|window, _| {
+            use gpui_kit::test::TestQueryExt;
+            let all = window.find_all_by_role(gpui_kit::Role::Dialog);
+            let names = all.iter().filter_map(|it| it.label().map(String::from));
+            let mut names = names.filter(|it| it.replace('\n', " ") == title);
+            names.next().expect("the title is the name")
+        });
+        assert_eq!(shown.contains('\n'), is_long, "{shown:?}");
+    }
+}

@@ -27,7 +27,7 @@ use super::{Adding, FilterChanged, FilterField, Offers, add_button};
 use crate::{
     board::EdgeScroll,
     theme::{ActiveRoles, left_behind, lifted_shadow, seen, unseen},
-    ui::{chosen, name},
+    ui::{Hint, chosen, name},
 };
 
 /// Which fields the panel has, and which of them also have a button in the bar. The same for every
@@ -415,8 +415,8 @@ impl FilterPanel {
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Ellipsis).text_color(cx.roles().text_muted))
-            .tooltip("More actions")
             .accessibility_label(format!("More actions for {title}"))
+            .hint("More actions")
             .dropdown_menu(move |menu, _, _| {
                 let item = |name: &'static str, to: Option<String>, act: Act| {
                     let (panel, id) = (panel.clone(), id.clone());

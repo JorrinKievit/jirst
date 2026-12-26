@@ -32,7 +32,7 @@ use super::{
 };
 use crate::{
     fields::DateStyle,
-    ui::{follows_focus, problem, section},
+    ui::{Hint, follows_focus, problem, section},
 };
 
 /// Only what differs from how the report starts, so a new column or swimlane is as it should be.
@@ -513,7 +513,6 @@ impl<R: ReportView> RenderOnce for OwnDays<R> {
             .ghost()
             .icon(IconName::CalendarRange)
             .track_focus(&dates.button)
-            .tooltip("Choose dates")
             .accessibility_label("Choose dates");
         let opened = state.clone();
         Popover::new("dates-list")
@@ -528,7 +527,7 @@ impl<R: ReportView> RenderOnce for OwnDays<R> {
                     false => dates.close(window, cx),
                 });
             })
-            .trigger(button)
+            .trigger(button.hint("Choose dates"))
             .content(move |_, _, cx| {
                 let form = state.read(cx).typing.as_ref().map(|typing| {
                     let field = |label: &'static str, input: &Entity<InputState>| {

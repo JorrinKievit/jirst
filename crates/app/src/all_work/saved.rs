@@ -20,7 +20,7 @@ use crate::{
     filters::{can_change, filter_menu, star},
     shell::Shell,
     theme::ActiveRoles,
-    ui::name,
+    ui::{Hint, name},
 };
 
 /// Whether two queries say the same. Spaces and capitals of words such as `AND` don't matter.
@@ -293,8 +293,8 @@ impl AllWork {
                 .ghost()
                 .small()
                 .icon(IconName::Ellipsis)
-                .tooltip("More actions")
                 .accessibility_label(format!("More actions for {}", filter.name))
+                .hint("More actions")
                 .dropdown_menu(move |menu, _, cx| filter_menu(menu, &shell, &filter, cx))
         };
         let line = h_flex()

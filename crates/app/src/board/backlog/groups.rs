@@ -42,7 +42,7 @@ use crate::{
     shell::thousands,
     shortcuts::LIST,
     theme::{ActiveRoles, veil},
-    ui::{StatusCategory, chosen, epic_square, name},
+    ui::{Hint, StatusCategory, chosen, epic_square, name},
 };
 
 /// As wide as the panel of a stand-up, which has this place on the board.
@@ -737,9 +737,9 @@ impl BoardArea {
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Ellipsis).text_color(cx.roles().text_muted))
-            .tooltip("More actions")
             .tab_stop(has_cursor)
             .accessibility_label(format!("More actions for {}", group.name))
+            .hint("More actions")
             .dropdown_menu(move |menu, window, cx| {
                 let menu = match epic {
                     Some(epic) => super::epics::menu(menu, &area, epic, window, cx),

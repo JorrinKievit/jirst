@@ -33,7 +33,7 @@ use super::{BoardArea, BoardEvent, Open, backlog::WIDTH};
 use crate::{
     shell::LocalCopy,
     theme::ActiveRoles,
-    ui::{StatusCategory, chosen, name, person, section},
+    ui::{Hint, StatusCategory, chosen, name, person, section},
 };
 
 /// The setting with the [`Choices`].
@@ -424,8 +424,8 @@ impl BoardArea {
             .ghost()
             .small()
             .icon(IconName::Settings2)
-            .tooltip("Customize")
             .accessibility_label("Customize stand-up")
+            .hint("Customize")
             .dropdown_menu(move |menu, _, _| {
                 CUSTOMIZE.into_iter().fold(menu, |menu, (name, which)| {
                     let (area, mut now) = (area.clone(), choices);

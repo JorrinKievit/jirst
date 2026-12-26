@@ -42,7 +42,7 @@ use crate::{
     screens::{Screen, Tab},
     shell::Shell,
     theme::{ActiveRoles, left_behind, lifted_shadow, seen, track, unseen},
-    ui::{chosen, clamped, name, person, search_icon},
+    ui::{Hint, chosen, clamped, name, person, search_icon},
 };
 use release::version_menu;
 pub use release::{OFFLINE, done, first, work_items};
@@ -549,8 +549,8 @@ impl Releases {
                 .ghost()
                 .small()
                 .icon(IconName::Ellipsis)
-                .tooltip("More actions")
                 .accessibility_label(format!("More actions for {title}"))
+                .hint("More actions")
                 .dropdown_menu(move |menu, _, cx| {
                     let menu = version_menu(menu, &shell, &version, cx);
                     let moves = [("Move up", &above, false), ("Move down", &below, true)];

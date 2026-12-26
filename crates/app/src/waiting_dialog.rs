@@ -50,7 +50,7 @@ use crate::{
     message::Notification,
     shell::Shell,
     theme::ActiveRoles,
-    ui::{clamped, problem, section},
+    ui::{Titled, clamped, problem, section},
 };
 
 type Content = Rc<dyn Fn(&WaitingDialog, &Window, &mut Context<WaitingDialog>) -> AnyElement>;
@@ -303,12 +303,11 @@ impl WaitingDialog {
 
     pub fn open(this: &Entity<WaitingDialog>, window: &mut Window, cx: &mut App) {
         let view = this.clone();
-        let id = window.open_dialog(cx, move |dialog, _, cx| {
+        let id = window.open_dialog(cx, move |dialog, window, cx| {
             let (pressing, leaving, closing) = (view.clone(), view.clone(), view.clone());
             dialog
                 .bg(cx.roles().menu)
-                .title(view.read(cx).title.clone())
-                .w(view.read(cx).width)
+                .titled(&view.read(cx).title, view.read(cx).width, window, cx)
                 // A click next to it would throw away what someone typed.
                 .overlay_closable(false)
                 .entrance(DialogEntrance::None)

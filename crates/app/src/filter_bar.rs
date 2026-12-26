@@ -34,7 +34,7 @@ use crate::{
         choice::{Look, Offer, Pick, Picks, Source},
     },
     theme::ActiveRoles,
-    ui::chosen,
+    ui::{Hint, chosen},
 };
 pub use field::{FilterField, summary};
 pub(crate) use panel::carried;
@@ -349,9 +349,9 @@ impl FilterBar {
         .ghost()
         .max_w(px(240.))
         .accessibility_label(label.clone())
-        .when(label.len() > 24, |it| it.tooltip(label.clone()))
-        .child(gpui_kit::div().min_w_0().truncate().child(label))
-        .dropdown_caret(true);
+        .child(gpui_kit::div().min_w_0().truncate().child(label.clone()))
+        .dropdown_caret(true)
+        .hint(if label.len() > 24 { label } else { "".into() });
         let field_id = id.clone();
         let popover = Popover::new(SharedString::from(format!("filter-by-{id}")))
             .p_0()

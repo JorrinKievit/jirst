@@ -30,7 +30,7 @@ use crate::{
     screens::Screen,
     shell::{Shell, ago, thousands},
     theme::ActiveRoles,
-    ui::{Note, chosen, name, problem, search_icon},
+    ui::{Hint, Note, chosen, name, problem, search_icon},
 };
 
 impl List {
@@ -311,11 +311,11 @@ impl List {
             .ghost()
             .small()
             .icon(IconName::Ellipsis)
-            .tooltip("More")
             .accessibility_label(match is_timeline {
                 true => "More for this timeline",
                 false => "More for this list",
             })
+            .hint("More")
             .dropdown_menu(move |menu: PopupMenu, _, _| {
                 let entry =
                     |label: &'static str, act: fn(&mut List, &mut Window, &mut Context<List>)| {

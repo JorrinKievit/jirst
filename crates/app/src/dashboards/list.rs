@@ -31,7 +31,7 @@ use crate::{
     shell::{LocalCopy, Shell},
     shortcuts::LIST,
     theme::ActiveRoles,
-    ui::{name, person, search_icon, section, stay_in_view},
+    ui::{Hint, name, person, search_icon, section, stay_in_view},
 };
 
 const ROW: Pixels = px(40.);
@@ -301,8 +301,8 @@ impl Dashboards {
             .small()
             .tab_stop(has_cursor)
             .icon(Icon::new(IconName::Ellipsis).text_color(roles.text_muted))
-            .tooltip("More actions")
             .accessibility_label(format!("More actions for {}", it.name))
+            .hint("More actions")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 dashboard_menu(menu, &shell, &about, cx)
             });

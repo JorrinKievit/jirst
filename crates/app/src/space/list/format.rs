@@ -36,7 +36,9 @@ use crate::{
     fields::{DateStyle, FieldEditor, Help, Save, choice::Look},
     filter_bar::{Adding, FilterChanged, FilterField, Offers, add_button, carried, summary},
     theme::{ActiveRoles, left_behind, seen, unseen},
-    ui::{card_colour, chosen, clamped, colour_button, format_square, name, problem, section},
+    ui::{
+        Hint, card_colour, chosen, clamped, colour_button, format_square, name, problem, section,
+    },
 };
 
 /// The width of the panel.
@@ -1135,8 +1137,8 @@ impl List {
             .xsmall()
             .icon(IconName::Ellipsis)
             .disabled(is_off)
-            .tooltip("More actions")
             .accessibility_label(format!("More actions for rule: {label}"))
+            .hint("More actions")
             .dropdown_menu(move |menu, _, _| {
                 type Act = fn(&mut List, usize, &mut Window, &mut Context<List>);
                 let item = |label: &'static str, can: bool, act: Act| {

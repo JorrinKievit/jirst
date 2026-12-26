@@ -12,7 +12,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        Icon, Sizable,
+        ActiveTheme, Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         table::TableState,
@@ -429,6 +429,7 @@ impl Rows {
         let area = self.area.read(cx);
         let facts = area.index().and_then(|index| index.item(id));
         let line = h_flex()
+            .relative()
             .size_full()
             .min_w_0()
             .pl(px(4. + STEP * f32::from(depth)))
@@ -464,7 +465,6 @@ impl Rows {
         let add = can_have.map(|_| {
             let (table, group) = (self.table.clone(), self.group_at(row));
             let button = Button::new(("add-child", row))
-                .ghost()
                 .xsmall()
                 .icon(IconName::Plus)
                 .tab_stop(false)
@@ -478,10 +478,13 @@ impl Rows {
                     };
                     let _ = table.update(cx, |_, cx| cx.emit(WorkTableEvent::Create(at)));
                 });
-            let button = div().flex_shrink_0().child(button);
+            // The button is see-through in dark, and the name must not show through.
+            let place = div().flex_shrink_0().rounded(cx.theme().radius);
+            let place = place.bg(roles.raised).child(button);
             match self.chosen {
-                Some((chosen, _)) if chosen == row => button,
-                _ => unseen(button).group_hover("work-row", seen),
+                Some((chosen, _)) if chosen == row => place,
+                // Over the end of the name, which has all of the room until then.
+                _ => unseen(place.absolute().right_1()).group_hover("work-row", seen),
             }
         });
         let place = self.place_of(id).map(|place| {

@@ -20,6 +20,7 @@ use super::{Command, Do, RichText, add_leaves, blocks::Inside};
 use crate::{
     panel::rich_text::{COLUMN, PARTS, cell},
     theme::ActiveRoles,
+    ui::Hint,
 };
 
 const ROWS: [(&str, TableAct); 4] = [
@@ -127,8 +128,9 @@ impl RichText {
         let menu = Button::new(("cell-menu", key))
             .xsmall()
             .icon(IconName::ChevronDown)
-            .tooltip("Rows and columns")
             .tab_stop(false)
+            .accessibility_label("Rows and columns")
+            .hint("Rows and columns")
             .dropdown_menu(move |menu, _, _| {
                 let add = |menu: PopupMenu, items: [(&'static str, TableAct); 4]| {
                     items.into_iter().fold(menu, |menu, (name, act)| {

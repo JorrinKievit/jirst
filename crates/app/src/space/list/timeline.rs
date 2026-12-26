@@ -17,7 +17,7 @@ use jirst_core::{
     board::{Answer, Answers, BoardKind, BoardSettings, Sprint, items_of},
     edits::Step,
     jql::{Names, parse},
-    model::RefKind,
+    model::{RefKind, Reference},
     query::{Choice, FieldFilter, Test},
     rows::Column,
     spans::{DateRules, From, spans, sprint_days, start_field},
@@ -47,8 +47,6 @@ pub(super) struct Time {
     /// Of the board, unless it is about a space.
     settings: Option<BoardSettings>,
     answers: Answers,
-    /// Nobody chose which dates count, and the board that says so isn't known yet.
-    pub waits_for_kind: bool,
     /// They have to be read again.
     pub is_stale: bool,
     /// Why Jira can't open the board.
@@ -65,16 +63,30 @@ pub(super) struct Time {
     _listening: Subscription,
 }
 
-fn by_of(settings: &BoardSettings) -> By {
-    match settings.kind.has_sprints() {
+/// Without a sprint that has dates, those "from their sprint" would leave out every bar. A new space
+/// only has one without.
+fn by_of(settings: &BoardSettings, store: Option<&Store>) -> By {
+    // The board itself only tells about those that aren't closed.
+    let has_closed = || {
+        let all = store.and_then(|it| it.references(RefKind::Sprint).ok());
+        let is_here = |it: &Reference| {
+            let board = [&it.json["originBoardId"], &it.json["boardId"]];
+            let board = board.into_iter().find_map(|it| it.as_u64());
+            board.is_some_and(|board| board.to_string() == settings.id)
+        };
+        let is_closed = |it: &Reference| it.json["state"] == "closed";
+        all.is_some_and(|all| all.iter().any(|it| is_closed(it) && is_here(it)))
+    };
+    let has_dates = |it: &Sprint| it.start.is_some() && it.end.is_some();
+    let has_some = || settings.sprints.iter().any(has_dates) || has_closed();
+    match settings.kind.has_sprints() && has_some() {
         true => By::Sprints,
         false => By::Dates,
     }
 }
 
 /// How a timeline starts.
-pub(super) fn first_view(settings: Option<&BoardSettings>) -> ListView {
-    let by = settings.map_or(By::Dates, by_of);
+pub(super) fn first_view() -> ListView {
     let columns = [(WORK, 310.), ("status", 140.), ("assignee", 80.)];
     let columns = columns.map(|(field, width)| Column {
         field: field.into(),
@@ -82,9 +94,10 @@ pub(super) fn first_view(settings: Option<&BoardSettings>) -> ListView {
     });
     ListView {
         time: Some(TimelineView {
-            by,
+            by: By::Dates,
             ..TimelineView::default()
         }),
+        by_is_guess: true,
         columns: columns.to_vec(),
         ..ListView::default()
     }
@@ -180,12 +193,7 @@ pub(crate) fn refused_spaces(
 
 impl List {
     /// Puts a timeline beside the rows.
-    pub(super) fn add_time(
-        &mut self,
-        waits_for_kind: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn add_time(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let split = {
             let store = self.copy.store.borrow();
             let width = store.as_ref().and_then(|it| it.setting(WIDTH).ok()?);
@@ -201,7 +209,6 @@ impl List {
             chart,
             settings: None,
             answers: Answers::default(),
-            waits_for_kind,
             is_stale: true,
             failed: None,
             watched: None,
@@ -258,14 +265,11 @@ impl List {
             time.settings = store.board_settings(board).ok().flatten();
             time.answers = store.board_answers(board).unwrap_or_default();
         }
-        if let Some(settings) = time.settings.as_ref().filter(|_| time.waits_for_kind) {
-            time.waits_for_kind = false;
-            let by = by_of(settings);
-            if let Some(view) = &mut self.view.time {
-                view.by = by;
-            }
-            // Until now nothing was, see `save`.
-            self.save(cx);
+        if self.view.by_is_guess
+            && let (Some(settings), Some(view)) = (&time.settings, &mut self.view.time)
+        {
+            view.by = by_of(settings, self.copy.store.borrow().as_ref());
+            self.tell_views(cx);
         }
     }
 
@@ -526,9 +530,7 @@ impl List {
         match event {
             TimelineEvent::View(view) => {
                 let was = self.time_view();
-                if let Some(time) = self.time.as_mut().filter(|_| view.by != was.by) {
-                    time.waits_for_kind = false;
-                }
+                self.view.by_is_guess &= view.by == was.by;
                 let same_rows = TimelineView {
                     zoom: was.zoom,
                     sprints: was.sprints,

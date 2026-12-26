@@ -44,7 +44,7 @@ use crate::{
     message::Notification,
     new_files::{self, is_waiting},
     theme::{ActiveRoles, picture_edge, ring},
-    ui::{chosen, clamped, name},
+    ui::{Hint, chosen, clamped, name},
 };
 
 pub(crate) struct Attachment {
@@ -463,8 +463,8 @@ impl Panel {
             .ghost()
             .small()
             .icon(IconName::Ellipsis)
-            .tooltip("More actions")
             .accessibility_label("More actions for all attachments")
+            .hint("More actions")
             .dropdown_menu(move |menu, _, _| {
                 let this = this.clone();
                 let all = PopupMenuItem::new("Download all").icon(IconName::Download);
@@ -550,8 +550,8 @@ impl Panel {
             .ghost()
             .small()
             .icon(Icon::new(IconName::Ellipsis).text_color(cx.roles().text_muted))
-            .tooltip("More actions")
             .accessibility_label(format!("More actions for {name}"))
+            .hint("More actions")
             .dropdown_menu(move |menu, _, _| {
                 let on = |act: fn(&mut Panel, &str, &mut Window, &mut Context<Panel>)| {
                     let (this, id) = (this.clone(), id.clone());

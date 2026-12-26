@@ -26,7 +26,7 @@ use crate::{
     board::card::{shown_key, summary},
     theme::ActiveRoles,
     timeline::lines::{ARROW, DASHES, line_colour},
-    ui::{name as cut_off, section},
+    ui::{Hint, name as cut_off, section},
 };
 
 /// How far a line goes on out of view.
@@ -120,7 +120,6 @@ impl PlanScreen {
             // Tab would otherwise stop at every card of the board.
             .tab_stop(is_current)
             .accessibility_label(label.clone())
-            .tooltip(label)
             .child(
                 h_flex()
                     .gap_1()
@@ -139,7 +138,7 @@ impl PlanScreen {
                 this.program.links_of = is_open.then_some(item);
                 cx.notify();
             }))
-            .trigger(button)
+            .trigger(button.hint(label))
             .content(move |_, _, cx| {
                 let list = this.update(cx, |this, cx| this.links_list(item, cx)).ok();
                 list.flatten().unwrap_or_else(|| div().into_any_element())

@@ -37,7 +37,7 @@ use crate::{
     filter_bar::{FilterPanel, Offers, PanelEvent, Setup, side_switch},
     releases::{OFFLINE, work_items},
     theme::{ActiveRoles, ring},
-    ui::{Priority, chosen, enter_bar, name, person, search_icon},
+    ui::{Hint, Priority, chosen, enter_bar, name, person, search_icon},
 };
 
 /// More people than this are in a list behind "+7".
@@ -809,8 +809,8 @@ impl BoardArea {
         Button::new("more-actions")
             .ghost()
             .icon(IconName::Ellipsis)
-            .tooltip("More actions")
             .accessibility_label("More actions")
+            .hint("More actions")
             .dropdown_menu(move |menu, _, _| {
                 let (area, to_delete) = (area.clone(), area.clone());
                 let menu = menu.when_some(standup, |menu, is_on| {

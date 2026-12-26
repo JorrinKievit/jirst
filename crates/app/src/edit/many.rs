@@ -50,6 +50,7 @@ use crate::{
     board::cannot_go,
     shell::{Shell, thousands},
     theme::ActiveRoles,
+    ui::Titled,
 };
 pub(super) use progress::{Batch, saving};
 
@@ -89,13 +90,12 @@ pub(super) fn show_wide_dialog<V: Render>(
     cx: &mut App,
 ) {
     let (title, view) = (title.into(), view.clone());
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let (closing, sending) = (view.clone(), view.clone());
         let (is_changed, send) = (is_changed.clone(), send.clone());
         dialog
             .bg(cx.roles().menu)
-            .title(title.clone())
-            .w(width)
+            .titled(&title, width, window, cx)
             // A click next to it would throw away what someone filled in.
             .overlay_closable(false)
             .entrance(DialogEntrance::None)

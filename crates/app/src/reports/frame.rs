@@ -60,7 +60,9 @@ use crate::{
     screens::Screen,
     shell::{LocalCopy, Shell, ago, thousands},
     theme::{ActiveRoles, raised_shadow},
-    ui::{self, Lozenge, Note, Priority, StatusCategory, WorkType, follows_focus, notes_below},
+    ui::{
+        self, Hint, Lozenge, Note, Priority, StatusCategory, WorkType, follows_focus, notes_below,
+    },
 };
 
 /// The setting with the choices of a report: this, the board and the report.
@@ -907,8 +909,8 @@ impl<R: ReportView> Frame<R> {
         Button::new("more-report")
             .ghost()
             .icon(IconName::Ellipsis)
-            .tooltip("More actions")
             .accessibility_label("More actions")
+            .hint("More actions")
             .dropdown_menu(move |menu, window, cx| {
                 type Act<R> = fn(&mut Frame<R>, &mut Window, &mut Context<Frame<R>>);
                 let entry = |name: &'static str, act: Act<R>| {
@@ -1611,11 +1613,9 @@ pub fn picker<R: ReportView, T: Clone + PartialEq + 'static>(
         .max_w(px(260.))
         .accessibility_label(format!("{label}: {text}"))
         .disabled(all.len() < 2)
-        .when(text.len() >= ui::LONG_NAME, |button| {
-            button.tooltip(text.clone())
-        })
-        .child(div().min_w_0().truncate().child(text))
+        .child(div().min_w_0().truncate().child(text.clone()))
         .child(Icon::new(IconName::ChevronDown).xsmall())
+        .hint(ui::if_long(&text))
         .dropdown_menu(move |menu, _, _| {
             let menu = menu.scrollable(true).max_h(px(400.)).max_w(px(360.));
             all.iter().fold(menu, |menu, (text, value)| {

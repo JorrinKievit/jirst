@@ -38,7 +38,7 @@ use crate::{
     shell::{LocalCopy, Shell, thousands},
     shortcuts::LIST,
     theme::ActiveRoles,
-    ui::{name, search_icon, stay_in_view},
+    ui::{Hint, name, search_icon, stay_in_view},
 };
 
 const ROW: Pixels = px(40.);
@@ -407,8 +407,8 @@ impl FiltersPage {
                 .small()
                 .icon(IconName::Ellipsis)
                 .tab_stop(has_cursor)
-                .tooltip("More actions")
                 .accessibility_label(format!("More actions for {title}"))
+                .hint("More actions")
                 .dropdown_menu(move |menu, _, cx| filter_menu(menu, &shell, &filter, cx))
         };
         let muted = |text: &SharedString, id: &'static str| {

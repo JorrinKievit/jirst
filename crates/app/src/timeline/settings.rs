@@ -39,8 +39,8 @@ use crate::{
     shell::Shell,
     theme::{ActiveRoles, raised_shadow, runs_out, stripes},
     ui::{
-        EPIC_COLOURS, Paint, StatusCategory, bar_colour, card_colour, chosen, epic_colour, problem,
-        wrong,
+        EPIC_COLOURS, Hint, Paint, StatusCategory, bar_colour, card_colour, chosen, epic_colour,
+        problem, wrong,
     },
 };
 
@@ -245,7 +245,6 @@ impl Timeline {
             .ghost()
             .small()
             .icon(IconName::CalendarRange)
-            .tooltip("Choose a period")
             .accessibility_label("Choose a period");
         let this = cx.weak_entity();
         let first = self.period.as_ref().map(|it| it.from.focus_handle(cx));
@@ -255,7 +254,7 @@ impl Timeline {
             .on_open_change(cx.listener(|this, open: &bool, window, cx| {
                 this.ask_period(*open, window, cx);
             }))
-            .trigger(chosen(button, is_on, cx))
+            .trigger(chosen(button, is_on, cx).hint("Choose a period"))
             .content(move |_, window, cx| {
                 let this = this.clone();
                 let form = this.upgrade().and_then(|it| {

@@ -894,3 +894,26 @@ fn closing_asks_once(cx: &mut TestAppContext) {
         assert!(!is_asking(&mut app));
     }
 }
+
+/// Editing shows a list beside the gadgets, and a new setup still isn't cut off.
+#[gpui_kit::test]
+fn height_after_a_setup_while_editing(cx: &mut TestAppContext) {
+    let one = gadget(11, RESULTS, (0, 0), Some(from("project = AB")));
+    let (mut app, _fake) = mine(cx, vec![one]);
+    edit(&mut app);
+    let page = page(&mut app);
+    let to = Setup {
+        number: Some(1),
+        ..from("project = AB")
+    };
+    app.window(|window, cx| {
+        page.update(cx, |page, cx| page.keep_mine(11, Some(&to), window, cx));
+    });
+    frames(&mut app);
+    app.cx.read(|cx| {
+        let page = page.read(cx);
+        assert!(page.editing.as_ref().unwrap().shows_list);
+        let frame = page.frame(11, cx).unwrap().read(cx);
+        assert_ne!(frame.height, frame.usual_height());
+    });
+}

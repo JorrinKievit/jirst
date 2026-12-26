@@ -44,7 +44,7 @@ use crate::{
     fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, can_edit, value_of},
     shell::Shell,
     theme::ActiveRoles,
-    ui::{clamped, problem, web_link},
+    ui::{Titled, clamped, problem, web_link},
 };
 
 struct Row {
@@ -390,14 +390,13 @@ impl Shell {
             form.ask(self.editing.questions.clone(), window, cx);
         });
         let shell = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let (form, closing) = (view.clone(), view.clone());
             let (shell, leaving) = (shell.clone(), shell.clone());
             let (all, left) = (all.clone(), all.clone());
             dialog
                 .bg(cx.roles().menu)
-                .title(title.clone())
-                .w(px(480.))
+                .titled(&title, px(480.), window, cx)
                 // A click next to it would throw away what someone typed.
                 .overlay_closable(false)
                 .entrance(DialogEntrance::None)

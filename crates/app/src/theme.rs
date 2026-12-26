@@ -847,7 +847,14 @@ mod tests {
                 let place = format!("{}:{}", path.display(), index + 1);
                 assert_eq!(found, None, "{place}: use a role from cx.roles()");
                 // Everything else in the theme of GPUI Kit is a colour.
-                let shape = ["radius", "motion_tokens", "is_dark", "mode"];
+                let shape = [
+                    "radius",
+                    "motion_tokens",
+                    "is_dark",
+                    "mode",
+                    "font_family",
+                    "spacing_tokens",
+                ];
                 for part in line.split("theme().").skip(1) {
                     let is_shape = shape.iter().any(|name| part.starts_with(name));
                     assert!(is_shape, "{place}: use a role from cx.roles()");

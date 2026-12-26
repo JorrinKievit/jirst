@@ -37,7 +37,7 @@ use crate::{
     screens::Screen,
     shell::Shell,
     theme::ActiveRoles,
-    ui::{name, person},
+    ui::{Titled, name, person},
     waiting_dialog::WaitingDialog,
 };
 
@@ -619,7 +619,7 @@ impl Shell {
         };
         let title = format!("Workload of {}", list.name);
         let people = std::rc::Rc::new(list.people);
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             // The same columns for everyone and for the total.
             let numbers = |load: &Load| {
                 let estimate = field.as_deref();
@@ -689,9 +689,8 @@ impl Shell {
             };
             dialog
                 .bg(cx.roles().menu)
-                .title(title.clone())
+                .titled(&title, px(480.), window, cx)
                 .entrance(DialogEntrance::None)
-                .w(px(480.))
                 .child(content)
         });
     }

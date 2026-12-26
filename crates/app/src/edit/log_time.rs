@@ -37,7 +37,7 @@ use crate::{
     panel::{is_pending, time_text},
     shell::Shell,
     theme::ActiveRoles,
-    ui::{clamped, problem},
+    ui::{Titled, clamped, problem},
 };
 
 const LEFT: &str = "timeestimate";
@@ -654,12 +654,11 @@ impl Shell {
         };
         let view = cx.new(|cx| LogTime::new(about, place, &fields, entry, window, cx));
         let first = view.read(cx).logged.clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let (form, closing) = (view.clone(), view.clone());
             dialog
                 .bg(cx.roles().menu)
-                .title(title.clone())
-                .w(px(480.))
+                .titled(&title, px(480.), window, cx)
                 // A click next to it would throw away what someone typed.
                 .overlay_closable(false)
                 .entrance(DialogEntrance::None)
@@ -732,12 +731,11 @@ impl Shell {
             }
         });
         let first = view.read(cx).cancel.clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let form = view.clone();
             dialog
                 .bg(cx.roles().menu)
-                .title(title.clone())
-                .w(px(440.))
+                .titled(&title, px(440.), window, cx)
                 .entrance(DialogEntrance::None)
                 .on_ok(move |_, window, cx| {
                     form.update(cx, |form, cx| form.send(window, cx));

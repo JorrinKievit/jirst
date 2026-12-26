@@ -86,6 +86,8 @@ const KEPT: usize = 500;
 const AHEAD: usize = 40;
 pub const ROW: Pixels = px(36.);
 const NARROWEST: Pixels = px(48.);
+/// What the kit keeps free after the last column.
+const AFTER: f32 = 12.;
 /// What "Wider" and "Narrower" do at once.
 const STEP: f32 = 40.;
 
@@ -167,6 +169,8 @@ pub(super) struct Rows {
     visible: Range<usize>,
     fields: Vec<Reference>,
     widths: HashMap<String, f32>,
+    /// How wide the table is on the screen.
+    room: f32,
     /// By field, and whether it goes down. The first one counts most.
     sorts: Vec<(String, bool)>,
     /// Nobody clicked a header, so `sorts` is how the query itself does it.
@@ -247,6 +251,28 @@ impl Rows {
 
     fn item(&self, id: u64) -> Option<&Arc<WorkItem>> {
         Some(&self.kept.get(&id)?.item)
+    }
+
+    /// The width that someone chose for a column, or the usual one.
+    fn own_width(&self, field: &str) -> f32 {
+        let width = self.widths.get(field).copied();
+        width.unwrap_or_else(|| usual_width(field))
+    }
+
+    /// How wide a column is on the screen. The one with the names gets what the others leave.
+    fn width(&self, field: &str) -> f32 {
+        let own = self.own_width(field).max(f32::from(NARROWEST));
+        if field != WORK {
+            return own;
+        }
+        let others = self.fields.iter().filter(|it| it.id != WORK);
+        let others: f32 = others.map(|it| self.width(&it.id)).sum();
+        own.max(self.room - BOXES - others - AFTER)
+    }
+
+    /// Whether it is wider than someone chose, to take the room that is left.
+    fn fills(&self, field: &str) -> bool {
+        self.width(field) > self.own_width(field).max(f32::from(NARROWEST))
     }
 
     /// The text of a cell, for a screen reader.
@@ -381,13 +407,11 @@ impl TableDelegate for Rows {
                 .movable(false)
                 .selectable(false);
         };
-        let width = self.widths.get(&field.id).copied();
-        let width = width.unwrap_or_else(|| usual_width(&field.id));
         Column::new(field.id.clone(), field.name.clone())
             .p_0()
             .movable(self.fixed.is_none() && field.id != WORK)
             .min_width(NARROWEST)
-            .width(px(width).max(NARROWEST))
+            .width(px(self.width(&field.id)))
             // It stays in view, so every row says what it is about.
             .when(column == 1, |it| it.fixed(ColumnFixed::Left))
     }
@@ -749,6 +773,7 @@ impl Rows {
         let field = self.fields[at].id.clone();
         let can_sort = self.sortable.contains(&field);
         let why_not = self.fixed.clone();
+        let can_narrow = !self.fills(&field);
         move |menu| {
             let line =
                 |label: &'static str,
@@ -787,7 +812,7 @@ impl Rows {
                 .item(line("Wider", true, |table, field, cx| {
                     table.widen(field, STEP, cx)
                 }))
-                .item(line("Narrower", true, |table, field, cx| {
+                .item(line("Narrower", can_narrow, |table, field, cx| {
                     table.widen(field, -STEP, cx)
                 }))
                 .separator()
@@ -825,6 +850,7 @@ impl WorkTable {
             visible: 0..0,
             fields: Vec::new(),
             widths: HashMap::new(),
+            room: 0.,
             sorts: Vec::new(),
             is_own_order: true,
             sortable: Vec::new(),
@@ -917,13 +943,17 @@ impl WorkTable {
             TableEvent::ColumnWidthsChanged(widths) => {
                 let widths: Vec<f32> = widths.iter().skip(1).map(|it| f32::from(*it)).collect();
                 let set = |rows: &mut Rows| {
-                    for (field, width) in rows.fields.iter().zip(widths) {
-                        if width != usual_width(&field.id) || rows.widths.contains_key(&field.id) {
-                            rows.widths.insert(field.id.clone(), width);
-                        }
-                    }
+                    // Not the room that "Work" only has for now. Narrower than that it can't be.
+                    let changed = rows.fields.iter().zip(widths);
+                    let changed = changed.filter(|(it, width)| {
+                        let now = rows.width(&it.id);
+                        *width > now || (*width < now && !rows.fills(&it.id))
+                    });
+                    let changed = changed.map(|(it, width)| (it.id.clone(), width));
+                    let changed: Vec<_> = changed.collect();
+                    rows.widths.extend(changed);
                 };
-                self.change(set, cx);
+                self.change_all(set, cx);
                 cx.emit(WorkTableEvent::WidthsChanged);
             }
             TableEvent::MoveColumn(..) => cx.emit(WorkTableEvent::ColumnsChanged),
@@ -1387,11 +1417,17 @@ impl WorkTable {
         cx.emit(WorkTableEvent::ColumnsChanged);
     }
 
+    /// As if someone dragged the edge of a column.
+    #[cfg(test)]
+    pub fn drag_to(&self, widths: Vec<Pixels>, cx: &mut Context<Self>) {
+        let event = TableEvent::ColumnWidthsChanged(widths);
+        self.state.update(cx, |_, cx| cx.emit(event));
+    }
+
     fn widen(&mut self, field: &str, by: f32, cx: &mut Context<Self>) {
         let act = |rows: &mut Rows| {
-            let now = rows.widths.get(field).copied();
-            let width = now.unwrap_or_else(|| usual_width(field)) + by;
-            let width = width.max(f32::from(NARROWEST));
+            // From what is on the screen, or nothing would seem to happen.
+            let width = (rows.width(field) + by).max(f32::from(NARROWEST));
             rows.widths.insert(field.into(), width);
         };
         self.change_all(act, cx);
@@ -1775,10 +1811,28 @@ impl Render for WorkTable {
             };
             canvas(|_, _, _| (), print).absolute().size_0()
         });
+        let this = cx.weak_entity();
         div()
             .id("work-table")
             .size_full()
             .relative()
+            .on_prepaint(move |bounds, _, cx| {
+                let room = f32::from(bounds.size.width);
+                if this
+                    .upgrade()
+                    .is_none_or(|it| it.read(cx).rows(cx).room == room)
+                {
+                    return;
+                }
+                let this = this.clone();
+                // Drawing drops a request to draw again.
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.change_all(|rows| rows.room = room, cx);
+                        cx.notify();
+                    });
+                });
+            })
             .when(self.rows(cx).tree.is_some(), |it| it.key_context(TREE))
             .on_action(cx.listener(|this, _: &OpenTreeRow, _, cx| {
                 if !this.open_with_key(true, cx) {

@@ -44,7 +44,7 @@ use crate::{
     shell::Shell,
     shortcuts::{CARDS, Close},
     theme::ActiveRoles,
-    ui::wrong,
+    ui::{Titled, wrong},
 };
 
 const NO_SUMMARY: &str = "Enter a summary";
@@ -726,12 +726,11 @@ impl Calendar {
         });
         let title = SharedString::from(format!("Move {name} to a date"));
         let first: FocusHandle = view.read(cx).day.focus_handle(cx);
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let form = view.clone();
             dialog
                 .bg(cx.roles().menu)
-                .title(title.clone())
-                .w(px(360.))
+                .titled(&title, px(360.), window, cx)
                 .entrance(DialogEntrance::None)
                 .on_ok(move |_, window, cx| {
                     form.update(cx, |form, cx| form.send(window, cx));

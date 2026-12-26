@@ -387,3 +387,38 @@ fn may_not(cx: &mut TestAppContext) {
     assert!(!is_on_screen(&mut app, "create-component"));
     assert!(!is_on_screen(&mut app, "more-component-31"));
 }
+
+/// Whether a tooltip is on the screen, as a screen reader finds it.
+fn has_tooltip(app: &mut TestApp) -> bool {
+    app.wait(std::time::Duration::from_secs(1));
+    let mut cx = gpui_kit::VisualTestContext::from_window(app.handle, app.cx);
+    cx.simulate_accessibility_activation();
+    app.window(|window, _| window.refresh());
+    let tree = app.window(|window, _| window.debug_a11y_tree_json().expect("a tree"));
+    tree.to_string().to_lowercase().contains("\"tooltip\"")
+}
+
+/// The tooltip of a button is where its menu comes.
+#[gpui_kit::test]
+fn no_tooltip_over_a_menu(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let button = "more-component-31";
+    let over = |app: &mut TestApp, id: &'static str| {
+        app.window(|window, cx| window.hover(id, cx));
+        app.settle();
+    };
+    over(&mut app, button);
+    assert!(has_tooltip(&mut app));
+    app.click(button);
+    assert!(has_label(&mut app, "Edit…"));
+    assert!(!has_tooltip(&mut app));
+    // Someone looks at the menu and goes back.
+    over(&mut app, "tab-components");
+    over(&mut app, button);
+    assert!(has_label(&mut app, "Edit…"));
+    assert!(!has_tooltip(&mut app));
+    press(&mut app, "escape");
+    over(&mut app, "tab-components");
+    over(&mut app, button);
+    assert!(has_tooltip(&mut app));
+}

@@ -31,7 +31,7 @@ use crate::{
     shortcuts::CHART,
     theme::{ActiveRoles, track},
     timeline::Timeline,
-    ui::{name as cut_off, problem, section},
+    ui::{Hint, name as cut_off, problem, section},
 };
 
 const ROW: Pixels = px(32.);
@@ -561,7 +561,6 @@ impl Capacity {
         let button = Button::new(SharedString::from(format!("period-{id}")))
             .tab_stop(is_here)
             .when(is_here, |it| it.track_focus(&self.focus))
-            .when(is_cut, |it| it.tooltip(label.clone()))
             .ghost()
             .xsmall()
             .w(px(width))
@@ -572,7 +571,7 @@ impl Capacity {
             .bg(roles.sunken)
             .border_1()
             .border_color(roles.line)
-            .accessibility_label(label)
+            .accessibility_label(label.clone())
             .child(
                 div()
                     .relative()
@@ -614,7 +613,7 @@ impl Capacity {
                     false => {}
                 }
             }))
-            .trigger(button);
+            .trigger(button.hint(if is_cut { label } else { Default::default() }));
         let popover = popover.when_some(looked, |it, looked| {
             // The capacity of a period that is over isn't there to type in.
             let focus = (!is_over(period)).then(|| looked.capacity.focus_handle(cx));

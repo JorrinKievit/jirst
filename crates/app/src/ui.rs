@@ -1,8 +1,9 @@
 //! Components that several screens share. `jirst gallery` shows them all.
 
 use gpui_kit::{
-    AnyElement, App, Bounds, Div, ElementId, Entity, FontWeight, Hsla, ImageSource, IntoElement,
-    ObjectFit, Pixels, RenderOnce, Role, ScrollHandle, SharedString, Stateful, Window,
+    AnyElement, App, Bounds, Div, ElementId, Entity, FontWeight, Hsla, ImageSource,
+    InteractiveElement, Interactivity, IntoElement, LineFragment, ObjectFit, Pixels, RenderOnce,
+    Role, ScrollHandle, SharedString, Stateful, StyleRefinement, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -10,6 +11,7 @@ use gpui_kit::{
         avatar::Avatar,
         button::{Button, ButtonVariants},
         calendar::{Calendar, CalendarState},
+        dialog::Dialog,
         h_flex,
         input::Input,
         live_region::LiveRegion,
@@ -17,7 +19,7 @@ use gpui_kit::{
         tooltip::Tooltip,
         v_flex,
     },
-    div, img,
+    div, font, img,
     prelude::*,
     px, relative, rems,
 };
@@ -56,6 +58,120 @@ pub fn name(id: &'static str, name: impl Into<SharedString>) -> AnyElement {
     line.id(id)
         .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
         .into_any_element()
+}
+
+/// That tooltip for a button: the name when it may be cut off, and else nothing.
+pub fn if_long(name: &str) -> SharedString {
+    match name.len() >= LONG_NAME {
+        true => name.to_string().into(),
+        false => SharedString::default(),
+    }
+}
+
+/// For a button that opens a menu or popover, instead of `tooltip`.
+pub trait Hint {
+    /// A tooltip that goes when the menu opens, because it would be over it. Empty is none. The
+    /// button needs a name of its own for a screen reader.
+    fn hint(self, text: impl Into<SharedString>) -> Opener;
+}
+
+impl Hint for Button {
+    fn hint(self, text: impl Into<SharedString>) -> Opener {
+        Opener {
+            button: self,
+            hint: text.into(),
+        }
+    }
+}
+
+/// See [`Hint`].
+#[derive(IntoElement)]
+pub struct Opener {
+    button: Button,
+    hint: SharedString,
+}
+
+impl Styled for Opener {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.button.style()
+    }
+}
+
+impl InteractiveElement for Opener {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.button.interactivity()
+    }
+}
+
+impl Selectable for Opener {
+    fn selected(mut self, selected: bool) -> Self {
+        self.button = self.button.selected(selected);
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.button.is_selected()
+    }
+
+    fn open(mut self, open: bool) -> Self {
+        self.button = self.button.open(open);
+        self
+    }
+
+    fn is_open(&self) -> bool {
+        self.button.is_open()
+    }
+}
+
+impl DropdownMenu for Opener {}
+
+impl RenderOnce for Opener {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        match self.button.is_open() || self.hint.is_empty() {
+            true => self.button,
+            false => self.button.tooltip(self.hint),
+        }
+    }
+}
+
+/// What the button that closes a dialog takes at the right of the title, with room beside it.
+const CLOSE: Pixels = px(44.);
+/// The space at the left of a dialog.
+const DIALOG_EDGE: Pixels = px(16.);
+
+/// For a dialog with a title that can be long.
+pub trait Titled {
+    /// The title and width. The title goes on below itself before it is under the button that
+    /// closes the dialog. It stays plain text, because only that names a dialog for a screen
+    /// reader, and GPUI Kit has no room to set beside it.
+    fn titled(self, title: &str, width: Pixels, window: &Window, cx: &App) -> Self;
+}
+
+impl Titled for Dialog {
+    fn titled(self, title: &str, width: Pixels, window: &Window, cx: &App) -> Self {
+        self.title(title_lines(title, width, window, cx)).w(width)
+    }
+}
+
+/// The title of a dialog with an end of line wherever it goes on below itself.
+pub fn title_lines(title: &str, width: Pixels, window: &Window, cx: &App) -> String {
+    // A small window makes the dialog narrower.
+    let margin = cx.theme().spacing_tokens().lg;
+    let shown = width.min(window.viewport_size().width - margin * 2.);
+    let mut font = font(cx.theme().font_family.clone());
+    font.weight = FontWeight::SEMIBOLD;
+    let mut wrapper = cx.text_system().line_wrapper(font, window.rem_size());
+    let fragments = [LineFragment::text(title)];
+    let room = shown - DIALOG_EDGE - CLOSE;
+    let mut lines = String::with_capacity(title.len());
+    let mut from = 0;
+    for end in wrapper.wrap_line(&fragments, room, Default::default()) {
+        lines += title[from..end.ix].trim_end();
+        lines.push('\n');
+        from = end.ix;
+    }
+    lines += &title[from..];
+    lines
 }
 
 /// Opens a web page. GPUI Kit's own `Link` can't be reached with Tab.
@@ -324,7 +440,6 @@ pub fn colour_button(
         .ghost()
         .small()
         .accessibility_label(format!("Colour of {about}: {now_name}"))
-        .tooltip(format!("{about}: {now_name}. Change colour"))
         .child(square(now, cx))
         .children(name.map(|name| div().ml_1().min_w_0().truncate().child(name)))
         .child(
@@ -332,6 +447,7 @@ pub fn colour_button(
                 .xsmall()
                 .text_color(cx.roles().text_muted),
         )
+        .hint(format!("{about}: {now_name}. Change colour"))
         .dropdown_menu(move |menu, _, cx| {
             CardColour::ALL.into_iter().fold(menu, |menu, colour| {
                 let choose = choose.clone();

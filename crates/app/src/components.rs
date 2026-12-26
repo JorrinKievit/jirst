@@ -45,7 +45,7 @@ use crate::{
     shell::{Shell, thousands},
     shortcuts::LIST,
     theme::ActiveRoles,
-    ui::{name, person, search_icon, stay_in_view},
+    ui::{Hint, name, person, search_icon, stay_in_view},
     waiting_dialog::said,
 };
 
@@ -647,8 +647,8 @@ impl Components {
                 .small()
                 .icon(IconName::Ellipsis)
                 .tab_stop(has_cursor)
-                .tooltip("More actions")
                 .accessibility_label(format!("More actions for {title}"))
+                .hint("More actions")
                 .dropdown_menu(move |menu, _, cx| component_menu(menu, &shell, &component, cx))
         });
         let muted = |text: SharedString, id: &'static str| {

@@ -38,6 +38,7 @@ use crate::{
     shell::Shell,
     table::{ItemRow, ItemTable, ItemTableEvent, MOST_COLUMNS, RELATION, Setup, WORK, is_time},
     theme::ActiveRoles,
+    ui::Hint,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -477,52 +478,54 @@ impl Panel {
             .ghost()
             .xsmall()
             .icon(IconName::Columns2)
-            .tooltip("Columns and order")
             .accessibility_label("Columns and order");
         let (panel, setup) = (cx.weak_entity(), self.setup(which));
         let titles = self.titles(&setup);
-        let button = button.dropdown_menu(move |menu, _, _| {
-            let (this, at) = (panel.clone(), at.clone());
-            let choose = PopupMenuItem::new("Choose columns…").on_click(move |_, window, cx| {
-                let (this, at) = (this.clone(), below(&at));
-                // The menu gives the keyboard back first.
-                window.defer(cx, move |window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.choose_columns(which, at, window, cx);
-                    });
-                });
-            });
-            let menu = menu.item(choose).separator().label("Sort by");
-            setup.columns.iter().fold(menu, |menu, field| {
-                let now = setup.sort.as_ref().filter(|(by, _)| by == field);
-                let now = now.map(|(_, down)| *down);
-                let name = match now {
-                    Some(false) => format!("{}, up", titles[field]),
-                    Some(true) => format!("{}, down", titles[field]),
-                    None => titles[field].to_string(),
-                };
-                // Up, down, and then as Jira has them.
-                let next = match now {
-                    None => Some((field.clone(), false)),
-                    Some(false) => Some((field.clone(), true)),
-                    Some(true) => None,
-                };
-                let this = panel.clone();
-                let item = PopupMenuItem::new(name).checked(now.is_some());
-                menu.item(item.on_click(move |_, _, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        let tables = this.open.as_ref().and_then(|it| it.tables.as_ref());
-                        let table = tables.map(|it| match which {
-                            Which::Children => it.children.clone(),
-                            Which::Links => it.links.clone(),
+        let button = button
+            .hint("Columns and order")
+            .dropdown_menu(move |menu, _, _| {
+                let (this, at) = (panel.clone(), at.clone());
+                let choose =
+                    PopupMenuItem::new("Choose columns…").on_click(move |_, window, cx| {
+                        let (this, at) = (this.clone(), below(&at));
+                        // The menu gives the keyboard back first.
+                        window.defer(cx, move |window, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.choose_columns(which, at, window, cx);
+                            });
                         });
-                        if let Some(table) = table {
-                            table.update(cx, |table, cx| table.sort(next.clone(), cx));
-                        }
                     });
-                }))
-            })
-        });
+                let menu = menu.item(choose).separator().label("Sort by");
+                setup.columns.iter().fold(menu, |menu, field| {
+                    let now = setup.sort.as_ref().filter(|(by, _)| by == field);
+                    let now = now.map(|(_, down)| *down);
+                    let name = match now {
+                        Some(false) => format!("{}, up", titles[field]),
+                        Some(true) => format!("{}, down", titles[field]),
+                        None => titles[field].to_string(),
+                    };
+                    // Up, down, and then as Jira has them.
+                    let next = match now {
+                        None => Some((field.clone(), false)),
+                        Some(false) => Some((field.clone(), true)),
+                        Some(true) => None,
+                    };
+                    let this = panel.clone();
+                    let item = PopupMenuItem::new(name).checked(now.is_some());
+                    menu.item(item.on_click(move |_, _, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            let tables = this.open.as_ref().and_then(|it| it.tables.as_ref());
+                            let table = tables.map(|it| match which {
+                                Which::Children => it.children.clone(),
+                                Which::Links => it.links.clone(),
+                            });
+                            if let Some(table) = table {
+                                table.update(cx, |table, cx| table.sort(next.clone(), cx));
+                            }
+                        });
+                    }))
+                })
+            });
         div()
             .on_prepaint(move |bounds, _, _| place.set(bounds))
             .child(button)

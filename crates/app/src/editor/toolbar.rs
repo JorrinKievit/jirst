@@ -31,7 +31,7 @@ use super::{
 };
 use crate::{
     theme::{ActiveRoles, chosen_background, chosen_text},
-    ui::chosen,
+    ui::{Hint, chosen},
 };
 
 /// Jira's colours for text, and for the background of it.
@@ -152,7 +152,7 @@ impl RichText {
             .w(STYLE)
             .accessibility_label(format!("Text style: {now}"))
             .dropdown_caret(true)
-            .tooltip("Text style")
+            .hint("Text style")
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu.action_context(focus.clone());
                 kinds.iter().fold(menu, |menu, (name, command, of)| {
@@ -175,7 +175,7 @@ impl RichText {
             .small()
             .icon(IconName::Ellipsis)
             .accessibility_label("More formatting")
-            .tooltip("More formatting")
+            .hint("More formatting")
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu.action_context(focus.clone());
                 let menu = more.iter().fold(menu, |menu, (name, command, on)| {
@@ -198,7 +198,7 @@ impl RichText {
             .small()
             .icon(IconName::Plus)
             .accessibility_label("Insert")
-            .tooltip("Insert, or type /")
+            .hint("Insert, or type /")
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu.scrollable(true).max_h(px(420.));
                 let others = INSERTS.iter().zip(&can_add);
@@ -358,10 +358,9 @@ fn colors(marks: &Marks, view: WeakEntity<RichText>, cx: &App) -> impl IntoEleme
         .ghost()
         .small()
         .icon(IconName::Baseline)
-        .accessibility_label("Colour of text and background")
-        .tooltip("Colour of text and background");
+        .accessibility_label("Colour of text and background");
     Popover::new("colours")
-        .trigger(button)
+        .trigger(button.hint("Colour of text and background"))
         .content(move |_, _, cx| {
             let popover = cx.entity();
             let rows = rows.iter().map(|(of, colors)| {

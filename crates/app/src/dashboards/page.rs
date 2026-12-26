@@ -62,7 +62,7 @@ use crate::{
     screens::Screen,
     shell::{LocalCopy, Shell},
     theme::{ActiveRoles, left_behind},
-    ui::{chosen, name},
+    ui::{Hint, chosen, name},
 };
 
 /// The setting with the [`Look`] of a dashboard, by its id.
@@ -775,21 +775,24 @@ impl DashboardPage {
     }
 
     /// Remembers how high a gadget wants to be. It gets that the next time, because now
-    /// everything below it would move.
+    /// everything below it would move. Only after a new setup it gets it at once.
     pub fn measured(&mut self, id: u64, cx: &mut Context<Self>) {
-        // The list of gadgets makes the columns narrower, but only for now.
-        if self.editing.as_ref().is_some_and(|it| it.shows_list) {
-            if let Some(frame) = self.frame(id, cx) {
-                frame.read(cx).measure_again();
-            }
-            return;
-        }
         let wanted = self.frame(id, cx).and_then(|it| it.read(cx).wanted());
+        // The list of gadgets makes the columns narrower, but only for now.
+        let has_list = self.editing.as_ref().is_some_and(|it| it.shows_list);
+        if has_list && let Some(frame) = self.frame(id, cx) {
+            frame.read(cx).measure_again();
+        }
         let Some(wanted) = wanted.map(|it| f32::from(it).round()) else {
             return;
         };
-        if self.look.heights.insert(id, wanted) != Some(wanted) {
+        if !has_list && self.look.heights.insert(id, wanted) != Some(wanted) {
             self.save();
+        }
+        // Its old height was for other content.
+        let frame = self.frame(id, cx);
+        if frame.is_some_and(|it| it.update(cx, |it, cx| it.settle(px(wanted), has_list, cx))) {
+            cx.notify();
         }
     }
 
@@ -1064,8 +1067,8 @@ impl DashboardPage {
             .ghost()
             .small()
             .icon(Icon::new(IconName::Ellipsis).text_color(cx.roles().text_muted))
-            .tooltip("More actions")
             .accessibility_label(format!("More actions for {}", about.name))
+            .hint("More actions")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 dashboard_menu(menu, &shell, &menu_about, cx)
             });

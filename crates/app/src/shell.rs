@@ -78,7 +78,7 @@ use crate::{
     space::list::List,
     theme::{ActiveRoles, Appearance, ring, seen, unseen},
     timeline::Timeline,
-    ui::{LONG_NAME, SpaceIcon, chosen, person, section},
+    ui::{Hint, LONG_NAME, SpaceIcon, chosen, if_long, person, section},
     wallboard::Wallboard,
 };
 
@@ -2342,7 +2342,7 @@ impl Shell {
                     )
                     .child(Icon::new(IconName::ChevronDown).xsmall().flex_shrink_0()),
             )
-            .when(name.len() >= LONG_NAME, |account| account.tooltip(name))
+            .hint(if_long(&name))
             .dropdown_menu(move |menu, _, _| {
                 let (this, that) = (shell.clone(), shell.clone());
                 let (settings, shell) = (shell.clone(), shell.clone());

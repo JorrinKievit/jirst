@@ -1002,3 +1002,34 @@ fn asks_each_query_once(cx: &mut TestAppContext) {
     frames(&mut app);
     assert_eq!(fake.asked.lock().unwrap().len(), 60);
 }
+
+/// Someone who changes what a gadget shows sees all of it, also the line about who answered.
+#[gpui_kit::test]
+fn height_after_a_new_setup(cx: &mut TestAppContext) {
+    let first = from("project = AB");
+    let gadgets = vec![gadget(11, "filter-results-gadget", (0, 0), Some(first))];
+    let mut app = open(cx, gadgets);
+    let fake = Fake::default();
+    let answer = Ok((vec![1], None));
+    fake.pages.lock().unwrap().push_back(answer);
+    connect(&mut app, fake);
+    let page = page(&mut app);
+    let to = Setup {
+        number: Some(1),
+        ..from("issue in votedIssues()")
+    };
+    app.window(|window, cx| {
+        page.update(cx, |page, cx| page.keep_mine(11, Some(&to), window, cx));
+    });
+    for _ in 0..3 {
+        frames(&mut app);
+    }
+    assert!(has_label(&mut app, "Jira answered this just now"));
+    let (height, wanted) = app.cx.read(|cx| {
+        let frame = page.read(cx).frame(11, cx).unwrap();
+        let frame = frame.read(cx);
+        (frame.height, frame.wanted().unwrap())
+    });
+    assert!((height - wanted).abs() <= px(1.), "{height} {wanted}");
+    assert_eq!(place(&mut app, 11).size.height, height);
+}

@@ -40,7 +40,7 @@ use crate::{
     shell::Shell,
     table::{ItemRow, ItemTable, ItemTableEvent, Setup, WORK},
     theme::ActiveRoles,
-    ui::{self, READING, chosen, name, person, problem, section, web_link},
+    ui::{self, Hint, READING, chosen, name, person, problem, section, web_link},
 };
 
 /// The table of work items, as someone set it up.
@@ -301,8 +301,8 @@ impl Page {
             Button::new("more-version")
                 .ghost()
                 .icon(IconName::Ellipsis)
-                .tooltip("More actions")
                 .accessibility_label("More actions")
+                .hint("More actions")
                 .dropdown_menu(move |menu, _, cx| version_menu(menu, &shell, &version, cx))
         };
         v_flex()

@@ -23,6 +23,7 @@ use crate::{
     board::card::{shown_key, summary},
     dashboards::{both, gadget::GadgetFrame},
     theme::ActiveRoles,
+    ui::Hint,
 };
 
 /// Always this many, so nothing moves from month to month.
@@ -219,8 +220,7 @@ fn cell(
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Tag).text_color(roles.note))
-            .accessibility_label(format!("Releases: {names}"))
-            .tooltip(names);
+            .accessibility_label(format!("Releases: {names}"));
         let (shell, versions) = (around.shell.clone(), versions.to_vec());
         let open = move |it: &VersionOn, window: &mut Window, cx: &mut App| {
             let _ = shell.update(cx, |shell, cx| {
@@ -229,16 +229,20 @@ fn cell(
         };
         if let [one] = &versions[..] {
             let one = one.clone();
+            let button = button.tooltip(names);
             let button = button.on_click(move |_, window, cx| open(&one, window, cx));
             return Follow::new(id, button, around).into_any_element();
         }
-        let menu = button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            versions.iter().fold(menu, |menu, it| {
-                let (it, open) = (it.clone(), open.clone());
-                let item = PopupMenuItem::new(it.name.clone());
-                menu.item(item.on_click(move |_, window, cx| open(&it, window, cx)))
-            })
-        });
+        let menu =
+            button
+                .hint(names)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    versions.iter().fold(menu, |menu, it| {
+                        let (it, open) = (it.clone(), open.clone());
+                        let item = PopupMenuItem::new(it.name.clone());
+                        menu.item(item.on_click(move |_, window, cx| open(&it, window, cx)))
+                    })
+                });
         menu.into_any_element()
     });
     // The rest, or all of them where there is no room for names.

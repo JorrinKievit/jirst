@@ -41,7 +41,7 @@ use crate::{
     all_work::Search,
     shell::{Shell, ago, thousands},
     theme::{ActiveRoles, raised_shadow},
-    ui::{Note, name, notes_below},
+    ui::{Hint, Note, name, notes_below},
 };
 
 /// The title with the line below it.
@@ -147,6 +147,8 @@ pub struct GadgetFrame {
     pub height: Pixels,
     /// What the content turned out to need.
     needs: Rc<Cell<Pixels>>,
+    /// It has a new setup, so it takes the height of its content as soon as that is there.
+    is_guess: bool,
     pub focus: FocusHandle,
     scroll: ScrollHandle,
     is_editing: bool,
@@ -197,6 +199,7 @@ impl GadgetFrame {
             is_slow: false,
             height: LOWEST,
             needs: Rc::default(),
+            is_guess: false,
             focus,
             scroll: ScrollHandle::new(),
             is_editing: false,
@@ -296,7 +299,7 @@ impl GadgetFrame {
     }
 
     /// Until someone saw its content once.
-    fn usual_height(&self) -> Pixels {
+    pub fn usual_height(&self) -> Pixels {
         match (&self.view, &self.gadget.setup) {
             (Some(view), SetupState::Ready { setup, .. }) => {
                 view.usual_height(setup) + HEAD + EDGE * 2.
@@ -360,6 +363,8 @@ impl GadgetFrame {
         if is_set_up {
             // The old height is for other content.
             self.height = self.usual_height();
+            self.is_guess = true;
+            self.measure_again();
         }
         cx.notify();
     }
@@ -433,6 +438,9 @@ impl GadgetFrame {
         if !is_same {
             self.content = Some(Rc::new(content));
             self.version += 1;
+            if self.is_guess {
+                self.measure_again();
+            }
             cx.notify();
         }
     }
@@ -466,6 +474,22 @@ impl GadgetFrame {
             None => ONE_LINE,
         };
         Some((needs + HEAD + EDGE * 2.).clamp(lowest, HIGHEST))
+    }
+
+    /// Takes that height now, if the one it has is a guess for a new setup. With `for_now` it
+    /// does that again when the content turns out higher or lower.
+    pub fn settle(&mut self, wanted: Pixels, for_now: bool, cx: &mut Context<Self>) -> bool {
+        // While Jira answers, there is only a message.
+        if !self.is_guess || self.trouble().is_some() {
+            return false;
+        }
+        self.is_guess = for_now;
+        if self.height == wanted {
+            return false;
+        }
+        self.height = wanted;
+        cx.notify();
+        true
     }
 
     pub fn title(&self) -> SharedString {
@@ -515,8 +539,8 @@ impl GadgetFrame {
             .ghost()
             .xsmall()
             .icon(Icon::new(IconName::Ellipsis).text_color(cx.roles().text_muted))
-            .tooltip("More actions")
             .accessibility_label(format!("More actions for {title}"))
+            .hint("More actions")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                 let menu = edit::gadget_menu(menu, &page, id, window, cx);
                 let menu = menu.separator();

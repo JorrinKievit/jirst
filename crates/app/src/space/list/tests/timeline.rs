@@ -817,16 +817,44 @@ fn sprints_come_later(cx: &mut TestAppContext) {
     assert_eq!(by(&mut app), By::Dates);
     // Another change doesn't make that a choice.
     press(&mut app, "q");
-    let is_saved =
-        |app: &mut TestApp| store(app, |store| store.setting("app.timeline.11").unwrap()).is_some();
-    assert!(!is_saved(&mut app));
     let mut board = scrum();
     board.id = "11".into();
     store(&mut app, |store| store.save_board(&board, &[]).unwrap());
     app.sync_says(SyncEvent::BoardChanged { id: "11".into() });
     frames(&mut app);
     assert_eq!(by(&mut app), By::Sprints);
-    assert!(is_saved(&mut app));
+}
+
+/// Sync brings a board whose sprint has no dates yet, and later they are there.
+#[gpui_kit::test]
+fn first_sprint_comes_later(cx: &mut TestAppContext) {
+    let mut app = in_sprints(cx);
+    let later = Screen::Timeline {
+        space: "1".into(),
+        board: Some("11".into()),
+    };
+    open(&mut app, later.clone());
+    let news = |app: &mut TestApp, board: &BoardSettings| {
+        store(app, |store| store.save_board(board, &[]).unwrap());
+        app.sync_says(SyncEvent::BoardChanged { id: "11".into() });
+        frames(app);
+        let list = view(app);
+        let time = app.cx.read(|cx| list.read(cx).view.time.clone());
+        time.unwrap().by
+    };
+    let mut board = scrum();
+    board.id = "11".into();
+    let with_dates = board.clone();
+    for sprint in &mut board.sprints {
+        (sprint.start, sprint.end) = (None, None);
+    }
+    assert_eq!(news(&mut app, &board), By::Dates);
+    // This is saved, but not as a choice of dates. The same after a restart.
+    press(&mut app, "q");
+    app.restart();
+    open(&mut app, later);
+    assert_eq!(news(&mut app, &board), By::Dates);
+    assert_eq!(news(&mut app, &with_dates), By::Sprints);
 }
 
 /// Jira gives a new work item its id while someone holds its bar.
@@ -1214,4 +1242,77 @@ fn colours_differ(cx: &mut TestAppContext) {
         let fills = ["purple", "dark_purple", "green"].map(|it| crate::ui::bar_colour(it, cx).fill);
         assert!(fills[0] != fills[1] && fills[1] != fills[2] && fills[0] != cx.roles().page);
     });
+}
+
+/// The names get the room that the other columns leave, and give it back.
+#[gpui_kit::test]
+fn names_take_the_room(cx: &mut TestAppContext) {
+    let mut app = begin(cx, plan());
+    let width = |app: &mut TestApp| bounds(app, cell_id(1, 1)).size.width;
+    let own = width(&mut app);
+    let by = |app: &mut TestApp, by: f32| {
+        pull(app, "split-grip", by);
+        frames(app);
+    };
+    // Two columns beside it, which didn't all fit.
+    by(&mut app, 200.);
+    let wide = width(&mut app);
+    assert!(wide > own + px(60.), "{wide} {own}");
+    let last = bounds(&mut app, cell_id(1, 3)).right();
+    let split = bounds(&mut app, "split-grip").left();
+    assert!(last <= split && last > split - px(20.), "{last} {split}");
+    // Pulled narrower than that room: it stays, and is not kept.
+    let list = view(&mut app);
+    let table = app.cx.read(|cx| list.read(cx).table.clone());
+    let pulled = vec![px(36.), wide - px(50.)];
+    app.window(|_, cx| table.update(cx, |table, cx| table.drag_to(pulled, cx)));
+    frames(&mut app);
+    assert_eq!(width(&mut app), wide);
+    by(&mut app, -200.);
+    assert_eq!(width(&mut app), own);
+    // Nobody chose that width.
+    let kept = app.cx.read(|cx| list.read(cx).view.columns[0].width);
+    assert_eq!(kept, Some(310.));
+}
+
+/// A board that can have sprints, but has none with dates yet.
+#[gpui_kit::test]
+fn no_sprints_yet(cx: &mut TestAppContext) {
+    let by = |app: &mut TestApp| {
+        let list = view(app);
+        app.cx
+            .read(|cx| list.read(cx).view.time.as_ref().unwrap().by)
+    };
+    // Jira makes the first one itself, without dates.
+    let mut none = scrum();
+    none.sprints.remove(0);
+    (none.sprints[0].start, none.sprints[0].end) = (None, None);
+    let mut app = begin_with(cx, none, plan(), |store| {
+        let json = json!({"state": "future", "originBoardId": 10});
+        let all = [Reference {
+            json,
+            ..sprint(32, "future", 0, 0)
+        }];
+        store.replace_references(RefKind::Sprint, &all).unwrap();
+    });
+    assert_eq!(by(&mut app), By::Dates);
+    assert!(is_there(&mut app, ("bar", 1usize)));
+}
+
+/// Between two sprints there are only closed ones.
+#[gpui_kit::test]
+fn only_closed_sprints(cx: &mut TestAppContext) {
+    let none = BoardSettings {
+        sprints: vec![],
+        ..scrum()
+    };
+    let mut app = begin_with(cx, none, plan(), |store| {
+        let all = [sprint(30, "closed", -20, -8)];
+        store.replace_references(RefKind::Sprint, &all).unwrap();
+    });
+    let list = view(&mut app);
+    let by = app
+        .cx
+        .read(|cx| list.read(cx).view.time.as_ref().unwrap().by);
+    assert_eq!(by, By::Sprints);
 }

@@ -87,6 +87,8 @@ pub struct ListView {
     pub jql: Option<String>,
     /// Only on a timeline. It has the rows and columns of above.
     pub time: Option<TimelineView>,
+    /// Nobody chose where the dates in `time` come from, so that goes with what the board has.
+    pub by_is_guess: bool,
     /// The filters of the board that are on. Their ids are those of [`CustomFilter`].
     ///
     /// [`CustomFilter`]: jirst_core::board::CustomFilter
@@ -98,6 +100,7 @@ impl ListView {
     fn to_save(&self) -> ListView {
         let mut view = self.clone();
         view.rows.closed.clear();
+        view.by_is_guess = false;
         view
     }
 }
@@ -207,16 +210,9 @@ impl List {
             false => ("list", space),
         };
         let setting = format!("app.{kind}.{place}");
-        let mut waits_for_kind = false;
-        let view = saved(&copy, &setting).unwrap_or_else(|| {
-            let store = copy.store.borrow();
-            let settings = store.as_ref().zip(board);
-            let settings = settings.and_then(|(it, board)| it.board_settings(board).ok()?);
-            waits_for_kind = board.is_some() && settings.is_none();
-            match is_timeline {
-                true => timeline::first_view(settings.as_ref()),
-                false => ListView::default(),
-            }
+        let view = saved(&copy, &setting).unwrap_or_else(|| match is_timeline {
+            true => timeline::first_view(),
+            false => ListView::default(),
         });
         let table = {
             let (area, copy) = (area.clone(), copy.clone());
@@ -290,7 +286,7 @@ impl List {
         };
         list.read_formats();
         if is_timeline {
-            list.add_time(waits_for_kind, window, cx);
+            list.add_time(window, cx);
         }
         list
     }
@@ -427,16 +423,16 @@ impl List {
     }
 
     fn save(&self, cx: &mut Context<Self>) {
-        // Which dates a timeline starts with isn't known yet, and what is saved stays.
-        if self.time.as_ref().is_some_and(|it| it.waits_for_kind) {
-            return;
-        }
         if let Ok(view) = serde_json::to_string(&self.view)
             && let Some(store) = self.copy.store.borrow_mut().as_mut()
         {
             // Without it, only the next start is different.
             let _ = store.set_setting(&self.setting, &view);
         }
+        self.tell_views(cx);
+    }
+
+    fn tell_views(&self, cx: &mut Context<Self>) {
         let now = self.view.to_save();
         self.views.update(cx, |views, cx| views.set_now(now, cx));
     }

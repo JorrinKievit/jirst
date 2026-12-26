@@ -46,6 +46,7 @@ use crate::{
     releases::done,
     shell::{Reader, thousands},
     theme::ActiveRoles,
+    ui::Hint,
 };
 
 pub const THESE: &str = "CSV, these columns";
@@ -512,12 +513,16 @@ impl AllWork {
             .icon(IconName::Download)
             .accessibility_label("Export")
             .map(|button| match self.is_tight() {
-                true => button.tooltip("Export"),
+                true => button,
                 false => button.label("Export").dropdown_caret(true),
             })
             .track_focus(&self.export_focus)
             .disabled(why_not.is_some())
-            .when_some(why_not, |button, why| button.tooltip(why))
+            .hint(match why_not {
+                Some(why) => why.into(),
+                None if self.is_tight() => "Export".into(),
+                None => SharedString::default(),
+            })
             .dropdown_menu(move |menu, _, _| {
                 let item = |label: &'static str, all_fields: bool| {
                     let this = this.clone();

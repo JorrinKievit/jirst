@@ -24,7 +24,11 @@ use super::{
     pictures::Pictures,
     rich_text::{Picture, picture},
 };
-use crate::{new_files, theme::ActiveRoles};
+use crate::{
+    new_files,
+    theme::ActiveRoles,
+    ui::{Titled, title_lines},
+};
 
 pub(super) struct Viewer {
     panel: Entity<Panel>,
@@ -66,8 +70,7 @@ impl Viewer {
                 dialog
                     .bg(cx.roles().menu)
                     .entrance(DialogEntrance::None)
-                    .title(title)
-                    .w(size.width - px(64.))
+                    .titled(&title, size.width - px(64.), window, cx)
                     .max_w(size.width - px(64.))
                     .margin_top(px(24.))
                     .child(viewer.clone())
@@ -229,7 +232,10 @@ impl Render for Viewer {
             .text_color(roles.text_muted)
             .children(state);
         // The dialog has a title above this, and room around it.
-        let height = (window.viewport_size().height - px(136.)).max(px(160.));
+        let size = window.viewport_size();
+        let lines = title_lines(&self.name(), size.width - px(64.), window, cx);
+        let more_lines = window.rem_size() * 1.25 * lines.matches('\n').count();
+        let height = (size.height - px(136.) - more_lines).max(px(160.));
         v_flex()
             .id("viewer")
             .track_focus(&self.focus)

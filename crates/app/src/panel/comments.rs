@@ -40,7 +40,7 @@ use crate::{
         About, Before, CommentEditor, CommentEvent, Purpose, Readers, confirm, unfinished,
     },
     theme::ActiveRoles,
-    ui::{name, person, web_link},
+    ui::{Hint, name, person, web_link},
 };
 
 pub(super) const ORDER: &str = "app.comment_order";
@@ -576,8 +576,8 @@ impl Panel {
                 .ghost()
                 .xsmall()
                 .icon(Icon::new(IconName::Ellipsis).text_color(cx.roles().text_muted))
-                .tooltip("More actions")
                 .accessibility_label(format!("More actions for {whose}"))
+                .hint("More actions")
                 .dropdown_menu(move |menu, _, _| {
                     let (panel, part, url) = (panel.clone(), part.clone(), in_browser.clone());
                     let copy = PopupMenuItem::new("Copy link to comment");

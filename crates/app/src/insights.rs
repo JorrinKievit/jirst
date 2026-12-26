@@ -41,7 +41,7 @@ use crate::{
     shell::{Shell, thousands},
     shortcuts::PANEL,
     theme::{ActiveRoles, track},
-    ui::{self, Priority, name},
+    ui::{self, Hint, Priority, name},
 };
 pub use numbers::Looked;
 use numbers::{Fit, Numbers, Planning, Running, days, is_scope};
@@ -342,11 +342,9 @@ impl Insights {
             .small()
             .max_w_full()
             .accessibility_label(format!("Sprint: {}", now.name))
-            .when(now.name.len() >= ui::LONG_NAME, |it| {
-                it.tooltip(now.name.clone())
-            })
             .child(div().min_w_0().truncate().child(now.name.clone()))
             .child(Icon::new(IconName::ChevronDown).xsmall())
+            .hint(ui::if_long(&now.name))
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu.scrollable(true).max_h(px(400.)).max_w(px(360.));
                 all.iter().fold(menu, |menu, (sprint, name)| {
