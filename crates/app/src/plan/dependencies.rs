@@ -34,7 +34,6 @@ use gpui_kit::{
 use jirst_core::{
     jql::Names,
     model::RefKind,
-    month::fits,
     plan::{GroupBy, Lifted, Opened, Tile, tiles},
     query::{Basic, Choice, FieldFilter},
     spans::Span,
@@ -337,11 +336,9 @@ impl DependenciesPage {
                 text: self.search.read(cx).value().to_string(),
                 ..Basic::default()
             };
-            let now = Utc::now();
-            let is_in = |id: u64| {
-                let item = opened.index.item(id);
-                item.is_some_and(|it| fits(it, &filter, names, now))
-            };
+            let store = screen.copy.store.borrow();
+            let passes = filter.passes(&opened.index, store.as_ref(), names, Utc::now());
+            let is_in = |id: u64| opened.index.item(id).is_some_and(&passes);
             links.retain(|it| is_in(it.from) || is_in(it.to));
         }
         let (tiles, lines) = tiles(&links, self.level, self.group, opened, names);

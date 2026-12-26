@@ -153,7 +153,55 @@ const MOST_WORDS: usize = 10;
 // ponytail: in descriptions and comments, Japanese is found only at the start of a run without
 // spaces. An index per character finds the rest.
 pub fn find(words: &str, index: &Index, store: &Store, max: usize) -> Result<Vec<Hit>, StoreError> {
-    find_among(words, index, store, max, |_| true)
+    find_among(words, index, store, max, FoundIn::Comments, |_| true)
+}
+
+/// The work items with all these words in their key, summary or description.
+// ponytail: the word index has the saved summary and description, so a plan with an unsaved change
+// to one is still found by the old words. Searching those texts apart fixes it.
+pub(crate) fn in_texts(
+    words: &str,
+    index: &Index,
+    store: &Store,
+) -> Result<HashSet<u64>, StoreError> {
+    let hits = find_among(
+        words,
+        index,
+        store,
+        usize::MAX,
+        FoundIn::Description,
+        |_| true,
+    )?;
+    Ok(hits.into_iter().map(|it| it.id).collect())
+}
+
+/// The work items with this whole word or phrase in their summary or description, or as their key.
+/// With `is_start` the last word can go on.
+pub(crate) fn with_word(
+    word: &str,
+    is_start: bool,
+    index: &Index,
+    store: &Store,
+) -> Result<HashSet<u64>, StoreError> {
+    let folded = fold(word);
+    let words: Vec<&str> = folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    // Nearly every text has a word that starts with any given letter.
+    let is_start = is_start && words.last().is_some_and(|word| word.len() > 1);
+    let start = if is_start { " *" } else { "" };
+    // Quoted, so nothing in it is an operator, and the words have to follow each other.
+    let query = format!("{{summary description}} : \"{}\"{start}", words.join(" "));
+    let sql = "SELECT rowid FROM words WHERE words MATCH ?1";
+    let mut rows = store.db.prepare_cached(sql)?;
+    let rows = rows.query_map([query], |row| Ok(row.get::<_, i64>(0)? as u64))?;
+    let mut found: HashSet<u64> = rows.collect::<rusqlite::Result<_>>()?;
+    if let Some(key) = as_key(word) {
+        let item = index.iter().find(|it| *it.key == *key);
+        found.extend(item.map(|it| it.id));
+    }
+    Ok(found)
 }
 
 /// Whether work items of these two spaces, by id, can be parent and child. A team-managed space
@@ -213,15 +261,17 @@ pub fn find_where(
         all.truncate(max);
         return Ok(all.into_iter().map(|it| it.id).collect());
     }
-    let hits = find_among(text, index, store, max, fits)?;
+    let hits = find_among(text, index, store, max, FoundIn::Comments, fits)?;
     Ok(hits.into_iter().map(|it| it.id).collect())
 }
 
+/// `last` is where it stops looking.
 fn find_among(
     words: &str,
     index: &Index,
     store: &Store,
     max: usize,
+    last: FoundIn,
     keep: impl Fn(&Facts) -> bool,
 ) -> Result<Vec<Hit>, StoreError> {
     let typed = fold(words.trim());
@@ -254,7 +304,7 @@ fn find_among(
             (FoundIn::Comments, ""),
         ];
         for (found_in, columns) in all {
-            if found.len() >= max {
+            if found.len() >= max || found_in > last {
                 break;
             }
             for (id, fit) in store.with_words(&words, columns, &known)? {
@@ -624,6 +674,49 @@ mod tests {
         ] {
             assert!(read(text, &site) == expected, "{text}");
         }
+    }
+
+    #[test]
+    fn operators_in_texts() {
+        let (_dir, store) = store_with(&[
+            item(
+                1,
+                "Fix the roof",
+                "The tiles are broken",
+                &["Ask about gutters"],
+            ),
+            item(2, "Paint the roof", "", &[]),
+            item(3, "Gutters", "With new tiles", &[]),
+            item(4, "Door", "", &[]),
+            item(5, "Login", "Ask team B about alpha", &[]),
+            item(6, "Door 2", "alpha beta", &[]),
+            item(7, "Door 3", "beta then alpha", &[]),
+        ]);
+        let index = Index::load(&store).unwrap();
+        for (words, expected) in [
+            ("roof tiles", vec![1]),
+            ("roof -tiles", vec![2]),
+            ("roof NOT tiles", vec![2]),
+            ("roof OR tiles", vec![1, 2, 3]),
+            ("+tiles gut", vec![3]),
+            ("-roof", vec![3, 4, 5, 6, 7]),
+            ("AB-2 OR AB-4", vec![2, 4]),
+            ("roof OR *", vec![1, 2, 3, 4, 5, 6, 7]),
+            // A letter or number is a word like any other, and not a part of a key.
+            ("team b -door", vec![5]),
+            ("alpha -b", vec![6, 7]),
+            ("alpha -5", vec![5, 6, 7]),
+            ("door -\"alpha beta\"", vec![4, 7]),
+            ("alpha -AB-5", vec![6, 7]),
+            ("alpha -be", vec![5, 6, 7]),
+            ("alpha -\"beta\"", vec![5]),
+        ] {
+            let found = crate::query::in_texts(words, &index, Some(&store)).unwrap();
+            assert_eq!(found, HashSet::from_iter(expected), "{words}");
+        }
+        let without = crate::query::in_texts("-roof", &index, None);
+        assert!(without.is_some_and(|it| it.is_empty()));
+        assert!(crate::query::in_texts(" ", &index, Some(&store)).is_none());
     }
 
     #[test]

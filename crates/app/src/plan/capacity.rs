@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::{Datelike, NaiveDate};
 use gpui_kit::{
     Anchor, AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyDownEvent, Pixels, Render, Role, ScrollEvent, ScrollHandle, SharedString, Subscription,
@@ -21,7 +21,9 @@ use gpui_kit::{
     prelude::*,
     px, relative,
 };
-use jirst_core::plan::{Estimate, Load, Opened, Period, PeriodState, PlanTeam, loads, periods};
+use jirst_core::plan::{
+    AHEAD, BACK, Estimate, Load, Opened, Period, PeriodState, PlanTeam, loads, periods,
+};
 
 use super::{PlanScreen, teams::unit};
 use crate::{
@@ -39,10 +41,6 @@ const ROW: Pixels = px(32.);
 const HIGHEST: Pixels = px(176.);
 /// How many work items a list in the details has.
 const LISTED: usize = 20;
-/// Work from before this counts as if it starts there.
-const BACK: Days = Days::new(3650);
-/// How far past what is in view it is worked out, so scrolling doesn't do that each time.
-const AHEAD: Days = Days::new(400);
 
 /// A team with how full its periods are.
 struct Lane {
@@ -105,19 +103,19 @@ fn state(period: &Period) -> &'static str {
     }
 }
 
-fn is_over(period: &Period) -> bool {
+pub(crate) fn is_over(period: &Period) -> bool {
     matches!(period.state, PeriodState::Past | PeriodState::Closed)
 }
 
 /// How much too much is planned.
-pub(super) fn too_many(period: &Period, load: &Load) -> Option<f64> {
+pub(crate) fn too_many(period: &Period, load: &Load) -> Option<f64> {
     let over = load.planned - period.capacity;
     // Not a rest of rounding.
     (over >= 0.005 && !is_over(period)).then_some(over)
 }
 
 /// Such as "34 of 30, 4 too many".
-pub(super) fn words(period: &Period, load: &Load) -> String {
+pub(crate) fn words(period: &Period, load: &Load) -> String {
     if is_over(period) {
         return format!("{} done", number(load.done));
     }

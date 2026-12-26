@@ -61,15 +61,15 @@ pub(super) fn is_own(id: &str) -> bool {
 }
 
 /// What an estimate is counted in.
-pub(super) fn unit(estimate: Estimate) -> &'static str {
+pub(crate) fn unit(estimate: Estimate) -> &'static str {
     match estimate {
-        Estimate::Points => "points",
+        Estimate::Points => "story points",
         Estimate::Days => "days",
         Estimate::Hours => "hours",
     }
 }
 
-/// Such as "30 points per sprint".
+/// Such as "30 story points per sprint".
 fn capacity_of(team: &PlanTeam, estimate: Estimate) -> String {
     let per = match estimate {
         Estimate::Points => "sprint",
@@ -816,7 +816,7 @@ impl Render for TeamForm {
             }));
         let muted = cx.roles().text_muted;
         let about = match self.estimate {
-            Estimate::Points => "Capacity, in points per sprint",
+            Estimate::Points => "Capacity, in story points per sprint",
             Estimate::Days => "Capacity, in days per week",
             Estimate::Hours => "Capacity, in hours per week",
         };

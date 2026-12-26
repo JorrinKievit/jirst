@@ -1,7 +1,13 @@
 //! The summary of a plan: how its work is going in a period. Every number opens that work on the
 //! timeline.
 
-use std::{cell::Cell, collections::HashMap, ops::RangeInclusive, rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, HashMap},
+    ops::RangeInclusive,
+    rc::Rc,
+    sync::Arc,
+};
 
 use chrono::{Datelike, Days, NaiveDate, Utc};
 use gpui_kit::{
@@ -22,8 +28,11 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
-    plan::{self, Estimate, Holds, Load, Opened, Overview as Numbers, Period, PeriodState},
+    plan::{
+        self, Estimate, Holds, Load, Opened, Overview as Numbers, Period, PeriodState, TeamWork,
+    },
     query::{Choice, FieldFilter},
+    releases::part,
     summary::{DATES, period},
 };
 
@@ -40,7 +49,7 @@ use crate::{
     shell::thousands,
     space::summary::{ROWS, Stops, WIDE, WithDates, in_words, quiet, tile},
     theme::{ActiveRoles, raised_shadow},
-    ui::{name, title},
+    ui::{Hint, chosen, if_long, name, title},
 };
 
 pub const READY: bool = true;
@@ -75,6 +84,10 @@ pub struct Overview {
     unit: SharedString,
     /// The level whose progress shows. `None` is the highest one that has work.
     level: Option<i64>,
+    /// The name of the only status whose progress shows.
+    status: Option<SharedString>,
+    /// The level that counts for the teams. `None` is that of stories, or the lowest above it.
+    team_level: Option<i64>,
     unfolded: Vec<Part>,
     width: Rc<Cell<Pixels>>,
     scroll: ScrollHandle,
@@ -97,6 +110,46 @@ fn days(dates: &RangeInclusive<NaiveDate>) -> String {
         (start, end) if start == end => format!("on {}", day(&start)),
         _ => format!("from {} to {}", day(dates.start()), day(dates.end())),
     }
+}
+
+/// A button that says what is chosen, with a list to choose something else.
+fn choice<T: Clone + PartialEq + 'static>(
+    id: &'static str,
+    about: &str,
+    all: Vec<(SharedString, T)>,
+    now: T,
+    // Whether it leaves something out.
+    is_on: bool,
+    set: fn(&mut Overview, T),
+    cx: &mut Context<Overview>,
+) -> AnyElement {
+    let text = all.iter().find(|it| it.1 == now);
+    let text = text.map(|it| it.0.clone()).unwrap_or_default();
+    let text = format!("{about}: {text}");
+    let this = cx.weak_entity();
+    let button = Button::new(id)
+        .ghost()
+        .small()
+        .max_w_full()
+        .accessibility_label(text.clone())
+        .child(div().min_w_0().truncate().child(text.clone()))
+        .child(Icon::new(IconName::ChevronDown).xsmall());
+    chosen(button, is_on, cx)
+        .hint(if_long(&text))
+        .dropdown_menu(move |menu, _, _| {
+            let menu = menu.scrollable(true).max_h(px(400.)).max_w(px(360.));
+            all.iter().fold(menu, |menu, (text, value)| {
+                let (this, value) = (this.clone(), value.clone());
+                let line = PopupMenuItem::new(text.clone()).checked(value == now);
+                menu.item(line.on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        set(this, value.clone());
+                        cx.notify();
+                    });
+                }))
+            })
+        })
+        .into_any_element()
 }
 
 impl Overview {
@@ -135,6 +188,8 @@ impl Overview {
                 team_names: HashMap::new(),
                 unit: SharedString::default(),
                 level: None,
+                status: None,
+                team_level: None,
                 unfolded: Vec::new(),
                 // Close enough for the first frame, beside the sidebar.
                 width: Rc::new(Cell::new(window.viewport_size().width - px(260.))),
@@ -349,14 +404,60 @@ impl Overview {
         of.join(", ")
     }
 
+    /// The levels on which teams have work, the highest first, and the one that counts.
+    fn team_levels(&self) -> (Vec<i64>, Option<i64>) {
+        let mut all: Vec<i64> = self.found.teams.iter().map(|it| it.level).collect();
+        all.dedup();
+        let now = self.team_level.filter(|it| all.contains(it));
+        let story = || all.iter().rfind(|it| **it >= 0).copied();
+        let now = now.or_else(story).or(all.first().copied());
+        (all, now)
+    }
+
+    /// The name of its status, and whether that is to do, in progress or done.
+    fn status_of(&self, item: u64, cx: &App) -> Option<(SharedString, usize)> {
+        let (opened, _) = self.from.as_ref()?;
+        let item = opened.index.item(item)?;
+        let status = item.first("status")?;
+        let area = self.plan.upgrade()?.read(cx).area.clone();
+        let names = area.read(cx).names()?;
+        // Work items can still have an older name.
+        let name = names.status_name(&status.id).unwrap_or(&status.name);
+        Some((name.to_string().into(), part(item, names)))
+    }
+
+    /// The button to choose a level with, when there are several.
+    fn level_choice(
+        &self,
+        id: &'static str,
+        levels: &[i64],
+        now: Option<i64>,
+        set: fn(&mut Self, i64),
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let now = now.filter(|_| levels.len() > 1)?;
+        let named = levels.iter();
+        let named = named.map(|it| (self.level_name(*it, cx).into(), *it));
+        Some(choice(id, "Level", named.collect(), now, false, set, cx))
+    }
+
     fn tops(&self, cx: &mut Context<Self>) -> Div {
         let (levels, now) = self.levels();
-        let tops: Vec<_> = self
-            .found
-            .tops
-            .iter()
-            .filter(|it| Some(it.level) == now)
+        let of_level = self.found.tops.iter().filter(|it| Some(it.level) == now);
+        let of_level: Vec<_> = of_level
+            .map(|it| (it, self.status_of(it.item, cx)))
             .collect();
+        // One that nothing has now stays, or nobody could see why the list is empty.
+        let gone = self.status.iter().map(|it| (it.clone(), usize::MAX));
+        let known = of_level.iter().filter_map(|it| it.1.clone());
+        let statuses: BTreeMap<SharedString, usize> = gone.chain(known).collect();
+        let mut statuses: Vec<_> = statuses.into_iter().collect();
+        statuses.sort_by_cached_key(|(name, part)| (*part, name.to_lowercase()));
+        let is_chosen = |status: &Option<(SharedString, usize)>| {
+            self.status.is_none() || status.as_ref().map(|it| &it.0) == self.status.as_ref()
+        };
+        let tops = of_level.iter().filter(|it| is_chosen(&it.1));
+        let tops: Vec<_> = tops.map(|it| it.0).collect();
         let shown = tops.len().min(self.most(Part::Tops));
         let rows = tops.iter().take(shown).enumerate().map(|(at, top)| {
             let counts = [0, 1, 2].map(|part: usize| top.below[part].len());
@@ -390,37 +491,34 @@ impl Overview {
         });
         let rows: Vec<_> = rows.collect();
         let is_empty = rows.is_empty();
-        let choice = (levels.len() > 1).then(|| {
-            let named: Vec<(i64, String)> = levels
-                .iter()
-                .map(|it| (*it, self.level_name(*it, cx)))
-                .collect();
-            let text = now.map(|it| self.level_name(it, cx)).unwrap_or_default();
-            let this = cx.weak_entity();
-            Button::new("top-level")
-                .ghost()
-                .small()
-                .dropdown_caret(true)
-                .accessibility_label(format!("Level: {text}"))
-                .label(text)
-                .dropdown_menu(move |menu, _, _| {
-                    named.iter().fold(menu, |menu, (level, text)| {
-                        let (this, level) = (this.clone(), *level);
-                        let line = PopupMenuItem::new(text.clone()).checked(Some(level) == now);
-                        menu.item(line.on_click(move |_, _, cx| {
-                            let _ = this.update(cx, |this, cx| {
-                                this.level = Some(level);
-                                cx.notify();
-                            });
-                        }))
-                    })
-                })
+        let of_level = |this: &mut Self, level| this.level = Some(level);
+        let level = self.level_choice("top-level", &levels, now, of_level, cx);
+        let named = statuses.into_iter().map(|(it, _)| (it.clone(), Some(it)));
+        let all = std::iter::once(("Any".into(), None)).chain(named);
+        let of_status = |this: &mut Self, status| this.status = status;
+        let status = (!levels.is_empty()).then(|| {
+            choice(
+                "top-status",
+                "Status",
+                all.collect(),
+                self.status.clone(),
+                self.status.is_some(),
+                of_status,
+                cx,
+            )
+        });
+        let choices = (!levels.is_empty()).then(|| {
+            let choices = h_flex().mx_neg_2().flex_wrap();
+            choices.children(level).children(status)
         });
         tile("tops", "Progress", "", cx)
-            .children(choice.map(|it| h_flex().mx_neg_2().child(it)))
+            .children(choices)
             .child(v_flex().mx_neg_2().gap_1().text_sm().children(rows))
             .when(is_empty, |it| {
-                it.child(quiet("No epics or higher in this period", cx))
+                it.child(match levels.is_empty() {
+                    true => quiet("No epics or higher in this period", cx),
+                    false => quiet("Nothing here has this status", cx),
+                })
             })
             .children(self.show_all(Part::Tops, tops.len(), shown, cx))
     }
@@ -570,11 +668,13 @@ impl Overview {
     }
 
     fn teams(&self, cx: &mut Context<Self>) -> Div {
-        let all = &self.found.teams;
+        let (levels, now) = self.team_levels();
+        let all = self.found.teams.iter();
+        let all: Vec<_> = all.filter(|it| Some(it.level) == now).collect();
         let shown = all.len().min(self.most(Part::Teams));
         let rows = all.iter().take(shown).enumerate();
-        let rows = rows.map(|(at, (id, parts))| {
-            let team = self.team_name(id);
+        let rows = rows.map(|(at, TeamWork { team, parts, .. })| {
+            let team = self.team_name(team);
             let counts = [0, 1, 2].map(|part: usize| parts[part].len());
             let words = progress_text(counts);
             let items: Vec<u64> = parts.iter().flatten().copied().collect();
@@ -601,7 +701,10 @@ impl Overview {
         });
         let rows: Vec<_> = rows.collect();
         let is_empty = rows.is_empty();
+        let set = |this: &mut Self, level| this.team_level = Some(level);
+        let level = self.level_choice("team-level", &levels, now, set, cx);
         tile("team-progress", "Progress per team", "", cx)
+            .children(level.map(|it| h_flex().mx_neg_2().child(it)))
             .child(v_flex().mx_neg_2().gap_1().text_sm().children(rows))
             .when(is_empty, |it| {
                 it.child(quiet("No work here has a team", cx))

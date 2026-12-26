@@ -351,6 +351,27 @@ fn capacity_by_sprint(cx: &mut TestAppContext) {
     assert!(has(&mut app, "Roofers, Sprint 32: 3 of 8 hours"));
 }
 
+/// Someone who opens a sprint on the calendar sees how full it is.
+#[gpui_kit::test]
+fn capacity_on_the_calendar(cx: &mut TestAppContext) {
+    let teams = vec![team("crew", "Crew"), team("roof", "Roofers")];
+    let mut app = start(cx, hours(teams), work_with_sprints());
+    app.click("tab-calendar");
+    frames(&mut app);
+    with(&mut app, |shell, window, cx| {
+        let calendar = shell.calendar(cx).unwrap();
+        calendar.update(cx, |it, cx| it.look_at_sprint(32, window, cx));
+    });
+    frames(&mut app);
+    // The strip counts work item 7 there too, because of its dates.
+    let said = labels(&mut app, "Capacity of ");
+    let expected = [
+        "Capacity of Crew in hours: 11 of 8, 3 too many",
+        "Capacity of Roofers in hours: 0 of 8",
+    ];
+    assert_eq!(said, expected);
+}
+
 #[gpui_kit::test]
 fn a_period(cx: &mut TestAppContext) {
     let mut items = work_with_sprints();

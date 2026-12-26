@@ -9,6 +9,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    details::is_time,
+    duration,
     facts::{Fact, Facts, Index, Named},
     jql::{Kind, Names, split_key},
     spans::SprintOrder,
@@ -631,10 +633,13 @@ impl<'a> Values<'a> {
         }
         let kind = self.names.kind_of(field);
         let list = self.list(kind);
+        let is_cascade = self.is_cascade(field);
         let mut groups: Vec<Group> = Vec::new();
         let mut known: HashMap<Option<Arc<str>>, usize> = HashMap::new();
         for entry in entries {
-            let values = self.values(kind, entry.group).into_iter();
+            let values = self
+                .values(field, (kind, is_cascade), entry.group)
+                .into_iter();
             let mut values: Vec<_> = values.map(Some).collect();
             if values.is_empty() {
                 values.push(None);
@@ -677,7 +682,12 @@ impl<'a> Values<'a> {
     }
 
     /// What is in a field, with its place when that follows from the value itself.
-    fn values(&self, kind: Option<Kind>, fact: Option<&Fact>) -> Vec<(Named, Option<Place>)> {
+    fn values(
+        &self,
+        field: &str,
+        (kind, is_cascade): (Option<Kind>, bool),
+        fact: Option<&Fact>,
+    ) -> Vec<(Named, Option<Place>)> {
         let Some(fact) = fact else {
             return Vec::new();
         };
@@ -685,6 +695,17 @@ impl<'a> Values<'a> {
             Fact::Items(items) if kind == Some(Kind::Sprint) => {
                 let now = self.sprints.current(items);
                 return now.map(|it| (it.clone(), None)).into_iter().collect();
+            }
+            Fact::Items(items) if is_cascade => {
+                // The group is about the first choice, and the second one differs in it.
+                // ponytail: a first choice with " - " in it is cut there. The facts need both
+                // names apart to fix that.
+                let first = items.iter().map(|it| {
+                    let name = it.name.split(" - ").next().unwrap_or_default();
+                    let (id, name) = (it.id.clone(), name.into());
+                    (Named { id, name }, None)
+                });
+                return first.collect();
             }
             Fact::Items(items) => return items.iter().map(|it| (it.clone(), None)).collect(),
             Fact::Number(number) => number.to_string(),
@@ -696,9 +717,19 @@ impl<'a> Values<'a> {
             Fact::Text(text) => text.to_string(),
             Fact::Long(_) | Fact::Development(_) => return Vec::new(),
         };
-        let name: Arc<str> = text.into();
-        let id = name.clone();
+        let id: Arc<str> = text.into();
+        let name = match fact {
+            Fact::Number(seconds) if is_time(field) => {
+                duration::write(*seconds as i64, &self.names.work_time()).into()
+            }
+            _ => id.clone(),
+        };
         vec![(Named { id, name }, place_of(fact))]
+    }
+
+    fn is_cascade(&self, field: &str) -> bool {
+        let field = self.names.known_fields().find(|(id, ..)| *id == field);
+        field.is_some_and(|(_, _, json)| json["schema"]["type"] == "option-with-child")
     }
 
     /// Empty for what has no list.
@@ -858,6 +889,8 @@ pub(crate) mod tests {
                         ),
                         field(SQUAD, &format!("{system}:select")),
                         field(POINTS, &format!("{system}:float")),
+                        json!({"id": "cascade", "name": "cascade", "clauseNames": ["cascade"],
+                            "schema": {"type": "option-with-child"}}),
                     ],
                 ),
                 (
@@ -1217,6 +1250,9 @@ pub(crate) mod tests {
                 "labels": ["b", "a"], "assignee": person("1", "sam"), POINTS: 10,
                 SPRINT: [named("5", "Old"), named("7", "Old")],
                 "fixVersions": [named("71", "x"), named("70", "x")],
+                "team": named("t1", "Z"), "people": [person("1", "sam"), person("2", "Kim")],
+                "timeoriginalestimate": 5400,
+                "cascade": {"id": "1", "value": "Green", "child": {"id": "2", "value": "Dark"}},
                 SQUAD: {"id": "1", "value": "Red"}}),
                 ),
             ),
@@ -1227,7 +1263,8 @@ pub(crate) mod tests {
                     status(3),
                     json!({
                 "labels": ["a", "a"], "assignee": person("2", "Kim"), POINTS: 2,
-                "priority": named("5", "x"), SPRINT: [named("6", "Old")],
+                "priority": named("5", "x"), SPRINT: [named("6", "Old")], "team": named("t2", "A"),
+                "cascade": {"id": "1", "value": "Green", "child": {"id": "3", "value": "Light"}},
                 SQUAD: {"id": "2", "value": "Blue"}}),
                 ),
             ),
@@ -1259,6 +1296,16 @@ pub(crate) mod tests {
         let expected = "| 70(1): 1 | 71(1): 1 | None(2): 2 3";
         assert_eq!(site.grouped("fixVersions"), expected);
         assert_eq!(site.grouped(POINTS), "| 2(1): 2 | 10(1): 1 | None(1): 3");
+        // Fields that nobody can filter on.
+        assert_eq!(site.grouped("team"), "| A(1): 2 | Z(1): 1 | None(1): 3");
+        assert_eq!(
+            site.grouped("people"),
+            "| Kim(1): 1 | sam(1): 1 | None(2): 2 3"
+        );
+        let expected = "| Green(2): 1 2 | None(1): 3";
+        assert_eq!(site.grouped("cascade"), expected);
+        let expected = "| 1h 30m(1): 1 | None(2): 2 3";
+        assert_eq!(site.grouped("timeoriginalestimate"), expected);
 
         // One that is closed says nothing about the same work items in another group.
         let mut view = by("labels");

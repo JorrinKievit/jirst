@@ -6,7 +6,7 @@
 //! [`Shell::put_in_plan`].
 
 mod calendar;
-mod capacity;
+pub(crate) mod capacity;
 mod card;
 mod dependencies;
 mod export;
@@ -24,7 +24,7 @@ mod schedule;
 mod settings;
 mod several;
 mod sources;
-mod teams;
+pub(crate) mod teams;
 #[cfg(test)]
 mod tests;
 mod views;
@@ -834,8 +834,11 @@ impl PlanScreen {
         // Beside the bars there is room for a status next to it.
         let of_work = if self.view.list { 340. } else { 310. };
         widths.entry(WORK.into()).or_insert(of_work);
+        let names = self.area.read(cx).names();
+        let can_sort =
+            |it: &String| it == WORK || names.is_some_and(|names| names.can_sort(it.as_str()));
         let sortable = fields.iter().map(|it| it.id.clone());
-        let sortable = sortable.filter(|it| !is_own(it)).collect();
+        let sortable = sortable.filter(can_sort).collect();
         let sort = self.view.timeline.rows.sort.as_ref();
         let sort = sort.map(|it| match &*it.field {
             "summary" => (WORK.to_string(), it.down),
@@ -1015,6 +1018,14 @@ impl PlanScreen {
             sprints: Rc::new(sprints.iter().map(|(it, _)| it.id).collect()),
             spaces: plan::spaces(plan, &opened, names).into(),
             marks: self.marks.clone(),
+            teams: {
+                let names = self.team_names(cx);
+                let teams = plan.teams.iter();
+                teams
+                    .map(|it| (names.get(&it.id).cloned().unwrap_or_default(), it.clone()))
+                    .collect()
+            },
+            estimate: plan.estimate,
         };
         let others = linked(&opened.items, &kinds, index);
         let (mut fixed, mut unlinkable) = {

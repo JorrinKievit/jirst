@@ -114,8 +114,9 @@ fn overview_counts() {
         .collect();
     let expected = [(6, Holds::Chain, vec![7, 8]), (7, Holds::Chain, vec![8])];
     assert_eq!(blockers, expected);
-    let (id, parts) = &found.teams[0];
-    assert_eq!((&**id, parts), ("a", &[vec![], vec![3], vec![2]]));
+    let teams = found.teams.iter();
+    let teams: Vec<_> = teams.map(|it| (&*it.team, it.level, &it.parts)).collect();
+    assert_eq!(teams, [("a", 0, &[vec![], vec![3], vec![2]])]);
 }
 
 #[test]
@@ -191,6 +192,56 @@ fn capacity_in_the_period() {
         assert!(found.capacity[1].len() < 60);
         assert_eq!(found.capacity[1].is_empty(), *period.end() < today());
     }
+}
+
+/// An epic and a story of one team don't count together.
+#[test]
+fn teams_by_level() {
+    let site = site(vec![
+        on(1, EPIC, &[dates("01-01", "03-01"), team("a")]),
+        on(2, STORY, &[parent(1), dates("01-02", "01-05"), team("a")]),
+        on(3, STORY, &[status(3), dates("01-02", "01-05"), team("b")]),
+    ]);
+    let period = day("01-01")..=day("02-07");
+    let opened = opened(&plan(), &site);
+    let found = overview(&plan(), &opened, &period, &site.names, today());
+    let teams = found.teams.iter();
+    let teams: Vec<_> = teams
+        .map(|it| (it.level, &*it.team, it.parts.iter().flatten().count()))
+        .collect();
+    assert_eq!(teams, [(1, "a", 1), (0, "a", 1), (0, "b", 1)]);
+}
+
+#[test]
+fn capacity_of_a_sprint() {
+    let work = |points: i64| json!({POINTS: points});
+    let site = site(vec![
+        on(1, STORY, &[in_sprint(7), work(5), team("a")]),
+        on(2, STORY, &[in_sprint(7), work(3), team("b")]),
+    ]);
+    let board = |id: &str, style: Style| PlanTeam {
+        id: id.into(),
+        name: id.into(),
+        people: Vec::new(),
+        style,
+        source: Some(Source::Board("3".into())),
+        weeks: 2,
+        capacity: 4.0,
+        other: BTreeMap::new(),
+    };
+    let plan = Plan {
+        teams: vec![board("a", Style::Sprints), board("b", Style::Weeks)],
+        ..plan()
+    };
+    let opened = opened(&plan, &site);
+    let load = |team: &PlanTeam, sprint: u64| {
+        let found = sprint_load(sprint, team, plan.estimate, &opened, &site.names, today());
+        found.map(|(period, load)| (period.capacity, load.planned))
+    };
+    assert_eq!(load(&plan.teams[0], 7), Some((4.0, 5.0)));
+    // A team that plans in weeks has no sprints.
+    assert_eq!(load(&plan.teams[1], 7), None);
+    assert_eq!(load(&plan.teams[0], 99), None);
 }
 
 #[test]
@@ -371,7 +422,8 @@ fn calendar_of_a_plan() {
         sprints: &HashSet::from([7]),
         spaces: &[],
     };
-    let show = |view: &CalendarView| contents_of_plan(&of, view, &opened.index, &site.names, now());
+    let show =
+        |view: &CalendarView| contents_of_plan(&of, view, &opened.index, &site.names, |_| true);
     let found = show(&CalendarView::default());
     let entries: Vec<_> = found.entries.iter().map(|it| it.0.clone()).collect();
     assert_eq!(entries, [Entry::Item(2), Entry::Item(3)]);

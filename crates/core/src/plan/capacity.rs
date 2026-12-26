@@ -262,6 +262,32 @@ pub fn periods(
     all
 }
 
+/// Work from this long before the first day that matters counts as if it starts there.
+pub const BACK: Days = Days::new(3650);
+/// How far past the last day it is worked out, because work divides itself over what follows.
+pub const AHEAD: Days = Days::new(400);
+
+/// How full a sprint is for a team. `None` when it isn't one of the sprints of that team.
+pub fn sprint_load(
+    sprint: u64,
+    team: &PlanTeam,
+    estimate: Estimate,
+    opened: &Opened,
+    names: &Names,
+    today: NaiveDate,
+) -> Option<(Period, Load)> {
+    let start = names.sprint(&sprint.to_string())?.start?;
+    let start = start.with_timezone(&names.zone()).date_naive();
+    let days = (
+        start.checked_sub_days(BACK).unwrap_or(start),
+        start.checked_add_days(AHEAD).unwrap_or(start),
+    );
+    let all = periods(team, estimate, days, names, today);
+    let at = all.iter().position(|it| it.sprint() == Some(sprint))?;
+    let load = loads(team, &all, opened).swap_remove(at);
+    Some((all[at].clone(), load))
+}
+
 /// Divides an estimate: as much in each period as it holds, from the first. With `ends` the last
 /// one gets the rest. Without it the parts can be less than the estimate, when it doesn't fit.
 pub fn spread(estimate: f64, per_period: &[f64], ends: bool) -> Vec<f64> {

@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::{
     board::Sprint,
-    facts::{Fact, Facts, Index},
+    facts::{Facts, Index},
     jql::Names,
     model::RefKind,
     query::Basic,
@@ -263,13 +263,13 @@ pub struct Contents {
     pub start_field: Option<String>,
 }
 
-/// The calendar of a space.
+/// The calendar of a space. `passes` is what [`Basic::passes`] gives for the filter of the view.
 pub fn contents(
     space: &str,
     view: &CalendarView,
     index: &Index,
     names: &Names,
-    now: DateTime<Utc>,
+    passes: impl Fn(&Facts) -> bool,
 ) -> Contents {
     let start = start_field(&names.fields());
     let rules = DateRules {
@@ -291,7 +291,7 @@ pub fn contents(
     };
     found.add_sprints(view, is_its, names);
     found.add_versions(spaces, names);
-    found.add_items(&items, &spans, view, index, names, now);
+    found.add_items(&items, &spans, index, names, passes);
     found
 }
 
@@ -306,13 +306,13 @@ pub struct OfPlan<'a> {
     pub spaces: &'a [String],
 }
 
-/// The calendar of a plan.
+/// The calendar of a plan, as [`contents`].
 pub fn contents_of_plan(
     plan: &OfPlan,
     view: &CalendarView,
     index: &Index,
     names: &Names,
-    now: DateTime<Utc>,
+    passes: impl Fn(&Facts) -> bool,
 ) -> Contents {
     let start = plan.rules.start.clone();
     let mut found = Contents {
@@ -332,7 +332,7 @@ pub fn contents_of_plan(
         };
         Some((*id, span))
     });
-    found.add_items(plan.items, &spans.collect(), view, index, names, now);
+    found.add_items(plan.items, &spans.collect(), index, names, passes);
     found
 }
 
@@ -380,10 +380,9 @@ impl Contents {
         &mut self,
         items: &[u64],
         spans: &HashMap<u64, Span>,
-        view: &CalendarView,
         index: &Index,
         names: &Names,
-        now: DateTime<Utc>,
+        passes: impl Fn(&Facts) -> bool,
     ) {
         let flat = RowsView {
             nested: false,
@@ -400,7 +399,7 @@ impl Contents {
                     self.unscheduled.push(id);
                     self.starts.extend(start.map(|start| (id, start)));
                 }
-                Some((end, _)) if fits(item, &view.filter, names, now) => {
+                Some((end, _)) if passes(item) => {
                     self.add(Entry::Item(id), start, end);
                 }
                 Some((end, _)) => {
@@ -409,20 +408,6 @@ impl Contents {
             }
         }
     }
-}
-
-/// Whether a work item passes these filters. The words are looked for in its key and summary.
-// ponytail: Jira also looks in descriptions and comments. That takes a question to Jira.
-pub fn fits(item: &Facts, filter: &Basic, names: &Names, now: DateTime<Utc>) -> bool {
-    let summary = match item.get("summary") {
-        Some(Fact::Text(text) | Fact::Long(text)) => text.to_lowercase(),
-        _ => String::new(),
-    };
-    let key = item.key.to_lowercase();
-    let words = filter.text.to_lowercase();
-    let mut words = words.split_whitespace();
-    words.all(|word| summary.contains(word) || key.contains(word))
-        && filter.fields.iter().all(|it| it.matches(item, names, now))
 }
 
 /// The number of work items of a sprint that are to do, in progress and done.
@@ -683,7 +668,7 @@ mod tests {
         let late = in_space("1", dates("2027-02-09", "2027-02-03", "0|a"));
         let site = Site::new(vec![item(1, STORY, late)]);
         let view = CalendarView::default();
-        let found = contents("1", &view, &site.index, &site.names, Utc::now());
+        let found = contents("1", &view, &site.index, &site.names, |_| true);
         assert_eq!(found.entries, [placed(1, "2027-02-03", "2027-02-03")]);
         let own = (Some(day("2027-02-09")), day("2027-02-03"));
         assert_eq!(found.dates[&Entry::Item(1)], own);
@@ -696,7 +681,12 @@ mod tests {
             item(
                 2,
                 STORY,
-                in_space("1", dates("2027-02-01", "2027-02-03", "0|b")),
+                and(
+                    in_space("1", dates("2027-02-01", "2027-02-03", "0|b")),
+                    json!({"description": {"type": "doc", "version": 1, "content": [
+                        {"type": "paragraph", "content": [{"type": "text", "text": "Roof tiles"}]},
+                    ]}}),
+                ),
             ),
             // Only a start date isn't enough, as in Jira.
             item(3, STORY, in_space("1", dates("2027-02-01", "", "0|d"))),
@@ -704,7 +694,12 @@ mod tests {
             item(5, STORY, in_space("2", dates("", "2027-02-03", "0|a"))),
         ]);
         let mut view = CalendarView::default();
-        let show = |view: &CalendarView| contents("1", view, &site.index, &site.names, Utc::now());
+        let show = |view: &CalendarView| {
+            let (index, names) = (&site.index, &site.names);
+            let filter = &view.filter;
+            let passes = filter.passes(index, Some(&site.store), names, Utc::now());
+            contents("1", view, index, names, passes)
+        };
         let found = show(&view);
         let both = [
             placed(2, "2027-02-01", "2027-02-03"),
@@ -717,6 +712,8 @@ mod tests {
         let key = site.index.item(1).unwrap().key.to_string();
         view.filter.text = key.to_lowercase();
         assert_eq!(show(&view).entries, both[1..]);
+        view.filter.text = "roof til".into();
+        assert_eq!(show(&view).entries, both[..1]);
         view.filter.text = "no such words".into();
         assert!(show(&view).entries.is_empty());
         view.filter = Basic {
@@ -747,7 +744,7 @@ mod tests {
         let site = Site::large();
         let view = CalendarView::default();
         let took = crate::rows::tests::best_of_ten(|| {
-            let found = contents("1", &view, &site.index, &site.names, Utc::now());
+            let found = contents("1", &view, &site.index, &site.names, |_| true);
             month(&found.entries, day("2027-02-01"), Weekday::Mon);
         });
         println!("{took:?}");

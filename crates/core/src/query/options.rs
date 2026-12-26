@@ -4,7 +4,9 @@ use std::{collections::HashMap, sync::Arc};
 
 use super::basic::{self, Choice, Reader, Test, is_filterable, is_one_for_all, is_text};
 use crate::{
-    facts::{Fact, Facts, Index},
+    details::{LEFT_OUT_TYPES, is_time, type_of},
+    development,
+    facts::{self, Fact, Facts, Index},
     jql::{Entry, Kind, Names},
     model::RefKind,
 };
@@ -47,6 +49,59 @@ impl Names {
         let mut all: Vec<_> = all.map(|it| self.describe(it.0, Some(it))).collect();
         all.sort_by_cached_key(|it| (it.name.to_lowercase(), it.id.clone()));
         all
+    }
+
+    /// The fields that can be a column, by their id and name. Also those that nobody can filter on.
+    pub fn column_fields(&self) -> Vec<(String, String)> {
+        let all = self.known_fields().filter(|(id, _, json)| {
+            let kind = type_of(&json["schema"]);
+            // Jira's own list has the comments too, whatever it says here.
+            let shows = json["navigable"] != false || *id == "comment";
+            shows && (kind == development::FIELD_TYPE || !LEFT_OUT_TYPES.contains(&kind))
+        });
+        all.map(|(id, name, _)| (id.into(), name.into())).collect()
+    }
+
+    /// The fields whose values work items can be grouped by. Nearly every text is different.
+    pub fn group_fields(&self) -> Vec<(String, String)> {
+        let all = self.known_fields().filter(|(id, _, json)| {
+            let schema = &json["schema"];
+            let is_list = match schema["type"].as_str() {
+                Some("array") => matches!(schema["items"].as_str(), Some("user" | "group")),
+                Some(kind) => matches!(
+                    kind,
+                    "user" | "group" | "team" | "option-with-child" | "securitylevel"
+                ),
+                None => false,
+            };
+            is_list || is_time(id) || (is_filterable(id, json) && !is_text(id, json))
+        });
+        all.map(|(id, name, _)| (id.into(), name.into())).collect()
+    }
+
+    /// Whether Jirst knows enough of what is in a field to sort by it.
+    pub fn can_sort(&self, id: &str) -> bool {
+        let Some((_, _, json)) = self.known_fields().find(|(it, ..)| *it == id) else {
+            return false;
+        };
+        let schema = &json["schema"];
+        if facts::LEFT_OUT.contains(&id) || self.filter_on(id).control == Control::LongText {
+            return false;
+        }
+        let known = |kind: &str| {
+            matches!(
+                kind,
+                "date" | "datetime" | "group" | "number" | "option" | "option-with-child"
+            ) || matches!(
+                kind,
+                "securitylevel" | "string" | "team" | "user" | "version"
+            )
+        };
+        self.kind_of(id).is_some()
+            || match schema["type"].as_str() {
+                Some("array") => schema["items"].as_str().is_some_and(known),
+                kind => kind.is_some_and(known),
+            }
     }
 
     /// Also for a field that is gone, because someone can still have a filter on it.

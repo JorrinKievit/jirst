@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use crate::{
     details::{self, Shown},
+    development,
     model::{Reference, WorkItem},
 };
 
@@ -63,6 +64,13 @@ pub fn cell(item: &WorkItem, field: &Reference) -> Shown {
         "issuelinks" => names(value, &|it| {
             text(&it["outwardIssue"]["key"]).or(text(&it["inwardIssue"]["key"]))
         }),
+        _ if details::type_of(&field.json["schema"]) == development::FIELD_TYPE => {
+            match development::read(value) {
+                Some(it) => Shown::Text(it.words()),
+                None if development::has_some(value) => Shown::Unknown,
+                None => empty(),
+            }
+        }
         _ => details::value(item, field).unwrap_or_else(empty),
     }
 }
@@ -99,7 +107,8 @@ mod tests {
                 "parent": {"id": "9", "key": "AB-9", "fields": {"summary": "Epic"}},
                 "customfield_1": -2.5, "customfield_2": "https://example.com",
                 "customfield_3": [person], "customfield_4": {"links": {}},
-                "timespent": 5400, "timetracking": {"timeSpent": "1h 30m"},
+                "customfield_5": "{pullrequest={dataType=pullrequest, state=MERGED, stateCount=2}}",
+                "customfield_6": "{}", "timespent": 5400, "timetracking": {"timeSpent": "1h 30m"},
                 "aggregatetimespent": 108_000, "aggregatetimeestimate": 5400,
                 "aggregatetimeoriginalestimate": 1800, "workratio": -1,
                 "aggregateprogress": {"progress": 1, "total": 2, "percent": 50},
@@ -167,6 +176,13 @@ mod tests {
             ("attachment", "array", "", tags(&["a.png"])),
             ("issuelinks", "array", "", tags(&["AB-3", "AB-4"])),
             ("environment", "string", "", text("")),
+            (
+                "customfield_5",
+                "any",
+                "devsummarycf",
+                text("2 pull requests, merged"),
+            ),
+            ("customfield_6", "any", "devsummarycf", text("")),
             ("resolution", "resolution", "", text("")),
             ("customfield_9", "string", "textfield", text("")),
         ] {

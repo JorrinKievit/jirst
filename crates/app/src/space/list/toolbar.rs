@@ -19,13 +19,12 @@ use gpui_kit::{
 };
 use jirst_core::{
     jql::write,
-    query::Control,
     rows::{Column, Row, RowsView, closing, rows},
 };
 
 use super::{Choosing, List};
 use crate::{
-    filter_bar::{Adding, Offers, add_button},
+    filter_bar::{Adding, add_button},
     jql_editor,
     screens::Screen,
     shell::{Shell, ago, thousands},
@@ -225,23 +224,21 @@ impl List {
             self.choosing.take_if(|open| open.0 == what);
             return;
         }
-        let offers = self.offers.clone();
+        let names = self.area.read(cx).names();
         let adding = match what {
             Choosing::Group => {
-                // Nearly every text is different, and everything is in one space.
-                let all = offers.fields(cx).into_iter();
-                let texts = all.filter(|it| {
-                    matches!(it.control, Control::Text | Control::LongText) || it.id == "project"
-                });
-                let without: Vec<String> = texts.map(|it| it.id).collect();
-                Adding::new(&*offers, &without, Self::group_by, window, cx)
+                let fields = names.map(|it| it.group_fields()).unwrap_or_default();
+                // Everything is in one space.
+                let without = ["project".to_string()];
+                Adding::of(fields, &without, Self::group_by, window, cx)
             }
             Choosing::Column => {
                 let shown = self.view.columns.iter().map(|it| it.field.clone());
                 // Those are in the first column.
-                let first = ["summary", "issuetype"].map(String::from);
+                let first = ["summary", "issuetype", "issuekey"].map(String::from);
                 let without: Vec<String> = shown.chain(first).collect();
-                Adding::new(&*offers, &without, Self::add_column, window, cx)
+                let fields = names.map(|it| it.column_fields()).unwrap_or_default();
+                Adding::of(fields, &without, Self::add_column, window, cx)
             }
         };
         self.choosing = Some((what, adding));

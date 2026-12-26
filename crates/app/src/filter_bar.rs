@@ -112,7 +112,7 @@ pub(crate) struct Adding {
 }
 
 impl Adding {
-    /// Lists all fields but these. `add` gets the id of the one that someone chooses.
+    /// Lists all fields to filter on but these. `add` gets the id of the one that someone chooses.
     pub fn new<V: 'static>(
         offers: &dyn Offers,
         without: &[String],
@@ -120,11 +120,24 @@ impl Adding {
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> Adding {
-        let mut fields = offers.fields(cx);
-        fields.retain(|it| !without.contains(&it.id));
+        let fields = offers.fields(cx).into_iter();
+        let fields = fields.map(|it| (it.id, it.name)).collect();
+        Adding::of(fields, without, add, window, cx)
+    }
+
+    /// The same for other fields, by their id and name.
+    pub fn of<V: 'static>(
+        mut fields: Vec<(String, String)>,
+        without: &[String],
+        add: fn(&mut V, String, &mut Window, &mut Context<V>),
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) -> Adding {
+        fields.retain(|(id, _)| !without.contains(id));
+        fields.sort_by_cached_key(|(id, name)| (name.to_lowercase(), id.clone()));
         let fields = fields
             .into_iter()
-            .map(|it| Pick::new(it.id, it.name, Value::Null));
+            .map(|(id, name)| Pick::new(id, name, Value::Null));
         let offer = Offer {
             none: None,
             look: Look::Plain,

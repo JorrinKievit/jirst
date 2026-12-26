@@ -3,11 +3,9 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    rc::Rc,
     time::Duration,
 };
 
-use chrono::Weekday;
 use gpui_kit::{
     AnyElement, App, Context, Entity, Focusable, IntoElement, Render, Role, SharedString, Task,
     Window,
@@ -31,7 +29,7 @@ use jirst_core::{
     facts::Named,
     jql::Names,
     plan::{ByDependency, Estimate, Opened, Plan, PlanFilter, TEAM, progress},
-    query::{Basic, Control, FieldFilter, FilterOn, Found, Test},
+    query::{Basic, FieldFilter},
     rows::Column,
     timeline::{BarColour, Dependencies, TimelineView, Zoom},
 };
@@ -44,14 +42,10 @@ use super::{
     sources::{self, Choices},
 };
 use crate::{
-    all_work::basic::InSpaces,
     board::card::shown_key,
     edit::many::{buttons, show_dialog},
-    fields::{
-        DateStyle,
-        choice::{Look, Pick},
-    },
-    filter_bar::{Adding, Offers, add_button},
+    fields::{DateStyle, choice::Pick},
+    filter_bar::{Adding, add_button},
     shell::thousands,
     theme::ActiveRoles,
     ui::{chosen, name, problem, search_icon},
@@ -274,45 +268,6 @@ pub(super) fn cells(
     all
 }
 
-/// What there is to choose in a plan: the fields, and what only a plan has.
-struct WithOwn {
-    offers: Rc<InSpaces>,
-    own: Vec<(&'static str, &'static str)>,
-}
-
-impl Offers for WithOwn {
-    fn fields(&self, cx: &App) -> Vec<FilterOn> {
-        let own = self.own.iter().map(|(id, name)| FilterOn {
-            id: (*id).into(),
-            name: (*name).into(),
-            control: Control::Choices,
-        });
-        let mut all: Vec<FilterOn> = own.chain(self.offers.fields(cx)).collect();
-        all.sort_by_cached_key(|it| it.name.to_lowercase());
-        all
-    }
-
-    fn field(&self, id: &str, cx: &App) -> FilterOn {
-        self.offers.field(id, cx)
-    }
-
-    fn options(&self, field: &str, test: Option<&Test>, cx: &App) -> Vec<Found> {
-        self.offers.options(field, test, cx)
-    }
-
-    fn look(&self, field: &str, id: &str, cx: &App) -> Look {
-        self.offers.look(field, id, cx)
-    }
-
-    fn me(&self, cx: &App) -> String {
-        self.offers.me(cx)
-    }
-
-    fn week_start(&self, cx: &App) -> Weekday {
-        self.offers.week_start(cx)
-    }
-}
-
 /// Every value of a field in the plan, by name.
 fn values(opened: &Opened, field: &str) -> Vec<Named> {
     let items = opened.items.iter().filter_map(|id| opened.index.item(*id));
@@ -465,29 +420,31 @@ impl PlanScreen {
         }
         let names = self.area.read(cx).names();
         let team = names.and_then(team_field).map(String::from);
-        let offers = self.offers.clone();
+        let own = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+            let all = all.iter();
+            all.map(|(id, name)| (id.to_string(), name.to_string()))
+                .collect()
+        };
         let adding = match what {
             Choosing::Group => {
-                // Nearly every text is different.
-                let texts = offers.fields(cx).into_iter();
-                let texts = texts.filter(|it| {
-                    let is_team = Some(&it.id) == team.as_ref();
-                    is_team || matches!(it.control, Control::Text | Control::LongText)
-                });
-                let without: Vec<String> = texts.map(|it| it.id).collect();
-                let own = vec![(TEAM, "Team")];
-                let offers = WithOwn { offers, own };
-                Adding::new(&offers, &without, Self::group_by, window, cx)
+                // The teams of the plan are in one of its own, with those of the field.
+                let without: Vec<String> = team.into_iter().collect();
+                let mut fields = names.map(|it| it.group_fields()).unwrap_or_default();
+                fields.extend(own(&[(TEAM, "Team")]));
+                Adding::of(fields, &without, Self::group_by, window, cx)
             }
             Choosing::Column => {
                 let shown = self.view.columns().iter().map(|it| it.field.clone());
                 // Those are in the first column.
-                let first = ["summary", "issuetype"].map(String::from);
-                let without: Vec<String> = shown.chain(first).collect();
-                let mut own = OWN.to_vec();
-                own.retain(|it| it.0 != TEAM || team.is_none());
-                let offers = WithOwn { offers, own };
-                Adding::new(&offers, &without, Self::add_column, window, cx)
+                let first = ["summary", "issuetype", "issuekey"].map(String::from);
+                let mut without: Vec<String> = shown.chain(first).collect();
+                // The field of the site has them too.
+                without.extend(team.map(|_| TEAM.into()));
+                // The plan has its own progress.
+                without.extend(["progress", "aggregateprogress"].map(String::from));
+                let mut fields = names.map(|it| it.column_fields()).unwrap_or_default();
+                fields.extend(own(&OWN));
+                Adding::of(fields, &without, Self::add_column, window, cx)
             }
         };
         self.choosing = Some((what, adding));

@@ -800,6 +800,31 @@ fn filters(cx: &mut TestAppContext) {
     assert_eq!(dates, "- 2030-03-20");
 }
 
+/// The calendar and the list beside it look in descriptions too.
+#[gpui_kit::test]
+fn words_in_descriptions(cx: &mut TestAppContext) {
+    let about = |mut item: WorkItem, text: &str| {
+        item.fields["description"] = json!({"type": "doc", "version": 1, "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": text}]},
+        ]});
+        item
+    };
+    let items = vec![
+        about(dated(1, TO_DO, "", &march(5)), "Scaffolding from Monday"),
+        dated(2, TO_DO, "", &march(6)),
+        about(dated(3, TO_DO, "", ""), "Return the scaffolding"),
+        dated(4, TO_DO, "", ""),
+    ];
+    let mut app = open_with(cx, items);
+    app.click("search-calendar");
+    type_text(&mut app, "scaffold");
+    assert!(is_on_screen(&mut app, "item-1") && !is_on_screen(&mut app, "item-2"));
+    app.click("unscheduled-work");
+    app.click("search-unscheduled");
+    type_text(&mut app, "scaffold");
+    assert!(is_on_screen(&mut app, "unscheduled-3") && !is_on_screen(&mut app, "unscheduled-4"));
+}
+
 /// Shortcuts are only about what someone sees.
 #[gpui_kit::test]
 fn only_what_shows(cx: &mut TestAppContext) {

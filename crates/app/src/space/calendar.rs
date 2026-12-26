@@ -39,7 +39,7 @@ use jirst_core::{
         CalendarView, Contents, Entry, OfPlan, Week, allowed, contents, contents_of_plan,
         landed_sprint, month, moved, moved_version,
     },
-    plan::Opened,
+    plan::{Estimate, Load, Opened, Period, PlanTeam, sprint_load},
     query::{Choice, FieldFilter, Test},
     site_changes::{SiteChange, SprintForm, VersionForm},
     spans::{DateRules, From, Grip},
@@ -147,7 +147,11 @@ struct Known {
     versions: Vec<Reference>,
     /// The spaces that have some, for a business space to choose from.
     with_versions: HashSet<String>,
+    /// How full the sprint is that someone looks at, for each team that has it.
+    loads: Option<(u64, Loads)>,
 }
+
+type Loads = Rc<[(SharedString, Period, Load)]>;
 
 /// The plan that a calendar is about.
 #[derive(Clone)]
@@ -162,6 +166,9 @@ pub struct InPlan {
     pub spaces: Rc<[String]>,
     /// What the scenario changes.
     pub marks: Rc<Marks>,
+    /// With what to call them.
+    pub teams: Rc<[(SharedString, PlanTeam)]>,
+    pub estimate: Estimate,
 }
 
 /// Someone wants to see the calendar of a plan in another way. The plan keeps that.
@@ -444,6 +451,34 @@ impl Calendar {
         self.plan.as_ref().map_or(DUE, |plan| &plan.rules.end)
     }
 
+    /// How full a sprint is, for each team of the plan that has it.
+    fn loads(&mut self, sprint: u64, cx: &App) -> Option<Loads> {
+        let plan = self.plan.as_ref()?;
+        let known = self.known.as_mut()?;
+        if let Some((of, loads)) = &known.loads
+            && *of == sprint
+        {
+            return Some(loads.clone());
+        }
+        let names = self.area.read(cx).names()?;
+        let loads = plan.teams.iter().filter_map(|(name, team)| {
+            let of = (plan.estimate, &plan.opened);
+            let (period, load) = sprint_load(sprint, team, of.0, of.1, names, known.today)?;
+            Some((name.clone(), period, load))
+        });
+        let loads: Loads = loads.collect();
+        known.loads = Some((sprint, loads.clone()));
+        Some(loads)
+    }
+
+    /// Shows sprints, and opens this one.
+    #[cfg(test)]
+    pub(crate) fn look_at_sprint(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_view(|view| view.sprints = true, cx);
+        self.refresh(cx);
+        self.open_entry(&Entry::Sprint(id), Point::default(), window, cx);
+    }
+
     fn today(&self) -> NaiveDate {
         let known = self.known.as_ref();
         known.map_or_else(|| Utc::now().date_naive(), |known| known.today)
@@ -476,13 +511,19 @@ impl Calendar {
             drop(store);
             let of = versions.iter().map(|it| id_of(&it.json["projectId"]));
             let with_versions = of.collect();
+            let passes = {
+                let store = self.copy.store.borrow();
+                let filter = &self.view.filter;
+                filter.passes(index, store.as_ref(), names, now)
+            };
             let known = Known {
+                loads: None,
                 with_versions,
                 sprints,
                 versions,
                 version,
                 contents: match &self.plan {
-                    None => contents(&self.space, &self.view, index, names, now),
+                    None => contents(&self.space, &self.view, index, names, passes),
                     Some(plan) => {
                         let of = OfPlan {
                             items: &plan.opened.items,
@@ -491,7 +532,7 @@ impl Calendar {
                             sprints: &plan.sprints,
                             spaces: &plan.spaces,
                         };
-                        contents_of_plan(&of, &self.view, index, names, now)
+                        contents_of_plan(&of, &self.view, index, names, passes)
                     }
                 },
                 today: now.with_timezone(&names.zone()).date_naive(),

@@ -24,7 +24,7 @@ use gpui_kit::{
     px, uniform_list,
 };
 use jirst_core::{
-    month::{Entry, fits},
+    month::Entry,
     query::{Basic, FieldFilter},
 };
 
@@ -168,11 +168,10 @@ impl Calendar {
         let found: Rc<[u64]> = match all.zip(known) {
             None => Rc::new([]),
             Some((all, (index, names))) => {
-                let (now, filter) = (chrono::Utc::now(), &self.unscheduled.filter);
-                let fits = |id: &&u64| {
-                    let item = index.item(**id);
-                    item.is_some_and(|item| fits(item, filter, names, now))
-                };
+                let store = self.copy.store.borrow();
+                let filter = &self.unscheduled.filter;
+                let passes = filter.passes(index, store.as_ref(), names, chrono::Utc::now());
+                let fits = |id: &&u64| index.item(**id).is_some_and(&passes);
                 all.iter().filter(fits).copied().collect()
             }
         };

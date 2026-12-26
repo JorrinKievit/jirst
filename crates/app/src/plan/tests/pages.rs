@@ -8,6 +8,8 @@ use crate::{
     space::list::tests::timeline::links::{BLOCKS, RELATES, know_links, link, more},
 };
 
+const SQUAD: &str = "customfield_9";
+
 /// The plan with these on top. Story 7 starts after 2, and 9 of epic 8 starts before 7 ends.
 fn begin_linked(cx: &mut TestAppContext) -> TestApp<'_> {
     let mut items = more();
@@ -17,6 +19,9 @@ fn begin_linked(cx: &mut TestAppContext) -> TestApp<'_> {
     link(&mut items, 103, RELATES, 4, 6);
     // This one isn't on this computer.
     link(&mut items, 104, BLOCKS, 50, 4);
+    items[2].fields["description"] = json!({"type": "doc", "version": 1, "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "With scaffolding"}]},
+    ]});
     begin_more(cx, spring(), items, know_links)
 }
 
@@ -111,6 +116,35 @@ fn overview(cx: &mut TestAppContext) {
     assert!(only(&mut app).is_empty());
 }
 
+/// The progress of epics by status, and that of teams for one level at a time.
+#[gpui_kit::test]
+fn progress_of_some(cx: &mut TestAppContext) {
+    let mut items = more();
+    let team = json!({"id": "t1", "name": "Tigers"});
+    for item in &mut items[..2] {
+        item.fields[SQUAD] = team.clone();
+    }
+    let mut app = begin_more(cx, spring(), items, |store| {
+        let mut fields = store.references(RefKind::Field).unwrap();
+        let kind = "com.atlassian.jira.plugin.system.customfieldtypes:atlassian-team";
+        fields.push(field_of(SQUAD, "Squad", kind));
+        store.replace_references(RefKind::Field, &fields).unwrap();
+    });
+    tab(&mut app, "summary");
+    let has = |app: &mut TestApp, part: &str| !labels(app, part).is_empty();
+    let (doing, to_do) = ("AB-1 VAT on quotes:", "AB-8 House:");
+    assert!(has(&mut app, doing) && has(&mut app, to_do));
+    choose(&mut app, "top-status", "Doing");
+    assert!(has(&mut app, doing) && !has(&mut app, to_do));
+    choose(&mut app, "top-status", "Any");
+    assert!(has(&mut app, doing) && has(&mut app, to_do));
+
+    // Story 2 counts, and epic 1 only once someone wants epics.
+    assert!(has(&mut app, "Tigers: 1 to do, 0 in progress, 0 done"));
+    choose(&mut app, "team-level", "Epic");
+    assert!(has(&mut app, "Tigers: 0 to do, 1 in progress, 0 done"));
+}
+
 /// Rows that are closed open, and a level hides nothing that someone asked for.
 #[gpui_kit::test]
 fn show_what_is_hidden(cx: &mut TestAppContext) {
@@ -164,6 +198,11 @@ fn dependencies_page(cx: &mut TestAppContext) {
     app.window(|window, cx| {
         search.update(cx, |it, cx| it.focus(window, cx));
     });
+    type_text(&mut app, "scaffold");
+    frames(&mut app);
+    // Only in the description of 3.
+    assert_eq!(tiles(&mut app), [3, 9]);
+    press(&mut app, "secondary-a");
     type_text(&mut app, "paint");
     frames(&mut app);
     assert_eq!(tiles(&mut app), [3, 7, 9]);

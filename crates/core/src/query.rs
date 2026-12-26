@@ -8,7 +8,7 @@ pub mod options;
 pub mod results;
 pub mod suggest;
 
-pub use basic::{Basic, Choice, FieldFilter, Test, filterable};
+pub use basic::{Basic, Choice, FieldFilter, Test, filterable, in_texts};
 pub use columns::{Columns, ColumnsFrom, cell};
 pub use csv::{Plain, for_clipboard, links, write_csv, write_table};
 pub use options::{Control, FilterOn, Found, options, possible};

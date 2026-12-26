@@ -30,7 +30,7 @@ const SHARE: usize = 20;
 const START: usize = 500;
 
 /// Fields that JQL can't answer from here, or that are lists of their own.
-const LEFT_OUT: [&str; 10] = [
+pub(crate) const LEFT_OUT: [&str; 10] = [
     "aggregateprogress",
     "comment",
     "issuelinks",

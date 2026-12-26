@@ -27,6 +27,30 @@ pub struct Development {
     pub builds_failed: Option<bool>,
 }
 
+impl Development {
+    /// The furthest that it is, such as "2 pull requests, merged".
+    pub fn words(&self) -> String {
+        let count = |count: u32, name: &str, plural: &str| match count {
+            1 => format!("1 {name}"),
+            count => format!("{count} {plural}"),
+        };
+        let state = self.state.map(|state| match state {
+            PullRequestState::Open => ", open",
+            PullRequestState::Merged => ", merged",
+            PullRequestState::Declined => ", declined",
+        });
+        match self {
+            it if it.pull_requests > 0 => {
+                let text = count(it.pull_requests, "pull request", "pull requests");
+                text + state.unwrap_or_default()
+            }
+            it if it.commits > 0 => count(it.commits, "commit", "commits"),
+            it if it.branches > 0 => count(it.branches, "branch", "branches"),
+            _ => String::new(),
+        }
+    }
+}
+
 /// The most characters in a branch name of ours.
 const LONGEST: usize = 60;
 

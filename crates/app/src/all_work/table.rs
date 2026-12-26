@@ -819,7 +819,9 @@ impl Rows {
                 .item(line("Hide column", can && last > 0, |table, field, cx| {
                     table.hide(field, cx)
                 }));
-            match why_not.clone() {
+            let why = why_not.clone();
+            let no_sort = (!can_sort).then(|| "This column can't be sorted".into());
+            match why.or(no_sort) {
                 Some(why) => menu.separator().label(why),
                 None => menu,
             }
@@ -1581,7 +1583,8 @@ impl WorkTable {
         let may = shell.read(cx).may_with(&item);
         type Choose = fn(&mut Shell, u64, &mut Window, &mut Context<Shell>);
         let list: Option<(bool, Choose)> = match &*field {
-            "issuekey" => return cx.emit(WorkTableEvent::Opened(id)),
+            // Comments need more room than a row has.
+            "issuekey" | "comment" => return cx.emit(WorkTableEvent::Opened(id)),
             "status" => Some((may.transition, Shell::choose_status)),
             "assignee" => Some((may.assign, Shell::choose_assignee)),
             _ if is_team_of_plan => Some((may.edit, Shell::choose_team_of_one)),

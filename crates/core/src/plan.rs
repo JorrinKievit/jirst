@@ -42,10 +42,12 @@ use crate::{
     timeline::{Dependencies, TimelineView, dependencies, linked},
 };
 
-pub use capacity::{Load, Period, PeriodState, PlanTeam, Style, loads, periods, spread};
+pub use capacity::{
+    AHEAD, BACK, Load, Period, PeriodState, PlanTeam, Style, loads, periods, spread, sprint_load,
+};
 pub use estimates::{Estimate, Estimated, PointsIn};
 pub use file::{from_file, read_file, to_file};
-pub use overview::{AROUND_TODAY, Blocker, Holds, Overview, Top, overview};
+pub use overview::{AROUND_TODAY, Blocker, Holds, Overview, TeamWork, Top, overview};
 pub use program::{Placed, ProgramBoard, Room, add_sprints, placed, put, rooms};
 pub use releases::{PlanVersion, spaces, versions};
 pub use schedule::{Allowed, Overwrite, Schedule, Why, schedule};

@@ -35,7 +35,6 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
-    development::{Development, PullRequestState},
     duration::{self, WorkTime},
     facts::{Fact, Facts, Named},
     jql::Names,
@@ -182,32 +181,10 @@ fn cell(field: &str, item: &Facts, names: &Names, time: &WorkTime) -> (Cell, Ord
             (Cell::Text(text.to_string().into()), words(text))
         }
         (_, _, Fact::Development(it)) => {
-            let text = development(it);
+            let text = it.words();
             let order = words(&text);
             (Cell::Text(text.into()), order)
         }
-    }
-}
-
-/// The furthest that the development of a work item is, such as "2 pull requests, merged".
-fn development(it: &Development) -> String {
-    let count = |count: u32, name: &str, plural: &str| match count {
-        1 => format!("1 {name}"),
-        count => format!("{count} {plural}"),
-    };
-    let state = it.state.map(|state| match state {
-        PullRequestState::Open => ", open",
-        PullRequestState::Merged => ", merged",
-        PullRequestState::Declined => ", declined",
-    });
-    match it {
-        it if it.pull_requests > 0 => {
-            let text = count(it.pull_requests, "pull request", "pull requests");
-            text + state.unwrap_or_default()
-        }
-        it if it.commits > 0 => count(it.commits, "commit", "commits"),
-        it if it.branches > 0 => count(it.branches, "branch", "branches"),
-        _ => String::new(),
     }
 }
 

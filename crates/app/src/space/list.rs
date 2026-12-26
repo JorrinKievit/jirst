@@ -38,9 +38,8 @@ use jirst_core::{
     facts::Index,
     jql::{Query, parse, write},
     model::{RefKind, Reference},
-    query::{Basic, Choice, FieldFilter, ask_jira},
+    query::{Basic, Choice, FieldFilter, ask_jira, in_texts},
     rows::{self, Column, Row, RowsView, Sort},
-    search::{self, FoundIn},
     session::Session,
     timeline::TimelineView,
 };
@@ -461,7 +460,11 @@ impl List {
         let widths = self.view.columns.iter();
         let widths = widths.filter_map(|it| Some((it.field.clone(), it.width?)));
         let widths: HashMap<String, f32> = widths.collect();
-        let sortable = fields.iter().map(|it| it.id.clone()).collect();
+        let names = self.area.read(cx).names();
+        let can_sort =
+            |it: &&Reference| it.id == WORK || names.is_some_and(|names| names.can_sort(&it.id));
+        let sortable = fields.iter().filter(can_sort);
+        let sortable = sortable.map(|it| it.id.clone()).collect();
         let sort = self.view.rows.sort.as_ref().map(|it| match &*it.field {
             "summary" => (WORK.to_string(), it.down),
             field => (field.to_string(), it.down),
@@ -555,16 +558,10 @@ impl List {
         let (Some(index), Some(names)) = (area.index(), area.names()) else {
             return Err(());
         };
-        let words = self.view.filter.text.trim();
-        let found = (!words.is_empty()).then(|| {
+        let found = {
             let store = self.copy.store.borrow();
-            let hits = store
-                .as_ref()
-                .and_then(|store| search::find(words, index, store, usize::MAX).ok());
-            let hits = hits.unwrap_or_default().into_iter();
-            let hits = hits.filter(|it| it.found_in != FoundIn::Comments);
-            hits.map(|it| it.id).collect::<HashSet<u64>>()
-        });
+            in_texts(&self.view.filter.text, index, store.as_ref())
+        };
         if self.view.filter.fields.is_empty() {
             (self.asking, self.answer) = (None, None);
             return Ok(found);

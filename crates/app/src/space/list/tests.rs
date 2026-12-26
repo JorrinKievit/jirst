@@ -796,6 +796,55 @@ fn search_and_filter(cx: &mut TestAppContext) {
     assert_eq!(rows(&mut app), ["1~", "  2"]);
 }
 
+/// Columns and groups of fields that nobody can filter on.
+#[gpui_kit::test]
+fn any_field(cx: &mut TestAppContext) {
+    let mut items = six();
+    items[1].fields["team"] = json!({"id": "t1", "name": "Tigers"});
+    items[1].fields["comment"] = json!({"total": 3, "comments": []});
+    items[2].fields["team"] = json!({"id": "t2", "name": "Lions"});
+    let mut app = start(cx, items);
+    crate::board::tests::store(&mut app, |store| {
+        let mut fields = store.references(RefKind::Field).unwrap();
+        let more = [
+            ("team", "Team", "team"),
+            ("comment", "Comments", "comments-page"),
+        ];
+        fields.extend(more.map(|(id, name, kind)| Reference {
+            kind: RefKind::Field,
+            id: id.into(),
+            name: name.into(),
+            json: json!({"clauseNames": [id], "navigable": id != "comment",
+                "schema": {"type": kind}}),
+        }));
+        store.replace_references(RefKind::Field, &fields).unwrap();
+    });
+    app.sync_says(SyncEvent::ReferencesChanged);
+    frames(&mut app);
+    for name in ["Team", "Comments"] {
+        app.click("add-column");
+        frames(&mut app);
+        click_label(&mut app, name);
+        frames(&mut app);
+    }
+    assert!(has_label(&mut app, "Tigers") && has_label(&mut app, "3"));
+    // Jirst doesn't keep the number of comments for sorting.
+    assert!(has_label(&mut app, "Sort by Team") && !has_label(&mut app, "Sort by Comments"));
+    click_label(&mut app, "Sort by Team");
+    frames(&mut app);
+    let list = view(&mut app);
+    let sort = app.cx.read(|cx| list.read(cx).view.rows.sort.clone());
+    assert_eq!(sort.unwrap().field, "team");
+    app.click("group");
+    frames(&mut app);
+    type_text(&mut app, "team");
+    press(&mut app, "enter");
+    frames(&mut app);
+    let groups = rows(&mut app).into_iter().filter(|it| it.contains('('));
+    let groups: Vec<_> = groups.collect();
+    assert_eq!(groups, ["Lions (1)", "Tigers (1)", "None (4)"]);
+}
+
 #[gpui_kit::test]
 fn only_these(cx: &mut TestAppContext) {
     let mut app = start(cx, six());

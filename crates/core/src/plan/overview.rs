@@ -26,8 +26,8 @@ pub struct Overview {
     pub tops: Vec<Top>,
     /// What others wait for. The worst comes first.
     pub blockers: Vec<Blocker>,
-    /// The teams that have work, by the id of the team.
-    pub teams: Vec<(Arc<str>, [Vec<u64>; 3])>,
+    /// The teams that have work on each level. The highest level comes first.
+    pub teams: Vec<TeamWork>,
     /// For each team of the plan, in its order. At most a year around today.
     pub capacity: Vec<Vec<(Period, Load)>>,
 }
@@ -37,6 +37,14 @@ pub struct Top {
     pub item: u64,
     pub level: i64,
     pub below: [Vec<u64>; 3],
+}
+
+/// What a team has on one level, by how far it is.
+pub struct TeamWork {
+    /// The id.
+    pub team: Arc<str>,
+    pub level: i64,
+    pub parts: [Vec<u64>; 3],
 }
 
 pub struct Blocker {
@@ -95,7 +103,7 @@ pub fn overview(
         place.is_some_and(|place| place < high)
     };
     let mut found = Overview::default();
-    let mut teams: HashMap<&Arc<str>, [Vec<u64>; 3]> = HashMap::new();
+    let mut teams: HashMap<(i64, &Arc<str>), [Vec<u64>; 3]> = HashMap::new();
     let mut below: Vec<[Vec<u64>; 3]> = vec![Default::default(); opened.items.len()];
     for (id, work) in opened.items.iter().zip(&opened.work) {
         let Some(item) = index.item(*id) else {
@@ -112,7 +120,7 @@ pub fn overview(
         }
         found.statuses[part].push(*id);
         if let Some(team) = &work.team {
-            teams.entry(team).or_default()[part].push(*id);
+            teams.entry((work.level, team)).or_default()[part].push(*id);
         }
         let is = [
             item.first("assignee").is_none(),
@@ -168,11 +176,17 @@ pub fn overview(
     let blockers = &mut found.blockers;
     blockers.sort_by_key(|it| (it.holds, Reverse(it.held.len()), it.item));
 
-    found.teams = teams.into_iter().map(|(id, it)| (id.clone(), it)).collect();
+    let teams = teams.into_iter().map(|((level, team), parts)| TeamWork {
+        team: team.clone(),
+        level,
+        parts,
+    });
+    found.teams = teams.collect();
     let own = |id: &str| plan.teams.iter().position(|it| it.id == id);
-    found
-        .teams
-        .sort_by_cached_key(|(id, _)| (own(id).unwrap_or(usize::MAX), id.clone()));
+    found.teams.sort_by_cached_key(|it| {
+        let place = own(&it.team).unwrap_or(usize::MAX);
+        (Reverse(it.level), place, it.team.clone())
+    });
 
     // A period without an end would give a team thousands of weeks.
     let year = Days::new(AROUND_TODAY);

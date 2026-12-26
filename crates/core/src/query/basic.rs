@@ -1,6 +1,6 @@
 //! Choices instead of JQL: one test per field, that all have to be true.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,8 @@ use crate::{
     facts::{self, Fact, Facts, Index, Named},
     jql::{Clause, Entry, Kind, Names, Op, Order, Query, Value, category, text},
     model::Reference,
+    search,
+    store::{Store, StoreError},
 };
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -132,6 +134,21 @@ fn name_in_jql(id: &str) -> String {
 }
 
 impl Basic {
+    /// Says which work items pass. The words are looked up once, in keys, summaries and descriptions.
+    pub fn passes<'a>(
+        &'a self,
+        index: &Index,
+        store: Option<&Store>,
+        names: &'a Names,
+        now: DateTime<Utc>,
+    ) -> impl Fn(&Facts) -> bool + use<'a> {
+        let found = in_texts(&self.text, index, store);
+        move |item| {
+            found.as_ref().is_none_or(|it| it.contains(&item.id))
+                && self.fields.iter().all(|it| it.matches(item, names, now))
+        }
+    }
+
     pub fn to_query(&self) -> Query {
         let mut parts: Vec<_> = self.fields.iter().flat_map(FieldFilter::terms).collect();
         if !self.text.trim().is_empty() {
@@ -631,24 +648,14 @@ impl FieldFilter {
                 Some(fact) => self.has(fact, choices, names),
             },
             Test::NoneOf(choices) => fact.is_some_and(|fact| !self.has(fact, choices, names)),
-            Test::Contains(words) => {
-                let words = words.to_lowercase();
-                let words = pieces_of(&words);
-                match fact {
-                    _ if words.is_empty() => true,
-                    // Longer texts aren't in the facts, so a board asks Jira about those.
-                    Some(Fact::Text(text)) => {
-                        let text = text.to_lowercase();
-                        words.iter().all(|words| text.contains(words))
-                    }
-                    // A text of only a date.
-                    Some(Fact::Date(day)) => {
-                        let text = day.to_string();
-                        words.iter().all(|words| text.contains(words))
-                    }
-                    _ => false,
-                }
-            }
+            Test::Contains(words) => match fact {
+                _ if words.trim().is_empty() => true,
+                // Longer texts aren't in the facts, so a board asks Jira about those.
+                Some(Fact::Text(text)) => is_about(words, text),
+                // A text of only a date.
+                Some(Fact::Date(day)) => is_about(words, &day.to_string()),
+                _ => false,
+            },
             Test::Dates {
                 from: None,
                 to: None,
@@ -753,41 +760,221 @@ fn choice_term(field: &str, not: bool, choices: &[Option<Choice>]) -> Option<Cla
     Some(term(field, op, value))
 }
 
-/// What a text has to have in it: the words, and what is between quotes as a whole.
-fn pieces_of(words: &str) -> Vec<&str> {
-    let quoted = words.matches('"').count().is_multiple_of(2);
-    let mut all = Vec::new();
-    for (at, part) in words.split('"').enumerate() {
-        if quoted && at % 2 == 1 {
-            all.push(part.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '?')));
-        } else {
-            all.extend(part.split(|c: char| c.is_whitespace() || matches!(c, '*' | '?')));
+/// A part of what someone typed.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    And,
+    Or,
+    Not,
+    /// `+` in front of a word.
+    Plus,
+    /// `-` in front of a word.
+    Minus,
+    Word,
+    /// With the quotes around it.
+    Phrase,
+}
+
+/// Reads typed words as Jira does. An operator without words on the sides where it needs them is an
+/// error there, so here that is a word.
+fn parts_of(words: &str) -> Vec<(Range<usize>, Part)> {
+    // One that isn't closed is only a character.
+    let has_phrases = words.matches('"').count().is_multiple_of(2);
+    let is_quote = |c: char| has_phrases && c == '"';
+    let mut all: Vec<(Range<usize>, Part)> = Vec::new();
+    let mut at = 0;
+    while let Some(c) = words[at..].chars().next() {
+        let rest = &words[at..];
+        if c.is_whitespace() {
+            at += c.len_utf8();
+            continue;
+        }
+        let next = rest[c.len_utf8()..].chars().next();
+        let before_word = next.is_some_and(|next| next.is_alphanumeric() || is_quote(next));
+        let (length, part) = match c {
+            '"' if has_phrases => {
+                let end = rest[1..].find('"').map_or(rest.len(), |end| end + 2);
+                (end, Part::Phrase)
+            }
+            '+' if before_word => (1, Part::Plus),
+            '-' if before_word => (1, Part::Minus),
+            _ => {
+                let end = rest.find(|c: char| c.is_whitespace() || is_quote(c));
+                let end = end.unwrap_or(rest.len());
+                let part = match &rest[..end] {
+                    "AND" => Part::And,
+                    "OR" => Part::Or,
+                    "NOT" => Part::Not,
+                    _ => Part::Word,
+                };
+                (end, part)
+            }
+        };
+        all.push((at..at + length, part));
+        at += length;
+    }
+    for at in 0..all.len() {
+        let part = |at: usize| all.get(at).map(|it| it.1);
+        let is_word = |at: usize| {
+            all.get(at).is_some_and(|(place, part)| {
+                let word = &words[place.clone()];
+                let has_letters = word.contains(char::is_alphanumeric);
+                let is_anything = word.chars().all(|c| matches!(c, '*' | '?'));
+                matches!(part, Part::Word | Part::Phrase) && (has_letters || is_anything)
+            })
+        };
+        let before = at.checked_sub(1);
+        let works = match all[at].1 {
+            Part::Word | Part::Phrase => true,
+            Part::Not => is_word(at + 1),
+            Part::Plus | Part::Minus => is_word(at + 1) && before.and_then(part) != Some(Part::Not),
+            Part::And | Part::Or => {
+                let is_turned = matches!(part(at + 1), Some(Part::Not | Part::Plus | Part::Minus));
+                before.is_some_and(is_word) && is_word(at + 1 + usize::from(is_turned))
+            }
+        };
+        if !works {
+            all[at].1 = Part::Word;
         }
     }
-    all.retain(|piece| !piece.is_empty());
     all
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Need {
+    Must,
+    /// One of these, when nothing has to be there.
+    May,
+    Never,
+}
+
+/// The words of what someone typed, without the operators, and what each has to be. `AND` and `OR`
+/// say something about the words on both sides, whatever comes further on.
+fn needs(words: &str) -> Vec<(Need, Part, &str)> {
+    let parts = parts_of(words);
+    let mut needs: Vec<(Need, Part, &str)> = Vec::new();
+    for (at, (place, part)) in parts.iter().enumerate() {
+        if !matches!(part, Part::Word | Part::Phrase) {
+            continue;
+        }
+        let before = |back: usize| at.checked_sub(back).map(|at| parts[at].1);
+        let is_turned = matches!(before(1), Some(Part::Not | Part::Plus | Part::Minus));
+        let joined = before(1 + usize::from(is_turned));
+        if let Some((need, ..)) = needs.last_mut().filter(|it| it.0 != Need::Never) {
+            match joined {
+                Some(Part::And) => *need = Need::Must,
+                Some(Part::Or) => *need = Need::May,
+                _ => {}
+            }
+        }
+        let need = match (before(1), joined) {
+            (Some(Part::Not | Part::Minus), _) => Need::Never,
+            (_, Some(Part::Or)) => Need::May,
+            _ => Need::Must,
+        };
+        needs.push((need, *part, &words[place.clone()]));
+    }
+    needs
+}
+
+/// Whether a text with these words, and not the others, is what someone looks for.
+fn is_met(all: impl Iterator<Item = (Need, bool)> + Clone) -> bool {
+    let of = |need: Need| all.clone().filter(move |it| it.0 == need).map(|it| it.1);
+    let has_must = of(Need::Must).next().is_some();
+    of(Need::Must).all(|has| has)
+        && !of(Need::Never).any(|has| has)
+        && (has_must || of(Need::May).next().is_none() || of(Need::May).any(|has| has))
+}
+
+/// Whether Jira would find a text with these words, except that this looks for the letters
+/// themselves.
+fn is_about(words: &str, text: &str) -> bool {
+    let text = text.to_lowercase();
+    let has = |part: Part, word: &str| {
+        let word = word.to_lowercase();
+        let is_cut = |c: char| matches!(c, '*' | '?' | '"');
+        match part {
+            Part::Phrase => {
+                text.contains(word.trim_matches(|c: char| c.is_whitespace() || is_cut(c)))
+            }
+            _ => word.split(is_cut).all(|piece| text.contains(piece)),
+        }
+    };
+    let needs = needs(words).into_iter();
+    let needs: Vec<_> = needs
+        .map(|(need, part, word)| (need, has(part, word)))
+        .collect();
+    is_met(needs.into_iter())
+}
+
+/// The work items with these words in their key, summary or description, with the operators that
+/// Jira knows. `None` without words.
+pub fn in_texts(words: &str, index: &Index, store: Option<&Store>) -> Option<HashSet<u64>> {
+    if words.trim().is_empty() {
+        return None;
+    }
+    let found = store.and_then(|store| {
+        let is_operator = |part: &Part| !matches!(part, Part::Word | Part::Phrase);
+        if !parts_of(words).iter().any(|(_, part)| is_operator(part)) {
+            return search::in_texts(words, index, store).ok();
+        }
+        let needs = needs(words);
+        let last = needs.len() - 1;
+        let needs = needs
+            .into_iter()
+            .enumerate()
+            .map(|(at, (need, part, word))| {
+                // `*` is in every text.
+                if !word.contains(char::is_alphanumeric) {
+                    return Ok((need, None));
+                }
+                // Someone can still be typing the last word.
+                let is_typing = at == last && need != Need::Never && part == Part::Word;
+                let is_start = is_typing || word.ends_with('*');
+                let found = search::with_word(word, is_start, index, store)?;
+                Ok::<_, StoreError>((need, Some(found)))
+            });
+        let needs: Vec<_> = needs.collect::<Result<_, _>>().ok()?;
+        let has = |id: u64| {
+            let has =
+                |found: &Option<HashSet<u64>>| found.as_ref().is_none_or(|it| it.contains(&id));
+            is_met(needs.iter().map(|(need, found)| (*need, has(found))))
+        };
+        Some(index.iter().map(|it| it.id).filter(|id| has(*id)).collect())
+    });
+    // Without an answer nothing is found, also when someone only says what it can't have.
+    Some(found.unwrap_or_default())
 }
 
 /// These mean something when Jira looks for words. `+`, `-`, `!` and `/` only in front of a word.
 const SPECIAL: &str = "+-!&|(){}[]^~:\\/";
 
-/// Typed words as Jira has to get them. `*`, `?` and quotes around words keep their meaning.
+/// Typed words as Jira has to get them. `AND`, `OR`, `NOT`, `+`, `-`, `*`, `?` and quotes around
+/// words keep their meaning.
 fn escape(words: &str) -> String {
-    // One that isn't closed is an error.
-    let quotes = words.matches('"').count() % 2 == 1;
-    let mut text = String::new();
-    let mut before = ' ';
-    for (at, c) in words.char_indices() {
-        let ends = |c: char| c.is_whitespace() || c == '"';
-        let word = words[at..].split(ends).next();
-        let operator = ends(before) && matches!(word, Some("AND" | "OR" | "NOT"));
-        if operator || is_special(c, before) || (c == '"' && quotes) {
+    let has_phrases = words.matches('"').count().is_multiple_of(2);
+    let (mut text, mut done) = (String::new(), 0);
+    for (place, part) in parts_of(words) {
+        text.push_str(&words[done..place.start]);
+        done = place.end;
+        let word = &words[place];
+        if !matches!(part, Part::Word | Part::Phrase) {
+            text.push_str(word);
+            continue;
+        }
+        if matches!(word, "AND" | "OR" | "NOT") {
             text.push('\\');
         }
-        text.push(c);
-        before = c;
+        let mut before = ' ';
+        for c in word.chars() {
+            if is_special(c, before) || (c == '"' && !has_phrases) {
+                text.push('\\');
+            }
+            text.push(c);
+            before = c;
+        }
     }
-    text
+    text + &words[done..]
 }
 
 fn is_special(c: char, before: char) -> bool {
@@ -979,6 +1166,8 @@ mod tests {
             "follow-up",
             "NOT this AND that",
             "\"faster quotes\"NOT this",
+            "+quotes -panels OR roof",
+            "AND this OR",
         ] {
             all.push(filter("summary", Test::Contains(words.into())));
         }
@@ -1062,7 +1251,9 @@ mod tests {
             "text ~ a AND text ~ b",
             // A version is called 10000, and this one has that as its id.
             "fixVersion in (1.0, 2.0)",
-            "summary ~ \"NOT quotes\"",
+            // An operator that does nothing would be written in another way.
+            "summary ~ \"quotes NOT\"",
+            "summary ~ \"a \\\\AND b\"",
             "labels = \"currentUser()\"",
             "ORDER BY votes",
             "ORDER BY foo",
@@ -1089,6 +1280,7 @@ mod tests {
             ("sprint in (6, 8)", "cf[10020] in (6, 8)"),
             ("\"B11 number\" = 3", "cf[10042] >= 3 AND cf[10042] <= 3"),
             ("summary ~ \"and/or\"", "summary ~ \"and/or\""),
+            ("summary ~ \"NOT quotes\"", "summary ~ \"NOT quotes\""),
             (
                 "ORDER BY cf[10049], due",
                 "ORDER BY cf[10049] ASC, due DESC",
@@ -1242,6 +1434,61 @@ mod tests {
     }
 
     #[test]
+    fn operators_in_words() {
+        for (typed, sent) in [
+            ("a AND b OR NOT c", "a AND b OR NOT c"),
+            ("+a -b", "+a -b"),
+            ("-\"a b\" c", "-\"a b\" c"),
+            ("\"a\"-\"b\"", "\"a\"-\"b\""),
+            // Without words around them, Jira would find nothing at all.
+            ("AND a", "\\AND a"),
+            ("a OR", "a \\OR"),
+            ("NOT", "\\NOT"),
+            ("a AND AND b", "a \\AND AND b"),
+            ("NOT -a", "\\NOT -a"),
+            ("a - b", "a \\- b"),
+            ("a -", "a \\-"),
+            ("--a", "\\--a"),
+            ("a OR -", "a \\OR \\-"),
+            ("a -*", "a \\-*"),
+            ("a and b", "a and b"),
+            ("follow-up", "follow-up"),
+            ("\"a AND -b\"", "\"a AND \\-b\""),
+            ("5\" -pipe", "5\\\" -pipe"),
+            ("één -écht", "één -écht"),
+        ] {
+            assert_eq!(escape(typed), sent, "{typed}");
+            assert_eq!(unescape(sent).as_deref(), Some(typed), "{typed}");
+        }
+        // What the test site finds among these five.
+        let all = ["alpha beta", "alpha gamma", "beta gamma", "alpha", "delta"];
+        for (words, found) in [
+            ("alpha beta", &[0][..]),
+            ("alpha AND beta", &[0]),
+            ("alpha OR delta", &[0, 1, 3, 4]),
+            ("alpha beta OR gamma", &[0, 1, 3]),
+            ("alpha OR beta gamma", &[1, 2]),
+            ("alpha OR beta AND gamma", &[2]),
+            ("beta AND gamma OR delta", &[0, 2]),
+            ("alpha NOT beta", &[1, 3]),
+            ("+alpha -beta", &[1, 3]),
+            ("+alpha beta", &[0]),
+            ("+alpha OR beta", &[0, 1, 2, 3]),
+            ("-beta", &[1, 3, 4]),
+            ("-beta -gamma", &[3, 4]),
+            ("NOT beta alpha", &[1, 3]),
+            ("alpha AND NOT beta", &[1, 3]),
+            ("alpha OR NOT beta", &[1, 3]),
+            ("delta OR -alpha", &[4]),
+            ("-\"alpha beta\" alpha", &[1, 3]),
+            ("alpha OR *", &[0, 1, 2, 3, 4]),
+        ] {
+            let ours = (0..all.len()).filter(|at| is_about(words, all[*at]));
+            assert_eq!(ours.collect::<Vec<_>>(), found, "{words}");
+        }
+    }
+
+    #[test]
     fn filterable_fields() {
         let site = clear_site();
         let fields = site.store.references(RefKind::Field).unwrap();
@@ -1258,6 +1505,50 @@ mod tests {
         }
         for id in ["issuekey", "votes", "customfield_10019", "thumbnail"] {
             assert!(!has(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn columns_and_groups() {
+        let field = |id: &str, kind: &str, items: &str, custom: &str, navigable: bool| {
+            let schema = json!({"type": kind, "items": items, "custom": format!("x:{custom}")});
+            json!({"id": id, "name": id, "json": {
+                "clauseNames": [id], "navigable": navigable, "searchable": false, "schema": schema,
+            }})
+        };
+        let site = Site::with(move |json| {
+            let all = json["references"]["field"].as_array_mut().unwrap();
+            all.retain(|it| it["id"] != "comment");
+            all.extend([
+                field("comment", "comments-page", "", "", false),
+                field("hidden", "string", "", "", false),
+                field("team", "team", "", "atlassian-team", true),
+                field("people", "array", "user", "multiuserpicker", true),
+                field("link", "string", "", "url", true),
+                field("dev", "any", "", "devsummarycf", true),
+                field("rank", "any", "", "gh-lexo-rank", true),
+                field("long", "string", "", "textarea", true),
+            ]);
+        });
+        let has = |all: Vec<(String, String)>, id: &str| all.iter().any(|it| it.0 == id);
+        for (id, column, group, sort) in [
+            ("status", true, true, true),
+            ("team", true, true, true),
+            ("people", true, true, true),
+            ("timeoriginalestimate", true, true, true),
+            ("link", true, false, true),
+            ("summary", true, false, true),
+            ("comment", true, false, false),
+            ("dev", true, false, false),
+            ("long", true, false, false),
+            ("description", true, false, false),
+            ("votes", true, false, false),
+            ("rank", false, false, false),
+            ("hidden", false, false, true),
+        ] {
+            assert_eq!(has(site.names.column_fields(), id), column, "{id}");
+            assert_eq!(has(site.names.group_fields(), id), group, "{id}");
+            assert_eq!(site.names.can_sort(id), sort, "{id}");
         }
     }
 

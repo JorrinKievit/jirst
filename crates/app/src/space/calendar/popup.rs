@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use chrono::NaiveDate;
 use gpui_kit::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, IntoElement, MouseDownEvent, Pixels,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, MouseDownEvent, Pixels,
     Point, Render, Role, SharedString, Subscription, WeakEntity, Window, anchored,
     assets::IconName,
     base::{TestSupportExt, actions::Cancel},
@@ -28,7 +28,8 @@ use jirst_core::{
     edits::{Change, Step},
     facts::Named,
     forms::Purpose,
-    month::{Entry, fits, sprint_counts},
+    month::{Entry, sprint_counts},
+    plan::{Load, Period},
     spans::Grip,
     timeline::day_in,
 };
@@ -39,12 +40,16 @@ use crate::{
     board::{card::work_type_of, create::needs_more},
     create::{Start, first_status, last_type},
     fields::{FieldEditor, FieldEvent, FieldPlace, Help},
+    plan::{
+        capacity::{is_over, too_many, words},
+        teams::unit,
+    },
     releases::{progress, progress_text},
     screens::Screen,
-    shell::Shell,
+    shell::{Shell, thousands},
     shortcuts::{CARDS, Close},
     theme::ActiveRoles,
-    ui::{Titled, wrong},
+    ui::{Titled, name, wrong},
 };
 
 const NO_SUMMARY: &str = "Enter a summary";
@@ -336,8 +341,10 @@ impl Calendar {
         self.close_popup(window, cx);
         let area = self.area.read(cx);
         let shows = area.index().zip(area.names()).and_then(|(index, names)| {
-            let item = index.item(id)?;
-            Some(fits(item, &self.view.filter, names, chrono::Utc::now()))
+            let store = self.copy.store.borrow();
+            let filter = &self.view.filter;
+            let passes = filter.passes(index, store.as_ref(), names, chrono::Utc::now());
+            index.item(id).map(passes)
         });
         if shows == Some(false) {
             let why = Some("Your filters on this calendar hide it".to_string());
@@ -501,8 +508,21 @@ impl Calendar {
                 Entry::Item(_) => return None,
             }
         };
+        let loads = match entry {
+            Entry::Sprint(id) => self.loads(*id, cx),
+            _ => None,
+        };
+        let loads = loads.filter(|it| !it.is_empty());
+        let loads = loads.map(|it| self.capacity(&it, cx));
         let can = self.can_move(entry, cx).due;
         let to_move = entry.clone();
+        // Its capacity also counts work that is there by its dates, so this has to say what it means.
+        let progress_words = match (entry, &self.plan) {
+            (Entry::Sprint(_), Some(_)) if counts == [0; 3] => {
+                "No work items in this sprint".into()
+            }
+            _ => progress_text(counts),
+        };
         let change = Button::new("move-to-a-date")
             .small()
             .label("Move to a date")
@@ -548,8 +568,9 @@ impl Calendar {
                 v_flex()
                     .gap_1()
                     .child(progress("entry-progress", counts, cx))
-                    .child(line(progress_text(counts)).text_xs()),
+                    .child(line(progress_words).text_xs()),
             )
+            .children(loads)
             .children(can.err().map(|why| line(why.into()).text_xs()))
             .child(
                 h_flex()
@@ -558,6 +579,67 @@ impl Calendar {
                     .children(open),
             );
         Some(content.into_any_element())
+    }
+
+    /// How much each team planned in a sprint, of what fits.
+    fn capacity(&self, loads: &[(SharedString, Period, Load)], cx: &App) -> AnyElement {
+        let roles = cx.roles();
+        let unit = self.plan.as_ref().map_or("", |it| unit(it.estimate));
+        let rows = loads.iter().enumerate().map(|(at, (team, period, load))| {
+            let team = match team.is_empty() {
+                true => "A team without a name".into(),
+                false => team.clone(),
+            };
+            let words = words(period, load);
+            let is_too_much = too_many(period, load).is_some();
+            h_flex()
+                .id(("sprint-capacity", at))
+                .role(Role::Note)
+                .aria_label(format!("Capacity of {team} in {unit}: {words}"))
+                .test_support()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(name("team", team)))
+                .when(is_too_much, |it| {
+                    let icon = Icon::new(IconName::TriangleAlert).xsmall();
+                    it.child(icon.flex_shrink_0().text_color(roles.warning))
+                })
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(if is_too_much {
+                            roles.warning
+                        } else {
+                            roles.text_muted
+                        })
+                        .child(words),
+                )
+        });
+        let title = div().text_color(roles.text_muted);
+        // What was planned doesn't show any more once a sprint is over.
+        let is_done = loads.iter().all(|it| is_over(&it.1));
+        let heading = match is_done {
+            true => format!("Done, in {unit}"),
+            false => format!("Capacity in {unit}"),
+        };
+        // Those are open, so they aren't in what is done.
+        let by_dates = match loads.iter().map(|it| it.2.no_sprint.len()).sum::<usize>() {
+            0 => None,
+            _ if is_done => None,
+            1 => Some("Also counts 1 work item because of its dates".to_string()),
+            count => {
+                let count = thousands(count as u64);
+                Some(format!(
+                    "Also counts {count} work items because of their dates"
+                ))
+            }
+        };
+        v_flex()
+            .gap_1()
+            .text_xs()
+            .child(title.child(heading))
+            .children(rows)
+            .children(by_dates.map(|text| div().text_color(roles.text_muted).child(text)))
+            .into_any_element()
     }
 
     fn new_form(&self, adding: &Adding, window: &Window, cx: &mut Context<Self>) -> AnyElement {
