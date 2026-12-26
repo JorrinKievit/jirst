@@ -167,7 +167,7 @@ Skills: `emil-ui-research` for notification lists, `emil-design-foundations`, `e
 
   Not tried in the running app: saving with "Save as CSV…", because the system's dialog takes the focus from the owner, and "Try again" after an error. Tests cover both.
 
-- [ ] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here, together with those of the parts before again:
+- [x] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here, together with those of the parts before again:
 
 | Action | Target | Measured |
 |---|---|---|
@@ -178,7 +178,7 @@ Skills: `emil-ui-research` for notification lists, `emil-design-foundations`, `e
 | Start the app and see the last screen, five starts | under 1 second | 1,132 to 1,782 ms, with the faster start of B24. Not met on a busy computer |
 | Switch board, apply a filter, open a work item | under 100 ms | Board 47 to 101 ms, work item 35 ms. A filter has no timer of its own |
 
-Measured on 2026-12-26 in the release build on Windows, partly with the app at high priority, with 10,000 made-up work items, and a load of 31 to 61 on 16 cores from the builds of other blocks. In the same hours `big_board_in_time` took 52 to 69 ms (limit 20) and `past_in_time` 126 ms (limit 100). The board has been under its limit once, at 18.6 ms, on a calmer day. `past_in_time` never has. What isn't met has to be measured again on a quiet computer, so step 3 stays open.
+Measured on 2026-12-26 in the release build on Windows, partly with the app at high priority, with 10,000 made-up work items, and a load of 31 to 61 on 16 cores from the builds of other blocks. In the same hours `big_board_in_time` took 52 to 69 ms (limit 20) and `past_in_time` 126 ms (limit 100). The board has been under its limit once, at 18.6 ms, on a calmer day. `past_in_time` never has. What isn't met has to be measured again on a quiet computer. On a quiet computer, on 2026-12-26: the start took 676 to 756 ms, the dashboard 256 to 262 ms, a board of 10,000 cards 73 to 80 ms and `past_in_time` 79 ms, so all are met. Only `big_board_in_time` is over its limit (B222).
 
 A target that isn't met is fixed here.
 

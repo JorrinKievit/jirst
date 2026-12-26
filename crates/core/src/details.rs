@@ -20,6 +20,8 @@ pub enum Shown {
     Number(f64),
     Date(NaiveDate),
     Time(DateTime<Utc>),
+    /// When a service goal has to be met. It can be past.
+    Due(DateTime<Utc>),
     Person(Person),
     People(Vec<Person>),
     Tags(Vec<String>),
@@ -240,6 +242,13 @@ pub(crate) fn is_empty(id: &str, value: &Value) -> bool {
             let restrictions = fields.get("issuerestrictions").and_then(Value::as_object);
             restrictions.is_some_and(|all| all.is_empty())
         }
+        // A service goal that doesn't count for this request.
+        Value::Object(fields) if fields.contains_key("completedCycles") => {
+            fields["completedCycles"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
+                && !fields.get("ongoingCycle").is_some_and(Value::is_object)
+        }
         // Such as a field of a request after a move out of its service space.
         Value::Object(fields) => fields.keys().all(|key| key == "errorMessage"),
         _ => false,
@@ -250,11 +259,36 @@ fn is_rich(value: &Value) -> bool {
     value["type"] == "doc" && value["content"].is_array()
 }
 
+/// How a request does against a service goal, such as "Time to resolution". While the clock runs that
+/// is the moment it has to be done, because the time that is left changes by itself.
+fn goal(value: &Value) -> Shown {
+    let text = |text: &str| Shown::Text(text.into());
+    let late = |cycle: &Value| cycle["breached"] == true;
+    if let Some(now) = value.get("ongoingCycle").filter(|it| it.is_object()) {
+        let until = now["breachTime"]["jira"].as_str().and_then(time);
+        return match until {
+            _ if now["paused"] == true && !late(now) => text("Paused"),
+            Some(until) => Shown::Due(until),
+            None if late(now) => text("Overdue"),
+            None => text("Running"),
+        };
+    }
+    match value["completedCycles"].as_array().and_then(|it| it.last()) {
+        Some(done) if late(done) => text("Missed"),
+        Some(_) => text("Met"),
+        None => Shown::Unknown,
+    }
+}
+
 /// Goes by the shape of the value. The type of the field only tells what a text is.
 fn shown(value: &Value, kind: Option<&str>, custom: &str) -> Shown {
     match value {
-        // Their name says nothing about the time that is left, or about the decision.
-        _ if ["sd-sla-field", "sd-approvals"].contains(&custom) => Shown::Unknown,
+        _ if custom == "sd-sla-field" => goal(value),
+        // Its name says nothing about the decision.
+        _ if custom == "sd-approvals" => Shown::Unknown,
+        _ if custom == "vp-origin" => {
+            name_of(&value["requestType"]).map_or(Shown::Unknown, Shown::Text)
+        }
         Value::Number(number) => number.as_f64().map_or(Shown::Unknown, Shown::Number),
         Value::String(text) if custom == "url" && adf::is_safe_link(text) => {
             Shown::Link(text.clone())
@@ -497,12 +531,35 @@ mod tests {
                 "{odd}"
             );
         }
-        // Their name says nothing about the time that is left, or about the decision.
-        let more = json!({"id": "1", "name": "Time to resolution", "ongoingCycle": {}});
-        assert!(
-            value("sd-servicelevelagreement", "sd-sla-field", more.clone()) == Some(Shown::Unknown)
-        );
+        // Its name says nothing about the decision.
+        let more = json!({"id": "1", "name": "Approval"});
         assert!(value("sd-approvals", "sd-approvals", json!([more])) == Some(Shown::Unknown));
+        let goal = |cycles: Value| {
+            let mut all = json!({"id": "1", "name": "Time to resolution", "completedCycles": []});
+            all.as_object_mut()
+                .unwrap()
+                .extend(cycles.as_object().unwrap().clone());
+            value("sd-servicelevelagreement", "sd-sla-field", all)
+        };
+        let until = "2026-12-28T17:00:00.000+0100";
+        let now = |breached, paused| {
+            let until = json!({"jira": until});
+            goal(json!({"ongoingCycle": {
+                "breachTime": until, "breached": breached, "paused": paused,
+            }}))
+        };
+        let due = Some(Shown::Due(crate::facts::time(until).unwrap()));
+        assert!(now(false, false) == due);
+        assert!(now(true, false) == due && now(true, true) == due);
+        assert!(now(false, true) == text("Paused"));
+        assert!(goal(json!({"ongoingCycle": {"breached": true}})) == text("Overdue"));
+        assert!(goal(json!({"completedCycles": [{"breached": false}]})) == text("Met"));
+        assert!(goal(json!({"completedCycles": [{"breached": true}]})) == text("Missed"));
+        assert!(goal(json!({})).is_none());
+        assert!(goal(json!({"ongoingCycle": null})).is_none());
+        assert!(goal(json!({"ongoingCycle": {}})) == text("Running"));
+        let kind = json!({"requestType": {"id": "1", "name": "Get IT help"}, "_links": {}});
+        assert!(value("sd-customerrequesttype", "vp-origin", kind) == text("Get IT help"));
         for empty in [
             json!({"type": "doc", "version": 1, "content": [{"type": "paragraph"}]}),
             json!(null),

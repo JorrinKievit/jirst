@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use chrono::Utc;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, IntoElement, Role, SharedString,
     Stateful, Window,
@@ -30,7 +31,7 @@ use jirst_core::{
 };
 
 use super::{
-    Content, Open, Panel, below, day_text,
+    Content, Open, Panel, below, day_text, due_text,
     editing::{is_classification, is_lock},
     more,
     related::{pressable, pressable_with},
@@ -225,6 +226,7 @@ fn shown(id: &str, value: Shown, item: &WorkItem) -> Value {
         Shown::Number(number) => plain(number.to_string()),
         Shown::Date(date) => plain(day_text(date)),
         Shown::Time(time) => plain(time_text(time)),
+        Shown::Due(until) => plain(due_text(until, Utc::now())),
         Shown::Tags(tags) => plain(tags.join(", ")),
         Shown::Person(person) => Value::People(vec![person]),
         Shown::People(all) => Value::People(all),

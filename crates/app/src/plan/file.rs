@@ -9,6 +9,7 @@ use gpui_kit::{
     component::{
         Sizable, WindowExt,
         button::{Button, ButtonVariants},
+        dialog::{DialogButtonProps, DialogEntrance},
         h_flex, v_flex,
     },
     div,
@@ -24,18 +25,15 @@ use jirst_core::{
 use super::{changes, count_of, name_of, sources};
 use crate::{
     all_work::export::why_not_written,
-    edit::{
-        comment::confirm,
-        many::{buttons, show_dialog},
-    },
+    edit::many::{buttons, show_dialog},
     message::Notification,
     shell::Shell,
     theme::ActiveRoles,
     ui::name as cut_off,
 };
 
-const OPEN_TO_ALL: &str = "Save this plan to a file? The file isn't encrypted, so anyone who has \
-                           it can read the plan: its name, its scenarios and the new work items.";
+const OPEN_TO_ALL: &str = "The file isn't encrypted, so anyone who has it can read the plan: its \
+                           name, its scenarios and the new work items.";
 
 /// What to call a plan that can't be read.
 pub const UNREADABLE: &str = "A plan that can't be read";
@@ -80,9 +78,26 @@ pub fn kept(store: &Store, site: &SiteUrl) -> Vec<Kept> {
 
 /// Says that anyone can read the file, and then asks where to save it.
 pub fn save(name: &str, bytes: Vec<u8>, window: &mut Window, cx: &mut App) {
-    let name = name.to_string();
-    let send = move |window: &mut Window, cx: &mut App| write(&name, bytes.clone(), window, cx);
-    confirm(OPEN_TO_ALL, ("Choose where", "Cancel"), send, window, cx);
+    let send = Rc::new((name.to_string(), bytes));
+    window.open_alert_dialog(cx, move |dialog, _, cx| {
+        let send = send.clone();
+        let buttons = DialogButtonProps::default().ok_text("Choose where");
+        dialog
+            .bg(cx.roles().menu)
+            .entrance(DialogEntrance::None)
+            .title("Save this plan to a file?")
+            .description(OPEN_TO_ALL)
+            .button_props(buttons)
+            .show_cancel(true)
+            .on_ok(move |_, window, cx| {
+                // After the dialog gave the keyboard back.
+                let send = send.clone();
+                window.defer(cx, move |window, cx| {
+                    write(&send.0, send.1.clone(), window, cx)
+                });
+                true
+            })
+    });
 }
 
 fn write(name: &str, bytes: Vec<u8>, window: &mut Window, cx: &mut App) {

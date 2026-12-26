@@ -122,6 +122,9 @@ The part of a plan with teams as rows and periods as columns.
 **Goal**:
 Something the company wants to reach, from Atlassian Goals, that work items can be linked to.
 
+**Service goal**:
+A time within which a request has to be answered or solved, set by its service space. It is **met** or **missed** once the request is done. Jira calls it an SLA.
+
 **Atlassian project**:
 A piece of work that people post updates about in Atlassian Projects. A work item has at most one.
 _Avoid_: Project alone, which is Jira's old word for a space

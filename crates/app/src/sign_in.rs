@@ -408,6 +408,9 @@ impl ChooseSpaces {
     ) -> impl IntoElement + use<> {
         let checkbox = Checkbox::new(SharedString::from(format!("space-{key}")))
             .w_full()
+            // All of the row takes a click.
+            .px_3()
+            .py(px(7.))
             .tab_stop(false)
             .accessibility_label(format!("{name} ({key})"))
             .when(name.len() > 50, |checkbox| checkbox.tooltip(name.clone()))
@@ -424,7 +427,9 @@ impl ChooseSpaces {
                 this.at = at;
                 this.put(key.clone(), *checked, cx);
             }));
-        let row = h_flex().relative().h(px(32.)).px_3().child(checkbox);
+        let hover = cx.roles().hover;
+        let row = h_flex().relative().w_full().h(px(32.)).child(checkbox);
+        let row = row.hover(|it| it.bg(hover));
         row.when(is_here, |row| {
             row.bg(cx.roles().hover).child(enter_bar(cx).left(px(2.)))
         })

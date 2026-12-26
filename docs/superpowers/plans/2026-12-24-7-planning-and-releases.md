@@ -347,7 +347,7 @@ The sums are of the rows that show. The people in a sprint, and the counts of ep
 | `old_view_still_loads` | `BoardView` and `Filters` from before this block |
 | `ten_thousand_in_time` | ignored test in release: under 20 ms |
 
-The 20 ms of `ten_thousand_in_time` isn't shown yet. On 2026-12-25 the computer was busy, with a load of 20 to 36: the backlog took 85 to 127 ms and the board, in `big_board_in_time`, 73 to 106 ms. Measure both again on a quiet computer at the end of the part.
+The 20 ms of `ten_thousand_in_time` isn't shown yet. On 2026-12-25 the computer was busy, with a load of 20 to 36: the backlog took 85 to 127 ms and the board, in `big_board_in_time`, 73 to 106 ms. Measure both again on a quiet computer at the end of the part. On a quiet computer, on 2026-12-26: the backlog took 60 ms and the board 53 ms, so both are over the limit (B222). On the screen the backlog is there after 81 to 90 ms.
 
 - [x] **Step 2: Implement.** Take the part of `board::build` that finds, filters and notes work items out into a function that both use. The tests of plan 2 stay as they are and stay green.
 

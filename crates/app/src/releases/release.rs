@@ -347,7 +347,11 @@ impl Shell {
             .map(Version::named)
             .collect();
         let (.., either) = self.work_in(&version.id, cx);
-        let count = work_items(either);
+        let moved = match either {
+            0 => "Jirst knows no work items with this version.".into(),
+            _ => format!("{} in {name} get the other version.", work_items(either)),
+        };
+        let about = format!("{moved} Merging deletes {name}. This can't be undone.");
         let row = Row {
             // Someone has to choose it.
             value: json!(null),
@@ -357,9 +361,7 @@ impl Shell {
             title: format!("Merge {name}"),
             button: "Merge",
             is_danger: false,
-            about: Some(format!(
-                "{count} in {name} get the other version, and {name} is deleted."
-            )),
+            about: Some(about),
             rows: vec![row],
         };
         let id = version.id.clone();

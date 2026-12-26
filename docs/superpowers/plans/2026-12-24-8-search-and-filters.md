@@ -191,7 +191,7 @@ Good to know for the screens:
 | `pieces_of_half_a_query` | `status = "In pro` and `foo (` have pieces for all their text and don't panic, as don't 10,000 random strings |
 | `cells` | every `Shown`, the Σ fields, and a field that isn't there |
 | `csv` | quotes, line breaks and commas; UTF-8 with a mark at the start, so Excel reads accents; a formula as text; a negative number stays a number; dates with their time zone; several labels or versions in one cell; people by name |
-| `ten_thousand_in_time` | ignored test in release: `run` under 20 ms, `suggest` under 2 ms. Measured on 2026-12-25 with other builds running, when the test of `jql.rs` took 8.6 ms instead of under 5: 12.7 and 2.5 ms |
+| `ten_thousand_in_time` | ignored test in release: `run` under 20 ms, `suggest` under 2 ms. Measured on 2026-12-25 with other builds running, when the test of `jql.rs` took 8.6 ms instead of under 5: 12.7 and 2.5 ms On a quiet computer, on 2026-12-26: 11.5 and 1.3 ms. |
 
 - [x] **Step 2: Implement. Step 3: Try `query_page`, `check` and `suggestions` on the test site,** and add to `compare_jql.rs`: `Basic::to_query` of twenty choices gives what Jira finds.
 

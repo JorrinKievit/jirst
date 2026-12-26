@@ -814,9 +814,9 @@ A target that isn't met is fixed here.
 
   Measured on Windows with 10,000 work items, while other blocks were building on the same computer (load 18 to 49, 16 threads).
   - The start took 1.2 to 1.5 seconds at load 33. The work items are now read on their own thread while the window is still being made.
-  - While dragging, about one frame in 20 took 55 ms. An empty loop in another program stalled in the same rhythm, every 0.4 seconds, so this comes from the computer. Look at it again when no other builds run.
+  - While dragging, about one frame in 20 took 55 ms. An empty loop in another program stalled in the same rhythm, every 0.4 seconds, so this comes from the computer. Look at it again when no other builds run. On a quiet computer, on 2026-12-26: 250 frames in two seconds, the slowest 12.5 ms.
   - Measure dragging without the driver. It keeps a record of every element in every frame, and the app itself doesn't.
-  - `big_board_in_time` puts all 10,000 work items on one board. It took 53 to 74 ms, and 38 to 55 ms with nothing extra on the cards. Its limit is 20 ms, and B12 measured 18.6 to 31 ms. In the same run, 11 of the 17 time tests missed their limit, also those of code that did not change here, so the busy computer plays a part. How much is not known. Switching to the largest board stays under its 100 ms. Run these again when no other builds run.
+  - `big_board_in_time` puts all 10,000 work items on one board. It took 53 to 74 ms, and 38 to 55 ms with nothing extra on the cards. Its limit is 20 ms, and B12 measured 18.6 to 31 ms. In the same run, 11 of the 17 time tests missed their limit, also those of code that did not change here, so the busy computer plays a part. How much is not known. Switching to the largest board stays under its 100 ms. Run these again when no other builds run. On a quiet computer, on 2026-12-26: 53 ms, and 41 ms with nothing extra. So it is the code, and B222 looks at it. The board itself is on the screen after 73 to 80 ms.
 
 - [x] **Step 4: Mac.** Run the workflow of plan 1 by hand once. Expected: green.
 

@@ -1,5 +1,6 @@
 //! What a cell shows. It looks as in the work item panel, on one line.
 
+use chrono::Utc;
 use gpui_kit::{
     AnyElement, App, Empty, IntoElement, SharedString,
     component::{Icon, h_flex},
@@ -18,7 +19,7 @@ use jirst_core::{
 use crate::{
     board::card::{shown_key, work_type_of},
     fields::{Help, goals},
-    panel::{day_text, time_text},
+    panel::{day_text, due_text, time_text},
     theme::ActiveRoles,
     ui::{Lozenge, Priority, StatusCategory, name, person},
 };
@@ -38,6 +39,7 @@ pub fn words(item: &WorkItem, field: &Reference, help: &Help) -> String {
         Shown::Number(number) => number.to_string(),
         Shown::Date(date) => day_text(date),
         Shown::Time(time) => time_text(time),
+        Shown::Due(until) => due_text(until, Utc::now()),
         Shown::Person(person) => person.name,
         Shown::People(all) => {
             let names: Vec<String> = all.into_iter().map(|it| it.name).collect();

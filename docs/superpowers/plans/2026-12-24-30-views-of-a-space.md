@@ -174,7 +174,7 @@ pub const READY: bool = false;                                                  
 
 - [ ] **Step 5: Run all tests. Commit:** `feat: rows, dates and tabs of a space`.
 
-  Measured on 2026-12-25 with 10,000 work items in a release build, while other blocks were building: `spans` 11 ms, `rows` 29 ms grouped by label and sorted by date. That doesn't show the 20 ms for `rows`. In the same run `big_board_in_time`, which has the same target, took 95 ms. Run `ten_thousand_rows_in_time` again at the end of the part, when the computer is quiet.
+  Measured on 2026-12-25 with 10,000 work items in a release build, while other blocks were building: `spans` 11 ms, `rows` 29 ms grouped by label and sorted by date. That doesn't show the 20 ms for `rows`. In the same run `big_board_in_time`, which has the same target, took 95 ms. Run `ten_thousand_rows_in_time` again at the end of the part, when the computer is quiet. On a quiet computer, on 2026-12-26: `spans` 4.8 ms, `rows` 9.8 to 11.6 ms.
 
 ---
 

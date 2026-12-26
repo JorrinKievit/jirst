@@ -1033,3 +1033,11 @@ fn closes_with_the_board(cx: &mut TestAppContext) {
     app.click("board-spaces-20");
     assert_eq!(opened(&mut app), None);
 }
+
+#[test]
+fn goal_past_its_time() {
+    let until = Utc::now();
+    let words = |minutes| due_text(until, until + TimeDelta::minutes(minutes));
+    assert_eq!(words(-1), format!("Due {}", time_text(until)));
+    assert_eq!(words(1), format!("Overdue since {}", time_text(until)));
+}

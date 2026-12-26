@@ -1285,6 +1285,14 @@ pub(crate) fn time_text(at: DateTime<Utc>) -> String {
     at.format("%-d %b %Y, %H:%M").to_string()
 }
 
+/// For a service goal. The clock can pass it before sync brings news.
+pub(crate) fn due_text(until: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    match until > now {
+        true => format!("Due {}", time_text(until)),
+        false => format!("Overdue since {}", time_text(until)),
+    }
+}
+
 /// The same for a time as Jira writes it.
 pub(crate) fn moment(value: &Value) -> Option<String> {
     time_of(value).map(time_text)

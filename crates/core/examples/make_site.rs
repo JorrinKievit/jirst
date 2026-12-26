@@ -501,6 +501,8 @@ fn board_settings(id: u64, now: DateTime<Utc>) -> BoardSettings {
     let columns = STATUSES
         .iter()
         .zip(1u32..)
+        // Board 2 has a kanban backlog with the first status, so no column for it.
+        .skip(usize::from(id == 2))
         .map(|((status, ..), at)| Column {
             name: match at {
                 1 => name("To do", id),
@@ -543,6 +545,7 @@ fn board_settings(id: u64, now: DateTime<Utc>) -> BoardSettings {
         sprints: active.map(sprint).into_iter().collect(),
         backlog: match id {
             1 | 4 => Backlog::None,
+            2 => Backlog::Statuses(vec!["1".into()]),
             _ => Backlog::Statuses(Vec::new()),
         },
         rank_field: "customfield_10019".into(),

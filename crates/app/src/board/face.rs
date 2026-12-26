@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use chrono::Utc;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Div, Hsla, IntoElement, MouseButton, Role, SharedString,
     assets::IconName,
@@ -32,7 +33,7 @@ use super::{
     card::{Act, browse_url, shown_key, summary, work_type},
 };
 use crate::{
-    panel::{date_text, day_text, links},
+    panel::{date_text, day_text, due_text, links},
     theme::ActiveRoles,
     ui::{Lozenge, StatusCategory, WorkType, card_colour, name, section},
 };
@@ -98,6 +99,7 @@ fn value(value: &Shown) -> (String, usize, String) {
         Shown::Number(number) => one(number.to_string()),
         Shown::Date(date) => one(day_text(*date)),
         Shown::Time(time) => one(date_text(*time)),
+        Shown::Due(until) => one(due_text(*until, Utc::now())),
         Shown::Person(person) => one(person.name.clone()),
         Shown::People(all) => list(all.iter().map(|it| &*it.name).collect()),
         Shown::Tags(all) => list(all.iter().map(|it| &**it).collect()),

@@ -671,7 +671,13 @@ fn file(cx: &mut TestAppContext) {
     frames(&mut app);
     click_label(&mut app, "Save to a file");
     frames(&mut app);
-    assert!(!labels(&mut app, "isn't encrypted").is_empty());
+    assert!(app.window(|window, _| {
+        let mut all = window.elements().into_iter();
+        all.any(|it| {
+            it.description()
+                .is_some_and(|it| it.contains("isn't encrypted"))
+        })
+    }));
     click_label(&mut app, "Choose where");
     let path = app.dir.path().join("spring.jirst-plan");
     let to = path.clone();

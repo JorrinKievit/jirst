@@ -561,7 +561,8 @@ fn archive_merge_delete(cx: &mut TestAppContext) {
     ));
 
     choose(&mut app, "71", "Merge…");
-    let about = "4 work items in Version 71 get the other version, and Version 71 is deleted.";
+    let about = "4 work items in Version 71 get the other version. Merging deletes Version 71. \
+                 This can't be undone.";
     assert_eq!(label(&mut app, "about").unwrap(), about);
     // Nothing is chosen for them.
     app.click("send");
@@ -599,11 +600,18 @@ fn archive_merge_delete(cx: &mut TestAppContext) {
     // Its page is of no use any more.
     assert!(is_on_screen(&mut app, "releases"));
 
+    choose(&mut app, "72", "Merge…");
+    let about = "Jirst knows no work items with this version. Merging deletes Version 72. \
+                 This can't be undone.";
+    assert_eq!(label(&mut app, "about").unwrap(), about);
+    press(&mut app, "escape");
+
     // The count is of all work that changes, and each kind has its own answer.
     app.click("open-71");
     app.click("to-releases");
     choose(&mut app, "71", "Merge…");
-    let about = "5 work items in Version 71 get the other version, and Version 71 is deleted.";
+    let about = "5 work items in Version 71 get the other version. Merging deletes Version 71. \
+                 This can't be undone.";
     assert_eq!(label(&mut app, "about").unwrap(), about);
     press(&mut app, "escape");
     choose(&mut app, "71", "Delete…");

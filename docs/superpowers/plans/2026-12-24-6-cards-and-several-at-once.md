@@ -125,7 +125,7 @@ Decided while building:
 - Estimate, linked work items, covers and development are on until someone turns them off.
 - `Fact::Long` has the first 500 characters, so a card can show a long text. Development is a fact of its own.
 - A team-managed board doesn't say which field has its estimate. Cards on it use "Story point estimate".
-- `still_fast` is part of `big_board_in_time`. On 2026-12-25 it couldn't show the 20 ms, because the computer was busy: `main` itself took 47 to 50 ms. With everything on, the same board took about 35% longer than with nothing on. Measure it again on a quiet computer.
+- `still_fast` is part of `big_board_in_time`. On 2026-12-25 it couldn't show the 20 ms, because the computer was busy: `main` itself took 47 to 50 ms. With everything on, the same board took about 35% longer than with nothing on. Measure it again on a quiet computer. On a quiet computer, on 2026-12-26: 53 ms, so over the limit (B222).
 
 - [x] **Step 3: Write the failing screen tests**
 
@@ -283,7 +283,7 @@ Skills: `emil-gestures`, `emil-interaction-details`, `emil-forms-and-inputs`, `e
 A target that isn't met is fixed here.
 
   Measured on Windows with 10,000 made-up work items. The other blocks were building on the same computer, and every processor was in use nearly all the time. The app ran with high priority.
-  - 100 work items took up to 601 ms at first. Saving them reads less now, and the backlog is drawn once instead of twice. Of what is left, 56-74 ms is saving, 22-28 ms is reading them back and 78-115 ms is working out the backlog. No calm moment came to measure it without other builds, so do that later.
+  - 100 work items took up to 601 ms at first. Saving them reads less now, and the backlog is drawn once instead of twice. Of what is left, 56-74 ms is saving, 22-28 ms is reading them back and 78-115 ms is working out the backlog. No calm moment came to measure it without other builds, so do that later. On a quiet computer, on 2026-12-26: 164, 166 and 181 ms, so met.
 
 - [x] **Step 4: Mac.** Run the workflow of plan 1 by hand once. Expected: green.
 

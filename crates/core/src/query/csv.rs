@@ -106,7 +106,7 @@ fn written(item: &WorkItem, column: &Reference, names: &Names) -> String {
     match cell(item, column) {
         Shown::Number(number) => number.to_string(),
         Shown::Date(date) => date.format("%Y-%m-%d").to_string(),
-        Shown::Time(time) => {
+        Shown::Time(time) | Shown::Due(time) => {
             let time = time.with_timezone(&names.zone());
             time.format("%Y-%m-%d %H:%M:%S %:z").to_string()
         }
