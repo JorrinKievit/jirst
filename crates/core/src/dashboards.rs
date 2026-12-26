@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use fill::{
-    Activity, Bubble, Content, Count, Did, Filled, Health, Here, Left, Problem, SpaceRow,
+    Activity, Bubble, Content, Count, Did, Filled, Health, Here, Left, Problem, Shared, SpaceRow,
     StarredFilter, VersionDue, VersionOn, fill, jql_of,
 };
 pub use kinds::{Asks, GadgetKind, KINDS};

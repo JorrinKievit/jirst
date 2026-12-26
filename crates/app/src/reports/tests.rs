@@ -3,7 +3,10 @@ mod flow;
 mod work_items;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use gpui_kit::{ClipboardEntry, TestAppContext, px, size, test::TestQueryExt};
+use gpui_kit::{
+    ClipboardEntry, TestAppContext, px, size,
+    test::{TestQueryExt, TestWindowExt},
+};
 use jirst_core::{
     board::{BoardKind, BoardSettings, Sprint},
     edits::{Change, StatusRef},
@@ -661,6 +664,27 @@ fn opens_work_items(cx: &mut TestAppContext) {
     assert_eq!(here(&mut app), Screen::AllWork);
     with(&mut app, |shell, window, cx| shell.back(window, cx));
     assert!(matches!(here(&mut app), Screen::Reports { .. }));
+}
+
+/// Someone who opens a report with the keyboard goes on in that report, not above it.
+#[gpui_kit::test]
+fn the_keyboard_goes_along(cx: &mut TestAppContext) {
+    let mut app = open(cx, scrum(Vec::new()), &[closed()], &work());
+    show(&mut app, Report::Burndown);
+    focus_chart(&mut app);
+    app.click("to-reports");
+    press(&mut app, "tab");
+    press(&mut app, "enter");
+    assert!(matches!(
+        here(&mut app),
+        Screen::Reports {
+            report: Some(_),
+            ..
+        }
+    ));
+    press(&mut app, "tab");
+    let back = app.window(|window, _| window.find("to-reports").focused());
+    assert_eq!(back, Some(true));
 }
 
 fn focus_chart(app: &mut TestApp) {

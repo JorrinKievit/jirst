@@ -5,7 +5,11 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     env,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -32,7 +36,9 @@ use gpui_kit::{
 };
 use jirst_core::{
     api::ApiError,
-    dashboards::{Content, Dashboard, Filled, Gadget, GadgetKind, Here, Problem, Setup, fill},
+    dashboards::{
+        Content, Dashboard, Filled, Gadget, GadgetKind, Here, Problem, Setup, Shared, fill,
+    },
     jql::{Names, Query, parse},
     query::{AnsweredBy, Results, ask_jira, for_jira, is_history},
     reports::Days,
@@ -71,6 +77,8 @@ pub const ONE_COLUMN_EDITING: Pixels = px(480.);
 const COMING: Pixels = px(144.);
 /// How long an answer of Jira counts as new.
 const FRESH: TimeDelta = TimeDelta::minutes(5);
+/// How many gadgets are filled side by side.
+const AT_ONCE: usize = 8;
 const EVERY_MINUTE: Duration = Duration::from_secs(60);
 /// After this, an empty gadget says that it is busy.
 const SLOW: Duration = Duration::from_millis(400);
@@ -550,30 +558,47 @@ impl DashboardPage {
                 let known = Arc::new(Known { index, names });
                 // Sending fails when nobody looks any more.
                 let _ = sender.try_send(Got::Known(known.clone()));
+                let now = Utc::now();
                 let days = Days {
                     zone: known.names.zone(),
                     // As in reports, until someone can choose them for a gadget.
                     off: vec![Weekday::Sat, Weekday::Sun],
                 };
-                let here = Here {
-                    store: &store,
-                    index: &known.index,
-                    names: &known.names,
-                    days: &days,
-                    now: Utc::now(),
-                    refused: &refused,
-                };
-                let mut asks = Vec::new();
-                for (id, kind, setup) in &jobs {
-                    let content = fill(kind, setup, here)?;
-                    asks.extend(to_ask(&content, &here));
-                    if sender
-                        .try_send(Got::Content(*id, Box::new((setup.clone(), content))))
-                        .is_err()
-                    {
-                        return Ok(());
+                let (shared, next) = (Shared::default(), AtomicUsize::new(0));
+                let asks = Mutex::new(Vec::new());
+                let fill_some = || -> Result<(), StoreError> {
+                    let store = Store::open(&session.db_path, &session.db_key)?;
+                    let here = Here {
+                        store: &store,
+                        index: &known.index,
+                        names: &known.names,
+                        days: &days,
+                        now,
+                        refused: &refused,
+                        shared: &shared,
+                    };
+                    while let Some((id, kind, setup)) = jobs.get(next.fetch_add(1, Relaxed)) {
+                        let content = fill(kind, setup, here)?;
+                        let to_ask = to_ask(&content, &here);
+                        let mut asks = asks.lock().unwrap_or_else(PoisonError::into_inner);
+                        asks.extend(to_ask);
+                        drop(asks);
+                        let got = Got::Content(*id, Box::new((setup.clone(), content)));
+                        if sender.try_send(got).is_err() {
+                            break;
+                        }
                     }
-                }
+                    Ok(())
+                };
+                thread::scope(|scope| {
+                    let count = AT_ONCE.min(jobs.len());
+                    let all: Vec<_> = (0..count).map(|_| scope.spawn(fill_some)).collect();
+                    all.into_iter().try_for_each(|one| match one.join() {
+                        Ok(done) => done,
+                        Err(panic) => std::panic::resume_unwind(panic),
+                    })
+                })?;
+                let asks = asks.into_inner().unwrap_or_else(PoisonError::into_inner);
                 let _ = sender.try_send(Got::Ask(asks));
                 Ok(())
             };
@@ -590,9 +615,6 @@ impl DashboardPage {
             }
             let _ = this.update(cx, |this, cx| {
                 this.is_filling = false;
-                if let Some(opened) = this.opened.take() {
-                    println!("dashboard: {} ms", opened.elapsed().as_millis());
-                }
                 if std::mem::take(&mut this.fills_again) {
                     this.fill(None, cx);
                 }
@@ -616,7 +638,13 @@ impl DashboardPage {
                 self.unreadable = Some(why.into());
                 cx.notify();
             }
-            Got::Ask(asks) => self.ask(asks, cx),
+            // It comes after the content of all gadgets.
+            Got::Ask(asks) => {
+                if let Some(opened) = self.opened.take() {
+                    println!("dashboard: {} ms", opened.elapsed().as_millis());
+                }
+                self.ask(asks, cx);
+            }
         }
     }
 
@@ -749,6 +777,13 @@ impl DashboardPage {
     /// Remembers how high a gadget wants to be. It gets that the next time, because now
     /// everything below it would move.
     pub fn measured(&mut self, id: u64, cx: &mut Context<Self>) {
+        // The list of gadgets makes the columns narrower, but only for now.
+        if self.editing.as_ref().is_some_and(|it| it.shows_list) {
+            if let Some(frame) = self.frame(id, cx) {
+                frame.read(cx).measure_again();
+            }
+            return;
+        }
         let wanted = self.frame(id, cx).and_then(|it| it.read(cx).wanted());
         let Some(wanted) = wanted.map(|it| f32::from(it).round()) else {
             return;

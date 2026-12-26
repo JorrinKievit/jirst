@@ -35,7 +35,7 @@ pub use editing::InRow;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    env,
+    env, mem,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -153,6 +153,10 @@ impl View {
         }
     }
 }
+
+/// The work items of a closed panel, to open them again as they were. The last one was open, and
+/// "Back" goes to the ones before it.
+pub struct Kept(Vec<View>);
 
 /// What the panel shows of a work item, read once for every version of it.
 struct Content {
@@ -580,6 +584,41 @@ impl Panel {
         self.open = None;
         self.before.clear();
         cx.notify();
+    }
+
+    /// Closes it for something else in its place.
+    pub fn put_away(&mut self, cx: &mut Context<Self>) -> Option<Kept> {
+        let open = self.open.as_ref()?;
+        let mut view = open.view.clone();
+        view.scroll = open.scroll.offset();
+        let mut views = mem::take(&mut self.before);
+        views.push(view);
+        self.close(cx);
+        Some(Kept(views))
+    }
+
+    /// Opens again what was put away. `id_now` knows what became of a work item, and which are gone.
+    pub fn take_back(
+        &mut self,
+        kept: Kept,
+        id_now: impl Fn(u64) -> Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut views = kept.0;
+        let open = views.pop().and_then(|mut view| {
+            view.id = id_now(view.id)?;
+            Some(view)
+        });
+        let Some(open) = open else { return };
+        self.before = views;
+        self.before.retain_mut(|view| match id_now(view.id) {
+            Some(id) => {
+                view.id = id;
+                true
+            }
+            None => false,
+        });
+        self.show(open, cx);
     }
 
     pub fn width(&self) -> Pixels {

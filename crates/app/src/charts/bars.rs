@@ -350,10 +350,12 @@ impl BarChart {
         if texts.iter().any(|text| ink.measure(text) + 2. > slot) {
             return;
         }
+        let lines = self.across.iter().map(|(value, _)| plan.y.at(*value));
+        let lines: Vec<f32> = lines.collect();
         for (bar, text) in bars.iter().zip(texts) {
             let y = match bar.value < 0. {
                 true => bar.bottom + 8.,
-                false => bar.top - 8.,
+                false => above(bar.top - 8., &lines),
             };
             let at = (bar.left + bar.width / 2., y);
             ink.text(&text, at, TextAlign::Center, roles.text);
@@ -398,6 +400,12 @@ impl BarChart {
             rows: rows.chain(events).collect(),
         }
     }
+}
+
+/// The middle of a number at `y`, or above a line across the chart that would go through it.
+pub(super) fn above(y: f32, lines: &[f32]) -> f32 {
+    let through = lines.iter().filter(|line| (y - **line).abs() < 8.);
+    through.fold(y, |y, line| y.min(line - 8.))
 }
 
 /// How long the words are that all these names start with. Every name keeps its last word.

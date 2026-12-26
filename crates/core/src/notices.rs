@@ -892,11 +892,17 @@ impl Store {
         Ok(())
     }
 
-    /// Marks all direct ones as read, or all others. Gives the ids of those that weren't yet.
-    pub fn mark_all_read(&mut self, direct: bool) -> Result<Vec<String>, StoreError> {
-        let sql = "UPDATE notice SET read = 1 WHERE NOT read AND direct = ?1 RETURNING id";
+    /// Marks all direct ones as read, or all others, without `except`. Gives the ids of those that
+    /// weren't yet.
+    pub fn mark_all_read(
+        &mut self,
+        direct: bool,
+        except: &[String],
+    ) -> Result<Vec<String>, StoreError> {
+        let sql = "UPDATE notice SET read = 1 WHERE NOT read AND direct = ?1
+                   AND id NOT IN (SELECT value FROM json_each(?2)) RETURNING id";
         let mut query = self.db.prepare_cached(sql)?;
-        let ids = query.query_map([direct], |row| row.get(0))?;
+        let ids = query.query_map(params![direct, json!(except).to_string()], |row| row.get(0))?;
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 

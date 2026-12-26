@@ -63,6 +63,12 @@ impl Past {
     /// Leaves out work items that aren't in the local copy.
     pub fn load(store: &Store, index: &Index, items: &[u64]) -> Result<Past, StoreError> {
         let fields = Fields::load(store)?;
+        let absent = [Logged::Sprint, Logged::Flag].into_iter();
+        let absent = absent.filter(|it| fields.id(it).is_none()).collect();
+        if items.is_empty() {
+            let items = HashMap::new();
+            return Ok(Past { items, absent });
+        }
         let work_types = store.references(RefKind::WorkType)?;
         let subtasks: HashSet<&str> = work_types
             .iter()
@@ -86,7 +92,7 @@ impl Past {
                 edits.entry(edit.item).or_default().push(edit);
             }
         }
-        let states = store.log_states()?;
+        let states = store.log_states(&ids)?;
         // Nearly all have the same fields.
         let mut sets: HashMap<&str, Arc<[Logged]>> = HashMap::new();
         for state in states.values().filter(|state| state.log.is_some()) {
@@ -142,10 +148,9 @@ impl Past {
             one.add_now(facts, &fields, index);
             Ok(Some((id, one)))
         })?;
-        let absent = [Logged::Sprint, Logged::Flag].into_iter();
         Ok(Past {
             items: all.into_iter().flatten().collect(),
-            absent: absent.filter(|it| fields.id(it).is_none()).collect(),
+            absent,
         })
     }
 
@@ -240,8 +245,11 @@ impl Past {
         self.lacking(self.items.values(), needs)
     }
 
-    /// The same for some of them.
+    /// The same for some of them. Counts the parents of sub-tasks for their sprints.
     pub(crate) fn incomplete_among(&self, items: &[u64], needs: &[Logged]) -> usize {
+        let above = items.iter().filter_map(|id| self.items.get(id)?.above);
+        let above = above.filter(|_| needs.contains(&Logged::Sprint));
+        let items: HashSet<u64> = items.iter().copied().chain(above).collect();
         let items = items.iter().filter_map(|id| self.items.get(id));
         self.lacking(items, needs)
     }

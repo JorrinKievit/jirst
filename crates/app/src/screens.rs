@@ -715,8 +715,16 @@ impl Shell {
             views.retain(|(screen, _)| *screen != to.screen);
             views.push((to.screen.clone(), view));
         }
+        let before = window.focused(cx);
+        let was_in_view = self.view_focus.contains_focused(window, cx);
         self.screens.here = Some(to);
         self.show_screen(window, cx);
+        // What had the keyboard is gone, and Tab would start above the screen.
+        if was_in_view && window.focused(cx) == before {
+            let to = self.screens.view().map(|_| self.view_focus.clone());
+            to.unwrap_or_else(|| self.board_area.read(cx).focus.clone())
+                .focus(window, cx);
+        }
         self.remember_tab(cx);
     }
 

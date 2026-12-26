@@ -5,7 +5,7 @@ mod numbers;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::HashSet, mem, sync::Arc, time::Duration};
+use std::{cell::Cell, collections::HashSet, mem, sync::Arc, time::Duration};
 
 use chrono::{Local, Utc};
 use gpui_kit::{
@@ -105,6 +105,15 @@ enum Long {
 /// chose, and the minute.
 type Asked = (usize, Looked, Option<u64>, i64);
 
+/// A row that gets the keyboard back.
+struct Row {
+    id: String,
+    item: u64,
+    focus: FocusHandle,
+    /// Whether it is still there.
+    is_drawn: Cell<bool>,
+}
+
 pub struct Insights {
     shell: WeakEntity<Shell>,
     area: Entity<BoardArea>,
@@ -124,6 +133,8 @@ pub struct Insights {
     scroll: ScrollHandle,
     tabs_scroll: ScrollHandle,
     pub focus: FocusHandle,
+    /// The row that opened the work item that is over them.
+    opened: Option<Row>,
     /// It takes long enough to say so.
     is_slow: bool,
     _waiting: Option<Task<()>>,
@@ -160,6 +171,7 @@ impl Insights {
             scroll: ScrollHandle::new(),
             tabs_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
+            opened: None,
             is_slow: false,
             _waiting: None,
             _working: Task::ready(()),
@@ -216,6 +228,23 @@ impl Insights {
         None
     }
 
+    /// The work item that is open came from somewhere else.
+    pub fn forget_row(&mut self) {
+        self.opened = None;
+    }
+
+    pub fn opened_one(&self) -> bool {
+        self.opened.is_some()
+    }
+
+    /// Where the keyboard goes when that work item closes.
+    pub fn back_to_row(&self) -> FocusHandle {
+        let Some(row) = &self.opened else {
+            return self.focus.clone();
+        };
+        row.focus.clone()
+    }
+
     fn tell(
         &self,
         window: &mut Window,
@@ -230,7 +259,13 @@ impl Insights {
 
     /// A button as wide as the panel that opens a work item.
     fn opens(&self, id: String, label: String, item: u64, cx: &mut Context<Self>) -> Button {
-        Button::new(SharedString::from(id))
+        let opened = self.opened.as_ref();
+        let opened = opened.filter(|it| it.id == id && it.item == item);
+        if let Some(it) = opened {
+            it.is_drawn.set(true);
+        }
+        Button::new(SharedString::from(id.clone()))
+            .when_some(opened, |button, it| button.track_focus(&it.focus))
             .ghost()
             .h_auto()
             .w_full()
@@ -240,8 +275,16 @@ impl Insights {
             .font_weight(FontWeight::NORMAL)
             .accessibility_label(label)
             .on_click(cx.listener(move |this, _, window, cx| {
+                let row = Row {
+                    id: id.clone(),
+                    item,
+                    focus: cx.focus_handle(),
+                    is_drawn: Cell::new(false),
+                };
                 this.tell(window, cx, move |shell, window, cx| {
                     shell.open_item(item, window, cx);
+                    // After that, because whatever opens a work item forgets the row.
+                    shell.insights.update(cx, |it, _| it.opened = Some(row));
                 });
             }))
     }
@@ -565,7 +608,9 @@ impl Insights {
                 .child(div().flex_shrink_0().child(what))
                 .child(div().flex_shrink_0().child(size))
                 .child(number_cell(when, 44.).text_color(muted));
-            Some(self.opens(format!("change-{at}"), label, id, cx).child(row))
+            // From the first one, so a new change leaves the others as they are.
+            let id_of_row = format!("change-{}", count - 1 - at);
+            Some(self.opens(id_of_row, label, id, cx).child(row))
         });
         let rows: Vec<_> = rows.collect();
         let about = match count {
@@ -644,10 +689,7 @@ impl Insights {
             let status = status
                 .and_then(|it| names.status_name(it))
                 .unwrap_or_default();
-            let text = format!(
-                "In {status} for {}, longer than 85% of work here",
-                days(time)
-            );
+            let text = format!("{status} for {}, longer than 85% of work here", days(time));
             why.push((IconName::Clock, text, roles.warning));
         }
         if is_blocked(one) {
@@ -788,7 +830,7 @@ impl Insights {
             ));
             match item {
                 Some(item) => {
-                    let row = self.opens(format!("epic-{at}"), label, item.id, cx);
+                    let row = self.opens(format!("epic-{}", item.id), label, item.id, cx);
                     row.child(inside).into_any_element()
                 }
                 None => {
@@ -1003,9 +1045,18 @@ fn counts(sums: [f64; 3]) -> [usize; 3] {
 }
 
 impl Render for Insights {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let trouble = self.follow(cx);
+        if let Some(row) = &self.opened {
+            row.is_drawn.set(false);
+        }
         let body = self.body(trouble, cx);
+        // The numbers changed meanwhile, and that work item isn't in them any more.
+        let gone = self.opened.as_ref().filter(|it| !it.is_drawn.get());
+        if gone.is_some_and(|it| it.focus.is_focused(window)) {
+            self.opened = None;
+            self.focus.focus(window, cx);
+        }
         let picker = self.worked.as_ref();
         let picker = picker.and_then(|worked| self.sprint_picker(worked, cx));
         let title = div()

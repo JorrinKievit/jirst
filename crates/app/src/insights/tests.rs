@@ -203,6 +203,96 @@ fn without_room_for_both(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn back_to_the_row(cx: &mut TestAppContext) {
+    let mut app = open(cx, scrum(vec![active()]), &[], &trouble(11, Some(22)));
+    more_names(&mut app);
+    app.click("insights-button");
+    let to = |app: &mut TestApp, of: fn(&Shell, &App) -> FocusHandle| {
+        with(app, |shell, window, cx| {
+            of(shell, cx).focus(window, cx);
+        });
+    };
+    let is_focused = |app: &mut TestApp| {
+        app.window(|window, _| window.find("attention-12").focused() == Some(true))
+    };
+    // A click on a row leaves the keyboard where it was.
+    app.click("attention-12");
+    assert_eq!(in_panel(&mut app), Some(12));
+    press(&mut app, "escape");
+    assert!(is_open(&mut app) && is_focused(&mut app));
+
+    // That row can be gone by then.
+    press(&mut app, "enter");
+    assert_eq!(in_panel(&mut app), Some(12));
+    let one = planned(12, DONE, None, 22).0;
+    store(&mut app, |store| store.save_work_items(&[one]).unwrap());
+    news(&mut app, changed(&[12]));
+    press(&mut app, "escape");
+    app.wait(Duration::from_secs(1));
+    assert!(is_open(&mut app) && !labels(&mut app, "attention-").is_empty());
+    // Escape closes them only when the keyboard is in them.
+    press(&mut app, "escape");
+    assert!(!is_open(&mut app));
+
+    // It can also go after that, with the keyboard on it.
+    app.click("insights-button");
+    app.click("attention-11");
+    press(&mut app, "escape");
+    let one = planned(11, DONE, None, 22).0;
+    store(&mut app, |store| store.save_work_items(&[one]).unwrap());
+    news(&mut app, changed(&[11]));
+    app.wait(Duration::from_secs(1));
+    let left = labels(&mut app, "attention-");
+    assert!(
+        is_open(&mut app) && !left.iter().any(|it| it.starts_with("AB-11")),
+        "{left:?}"
+    );
+    press(&mut app, "escape");
+    assert!(!is_open(&mut app));
+
+    // From the board, the keyboard goes back there.
+    app.click("insights-button");
+    to(&mut app, |shell, cx| {
+        shell.board_area.read(cx).focus.clone()
+    });
+    with(&mut app, |shell, window, cx| {
+        shell.open_item(11, window, cx);
+    });
+    press(&mut app, "escape");
+    press(&mut app, "escape");
+    assert!(is_open(&mut app));
+}
+
+#[gpui_kit::test]
+fn a_work_item_comes_back_as_it_was(cx: &mut TestAppContext) {
+    let work = [
+        planned(11, TO_DO, None, 22),
+        planned(12, TO_DO, None, 22),
+        planned(13, TO_DO, None, 22),
+    ];
+    let mut app = open(cx, scrum(vec![active()]), &[], &work);
+    with(&mut app, |shell, window, cx| {
+        shell.open_item(11, window, cx);
+        shell.panel.update(cx, |panel, cx| {
+            panel.go_to(12, cx);
+            panel.go_to(13, cx);
+        });
+    });
+    app.click("insights-button");
+    app.click("close-insights");
+    assert_eq!(in_panel(&mut app), Some(13));
+    let back = |app: &mut TestApp| {
+        with(app, |shell, _, cx| {
+            shell.panel.update(cx, |panel, cx| panel.back(cx));
+        });
+        in_panel(app)
+    };
+    assert_eq!(back(&mut app), Some(12));
+    assert_eq!(back(&mut app), Some(11));
+    assert_eq!(back(&mut app), Some(11));
+}
+
+#[gpui_kit::test]
 fn sprint_commitment(cx: &mut TestAppContext) {
     let mut work = past();
     work.push(planned(11, TO_DO, Some(9.), 23));
@@ -362,7 +452,7 @@ fn small_burndown(cx: &mut TestAppContext) {
         heard(&mut app, "scope-changes"),
         "2 changes to the work in this sprint"
     );
-    app.click("change-1");
+    app.click("change-0");
     assert_eq!(in_panel(&mut app), Some(12));
     app.click("close-panel");
 
@@ -450,7 +540,7 @@ fn attention(cx: &mut TestAppContext) {
     }
     let found = labels(&mut app, "attention-");
     assert_eq!(found.len(), 10);
-    let stuck = "AB-11 Work item 11: In To do for 6 days, longer than 85% of work here";
+    let stuck = "AB-11 Work item 11: To do for 6 days, longer than 85% of work here";
     assert_eq!(found[0], stuck);
     assert_eq!(found[1], "AB-12 Work item 12: Blocked by AB-11");
     assert_eq!(found[2], "AB-13 Work item 13: Flagged");
@@ -497,7 +587,7 @@ fn time_in_status_and_epics(cx: &mut TestAppContext) {
         epics.contains(&"Without an epic: – done. No estimates".into()),
         "{epics:?}"
     );
-    app.click("epic-0");
+    app.click("epic-1");
     assert_eq!(in_panel(&mut app), Some(1));
 }
 

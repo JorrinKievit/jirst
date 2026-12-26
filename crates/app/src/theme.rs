@@ -132,13 +132,13 @@ roles! {
     epic_dark_grey: (0.46, 0.015, 215.), (0.52, 0.014, 215.);
 
     day_off: (0.955, 0.005, 215.), (0.23, 0.009, 215.);
-    chart_1: (0.5, 0.15, 255.), (0.62, 0.16, 255.);
+    chart_1: (0.53, 0.15, 255.), (0.62, 0.16, 255.);
     chart_2: (0.53, 0.13, 50.), (0.62, 0.15, 50.);
     chart_3: (0.63, 0.105, 185.), (0.8, 0.13, 185.);
     chart_4: (0.5, 0.18, 300.), (0.62, 0.17, 300.);
     chart_5: (0.62, 0.16, 148.), (0.8, 0.16, 148.);
     chart_6: (0.5, 0.17, 355.), (0.62, 0.18, 355.);
-    chart_7: (0.64, 0.13, 90.), (0.82, 0.15, 90.);
+    chart_7: (0.64, 0.13, 90.), (0.72, 0.14, 90.);
     chart_8: (0.5, 0.18, 25.), (0.62, 0.18, 25.);
 }
 
@@ -773,13 +773,16 @@ mod tests {
             }
             // What sprint, epic and version reports show together: left, done and scope.
             let pairs = [
-                ("left and done", roles.in_progress, roles.done),
+                ("left and done", roles.chart_1, roles.done),
                 ("done and scope", roles.done, roles.chart_7),
-                ("scope and left", roles.chart_7, roles.in_progress),
+                ("scope and left", roles.chart_7, roles.chart_1),
             ];
             for (name, one, other) in pairs {
                 let apart = apart(one, other);
                 assert!(apart >= 10., "{mode}: {name} are {apart:.1} apart");
+                // Those charts can be read in greys too.
+                let ratio = contrast(one, other);
+                assert!(ratio >= 1.4, "{mode}: {name} are {ratio:.2} in greys");
             }
         }
     }

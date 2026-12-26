@@ -70,7 +70,8 @@ pub enum ChartColour {
 impl ChartColour {
     fn of(self, roles: &Roles) -> Hsla {
         match self {
-            ChartColour::One => roles.chart_1,
+            // Not `in_progress`, which is as light as `done`, so those two would be equal in greys.
+            ChartColour::One | ChartColour::Remaining => roles.chart_1,
             ChartColour::Two => roles.chart_2,
             ChartColour::Three => roles.chart_3,
             ChartColour::Four => roles.chart_4,
@@ -79,7 +80,6 @@ impl ChartColour {
             ChartColour::Seven | ChartColour::Scope => roles.chart_7,
             ChartColour::Eight => roles.chart_8,
             ChartColour::Quiet => roles.line_input,
-            ChartColour::Remaining => roles.in_progress,
             ChartColour::Done => roles.done,
         }
     }

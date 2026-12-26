@@ -59,7 +59,7 @@ pub fn created_resolved(filled: &Filled, around: &Around) -> Option<Shown> {
     let add_up = around.setup.add_up.unwrap_or(true);
     let periods = created_and_resolved(chart, *trend, add_up);
     let why = "Nothing was created or resolved in this time.";
-    Some(shown(periods, Counts, "Created and resolved", why, around))
+    Some(shown(periods, Counts, "Created vs. resolved", why, around))
 }
 
 pub fn recently_created(filled: &Filled, around: &Around) -> Option<Shown> {

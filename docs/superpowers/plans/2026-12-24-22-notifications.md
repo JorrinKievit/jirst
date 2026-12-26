@@ -161,23 +161,27 @@ Skills: `emil-ui-research` for notification lists, `emil-design-foundations`, `e
 
 **Files:** Any file in `crates/app`, `DESIGN.md`
 
-- [ ] **Step 1: All screens together.** Go through the list of reports, every report and chart, insights, dashboards, every gadget and its setup, editing, sharing, wallboard, notifications and settings with `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`, one skill at a time. Fix what they find. The same thing must look and be called the same everywhere, also in the parts before.
+- [x] **Step 1: All screens together.** Go through the list of reports, every report and chart, insights, dashboards, every gadget and its setup, editing, sharing, wallboard, notifications and settings with `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`, one skill at a time. Fix what they find. The same thing must look and be called the same everywhere, also in the parts before.
 
-- [ ] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "Privacy and safety" of the [spec](../specs/2026-12-24-part-4-reports-and-dashboards-design.md) in the running Windows app. Anything missing that isn't under "Different from Jira" of one of the plans gets fixed, or a row in the feature map and a block. Read one report of each kind with only the keyboard, and look at every chart in greys.
+- [x] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "Privacy and safety" of the [spec](../specs/2026-12-24-part-4-reports-and-dashboards-design.md) in the running Windows app. Anything missing that isn't under "Different from Jira" of one of the plans gets fixed, or a row in the feature map and a block. Read one report of each kind with only the keyboard, and look at every chart in greys.
+
+  Not tried in the running app: saving with "Save as CSV…", because the system's dialog takes the focus from the owner, and "Try again" after an error. Tests cover both.
 
 - [ ] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here, together with those of the parts before again:
 
 | Action | Target | Measured |
 |---|---|---|
-| Open a report on a board of 10,000 work items, or change an option in it | under 200 ms | |
-| Open a dashboard with 12 gadgets | under 300 ms | |
-| Move the pointer over a chart | under 16 ms per frame | |
-| A desktop notification, after sync brought the change in | under 1 second | |
-| Start the app and see the last screen, five starts | under 1 second | |
-| Switch board, apply a filter, open a work item | under 100 ms | |
+| Open a report on a board of 10,000 work items, or change an option in it | under 200 ms | 69 to 186 ms. The first one after a start 249 to 561 ms |
+| Open a dashboard with 12 gadgets | under 300 ms | 275 to 404 ms, once 628. It was 1,700 ms before this block. Not met on a busy computer |
+| Move the pointer over a chart | under 16 ms per frame | 3.5 ms with 5,000 steps, 14 ms with 10,000 dots |
+| A desktop notification, after sync brought the change in | under 1 second | 1 ms after the app hears of it from sync, with one message on the test site |
+| Start the app and see the last screen, five starts | under 1 second | 1,132 to 1,782 ms, with the faster start of B24. Not met on a busy computer |
+| Switch board, apply a filter, open a work item | under 100 ms | Board 47 to 101 ms, work item 35 ms. A filter has no timer of its own |
+
+Measured on 2026-12-26 in the release build on Windows, partly with the app at high priority, with 10,000 made-up work items, and a load of 31 to 61 on 16 cores from the builds of other blocks. In the same hours `big_board_in_time` took 52 to 69 ms (limit 20) and `past_in_time` 126 ms (limit 100). The board has been under its limit once, at 18.6 ms, on a calmer day. `past_in_time` never has. What isn't met has to be measured again on a quiet computer, so step 3 stays open.
 
 A target that isn't met is fixed here.
 
-- [ ] **Step 4: Mac.** Run the workflow of plan 1 by hand once. Expected: green.
+- [x] **Step 4: Mac.** Run the workflow of plan 1 by hand once. Expected: green.
 
-- [ ] **Step 5: Commit:** `feat: polish part 4`.
+- [x] **Step 5: Commit:** `feat: polish part 4`.

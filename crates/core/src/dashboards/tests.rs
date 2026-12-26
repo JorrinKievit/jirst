@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use chrono::Weekday;
 use serde_json::{Value, json};
@@ -655,6 +655,7 @@ fn show_with(made: &Made, id: &str, setup: &Setup, refused: &HashMap<String, Str
         days: &made.days,
         now: made.now,
         refused,
+        shared: &Shared::default(),
     };
     fill(kind(id), setup, here).unwrap()
 }
@@ -1316,4 +1317,17 @@ fn for_yourself() {
     assert_eq!(from(&made), Some(SetupFrom::Mine));
     made.store.set_my_setup(5, None).unwrap();
     assert_eq!(from(&made), Some(SetupFrom::Jira));
+}
+
+#[test]
+fn gadgets_share_what_they_load() {
+    let made = work();
+    let shared = Shared::default();
+    let past = |items: &[u64]| shared.past(&made.store, &made.index, items).unwrap();
+    let ids: Vec<u64> = made.index.iter().map(|it| it.id).collect();
+    let turned: Vec<u64> = ids.iter().rev().copied().collect();
+    assert!(ids.len() > 2);
+    assert!(Arc::ptr_eq(&past(&ids), &past(&turned)));
+    assert!(Arc::ptr_eq(&past(&ids), &past(&ids[1..])));
+    assert!(!Arc::ptr_eq(&past(&ids), &past(&ids[..1])));
 }

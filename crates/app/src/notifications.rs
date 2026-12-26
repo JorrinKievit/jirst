@@ -7,9 +7,11 @@ mod tests;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
+    env,
     hash::{BuildHasher, Hasher, RandomState},
     ops::Range,
     rc::Rc,
+    time::Instant,
 };
 
 use chrono::{DateTime, Local, Utc};
@@ -153,8 +155,9 @@ impl Shell {
         }
     }
 
-    /// Sync has new ones.
+    /// Sync has new ones. With `JIRST_TIMING=1`, prints how long it took until each message.
     pub(crate) fn take_notices(&mut self, new: &[String], is_first: bool, cx: &mut Context<Self>) {
+        let started = env::var_os("JIRST_TIMING").map(|_| Instant::now());
         let read = self.with_store(|store| {
             // Who turned the details off must not see them after an error.
             let wishes = store.wishes().unwrap_or_else(|_| Wishes {
@@ -210,6 +213,9 @@ impl Shell {
                     label: "Mark as read".into(),
                 }],
             });
+            if let Some(started) = started {
+                println!("message after {} ms", started.elapsed().as_millis());
+            }
         }
         // Otherwise the next start tells them again.
         self.with_store(|store| drop(store.told(new, None)));
@@ -318,9 +324,9 @@ impl Shell {
         self.notices_changed(cx);
     }
 
-    /// Those of one tab.
-    fn mark_all_read(&mut self, is_direct: bool, cx: &mut Context<Self>) {
-        let read = self.with_store(|store| store.mark_all_read(is_direct));
+    /// Those of one tab, without the ones that nobody has seen yet.
+    fn mark_all_read(&mut self, is_direct: bool, unseen: &[String], cx: &mut Context<Self>) {
+        let read = self.with_store(|store| store.mark_all_read(is_direct, unseen));
         self.notices_changed(cx);
         let Some(read) = self.say_unsaved(read, cx) else {
             return;
@@ -610,7 +616,8 @@ impl Notifications {
     /// Shows what was read since, and takes away what is gone. Nothing else moves.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let notices = self.groups.iter().flat_map(|it| &it.notices);
-        let ids: Vec<String> = notices.map(|it| it.id.clone()).collect();
+        let shown = notices.map(|it| &it.id);
+        let ids: Vec<String> = shown.chain(&self.new).cloned().collect();
         let found = self.with_store(|store| {
             let found = store.notices(&ids).unwrap_or_default();
             (found, store.unread().unwrap_or_default())
@@ -628,6 +635,7 @@ impl Notifications {
             group.unread = group.notices.iter().filter(|it| !it.read).count();
         }
         self.groups.retain(|it| !it.notices.is_empty());
+        self.new.retain(|id| read.get(id) == Some(&false));
         self.unread = unread;
         self.arrange(cx);
     }
@@ -738,9 +746,12 @@ impl Notifications {
         let (item, is_unread) = (group.item, group.unread > 0);
         // The older ones stay read.
         let newest = group.notices[0].id.clone();
+        let unseen: Vec<String> = self.new.iter().cloned().collect();
         self.in_shell(window, cx, move |shell, _, cx| {
             let saved = shell.with_store(|store| match is_unread {
-                true => store.mark_read(&[item], Some(is_direct)),
+                true => store
+                    .mark_read(&[item], Some(is_direct))
+                    .and_then(|()| store.mark_unread(&unseen)),
                 false => store.mark_unread(&[newest]),
             });
             shell.say_unsaved(saved, cx);
@@ -1003,9 +1014,10 @@ impl Notifications {
         let show = (read > 0).then(|| {
             Button::new("show-read")
                 .label("Show them")
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.only_unread = false;
                     this.read(cx);
+                    this.focus.focus(window, cx);
                 }))
         });
         let empty = Empty::new().header(header);
@@ -1051,10 +1063,11 @@ impl Notifications {
             .ghost()
             .small()
             .label("Mark all as read")
-            .disabled(unread == 0)
+            .disabled(unread <= self.new.len())
             .on_click(cx.listener(move |this, _, window, cx| {
+                let unseen: Vec<String> = this.new.iter().cloned().collect();
                 this.in_shell(window, cx, move |shell, _, cx| {
-                    shell.mark_all_read(is_direct, cx);
+                    shell.mark_all_read(is_direct, &unseen, cx);
                 });
             }));
         let settings = Button::new("notification-settings")
@@ -1129,7 +1142,12 @@ impl Render for Notifications {
                         .small()
                         .icon(IconName::ArrowUp)
                         .label(format!("{} new", self.new.len()))
-                        .on_click(cx.listener(|this, _, _, cx| this.show_new(cx)));
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_new(cx);
+                            // The button is gone now.
+                            this.cursor = this.groups.first().map(|it| it.item);
+                            this.focus.focus(window, cx);
+                        }));
                     h_flex()
                         .absolute()
                         .top_2()
@@ -1144,13 +1162,18 @@ impl Render for Notifications {
                                 .child(new),
                         )
                 });
-                div()
+                let list = div()
                     .id("notices-list")
                     .role(Role::ListBox)
                     .aria_label("Notifications")
                     .key_context(CARDS)
                     .track_focus(&self.focus)
                     .test_support()
+                    .size_full()
+                    .child(rows.size_full().track_scroll(&self.scroll))
+                    .vertical_scrollbar(&self.scroll);
+                div()
+                    .id("notices-area")
                     .relative()
                     .size_full()
                     .on_hover(cx.listener(|this, is_over: &bool, _, cx| {
@@ -1159,8 +1182,8 @@ impl Render for Notifications {
                             this.read(cx);
                         }
                     }))
-                    .child(rows.size_full().track_scroll(&self.scroll))
-                    .vertical_scrollbar(&self.scroll)
+                    .child(list)
+                    // Not in the list, where Enter opens a work item.
                     .children(new)
                     .into_any_element()
             }

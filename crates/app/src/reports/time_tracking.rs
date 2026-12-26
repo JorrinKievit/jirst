@@ -340,6 +340,8 @@ impl ReportView for TimeTracking {
             });
         }
         let mut columns = item_columns();
+        // The status: four numbers leave the summary too little room beside it.
+        columns[4].is_extra = true;
         columns.extend([
             Column::number("Estimate", 88.),
             Column::number("Left", 72.),

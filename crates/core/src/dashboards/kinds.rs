@@ -206,7 +206,7 @@ pub static KINDS: [GadgetKind; 31] = [
     ),
     kind(
         (JIRA, "created-vs-resolved-issues-chart-gadget"),
-        "Created and resolved chart",
+        "Created vs. resolved chart",
         "How many work items were created, and how many resolved",
         &[Source],
         &[Source, Period, Days, AddUp, Trend, Versions],

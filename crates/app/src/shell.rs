@@ -60,7 +60,7 @@ use crate::{
     insights::{Insights, InsightsEvent},
     new_files,
     notifications::Notices,
-    panel::{NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST, pictures},
+    panel::{Kept, NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST, pictures},
     releases::OFFLINE,
     reports::Source,
     screens::{Screen, Screens},
@@ -353,7 +353,7 @@ pub struct Shell {
     /// They can be in the place of the board, because someone asked for them just now.
     asked_for_insights: bool,
     /// The work item that was in the panel before them. It comes back when they close.
-    pub(crate) under_insights: Option<u64>,
+    pub(crate) under_insights: Option<Kept>,
     /// The widths of the sidebar and what is next to it.
     widths: Entity<ResizableState>,
     pub(crate) sync: Option<SyncHandle>,
@@ -394,6 +394,8 @@ pub struct Shell {
     account_focus: FocusHandle,
     /// Of the button that brings the sidebar back.
     toggle_focus: FocusHandle,
+    /// Around the open screen, without what is above it.
+    pub(crate) view_focus: FocusHandle,
     /// The section and id of the board that the keyboard is on in that list.
     cursor: Option<(&'static str, String)>,
     is_sidebar_hidden: bool,
@@ -457,7 +459,8 @@ impl Shell {
                 return wallboard.read(cx).focus.clone().focus(window, cx);
             }
             let nearest = window.focus_lost_restore_target(cx);
-            let nearest = nearest.filter(|it| *it != this.focus);
+            // Those two are around everything, so they say nothing about where it was.
+            let nearest = nearest.filter(|it| *it != this.focus && *it != this.view_focus);
             // Enter does something on the days.
             let days = this.calendar(cx).map(|it| it.read(cx));
             let days = days.filter(|it| !it.is_covered());
@@ -620,6 +623,7 @@ impl Shell {
             list_focus,
             account_focus: cx.focus_handle(),
             toggle_focus: cx.focus_handle(),
+            view_focus: cx.focus_handle(),
             cursor: None,
             is_sidebar_hidden,
             before_panel: None,
@@ -1334,10 +1338,14 @@ impl Shell {
         if self.panel.read(cx).item().is_none() {
             self.before_panel = window.focused(cx);
         }
+        let insights = self.insights.read(cx).focus.clone();
+        let from_insights = insights.contains_focused(window, cx);
+        self.insights.update(cx, |it, _| it.forget_row());
         self.under_insights = None;
         self.panel.update(cx, |panel, cx| panel.open(item, cx));
         self.follow_plan(cx);
-        if self.panel_covers(window, cx) {
+        // What had the keyboard in the insights is gone.
+        if from_insights || self.panel_covers(window, cx) {
             self.panel.read(cx).focus.clone().focus(window, cx);
         }
     }
@@ -1388,12 +1396,15 @@ impl Shell {
         if let Some(plan) = self.screens.plan() {
             return plan.read(cx).focus_now(cx).focus(window, cx);
         }
+        let from_insights = self.insights.read(cx).opened_one();
         let focus = match (self.work_table(cx), self.calendar(cx)) {
             (Some(table), _) => table.focus_handle(cx),
             (_, Some(calendar)) => calendar.focus_handle(cx),
-            // They are in the place of the board again.
-            _ if self.shows_insights(window, cx) && self.widest_panel(window, cx).is_none() => {
-                self.insights.read(cx).focus.clone()
+            // They are in the place of the board again, or someone opened it from there.
+            _ if self.shows_insights(window, cx)
+                && (from_insights || self.widest_panel(window, cx).is_none()) =>
+            {
+                self.insights.read(cx).back_to_row()
             }
             _ if let Some(list) = self.screens.notifications() => list.focus_handle(cx),
             _ if self.screens.is_board() => self.board_area.read(cx).focus.clone(),
@@ -1436,25 +1447,19 @@ impl Shell {
         };
         let had_keyboard = gone.contains_focused(window, cx);
         (self.wants_insights, self.asked_for_insights) = (on, on);
+        self.set(INSIGHTS, &on.to_string(), cx);
         // Closed and not only hidden, or a pasted file would go to something nobody sees.
-        let under = match on {
-            true => self.panel.read(cx).item(),
-            false => self.under_insights.take(),
-        };
-        match under {
-            Some(_) if on => self.panel.update(cx, |panel, cx| panel.close(cx)),
-            Some(item) if self.item(item).is_some() => {
-                let item = self.id_now(item);
-                self.panel.update(cx, |panel, cx| panel.open(item, cx));
-            }
-            _ => {}
+        if on {
+            self.under_insights = self.panel.update(cx, |panel, cx| panel.put_away(cx));
+        } else if let Some(kept) = self.under_insights.take() {
+            let panel = self.panel.clone();
+            let id_now = |item| self.item(item).map(|_| self.id_now(item));
+            panel.update(cx, |panel, cx| panel.take_back(kept, id_now, cx));
         }
-        self.under_insights = under.filter(|_| on);
         // It can be back in the place of the board.
         if self.panel_covers(window, cx) {
             return self.panel.read(cx).focus.clone().focus(window, cx);
         }
-        self.set(INSIGHTS, &on.to_string(), cx);
         // In the place of the board, its button is gone too.
         if on && self.widest_panel(window, cx).is_none() {
             self.insights.read(cx).focus.clone().focus(window, cx);
@@ -2416,7 +2421,13 @@ impl Shell {
         let view = view.or_else(|| board.map(|_| self.board_area.clone().into()));
         match view {
             Some(view) => area
-                .child(div().flex_1().min_h_0().child(view))
+                .child(
+                    div()
+                        .track_focus(&self.view_focus)
+                        .flex_1()
+                        .min_h_0()
+                        .child(view),
+                )
                 .children(self.several_bar(cx)),
             None => {
                 let (title, text) = self.nothing_open();

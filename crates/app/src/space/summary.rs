@@ -15,6 +15,7 @@ use gpui_kit::{
     AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, HighlightStyle, IntoElement,
     Pixels, Render, Role, ScrollHandle, SharedString, Stateful, StyledText, Subscription,
     WeakEntity, Window,
+    assets::IconName,
     base::{ElementExt, TestSupportExt},
     component::{
         ActiveTheme, Sizable,
@@ -1053,7 +1054,9 @@ impl Summary {
             Ok(_) => {
                 let text = "Once there is work here, you see how it is going.";
                 let (status, empty) = empty("No work items yet", text);
-                let create = Button::new("create-here").primary().label("Create");
+                let create = Button::new("create-here")
+                    .icon(IconName::Plus)
+                    .label("Create");
                 let create = create.on_click(cx.listener(|this, _, window, cx| {
                     let space = Some(this.space.clone());
                     this.tell(window, cx, |shell, window, cx| {

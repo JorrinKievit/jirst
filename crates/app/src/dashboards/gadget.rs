@@ -452,6 +452,11 @@ impl GadgetFrame {
         }
     }
 
+    /// The next time it is drawn, also if it is as high as now.
+    pub fn measure_again(&self) {
+        self.needs.set(px(0.));
+    }
+
     /// How high it wants to be, once its content is there.
     pub fn wanted(&self) -> Option<Pixels> {
         let has_all = self.content.is_some() && !self.is_folded;

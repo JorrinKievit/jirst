@@ -168,11 +168,15 @@ pub(super) fn missing(reader: &Reader, of: &Whole) -> Missing {
         Whole::Epic(_) => Logged::Child,
         Whole::Version(_) => Logged::FixVersions,
     };
-    let mut missing = reader.missing(field);
-    if let Whole::Epic(epic) = of
-        && reader.about.past.created(*epic).is_none()
-    {
-        missing.history += 1;
+    let mut missing = reader.missing(field.clone());
+    if let Whole::Epic(epic) = of {
+        let past = reader.about.past;
+        missing.history += match past.created(*epic) {
+            None => 1,
+            Some(_) if reader.about.items.contains(epic) => 0,
+            // It isn't on the board.
+            Some(_) => past.incomplete_among(&[*epic], &[field]),
+        };
     }
     missing
 }
@@ -378,11 +382,15 @@ mod tests {
         // The epic is here, and its history isn't yet.
         let mut epic = items.clone();
         epic[0].0 = "1@11-01T09 3@12-20T09";
-        let late = Made::with(&epic, &[1]);
+        let mut late = Made::with(&epic, &[1]);
         let report = whole(&late.about(), &Whole::Epic(1), &points());
         assert_eq!((report.missing.history, report.done.len()), (1, 3));
         assert_eq!(days(&report)[0], "12-01 0 0 1 1");
-        // The epic isn't on the board, so its history isn't here.
+        // The same for one outside the board.
+        late.items.remove(0);
+        let report = whole(&late.about(), &Whole::Epic(1), &points());
+        assert_eq!(report.missing.history, 1);
+        // The epic isn't in the local copy.
         made.items.remove(0);
         made.past = crate::log::Past::load(&made.store, &made.index, &made.items).unwrap();
         let report = whole(&made.about(), &Whole::Epic(1), &points());

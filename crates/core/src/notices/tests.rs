@@ -949,9 +949,11 @@ fn reading_and_the_desktop() {
     assert_eq!(s.store().unread().unwrap(), (1, 2));
     s.store().mark_read(&[MINE], None).unwrap();
     assert_eq!(s.store().unread().unwrap(), (1, 1));
-    let mut marked = s.store().mark_all_read(true).unwrap();
+    let none = s.store().mark_all_read(false, &ids(&["5"])).unwrap();
+    assert!(none.is_empty(), "{none:?}");
+    let mut marked = s.store().mark_all_read(true, &[]).unwrap();
     assert_eq!(s.store().unread().unwrap(), (0, 1));
-    marked.extend(s.store().mark_all_read(false).unwrap());
+    marked.extend(s.store().mark_all_read(false, &[]).unwrap());
     assert_eq!(marked.len(), 2);
     assert_eq!(s.store().unread().unwrap(), (0, 0));
     // Only what was unread before comes back.

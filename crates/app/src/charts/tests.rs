@@ -1022,3 +1022,10 @@ fn bubbles_with_the_keyboard(cx: &mut TestAppContext) {
         "AB-1000-4. Days open: 1,000, Comments: 9, People: 4"
     );
 }
+
+#[test]
+fn a_number_is_not_under_a_line() {
+    assert_eq!(bars::above(100., &[104.]), 96.);
+    assert_eq!(bars::above(100., &[95.]), 87.);
+    assert_eq!(bars::above(100., &[120., 60.]), 100.);
+}

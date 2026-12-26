@@ -344,9 +344,27 @@ fn comes_in_while_open(cx: &mut TestAppContext) {
     );
     assert_eq!(rows(&mut app), before);
     assert!(has_label(&mut app, "2 new"));
-    app.click("show-new");
+    // What nobody has seen yet stays unread.
+    app.click("mark-all");
+    assert_eq!(unread(&mut app).0, 2);
+    let is_there =
+        |app: &mut TestApp| app.window(|window, _| window.find("show-new").focused() == Some(true));
+    for _ in 0..30 {
+        if is_there(&mut app) {
+            break;
+        }
+        press(&mut app, "tab");
+    }
+    assert!(is_there(&mut app));
+    press(&mut app, "enter");
     assert!(rows(&mut app)[0].contains("AB-5"));
     assert!(!is_on_screen(&mut app, "show-new"));
+    // The keyboard is on the first one.
+    let first = ["AB-51", "AB-52"].map(|key| rows(&mut app)[0].contains(key));
+    press(&mut app, "enter");
+    let open = panel_item(&mut app);
+    assert!(open == Some(if first[0] { 51 } else { 52 }), "{open:?}");
+    press(&mut app, "escape");
 
     // From the middle of one tab to an empty one: nothing waits there.
     app.click("mark-all");

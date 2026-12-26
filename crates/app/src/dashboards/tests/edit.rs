@@ -844,6 +844,24 @@ fn what_jira_lets_you_do(cx: &mut TestAppContext) {
     assert!(has_text(&mut app, "Jira doesn't let you share dashboards"));
 }
 
+/// The list of gadgets makes the columns narrower, and the names of a pie go below it.
+#[gpui_kit::test]
+fn heights_beside_the_list_are_not_kept(cx: &mut TestAppContext) {
+    let setup = Setup {
+        field: Some("labels".into()),
+        ..from("project = AB")
+    };
+    let pie = gadget(11, "pie-chart-gadget", (0, 0), Some(setup));
+    let (mut app, _) = mine(cx, vec![pie]);
+    resize(&mut app, 1400., 900.);
+    let look = |app: &mut TestApp| store(app, |it| it.setting("app.dashboard_look.2").unwrap());
+    let before = look(&mut app);
+    assert!(before.is_some());
+    edit(&mut app);
+    assert!(is_on_screen(&mut app, "close-gadget-list"));
+    assert_eq!(look(&mut app), before);
+}
+
 #[gpui_kit::test]
 fn a_spacer_shows_while_editing(cx: &mut TestAppContext) {
     let (mut app, fake) = mine(cx, vec![gadget(11, "spacer-gadget", (0, 0), None)]);

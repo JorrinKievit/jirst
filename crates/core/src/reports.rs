@@ -361,12 +361,14 @@ impl Missing {
         Missing::among(&about.lookup(), about.items, needs)
     }
 
-    /// The same for a report without a board. `Past` has to be of these work items.
+    /// The same for a report without a board. `Past` can be of more work items than these.
     pub fn among(about: &Lookup, items: &[u64], needs: &[Logged]) -> Missing {
-        let items = items.iter();
         Missing {
-            history: about.past.incomplete(needs),
-            not_copied: items.filter(|id| about.index.item(**id).is_none()).count(),
+            history: about.past.incomplete_among(items, needs),
+            not_copied: items
+                .iter()
+                .filter(|id| about.index.item(**id).is_none())
+                .count(),
         }
     }
 }

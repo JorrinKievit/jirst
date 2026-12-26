@@ -404,7 +404,7 @@ impl Render for Dashboards {
                 .on_click(move |_, _, cx| cx.open_url(&url))
         });
         let create = Button::new("create-dashboard")
-            .primary()
+            .icon(IconName::Plus)
             .label("Create dashboard")
             .disabled(is_offline)
             .when(is_offline, |it| it.tooltip(OFFLINE))

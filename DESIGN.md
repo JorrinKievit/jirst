@@ -150,19 +150,19 @@ Only behind the rows and cells of a list. `text`, `text_muted` and `accent_text`
 | Role | Light | Dark | Job |
 |---|---|---|---|
 | `day_off` | 0.955 0.005 215 | 0.23 0.009 215 | Behind days nobody works, in a chart on `raised` in the calendar, and days of another month in the calendar of a dashboard |
-| `chart_1` | 0.5 0.15 255 | 0.62 0.16 255 | The first series, or the only one |
+| `chart_1` | 0.53 0.15 255 | 0.62 0.16 255 | The first series, or the only one. Also the work that is left. `done`, `chart_7` and this one can be told apart without colour: at least 1.4:1, and a test measures that |
 | `chart_2` | 0.53 0.13 50 | 0.62 0.15 50 | The second |
 | `chart_3` | 0.63 0.105 185 | 0.8 0.13 185 | The third |
 | `chart_4` | 0.5 0.18 300 | 0.62 0.17 300 | The fourth |
 | `chart_5` | 0.62 0.16 148 | 0.8 0.16 148 | The fifth |
 | `chart_6` | 0.5 0.17 355 | 0.62 0.18 355 | The sixth |
-| `chart_7` | 0.64 0.13 90 | 0.82 0.15 90 | The seventh. Also the scope of a sprint, epic or version |
+| `chart_7` | 0.64 0.13 90 | 0.72 0.14 90 | The seventh. Also the scope of a sprint, epic or version. |
 | `chart_8` | 0.5 0.18 25 | 0.62 0.18 25 | The eighth |
 
 Always in this order, and never a ninth: put the rest together as "Other". Dark and light take turns, so neighbours also differ for people who can't tell red from green, and a test measures that. At least 3:1 on `raised`.
 
-A chart names a colour with `ChartColour`. What has a meaning keeps it: `Done` is `done`, `Remaining` is `in_progress`, `Scope` is `chart_7`
-and `Quiet`, for a guideline, a commitment or a forecast, is `line_input`.
+A chart names a colour with `ChartColour`. What has a meaning keeps it: `Done` is `done`, `Remaining` is `chart_1`, `Scope` is `chart_7`
+and `Quiet`, for a guideline, a commitment or a forecast, is `line_input`. A pie of statuses keeps the order above, because `done` is too much like some of those colours to lie next to them.
 An area is filled with `chart_wash` and has its own colour as edge. A band behind dots has `band_wash`, because the dots matter more. Behind bars it has an edge in its own colour at both ends. The room between two lines that are compared has it too, in the colour of the upper one.
 `heat_wash` is `chart_1` behind text in four steps, for a value that is used more. Text on the strongest one still has 4.5:1.
 

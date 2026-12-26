@@ -9,7 +9,7 @@ pub(crate) mod tests;
 use std::{collections::HashMap, fmt, panic::resume_unwind, sync::Arc};
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 use serde_json::json;
 
 use crate::{
@@ -526,12 +526,23 @@ impl Store {
         Ok(Some(history))
     }
 
-    /// Of every work item, also the new ones.
-    fn log_states(&self) -> Result<HashMap<u64, State>, StoreError> {
-        let sql = "SELECT id, work_item.updated, log_state.updated, log_state.fields
-                   FROM work_item LEFT JOIN log_state ON item = id";
+    /// Of these work items, also new ones. It can give more than those.
+    fn log_states(&self, items: &[u64]) -> Result<HashMap<u64, State>, StoreError> {
+        // Few are looked up one by one. For many, an index has it all together.
+        let few = (items.len() < 1000).then(|| json!(items).to_string());
+        let sql = match few {
+            Some(_) => {
+                "SELECT id, work_item.updated, log_state.updated, log_state.fields
+                 FROM work_item LEFT JOIN log_state ON item = id
+                 WHERE id IN (SELECT value FROM json_each(?1))"
+            }
+            None => {
+                "SELECT id, work_item.updated, log_state.updated, log_state.fields
+                 FROM work_item LEFT JOIN log_state ON item = id"
+            }
+        };
         let mut query = self.db.prepare_cached(sql)?;
-        let mut rows = query.query([])?;
+        let mut rows = query.query(params_from_iter(few))?;
         let mut all = HashMap::new();
         while let Some(row) = rows.next()? {
             let (id, updated) = dated((row.get(0)?, row.get(1)?))?;

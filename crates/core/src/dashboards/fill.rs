@@ -2,7 +2,9 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    panic::resume_unwind,
+    sync::{Arc, Mutex, PoisonError},
+    thread,
 };
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -55,6 +57,41 @@ pub struct Here<'a> {
     pub now: DateTime<Utc>,
     /// What Jira said about the queries that it refused, by the text of [`for_jira`].
     pub refused: &'a HashMap<String, String>,
+    pub shared: &'a Shared,
+}
+
+/// What several gadgets of a dashboard need. A history can be of more work items than someone asks
+/// for. Give each time it is filled its own, because it doesn't notice that something changed.
+#[derive(Default)]
+pub struct Shared(Mutex<HashMap<Vec<u64>, Loaded>>);
+
+/// Whoever needs it first loads it, and the others wait for that.
+type Loaded = Arc<Mutex<Option<Arc<Past>>>>;
+
+impl Shared {
+    pub(super) fn past(
+        &self,
+        store: &Store,
+        index: &Index,
+        items: &[u64],
+    ) -> Result<Arc<Past>, StoreError> {
+        // Gadgets with nearly all work are about nearly the same, so that is loaded once.
+        let mut key = match items.len() * 2 > index.iter().count() {
+            true => index.iter().map(|it| it.id).collect(),
+            false => items.to_vec(),
+        };
+        key.sort_unstable();
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = all.entry(key.clone()).or_default().clone();
+        drop(all);
+        let mut one = one.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(past) = &*one {
+            return Ok(past.clone());
+        }
+        let past = Arc::new(Past::load(store, index, &key)?);
+        *one = Some(past.clone());
+        Ok(past)
+    }
 }
 
 /// What a gadget shows, with what someone should know about it.
@@ -583,9 +620,10 @@ impl Filler<'_> {
     }
 
     /// The work items of the source with their history.
-    fn with_past(&mut self, needs: &[Logged]) -> Result<(Vec<u64>, Past), Stop> {
+    fn with_past(&mut self, needs: &[Logged]) -> Result<(Vec<u64>, Arc<Past>), Stop> {
         let ids = self.source()?.ids;
-        let past = Past::load(self.here.store, self.here.index, &ids)?;
+        let here = self.here;
+        let past = here.shared.past(here.store, here.index, &ids)?;
         self.content.missing.history = past.incomplete_among(&ids, needs);
         Ok((ids, past))
     }
@@ -810,10 +848,13 @@ impl Filler<'_> {
     fn bubbles(&mut self) -> Result<Filled, Stop> {
         let ids = self.source()?.ids;
         let index = self.here.index;
-        let mut talks: HashMap<u64, (usize, usize, usize)> = self.here.store.talks(&ids)?;
         let open = ids.iter().filter_map(|id| index.item(*id));
-        let open = open.filter(|item| item.get("resolution").is_none());
-        let each = open.filter_map(|item| {
+        let open: Vec<_> = open
+            .filter(|item| item.get("resolution").is_none())
+            .collect();
+        let ids: Vec<u64> = open.iter().map(|item| item.id).collect();
+        let mut talks = self.here.store.talks(&ids)?;
+        let each = open.into_iter().filter_map(|item| {
             let Some(Fact::Time(created)) = item.get("created") else {
                 return None;
             };
@@ -966,7 +1007,7 @@ impl Filler<'_> {
         let (settings, one) = self.sprint()?;
         let here = self.here;
         let items = self.items_of(&settings)?;
-        let past = Past::load(here.store, here.index, &items)?;
+        let past = here.shared.past(here.store, here.index, &items)?;
         let about = About {
             settings: &settings,
             items: &items,
@@ -1122,12 +1163,33 @@ struct Comment {
     body: Option<Value>,
 }
 
+/// Per work item how many comments it has, how many people wrote them, and its votes.
+type Talks = HashMap<u64, (usize, usize, usize)>;
+
 impl Store {
-    /// Per work item how many comments it has, how many people wrote them, and its votes.
-    fn talks(&self, items: &[u64]) -> Result<HashMap<u64, (usize, usize, usize)>, StoreError> {
+    fn talks(&self, items: &[u64]) -> Result<Talks, StoreError> {
+        // The text of 10,000 work items is a lot to decrypt for one thread.
+        let parts = items.chunks(items.len().div_ceil(4).max(500));
+        thread::scope(|scope| {
+            let parts = parts.map(|part| {
+                let store = self.again();
+                scope.spawn(move || store?.talks_of(part))
+            });
+            let parts: Vec<_> = parts.collect();
+            let mut all = Talks::new();
+            for part in parts {
+                all.extend(part.join().unwrap_or_else(|it| resume_unwind(it))?);
+            }
+            Ok(all)
+        })
+    }
+
+    fn talks_of(&self, items: &[u64]) -> Result<Talks, StoreError> {
         let sql = "SELECT id, json_array_length(fields, '$.comment.comments'),
-                (SELECT count(DISTINCT json_extract(value, '$.author.accountId'))
-                    FROM json_each(fields, '$.comment.comments')),
+                -- Most have none, and this reads all of its text once more.
+                CASE WHEN json_array_length(fields, '$.comment.comments') > 0 THEN
+                    (SELECT count(DISTINCT json_extract(value, '$.author.accountId'))
+                        FROM json_each(fields, '$.comment.comments')) END,
                 json_extract(fields, '$.votes.votes')
             FROM work_item WHERE id IN (SELECT value FROM json_each(?1))";
         let mut query = self.db.prepare_cached(sql)?;
