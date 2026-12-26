@@ -59,8 +59,9 @@ GPUI and the other dependencies were compiled without optimisation, also for the
 | 18 board tests, processor time | 119 s | 25 s |
 | All 1,281 tests of the app, processor time | over 104 min | 26 min |
 | Building again after an edit | 21 s | 20 s |
+| The full check (clippy and all 2,386 tests), by the clock, nothing else running | 9.7 min | 4.6 min |
 
-The price is a longer first build of the dependencies, once per change of them, and `check.sh` does that for all worktrees. Threads were waiting for tests from the first day on, and the answer then was to run fewer. Nobody measured where the tests spent their time.
+The price is a longer first build of the dependencies, once per change of them, and `check.sh` does that for all worktrees. On Windows it takes about 20 minutes, once in each of the three build folders. Folder 1 has had it. Threads were waiting for tests from the first day on, and the answer then was to run fewer. Nobody measured where the tests spent their time.
 
 ## What was found, and when
 
@@ -76,6 +77,14 @@ Reviewers kept finding the same kinds, sorted in `jirst-checks`. Of 201 first re
 | 6, everything merged | 43 min | nothing |
 
 Plans were good when they had measured Jira first. Nearly every block changed the private signatures in them, and guesses about the API for goals were wrong.
+
+## Tried on old blocks
+
+Fresh agents got only the skills and a task from the past, on a copy of the repo with its own origin.
+
+- Building B228: from the first message to `main` in 39 minutes, most of it test runs with the old build settings. It built the same feature.
+- Reviewing B220 as it was first offered: 7 of the 8 findings of the first reviewer, and three new ones, in 2 minutes. The two rounds over the scripts of B229 itself found seven serious mistakes.
+- Orchestrating a wake with one block done, one stopped and one waiting for its base: every decision was right.
 
 ## Is it faster now?
 
