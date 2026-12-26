@@ -89,6 +89,7 @@ pub use moves::Step;
 use selection::Selection;
 pub use sprints::{Offered, SprintAct, State, To, load_text};
 pub use standup::standup_label;
+pub(crate) use view_settings::GROUPS;
 
 /// Changes come in bursts, and a large board takes a while to work out.
 const REST: Duration = Duration::from_millis(100);
@@ -458,6 +459,7 @@ pub struct BoardArea {
     panel: Option<view_settings::Panel>,
     /// The focus of the button that opens it.
     opens_panel: FocusHandle,
+    opens_groups: FocusHandle,
     /// While "Filter" is open. Only one of the two panels is.
     filter_panel: Option<(Entity<FilterPanel>, Subscription)>,
     /// How much of the bottom something else lies over. "Filter" and "View settings" keep that free.
@@ -622,6 +624,7 @@ impl BoardArea {
             menu: None,
             panel: None,
             opens_panel: cx.focus_handle(),
+            opens_groups: cx.focus_handle(),
             filter_panel: None,
             covered: px(0.),
             opens_filters,

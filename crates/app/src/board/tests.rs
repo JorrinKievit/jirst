@@ -1735,6 +1735,103 @@ fn thousands_of_cards_in_lanes(cx: &mut TestAppContext) {
     assert!(lanes(&mut app).len() > 10);
 }
 
+/// "Group" above the board and "Group by" in "View settings" are one choice.
+#[gpui_kit::test]
+fn group_above_the_board(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    assert!(!is_on_screen(&mut app, "no-group"));
+    app.click("group");
+    click_in_menu(&mut app, "Assignee");
+    assert_eq!(view(&mut app).swimlanes, Swimlanes::Assignee);
+    assert_eq!(lanes(&mut app).len(), 3);
+    assert_eq!(
+        face::find(&mut app, "group").label(),
+        Some("Group: Assignee")
+    );
+    assert!(!is_on_screen(&mut app, "settings-panel"));
+    app.click("view-settings");
+    let of_panel = |app: &mut TestApp| face::find(app, "group-by").label().map(String::from);
+    assert_eq!(of_panel(&mut app).as_deref(), Some("Group by: Assignee"));
+    app.click("group-by");
+    click_in_menu(&mut app, "Epic");
+    assert_eq!(face::find(&mut app, "group").label(), Some("Group: Epic"));
+    app.click("no-group");
+    assert_eq!(view(&mut app).swimlanes, Swimlanes::None);
+    assert_eq!(of_panel(&mut app).as_deref(), Some("Group by: None"));
+    assert_eq!(face::find(&mut app, "group").label(), Some("Group"));
+    assert!(!is_on_screen(&mut app, "no-group"));
+
+    // The button that stops it goes away, so the keyboard goes to the one beside it.
+    app.click("close-settings");
+    app.click("group");
+    click_in_menu(&mut app, "Priority");
+    app.click("search-board");
+    for _ in 0..12 {
+        if face::find(&mut app, "no-group").focused() != Some(true) {
+            press(&mut app, "tab");
+        }
+    }
+    press(&mut app, "enter");
+    assert_eq!(view(&mut app).swimlanes, Swimlanes::None);
+    assert_eq!(face::find(&mut app, "group").focused(), Some(true));
+}
+
+/// Without a query there are no lanes, so someone has to make one first.
+#[gpui_kit::test]
+fn group_by_queries_opens_them(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    app.click("group");
+    click_in_menu(&mut app, "Queries");
+    assert!(is_on_screen(&mut app, "settings-panel"));
+    assert_eq!(view(&mut app).queries.len(), 1);
+    assert!(has_label(&mut app, "JQL of swimlane 1"));
+    // With one, the panel isn't needed.
+    app.click("close-settings");
+    app.click("no-group");
+    app.click("group");
+    click_in_menu(&mut app, "Queries");
+    assert!(!is_on_screen(&mut app, "settings-panel"));
+    assert_eq!(view(&mut app).queries.len(), 1);
+
+    // They also come into view in a panel that is open and scrolled down.
+    app.click("no-group");
+    change_view(&mut app, |view| view.queries.clear());
+    app.click("view-settings");
+    let down = gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-300.)));
+    app.window(|window, cx| window.scroll("settings-panel", down, cx));
+    app.settle();
+    app.click("group");
+    click_in_menu(&mut app, "Queries");
+    app.window(|window, _| {
+        let first = window.find("group-by").bounds();
+        let top = window.find("settings-panel").bounds().top();
+        assert!(first.top() >= top, "{first:?} {top:?}");
+    });
+}
+
+#[gpui_kit::test]
+fn group_from_the_palette(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), people_items());
+    let run = |app: &mut TestApp, name: &str| {
+        press(app, "secondary-k");
+        type_text(app, name);
+        press(app, "enter");
+    };
+    run(&mut app, "swimlanes by epic");
+    assert_eq!(view(&mut app).swimlanes, Swimlanes::Epic);
+    run(&mut app, "swimlane");
+    assert_eq!(view(&mut app).swimlanes, Swimlanes::Assignee);
+    run(&mut app, "stop grouping");
+    assert_eq!(view(&mut app).swimlanes, Swimlanes::None);
+    // From the keyboard, someone can type the query at once.
+    run(&mut app, "group by queries");
+    assert_eq!(view(&mut app).swimlanes, Swimlanes::Queries);
+    app.window(|window, _| {
+        let name = window.find_by_label("Name of swimlane 1");
+        assert_eq!(name.focused(), Some(true));
+    });
+}
+
 #[gpui_kit::test]
 fn lane_query_with_a_mistake(cx: &mut TestAppContext) {
     let mut app = start(cx, settings("10"), people_items());
@@ -2172,7 +2269,7 @@ fn long_lane_title_fits(cx: &mut TestAppContext) {
 fn filter_bar_in_little_room(cx: &mut TestAppContext) {
     let items = vec![item(1, TO_DO, json!({"labels": ["ferry"]}))];
     let mut app = start(cx, settings("10"), items);
-    let mut heights = |width: f32| {
+    let heights = |app: &mut TestApp, width: f32| {
         app.cx
             .simulate_window_resize(app.handle, size(px(width), px(700.)));
         app.settle();
@@ -2182,9 +2279,25 @@ fn filter_bar_in_little_room(cx: &mut TestAppContext) {
             f32::from(window.find("filters").bounds().size.height)
         })
     };
-    assert!(heights(1600.) < 48.);
-    assert!(heights(860.) < 120.);
-    assert!(heights(720.) < 160.);
+    assert!(heights(&mut app, 1280.) < 48.);
+    // The longest choice, with the buttons that stop it and collapse the lanes.
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Assignee);
+    assert!(heights(&mut app, 1600.) < 48.);
+    assert!(heights(&mut app, 720.) < 160.);
+    // Two lines of filters and one of buttons, with all that a kanban board can have.
+    let mut full = settings("10");
+    let names = ["Only my work items", "Recently updated"];
+    let filters = (1..)
+        .zip(names)
+        .map(|(id, name)| custom_filter(id, name, "status = x"));
+    full.custom_filters = filters.collect();
+    store(&mut app, |store| store.save_board(&full, &[]).unwrap());
+    news(&mut app, SyncEvent::BoardChanged { id: "10".into() });
+    area(&mut app).update(app.cx, |area, _| area.releases = Some("1".into()));
+    // The letters in a test are wider than those of the app, where 860 and "Assignee" fit too.
+    change_view(&mut app, |view| view.swimlanes = Swimlanes::Epic);
+    assert!(heights(&mut app, 870.) < 120.);
+    assert!(is_on_screen(&mut app, "release"));
 }
 
 /// The panel takes a part of the board, and the card that opened it can lie there.

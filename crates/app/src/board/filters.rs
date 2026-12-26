@@ -44,6 +44,8 @@ use crate::{
 const PEOPLE: usize = 6;
 /// More custom filters than this are under "More filters".
 const BUTTONS: usize = 5;
+/// With less room than this, "View settings" is only its icon.
+const SMALL: f32 = 640.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
@@ -897,7 +899,13 @@ impl BoardArea {
         let clear = open.is_filtered() && !is_elsewhere;
         let clear = clear.then(|| self.button(Action::ClearFilters, cx).link());
         // Always takes its room, or the first filter would move the board down.
-        let clear = h_flex().w(px(96.)).h_8().justify_end().children(clear);
+        let clear = h_flex()
+            .flex_shrink_0()
+            .ml_auto()
+            .w(px(96.))
+            .h_8()
+            .justify_end()
+            .children(clear);
         let lanes = self.all_lanes_collapsed().filter(|_| !self.is_backlog);
         let lanes = lanes.map(|is_collapsed| {
             let (icon, label) = match is_collapsed {
@@ -914,6 +922,9 @@ impl BoardArea {
                 }))
         });
         let has_panel = self.panel.is_some();
+        // Before the first frame nobody knows.
+        let room = self.groups.room.get();
+        let is_small = room > px(0.) && room < px(SMALL);
         let has_filters = self.filter_panel.is_some();
         let panel = chosen(Button::new("show-filters"), has_filters, cx)
             .ghost()
@@ -928,7 +939,11 @@ impl BoardArea {
             .track_focus(&self.opens_panel)
             .toggled(has_panel)
             .icon(IconName::SlidersHorizontal)
-            .label("View settings")
+            .accessibility_label("View settings")
+            .map(|button| match is_small {
+                true => button.tooltip("View settings"),
+                false => button.label("View settings"),
+            })
             .on_click(cx.listener(|this, _, window, cx| this.toggle_panel(window, cx)));
         let has_insights = self.has_insights;
         let insights = self.can_have_insights().then(|| {
@@ -947,7 +962,7 @@ impl BoardArea {
         // Next to a panel or in a small window, the buttons get a line of their own.
         let filters = h_flex()
             .flex_grow(1.)
-            .flex_basis(px(420.))
+            .flex_basis(px(500.))
             .min_w_0()
             .flex_wrap()
             .gap_1()
@@ -957,7 +972,8 @@ impl BoardArea {
             .children(custom)
             .children(self.list_filter(Field::Custom, cx))
             // Last, because their names grow. The panel has them too.
-            .when(!has_filters, |bar| bar.child(self.more_filters.clone()));
+            .when(!has_filters, |bar| bar.child(self.more_filters.clone()))
+            .child(clear);
         let bar = h_flex()
             .id("filters")
             .flex_shrink_0()
@@ -972,9 +988,10 @@ impl BoardArea {
                     .id("board-buttons")
                     .ml_auto()
                     .flex_wrap()
+                    .justify_end()
                     .max_w_full()
                     .gap_1()
-                    .child(clear.flex_shrink_0())
+                    .children(self.group_button(cx))
                     .children(lanes)
                     .child(panel)
                     .children(self.release_button(cx))

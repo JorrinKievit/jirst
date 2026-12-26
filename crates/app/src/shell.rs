@@ -39,6 +39,7 @@ use jirst_core::{
     ask::Questions,
     avatars::address_of,
     backlog::SidePanel,
+    board::Swimlanes,
     model::{RefKind, Reference},
     plan::Opened,
     search::Part,
@@ -228,6 +229,8 @@ pub(crate) struct Places {
     pub is_full: Option<bool>,
     /// Whether a stand-up goes on. `None` when there can't be one here.
     pub has_standup: Option<bool>,
+    /// What the open board is grouped by. `None` when that can't be chosen here.
+    pub grouping: Option<Swimlanes>,
     /// Whether the insights are open. `None` when there are none about this screen.
     pub has_insights: Option<bool>,
     pub can_sync: bool,
@@ -1017,6 +1020,10 @@ impl Shell {
             is_full: self.can_be_full(cx).then_some(self.is_full),
             has_standup: match self.screens.is_board() {
                 true => cx.read_entity(&self.board_area, |area, _| area.has_standup()),
+                false => None,
+            },
+            grouping: match self.screens.is_board() {
+                true => self.board_area.read(cx).grouping(),
                 false => None,
             },
             has_insights: self

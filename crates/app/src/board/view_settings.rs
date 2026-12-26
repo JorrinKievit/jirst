@@ -13,7 +13,7 @@ use gpui_kit::{
         checkbox::Checkbox,
         h_flex,
         input::{Input, InputEvent, InputState},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         scroll::ScrollableElement,
         v_flex,
     },
@@ -36,11 +36,11 @@ use crate::{
     jql_editor::{JqlEditor, JqlEvent, Knows, help},
     settings::group,
     theme::ActiveRoles,
-    ui::{colour_button, colour_square, section},
+    ui::{chosen, colour_button, colour_square, section},
 };
 
 const GROUP_BY: &str = "group-by";
-const GROUPS: &[(&str, Swimlanes)] = &[
+pub const GROUPS: &[(&str, Swimlanes)] = &[
     ("None", Swimlanes::None),
     ("Assignee", Swimlanes::Assignee),
     ("Epic", Swimlanes::Epic),
@@ -163,6 +163,23 @@ fn set_jql(view: &mut BoardView, list: Queries, at: usize, jql: String) {
             *lane = new;
         }
     }
+}
+
+/// The choices, with a check at the one that is on now.
+fn choices<T: Copy + PartialEq + 'static>(
+    menu: PopupMenu,
+    area: &WeakEntity<BoardArea>,
+    now: T,
+    all: &'static [(&'static str, T)],
+    choose: fn(&mut BoardArea, T, &mut Window, &mut Context<BoardArea>),
+) -> PopupMenu {
+    all.iter().fold(menu, |menu, (text, value)| {
+        let (area, value) = (area.clone(), *value);
+        let item = PopupMenuItem::new(*text).checked(value == now);
+        menu.item(item.on_click(move |_, window, cx| {
+            let _ = area.update(cx, |area, cx| choose(area, value, window, cx));
+        }))
+    })
 }
 
 fn swap_or_remove<T>(list: &mut Vec<T>, at: usize, to: Option<usize>) {
@@ -383,13 +400,26 @@ impl BoardArea {
         self.change_view(change, cx);
     }
 
-    fn group_by(&mut self, by: Swimlanes, window: &mut Window, cx: &mut Context<Self>) {
+    /// What the cards are grouped by. `None` when there is nothing to choose for yet.
+    pub(crate) fn grouping(&self) -> Option<Swimlanes> {
+        self.options()?;
+        Some(self.open.as_ref()?.view.swimlanes)
+    }
+
+    pub(crate) fn group_by(&mut self, by: Swimlanes, window: &mut Window, cx: &mut Context<Self>) {
         self.change_view(|view| view.swimlanes = by, cx);
-        let has_queries = self
-            .open
-            .as_ref()
-            .is_some_and(|it| !it.view.queries.is_empty());
-        if by == Swimlanes::Queries && !has_queries {
+        let Some(open) = &self.open else { return };
+        let queries = &open.view.queries;
+        if by != Swimlanes::Queries || queries.iter().any(|it| !it.jql.is_empty()) {
+            return;
+        }
+        let is_first = queries.is_empty();
+        // Without a query there are no lanes, and only the panel can make one.
+        let opens = self.panel.is_none();
+        if opens {
+            self.toggle_panel(window, cx);
+        }
+        if is_first {
             // Jira starts with `priority = Blocker`, which most sites don't have.
             let highest = self
                 .names
@@ -405,6 +435,52 @@ impl BoardArea {
             };
             self.add_query(Queries::Lanes, expedite, window, cx);
         }
+        if let Some(panel) = &self.panel {
+            // The queries are at the top, and someone can have scrolled down.
+            panel.scroll.set_offset(point(px(0.), px(0.)));
+            let name = panel.lanes.first().and_then(|row| row.name.as_ref());
+            if let Some(name) = name.filter(|_| opens && window.last_input_was_keyboard()) {
+                name.focus_handle(cx).focus(window, cx);
+            }
+        }
+    }
+
+    /// The same choice as "Group by" in the panel, for above the board.
+    pub(super) fn group_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let now = self.grouping().filter(|_| !self.is_backlog)?;
+        let is_on = now != Swimlanes::None;
+        let text = GROUPS.iter().find(|(_, by)| *by == now);
+        let label = match text.filter(|_| is_on) {
+            Some((text, _)) => format!("Group: {text}"),
+            None => "Group".into(),
+        };
+        let area = cx.weak_entity();
+        let button = chosen(Button::new("group"), is_on, cx)
+            .ghost()
+            .track_focus(&self.opens_groups)
+            .icon(IconName::ListTree)
+            .label(label)
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                choices(menu, &area, now, GROUPS, BoardArea::group_by)
+            });
+        let clear = is_on.then(|| {
+            Button::new("no-group")
+                .ghost()
+                .small()
+                .icon(IconName::X)
+                .tooltip("Stop grouping")
+                .accessibility_label("Stop grouping")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.group_by(Swimlanes::None, window, cx);
+                    // This button is gone now.
+                    if window.last_input_was_keyboard() {
+                        this.opens_groups.focus(window, cx);
+                    }
+                }))
+        });
+        let both = h_flex().flex_shrink_0().child(button).children(clear);
+        Some(both.into_any_element())
     }
 
     /// A button that shows what is chosen, and opens the other choices.
@@ -429,15 +505,7 @@ impl BoardArea {
             .accessibility_label(format!("{label}: {text}"))
             .child(div().flex_1().child(text))
             .child(Icon::new(IconName::ChevronDown).xsmall())
-            .dropdown_menu(move |menu, _, _| {
-                all.iter().fold(menu, |menu, (text, value)| {
-                    let (area, value) = (area.clone(), *value);
-                    let item = PopupMenuItem::new(*text).checked(value == now);
-                    menu.item(item.on_click(move |_, window, cx| {
-                        let _ = area.update(cx, |area, cx| choose(area, value, window, cx));
-                    }))
-                })
-            });
+            .dropdown_menu(move |menu, _, _| choices(menu, &area, now, all, choose));
         let field = v_flex().gap_1().child(section(label, cx)).child(button);
         field.into_any_element()
     }

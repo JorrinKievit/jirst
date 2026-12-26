@@ -34,6 +34,7 @@ use gpui_kit::{
 use jirst_core::{
     adf,
     ask::Questions,
+    board::Swimlanes,
     facts::Index,
     model::{RefKind, WorkItem},
     search::{self, FoundIn, Part, Typed, around, fit},
@@ -44,7 +45,7 @@ use jirst_core::{
 use crate::{
     all_work::export::only,
     board::{
-        BoardArea, Offered, SprintAct, State, board_url,
+        BoardArea, GROUPS, Offered, SprintAct, State, board_url,
         card::{browse_url, shown_key, summary, work_type},
         full_screen_label, standup_label,
     },
@@ -183,6 +184,8 @@ enum Row {
     Filter(String),
     /// Something to do with a sprint of the open board.
     Sprint(SprintAct),
+    /// Another grouping of the open board.
+    Group(Swimlanes),
     /// The page of all sprints, or of the one with this id.
     Sprints(Option<u64>),
     /// Shows everything of this kind.
@@ -689,6 +692,29 @@ impl Palette {
         lines
     }
 
+    /// The choices of "Group" above the open board.
+    fn groupings(&self, text: &str) -> Vec<Line> {
+        let Some(now) = self.places.grouping else {
+            return Vec::new();
+        };
+        let all = GROUPS.iter().filter(|(_, by)| *by != now);
+        let lines = all.filter_map(|(name, by)| {
+            let label = match by {
+                Swimlanes::None => "Stop grouping".into(),
+                _ => format!("Group by {}", name.to_lowercase()),
+            };
+            // Also by what a group is called on a board.
+            let lanes = match by {
+                // Below the others, or Enter after "swimlane" would take them away.
+                Swimlanes::None => "No swimlanes".into(),
+                _ => format!("Swimlanes by {}", name.to_lowercase()),
+            };
+            let fit = fit_any(text, &[&label, &lanes])?;
+            Some(plain(Row::Group(*by), label, Some(IconName::ListTree), fit))
+        });
+        lines.collect()
+    }
+
     fn actions(&self, text: &str, max: usize, cx: &App) -> Vec<Line> {
         let mut lines = Vec::new();
         let has_shortcuts = self.places.has_shortcuts;
@@ -764,6 +790,7 @@ impl Palette {
             }
         }
         lines.extend(self.sprint_actions(text, cx));
+        lines.extend(self.groupings(text));
         for (label, screen) in &self.places.screens {
             if let Some(fit) = fit_any(text, &[label]) {
                 let icon = Some(IconName::ArrowRight);
@@ -1139,6 +1166,12 @@ impl Palette {
             Row::Sprint(act) => {
                 self.close_and(window, cx, |shell, window, cx| {
                     shell.act_on_sprint(act, window, cx);
+                });
+            }
+            Row::Group(by) => {
+                self.close_and(window, cx, |shell, window, cx| {
+                    let area = shell.board_area.clone();
+                    area.update(cx, |area, cx| area.group_by(by, window, cx));
                 });
             }
             Row::Sprints(id) => self.go(Page::Sprints(id), window, cx),

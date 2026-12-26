@@ -297,6 +297,9 @@ fn row_and_view_settings(cx: &mut TestAppContext) {
         scrum(),
         vec![item(1, DOING, fields), subtask(2, 1, TO_DO)],
     );
+    // Only a board has swimlanes.
+    assert!(is_on_screen(&mut app, "view-settings"));
+    assert!(!is_on_screen(&mut app, "group"));
     let says = |app: &mut TestApp| {
         app.window(|window, _| {
             let row = window.find(("row", 1usize));

@@ -46,7 +46,7 @@ fn begin(cx: &mut TestAppContext, items: Vec<WorkItem>) -> TestApp<'_> {
     app
 }
 
-fn find(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>) -> ElementSnapshot {
+pub(super) fn find(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>) -> ElementSnapshot {
     let id = id.into();
     app.window(|window, _| window.find(id))
 }
