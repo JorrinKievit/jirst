@@ -6,7 +6,10 @@ use std::rc::Rc;
 use gpui_kit::{
     Action, AnyElement, App, FontWeight, IntoElement, KeyBinding, KeyBindingContextPredicate,
     Keystroke, NoAction, Role, SharedString, Window, actions,
-    base::TestSupportExt,
+    base::{
+        TestSupportExt,
+        actions::{SelectLeft, SelectRight},
+    },
     component::{h_flex, kbd::Kbd, switch::Switch, v_flex},
     div,
     prelude::*,
@@ -751,6 +754,9 @@ pub fn init(cx: &mut App) {
         bindings.push(KeyBinding::new(key, StayInMenu, Some("PopupMenu")));
     }
     cx.on_action(|_: &StayInMenu, _| {});
+    // These open and close a submenu, and without one the menu passes them on.
+    cx.on_action(|_: &SelectLeft, _| {});
+    cx.on_action(|_: &SelectRight, _| {});
     // Only what is in view is drawn there, and Tab has to go on to what is below it.
     bindings.push(KeyBinding::new("tab", TabInBacklog, Some(BACKLOG)));
     bindings.push(KeyBinding::new("shift-tab", BackInBacklog, Some(BACKLOG)));

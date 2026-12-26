@@ -261,7 +261,9 @@ impl AllWork {
         }
         let from = match (self.search.filter(), self.is_theirs()) {
             (Some(id), true) => format!("{OURS}{id}"),
-            _ => self.columns_from(),
+            // It gets its own columns, also when it showed the defaults until now.
+            (Some(id), false) => id.into(),
+            (None, _) => MINE.into(),
         };
         let was = self.columns.all.insert(from.clone(), now.clone());
         if from.starts_with(OURS) {

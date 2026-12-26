@@ -762,6 +762,31 @@ fn columns_of_a_filter_and_mine_stay_apart(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn moving_a_column_gives_a_filter_its_own(cx: &mut TestAppContext) {
+    let mut app = start(cx, five());
+    let fake = Fake::default();
+    let answers = [None, Some("100".into())].map(|of| (of, mine(&["summary", "issuekey"])));
+    fake.columns.lock().unwrap().extend(answers);
+    fake.changing.lock().unwrap().push_back(Ok(None));
+    let fake = connect(&mut app, fake);
+    app.click("starred-filter-100");
+    frames(&mut app);
+    click_label(&mut app, "Key column");
+    click_label(&mut app, "Move to first");
+    frames(&mut app);
+    assert_eq!(columns(&mut app), ["Key", "Summary"]);
+    let expected = SiteChange::FilterColumns {
+        id: "100".into(),
+        columns: Some(vec!["issuekey".into(), "summary".into()]),
+    };
+    assert!(*fake.changes.lock().unwrap() == [expected]);
+    // The defaults are for every other search.
+    app.click("filter-All work items");
+    frames(&mut app);
+    assert_eq!(columns(&mut app), ["Summary", "Key"]);
+}
+
+#[gpui_kit::test]
 fn someone_elses_filter(cx: &mut TestAppContext) {
     let mut app = start(cx, five());
     let fake = connect(&mut app, Fake::default());
@@ -834,12 +859,17 @@ fn keys_stay_in_the_menu_of_a_column(cx: &mut TestAppContext) {
     let mut app = start(cx, five());
     search(&mut app, "ORDER BY issuekey ASC");
     click_cell(&mut app, 0, 9, Modifiers::default());
-    let before = current(&mut app);
-    assert!(before.is_some());
+    let cell = |app: &mut TestApp| {
+        let view = view(app);
+        let column = app.cx.read(|cx| view.read(cx).table.read(cx).column(cx));
+        (current(app), column)
+    };
+    let before = cell(&mut app);
+    assert!(before.0.is_some());
     app.click("column-status");
-    for key in ["pagedown", "end", "home", "pageup"] {
+    for key in ["pagedown", "end", "home", "pageup", "left", "right"] {
         press(&mut app, key);
-        assert_eq!(current(&mut app), before, "{key}");
+        assert_eq!(cell(&mut app), before, "{key}");
     }
 }
 
