@@ -425,7 +425,7 @@ impl One {
                 (!ids.is_empty()).then(|| ids.join(", "))
             });
         }
-        for (field, fact) in &facts.fields {
+        for (field, fact) in facts.fields() {
             let is_kept = field.starts_with("customfield_")
                 || [ORIGINAL, REMAINING, SPENT].contains(&&**field);
             if let Fact::Number(number) = fact

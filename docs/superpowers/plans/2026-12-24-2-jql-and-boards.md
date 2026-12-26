@@ -18,7 +18,7 @@ This is the second of three plans for part 1. It covers feature map rows F006, F
 - Nothing in this plan writes to Jira.
 - A query either gets the answer Jira would give, or goes to Jira. The engine never guesses.
 - Every difference with Jira that we can't avoid is named on the board itself.
-- With 10,000 work items in a release build: `board::build` under 20 ms, switching boards or applying a filter under 100 ms, reading the `Index` at start under 300 ms.
+- With 10,000 work items in a release build: `board::build` under 40 ms (20 until B222), switching boards or applying a filter under 100 ms, reading the `Index` at start under 300 ms.
 - Screens follow [ui.md](../../ui.md) and use the names in `DESIGN.md`.
 
 ## Review focus

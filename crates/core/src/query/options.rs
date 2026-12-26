@@ -100,7 +100,7 @@ pub fn options<'i>(
         match item.get(stored) {
             None => *counts.entry(None).or_default() += 1,
             Some(Fact::Items(all)) => {
-                for it in all {
+                for it in all.iter() {
                     let id = match kind {
                         Kind::Category => names.category_of(&it.id),
                         _ => Some(&*it.id),

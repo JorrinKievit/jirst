@@ -15,8 +15,8 @@ use chrono::{DateTime, Utc};
 use gpui_kit::{
     AnyElement, AnyView, AnyWindowHandle, App, ClickEvent, Context, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, NavigationDirection, Pixels,
-    Render, Role, ScrollStrategy, SharedString, Subscription, Task, WeakEntity, WeakFocusHandle,
-    Window,
+    Render, Role, ScrollStrategy, SharedString, StyleRefinement, Subscription, Task, WeakEntity,
+    WeakFocusHandle, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable, VirtualListScrollHandle, WindowExt,
@@ -398,6 +398,10 @@ pub struct Shell {
     pub(crate) wallboard: Option<Entity<Wallboard>>,
     /// What the status bar shows now, to redraw only when it changes.
     status_text: String,
+    /// Draws the sidebar, and keeps that until the shell changes.
+    sidebar: Entity<Sidebar>,
+    /// The filter that was open when the sidebar was drawn. "All work" knows that, not the shell.
+    sidebar_filter: Option<String>,
     scroll: VirtualListScrollHandle,
     /// Anywhere in the window. It has the keyboard when nothing else does, because otherwise no
     /// shortcut works.
@@ -598,6 +602,11 @@ impl Shell {
         let reports = cx.new(|_| Source::new(&session, &copy, board_area.clone()));
         let shell = cx.weak_entity();
         let shell_of_insights = shell.clone();
+        let whole = cx.entity();
+        let sidebar = cx.new(|cx| Sidebar {
+            shell: shell.clone(),
+            _following: cx.observe(&whole, |_, _, cx| cx.notify()),
+        });
         let panel = cx.new(|cx| {
             let (session, copy) = (session.clone(), copy.clone());
             Panel::new(
@@ -656,6 +665,8 @@ impl Shell {
             chosen_spaces: None,
             status: Status::Starting,
             status_text: Status::Starting.text(Utc::now()),
+            sidebar,
+            sidebar_filter: None,
             scroll: VirtualListScrollHandle::new(),
             focus,
             list_focus,
@@ -2620,6 +2631,20 @@ fn ids(store: &Store, setting: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+struct Sidebar {
+    shell: WeakEntity<Shell>,
+    _following: Subscription,
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = self
+            .shell
+            .update(cx, |shell, cx| shell.sidebar(cx).into_any_element());
+        div().size_full().children(list.ok())
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_place(window, cx);
@@ -2638,6 +2663,18 @@ impl Render for Shell {
             .size_range(px(180.)..px(480.))
             .fixed()
             .visible(self.shows_sidebar());
+        // It has a row for each board, and stays the same while someone scrolls or drags elsewhere.
+        let filter = self.screens.all_work();
+        let filter = filter.and_then(|it| it.read(cx).open_filter().map(String::from));
+        let list = match filter == self.sidebar_filter {
+            true => {
+                let list = self.sidebar.clone();
+                let list = list.cached(StyleRefinement::default().size_full());
+                list.into_any_element()
+            }
+            false => self.sidebar.clone().into_any_element(),
+        };
+        self.sidebar_filter = filter;
         let covers = self.panel_covers(window, cx);
         let has_insights = self.shows_insights(window, cx);
         self.board_area
@@ -2697,7 +2734,7 @@ impl Render for Shell {
                     }
                 });
             })
-            .child(sidebar.child(self.sidebar(cx)))
+            .child(sidebar.child(list))
             .child(resizable_panel().child(main))
             // One that is only hidden would come back at its narrowest.
             .when(is_beside, |panels| panels.child(panel));

@@ -601,7 +601,7 @@ pub(crate) fn entries_of(
 
 /// Does this for every one on four threads, and keeps the order. A big board has 100,000 entries,
 /// and one thread takes twice as long as someone should wait.
-fn side_by_side<T: Send, U: Send>(
+pub(crate) fn side_by_side<T: Send, U: Send>(
     all: Vec<T>,
     each: impl Fn(T) -> Result<U, StoreError> + Sync,
 ) -> Result<Vec<U>, StoreError> {

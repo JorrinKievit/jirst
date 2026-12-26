@@ -602,10 +602,7 @@ impl<'a> Look<'a> {
             if dates_go {
                 without.extend(dates.iter().flatten());
             }
-            let mut looks = item.clone();
-            let fields = item.fields.iter();
-            let fields = fields.filter(|(field, _)| !without.contains(&&**field));
-            looks.fields = fields.cloned().collect();
+            let looks = item.without(&without);
             if self.column(&looks, work, team).is_none() {
                 change.steps.extend(sprint);
                 if dates_go {

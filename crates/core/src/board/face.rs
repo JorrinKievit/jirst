@@ -82,7 +82,7 @@ pub fn fields_to_show(
     // Every id is there once, so its address says which one it is. A board has a lot of them.
     let mut seen: HashMap<*const u8, &Arc<str>> = HashMap::new();
     for item in items.filter_map(|id| index.item(id)) {
-        for (field, fact) in &item.fields {
+        for (field, fact) in item.fields() {
             let is_empty =
                 matches!(fact, Fact::Long(text) | Fact::Text(text) if text.trim().is_empty());
             if !is_empty {

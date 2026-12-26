@@ -34,6 +34,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
     sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 
 use chrono::{NaiveDate, Utc};
@@ -335,6 +336,11 @@ pub struct PlanScreen {
     /// What [`BoardArea::version`] was when it was read last.
     version: u64,
     is_stale: bool,
+    /// Runs for a while after the plan was read, when that took long. News from Jira waits for it.
+    resting: Option<Task<()>>,
+    /// What [`BoardArea::version`] was when Jira gave a new work item its id. The item is in the
+    /// next one, and has no row until then, so the plan doesn't rest before that.
+    arriving: Option<u64>,
     /// What sync was told, for a source that Jira has to answer.
     watched: Option<OpenBoard>,
     /// Sources that Jira didn't answer, and why.
@@ -445,6 +451,8 @@ impl PlanScreen {
             undo: Vec::new(),
             version: 0,
             is_stale: true,
+            resting: None,
+            arriving: None,
             watched: None,
             failed: Vec::new(),
             asked: HashSet::new(),
@@ -492,9 +500,9 @@ impl PlanScreen {
     fn ask_again(&mut self, cx: &mut Context<Self>) {
         self.failed.clear();
         self.asked.clear();
-        (self.watched, self.is_stale) = (None, true);
+        self.watched = None;
         self.area.update(cx, |area, cx| area.stop_watching(cx));
-        cx.notify();
+        self.news(cx);
     }
 
     /// Chooses the row of a work item on the timeline, and opens the rows that hide it.
@@ -764,6 +772,22 @@ impl PlanScreen {
         if let Some(started) = started {
             println!("plan: {} ms", started.elapsed().as_millis());
         }
+    }
+
+    /// Jira can answer hundreds of changes in a row, and each answer is news. This leaves most of
+    /// the time to the person who is working in the plan.
+    fn rest(&mut self, took: Duration, cx: &mut Context<Self>) {
+        if took < SLOW || self.arriving == Some(self.version) {
+            return;
+        }
+        self.arriving = None;
+        self.resting = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(took * 2).await;
+            let _ = this.update(cx, |this, cx| {
+                this.resting = None;
+                cx.notify();
+            });
+        }));
     }
 
     fn nothing(&mut self, why: String, cx: &mut Context<Self>) {
@@ -1235,12 +1259,14 @@ impl PlanScreen {
         if let Some(scheduling) = &mut self.scheduling {
             scheduling.is_real(was, id);
         }
-        self.is_stale = true;
-        cx.notify();
+        // The rows have the new id already, and only a read brings what is in it.
+        self.arriving = Some(self.area.read(cx).version());
+        self.news(cx);
     }
 
-    /// The plan can be another one now.
+    /// The plan can be another one now, by something that someone did here. That doesn't wait.
     pub fn news(&mut self, cx: &mut Context<Self>) {
+        self.resting = None;
         self.is_stale = true;
         cx.notify();
     }
@@ -2061,17 +2087,22 @@ impl PlanScreen {
 
 /// The least room for the rows and bars. With less than that, the card is in their place.
 const BESIDE: Pixels = px(500.);
+/// Reading a plan that takes longer than this is felt when it happens again and again.
+const SLOW: Duration = Duration::from_millis(50);
 const BY_RANK: &str = "Sort by rank to change the order";
 
 impl Render for PlanScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // News would move the cards under the pointer. It comes after the drop.
         let is_held = self.program.drag_is_held();
-        if !is_held && (self.is_stale || self.area.read(cx).version() != self.version) {
+        let can_read = !is_held && self.resting.is_none();
+        if can_read && (self.is_stale || self.area.read(cx).version() != self.version) {
             cx.defer_in(window, |this, _, cx| {
                 // Something else can have read it by now.
                 if this.is_stale || this.area.read(cx).version() != this.version {
+                    let started = cx.background_executor().now();
                     this.read(cx);
+                    this.rest(cx.background_executor().now() - started, cx);
                 }
             });
         }

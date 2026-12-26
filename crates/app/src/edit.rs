@@ -406,6 +406,9 @@ impl Shell {
         let changes = change.map(|change| (item, change));
         self.board_area
             .update(cx, |area, cx| area.show_all_changes(changes, keys, cx));
+        for plan in self.screens.plans() {
+            plan.update(cx, |plan, cx| plan.news(cx));
+        }
         // A sub-task moves, goes and comes back with its parent.
         let open = self.panel.read(cx).item();
         let shown = open.filter(|it| self.is_one_of(*it, &subtasks));

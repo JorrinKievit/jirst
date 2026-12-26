@@ -22,7 +22,7 @@ use crate::{
     duration::WorkTime,
     edits::{Edit, NOT_IN_JIRA, board_with_edits, is_deleted, is_hidden, is_new, with_edits},
     facts::{self, Fact, Facts},
-    log::{CLOSED_SPRINTS, mark_old},
+    log::{CLOSED_SPRINTS, mark_old, side_by_side},
     model::{RefKind, Reference, WorkItem},
     notices,
     query::{AnsweredBy, JqlWords, Results},
@@ -670,12 +670,23 @@ impl Store {
 
     /// Goes over the facts of all work items, without reading the work items themselves.
     pub(crate) fn each_facts(&self, mut f: impl FnMut(Facts)) -> Result<(), StoreError> {
+        const AT_ONCE: usize = 4_000;
         let mut query = self.db.prepare_cached("SELECT id, data FROM facts")?;
         let mut rows = query.query([])?;
-        while let Some(row) = rows.next()? {
-            f(read_facts(row)?);
+        loop {
+            // Parsing takes longest. Not all of it at once, because the texts take a lot of memory.
+            let mut texts: Vec<(u64, String)> = Vec::with_capacity(AT_ONCE);
+            while texts.len() < AT_ONCE
+                && let Some(row) = rows.next()?
+            {
+                texts.push((row.get::<_, i64>(0)? as u64, row.get(1)?));
+            }
+            if texts.is_empty() {
+                return Ok(());
+            }
+            let all = side_by_side(texts, |(id, text)| parse_facts(id, &text))?;
+            all.into_iter().for_each(&mut f);
         }
-        Ok(())
     }
 
     /// The newest work item in Jira for which `wanted` accepts the time it was created.
@@ -1345,17 +1356,14 @@ pub(crate) fn write_facts(change: &Transaction, item: &WorkItem) -> Result<bool,
         change.prepare_cached(sql)?.execute([item.id as i64])?;
         return Ok(false);
     }
-    let Facts {
-        id,
-        key,
-        fields,
-        links,
-    } = Facts::of(item);
-    let data = serde_json::to_string(&(key, fields, links)).map_err(|_| StoreError::Damaged)?;
+    let facts = Facts::of(item);
+    let fields: Vec<_> = facts.fields().collect();
+    let data = serde_json::to_string(&(&facts.key, fields, &facts.links));
+    let data = data.map_err(|_| StoreError::Damaged)?;
     let sql = "INSERT OR REPLACE INTO facts (id, data) VALUES (?1, ?2)";
     change
         .prepare_cached(sql)?
-        .execute(params![id as i64, data])?;
+        .execute(params![facts.id as i64, data])?;
     Ok(true)
 }
 
@@ -1607,13 +1615,12 @@ fn read_work_item(row: &Row) -> Result<WorkItem, StoreError> {
 
 fn read_facts(row: &Row) -> Result<Facts, StoreError> {
     let data = row.get_ref(1)?.as_str().map_err(|_| StoreError::Damaged)?;
+    parse_facts(row.get::<_, i64>(0)? as u64, data)
+}
+
+fn parse_facts(id: u64, data: &str) -> Result<Facts, StoreError> {
     let (key, fields, links) = serde_json::from_str(data).map_err(|_| StoreError::Damaged)?;
-    Ok(Facts {
-        id: row.get::<_, i64>(0)? as u64,
-        key,
-        fields,
-        links,
-    })
+    Ok(Facts::new(id, key, fields, links))
 }
 
 fn parse(json: &str) -> Result<Value, StoreError> {
@@ -1971,7 +1978,8 @@ mod tests {
             let text = crate::adf::from_markdown("Printer on fire");
             let item = with_fields(id, TEN, json!({"summary": "Help", "description": text}));
             let facts = Facts::of(&item);
-            let facts = serde_json::to_string(&(&facts.key, &facts.fields)).unwrap();
+            let facts =
+                serde_json::to_string(&(&facts.key, facts.fields().collect::<Vec<_>>())).unwrap();
             let fields = item.fields.to_string();
             let values = params![id as i64, item.key, item.updated.timestamp_millis(), fields];
             old.execute(

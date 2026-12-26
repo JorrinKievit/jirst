@@ -257,7 +257,7 @@ fn find_among(
             if found.len() >= max {
                 break;
             }
-            for (id, fit) in store.with_words(&words, columns)? {
+            for (id, fit) in store.with_words(&words, columns, &known)? {
                 // The index can be a moment behind.
                 if known.insert(id)
                     && let Some(facts) = index.item(id)
@@ -384,25 +384,44 @@ pub(crate) fn fold(text: &str) -> String {
             _ => letter,
         }
     };
-    text.chars()
-        .flat_map(char::to_lowercase)
-        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
-        .map(without_accents)
-        .collect::<String>()
-        .replace('ß', "ss")
-        // Only written like this at the end of a word.
-        .replace('ς', "σ")
+    let mut folded = String::with_capacity(text.len());
+    for letter in text.chars() {
+        // Most letters are, also in a text with accents, and the rest is ten times slower.
+        if letter.is_ascii() {
+            folded.push(letter.to_ascii_lowercase());
+            continue;
+        }
+        let small = letter.to_lowercase();
+        for letter in small.filter(|c| !('\u{300}'..='\u{36f}').contains(c)) {
+            match without_accents(letter) {
+                'ß' => folded.push_str("ss"),
+                // Only written like this at the end of a word.
+                'ς' => folded.push('σ'),
+                letter => folded.push(letter),
+            }
+        }
+    }
+    folded
 }
 
 impl Store {
-    /// The work items that have all these words in these columns, and how well each fits.
-    fn with_words(&self, words: &[&str], columns: &str) -> Result<Vec<(u64, i64)>, StoreError> {
+    /// The work items that have all these words in these columns, and how well each fits. Without
+    /// the `known` ones, because working out how well a text fits takes most of the time.
+    fn with_words(
+        &self,
+        words: &[&str],
+        columns: &str,
+        known: &HashSet<u64>,
+    ) -> Result<Vec<(u64, i64)>, StoreError> {
         // Quoted, so nothing in it is an operator. They hold only letters and digits.
         let words: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
         let query = format!("{columns}({} *)", words.join(" "));
-        let sql = "SELECT rowid, rank FROM words WHERE words MATCH ?1";
+        let sql = "SELECT rowid, rank FROM words WHERE words MATCH ?1
+                       AND rowid NOT IN (SELECT value FROM json_each(?2))";
+        let known: Vec<String> = known.iter().map(|id| (*id as i64).to_string()).collect();
+        let known = format!("[{}]", known.join(","));
         let mut rows = self.db.prepare_cached(sql)?;
-        let rows = rows.query_map([query], |row| {
+        let rows = rows.query_map([query, known], |row| {
             // Whole numbers, so of two that fit about as well the last changed one comes first.
             let rank = row.get::<_, f64>(1)?.round() as i64;
             Ok((row.get::<_, i64>(0)? as u64, rank))

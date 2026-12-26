@@ -123,7 +123,7 @@ fn every_kind_of_field_shows() {
     let level = json!({"id": "ari:1", "name": "Restricted"});
     let roles = json!({"issuerestrictions": {"projectrole": [named("1", "Admins")]}});
     let one = |id: &str, name: &str| {
-        Some(Fact::Items(Box::new([crate::facts::Named {
+        Some(Fact::Items(std::sync::Arc::new([crate::facts::Named {
             id: id.into(),
             name: name.into(),
         }])))

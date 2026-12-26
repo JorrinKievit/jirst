@@ -1130,6 +1130,21 @@ fn opens_in_time() {
     let steps = (1..=500).map(|at| step(at * 20 - 1, due(None, Some("02-25"))));
     plan.scenarios[0].steps = steps.collect();
     let took = best_of_ten(|| assert_eq!(opened(&plan, &site).items.len(), 10_000));
-    println!("{took:?}");
+    println!("opened in {took:?}");
+    // Someone saved a lot, and Jira refused all of it.
+    for at in 1..=300 {
+        let change = due(None, Some("02-26"));
+        site.store.add_edit(at * 20 - 1, change, now()).unwrap();
+    }
+    let refused = r#"UPDATE edit SET state = '{"Refused":{"reason":"no"}}'"#;
+    site.store.db.execute(refused, []).unwrap();
+    reload(&mut site);
+    let refused = best_of_ten(|| assert_eq!(opened(&plan, &site).items.len(), 10_000));
+    println!("opened in {refused:?} with refused edits");
+    let review = best_of_ten(|| drop(review(plan.scenario(), &site.store).unwrap()));
+    println!("reviewed in {review:?}");
     assert!(took.as_millis() < 100, "{took:?}");
+    // The app does both each time it reads a plan.
+    let both = refused + review;
+    assert!(both.as_millis() < 150, "{both:?}");
 }

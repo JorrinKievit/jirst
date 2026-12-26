@@ -791,6 +791,8 @@ pub(crate) struct Seen<'a> {
     pub item: &'a Facts,
     pub subtask: bool,
     pub is_epic: bool,
+    /// Its id, or "" without one.
+    status: &'a str,
     pub column: Option<usize>,
     /// Finished so long ago that it doesn't show.
     pub old: bool,
@@ -1325,6 +1327,7 @@ impl<'a> Reader<'a> {
             item,
             subtask,
             is_epic,
+            status: status.map_or("", |status| &*status.id),
             column,
             old,
             parent,
@@ -1436,9 +1439,12 @@ impl<'a> Reader<'a> {
 
 /// The cards in order, and how many are hidden because they were finished a while ago.
 fn cards(seen: Vec<Seen>, in_parent: bool) -> (Vec<Draft>, usize) {
+    // Only those with sub-tasks matter.
+    let wanted = seen.iter().filter(|it| in_parent && it.subtask);
+    let wanted: HashSet<u64> = wanted.filter_map(Seen::parent_id).collect();
     // Whether a card with this id shows.
-    let parents = seen.iter();
-    let parents = parents.filter(|it| in_parent && !it.subtask && it.column.is_some());
+    let parents = seen.iter().filter(|it| !it.subtask && it.column.is_some());
+    let parents = parents.filter(|it| !wanted.is_empty() && wanted.contains(&it.item.id));
     let parents: HashMap<u64, bool> = parents.map(|it| (it.item.id, !it.old)).collect();
     let (mut cards, mut hidden) = (Vec::with_capacity(seen.len()), 0);
     let mut subtasks: HashMap<u64, Vec<Seen>> = HashMap::new();
@@ -1565,8 +1571,7 @@ fn people(cards: &[Draft], names: &Names) -> Vec<Workload> {
         .iter()
         .flat_map(|it| it.subtasks.iter().chain([&it.card]));
     for it in seen {
-        let status = it.item.basics().status.map_or("", |status| &*status.id);
-        let who = (it.assignee.map(|who| who.id), status);
+        let who = (it.assignee.map(|who| who.id), it.status);
         let name = it.assignee.map_or("", |who| who.name);
         counts.entry(who).or_insert((name, 0)).1 += 1;
     }

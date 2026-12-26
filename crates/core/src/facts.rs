@@ -66,8 +66,9 @@ pub enum Fact {
     Time(DateTime<Utc>),
     #[serde(rename = "d")]
     Date(NaiveDate),
+    /// Shared, because most work items have the same few statuses, people and options.
     #[serde(rename = "i")]
-    Items(Box<[Named]>),
+    Items(Arc<[Named]>),
     #[serde(rename = "v")]
     Development(Development),
 }
@@ -210,8 +211,11 @@ impl Link {
 pub struct Facts {
     pub id: u64,
     pub key: Arc<str>,
-    /// By field id, sorted.
-    pub(crate) fields: Box<[(Arc<str>, Fact)]>,
+    /// The ids of its fields, sorted. Work items with the same fields share this list, so looking
+    /// a field up only reads memory of this work item for the value itself.
+    names: Arc<[Arc<str>]>,
+    /// What is in each of them, in the same order.
+    values: Box<[Fact]>,
     pub(crate) links: Box<[Link]>,
 }
 
@@ -230,12 +234,52 @@ impl Facts {
             .collect();
         fields.sort_by(|(a, _), (b, _)| a.cmp(b));
         let links = item.fields["issuelinks"].as_array().into_iter().flatten();
+        let links = links.filter_map(Link::of).collect();
+        Facts::new(item.id, item.key.as_str().into(), fields, links)
+    }
+
+    /// `fields` are sorted by their id.
+    pub(crate) fn new(
+        id: u64,
+        key: Arc<str>,
+        fields: Vec<(Arc<str>, Fact)>,
+        links: Box<[Link]>,
+    ) -> Facts {
+        let (names, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
         Facts {
-            id: item.id,
-            key: item.key.as_str().into(),
-            fields: fields.into(),
-            links: links.filter_map(Link::of).collect(),
+            id,
+            key,
+            names: names.into(),
+            values: values.into(),
+            links,
         }
+    }
+
+    pub(crate) fn set(&mut self, field: &str, fact: Fact) {
+        let mut values = std::mem::take(&mut self.values).into_vec();
+        match self.names.binary_search_by(|id| (**id).cmp(field)) {
+            Ok(at) => values[at] = fact,
+            Err(at) => {
+                values.insert(at, fact);
+                let mut names = self.names.to_vec();
+                names.insert(at, field.into());
+                self.names = names.into();
+            }
+        }
+        self.values = values.into();
+    }
+
+    /// A copy in which these fields are empty.
+    pub(crate) fn without(&self, fields: &[&str]) -> Facts {
+        let kept = self.fields().filter(|(id, _)| !fields.contains(&&***id));
+        let kept = kept.map(|(id, fact)| (id.clone(), fact.clone()));
+        let (key, links) = (self.key.clone(), self.links.clone());
+        Facts::new(self.id, key, kept.collect(), links)
+    }
+
+    /// Every field that has a value, by its id, sorted.
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (&Arc<str>, &Fact)> {
+        self.names.iter().zip(&self.values)
     }
 
     /// Its linked work items, in both directions.
@@ -245,8 +289,8 @@ impl Facts {
 
     /// The value of a field, by its id, such as `customfield_10019`. `None` when it is empty.
     pub fn get(&self, field: &str) -> Option<&Fact> {
-        let found = self.fields.binary_search_by(|(id, _)| (**id).cmp(field));
-        found.ok().map(|at| &self.fields[at].1)
+        let found = self.names.binary_search_by(|id| (**id).cmp(field));
+        found.ok().map(|at| &self.values[at])
     }
 
     /// Whether one of the values of a field has this id.
@@ -265,16 +309,21 @@ impl Facts {
     /// Goes over the fields once, which is a lot faster than looking up each of them.
     pub(crate) fn basics(&self) -> Basics<'_> {
         let mut basics = Basics::default();
-        for (field, fact) in &self.fields {
-            match (&**field, fact) {
-                ("assignee", Fact::Items(items)) => basics.assignee = items.first(),
-                ("issuetype", Fact::Items(items)) => basics.issuetype = items.first(),
-                ("labels", Fact::Items(items)) => basics.labels = items,
-                ("parent", Fact::Items(items)) => basics.parent = items.first(),
-                ("priority", Fact::Items(items)) => basics.priority = items.first(),
-                ("project", Fact::Items(items)) => basics.project = items.first(),
-                ("status", Fact::Items(items)) => basics.status = items.first(),
-                ("updated", Fact::Time(time)) => basics.updated = Some(*time),
+        for (field, fact) in self.fields() {
+            // Doesn't look at the value of any other field, because that takes most of the time.
+            match &**field {
+                "assignee" => basics.assignee = items(fact).first(),
+                "issuetype" => basics.issuetype = items(fact).first(),
+                "labels" => basics.labels = items(fact),
+                "parent" => basics.parent = items(fact).first(),
+                "priority" => basics.priority = items(fact).first(),
+                "project" => basics.project = items(fact).first(),
+                "status" => basics.status = items(fact).first(),
+                "updated" => {
+                    if let Fact::Time(time) = fact {
+                        basics.updated = Some(*time);
+                    }
+                }
                 _ => {}
             }
         }
@@ -288,7 +337,7 @@ impl Facts {
         wanted: &[Option<&Arc<str>>; N],
     ) -> [Option<&Fact>; N] {
         let mut found = [None; N];
-        for (field, fact) in &self.fields {
+        for (field, fact) in self.fields() {
             for (wanted, found) in wanted.iter().zip(&mut found) {
                 if wanted.is_some_and(|wanted| Arc::ptr_eq(wanted, field)) {
                     *found = Some(fact);
@@ -304,21 +353,22 @@ impl Facts {
 
     /// All items of a field such as labels or sprints.
     pub fn items(&self, field: &str) -> &[Named] {
-        match self.get(field) {
-            Some(Fact::Items(items)) => items,
-            _ => &[],
-        }
+        self.get(field).map_or(&[], items)
     }
 
     /// Everything with an id, with the field it is in.
     pub fn named(&self) -> impl Iterator<Item = (&Arc<str>, &Named)> {
-        self.fields.iter().flat_map(|(field, fact)| {
-            let items: &[Named] = match fact {
-                Fact::Items(items) => items,
-                _ => &[],
-            };
-            items.iter().map(move |item| (field, item))
+        self.fields().flat_map(|(field, fact)| {
+            let items = items(fact).iter();
+            items.map(move |item| (field, item))
         })
+    }
+}
+
+fn items(fact: &Fact) -> &[Named] {
+    match fact {
+        Fact::Items(items) => items,
+        _ => &[],
     }
 }
 
@@ -390,7 +440,10 @@ pub struct Index {
     covers: HashMap<u64, Cover>,
     /// One copy of every id and name.
     // ponytail: texts nobody uses any more stay until the next start.
-    texts: HashSet<Arc<str>>,
+    texts: Texts,
+    /// The same for lists of fields, and for what is in a field.
+    names: HashSet<Arc<[Arc<str>]>>,
+    lists: HashSet<Arc<[Named]>>,
 }
 
 impl Index {
@@ -486,7 +539,7 @@ impl Index {
     /// The one copy of the id of a field that all facts here use, for [`Facts::look_up`]. `None`
     /// when no work item has it.
     pub(crate) fn shared(&self, field: &str) -> Option<&Arc<str>> {
-        self.texts.get(field)
+        self.texts.0.get(field)
     }
 
     /// The oldest first, with the moves that Jira doesn't have yet. `None` while they
@@ -531,17 +584,33 @@ impl Index {
         if let Some(&id) = self.keys.get(&facts.key) {
             self.forget(id);
         }
-        for (field, fact) in &mut facts.fields {
-            share(&mut self.texts, field);
+        facts.names = match self.names.get(&facts.names) {
+            Some(known) => known.clone(),
+            None => {
+                let names = facts.names.iter().map(|name| self.texts.share(name));
+                let names: Arc<[_]> = names.collect();
+                self.names.insert(names.clone());
+                names
+            }
+        };
+        for fact in &mut facts.values {
             if let Fact::Items(items) = fact {
-                for item in items {
-                    share(&mut self.texts, &mut item.id);
-                    share(&mut self.texts, &mut item.name);
-                }
+                *items = match self.lists.get(items) {
+                    Some(known) => known.clone(),
+                    None => {
+                        let items = items.iter().map(|item| Named {
+                            id: self.texts.share(&item.id),
+                            name: self.texts.share(&item.name),
+                        });
+                        let items: Arc<[_]> = items.collect();
+                        self.lists.insert(items.clone());
+                        items
+                    }
+                };
             }
         }
         for link in &mut facts.links {
-            share(&mut self.texts, &mut link.kind);
+            link.kind = self.texts.share(&link.kind);
         }
         for (field, named) in facts.named() {
             let uses = self.uses.entry(field.clone()).or_default();
@@ -582,10 +651,16 @@ impl Index {
 }
 
 /// Makes equal texts use the same memory.
-fn share(texts: &mut HashSet<Arc<str>>, text: &mut Arc<str>) {
-    match texts.get(text) {
-        Some(known) => *text = known.clone(),
-        None => drop(texts.insert(text.clone())),
+#[derive(Clone, Default)]
+struct Texts(HashSet<Arc<str>>);
+
+impl Texts {
+    fn share(&mut self, text: &Arc<str>) -> Arc<str> {
+        if let Some(known) = self.0.get(text) {
+            return known.clone();
+        }
+        self.0.insert(text.clone());
+        text.clone()
     }
 }
 
@@ -595,7 +670,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::store::DbKey;
+    use crate::{rows::tests::best_of_ten, store::DbKey};
 
     fn item(id: u64, key: &str, fields: Value) -> WorkItem {
         WorkItem {
@@ -683,7 +758,7 @@ mod tests {
                 "subtasks": one, "issuelinks": one, "summary": "Kept",
             }),
         ));
-        let fields: Vec<&str> = facts.fields.iter().map(|(field, _)| &**field).collect();
+        let fields: Vec<&str> = facts.fields().map(|(field, _)| &**field).collect();
         assert_eq!(fields, ["summary"]);
     }
 
@@ -803,7 +878,9 @@ mod tests {
     #[test]
     #[ignore = "measures time, so it needs a release build"]
     fn ten_thousand_in_time() {
-        let (_dir, mut store) = new_store();
+        let dir = tempfile::tempdir().unwrap();
+        let (path, key) = (dir.path().join("copy.db"), DbKey::random().unwrap());
+        let mut store = Store::open(&path, &key).unwrap();
         let all = (1..=10_000).map(|id| {
             let person = id % 12;
             let person = json!({"accountId": format!("70121:{person}"), "displayName": "Kim"});
@@ -824,10 +901,12 @@ mod tests {
             item(id, &format!("AB-{id}"), fields)
         });
         store.save_work_items(&all.collect::<Vec<_>>()).unwrap();
-        let start = std::time::Instant::now();
-        let index = Index::load(&store).unwrap();
-        let time = start.elapsed();
-        assert_eq!(index.iter().count(), 10_000);
+        drop(store);
+        // As at the start of the app, so with a new connection.
+        let time = best_of_ten(|| {
+            let store = Store::open(&path, &key).unwrap();
+            assert_eq!(Index::load(&store).unwrap().iter().count(), 10_000);
+        });
         println!("read in {time:?}");
         assert!(time.as_millis() < 300, "{time:?}");
     }

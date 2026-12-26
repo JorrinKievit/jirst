@@ -641,6 +641,96 @@ fn what_changed_is_marked(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn news_waits_after_a_slow_read(cx: &mut TestAppContext) {
+    let mut app = begin(cx);
+    let plan = plan(&mut app);
+    let read = |app: &mut TestApp| app.window(|_, cx| plan.read(cx).opened().unwrap().clone());
+    let rest = Duration::from_millis(800);
+    let start = |app: &mut TestApp| {
+        app.window(|_, cx| plan.update(cx, |plan, cx| plan.rest(rest, cx)));
+    };
+    let answer = |app: &mut TestApp| {
+        let keys = vec!["AB-2".into()];
+        news(app, SyncEvent::WorkItemsChanged { keys });
+        frames(app);
+    };
+    start(&mut app);
+    let was = read(&mut app);
+    answer(&mut app);
+    assert!(Arc::ptr_eq(&read(&mut app), &was));
+    app.wait(rest * 2);
+    frames(&mut app);
+    let later = read(&mut app);
+    assert!(!Arc::ptr_eq(&later, &was));
+
+    // What someone does here shows at once.
+    start(&mut app);
+    change(&mut app, 2, due(12));
+    let own = read(&mut app);
+    assert!(!Arc::ptr_eq(&own, &later));
+    app.window(|_, cx| plan.update(cx, |plan, cx| plan.news(cx)));
+    frames(&mut app);
+    assert!(!Arc::ptr_eq(&read(&mut app), &own));
+}
+
+#[gpui_kit::test]
+fn a_new_work_item_doesnt_wait(cx: &mut TestAppContext) {
+    let mut app = begin(cx);
+    let new = with(&mut app, |shell, window, cx| {
+        let made = shell.add_child(1, Some(named("11", "Story")), "Windows", window, cx);
+        made.unwrap().unwrap()
+    });
+    frames(&mut app);
+    app.click("review-changes");
+    frames(&mut app);
+    app.click("save-to-jira");
+    frames(&mut app);
+    let plan = plan(&mut app);
+    let slow = |app: &mut TestApp| {
+        app.window(|_, cx| plan.update(cx, |plan, cx| plan.rest(Duration::from_secs(1), cx)));
+    };
+    slow(&mut app);
+    let real = item(77, TO_DO, below(1, json!({"summary": "Windows"})));
+    let keys = store(&mut app, |store| {
+        let create = store.edits().unwrap().remove(0);
+        store.make_real(create.id, &real).unwrap()
+    });
+    let key = real.key.clone();
+    app.sync_says(SyncEvent::Created {
+        was: new,
+        id: 77,
+        key,
+    });
+    frames(&mut app);
+    // It was read again, without the work item, and that took long too.
+    slow(&mut app);
+    news(&mut app, SyncEvent::WorkItemsChanged { keys });
+    frames(&mut app);
+    assert!(!labels(&mut app, "Windows").is_empty());
+    // Now that it is here, the plan can rest.
+    let rests = |app: &mut TestApp| {
+        slow(app);
+        app.window(|_, cx| plan.read(cx).resting.is_some())
+    };
+    assert!(rests(&mut app));
+
+    // Someone can make one that they can't see, so it never comes.
+    let key = "AB-78".into();
+    app.sync_says(SyncEvent::Created {
+        was: 5,
+        id: 78,
+        key,
+    });
+    frames(&mut app);
+    assert!(!rests(&mut app));
+    app.wait(Duration::from_secs(1));
+    let keys = vec!["AB-2".into()];
+    news(&mut app, SyncEvent::WorkItemsChanged { keys });
+    frames(&mut app);
+    assert!(rests(&mut app));
+}
+
+#[gpui_kit::test]
 fn undo(cx: &mut TestAppContext) {
     let mut app = begin(cx);
     change(&mut app, 2, due(12));

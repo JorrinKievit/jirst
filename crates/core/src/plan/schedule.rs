@@ -1,10 +1,7 @@
 //! A place in time for work that has an estimate. The rules are under task 2 of
 //! `docs/superpowers/plans/2026-12-24-32-plans.md`.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 use serde_json::{Value, json};
@@ -760,12 +757,12 @@ impl Run<'_> {
             if let Some(field) = sprint_field.filter(|_| old != new) {
                 let value = |id: Option<u64>| id.map_or(Value::Null, |id| self.sprint(item, id));
                 steps.push(drag.step(item, field, value(old), value(new)));
-                put_items(&mut looks, field, self.sprints_with(item, new));
+                looks.set(field, Fact::Items(self.sprints_with(item, new).into()));
                 // They follow their story.
                 for sub in self.graph.subtasks.get(at).into_iter().flatten() {
                     if let Some(sub) = self.opened.index.item(self.id(*sub)) {
                         let mut looks = sub.clone();
-                        put_items(&mut looks, field, self.sprints_with(sub, new));
+                        looks.set(field, Fact::Items(self.sprints_with(sub, new).into()));
                         changed.push(looks);
                     }
                 }
@@ -773,7 +770,7 @@ impl Run<'_> {
             let last = self.days(&put).1;
             if let Some((step, versions)) = self.version(item, last) {
                 steps.push(step);
-                put_items(&mut looks, "fixVersions", versions);
+                looks.set("fixVersions", Fact::Items(versions.into()));
             }
             changed.push(looks);
             all.push((item, steps, put));
@@ -860,15 +857,4 @@ fn take(free: &mut [f64], parts: &[f64]) {
     for (free, part) in free.iter_mut().zip(parts) {
         *free -= part;
     }
-}
-
-fn put_items(item: &mut Facts, field: &str, items: Vec<Named>) {
-    let mut fields = std::mem::take(&mut item.fields).into_vec();
-    let at = fields.binary_search_by(|(id, _)| (**id).cmp(field));
-    let fact = (Arc::<str>::from(field), Fact::Items(items.into()));
-    match at {
-        Ok(at) => fields[at] = fact,
-        Err(at) => fields.insert(at, fact),
-    }
-    item.fields = fields.into();
 }

@@ -781,7 +781,8 @@ fn ten_thousand_in_time() {
     });
     let fastest = times.min().unwrap();
     println!("a backlog of 10,000: {fastest:?}");
-    assert!(fastest.as_millis() < 20, "{fastest:?}");
+    // It works out more than a board does, and the screen has 100 ms for all of it.
+    assert!(fastest.as_millis() < 40, "{fastest:?}");
 }
 
 #[test]

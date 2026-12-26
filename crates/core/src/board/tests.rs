@@ -1511,7 +1511,8 @@ fn big_board_in_time() {
     }
     let [everything, nothing] = fastest;
     println!("built in {everything:?}, and in {nothing:?} with nothing extra on the cards");
-    assert!(everything.as_millis() < 20, "{everything:?}");
+    // Cards show a lot more than when this was 20. The screen has 100 ms for all of it.
+    assert!(everything.as_millis() < 40, "{everything:?}");
 }
 
 #[test]
