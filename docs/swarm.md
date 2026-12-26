@@ -23,7 +23,7 @@ They say how a swarm works in any project. This page has what is only true here.
 | Queue | Blocks | Thread |
 |---|---|---|
 | [blocks.md](blocks.md) | B, for Jira |  |
-| [confluence-blocks.md](confluence-blocks.md) | C, for Confluence | not launched yet |
+| [confluence-blocks.md](confluence-blocks.md) | C, for Confluence |  |
 
 Each looks after its own queue. Together they have at most eight blocks `busy` or in `review`, because they share this computer and two accounts.
 
