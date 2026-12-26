@@ -108,7 +108,7 @@ The queue for [the swarm](swarm.md). Status: `todo`, `busy`, `review` (passes it
 | B211 | 5 | Teams, capacity and the schedule: task 2 of the same plan. With it, `plan::open` for 10,000 work items took 116 to 285 ms while the computer was busy, of which 17 ms or more is new. Measure it again at the end of the part, with B210 | part of F115, F116 | B210 | done |  |
 | B212 | 5 | A plan on screen: task 3 of the same plan. Skills are listed there | part of F114, F115 | B32, B208, B210 | done |  |
 | B213 | 5 | Teams, capacity and schedule on screen: task 5 of the same plan. Skills are listed there | F115 | B211, B212 | done |  |
-| B214 | 5 | Program board: task 6 of the same plan. Skills are listed there | F116 | B211, B212 | busy |  |
+| B214 | 5 | Program board: task 6 of the same plan. Skills are listed there | F116 | B211, B212 | review |  |
 | B215 | 5 | Overview, calendar, dependencies and releases of a plan: task 7 of the same plan. Skills are listed there | F114, F202 | B53, B201, B204, B211, B212 | done |  |
-| B216 | 5 | Polish all part 5 screens, and the end of part 5: task 8 of the same plan. Skills are listed there | none | B56, B200-B205, B207-B215, B217 | todo | |
+| B216 | 5 | Polish all part 5 screens, and the end of part 5: task 8 of the same plan. Skills are listed there | none | B56, B200-B205, B207-B215, B217 | busy | base B214, B217 |
 | B217 | 5 | Views, filters and export of a plan: task 4 of the same plan. Skills are listed there | F200, F201, part of F114 | B209, B212 | review |  |
