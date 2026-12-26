@@ -9,8 +9,8 @@ use gpui_kit::{
     base::{TestSupportExt, actions::Cancel},
     component::{
         WindowExt,
-        button::{Button, ButtonVariant, ButtonVariants},
-        dialog::{DialogButtonProps, DialogEntrance},
+        button::{Button, ButtonVariants},
+        dialog::DialogEntrance,
         form, h_flex,
         scroll::ScrollableElement,
         v_flex,
@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 use super::{
     ask,
-    comment::{About, CommentEditor, CommentEvent, Purpose},
+    comment::{About, CommentEditor, CommentEvent, DISCARD, Purpose, confirm},
     many::work_items,
     older_change, status, why,
 };
@@ -422,23 +422,11 @@ impl Shell {
 
 /// Before a form goes that someone filled in.
 fn ask_close(items: Rc<[u64]>, shell: WeakEntity<Shell>, window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, move |dialog, _, cx| {
-        let (shell, items) = (shell.clone(), items.clone());
-        let buttons = DialogButtonProps::default()
-            .ok_text("Discard")
-            .ok_variant(ButtonVariant::Danger);
-        dialog
-            .bg(cx.roles().menu)
-            .entrance(DialogEntrance::None)
-            .title("Discard what you filled in?")
-            .button_props(buttons)
-            .show_cancel(true)
-            .on_ok(move |_, window, cx| {
-                window.close_all_dialogs(cx);
-                let _ = shell.update(cx, |shell, cx| shell.form_closed(&items, window, cx));
-                false
-            })
-    });
+    let close = move |window: &mut Window, cx: &mut App| {
+        window.close_all_dialogs(cx);
+        let _ = shell.update(cx, |shell, cx| shell.form_closed(&items, window, cx));
+    };
+    confirm("Discard what you filled in?", DISCARD, close, window, cx);
 }
 
 fn form_of(change: &Change) -> Option<Value> {

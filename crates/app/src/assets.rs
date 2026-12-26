@@ -148,28 +148,20 @@ mod tests {
     #[test]
     fn every_icon_is_there() {
         let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
-        let files = [
-            src.to_string(),
-            format!("{src}/all_work"),
-            format!("{src}/board"),
-            format!("{src}/create"),
-            format!("{src}/editor"),
-            format!("{src}/panel"),
-            format!("{src}/plan"),
-            format!("{src}/edit"),
-            format!("{src}/fields"),
-            format!("{src}/filters"),
-            format!("{src}/space"),
-            format!("{src}/space/list"),
-            format!("{src}/reports"),
-            format!("{src}/notifications"),
-        ]
-        .map(|dir| {
-            let files = std::fs::read_dir(dir).unwrap();
-            files.map(|file| file.unwrap().path()).collect::<Vec<_>>()
-        });
-        let files = files.concat().into_iter().filter(|path| path.is_file());
-        for source in files.map(|path| std::fs::read_to_string(path).unwrap()) {
+        let (mut dirs, mut files) = (vec![std::path::PathBuf::from(src)], Vec::new());
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                // Nobody sees the icons of tests.
+                if path.file_stem().is_some_and(|name| name == "tests") {
+                    continue;
+                }
+                let list = if path.is_dir() { &mut dirs } else { &mut files };
+                list.push(path);
+            }
+        }
+        for path in files {
+            let source = std::fs::read_to_string(path).unwrap();
             for rest in source.split("IconName::").skip(1) {
                 let end = rest.find(|c: char| !c.is_alphanumeric());
                 // The text above, and imports.

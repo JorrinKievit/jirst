@@ -51,15 +51,15 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     board::{BoardArea, card::shown_key},
-    edit::{ask, attach::add_change, note, why},
+    edit::{ask, attach::add_change, comment::DISCARD, note, why},
     editor::{RichTextEvent, clipboard},
-    fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, can_edit},
+    fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, can_edit, text::LONGEST},
     message::Notification,
     new_files,
     panel::attachments::{preview, size_text},
     shell::Shell,
     shortcuts::PasteFiles,
-    theme::ActiveRoles,
+    theme::{ActiveRoles, dim},
     ui::{name as cut_off, problem, time_until_drawn, web_link},
 };
 
@@ -549,16 +549,20 @@ impl Shell {
             None => ("Discard this new work item?", summary),
         };
         let shell = cx.weak_entity();
+        let is_above = window.has_active_dialog(cx);
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             let shell = shell.clone();
             dialog
                 .bg(cx.roles().menu)
+                .when(is_above, |it| it.shadow(dim(cx)))
                 .title(title)
                 .entrance(DialogEntrance::None)
                 .when(!text.is_empty(), |it| it.description(text.clone()))
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text("Discard")
+                        .ok_text(DISCARD.0)
+                        // Minimized, there is nothing open to edit.
+                        .cancel_text(if is_above { DISCARD.1 } else { "Keep it" })
                         .ok_variant(ButtonVariant::Danger),
                 )
                 .show_cancel(true)
@@ -591,6 +595,11 @@ impl Shell {
         then: Vec<Step>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        // Jira would refuse it later, when what follows it waits for it.
+        let summary = new.fields.get("summary").and_then(Value::as_str);
+        if summary.is_some_and(|it| it.chars().count() > LONGEST) {
+            return Err(format!("a summary has at most {LONGEST} characters"));
+        }
         let mut steps = vec![Step {
             item: id,
             change: Change::Create(new),

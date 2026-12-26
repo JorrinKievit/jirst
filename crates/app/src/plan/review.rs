@@ -106,6 +106,11 @@ fn items(count: usize) -> String {
     }
 }
 
+/// The word for that many, further on.
+fn it(count: usize) -> &'static str {
+    if count == 1 { "it" } else { "them" }
+}
+
 impl PlanScreen {
     /// Every change of a scenario of this plan, per work item.
     pub(super) fn groups(&self, scenario: &Scenario, cx: &App) -> Option<Vec<Group>> {
@@ -248,7 +253,8 @@ impl PlanScreen {
                 Ok(Ok(())) => {
                     this.update(cx, |this, cx| this.is_saved(cx));
                     let _ = shell.update(cx, |shell, cx| {
-                        let text = format!("Saved {}. Jira gets them now", items(touched.len()));
+                        let count = touched.len();
+                        let text = format!("Saved {}. Jira gets {} now", items(count), it(count));
                         shell.inform(text, cx);
                     });
                 }
@@ -558,7 +564,8 @@ impl ReviewForm {
                 }
             });
         };
-        confirm(title, ("Discard", "Cancel"), discard, window, cx);
+        let keep = if all == 1 { "Keep it" } else { "Keep them" };
+        confirm(title, ("Discard", keep), discard, window, cx);
     }
 
     fn row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
@@ -679,15 +686,17 @@ impl ReviewForm {
         match (groups.len(), new) {
             (0, _) => "Choose what to save or discard. The rest stays in the plan.".into(),
             (count, 0) => format!(
-                "Changes {} in Jira. People who watch them get an email.",
-                items(count)
+                "Changes {} in Jira. People who watch {} get an email.",
+                items(count),
+                it(count)
             ),
             (count, new) if count == new => {
                 format!("Makes {} in Jira. People can get an email.", items(new))
             }
             (count, new) => format!(
-                "Changes {} in Jira, and makes {}. People who watch them get an email.",
+                "Changes {} in Jira, and people who watch {} get an email. Also makes {}.",
                 items(count - new),
+                it(count - new),
                 items(new)
             ),
         }

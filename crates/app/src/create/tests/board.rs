@@ -99,6 +99,22 @@ fn on_a_column(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn summary_that_is_too_long(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    click_label(&mut app, IN[DOING]);
+    type_text(&mut app, &"a".repeat(256));
+    press(&mut app, "enter");
+    assert!(new_ones(&mut app).is_empty());
+    assert!(said(&mut app, "a summary has at most 255 characters"));
+    assert!(has_label(&mut app, "256 of 255 characters"));
+    // What was typed is still there.
+    press(&mut app, "backspace");
+    assert!(!is_on_screen(&mut app, "summary-count"));
+    press(&mut app, "enter");
+    assert_eq!(new_ones(&mut app).len(), 1);
+}
+
+#[gpui_kit::test]
 fn between_two_cards(cx: &mut TestAppContext) {
     let mut app = start(cx);
     let plus = "Create a work item here";

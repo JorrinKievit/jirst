@@ -714,6 +714,11 @@ mod tests {
         assert_eq!(show(&view).entries, both[1..]);
         view.filter.text = "roof til".into();
         assert_eq!(show(&view).entries, both[..1]);
+        view.filter.text = "\"roof tiles\"".into();
+        assert_eq!(show(&view).entries, both[..1]);
+        // A phrase is about words next to each other.
+        view.filter.text = "\"tiles roof\"".into();
+        assert!(show(&view).entries.is_empty());
         view.filter.text = "no such words".into();
         assert!(show(&view).entries.is_empty());
         view.filter = Basic {

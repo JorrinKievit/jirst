@@ -16,7 +16,10 @@ use gpui_kit::{
 };
 use jirst_core::facts::Named;
 
-use crate::board::{BoardArea, card::work_type_of};
+use crate::{
+    board::{BoardArea, card::work_type_of},
+    ui::{too_long, wrong},
+};
 
 pub(crate) enum NewRowEvent {
     Create(Named, String),
@@ -44,10 +47,11 @@ impl NewRow {
     ) -> NewRow {
         let hint = "What needs to be done?";
         let summary = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
-        let typing = cx.subscribe(&summary, |this, _, event, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.create(cx);
-            }
+        let typing = cx.subscribe(&summary, |this, _, event, cx| match event {
+            InputEvent::PressEnter { .. } => this.create(cx),
+            // It can be too long now.
+            InputEvent::Change => cx.notify(),
+            _ => {}
         });
         summary.focus_handle(cx).focus(window, cx);
         NewRow {
@@ -75,7 +79,7 @@ impl NewRow {
 }
 
 impl Render for NewRow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let names = self.area.read(cx).names();
         let icon = names.map(|names| work_type_of(&self.work_type, names).icon(cx));
         let chosen = self.types.iter().find(|it| *it.id == *self.work_type);
@@ -107,6 +111,12 @@ impl Render for NewRow {
             .id("new-summary")
             .small()
             .aria_label("Summary of the new work item");
+        let is_focused = self.summary.focus_handle(cx).is_focused(window);
+        let too_long = too_long(&self.summary.read(cx).value(), cx);
+        let input = match too_long {
+            Some(_) => wrong(input, is_focused, cx).into_any_element(),
+            None => input.into_any_element(),
+        };
         h_flex()
             .id("new-item")
             .role(Role::Form)
@@ -119,6 +129,7 @@ impl Render for NewRow {
             }))
             .child(button)
             .child(div().flex_1().min_w(px(0.)).child(input))
+            .children(too_long.map(|it| div().px_1().child(it)))
             .test_support()
     }
 }

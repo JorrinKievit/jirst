@@ -236,6 +236,20 @@ fn archive(cx: &mut TestAppContext) {
     assert!(is_on_screen(&mut app, "status"));
 }
 
+/// Jira gave it another key, and the board doesn't know that yet.
+#[gpui_kit::test]
+fn archive_after_the_key_changed(cx: &mut TestAppContext) {
+    let mut app = begin(cx, vec![plain(1), plain(2)]);
+    let mut moved = plain(1);
+    moved.key = "AB-9".into();
+    store(&mut app, |store| store.save_work_items(&[moved]).unwrap());
+    with(&mut app, |shell, window, cx| {
+        shell.archive(vec![1], window, cx)
+    });
+    wait(&mut app);
+    assert!(has_label(&mut app, "Archived AB-9"));
+}
+
 #[gpui_kit::test]
 fn restore_from_a_subtask(cx: &mut TestAppContext) {
     let mut app = begin(cx, vec![plain(1), subtask(11, 1)]);

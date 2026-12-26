@@ -49,7 +49,7 @@ use crate::{
     shell::{Shell, thousands},
     shortcuts::{CARDS, Close},
     theme::ActiveRoles,
-    ui::{Titled, name, wrong},
+    ui::{Titled, name, too_long, wrong},
 };
 
 const NO_SUMMARY: &str = "Enter a summary";
@@ -693,7 +693,13 @@ impl Calendar {
             .w_full()
             .aria_label("Summary");
         let is_focused = adding.summary.focus_handle(cx).is_focused(window);
+        let too_long = too_long(&adding.summary.read(cx).value(), cx);
         let summary = match adding.is_empty {
+            _ if too_long.is_some() => v_flex()
+                .gap_1()
+                .child(wrong(summary, is_focused, cx))
+                .children(too_long)
+                .into_any_element(),
             true => v_flex()
                 .gap_1()
                 .child(wrong(summary, is_focused, cx))

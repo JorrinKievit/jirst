@@ -27,8 +27,8 @@ use gpui_kit::{
     base::TestSupportExt,
     component::{
         Disableable, Icon, Sizable, WindowExt,
-        button::{Button, ButtonVariant, ButtonVariants},
-        dialog::{DialogButtonProps, DialogEntrance, DialogId},
+        button::{Button, ButtonVariants},
+        dialog::{DialogEntrance, DialogId},
         h_flex,
         live_region::LiveRegion,
         scroll::ScrollableElement,
@@ -47,6 +47,7 @@ use serde_json::Value;
 
 use crate::{
     create::Send,
+    edit::comment::{DISCARD, confirm},
     message::Notification,
     shell::Shell,
     theme::ActiveRoles,
@@ -898,22 +899,10 @@ fn stays(text: String) -> Notification {
 
 /// Before a dialog goes that someone filled in.
 fn ask_close(this: WeakEntity<WaitingDialog>, window: &mut Window, cx: &mut App) {
-    window.open_alert_dialog(cx, move |dialog, _, cx| {
-        let this = this.clone();
-        let buttons = DialogButtonProps::default()
-            .ok_text("Discard")
-            .ok_variant(ButtonVariant::Danger);
-        dialog
-            .bg(cx.roles().menu)
-            .entrance(DialogEntrance::None)
-            .title("Discard what you filled in?")
-            .button_props(buttons)
-            .show_cancel(true)
-            .on_ok(move |_, window, cx| {
-                let _ = this.update(cx, |this, cx| this.close(window, cx));
-                true
-            })
-    });
+    let close = move |window: &mut Window, cx: &mut App| {
+        let _ = this.update(cx, |this, cx| this.close(window, cx));
+    };
+    confirm("Discard what you filled in?", DISCARD, close, window, cx);
 }
 
 /// Such as "1:40".

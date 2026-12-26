@@ -29,6 +29,7 @@ use jirst_core::board::CardColour;
 
 use crate::{
     avatars::Avatars,
+    fields::text::LONGEST,
     shell::thousands,
     theme::{ActiveRoles, Roles, focus_ring, tint_edge},
 };
@@ -242,7 +243,24 @@ pub fn wrong(input: Input, focused: bool, cx: &App) -> gpui_kit::Div {
         .when(focused, |input| input.child(focus_ring(danger, cx)))
 }
 
-/// The same for a control that has no edge of its own to colour. It lies over the control.
+/// How long a new summary is, once Jira finds it too long.
+pub fn too_long(summary: &str, cx: &App) -> Option<AnyElement> {
+    let length = summary.trim().chars().count();
+    (length > LONGEST).then(|| {
+        div()
+            .id("summary-count")
+            .role(Role::Alert)
+            .aria_label(format!("{length} of {LONGEST} characters"))
+            .test_support()
+            .flex_shrink_0()
+            .text_xs()
+            .text_color(cx.roles().danger)
+            .child(format!("{length}/{LONGEST}"))
+            .into_any_element()
+    })
+}
+
+/// `wrong` for a control that has no edge of its own to colour. It lies over the control.
 pub fn wrong_control(control: AnyElement, focused: bool, cx: &App) -> gpui_kit::Div {
     let danger = cx.roles().danger;
     let edge = div().absolute().inset_0().border_1().border_color(danger);

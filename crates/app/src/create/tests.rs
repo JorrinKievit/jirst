@@ -597,7 +597,7 @@ fn put_away(cx: &mut TestAppContext) {
     press(&mut app, "c");
     type_text(&mut app, "Not at all");
     app.click("discard-new");
-    click_label(&mut app, "Cancel");
+    click_label(&mut app, "Keep editing");
     assert!(dialog(&mut app));
     app.click("discard-new");
     app.click("ok");

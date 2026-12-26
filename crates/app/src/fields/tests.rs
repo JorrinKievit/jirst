@@ -1005,6 +1005,14 @@ fn in_a_form(cx: &mut TestAppContext) {
     page.write("boats");
     page.press("enter tab tab");
     assert_eq!(value(&mut page, 1), Ok(json!(["night", "boats"])));
+    // Escape keeps what was chosen too.
+    focus(&mut page, 1);
+    page.press("enter");
+    page.write("quay");
+    page.press("enter escape");
+    let all = json!(["night", "boats", "quay"]);
+    assert_eq!(value(&mut page, 1), Ok(all));
+    focus(&mut page, 2);
     // Wrong is said when someone leaves, and goes when it is right.
     page.fill("soon");
     assert!(!page.has("Enter a date like 24-12-2026"));

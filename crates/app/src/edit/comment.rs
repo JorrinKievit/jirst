@@ -41,7 +41,7 @@ use crate::{
     panel::rich_text::Around,
     shell::{LocalCopy, Shell},
     shortcuts,
-    theme::ActiveRoles,
+    theme::{ActiveRoles, dim},
     ui::{problem, wrong_control},
 };
 
@@ -315,6 +315,7 @@ pub fn confirm(
     cx: &mut App,
 ) {
     let (title, act) = (title.into(), std::rc::Rc::new(act));
+    let is_above = window.has_active_dialog(cx);
     window.open_alert_dialog(cx, move |dialog, _, cx| {
         let act = act.clone();
         let buttons = DialogButtonProps::default()
@@ -323,6 +324,7 @@ pub fn confirm(
             .ok_variant(ButtonVariant::Danger);
         dialog
             .bg(cx.roles().menu)
+            .when(is_above, |it| it.shadow(dim(cx)))
             .entrance(DialogEntrance::None)
             .title(title.clone())
             .button_props(buttons)

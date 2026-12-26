@@ -39,6 +39,7 @@ use crate::{
     create::{Start, first_status, form_here, is_apart, last_type},
     shell::Shell,
     theme::{ActiveRoles, raised_shadow},
+    ui::{too_long, wrong},
 };
 
 /// How long the pointer rests between two cards before the "+" comes.
@@ -501,10 +502,11 @@ impl BoardArea {
                 cx.new(|cx| InputState::new(window, cx).placeholder(hint))
             }
         };
-        let typing = cx.subscribe(&summary, |this, _, event, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.send_new(cx);
-            }
+        let typing = cx.subscribe(&summary, |this, _, event, cx| match event {
+            InputEvent::PressEnter { .. } => this.send_new(cx),
+            // It can be too long now.
+            InputEvent::Change => cx.notify(),
+            _ => {}
         });
         summary.focus_handle(cx).focus(window, cx);
         self.creating.adding = Some(Adding {
@@ -846,10 +848,17 @@ impl BoardArea {
             .id("new-summary")
             .w_full()
             .aria_label("Summary");
+        let too_long = too_long(&adding.summary.read(cx).value(), cx);
+        let input = match too_long {
+            // The keyboard is in it for as long as it is open.
+            Some(_) => wrong(input, true, cx).w_full().into_any_element(),
+            None => input.into_any_element(),
+        };
         let foot = h_flex()
             .gap_1()
             .children(lists)
             .child(div().flex_1())
+            .children(too_long)
             .child(
                 Button::new("close-new")
                     .ghost()

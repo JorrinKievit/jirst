@@ -185,19 +185,20 @@ fn goes_back_from_now() {
         past.incomplete(&[Logged::Status, Logged::Sprint, points()]),
         0
     );
-    // Per moment what BRPA-2 to BRPA-8 were: status, points and sprints.
+    // Per moment what BRPA-2 to BRPA-8 were: status, points and sprints. BRPA-6 and BRPA-7 are
+    // work types without points, so Jira hides what they had.
     let moments = [
         ("21:38:55.000", "- - - - - - -"),
         ("21:39:00.000", "T T T T T T -"),
         ("21:39:02.200", "T3 T T T T T T"),
-        ("21:39:04.500", "T3 T5 T2 T T1 T8 T"),
-        ("21:39:06.000", "T3 T5 T2 T T1 D8 T"),
-        ("21:39:07.000", "T3s T5s T2s Ts T1 D8 Ts"),
-        ("21:39:11.000", "D3s T5s T2s Ts T1 D8 Ts"),
-        ("21:39:12.000", "D3s T8s T2s Ts T1 D8 Ts"),
-        ("21:39:14.000", "D3s T8s T2 Ds T1s D8 Ts"),
-        ("21:39:18.144", "D3s T8n T2 Ps T1s D8 Ds"),
-        ("22:00:00.000", "D3s T8n T2 Psn T1s D2.5 Ds"),
+        ("21:39:04.500", "T3 T5 T2 T T T T"),
+        ("21:39:06.000", "T3 T5 T2 T T D T"),
+        ("21:39:07.000", "T3s T5s T2s Ts T D Ts"),
+        ("21:39:11.000", "D3s T5s T2s Ts T D Ts"),
+        ("21:39:12.000", "D3s T8s T2s Ts T D Ts"),
+        ("21:39:14.000", "D3s T8s T2 Ds Ts D Ts"),
+        ("21:39:18.144", "D3s T8n T2 Ps Ts D Ds"),
+        ("22:00:00.000", "D3s T8n T2 Psn Ts D Ds"),
     ];
     for (time, expected) in moments {
         let at = at(&format!("2026-12-24T{time}Z"));
@@ -408,6 +409,21 @@ fn another_estimate_field() {
     assert_eq!((past.status(1, day(5)), past.incomplete(&[])), (None, 1));
     assert!(!past.has_history());
     assert_eq!(past.status(1, day(21)), Some("1"));
+}
+
+/// Jira's reports leave out what a work item doesn't show.
+#[test]
+fn hidden_estimate() {
+    let set = |id, day: &str, from, to| entry(id, day, points(), from, to);
+    let mut s = Site::new(&[item(1, json!({})), item(2, json!({}))]);
+    s.log(1, vec![set(1, "2026-12-05T12:00:00Z", "", "1")]);
+    // This one was cleared, so it had it for a while.
+    let cleared = set(3, "2026-12-07T12:00:00Z", "1", "");
+    s.log(2, vec![set(2, "2026-12-05T12:00:00Z", "", "1"), cleared]);
+    let past = s.past(&[1, 2]);
+    let all = |id| [4, 6, 8].map(|it| past.number(id, &points(), day(it)));
+    assert_eq!(all(1), [None; 3]);
+    assert_eq!(all(2), [None, Some(1.), None]);
 }
 
 #[test]

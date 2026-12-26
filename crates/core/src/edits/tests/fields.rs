@@ -1260,3 +1260,17 @@ fn sends_a_form_by_id() {
     let request = String::from("POST /rest/api/3/issue/1/transitions");
     assert_eq!(s.fake.writes(), [(request, body)]);
 }
+
+#[test]
+fn a_date_as_people_write_it() {
+    let shown = |field, value| super::super::fields::one_line(field, &value);
+    let day = json!("2026-12-24");
+    assert_eq!(shown("duedate", day.clone()).unwrap(), "24 Dec 2026");
+    // Someone's own words stay as they are.
+    assert_eq!(shown("summary", day.clone()).unwrap(), "2026-12-24");
+    assert_eq!(shown("labels", json!([day])).unwrap(), "2026-12-24");
+    assert_eq!(
+        shown("customfield_1", json!("2026-1-5")).unwrap(),
+        "2026-1-5"
+    );
+}

@@ -341,9 +341,11 @@ impl Calendar {
             )
             .child(div().w(px(200.)).child(search))
             .child(self.bar.clone())
-            .children(clear)
+            // Small buttons, on one line with the search.
+            .children(clear.map(|it| h_flex().h_8().child(it)))
             .child(
                 h_flex()
+                    .h_8()
                     .ml_auto()
                     .gap_2()
                     .child(toggle(

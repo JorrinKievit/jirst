@@ -163,8 +163,12 @@ impl Shell {
             let Some(facts) = index.and_then(|index| index.item(*id)) else {
                 return self.item(*id);
             };
-            let store = self.copy.store.borrow();
-            store.as_ref()?.work_item(&facts.key).ok()?
+            let found = {
+                let store = self.copy.store.borrow();
+                store.as_ref()?.work_item(&facts.key).ok()?
+            };
+            // A move or an answer to a new one can have changed the key.
+            found.or_else(|| self.item(*id))
         };
         ids.iter().filter_map(item).collect()
     }

@@ -685,7 +685,7 @@ fn one_step_per_field() {
     };
     add(due(Some("01-01"), Some("01-02")));
     let words = add(due(Some("01-02"), Some("01-03")));
-    assert_eq!(words, ["duedate: 2027-01-01 to 2027-01-03"]);
+    assert_eq!(words, ["duedate: 1 Jan 2027 to 3 Jan 2027"]);
     assert!(add(due(Some("01-03"), Some("01-01"))).is_empty());
     assert!(add(due(Some("01-01"), Some("01-01"))).is_empty());
 

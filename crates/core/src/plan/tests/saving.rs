@@ -159,7 +159,7 @@ fn save_some() {
     assert_eq!(show(&left.scenarios[0]), ["2 Field", "2 Status"]);
     let all = edits(&site);
     assert_eq!(all.len(), 4);
-    assert_eq!(all[0].change.words(), "duedate: 2027-01-25 to 2027-02-01");
+    assert_eq!(all[0].change.words(), "duedate: 25 Jan 2027 to 1 Feb 2027");
     let Change::Status {
         from, transition, ..
     } = &all[1].change

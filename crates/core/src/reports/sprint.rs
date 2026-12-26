@@ -525,7 +525,8 @@ mod tests {
         );
         let open = [
             row(10243, "3", None, None, false),
-            row(10244, "10006", Some(1.), Some(1.), true),
+            // Jira hides the estimate of this bug, and its sprint report leaves it out.
+            row(10244, "10006", None, None, true),
         ];
         assert_eq!(report.open, open);
         let removed = [
@@ -541,11 +542,11 @@ mod tests {
             "10240 Done -3 = 7 of 10",
             "10241 5 to 8 3 = 10 of 13",
             "10242 Removed -2 = 8 of 11",
-            "10244 Added 1 = 9 of 12",
-            "10243 Done 0 = 9 of 12",
-            "10243 Reopened 0 = 9 of 12",
-            "10241 Removed -8 = 1 of 4",
-            "10243,10244 Completed 0 = 1 of 4",
+            "10244 Added 0 = 8 of 11",
+            "10243 Done 0 = 8 of 11",
+            "10243 Reopened 0 = 8 of 11",
+            "10241 Removed -8 = 0 of 3",
+            "10243,10244 Completed 0 = 0 of 3",
         ];
         assert_eq!(steps, expected.map(|it| format!("{minute} {it}")));
     }

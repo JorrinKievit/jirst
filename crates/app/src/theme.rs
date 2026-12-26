@@ -171,6 +171,12 @@ pub fn raised_shadow(cx: &App) -> Vec<BoxShadow> {
     ]
 }
 
+/// For a question above another dialog. GPUI Kit darkens only what is below all dialogs.
+pub fn dim(cx: &App) -> Vec<BoxShadow> {
+    // Wider than any screen.
+    vec![ring(cx.theme().overlay, 10_000.)]
+}
+
 /// A card in the hand.
 pub fn lifted_shadow(cx: &App) -> Vec<BoxShadow> {
     let dark = cx.theme().is_dark();

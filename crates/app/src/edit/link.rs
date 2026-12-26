@@ -968,8 +968,15 @@ pub(crate) const NO_ADDRESS: &str = "Enter an address like https://example.com";
 
 /// Whether Jira takes it, with its start.
 pub(crate) fn is_address(url: &str) -> bool {
-    let host = url.split_once("://").map_or("", |(_, rest)| rest);
-    !host.is_empty() && !url.contains(char::is_whitespace)
+    let rest = url.split_once("://").map_or("", |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit('@').next().unwrap_or_default();
+    // An address of numbers can have colons in it, between brackets.
+    let port = host.rsplit_once(':').filter(|_| !host.ends_with(']'));
+    let is_port = |port: &str| port.chars().all(|c| c.is_ascii_digit());
+    !host.is_empty()
+        && port.is_none_or(|(host, port)| !host.is_empty() && is_port(port))
+        && !url.contains(char::is_whitespace)
 }
 
 impl Render for WebLinkForm {
@@ -1042,6 +1049,17 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(address(typed), saved);
+        }
+        for url in ["https://a.b:80/c:d", "http://me:word@a.b", "http://[::1]/"] {
+            assert!(is_address(url), "{url}");
+        }
+        for url in [
+            "https://",
+            "https:///a",
+            "https://javascript:alert(1)",
+            "https://a b",
+        ] {
+            assert!(!is_address(url), "{url}");
         }
     }
 }

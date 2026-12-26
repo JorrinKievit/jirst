@@ -437,9 +437,18 @@ impl One {
                 self.set_value(fields.logged(field), same, now, || Some(number.to_string()));
             }
         }
-        // The ones with a history and nothing now. Jira hides an estimate from a work type that
-        // doesn't have the field, and keeps it in the history. So a new log is right about it.
-        if !self.is_fresh {
+        // Jira hides an estimate from a work type that doesn't have the field, and keeps it in the
+        // history. Its own reports leave it out. A time is only taken from the history.
+        if self.is_fresh {
+            let hidden = self.entries.iter().map(|it| &it.field).filter(|it| {
+                matches!(it, Logged::Estimate(_))
+                    && fields.id(it).is_some_and(|id| facts.get(id).is_none())
+                    && self.last(it).is_some_and(|last| last.to.is_some())
+            });
+            let hidden: HashSet<Logged> = hidden.cloned().collect();
+            self.entries.retain(|it| !hidden.contains(&it.field));
+        } else {
+            // The ones with a history and nothing now.
             let gone = self.entries.iter().map(|it| &it.field).filter(|it| {
                 let is_number = matches!(
                     it,

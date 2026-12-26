@@ -385,6 +385,12 @@ pub(super) fn one_line(field: &str, value: &Value) -> Option<String> {
         Value::String(text) if text.contains('T') && facts::time(text).is_some() => {
             Some(text.get(..16)?.replace('T', " "))
         }
+        // ponytail: a text field of the site that has only a date in it reads as one too. Its kind
+        // isn't known here.
+        Value::String(text) if !matches!(field, "summary" | "labels") => {
+            let day = facts::date(text).map(|day| day.format("%-d %b %Y").to_string());
+            Some(day.unwrap_or_else(|| text.clone()))
+        }
         Value::Array(all) => {
             let all: Option<Vec<String>> = all.iter().map(|value| one_line(field, value)).collect();
             Some(all?.join(", "))

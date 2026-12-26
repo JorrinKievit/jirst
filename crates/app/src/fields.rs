@@ -21,10 +21,9 @@ use gpui_kit::{
     assets::IconName,
     base::{DeferredPopover, GlobalState, POPUP_PRIORITY, TestSupportExt, layer_priority},
     component::{
-        ElementExt, Icon, Sizable, ThemeStyled, WindowExt,
-        button::{Button, ButtonVariant, ButtonVariants},
+        ElementExt, Icon, Sizable, ThemeStyled,
+        button::{Button, ButtonVariants},
         calendar::{CalendarEvent, CalendarState, Date},
-        dialog::{DialogButtonProps, DialogEntrance},
         h_flex,
         input::{Input, InputEvent, InputState},
         list::{List, ListEvent, ListState},
@@ -50,7 +49,11 @@ use serde_json::{Value, json};
 
 use crate::{
     board::card::shown_key,
-    edit::{ask, comment::DISCARD, note},
+    edit::{
+        ask,
+        comment::{DISCARD, confirm},
+        note,
+    },
     editor::{
         About, RichText, RichTextEvent,
         popup::{from_jiff, to_jiff},
@@ -219,8 +222,6 @@ enum Control {
     List {
         list: Entity<ListState<Picks>>,
         is_open: bool,
-        /// Chosen before it opened, for Escape.
-        before: Vec<Pick>,
         /// Where the keyboard is after the last choice. Enter there means that it's done.
         rest: Option<gpui_kit::component::IndexPath>,
     },
@@ -638,7 +639,6 @@ impl FieldEditor {
                 Control::List {
                     list,
                     is_open: false,
-                    before: Vec::new(),
                     rest: None,
                 }
             } else if *kind == FieldKind::LongText {
@@ -768,14 +768,12 @@ impl FieldEditor {
         let Control::List {
             list,
             is_open,
-            before,
             rest,
         } = &mut self.control
         else {
             return;
         };
         *is_open = true;
-        *before = list.read(cx).delegate().chosen.clone();
         list.update(cx, |list, cx| {
             list.delegate_mut().reopen(cx);
             list.set_query("", window, cx);
@@ -1054,23 +1052,10 @@ impl FieldEditor {
             return self.cancel(cx);
         }
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |dialog, _, cx| {
-            let this = this.clone();
-            let buttons = DialogButtonProps::default()
-                .ok_text(DISCARD.0)
-                .cancel_text(DISCARD.1)
-                .ok_variant(ButtonVariant::Danger);
-            dialog
-                .bg(cx.roles().menu)
-                .entrance(DialogEntrance::None)
-                .title("Discard your changes?")
-                .button_props(buttons)
-                .show_cancel(true)
-                .on_ok(move |_, _, cx| {
-                    let _ = this.update(cx, |this, cx| this.cancel(cx));
-                    true
-                })
-        });
+        let discard = move |_: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.cancel(cx));
+        };
+        confirm("Discard your changes?", DISCARD, discard, window, cx);
     }
 
     fn on_enter(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
@@ -1149,18 +1134,14 @@ impl FieldEditor {
         if self.place.in_panel {
             return self.cancel(cx);
         }
-        if let Control::List {
-            list,
-            is_open: true,
-            before,
-            ..
-        } = &self.control
-        {
-            let before = before.clone();
-            list.update(cx, |list, _| list.delegate_mut().chosen = before);
-        } else if !matches!(self.control, Control::Day { is_open: true, .. }) {
+        let is_open = match &self.control {
+            Control::List { is_open, .. } | Control::Day { is_open, .. } => *is_open,
+            _ => false,
+        };
+        if !is_open {
             return cx.propagate();
         }
+        // What was chosen stays: only the list goes, and the form still asks before it goes.
         self.save(Left::Here, window, cx);
     }
 

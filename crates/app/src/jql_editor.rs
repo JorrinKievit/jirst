@@ -400,8 +400,11 @@ impl JqlEditor {
             });
             // Offline there are the ones from here.
             let Ok(more) = answer.await else { return };
-            let _ = this.update(cx, |this, cx| {
-                this.add(more, replaces, completes, asked, cx)
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Someone can have left while Jira answered.
+                if this.input.focus_handle(cx).is_focused(window) {
+                    this.add(more, replaces, completes, asked, cx);
+                }
             });
         });
     }

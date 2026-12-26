@@ -309,6 +309,16 @@ fn suggestions(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn no_suggestions_after_leaving(cx: &mut TestAppContext) {
+    let mut test = Test::new(cx, "");
+    test.type_text("status = dock");
+    assert_eq!(test.list(), [""; 0]);
+    test.window(|window, cx| window.blur(cx));
+    test.wait(260);
+    assert_eq!(test.list(), [""; 0]);
+}
+
+#[gpui_kit::test]
 fn suggestions_know_what_comes_after(cx: &mut TestAppContext) {
     let mut test = Test::new(cx, "assignee ");
     // `in` needs brackets, and a function that needs a name gets the caret between its quotes.
