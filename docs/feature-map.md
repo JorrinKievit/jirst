@@ -107,7 +107,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md). [swarm.md](swarm
 | F061 | Arrange fields on the work item | 2 | Jirst setting | done | [page](https://support.atlassian.com/jira-software-cloud/docs/personalize-the-fields-layout-on-your-work-view/) |
 | F062 | Branches, commits and pull requests | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/view-development-information-for-an-issue/) |
 | F063 | Smart links and Confluence pages | 2 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-a-confluence-page-to-an-epic/) |
-| F064 | Goals | 5 | API | todo | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues-to-goals-in-the-issue-view/) |
+| F064 | Goals | 5 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/link-issues-to-goals-in-the-issue-view/) |
 | F204 | Atlassian project field | 5 | API | done | [page](https://support.atlassian.com/jira-software-cloud/docs/use-the-atlassian-project-field-in-jira/) |
 | F065 | Synced blocks and block templates | 5 | Local | done | No block made by Jira itself was seen. [page](https://support.atlassian.com/jira-software-cloud/docs/create-and-manage-synced-blocks/) |
 | F129 | Reply in a comment's thread | 2 | Local | done | [page](https://support.atlassian.com/jira-software-cloud/docs/watch-share-and-comment-on-a-work-item/) |

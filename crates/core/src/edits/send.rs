@@ -392,10 +392,7 @@ impl Syncer {
                 Some(error) => {
                     // One of several can be done, and doing it again changes nothing.
                     self.store.tried_edit(edit.id, true, now())?;
-                    self.keep_done(
-                        edit,
-                        &goals::done(body.as_ref().unwrap_or(&Value::Null), &answer),
-                    )?;
+                    self.keep_done(edit, &goals::done(&answer))?;
                     Err(error.into())
                 }
             },

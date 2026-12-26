@@ -245,29 +245,27 @@ fn request(name: &str, query: &str, variables: &Value) -> Value {
 
 /// Links and unlinks goals in one request. Doing it again changes nothing. `None` when one of them
 /// isn't a goal.
+// ponytail: Jira takes 50 of each at once and refuses more. Split them when someone has that many.
 pub(crate) fn link_body(item: u64, add: &[Value], remove: &[Value]) -> Option<Value> {
-    let (mut asks, mut parts) = (String::from("$w: ID!"), String::new());
-    let mut variables = json!({});
-    let acts = [
-        ("goals_linkWorkItem", add),
-        ("goals_unlinkWorkItem", remove),
-    ];
-    let all = acts
-        .into_iter()
-        .flat_map(|(act, all)| all.iter().map(move |it| (act, it)));
-    for (at, (act, goal)) in all.enumerate() {
-        let id = goal["id"].as_str().filter(|id| is_id(id))?;
-        let site = id.strip_prefix(OURS)?.split(':').next()?;
-        variables["w"] = json!(format!("ari:cloud:jira:{site}:issue/{item}"));
-        variables[format!("g{at}")] = json!(id);
-        asks += &format!(", $g{at}: ID!");
-        parts += &format!(
-            " a{at}: {act}(input: {{goalId: $g{at}, workItemId: $w}}) \
-             {{ success errors {{ message extensions {{ statusCode errorType }} }} }}"
-        );
-    }
-    let query = format!("mutation Link({asks}) {{{parts} }}");
-    Some(request("Link", &query, &variables))
+    let links = |goals: &[Value]| {
+        let link = |goal: &Value| {
+            let id = goal["id"].as_str().filter(|id| is_id(id))?;
+            let site = id.strip_prefix(OURS)?.split(':').next()?;
+            Some(json!({"from": format!("ari:cloud:jira:{site}:issue/{item}"), "to": id}))
+        };
+        let all: Option<Vec<Value>> = goals.iter().map(link).collect();
+        Some(json!({"relationships": all?}))
+    };
+    let query = "mutation Link($add: TownsquareCreateRelationshipsInput!, \
+                 $remove: TownsquareDeleteRelationshipsInput!) { townsquare { \
+                 add: createRelationships(input: $add) { ...Done } \
+                 remove: deleteRelationships(input: $remove) { ...Gone } } } \
+                 fragment Done on TownsquareCreateRelationshipsPayload { success relationships { to } \
+                 errors { message extensions { statusCode errorType } } } \
+                 fragment Gone on TownsquareDeleteRelationshipsPayload { success relationships { to } \
+                 errors { message extensions { statusCode errorType } } }";
+    let variables = json!({"add": links(add)?, "remove": links(remove)?});
+    Some(request("Link", query, &variables))
 }
 
 /// What went wrong in an answer that looks fine from the outside.
@@ -277,11 +275,9 @@ fn trouble(error: &Value) -> ApiError {
     let status = extensions["statusCode"].as_u64().unwrap_or(400) as u16;
     let ours = match extensions["errorType"].as_str() {
         _ if message.contains(NOT_ACTIVE) => Some(HomeKind::Goal.not_used()),
-        Some("INTEGRATION_DISABLED") => {
-            Some("Goals isn't connected to Jira on this site. An administrator can turn that on")
-        }
         Some("PERMISSION_DENIED") => Some("You can't link goals to this work item"),
-        Some("HOME_ENTITY_NOT_FOUND") => Some("This goal is gone, or you can't see it any more"),
+        // Jira says the same for a goal that is gone and for one that they can't see.
+        Some("INVALID_USER_PERMISSIONS") => Some("This goal is gone, or you can't see it any more"),
         _ => None,
     };
     match (status, ours) {
@@ -306,7 +302,8 @@ pub(crate) fn not_done(answer: &Value) -> Option<ApiError> {
     if let Some(error) = answer["errors"].as_array().and_then(|all| all.first()) {
         return Some(trouble(error));
     }
-    let parts = answer["data"].as_object();
+    let data = &answer["data"];
+    let parts = data.get("townsquare").unwrap_or(data).as_object();
     let Some(parts) = parts.filter(|parts| !parts.is_empty()) else {
         return Some(ApiError::Unexpected("no data".into()));
     };
@@ -315,15 +312,12 @@ pub(crate) fn not_done(answer: &Value) -> Option<ApiError> {
 }
 
 /// The ids of the goals that were linked or unlinked, whatever happened to the others.
-pub(crate) fn done(request: &Value, answer: &Value) -> Vec<String> {
-    let parts = answer["data"].as_object().into_iter().flatten();
-    let done = parts.filter(|(_, part)| part["success"] == true);
-    let goal = |name: &str| {
-        let at = name.strip_prefix('a')?;
-        let id = request["variables"][format!("g{at}")].as_str()?;
-        Some(id.to_string())
-    };
-    done.filter_map(|(name, _)| goal(name)).collect()
+pub(crate) fn done(answer: &Value) -> Vec<String> {
+    let parts = answer["data"]["townsquare"].as_object();
+    let links = parts.into_iter().flatten();
+    let links = links.filter_map(|(_, part)| part["relationships"].as_array());
+    let ids = links.flatten().filter_map(|link| link["to"].as_str());
+    ids.map(String::from).collect()
 }
 
 /// The key in the address of a goal, or a text that can only be a key.

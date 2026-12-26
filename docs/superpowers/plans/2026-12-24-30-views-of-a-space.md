@@ -46,7 +46,7 @@ Measured on the test site on 2026-12-24.
 - `POST /rest/agile/1.0/sprint/{id}` with only `startDate` works, also for an active sprint. A start after the end gives 400.
 - A description with `bodiedSyncBlock` or `syncBlock` and a made-up `resourceId` is accepted and comes back the same. `renderedFields` has only a comment in its place.
 - `goals_search` on a site where nobody opened Goals gives the error "Could not find activation id record". The site's cloud id comes from `query Q { tenantContexts(hostNames: [...]) { cloudId } }`. A GraphQL request needs an operation name.
-- `goals_linkWorkItem` takes `input: { goalId, workItemId }`. The work item's field Goals has custom type `goals`, and its value was never seen.
+- `goals_linkWorkItem` takes `input: { goalId, workItemId }`, but it isn't what Jira itself uses. See Task 7.
 
 ## Different from Jira
 
@@ -469,9 +469,10 @@ Measured on 2026-12-25 and 26:
 | Question | Answer |
 |---|---|
 | The fields | Goals has the custom type `goals`, and Atlassian project `atlas-project`. Their names are translated, and so is `items` in the schema of Goals ("Doelen"), so only the custom type tells what a field is |
-| The value | A project is `{"id": "ari:cloud:townsquare:<cloud id>:project/<uuid>"}` without a name. Goals on a work item were never seen, because linking doesn't work on the test site. Jirst expects a list of the same objects |
+| The value | A project is `{"id": "ari:cloud:townsquare:<cloud id>:project/<uuid>"}` without a name. Goals are a list of the same objects, and `null` when there are none |
 | Linking a project | `PUT /rest/api/3/issue/{id}` takes the id as a plain string, and `null` clears it. An object is refused with 400. `updated` changes and the change is in the history. `projects_addJiraWorkItemLink` works too, but Jira shows it 2 to 6 seconds later. Jirst uses the REST API |
-| Linking a goal | Jira's REST API answers 204 and does nothing. `goals_linkWorkItem` is the only way. On the test site it answers `success: false` with `INTEGRATION_DISABLED`, in BSVA and in BSVC, also with the field on the screen |
+| Linking a goal | Jira's REST API answers 204 and does nothing. `townsquare { createRelationships }` and `deleteRelationships` work, with the work item as `from` and the goal as `to`, at most 50 at once. Jira's own page uses them too, and they are in Atlassian's documentation. The field shows it within 2 seconds, and `updated` changes. `goals_linkWorkItem` answers `INTEGRATION_DISABLED` on the same site |
+| Several goals, one refused | `success: false` with one error, and `relationships` lists the ones that were done. A goal or work item that is gone gives 404 with `INVALID_USER_PERMISSIONS` |
 | `workItemId` | `ari:cloud:jira:<cloud id>:issue/<id>` |
 | Unlinking a goal that isn't linked | `success: true` |
 | Errors | A change gives `{success, errors: [{message, extensions: {statusCode, errorType}}]}` inside `data`. A question gives `errors` next to `data`. Both come with HTTP 200 |
@@ -500,6 +501,6 @@ For the tests the field Goals was added to three screens of BSVC (10080, 10081 a
 | `goals_follow_a_new_work_item` | goals that are filled in for a new work item are linked right after Jira made it |
 | `atlassian_project` | the field with custom type `atlas-project`: shows name and status, search with `projects_search`, link and unlink with Jira's REST API; a column, group and filter like goals; "Post an update" opens the browser |
 
-- [x] **Step 3: Build it, and try it on Windows** in BSVA and BSVC. Linking a goal still has to be tried: on 2026-12-26 the test site refused every link with `INTEGRATION_DISABLED`, also outside Jirst.
+- [x] **Step 3: Build it, and try it on Windows** in BSVA and BSVC. A goal was linked and unlinked in BSVC on 2026-12-26.
 
-- [ ] **Step 4: Commit:** `feat: goals and Atlassian projects`. Set F204 to `done`, and F064 once a goal was linked on the test site.
+- [x] **Step 4: Commit:** `feat: goals and Atlassian projects`. Set F064 and F204 to `done`.

@@ -70,7 +70,12 @@ impl State {
         let mut all = value.as_array().cloned().unwrap_or_default();
         all.retain(|it| it["id"] != *goal);
         all.extend(on.then(|| json!({"id": goal})));
-        *value = json!(all);
+        // Jira has no empty list here.
+        *value = if all.is_empty() {
+            Value::Null
+        } else {
+            json!(all)
+        };
     }
 
     pub(super) fn graphql(
@@ -145,30 +150,35 @@ impl State {
                 json!({"made": {"success": true, "errors": [], "goal": made}})
             }
             "Link" => {
-                let item = variables["w"].as_str().unwrap();
-                let item = item.strip_prefix("ari:cloud:jira:cloud:issue/").unwrap();
-                let mut data = json!({});
-                let parts = query.split(" a").skip(1);
-                let parts: Vec<&str> = parts.filter(|part| part.contains(": goals_")).collect();
-                for (number, part) in parts.iter().enumerate() {
-                    let at = part.split(':').next().unwrap();
-                    let goal = variables[format!("g{at}")].as_str().unwrap();
-                    if let Some((status, kind)) = self.homes.refuses
-                        && number + 1 == parts.len()
-                    {
-                        let error = json!({"message": "It failed",
-                            "extensions": {"statusCode": status, "errorType": kind}});
-                        data[format!("a{at}")] = json!({"success": false, "errors": [error]});
-                        continue;
+                assert!(query.contains("createRelationships(input: $add)"));
+                assert!(query.contains("deleteRelationships(input: $remove)"));
+                let links = |name: &str| variables[name]["relationships"].as_array().unwrap();
+                let (add, remove) = (links("add"), links("remove"));
+                let last = (add.len() + remove.len()).checked_sub(1).unwrap();
+                let (mut number, mut data) = (0, json!({}));
+                for (name, all) in [("add", add), ("remove", remove)] {
+                    let (mut done, mut errors) = (Vec::new(), Vec::new());
+                    for link in all {
+                        let refused = self.homes.refuses.filter(|_| number == last);
+                        number += 1;
+                        if let Some((status, kind)) = refused {
+                            errors.push(json!({"message": "It failed",
+                                "extensions": {"statusCode": status, "errorType": kind}}));
+                            continue;
+                        }
+                        let item = link["from"].as_str().unwrap();
+                        let item = item.strip_prefix("ari:cloud:jira:cloud:issue/").unwrap();
+                        let goal = link["to"].as_str().unwrap();
+                        match &mut self.homes.late {
+                            Some(late) => late.push((item.into(), goal.into(), name == "add")),
+                            None => self.link_goal(item, goal, name == "add"),
+                        }
+                        done.push(json!({"to": goal}));
                     }
-                    let on = part.contains("goals_linkWorkItem");
-                    match &mut self.homes.late {
-                        Some(late) => late.push((item.into(), goal.into(), on)),
-                        None => self.link_goal(item, goal, on),
-                    }
-                    data[format!("a{at}")] = json!({"success": true, "errors": []});
+                    data[name] = json!({"success": errors.is_empty(), "errors": errors,
+                        "relationships": done});
                 }
-                data
+                json!({"townsquare": data})
             }
             other => panic!("{other}"),
         };

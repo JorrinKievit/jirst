@@ -192,8 +192,16 @@ fn link_and_unlink() {
     };
     assert_eq!(path, "POST /gateway/api/graphql");
     let query = body["query"].as_str().unwrap();
-    assert!(query.contains("goals_linkWorkItem") && query.contains("goals_unlinkWorkItem"));
-    assert_eq!(body["variables"]["w"], "ari:cloud:jira:cloud:issue/1");
+    // `goals_linkWorkItem` is refused on a site where Jira itself links goals.
+    assert!(query.contains("createRelationships") && query.contains("deleteRelationships"));
+    let link = |goal| {
+        json!({"relationships": [
+        {"from": "ari:cloud:jira:cloud:issue/1", "to": home_id("goal", goal)}]})
+    };
+    assert_eq!(
+        body["variables"],
+        json!({"add": link(3), "remove": link(1)})
+    );
     assert!(s.states().is_empty());
     assert_eq!(s.goals(1), ["A \"quiet\" boat\\ferry", "More boats"]);
 
@@ -264,7 +272,7 @@ fn unlink_right_after_linking() {
     s.send_after(120);
     assert!(s.states().is_empty());
     assert!(s.goals(2).is_empty());
-    assert_eq!(s.fake.get_item(2)["fields"][GOALS], json!([]));
+    assert!(s.fake.get_item(2)["fields"][GOALS].is_null());
 }
 
 #[test]
@@ -328,9 +336,8 @@ fn trouble_inside_an_answer() {
 #[test]
 fn refused_link() {
     for (kind, start) in [
-        ("INTEGRATION_DISABLED", "Goals isn't connected to Jira"),
         ("PERMISSION_DENIED", "You can't link goals"),
-        ("HOME_ENTITY_NOT_FOUND", "This goal is gone"),
+        ("INVALID_USER_PERMISSIONS", "This goal is gone"),
         ("SOMETHING_ELSE", "It failed"),
     ] {
         let mut s = setup();

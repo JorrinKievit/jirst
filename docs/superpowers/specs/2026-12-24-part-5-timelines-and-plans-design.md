@@ -151,7 +151,7 @@ Settled on 2026-12-24 with Atlassian's published API descriptions and the test s
 
 | Row | Finding | So |
 |---|---|---|
-| F064 Goals | Atlassian documents a [GraphQL API for goals](https://developer.atlassian.com/platform/goals/) that takes an API token at the site's own address. `goals_search`, `goals_create`, `goals_linkWorkItem` and `goals_unlinkWorkItem` are listed there | API |
+| F064 Goals | Atlassian documents a [GraphQL API for goals](https://developer.atlassian.com/platform/goals/) that takes an API token at the site's own address. `goals_search`, `goals_create`, `createRelationships` and `deleteRelationships` are listed there | API |
 | F204 Atlassian project | Documented next to goals, as a [GraphQL API for projects](https://developer.atlassian.com/platform/projects/). `projects_search`, `projects_addJiraWorkItemLink` and `projects_removeJiraWorkItemLink` are listed. Keeping a project and an epic in sync is done on Atlassian's side | API |
 | F065 Synced blocks and templates | The document format has `bodiedSyncBlock`, with its content, and `syncBlock`, with only an id. Jira accepts both. Nothing documented creates a block or passes a change on to its copies. Templates have no API | Local. Showing, unsyncing and own templates here, the rest in the browser |
 | F114 Plans | The API can list, create and change plans, but not their work, scenarios, views or program boards. It asks for a Jira administrator, and gives 403 on a site without Premium | Plans are Jirst's own (Jirst setting). An administrator can copy sources, rules, dates and teams from a Jira plan |
