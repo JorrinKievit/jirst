@@ -2300,6 +2300,29 @@ fn filter_bar_in_little_room(cx: &mut TestAppContext) {
     assert!(is_on_screen(&mut app, "release"));
 }
 
+/// The room that "Clear filters" keeps is no reason for an empty line below the filters.
+#[gpui_kit::test]
+fn filter_bar_without_an_empty_line(cx: &mut TestAppContext) {
+    let people = (1..=8).map(|id| {
+        let mut fields = person(&format!("p{id}"), &format!("Person {id}"));
+        fields["labels"] = json!(["ferry"]);
+        item(id, TO_DO, fields)
+    });
+    let mut app = start(cx, settings("10"), people.collect());
+    for width in (1040..=1700).step_by(20) {
+        app.cx
+            .simulate_window_resize(app.handle, size(px(width as f32), px(700.)));
+        app.settle();
+        app.window(|window, _| {
+            let bar = window.find("filters").bounds();
+            let shown = ["search-board", "Label", "board-buttons"];
+            let last = shown.map(|id| window.find(id).bounds().bottom());
+            let last = last.into_iter().max().unwrap();
+            assert!(bar.bottom() - last < px(12.), "{width}: {bar:?} {last:?}");
+        });
+    }
+}
+
 /// The panel takes a part of the board, and the card that opened it can lie there.
 #[gpui_kit::test]
 fn clicked_card_stays_in_view(cx: &mut TestAppContext) {

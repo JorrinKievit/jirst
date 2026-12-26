@@ -44,8 +44,8 @@ use crate::{
 const PEOPLE: usize = 6;
 /// More custom filters than this are under "More filters".
 const BUTTONS: usize = 5;
-/// With less room than this, "View settings" is only its icon.
-const SMALL: f32 = 640.;
+/// With less room than this, the buttons on the right have a line of their own that has to fit.
+const SMALL: f32 = 760.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
@@ -959,10 +959,15 @@ impl BoardArea {
         let more = (!self.is_backlog && (self.has_standup().is_some() || self.can_delete()))
             .then(|| self.more_actions(cx));
         let full_screen = self.full_screen_button(cx);
+        // With the filters it can get an empty line to itself, so only where the buttons need the room.
+        let (in_filters, in_buttons) = match is_small {
+            true => (Some(clear), None),
+            false => (None, Some(clear)),
+        };
         // Next to a panel or in a small window, the buttons get a line of their own.
         let filters = h_flex()
             .flex_grow(1.)
-            .flex_basis(px(500.))
+            .flex_basis(px(400.))
             .min_w_0()
             .flex_wrap()
             .gap_1()
@@ -973,7 +978,7 @@ impl BoardArea {
             .children(self.list_filter(Field::Custom, cx))
             // Last, because their names grow. The panel has them too.
             .when(!has_filters, |bar| bar.child(self.more_filters.clone()))
-            .child(clear);
+            .children(in_filters);
         let bar = h_flex()
             .id("filters")
             .flex_shrink_0()
@@ -991,6 +996,7 @@ impl BoardArea {
                     .justify_end()
                     .max_w_full()
                     .gap_1()
+                    .children(in_buttons)
                     .children(self.group_button(cx))
                     .children(lanes)
                     .child(panel)
