@@ -12,6 +12,7 @@ use gpui_kit::{
         calendar::{Calendar, CalendarState},
         h_flex,
         input::Input,
+        live_region::LiveRegion,
         menu::{DropdownMenu, PopupMenuItem},
         tooltip::Tooltip,
         v_flex,
@@ -745,15 +746,18 @@ pub fn notes_below(notes: Vec<Note>, cx: &App) -> Option<AnyElement> {
     Some(lines.into_any_element())
 }
 
-/// Something that went wrong, with an icon so it doesn't depend on colour.
+/// Something that went wrong, with an icon so it doesn't depend on colour. A screen reader says it
+/// when it comes, which `Role::Alert` alone doesn't do.
 pub fn problem(text: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
+    let text = text.into();
+    let said = LiveRegion::new(text.clone(), text);
     h_flex()
         .items_start()
         .gap_2()
         .text_sm()
         .text_color(cx.roles().danger)
         .child(Icon::new(IconName::CircleX).small().mt_1())
-        .child(div().flex_1().min_w_0().child(text.into()))
+        .child(div().flex_1().min_w_0().child(said))
 }
 
 /// The top of a column: its name, how many cards, and the limit from Jira if it is broken.

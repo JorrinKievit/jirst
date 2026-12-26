@@ -399,6 +399,12 @@ impl Calendar {
                 this.close_popup(window, cx);
             }))
             // What someone types stays until they close it or choose another day.
+            .when(is_new, |it| {
+                // The field keeps the keyboard, also after the second press of a double click.
+                it.on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
+            })
             .when(!is_new, |it| {
                 // The keyboard goes to the days, unless that press puts it somewhere else.
                 it.on_mouse_down_out(cx.listener(|this, press: &MouseDownEvent, window, cx| {

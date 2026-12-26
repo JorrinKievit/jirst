@@ -74,7 +74,7 @@ _Avoid_: Iteration
 
 **Version**:
 A set of work items of one space that go out together. It is unreleased, released or archived. The screen that lists them is called Releases, as in Jira.
-_Avoid_: Release, fix version
+_Avoid_: Release, fix version. Only the name of Jira's field is "Fix version"
 
 **Component**:
 A named part of a space, such as "Quotes", that work items can belong to.

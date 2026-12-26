@@ -687,6 +687,10 @@ impl List {
             return None;
         }
         let matches = self.narrow(matches.ok()?, cx)?;
+        if let Some(time) = &mut self.time {
+            let is_match = |id: &&u64| matches.as_ref().is_none_or(|it| it.contains(*id));
+            time.parentless = time.work.parentless.iter().filter(is_match).count();
+        }
         let area = self.area.read(cx);
         let (index, names) = (area.index()?, area.names()?);
         let mut view = self.view.rows.clone();

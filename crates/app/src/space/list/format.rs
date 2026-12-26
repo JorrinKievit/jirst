@@ -51,6 +51,8 @@ pub(super) struct Format {
     /// The person who is signed in.
     me: Choice,
     pub rules: Vec<FormatRule>,
+    /// What is stored can't be read, so `rules` has none of it.
+    is_unread: bool,
     /// Why some of them don't do what they say, in the same order.
     misfits: Vec<Option<Misfit>>,
     panel: Option<Panel>,
@@ -468,6 +470,8 @@ impl Format {
         let me = &session.account;
         Format {
             setting: format!("app.format.{space}"),
+            // Until they are read, so nothing goes over them.
+            is_unread: true,
             space: space.into(),
             me: Choice {
                 name: me.display_name.clone(),
@@ -499,8 +503,12 @@ impl List {
         let store = self.copy.store.borrow();
         let saved = store.as_ref().map(|it| it.setting(&self.format.setting));
         // Those that are here stay when it can't read them.
-        let Some(Ok(saved)) = saved else { return };
-        let saved = saved.and_then(|it| serde_json::from_str(&it).ok());
+        let Some(Ok(saved)) = saved else {
+            self.format.is_unread = true;
+            return;
+        };
+        let saved = saved.map_or(Ok(Vec::new()), |it| serde_json::from_str(&it));
+        self.format.is_unread = saved.is_err();
         let saved: Vec<FormatRule> = saved.unwrap_or_default();
         if saved != self.format.rules {
             self.format.rules = saved;
@@ -534,6 +542,15 @@ impl List {
     }
 
     pub(super) fn save_formats(&mut self, cx: &mut Context<Self>) {
+        if self.format.is_unread {
+            // Saving would replace them.
+            self.say(
+                "This Jirst can't read the format rules of this space, so they can't change here",
+                cx,
+            );
+            self.read_formats();
+            return self.show_formats(cx);
+        }
         let mut failed = None;
         if let Ok(rules) = serde_json::to_string(&self.format.rules)
             && let Some(store) = self.copy.store.borrow_mut().as_mut()

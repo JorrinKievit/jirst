@@ -206,7 +206,8 @@ impl BoardArea {
             .children(
                 sprint
                     .is_some_and(|it| it.active)
-                    .then(|| Lozenge::new("Active", StatusCategory::InProgress)),
+                    .then(|| Lozenge::new("Active", StatusCategory::InProgress))
+                    .map(|it| div().flex_shrink_0().child(it)),
             )
             .children(dates.map(muted))
             .children(add_dates)

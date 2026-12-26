@@ -328,7 +328,7 @@ impl List {
                     this.view.rows.nested = !this.view.rows.nested;
                     this.changed(cx);
                 });
-                let hide = entry("Hide finished items", |this, _, cx| {
+                let hide = entry("Hide finished work items", |this, _, cx| {
                     this.view.rows.hide_done = !this.view.rows.hide_done;
                     this.changed(cx);
                 });
@@ -384,8 +384,8 @@ impl List {
         }
         if self.done_hidden > 0 {
             let text = match self.done_hidden {
-                1 => "1 finished item hidden".into(),
-                count => format!("{} finished items hidden", thousands(count as u64)),
+                1 => "1 finished work item hidden".into(),
+                count => format!("{} finished work items hidden", thousands(count as u64)),
             };
             let show = small("show-done", "Show").on_click(cx.listener(|this, _, _, cx| {
                 this.view.rows.hide_done = false;

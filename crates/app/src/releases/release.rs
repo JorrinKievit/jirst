@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use chrono::{Local, NaiveDate};
 use gpui_kit::{
-    AnyElement, App, Context, IntoElement, Role, SharedString, Task, WeakEntity, Window,
+    AnyElement, App, Context, Entity, IntoElement, Role, SharedString, Task, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -33,12 +33,13 @@ use super::{
 };
 use crate::{
     board::card::shown_key,
+    edit::link::{NO_ADDRESS, is_address},
     editor::clipboard,
     reports::{Report, Subject},
     screens::Screen,
     shell::{Shell, Status},
     theme::ActiveRoles,
-    waiting_dialog::failed_note,
+    waiting_dialog::{WaitingDialog, failed_note},
 };
 
 /// Said wherever something can't be done without a connection.
@@ -507,7 +508,18 @@ impl Shell {
                 false => SiteChange::EditRelatedWork { version, work },
             }
         };
-        self.change_related(version, form, make, changed, window, cx);
+        let dialog = self.change_related(version, form, make, changed, window, cx);
+        dialog.update(cx, |dialog, _| {
+            dialog.check_with(|change| match change {
+                SiteChange::AddRelatedWork { work, .. }
+                | SiteChange::EditRelatedWork { work, .. }
+                    if !is_address(&work.url) =>
+                {
+                    Some((&["url"], NO_ADDRESS.into()))
+                }
+                _ => None,
+            })
+        });
     }
 
     /// Sync doesn't know about related work, so `changed` asks Jira again.
@@ -519,10 +531,11 @@ impl Shell {
         changed: impl Fn(&mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Entity<WaitingDialog> {
         let done = |_: &mut Shell, _, _: &Values, _: &mut Window, _: &mut Context<_>| {};
         let dialog = self.ask(&version.space, form, make, done, window, cx);
         dialog.update(cx, |dialog, _| dialog.when_done(changed));
+        dialog
     }
 
     pub(super) fn remove_related_work(

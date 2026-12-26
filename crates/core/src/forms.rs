@@ -179,6 +179,11 @@ pub(crate) type LearnedSlot = Arc<Mutex<Vec<Learned>>>;
 pub(crate) fn form_fields<'a>(all: impl Iterator<Item = (&'a str, &'a Value)>) -> Vec<FormField> {
     let mut fields = Vec::new();
     for (id, field) in all {
+        // Jira gives the place in the order itself, and refuses one that comes along.
+        let custom = field["schema"]["custom"].as_str().unwrap_or_default();
+        if custom.ends_with(":gh-lexo-rank") {
+            continue;
+        }
         let field = FormField::of(id, field);
         if field.kind != FieldKind::Time {
             fields.push(field);
@@ -347,8 +352,9 @@ impl Store {
     /// The work types that someone can create in the space with this id: the common ones first,
     /// then the larger ones, and sub-tasks last. `None` when sync doesn't know yet.
     pub fn create_types(&self, space: &str) -> Result<Option<Vec<Named>>, StoreError> {
-        // One form can be here without the others.
-        if self.may(space)?.is_none() {
+        // One form can be here without the others, also after an update threw them away.
+        let sql = "SELECT 1 FROM permission WHERE space = ?1 AND at = -1";
+        if self.may(space)?.is_none() || self.db.prepare_cached(sql)?.exists([space])? {
             return Ok(None);
         }
         let sql = "SELECT id, name FROM form JOIN reference ON id = work_type
@@ -439,7 +445,7 @@ impl Store {
     }
 
     /// Whether it's time to ask again what someone can do in a space.
-    fn is_space_due(&self, space: &str, now: DateTime<Utc>) -> Result<bool, StoreError> {
+    pub fn is_space_due(&self, space: &str, now: DateTime<Utc>) -> Result<bool, StoreError> {
         let sql = "SELECT 1 FROM permission WHERE space = ?1 AND at BETWEEN ?2 AND ?3";
         let times = [now - KEEP, now].map(|time| time.timestamp_millis());
         let mut query = self.db.prepare_cached(sql)?;
@@ -447,7 +453,7 @@ impl Store {
     }
 
     pub(crate) fn ask_space_again(&mut self, space: &str) -> Result<(), StoreError> {
-        let sql = "UPDATE permission SET at = 0 WHERE space = ?1";
+        let sql = "UPDATE permission SET at = 0 WHERE space = ?1 AND at > 0";
         self.db.execute(sql, [space])?;
         Ok(())
     }
@@ -669,5 +675,35 @@ mod tests {
         let types = store.create_types("9").unwrap().unwrap();
         let names: Vec<&str> = types.iter().map(|it| &*it.name).collect();
         assert_eq!(names, ["Task", "Bug", "Epic", "Sub-task"]);
+
+        // Nothing to create there is an answer.
+        store
+            .save_space("9", &[], &Vec::new(), &May::default(), Utc::now())
+            .unwrap();
+        assert!(store.create_types("9").unwrap().unwrap().is_empty());
+        store.ask_space_again("9").unwrap();
+        assert!(store.create_types("9").unwrap().unwrap().is_empty());
+
+        // As after an update that threw the forms away, and with one of them asked for since.
+        let sql = "DELETE FROM form; UPDATE permission SET at = -1;";
+        store.db.execute_batch(sql).unwrap();
+        store
+            .save_form("9", "2", Purpose::Create, &[], Utc::now())
+            .unwrap();
+        store.ask_space_again("9").unwrap();
+        assert!(store.create_types("9").unwrap().is_none());
+        assert!(store.is_space_due("9", Utc::now()).unwrap());
+    }
+
+    #[test]
+    fn form_without_rank() {
+        let field = |custom: &str| {
+            json!({"name": "Order", "operations": ["set"], "schema": {"type": "any",
+                "custom": format!("com.pyxis.greenhopper.jira:{custom}")}})
+        };
+        let all = [("1", field("gh-lexo-rank")), ("2", field("gh-sprint"))];
+        let fields = form_fields(all.iter().map(|(id, field)| (*id, field)));
+        let ids: Vec<&str> = fields.iter().map(|it| &*it.id).collect();
+        assert_eq!(ids, ["2"]);
     }
 }

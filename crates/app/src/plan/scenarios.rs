@@ -24,7 +24,6 @@ use crate::{
 
 const COLOURS: [CardColour; 9] = [
     CardColour::Blue,
-    CardColour::Purple,
     CardColour::Green,
     CardColour::Orange,
     CardColour::Red,
@@ -32,6 +31,8 @@ const COLOURS: [CardColour; 9] = [
     CardColour::Yellow,
     CardColour::LightBlue,
     CardColour::Grey,
+    // As bars are when nobody chose a colour, so its marks are hard to see on those.
+    CardColour::Purple,
 ];
 
 /// The first colour that no scenario has yet.

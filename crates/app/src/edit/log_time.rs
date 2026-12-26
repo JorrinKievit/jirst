@@ -41,7 +41,7 @@ use crate::{
 };
 
 const LEFT: &str = "timeestimate";
-const DELETE: &str = "Delete this logged time?";
+const DELETE: &str = "Delete this entry?";
 const NOTHING: &str = "Enter a time, such as 1h 30m";
 
 /// Whether this work item keeps time. A site can turn that off, and a space can leave the field out.

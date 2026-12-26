@@ -240,7 +240,8 @@ pub(crate) fn is_empty(id: &str, value: &Value) -> bool {
             let restrictions = fields.get("issuerestrictions").and_then(Value::as_object);
             restrictions.is_some_and(|all| all.is_empty())
         }
-        Value::Object(fields) => fields.is_empty(),
+        // Such as a field of a request after a move out of its service space.
+        Value::Object(fields) => fields.keys().all(|key| key == "errorMessage"),
         _ => false,
     }
 }
@@ -613,7 +614,10 @@ mod tests {
             empty("labels", "Labels"),
             empty("customfield_1", "Not on the site"),
         ];
-        let item = item(json!({"duedate": "2026-12-24", "environment": null, "labels": []}));
+        let item = item(
+            json!({"duedate": "2026-12-24", "environment": null, "labels": [],
+            "customfield_1": {"errorMessage": "Not a request"}}),
+        );
         let site = [field("labels", "Etiketten", "array", "")];
         let all = details(&item, &site, &form);
         let all: Vec<_> = all

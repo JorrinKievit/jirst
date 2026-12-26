@@ -40,7 +40,7 @@ impl Kind for Versions {
     const OVER: &'static str = "released";
     const NONE: &'static str = "The spaces of this board have no versions yet.";
     const EMPTY: &'static str =
-        "Nothing on this board is in this version yet. Make it the fix version of some work.";
+        "Nothing on this board is in this version yet. Add some work to it.";
 
     /// Those of every space with work on the board, without the archive.
     fn all(known: &Known) -> Vec<Thing> {

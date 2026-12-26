@@ -19,6 +19,7 @@ use gpui_kit::{
     px,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 
 use crate::{
     shell::LocalCopy,
@@ -64,6 +65,10 @@ pub struct Views<T> {
     /// What was deleted while the list is open, and its place.
     deleted: Option<(usize, SavedView<T>)>,
     is_shown: bool,
+    /// Stored views that this Jirst can't read. They stay behind the others.
+    unread: Vec<Value>,
+    /// Not when what is stored can't be read at all, because saving would replace it.
+    can_save: bool,
 }
 
 /// Puts the real id of a work item in place of the temporary one, as the store does in settings.
@@ -92,6 +97,8 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
             naming: None,
             deleted: None,
             is_shown: false,
+            unread: Vec::new(),
+            can_save: false,
         };
         views.read();
         views
@@ -100,16 +107,26 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
     /// Another screen of the same space can have changed them.
     fn read(&mut self) {
         let open = self.open.and_then(|at| self.all.get(at)).cloned();
-        self.all = {
-            let store = self.copy.store.borrow();
-            let all = store
-                .as_ref()
-                .and_then(|it| it.setting(&self.setting).ok()?);
-            all.and_then(|all| serde_json::from_str(&all).ok())
-                .unwrap_or_default()
-        };
+        let all = self.stored();
+        self.can_save = all.is_some();
+        (self.all, self.unread) = (Vec::new(), Vec::new());
+        for it in all.unwrap_or_default() {
+            match serde_json::from_value(it.clone()) {
+                Ok(view) => self.all.push(view),
+                Err(_) => self.unread.push(it),
+            }
+        }
         self.number();
         self.open = open.and_then(|open| self.all.iter().position(|it| it.name == open.name));
+    }
+
+    /// `None` when they can't be read.
+    fn stored(&self) -> Option<Vec<Value>> {
+        let store = self.copy.store.borrow();
+        match store.as_ref()?.setting(&self.setting).ok()? {
+            Some(all) => serde_json::from_str(&all).ok(),
+            None => Some(Vec::new()),
+        }
     }
 
     /// Something else is on screen, and [`Views::set_now`] tells what.
@@ -146,13 +163,20 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
     /// Jira gave a new work item its real id.
     pub fn is_real(&mut self, was: u64, id: u64, cx: &mut Context<Self>) {
         with_real_id(&mut self.all, was, id);
+        with_real_id(&mut self.unread, was, id);
+        if let Some((_, it)) = &mut self.deleted {
+            with_real_id(&mut it.view, was, id);
+        }
         self.number();
         with_real_id(&mut self.now, was, id);
         cx.notify();
     }
 
     fn save(&self, cx: &mut Context<Self>) {
-        if let Ok(all) = serde_json::to_string(&self.all)
+        let all: Result<Vec<_>, _> = self.all.iter().map(serde_json::to_value).collect();
+        let all = all.map(|all| Value::from([all, self.unread.clone()].concat()).to_string());
+        if self.can_save
+            && let Ok(all) = all
             && let Some(store) = self.copy.store.borrow_mut().as_mut()
         {
             // Without it, only the next start is different.
@@ -317,7 +341,7 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
             .justify_start()
             .aria_selected(is_open)
             .accessibility_label(title.clone())
-            .child(div().min_w_0().child(name("view", title.clone())))
+            .child(div().w_full().min_w_0().child(name("view", title.clone())))
             .on_click(cx.listener(move |this, _, _, cx| this.show(at, cx)));
         let key = it.key;
         type Act<T> = fn(&mut Views<T>, usize, &mut Window, &mut Context<Views<T>>);
@@ -437,7 +461,11 @@ impl<T: Serialize + DeserializeOwned + PartialEq + Clone + 'static> Views<T> {
             let line = div().my_1().h(px(1.)).bg(cx.roles().line);
             v_flex().gap_1().children(built_in).child(line)
         });
-        let mine = "Only you see these. Jira doesn't share its own views.";
+        let mine = match (self.can_save, self.unread.is_empty()) {
+            (false, _) => "Your saved views can't be read, so what you save here won't be kept.",
+            (_, false) => "This Jirst can't read some of your views. They are kept.",
+            _ => "Only you see these. Jira doesn't share its own views.",
+        };
         let mine = div()
             .id("only-mine")
             .role(Role::Note)

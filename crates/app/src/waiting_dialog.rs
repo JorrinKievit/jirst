@@ -30,6 +30,7 @@ use gpui_kit::{
         button::{Button, ButtonVariant, ButtonVariants},
         dialog::{DialogButtonProps, DialogEntrance, DialogId},
         h_flex,
+        live_region::LiveRegion,
         notification::Notification,
         scroll::ScrollableElement,
         v_flex,
@@ -711,7 +712,12 @@ impl WaitingDialog {
                         .mt_1()
                         .text_color(cx.roles().warning),
                 )
-                .child(div().flex_1().min_w_0().child(said.clone())),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(LiveRegion::new(said.clone(), said.clone())),
+                ),
         };
         let more = match &failed.error {
             ChangeError::Changed { theirs } => Some(self.both(theirs, &failed.change, cx)),
@@ -987,7 +993,7 @@ impl Render for WaitingDialog {
                 .aria_label(why.clone())
                 .test_support()
                 .text_sm()
-                .child(why.clone());
+                .child(LiveRegion::new(why.clone(), why.clone()));
             v_flex().gap_3().child(why).child(self.items(items, cx))
         });
         let waiting = (self.is_busy && self.waiting > 0).then(|| {

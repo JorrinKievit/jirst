@@ -560,7 +560,11 @@ impl List {
         };
         let ranks = place != Where::On && self.is_by_rank();
         if place != Where::On && !ranks {
-            self.say("Sort by rank to change the order", cx);
+            let why = match self.view.rows.sort.is_some() {
+                true => "Sort by rank to change the order",
+                false => "Remove the grouping to change the order",
+            };
+            self.say(why, cx);
         }
         let place = match place {
             Where::Above => Place::Before(target),

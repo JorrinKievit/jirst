@@ -341,6 +341,11 @@ fn related_work(cx: &mut TestAppContext) {
     assert!(is_on_screen(&mut app, "wrong-url"));
     type_text(&mut app, "Page");
     click_label(&mut app, "Address");
+    type_text(&mut app, "not an address");
+    press(&mut app, "enter");
+    assert!(is_on_screen(&mut app, "wrong-url"));
+    assert!(fake.changes.lock().unwrap().is_empty());
+    press(&mut app, "secondary-a");
     type_text(&mut app, "example.com/plan");
     *fake.related.lock().unwrap() = Some(vec![work("8", "Sketches"), work("9", "Plan")]);
     press(&mut app, "enter");

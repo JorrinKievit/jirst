@@ -90,10 +90,10 @@ fn which_work() {
     ]);
     let nested = work_of(&site, &TimelineView::default(), false);
     assert_eq!(nested.items, [1, 2, 7]);
-    assert_eq!((nested.parentless, nested.no_parents), (1, false));
+    assert_eq!((nested.parentless.len(), nested.no_parents), (1, false));
     let all = work_of(&site, &flat(), false);
     assert_eq!(all.items, [1, 2, 3, 4, 5, 6, 7]);
-    assert_eq!(all.parentless, 0);
+    assert!(all.parentless.is_empty());
     assert_eq!(work_of(&site, &TimelineView::default(), true), all);
     // In the order of the board, each once, and without what isn't copied.
     let view = TimelineView::default();
@@ -121,7 +121,7 @@ fn levels_above_epics() {
         ..TimelineView::default()
     };
     let found = work_of(&site, &view, false);
-    assert_eq!((found.items, found.parentless), (vec![1, 2], 1));
+    assert_eq!((found.items, found.parentless.len()), (vec![1, 2], 1));
 }
 
 #[test]

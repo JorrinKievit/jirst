@@ -538,7 +538,7 @@ impl Shell {
         let (title, text) = match form.draft.item {
             Some(_) => (
                 "Discard your changes?",
-                format!("'{summary}' stays as it was, and Jira still doesn't have it."),
+                format!("\"{summary}\" stays as it was, and Jira still doesn't have it."),
             ),
             None => ("Discard this new work item?", summary),
         };

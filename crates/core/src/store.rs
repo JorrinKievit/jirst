@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 22;
+const LAYOUT: i64 = 23;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -482,9 +482,11 @@ impl Store {
             if (2..22).contains(&found) {
                 // Facts have goals and Atlassian projects now, and forms say which fields those are.
                 add_facts(&change, "WHERE instr(fields, 'ari:cloud:townsquare:')")?;
-                change.execute_batch(
-                    "DELETE FROM form WHERE instr(fields, 'Unknown'); UPDATE permission SET at = 0;",
-                )?;
+            }
+            if (2..23).contains(&found) {
+                // They know which fields have goals and projects now, and leave out the rank. All of
+                // them go, or a space has only some of its work types until Jira answers.
+                change.execute_batch("DELETE FROM form; UPDATE permission SET at = -1;")?;
             }
             change.pragma_update(None, "user_version", LAYOUT)?;
             change.commit()?;

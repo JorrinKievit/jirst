@@ -144,8 +144,8 @@ pub struct Work {
     /// There is nothing at the highest level, and something has a parent. So the filter of the
     /// board may leave the parents out.
     pub no_parents: bool,
-    /// How many aren't in `items` because they have no parent.
-    pub parentless: usize,
+    /// Those that aren't in `items` because they have no parent.
+    pub parentless: Vec<u64>,
 }
 
 /// The work items to show, before any filter. `scope` is everything on the board or in the space,
@@ -176,15 +176,15 @@ pub fn work(
     // A board shows two levels, and a business space and a flat list all of them.
     let two_levels = view.rows.nested && !business;
     let top = i64::from(view.top_level.unwrap_or(EPICS));
-    let (mut parentless, mut has_top, mut has_child) = (0, false, false);
+    let (mut parentless, mut has_top, mut has_child) = (Vec::new(), false, false);
     let mut shows = vec![true; all.len()];
     if two_levels {
-        for ((_, level, parent), shows) in all.iter().zip(&mut shows) {
+        for ((item, level, parent), shows) in all.iter().zip(&mut shows) {
             let is_below = *level == top - 1;
             *shows = *level == top || is_below && parent.is_some();
             has_top |= *level == top;
             has_child |= is_below && parent.is_some();
-            parentless += usize::from(is_below && parent.is_none());
+            parentless.extend((is_below && parent.is_none()).then_some(item.id));
         }
     }
 

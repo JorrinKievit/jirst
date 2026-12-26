@@ -58,6 +58,8 @@ pub(super) struct Time {
     /// Everything it is about, and what of that has a row.
     scope: Vec<u64>,
     pub work: Work,
+    /// How many of those without a parent someone would see otherwise.
+    pub parentless: usize,
     pub has_start: bool,
     fixed: HashSet<String>,
     _listening: Subscription,
@@ -207,8 +209,9 @@ impl List {
             work: Work {
                 items: Vec::new(),
                 no_parents: false,
-                parentless: 0,
+                parentless: Vec::new(),
             },
+            parentless: 0,
             has_start: true,
             fixed: HashSet::new(),
             _listening: listening,
@@ -645,7 +648,7 @@ impl List {
             let text = "What you plan here gets a bar.".into();
             return Some(("No work items yet", text, create));
         }
-        if time.work.parentless == 0 && view.done_parents != DoneParents::Always {
+        if time.work.parentless.is_empty() && view.done_parents != DoneParents::Always {
             let text = "Finished parents are hidden.".into();
             let show = Button::new("show-parents").label("Show them");
             let show = show.on_click(cx.listener(|this, _, _, cx| {
@@ -681,9 +684,9 @@ impl List {
         if time.work.no_parents {
             let text = "The filter of this board may leave out epics".into();
             add(text, self.one_list_button("flat-epics", cx));
-        } else if time.work.parentless > 0 {
-            let some = count(time.work.parentless, "work item", "work items");
-            let text = match time.work.parentless {
+        } else if time.parentless > 0 {
+            let some = count(time.parentless, "work item", "work items");
+            let text = match time.parentless {
                 1 => format!("{some} has no parent, so it isn't here"),
                 _ => format!("{some} have no parent, so they aren't here"),
             };

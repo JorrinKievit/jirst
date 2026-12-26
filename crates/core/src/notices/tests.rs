@@ -441,7 +441,7 @@ fn other_changes() {
             json!({}),
             &three[..],
             Changed,
-            "changed priority to High, due date to 3 Jan and summary to “New one”",
+            "changed priority to High, due date to 3 Jan and summary to \"New one\"",
         ),
         (
             MINE,

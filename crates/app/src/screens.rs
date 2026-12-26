@@ -788,7 +788,7 @@ impl Shell {
     /// Has sync fetch what someone can make in the spaces on the screen.
     pub(crate) fn tell_spaces(&self, cx: &App) {
         let Some(sync) = &self.sync else { return };
-        let spaces = match self.screens.plan() {
+        let mut spaces: Vec<String> = match self.screens.plan() {
             Some(plan) => plan.read(cx).spaces.clone(),
             None => {
                 let space = self.current_space();
@@ -796,6 +796,15 @@ impl Shell {
                 space.map(String::from).into_iter().collect()
             }
         };
+        // What someone may do with the one in the panel, also when its space isn't on the screen.
+        let open = self.panel.read(cx).item().and_then(|id| self.item(id));
+        let space = open.and_then(|it| Some(it.fields["project"]["id"].as_str()?.to_string()));
+        let store = self.copy.store.borrow();
+        let is_due = |space: &String| {
+            let due = store.as_ref().map(|it| it.is_space_due(space, Utc::now()));
+            matches!(due, Some(Ok(true)))
+        };
+        spaces.extend(space.filter(|it| !spaces.contains(it) && is_due(it)));
         sync.open_spaces(spaces);
     }
 

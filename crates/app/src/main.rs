@@ -49,16 +49,18 @@ mod waiting_dialog;
 mod wallboard;
 
 use std::{
+    cell::RefCell,
     env,
     path::PathBuf,
+    rc::{Rc, Weak},
     sync::{Arc, OnceLock},
     time::Instant,
 };
 
 use async_channel::Sender;
 use gpui_kit::{
-    Bounds, Context, Entity, IntoElement, Render, SharedString, Subscription, Task,
-    TitlebarOptions, Window, WindowBounds, WindowOptions,
+    App, Bounds, Context, Entity, IntoElement, Render, SharedString, Subscription, Task,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
     component::{
         Theme, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
@@ -145,6 +147,36 @@ enum State {
         reason: SharedString,
     },
     SigningOut(#[allow(dead_code, reason = "dropping it would stop the work")] Task<()>),
+}
+
+/// Asks first when closing loses something that Jira doesn't have.
+/// The question holds on to what `asked` points to for as long as it is open.
+fn may_close(
+    shell: &WeakEntity<Shell>,
+    asked: &RefCell<Weak<()>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let is_sending = shell.read_with(cx, |shell, _| shell.is_sending());
+    if !is_sending.unwrap_or(false) {
+        return true;
+    }
+    if asked.borrow().upgrade().is_some() {
+        return false;
+    }
+    let is_open = Rc::new(());
+    *asked.borrow_mut() = Rc::downgrade(&is_open);
+    edit::comment::confirm(
+        "Changes to a dashboard aren't in Jira yet. Close and lose them?",
+        ("Close", "Keep open"),
+        move |window, _| {
+            let _ = &is_open;
+            window.remove_window();
+        },
+        window,
+        cx,
+    );
+    false
 }
 
 /// The whole window: decides which screen is shown.
@@ -268,6 +300,11 @@ impl Jirst {
                     ShellEvent::ChooseSpaces => this.ask_spaces(shell, window, cx),
                 },
             ));
+        let closing = shell.downgrade();
+        let asked = RefCell::default();
+        window.on_window_should_close(cx, move |window, cx| {
+            may_close(&closing, &asked, window, cx)
+        });
         self.state = State::Main(shell);
         cx.notify();
     }
@@ -669,7 +706,8 @@ fn print_start_time() {
 
 fn main() {
     let _ = STARTED.set(Instant::now());
-    if env::args().nth(1).as_deref() == Some("gallery") {
+    // Only for who builds Jirst.
+    if cfg!(debug_assertions) && env::args().nth(1).as_deref() == Some("gallery") {
         return show_gallery();
     }
     let dir = session::data_dir().ok_or("Jirst can't find a folder for its files.".to_string());
@@ -813,6 +851,27 @@ mod tests {
         let shell = app.shell();
         app.cx
             .read(|cx| assert_eq!(shell.read(cx).chosen_spaces(), Some(&["2".into()][..])));
+    }
+
+    #[gpui_kit::test]
+    fn choosing_spaces_with_the_keyboard(cx: &mut TestAppContext) {
+        let spaces = (1..=50).map(|id| space(&id.to_string(), &format!("S{id}"), "Space"));
+        let mut app = TestApp::signed_in(cx, spaces.collect());
+        app.sync_says(SyncEvent::ChooseSpaces);
+        app.window(|window, cx| {
+            window.press("tab", cx);
+            window.press("down", cx);
+            window.press("space", cx);
+            window.press("end", cx);
+            window.press("space", cx);
+        });
+        app.click("copy-spaces");
+        let shell = app.shell();
+        app.cx.read(|cx| {
+            let chosen = shell.read(cx).chosen_spaces().map(<[_]>::to_vec);
+            // By key, S10 is the second one and S9 the last.
+            assert_eq!(chosen, Some(vec!["10".into(), "9".into()]));
+        });
     }
 
     #[gpui_kit::test]

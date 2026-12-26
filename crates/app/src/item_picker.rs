@@ -221,7 +221,7 @@ impl ItemPicker {
             self.found.push(Found {
                 kind: WorkType::Other,
                 key: key.clone().into(),
-                summary: "Not on this computer".into(),
+                summary: "Not in the local copy".into(),
                 end: LinkEnd {
                     id,
                     shown: json!({"id": id.to_string(), "key": key, "fields": {}}),

@@ -174,7 +174,7 @@ impl NotificationSettings {
                 let is_on = *is_on;
                 this.set_wishes(|wishes| wishes.details = is_on, cx);
             }));
-        let note = "Without them, a message only says something like “New mention”.";
+        let note = "Without them, a message only says something like \"New mention\".";
         let note = div()
             .text_xs()
             .text_color(cx.roles().text_muted)

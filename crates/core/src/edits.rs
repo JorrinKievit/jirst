@@ -792,7 +792,7 @@ impl Change {
     }
 
     /// Whether it has a text that someone would hate to lose.
-    fn is_text(&self) -> bool {
+    pub fn is_text(&self) -> bool {
         match self {
             Change::EditComment { .. } => true,
             Change::EditTime { to, .. } => to.note.is_some(),

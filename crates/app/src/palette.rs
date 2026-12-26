@@ -35,10 +35,10 @@ use jirst_core::{
     adf,
     ask::Questions,
     facts::Index,
-    model::RefKind,
+    model::{RefKind, WorkItem},
     search::{self, FoundIn, Part, Typed, around, fit},
     site::SiteUrl,
-    store::Viewed,
+    store::{Store, Viewed},
 };
 
 use crate::{
@@ -616,7 +616,7 @@ impl Palette {
                 let about = match state {
                     State::Active => "Active",
                     State::Future => "Future",
-                    State::Closed => "Completed",
+                    State::Closed => "Closed",
                 };
                 line.about(about).asks_more();
                 Some(line)
@@ -724,7 +724,9 @@ impl Palette {
                 Act::DeleteBoard => "Delete board",
                 Act::Wallboard => "View as wallboard",
                 Act::SlideShow => "Slide show of dashboards",
-                Act::Star if self.places.current.as_ref().is_some_and(|it| it.1) => "Unstar board",
+                Act::Star if self.places.current.as_ref().is_some_and(|it| it.1) => {
+                    "Remove star from board"
+                }
                 Act::Star => "Star board",
                 Act::Sync => "Sync now",
                 Act::Shortcuts => "Keyboard shortcuts",
@@ -788,6 +790,11 @@ impl Palette {
                     .or(self.moved_to(&key, index))
                 {
                     Some(id) => lines.extend(self.item_line(id, None, 0, cx)),
+                    None if let Some(item) = archived(store, &key) => {
+                        let summary = item.fields["summary"].as_str().unwrap_or_default();
+                        let label = format!("{key} {summary}, archived");
+                        lines.push(plain(Row::Item(item.id), label, Some(IconName::Archive), 0));
+                    }
                     None => lines.push(self.key_line(key, is_typed)),
                 }
                 if !is_typed {
@@ -861,7 +868,7 @@ impl Palette {
             fit,
             look: Look::Item {
                 kind,
-                key,
+                key: shown_key(&key),
                 status,
                 piece,
             },
@@ -900,6 +907,10 @@ impl Palette {
         };
         let index = self.board_area.read(cx).index_outside_plans();
         let key = key.filter(|key| index.is_none_or(|index| index.by_key(key).is_none()));
+        let key = key.filter(|key| {
+            let store = self.copy.store.borrow();
+            store.as_ref().is_none_or(|it| archived(it, key).is_none())
+        });
         if key.as_ref() == self.asked.as_ref().map(|asked| &asked.key) {
             return;
         }
@@ -1480,6 +1491,12 @@ fn clear<D: ListDelegate>(
         list.update(cx, |list, cx| list.set_query("", window, cx));
     }
     is_typed
+}
+
+/// Opens by its key, and nowhere else. The index doesn't have it.
+fn archived(store: &Store, key: &str) -> Option<WorkItem> {
+    let item = store.work_item(key).ok()??;
+    (item.fields["softArchived"]["isArchived"] == true).then_some(item)
 }
 
 fn plain(row: Row, label: impl Into<SharedString>, icon: Option<IconName>, fit: i64) -> Line {

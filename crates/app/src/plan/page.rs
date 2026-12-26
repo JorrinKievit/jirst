@@ -454,8 +454,18 @@ impl Shell {
         let Some(mut plan) = self.plan(id) else {
             return;
         };
-        fresh(&mut plan);
+        let ids = fresh(&mut plan);
         plan.name = format!("Copy of {}", plan.name);
+        if let Some(store) = self.copy.store.borrow_mut().as_mut() {
+            // The views that someone saved go along.
+            let setting = |id: &str| format!("app.views.plan.{id}");
+            if let Ok(Some(mut views)) = store.setting(&setting(id)) {
+                for (was, id) in &ids {
+                    views = views.replace(&was.to_string(), &id.to_string());
+                }
+                let _ = store.set_setting(&setting(&plan.id), &views);
+            }
+        }
         self.keep_plan(plan, window, cx);
     }
 

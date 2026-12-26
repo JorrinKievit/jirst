@@ -413,7 +413,7 @@ impl BoardArea {
             let as_cards = self.has_epics_as_rows();
             let text = match side {
                 SidePanel::Epics if as_cards => {
-                    "The epics of this board are rows in its backlog. Turn off “Show epics as cards” on the board to have them here."
+                    "The epics of this board are rows in its backlog. Turn off \"Show epics as cards\" on the board to have them here."
                 }
                 SidePanel::Epics => {
                     "No open epics yet. An epic holds work that belongs together. Drag work items onto one to add them."

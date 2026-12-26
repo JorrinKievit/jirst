@@ -404,7 +404,7 @@ fn hide_and_filter(cx: &mut TestAppContext) {
     press(&mut app, "escape");
     frames(&mut app);
     assert!(is_on_screen(&mut app, "card-AB-1") && !is_on_screen(&mut app, "card-AB-2"));
-    assert!(!labels(&mut app, "Harbour, 0 of 1 work items").is_empty());
+    assert!(!labels(&mut app, "Harbour, 0 of 1 work item").is_empty());
     app.click("clear-program-filters");
     frames(&mut app);
     assert!(is_on_screen(&mut app, "card-AB-2"));

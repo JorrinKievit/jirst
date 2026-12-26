@@ -490,6 +490,7 @@ impl Wallboard {
                 | Status::SignInNeeded
                 | Status::Waiting { .. }
                 | Status::Failed { .. }
+                | Status::CopyFailed { .. }
                 | Status::Starting
         );
         // Just after a start it isn't stuck yet, however old the copy is.
@@ -508,6 +509,7 @@ impl Wallboard {
             Status::SignInNeeded => "Sign in again to go on",
             Status::Waiting { .. } => "Jira asked Jirst to wait",
             Status::Failed { .. } => "The last sync failed",
+            Status::CopyFailed { .. } => "The local copy gave an error",
             Status::Starting => "Connecting to Jira",
             _ => "No connection to Jira",
         };

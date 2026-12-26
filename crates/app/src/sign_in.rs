@@ -3,14 +3,17 @@
 use std::{collections::BTreeSet, ops::Range};
 
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, MouseButton, Render,
-    SharedString, Subscription, Task, UniformListScrollHandle, Window,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
+    KeyDownEvent, MouseButton, Render, Role, ScrollStrategy, SharedString, Subscription, Task,
+    UniformListScrollHandle, Window,
+    base::TestSupportExt,
     component::{
         ActiveTheme, Disableable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         form, h_flex,
         input::{Input, InputEvent, InputState},
+        live_region::LiveRegion,
         scroll::ScrollableElement,
         v_flex,
     },
@@ -30,8 +33,8 @@ use crate::{
     Connect,
     assets::LOGO,
     shell::thousands,
-    theme::ActiveRoles,
-    ui::{problem, web_link, wrong},
+    theme::{ActiveRoles, focus_ring},
+    ui::{enter_bar, problem, web_link, wrong},
 };
 
 const TOKEN_PAGE: &str = "https://id.atlassian.com/manage-profile/security/api-tokens";
@@ -319,6 +322,10 @@ pub struct ChooseSpaces {
     spaces: Vec<(SharedString, SharedString)>,
     chosen: BTreeSet<SharedString>,
     filter: Entity<InputState>,
+    /// The list is one stop for Tab, and the arrows go through it.
+    focus: FocusHandle,
+    /// The row of the keyboard, of those that fit the filter.
+    at: usize,
     scroll: UniformListScrollHandle,
     _typing: Subscription,
 }
@@ -336,8 +343,13 @@ impl ChooseSpaces {
         ChooseSpaces {
             spaces: spaces.iter().filter_map(key_and_name).collect(),
             chosen: BTreeSet::new(),
+            focus: cx.focus_handle().tab_stop(true),
+            at: 0,
             scroll: UniformListScrollHandle::new(),
-            _typing: cx.observe(&filter, |_, _, cx| cx.notify()),
+            _typing: cx.observe(&filter, |this, _, cx| {
+                this.at = 0;
+                cx.notify();
+            }),
             filter,
         }
     }
@@ -353,14 +365,50 @@ impl ChooseSpaces {
         found.cloned().collect()
     }
 
+    fn put(&mut self, key: SharedString, is_on: bool, cx: &mut Context<Self>) {
+        match is_on {
+            true => self.chosen.insert(key),
+            false => self.chosen.remove(&key),
+        };
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let found = self.found(cx);
+        let Some(last) = found.len().checked_sub(1) else {
+            return;
+        };
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        self.at = match &*event.keystroke.key {
+            "up" => self.at.saturating_sub(1),
+            "down" => (self.at + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            "space" => {
+                let key = found[self.at.min(last)].0.clone();
+                let is_on = !self.chosen.contains(&key);
+                cx.stop_propagation();
+                return self.put(key, is_on, cx);
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        self.scroll.scroll_to_item(self.at, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
     fn row(
         &self,
         key: SharedString,
         name: SharedString,
+        (at, is_here): (usize, bool),
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let checkbox = Checkbox::new(SharedString::from(format!("space-{key}")))
             .w_full()
+            .tab_stop(false)
             .accessibility_label(format!("{name} ({key})"))
             .when(name.len() > 50, |checkbox| checkbox.tooltip(name.clone()))
             .child(
@@ -373,18 +421,18 @@ impl ChooseSpaces {
             )
             .checked(self.chosen.contains(&key))
             .on_change(cx.listener(move |this, checked, _, cx| {
-                match checked {
-                    true => this.chosen.insert(key.clone()),
-                    false => this.chosen.remove(&key),
-                };
-                cx.notify();
+                this.at = at;
+                this.put(key.clone(), *checked, cx);
             }));
-        h_flex().h(px(32.)).px_3().child(checkbox)
+        let row = h_flex().relative().h(px(32.)).px_3().child(checkbox);
+        row.when(is_here, |row| {
+            row.bg(cx.roles().hover).child(enter_bar(cx).left(px(2.)))
+        })
     }
 }
 
 impl Render for ChooseSpaces {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (roles, radius) = (cx.roles(), cx.theme().radius);
         let explanation = format!(
             "This site has more than {} work items, too many to copy all of them. \
@@ -399,13 +447,27 @@ impl Render for ChooseSpaces {
         };
         let found = self.found(cx);
         let nothing = found.is_empty();
+        let has_keyboard = self.focus.is_focused(window);
+        // The keyboard stays on the list, so nothing else says which row it is at.
+        let here = found.get(self.at).filter(|_| has_keyboard);
+        let here = here.map_or(String::new(), |(key, name)| {
+            let is_on = self.chosen.contains(key);
+            let state = if is_on { "chosen" } else { "not chosen" };
+            format!("{name} ({key}), {state}")
+        });
+        let heard = div().absolute().size_0().overflow_hidden();
+        let heard = heard.child(LiveRegion::new("space-here", here));
         let list = uniform_list(
             "choose-spaces",
             found.len(),
             cx.processor(move |this, range: Range<usize>, _, cx| {
-                let rows = found[range].iter().cloned();
-                rows.map(|(key, name)| this.row(key, name, cx))
-                    .collect::<Vec<_>>()
+                let first = range.start;
+                let rows = found[range].iter().cloned().enumerate();
+                rows.map(|(at, (key, name))| {
+                    let at = first + at;
+                    this.row(key, name, (at, has_keyboard && at == this.at), cx)
+                })
+                .collect::<Vec<_>>()
             }),
         );
         v_flex()
@@ -432,6 +494,13 @@ impl Render for ChooseSpaces {
                     )
                     .child(
                         div()
+                            .id("spaces")
+                            .role(Role::List)
+                            .aria_label("Spaces")
+                            .relative()
+                            .when(!nothing, |it| it.track_focus(&self.focus))
+                            .on_key_down(cx.listener(Self::on_key))
+                            .test_support()
                             .h(px(330.))
                             .min_h_0()
                             .py_1()
@@ -451,7 +520,11 @@ impl Render for ChooseSpaces {
                                 false => area
                                     .child(list.size_full().track_scroll(&self.scroll))
                                     .vertical_scrollbar(&self.scroll),
-                            }),
+                            })
+                            .when(has_keyboard, |it| {
+                                it.child(focus_ring(roles.accent_text, cx))
+                            })
+                            .child(heard),
                     ),
             )
             .child(

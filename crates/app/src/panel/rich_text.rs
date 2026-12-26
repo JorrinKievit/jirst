@@ -279,7 +279,14 @@ pub fn picture(image: &Arc<Image>, fit: ObjectFit, cx: &App) -> impl IntoElement
 
 /// What stands in the place of something Jirst can't show. `kind` is Jira's name for it.
 fn cannot_show(kind: &str) -> String {
-    format!("Jirst can't show this yet ({kind})")
+    let mut name = String::new();
+    for letter in kind.chars() {
+        if letter.is_uppercase() {
+            name.push(' ');
+        }
+        name.extend(letter.to_lowercase());
+    }
+    format!("Jirst can't show this yet ({})", name.trim_start())
 }
 
 /// An address as people read it, with the name of the site as the browser reads it. What stands in

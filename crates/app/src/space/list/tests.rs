@@ -722,9 +722,9 @@ fn clear_a_value_in_two_groups(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn hide_done(cx: &mut TestAppContext) {
     let mut app = start(cx, six());
-    menu(&mut app, "Hide finished items");
+    menu(&mut app, "Hide finished work items");
     assert_eq!(rows(&mut app), ["1", "  2", "    5", "  3", "6"]);
-    assert!(has_label(&mut app, "1 finished item hidden"));
+    assert!(has_label(&mut app, "1 finished work item hidden"));
     app.click("show-done");
     frames(&mut app);
     assert_eq!(rows(&mut app).len(), 6);
@@ -797,7 +797,7 @@ fn search_and_filter(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn only_these(cx: &mut TestAppContext) {
     let mut app = start(cx, six());
-    menu(&mut app, "Hide finished items");
+    menu(&mut app, "Hide finished work items");
     let only = Some(("Done last week".to_string(), vec![4, 3]));
     open(&mut app, list_of("1", Some("10"), only));
     assert_eq!(rows(&mut app), ["3", "4"]);
@@ -931,4 +931,32 @@ fn closing_keeps_what_was_typed(cx: &mut TestAppContext) {
     type_text(&mut app, "Zoo");
     app.restart();
     assert_eq!(texts(&edits(&mut app)), ["1 summary \"Zoo\""]);
+}
+
+/// A view that this Jirst can't read isn't lost when someone saves another one.
+#[gpui_kit::test]
+fn views_that_cannot_be_read(cx: &mut TestAppContext) {
+    let mut app = start(cx, six());
+    let stored =
+        |app: &mut TestApp| store(app, |store| store.setting("app.views.list.1").unwrap()).unwrap();
+    let put = |app: &mut TestApp, text: &str| {
+        store(app, |store| {
+            store.set_setting("app.views.list.1", text).unwrap()
+        });
+    };
+    let save = |app: &mut TestApp| {
+        app.click("views");
+        app.click("new-view");
+        type_text(app, "Mine");
+        press(app, "enter");
+        press(app, "escape");
+    };
+    put(&mut app, r#"[{"name": "Later", "view": {"rows": 7}}]"#);
+    save(&mut app);
+    let all: Vec<Value> = serde_json::from_str(&stored(&mut app)).unwrap();
+    let names: Vec<_> = all.iter().map(|it| it["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Mine", "Later"]);
+    put(&mut app, "not a list");
+    save(&mut app);
+    assert_eq!(stored(&mut app), "not a list");
 }

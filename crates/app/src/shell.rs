@@ -291,6 +291,10 @@ pub(crate) enum Status {
     Failed {
         reason: String,
     },
+    /// Reading or writing the local copy didn't work. That says nothing about Jira.
+    CopyFailed {
+        reason: String,
+    },
 }
 
 impl Status {
@@ -311,6 +315,10 @@ impl Status {
             }
             Status::SignInNeeded => "Sign in again to keep syncing".into(),
             Status::Failed { reason } => format!("Sync failed: {reason}"),
+            Status::CopyFailed { reason } => {
+                let reason = reason.trim_end_matches('.');
+                format!("{reason}. Restart Jirst to try again.")
+            }
         }
     }
 }
@@ -344,6 +352,8 @@ pub fn thousands(number: u64) -> String {
 pub struct Shell {
     session: Session,
     pub(crate) copy: LocalCopy,
+    /// Changes to dashboards that Jira didn't answer yet have one of these each.
+    pub(crate) unsent: Rc<()>,
     pub(crate) board_area: Entity<BoardArea>,
     /// What the reports of a board need from the local copy.
     pub(crate) reports: Entity<Source>,
@@ -598,6 +608,7 @@ impl Shell {
         let mut shell = Shell {
             session,
             window: window.window_handle(),
+            unsent: Rc::default(),
             editing: Editing::new(questions),
             notices: Notices::new(window),
             creating: None,
@@ -676,6 +687,11 @@ impl Shell {
             sync.send(Command::Stop);
         }
         sync
+    }
+
+    /// Whether closing now loses changes to a dashboard, because those aren't stored.
+    pub fn is_sending(&self) -> bool {
+        Rc::strong_count(&self.unsent) > 1
     }
 
     /// What someone was still typing.
@@ -955,7 +971,7 @@ impl Shell {
             None => Ok(()),
         };
         if let Err(error) = saved {
-            self.status = Status::Failed {
+            self.status = Status::CopyFailed {
                 reason: error.to_string(),
             };
         }
@@ -1374,6 +1390,7 @@ impl Shell {
         self.under_insights = None;
         self.panel.update(cx, |panel, cx| panel.open(item, cx));
         self.follow_plan(cx);
+        self.tell_spaces(cx);
         // What had the keyboard in the insights is gone.
         if from_insights || self.panel_covers(window, cx) {
             self.panel.read(cx).focus.clone().focus(window, cx);
@@ -1686,7 +1703,7 @@ impl Shell {
     /// Reads spaces and boards from the local copy.
     fn load(&mut self) {
         if let Err(error) = self.try_load() {
-            self.status = Status::Failed {
+            self.status = Status::CopyFailed {
                 reason: error.to_string(),
             };
         }

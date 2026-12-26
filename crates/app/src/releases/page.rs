@@ -382,7 +382,7 @@ impl Page {
         let is_empty = self.part.map_or(total, |it| counts[it]) == 0;
         let nothing = match (total, self.part) {
             (0, _) | (_, None) => {
-                "No work items yet. Set this version as their fix version to see them here."
+                "No work items yet. Add work items to this version to see them here."
             }
             (_, Some(0)) => "Nothing left to do",
             (_, Some(1)) => "Nothing in progress",

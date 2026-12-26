@@ -728,7 +728,7 @@ fn delete(cx: &mut TestAppContext) {
     choose(&mut app, "Delete…");
     let about = label(&mut app, "about").unwrap();
     assert!(
-        about.contains("The board Alpha board uses this filter."),
+        about.contains("The board Alpha board uses this filter"),
         "{about}"
     );
     assert!(

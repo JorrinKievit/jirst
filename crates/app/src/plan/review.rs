@@ -6,6 +6,7 @@ use std::{
     rc::Rc,
 };
 
+use chrono::NaiveDate;
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, Pixels, Render, Role, SharedString, Size,
     Subscription, WeakEntity, Window,
@@ -28,6 +29,7 @@ use jirst_core::{
     edits::{Change, Step, is_new},
     plan::{Opened, Scenario, review},
 };
+use serde_json::Value;
 
 use super::{PlanScreen, changes, marks::both, scenarios::scenario_of, teams::is_own};
 use crate::{
@@ -56,6 +58,9 @@ pub(super) struct Line {
     /// What Jira has now, when that isn't what the plan started from.
     meanwhile: Option<SharedString>,
     is_new: bool,
+    is_date: bool,
+    /// The date of the same work item that someone else changed in Jira.
+    along_with: Option<SharedString>,
     /// The id of a team of the plan only, because two can have the same name.
     team: Option<String>,
     /// Someone took its work item out of the plan.
@@ -138,6 +143,11 @@ impl PlanScreen {
                 wanted: wanted.into(),
                 meanwhile: (it.was != it.now).then(|| now.into()),
                 is_new: is_create,
+                is_date: match change {
+                    Some(Change::Field { from, to, .. }) => [from, to].iter().any(|it| is_date(it)),
+                    _ => false,
+                },
+                along_with: None,
                 team: match change {
                     None => it.wanted["id"].as_str().map(String::from),
                     Some(_) => None,
@@ -164,6 +174,7 @@ impl PlanScreen {
             groups[at].lines.push(line);
         }
         for group in &mut groups {
+            group.keep_dates_together();
             let lines = group.lines.iter();
             let words = lines.flat_map(|it| [&*it.name, &*it.was, &*it.wanted]);
             let words = std::iter::once(&*group.title).chain(words);
@@ -271,7 +282,43 @@ impl PlanScreen {
     }
 }
 
+/// Whether it is a day, such as "2026-12-24".
+fn is_date(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|it| it.parse::<NaiveDate>().is_ok())
+}
+
+impl Group {
+    /// When someone else changed one date in Jira, ours for the other one can end up on the wrong
+    /// side of it. So those go together, or not at all.
+    fn keep_dates_together(&mut self) {
+        let dates = self.lines.iter().filter(|it| it.is_date);
+        let dates: Vec<(usize, Option<SharedString>)> = dates
+            .filter_map(|it| Some((it.step?, it.is_changed().then(|| it.name.clone()))))
+            .collect();
+        let Some(theirs) = dates.iter().find_map(|it| it.1.clone()) else {
+            return;
+        };
+        for line in self.lines.iter_mut().filter(|it| it.is_date) {
+            for (at, _) in &dates {
+                if Some(*at) != line.step && !line.needs.contains(at) {
+                    line.needs.push(*at);
+                }
+            }
+            line.along_with = Some(theirs.clone());
+        }
+    }
+}
+
 impl Line {
+    /// Whether Jira has something else by now than before, and than we want.
+    fn is_changed(&self) -> bool {
+        self.meanwhile
+            .as_ref()
+            .is_some_and(|now| *now != self.wanted)
+    }
+
     /// What to know before saving this one, and whether that needs attention.
     fn note(&self) -> Option<(String, bool)> {
         match (&self.meanwhile, self.step) {
@@ -279,7 +326,10 @@ impl Line {
             (Some(now), _) => Some((format!("Changed in Jira meanwhile: now {now}"), true)),
             (_, None) => Some(("Jira doesn't have this team".into(), false)),
             _ if self.is_out => Some(("You took this work item out of the plan".into(), true)),
-            _ => None,
+            _ => self.along_with.as_ref().map(|name| {
+                let text = format!("Goes together with {name}, which changed in Jira");
+                (text, true)
+            }),
         }
     }
 }
@@ -463,13 +513,17 @@ impl ReviewForm {
         }
     }
 
-    /// The chosen changes, without those that only came along with one of the others.
+    /// The chosen changes, without those that only came along with one of the others. Dates that
+    /// go together do that here too.
     fn to_discard(&self) -> Vec<usize> {
         let lines = self.groups.iter().flat_map(|it| &it.lines);
         let own = |at: &usize| self.chosen.contains(at) && !self.along.contains(at);
+        let tied = lines.clone().filter(|it| it.along_with.is_some());
+        let tied: HashSet<usize> = tied.filter_map(|it| it.step).collect();
         let own = lines.filter(|it| it.step.as_ref().is_some_and(own));
         let needed: HashSet<usize> = own.flat_map(|it| &it.needs).copied().collect();
-        let is_along = |at: &usize| self.along.contains(at) && needed.contains(at);
+        let is_along =
+            |at: &usize| self.along.contains(at) && needed.contains(at) && !tied.contains(at);
         let all = self.chosen.iter().filter(|at| !is_along(at));
         all.copied().collect()
     }
@@ -523,7 +577,14 @@ impl ReviewForm {
                     None => group.title.to_string(),
                 };
                 // What someone else changed meanwhile is only chosen by itself, or after the rest.
-                let safe = group.lines.iter().filter(|it| it.meanwhile.is_none());
+                let is_changed = |at: &usize| {
+                    let mut lines = group.lines.iter();
+                    lines.any(|it| it.step == Some(*at) && it.meanwhile.is_some())
+                };
+                let safe = group
+                    .lines
+                    .iter()
+                    .filter(|it| it.meanwhile.is_none() && !it.needs.iter().any(is_changed));
                 let safe: Vec<usize> = safe.filter_map(|it| it.step).collect();
                 let has_safe = safe.iter().any(|it| !self.chosen.contains(it));
                 let to_choose = if has_safe { safe } else { steps.clone() };

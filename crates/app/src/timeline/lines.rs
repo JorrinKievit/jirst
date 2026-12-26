@@ -35,7 +35,7 @@ use jirst_core::{
 use super::{
     Timeline, TimelineEvent,
     axis::number,
-    bars::{category, dates},
+    bars::{GAP, category, dates},
 };
 use crate::{
     all_work::table::ROW,
@@ -508,8 +508,11 @@ impl Timeline {
     fn link_at(&self, at: Point<Pixels>, cx: &App) -> Option<Vec<usize>> {
         let from = at - self.bounds.origin;
         let (x, y) = (f32::from(from.x), f32::from(from.y));
-        let row = ((y + self.scrolled(cx)) / f32::from(ROW)).floor().max(0.) as usize;
-        if let Some((left, right, is_mark)) = self.bar_at(row, cx) {
+        let height = f32::from(ROW);
+        let down = y + self.scrolled(cx);
+        let row = (down / height).floor().max(0.) as usize;
+        let is_beside = !(GAP..=height - GAP).contains(&down.rem_euclid(height));
+        if let Some((left, right, is_mark)) = self.bar_at(row, cx).filter(|_| !is_beside) {
             let item = self.table.read(cx).id_at(row, cx);
             let dot = match item.is_some_and(|it| self.has_dots(it, cx)) {
                 true => HANDLE,

@@ -30,7 +30,7 @@ const CATCHES_UP: u32 = 4;
 
 const GONE: &str = "This work item is gone, or you can't see it any more";
 const COMMENT_GONE: &str = "This comment is gone, or you can't see it any more";
-const ENTRY_GONE: &str = "This logged time is gone, or you can't see it any more";
+const ENTRY_GONE: &str = "This entry is gone, or you can't see it any more";
 const LINK_GONE: &str = "This web link is gone";
 const NO_LONGER_ALLOWED: &str = "Jira doesn't allow this move any more";
 const FOR_THE_CUSTOMER: &str = "Jira would show this comment to the customer";

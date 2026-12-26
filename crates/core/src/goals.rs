@@ -62,7 +62,7 @@ impl HomeKind {
     pub fn unknown(self) -> &'static str {
         match self {
             HomeKind::Goal => "Unknown goal",
-            HomeKind::Project => "Unknown project",
+            HomeKind::Project => "Unknown Atlassian project",
         }
     }
 

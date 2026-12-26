@@ -66,14 +66,18 @@ pub enum ApiError {
     /// The messages come from Jira. Show them, but keep them out of logs.
     #[error("Jira refused this ({status})")]
     Refused { status: u16, messages: Vec<String> },
-    #[error("Jira gave an unexpected answer: {0}")]
+    /// What was wrong with it is only for a log.
+    #[error("Jira gave an answer that Jirst can't read. Try again later.")]
     Unexpected(String),
 }
 
 /// Without what Jira wrote, so it can't end up in a log.
 impl fmt::Debug for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ApiError({self})")
+        match self {
+            ApiError::Unexpected(what) => write!(f, "ApiError({self} {what})"),
+            _ => write!(f, "ApiError({self})"),
+        }
     }
 }
 
@@ -600,6 +604,13 @@ impl Client {
         let ids = list(&mut answer, "issues")?;
         let ids = ids.iter().map(work_item_id).collect::<Result<_, _>>()?;
         Ok((ids, answer["nextPageToken"].as_str().map(String::from)))
+    }
+
+    /// The open epics of a board. They aren't among its work items.
+    pub(crate) fn board_epics(&self, board_id: &str) -> Result<Vec<u64>, ApiError> {
+        let path = format!("/rest/agile/1.0/board/{board_id}/epic");
+        let all = self.pages(&path, "values", 50, &[("done", "false")])?;
+        Ok(all.iter().filter_map(|it| it["id"].as_u64()).collect())
     }
 
     pub(crate) fn whole_list(&self, path: &str) -> Result<Vec<Value>, ApiError> {

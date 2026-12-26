@@ -653,7 +653,10 @@ impl MoveForm {
                     }
                 });
             }
-            Ok(Err(reason)) => self.problem = Some(format!("This isn't saved. {reason}").into()),
+            Ok(Err(reason)) => {
+                self.problem = Some(format!("This isn't saved. {reason}").into());
+                cx.notify();
+            }
             // The main window is closed.
             Err(_) => {}
         }

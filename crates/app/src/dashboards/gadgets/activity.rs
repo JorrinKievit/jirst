@@ -137,7 +137,7 @@ fn changed(entries: &[Entry], known: &Known, person: &dyn Fn(&str) -> Option<Str
     match others.count() {
         0 => said,
         1 => format!("{said} and changed something else"),
-        count => format!("{said} and {count} other things"),
+        count => format!("{said} and changed {count} other things"),
     }
 }
 

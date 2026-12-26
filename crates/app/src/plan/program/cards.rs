@@ -594,6 +594,7 @@ impl PlanScreen {
 /// Such as "3 work items", or "3 of 12 work items" with a filter.
 fn some_of(count: usize, total: Option<usize>) -> String {
     match total {
+        Some(1) => format!("{count} of 1 work item"),
         Some(all) => format!("{} work items", count_text(count, Some(all), None)),
         None => work_items(count),
     }

@@ -417,3 +417,18 @@ fn narrow(cx: &mut TestAppContext) {
     app.click("close-formats");
     assert!(is_on_screen(&mut app, "work-table"));
 }
+
+/// Rules that this Jirst can't read aren't replaced.
+#[gpui_kit::test]
+fn rules_that_cannot_be_read(cx: &mut TestAppContext) {
+    let mut app = start(cx, three());
+    let stored = "[{\"later\": true}]";
+    store(&mut app, |store| {
+        store.set_setting("app.format.1", stored).unwrap();
+    });
+    let list = view(&mut app);
+    list.update(app.cx, |list, _| list.read_formats());
+    set(&mut app, vec![late(CardColour::Red)]);
+    let now = store(&mut app, |store| store.setting("app.format.1").unwrap());
+    assert_eq!(now.as_deref(), Some(stored));
+}

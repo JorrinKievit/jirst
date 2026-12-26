@@ -319,25 +319,28 @@ impl Plan {
 }
 
 /// Gives a plan an id of its own, and a new one to every new work item in it, everywhere in the
-/// plan. For a duplicate, so that saving both doesn't make one work item of two.
-pub fn fresh(plan: &mut Plan) {
+/// plan. For a duplicate, so that saving both doesn't make one work item of two. Gives the
+/// old and new ids.
+pub fn fresh(plan: &mut Plan) -> Vec<(u64, u64)> {
     plan.id = random_id();
     let creates: HashSet<u64> = plan.scenarios.iter().flat_map(Scenario::creates).collect();
-    renew(plan, creates);
+    renew(plan, creates)
 }
 
-/// Gives these new work items other ids, everywhere in the plan.
-fn renew(plan: &mut Plan, all: impl IntoIterator<Item = u64>) {
+/// Gives these new work items other ids, everywhere in the plan. Gives the old and new ones.
+fn renew(plan: &mut Plan, all: impl IntoIterator<Item = u64>) -> Vec<(u64, u64)> {
+    let ids: Vec<_> = all.into_iter().map(|id| (id, new_id())).collect();
     // Nothing else looks like these numbers, so this finds them wherever they are in a text.
     let Ok(mut text) = serde_json::to_string(plan) else {
-        return;
+        return Vec::new();
     };
-    for id in all {
-        text = text.replace(&id.to_string(), &new_id().to_string());
+    for (was, id) in &ids {
+        text = text.replace(&was.to_string(), &id.to_string());
     }
     if let Ok(new) = serde_json::from_str(&text) {
         *plan = new;
     }
+    ids
 }
 
 impl Scenario {

@@ -667,7 +667,7 @@ impl DependenciesPage {
                 let chart = screen.chart.read(cx);
                 let end = chart.end_of(item, link, cx).unwrap_or_default();
                 let title = end["fields"]["summary"].as_str().unwrap_or_default();
-                let when = "Not on this computer, so without dates";
+                let when = "Not in the local copy, so its dates aren't known";
                 (
                     chart.key_of(item, link, cx),
                     title.to_string(),
@@ -1189,7 +1189,7 @@ fn group_name(
             item.map(|it| format!("{} {}", shown_key(&it.key), summary(it)).into())
         }
     };
-    name.unwrap_or("Not on this computer".into())
+    name.unwrap_or("Not in the local copy".into())
 }
 
 impl Focusable for DependenciesPage {

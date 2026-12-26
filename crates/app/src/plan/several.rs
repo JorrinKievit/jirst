@@ -5,10 +5,10 @@ use std::collections::HashSet;
 
 use chrono::{Days, NaiveDate, Utc};
 use gpui_kit::{
-    Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role, SharedString, Window,
+    App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role, SharedString, Window,
     base::TestSupportExt,
     component::{
-        Sizable, WindowExt,
+        Sizable, Size, WindowExt,
         button::{Button, ButtonVariants},
         h_flex,
         input::{Input, InputState},
@@ -31,7 +31,7 @@ use crate::{
     edit::many::{buttons, show_dialog, work_items},
     fields::DateStyle,
     shell::Shell,
-    timeline::settings::{day_input, read_days},
+    timeline::settings::{day_field, day_input, read_days},
     ui::{chosen, problem, wrong},
 };
 
@@ -185,7 +185,9 @@ impl Shell {
             wrong: [false; 2],
             first: cx.focus_handle(),
         });
-        show_dialog(title, "", &form, |_, _| false, DatesForm::send, window, cx);
+        let is_changed = |form: &DatesForm, _: &App| form.sides.iter().any(|it| it.0 != To::Keep);
+        let lose = "Discard these dates?";
+        show_dialog(title, lose, &form, is_changed, DatesForm::send, window, cx);
         form.read(cx).first.clone().focus(window, cx);
     }
 
@@ -381,7 +383,7 @@ pub(super) fn ask_period(
         from: day_input(first, window, cx),
         to: day_input(last, window, cx),
         is_on: now.is_some(),
-        problem: None,
+        wrong: None,
     });
     let title = "Work between two dates";
     show_dialog(title, "", &form, |_, _| false, PeriodForm::send, window, cx);
@@ -395,7 +397,8 @@ struct PeriodForm {
     to: Entity<InputState>,
     /// There is one now, which can go.
     is_on: bool,
-    problem: Option<SharedString>,
+    /// What is wrong, and whether that is in the first field.
+    wrong: Option<(bool, String)>,
 }
 
 impl PeriodForm {
@@ -403,7 +406,9 @@ impl PeriodForm {
         match read_days(&self.from, &self.to, cx) {
             Ok(days) => self.set(Some(days), window, cx),
             Err(why) => {
-                self.problem = Some(why.into());
+                let field = if why.0 { &self.from } else { &self.to };
+                field.focus_handle(cx).focus(window, cx);
+                self.wrong = Some(why);
                 cx.notify();
             }
         }
@@ -424,15 +429,17 @@ impl PeriodForm {
 }
 
 impl Render for PeriodForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let day = |name: &'static str, input: &Entity<InputState>| {
-            let input = Input::new(input).aria_label(name);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let day = |name: &'static str, input: &Entity<InputState>, is_first| {
+            let why = self.wrong.as_ref().filter(|it| it.0 == is_first);
+            let why = why.map(|it| &*it.1);
+            let input = day_field(name, input, why, Size::Medium, window, cx);
             v_flex().flex_1().gap_1().child(label(name)).child(input)
         };
         let days = h_flex()
             .gap_3()
-            .child(day("First day", &self.from))
-            .child(day("Last day", &self.to));
+            .child(day("First day", &self.from, true))
+            .child(day("Last day", &self.to, false));
         let any = self.is_on.then(|| {
             let any = Button::new("any-period")
                 .link()
@@ -447,7 +454,7 @@ impl Render for PeriodForm {
         v_flex()
             .gap_4()
             .child(days)
-            .children(self.problem.clone().map(|text| {
+            .children(self.wrong.clone().map(|(_, text)| {
                 let line = problem(text.clone(), cx)
                     .id("period-problem")
                     .role(Role::Alert);

@@ -227,7 +227,7 @@ impl Shell {
         let fixed = why.map(|why| (SharedString::from(why), url));
         let may_share = self.may_on_site().is_none_or(|may| may.share);
         let no_adding = (!may_share)
-            .then(|| format!("Jira doesn't let you share {what}s. Ask an admin.").into());
+            .then(|| format!("Jira doesn't let you share {what}s. Ask an administrator.").into());
         // What Jirst can't send stays that way in the form too.
         let form = FilterForm::of(json.unwrap_or(&Value::Null));
         let as_sent = |shares: Vec<Share>, called: Vec<Called>| {

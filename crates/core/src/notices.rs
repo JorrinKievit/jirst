@@ -526,7 +526,7 @@ fn changed(
                 });
                 text.collect()
             }
-            Logged::Summary => to.iter().map(|to| format!("“{to}”")).collect(),
+            Logged::Summary => to.iter().map(|to| format!("\"{to}\"")).collect(),
             Logged::Labels => to.iter().map(|to| to.replace(' ', ", ")).collect(),
             Logged::Estimate(_) => {
                 let number = |to: &&str| to.strip_suffix(".0").unwrap_or(to).to_string();

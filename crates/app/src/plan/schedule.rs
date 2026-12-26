@@ -332,11 +332,16 @@ impl PlanScreen {
         }
         if result.alone > 0 {
             let text = format!(
-                "{} done or in an active sprint, so the schedule leaves that alone.",
+                "{} done or in an active sprint, so {}.",
                 match result.alone {
                     1 => "1 work item is".to_string(),
                     count => format!("{} are", work_items(count)),
-                }
+                },
+                if result.alone == 1 {
+                    "it stays"
+                } else {
+                    "they stay"
+                },
             );
             rows.push(Row::Line(text.into()));
         }

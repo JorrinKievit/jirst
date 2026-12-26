@@ -362,7 +362,7 @@ fn actions(cx: &mut TestAppContext) {
     assert_eq!(app.cx.opened_url().as_deref(), Some(url));
     act(&mut app, "star board");
     assert!(is_on_screen(&mut app, "star-starred-10"));
-    act(&mut app, "unstar");
+    act(&mut app, "remove star");
     assert!(!is_on_screen(&mut app, "star-starred-10"));
     act(&mut app, "sync now");
     let shell = app.shell();

@@ -45,7 +45,7 @@ use crate::{
 type Press = Box<dyn Fn(&MouseDownEvent, &mut gpui_kit::Window, &mut App)>;
 
 /// Room above and below a bar.
-const GAP: f32 = 6.;
+pub(super) const GAP: f32 = 6.;
 const DOT: f32 = 2. * HALF_DOT;
 /// Narrower than this, the edges of a bar can't be pulled.
 const NARROW: f32 = 24.;

@@ -149,7 +149,7 @@ fn dependencies_page(cx: &mut TestAppContext) {
     let late = "AB-7 blocks AB-9, these dates overlap";
     assert_eq!(labels(&mut app, late).len(), 2);
     let away = labels(&mut app, "AB-50 Somewhere else");
-    assert!(away[0].contains("Not on this computer"), "{away:?}");
+    assert!(away[0].contains("Not in the local copy"), "{away:?}");
     let left = |app: &mut TestApp, id: u64| bounds(app, ("tile", id)).left();
     assert!(left(&mut app, 2) < left(&mut app, 7) && left(&mut app, 7) < left(&mut app, 9));
 

@@ -904,7 +904,7 @@ fn legend(cx: &mut TestAppContext) {
         "The dates come from its child items",
         "A child item has no date at this side",
         "Only one date",
-        "A release that is late",
+        "A version that is late",
     ] {
         assert!(has_label(&mut app, text), "{text}");
     }

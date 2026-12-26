@@ -67,7 +67,7 @@ impl GadgetView for Text {
             let show = Button::new("show-in-jira")
                 .link()
                 .xsmall()
-                .label("Show it in Jira")
+                .label("Open in browser")
                 .on_click(to);
             h_flex()
                 .gap_1p5()

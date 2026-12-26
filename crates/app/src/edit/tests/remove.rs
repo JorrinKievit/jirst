@@ -205,7 +205,10 @@ fn archive(cx: &mut TestAppContext) {
     assert!(has_label(&mut app, "Archived AB-1 with 1 sub-task"));
 
     // Opened by its key, it says what it is, and nothing in it can change.
-    with(&mut app, |shell, window, cx| shell.open_item(1, window, cx));
+    press(&mut app, "secondary-k");
+    type_text(&mut app, "AB-1");
+    press(&mut app, "enter");
+    assert_eq!(app.cx.opened_url(), None);
     wait(&mut app);
     let line = "This work item is archived, so nobody can change it.";
     assert!(has_label(&mut app, line));

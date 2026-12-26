@@ -554,7 +554,7 @@ impl Calendar {
         });
         let rows: Vec<_> = rows.collect();
         let about = match (rows.is_empty(), is_full) {
-            (true, _) => "No other space here has releases.",
+            (true, _) => "No other space here has versions.",
             (_, true) => "You can show 5 spaces. Turn one off to choose another.",
             _ => "Choose up to 5 spaces.",
         };

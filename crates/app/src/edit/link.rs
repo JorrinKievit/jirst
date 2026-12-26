@@ -38,6 +38,7 @@ use super::What;
 use crate::{
     board::card::shown_key,
     create::{Start, first_status, is_apart, last_type},
+    edit::many::show_dialog,
     fields::{FieldEditor, FieldEvent, FieldPlace, Help},
     item_picker::{self, Choose, Elsewhere, ItemPicker, Look},
     shell::Shell,
@@ -247,26 +248,20 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let shell = cx.weak_entity();
-        let title = match link {
-            Some(_) => "Change web link",
-            None => "Add web link",
+        let (title, ask) = match link {
+            Some(_) => ("Change web link", "Discard your changes?"),
+            None => ("Add web link", "Discard this web link?"),
         };
         let form = cx.new(|cx| WebLinkForm::new(shell, item, link, window, cx));
-        let view = form.clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let sending = view.clone();
-            dialog
-                .bg(cx.roles().menu)
-                .title(title)
-                .w(px(440.))
-                .entrance(DialogEntrance::None)
-                .on_ok(move |_, window, cx| {
-                    sending.update(cx, |form, cx| form.save(window, cx));
-                    // It closes itself when it is saved.
-                    false
-                })
-                .child(view.clone())
-        });
+        show_dialog(
+            title,
+            ask,
+            &form,
+            WebLinkForm::is_changed,
+            WebLinkForm::save,
+            window,
+            cx,
+        );
         window.defer(cx, move |window, cx| {
             form.read(cx).url.focus_handle(cx).focus(window, cx);
         });
@@ -825,6 +820,8 @@ struct WebLinkForm {
     id: Option<u64>,
     url: Entity<InputState>,
     name: Entity<InputState>,
+    /// The address and name it started with.
+    was: [SharedString; 2],
     problem: Option<SharedString>,
     _typing: [Subscription; 2],
 }
@@ -843,6 +840,7 @@ impl WebLinkForm {
             Some(it) => (it.url.clone(), it.title.clone()),
             None => Default::default(),
         };
+        let was = [url.clone().into(), title.clone().into()];
         let mut input = |hint: &'static str, value: String| {
             cx.new(|cx| {
                 let input = InputState::new(window, cx).placeholder(hint);
@@ -871,16 +869,20 @@ impl WebLinkForm {
             id: link.map(|it| it.id),
             url,
             name,
+            was,
             problem: None,
             _typing: typing,
         }
     }
 
+    fn is_changed(&self, cx: &App) -> bool {
+        [&self.url, &self.name].map(|it| it.read(cx).value()) != self.was
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = address(&self.url.read(cx).value());
         let title = self.name.read(cx).value().trim().to_string();
-        let host = url.split_once("://").map_or("", |(_, rest)| rest);
-        let is_right = !host.is_empty() && !url.contains(char::is_whitespace);
+        let is_right = is_address(&url);
         let change = Change::WebLink {
             id: self.id,
             url,
@@ -892,7 +894,7 @@ impl WebLinkForm {
                 .shell
                 .update(cx, |shell, cx| shell.save_edit(item, change, None, cx))
                 .unwrap_or(Ok(())),
-            false => Err("Enter an address like https://example.com".into()),
+            false => Err(NO_ADDRESS.into()),
         };
         match saved {
             Ok(()) => window.close_dialog(cx),
@@ -903,6 +905,14 @@ impl WebLinkForm {
             }
         }
     }
+}
+
+pub(crate) const NO_ADDRESS: &str = "Enter an address like https://example.com";
+
+/// Whether Jira takes it, with its start.
+pub(crate) fn is_address(url: &str) -> bool {
+    let host = url.split_once("://").map_or("", |(_, rest)| rest);
+    !host.is_empty() && !url.contains(char::is_whitespace)
 }
 
 impl Render for WebLinkForm {

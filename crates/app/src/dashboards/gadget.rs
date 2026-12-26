@@ -689,7 +689,7 @@ impl GadgetFrame {
             Problem::BoardComing => needs_jira("Getting this board from Jira"),
             Problem::Refused(why) => said("Jira doesn't accept this query", why, Way::Browser),
             Problem::HistoryComing(count) => {
-                let text = format!("Of {} work items.", thousands(*count as u64));
+                let text = format!("Of {}.", crate::edit::many::work_items(*count));
                 said("The history is still coming in", &text, Way::Nothing)
             }
             Problem::NoSprint => said(

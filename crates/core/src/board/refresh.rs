@@ -540,9 +540,21 @@ impl Syncer {
             all.extend(page);
             next = more;
             if next.is_none() {
-                return Ok(all);
+                break;
             }
         }
+        // A quick filter only takes away from what "" gives.
+        if jql.is_empty() {
+            match self.client.board_epics(id) {
+                Ok(epics) => all.extend(epics.into_iter().filter(|id| seen.insert(*id))),
+                Err(error @ (ApiError::SignIn | ApiError::SlowDown { .. } | ApiError::Offline)) => {
+                    return Err(error.into());
+                }
+                // Not every board has them, and the rest is worth more than nothing.
+                Err(_) => {}
+            }
+        }
+        Ok(all)
     }
 
     /// Fetches the settings of a few boards that have none yet, so they open at once and
@@ -1499,6 +1511,19 @@ mod tests {
         sync.open_board(Some(open_board(2, &[], &[])));
         wait_for(&|event| matches!(event, SyncEvent::BoardChanged { .. }));
         sync.stop();
+    }
+
+    #[test]
+    fn epics_of_a_board() {
+        let mut s = setup(3);
+        s.add_board(2, "scrum");
+        s.fake.set_answer(&issues(2, ""), 200, found(&[1, 2]));
+        let epics = board(2, "epic");
+        let all = json!([{"id": 3, "key": "AB-3"}, {"id": 1, "key": "AB-1"}]);
+        s.fake.set_answer(&epics, 200, values(all));
+        s.open(2, &[""], &[]);
+        s.syncer.round().unwrap();
+        assert_eq!(s.ids(2, ""), [1, 2, 3]);
     }
 
     #[test]

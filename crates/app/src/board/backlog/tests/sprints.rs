@@ -697,7 +697,7 @@ fn from_the_palette(cx: &mut TestAppContext) {
     look_for(&mut app, "sprints of this");
     press(&mut app, "enter");
     assert!(has_label(&mut app, "Sprint 5, Active"));
-    assert!(has_label(&mut app, "Sprint 3, Completed"));
+    assert!(has_label(&mut app, "Sprint 3, Closed"));
     type_text(&mut app, "sprint 4");
     press(&mut app, "enter");
     for label in ["Reopen in browser", "Sprint report", "Edit sprint…"] {

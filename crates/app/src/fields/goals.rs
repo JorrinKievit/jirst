@@ -148,7 +148,7 @@ pub fn find(kind: HomeKind) -> Find {
             Err(ApiError::Offline) => {
                 let what = match kind {
                     HomeKind::Goal => "search or create goals",
-                    HomeKind::Project => "search projects",
+                    HomeKind::Project => "search Atlassian projects",
                 };
                 return Err(ApiError::Refused {
                     status: 0,

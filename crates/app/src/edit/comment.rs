@@ -1287,7 +1287,7 @@ impl Render for CommentEditor {
             let save = Button::new(save)
                 .primary()
                 .label("Save")
-                .tooltip("Save (Ctrl+Enter)")
+                .tooltip(format!("Save ({})", shortcuts::spoken("secondary-enter")))
                 .disabled(!self.can_save(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
             let cancel = Button::new(cancel)
@@ -1407,15 +1407,10 @@ impl Shell {
                 .label(text)
                 .accessibility_label(format!("{text}: {start}"))
         };
-        let body = match &edit.change {
-            Change::AddComment { body, .. } if needs_you => Some(body.clone()),
-            Change::AddNote { text } if needs_you => Some(service::as_document(text)),
-            _ => None,
-        };
-        let copy = body.map(|body| {
+        let to_copy = pending::written(&edit.change).filter(|_| needs_you);
+        let copy = to_copy.map(|text| {
             button("copy", "Copy text").on_click(move |_, _, cx| {
-                let text = adf::to_markdown(&body).unwrap_or_else(|| adf::plain(&body));
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             })
         });
         let mut buttons: Vec<Button> = acts

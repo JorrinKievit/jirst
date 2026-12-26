@@ -2013,8 +2013,8 @@ impl BoardArea {
     fn hidden_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let text = match self.board()?.hidden_done {
             0 => return None,
-            1 => "1 finished item hidden".into(),
-            count => format!("{} finished items hidden", thousands(count as u64)),
+            1 => "1 finished work item hidden".into(),
+            count => format!("{} finished work items hidden", thousands(count as u64)),
         };
         let line = h_flex()
             .flex_shrink_0()
@@ -2127,8 +2127,8 @@ impl BoardArea {
 
 fn hidden_text(count: usize) -> String {
     match count {
-        1 => "1 finished item hidden".into(),
-        count => format!("{} finished items hidden", thousands(count as u64)),
+        1 => "1 finished work item hidden".into(),
+        count => format!("{} finished work items hidden", thousands(count as u64)),
     }
 }
 

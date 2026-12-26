@@ -1,7 +1,7 @@
 //! Changing a dashboard: its gadgets move, and get another title, colour or setup. Every change goes
 //! to Jira by itself. It shows at once, and goes away again when Jira refuses.
 
-use std::{collections::HashMap, time::Instant};
+use std::{collections::HashMap, rc::Rc, time::Instant};
 
 use async_channel::Receiver;
 use gpui_kit::{
@@ -147,6 +147,8 @@ pub struct Job {
     title: String,
     change: SiteChange,
     then: Then,
+    /// Until it is answered.
+    unsent: Option<Rc<()>>,
 }
 
 /// Sends the changes one after the other, also when nobody looks at the dashboard any more.
@@ -164,6 +166,7 @@ pub fn send_all(
                 title,
                 change,
                 then,
+                unsent: _unsent,
             } = job;
             let is_wanted = page.read_with(cx, |page, _| {
                 page.pending.iter().any(|(it, _)| *it == number)
@@ -432,6 +435,7 @@ impl DashboardPage {
             title,
             change,
             then,
+            unsent: self.shell.upgrade().map(|it| it.read(cx).unsent.clone()),
         };
         // It is open for as long as this page is there.
         let _ = self.jobs.try_send(job);

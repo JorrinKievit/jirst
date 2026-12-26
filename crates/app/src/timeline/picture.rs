@@ -15,11 +15,11 @@ use gpui_kit::{
         plot::label::{measure_text_width, truncate_text_to_width},
     },
     component::{
-        ActiveTheme, Sizable, WindowExt,
+        ActiveTheme, Sizable, Size, WindowExt,
         button::{Button, ButtonVariants},
         dialog::DialogEntrance,
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
         notification::Notification,
         v_flex,
     },
@@ -40,7 +40,7 @@ use super::{
     axis::{day_width, number, parts, units},
     bars::card_paint,
     lines::{HALF_DOT, STUB, line_colour, sides, way},
-    settings::{day_input, read_days, zoom_name},
+    settings::{day_field, day_input, read_days, zoom_name},
 };
 use crate::{
     board::card::{shown_key, summary},
@@ -625,6 +625,8 @@ struct ExportForm {
     zoom: Zoom,
     rows: usize,
     wrong: Option<SharedString>,
+    /// Whether that is in the first field, when it is about a day.
+    wrong_day: Option<bool>,
     is_busy: bool,
     working: Task<()>,
     _typing: [Subscription; 2],
@@ -645,7 +647,7 @@ impl ExportForm {
             cx.subscribe_in(input, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.export(window, cx),
                 InputEvent::Change => {
-                    this.wrong = None;
+                    (this.wrong, this.wrong_day) = (None, None);
                     cx.notify();
                 }
                 _ => {}
@@ -659,6 +661,7 @@ impl ExportForm {
             zoom,
             rows,
             wrong: None,
+            wrong_day: None,
             is_busy: false,
             working: Task::ready(()),
             _typing: typing,
@@ -676,8 +679,14 @@ impl ExportForm {
         }
         let (from, to) = match read_days(&self.from, &self.to, cx) {
             Ok(days) => days,
-            Err(why) => return self.fail(why, cx),
+            Err((is_first, why)) => {
+                let field = if is_first { &self.from } else { &self.to };
+                field.focus_handle(cx).focus(window, cx);
+                self.wrong_day = Some(is_first);
+                return self.fail(why, cx);
+            }
         };
+        self.wrong_day = None;
         let wanted = Wanted {
             name: self.name.clone(),
             from,
@@ -739,9 +748,11 @@ fn show_in_folder(path: &Path, cx: &App) {
 }
 
 impl Render for ExportForm {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let field = |label: &'static str, input: &Entity<InputState>| {
-            let input = Input::new(input).aria_label(label);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let field = |label: &'static str, input: &Entity<InputState>, is_first| {
+            let why = self.wrong.as_deref();
+            let why = why.filter(|_| self.wrong_day == Some(is_first));
+            let input = day_field(label, input, why, Size::Medium, window, cx);
             v_flex().flex_1().gap_1().child(label).child(input)
         };
         let zooms = ZOOMS.map(|zoom| {
@@ -752,7 +763,7 @@ impl Render for ExportForm {
                 .label(zoom_name(zoom))
                 .aria_selected(is_on)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    (this.zoom, this.wrong) = (zoom, None);
+                    (this.zoom, this.wrong, this.wrong_day) = (zoom, None, None);
                     cx.notify();
                 }));
             chosen(button, is_on, cx)
@@ -784,8 +795,8 @@ impl Render for ExportForm {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(field("First day", &self.from))
-                    .child(field("Last day", &self.to)),
+                    .child(field("First day", &self.from, true))
+                    .child(field("Last day", &self.to, false)),
             )
             .child(
                 v_flex()

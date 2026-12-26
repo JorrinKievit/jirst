@@ -349,7 +349,7 @@ impl Panel {
                 .gap_x_2()
                 .text_xs()
                 .children(to)
-                .child(line("reply-note", NO_THREADS, cx))
+                .child(div().min_w_0().child(line("reply-note", NO_THREADS, cx)))
                 .child(link)
         });
         let field = v_flex()

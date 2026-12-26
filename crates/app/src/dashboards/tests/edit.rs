@@ -872,3 +872,25 @@ fn a_spacer_shows_while_editing(cx: &mut TestAppContext) {
     menu(&mut app, 11, "Remove");
     assert_eq!(sent(&fake).len(), 1);
 }
+
+/// Every press of the X asks, but one question at a time.
+#[gpui_kit::test]
+fn closing_asks_once(cx: &mut TestAppContext) {
+    let (mut app, _) = mine(cx, Vec::new());
+    let shell = app.shell();
+    let asked = std::cell::RefCell::default();
+    let close = |app: &mut TestApp| {
+        app.window(|window, cx| crate::may_close(&shell.downgrade(), &asked, window, cx))
+    };
+    let is_asking = |app: &mut TestApp| app.window(|window, cx| window.has_active_dialog(cx));
+    assert!(close(&mut app));
+    let _unsent = app.window(|_, cx| shell.read(cx).unsent.clone());
+    for _ in 0..2 {
+        assert!(!close(&mut app));
+        assert!(!close(&mut app));
+        assert!(is_asking(&mut app));
+        press(&mut app, "escape");
+        frames(&mut app);
+        assert!(!is_asking(&mut app));
+    }
+}

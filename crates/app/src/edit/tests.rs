@@ -944,6 +944,60 @@ fn refused(cx: &mut TestAppContext) {
     assert!(edits(&mut app).is_empty());
 }
 
+/// What someone wrote can be read and copied, and doesn't go away with one click.
+#[gpui_kit::test]
+fn refused_description(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let change = Change::Field {
+        field: "description".into(),
+        name: "Description".into(),
+        from: Value::Null,
+        to: jirst_core::adf::from_markdown("All **my** words"),
+    };
+    store(&mut app, |store| {
+        store.add_edit(1, change, Utc::now()).unwrap();
+    });
+    news(&mut app, changed(&[1]));
+    let id = edits(&mut app)[0].id;
+    let reason = "Not now".into();
+    set(&mut app, id, EditState::Refused { reason }, false, None);
+    pending(&mut app);
+    assert!(has_label(&mut app, "Yours: All my words"));
+    app.click(format!("copy-edit-{id}"));
+    let copied = app.cx.read_from_clipboard().unwrap().text();
+    assert_eq!(copied.as_deref(), Some("All **my** words"));
+    app.click(format!("discard-{id}"));
+    assert_eq!(edits(&mut app).len(), 1);
+    app.click("ok");
+    assert!(edits(&mut app).is_empty());
+
+    // Many labels are no text to copy.
+    let labels: Vec<String> = (0..20).map(|at| format!("label-{at}")).collect();
+    let change = Change::Field {
+        field: "labels".into(),
+        name: "Labels".into(),
+        from: Value::Null,
+        to: json!(labels),
+    };
+    store(&mut app, |store| {
+        store.add_edit(1, change, Utc::now()).unwrap();
+    });
+    news(&mut app, changed(&[1]));
+    let id = edits(&mut app)[0].id;
+    let reason = "Not now".into();
+    set(&mut app, id, EditState::Refused { reason }, false, None);
+    // It closed with the last one.
+    pending(&mut app);
+    let has_copy = |app: &mut TestApp| {
+        app.window(|window, _| window.try_find(format!("copy-edit-{id}")).is_some())
+    };
+    assert!(!has_copy(&mut app));
+    assert!(has_label(
+        &mut app,
+        &format!("Yours: {}", labels.join(", "))
+    ));
+}
+
 fn made(change: Change, state: EditState) -> Edit {
     let dir = tempfile::tempdir().unwrap();
     let key = jirst_core::store::DbKey::random().unwrap();

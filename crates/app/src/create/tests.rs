@@ -647,7 +647,7 @@ fn refused(cx: &mut TestAppContext) {
     // This throws away only what changed here.
     type_text(&mut app, "Wrong");
     app.click("discard-new");
-    let question = "'Paint the shed' stays as it was, and Jira still doesn't have it.";
+    let question = "\"Paint the shed\" stays as it was, and Jira still doesn't have it.";
     app.window(|window, _| {
         let mut all = window.elements().into_iter();
         assert!(all.any(|it| it.description() == Some(question)));

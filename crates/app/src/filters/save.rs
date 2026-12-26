@@ -394,7 +394,11 @@ impl Shell {
         for board in &self.boards {
             let settings = store.board_settings(&board.id).ok().flatten();
             if settings.is_some_and(|it| it.filter_id.as_deref() == Some(&*filter.id)) {
-                users.push(format!("The board {} uses this filter.", board.name));
+                // The board can have another one by now, so that is for Jira to say.
+                let name = &board.name;
+                users.push(format!(
+                    "The board {name} uses this filter, and then Jira refuses to delete it."
+                ));
             }
             let view = store.board_view(&board.id).unwrap_or_default();
             let in_lanes = view.queries.iter().any(|it| {

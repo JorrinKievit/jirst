@@ -654,6 +654,82 @@ fn undo(cx: &mut TestAppContext) {
     assert!(app.window(|window, _| window.find("undo-plan").disabled().unwrap()));
 }
 
+/// A start that goes to Jira without its end can be after the end that someone else gave it.
+#[gpui_kit::test]
+fn dates_go_together(cx: &mut TestAppContext) {
+    one_or_both_dates(cx, false);
+}
+
+#[gpui_kit::test]
+fn both_dates_go_together(cx: &mut TestAppContext) {
+    one_or_both_dates(cx, true);
+}
+
+/// Someone else changes the due date, or both.
+fn one_or_both_dates(cx: &mut TestAppContext, both: bool) {
+    let mut app = begin(cx);
+    change(&mut app, 3, due(14));
+    change(
+        &mut app,
+        3,
+        Change::Field {
+            field: START.into(),
+            name: "Start date".into(),
+            from: Value::Null,
+            to: json!(day(12).to_string()),
+        },
+    );
+    let mut theirs = work_of_plan().remove(2);
+    theirs.fields["duedate"] = json!(day(9).to_string());
+    if both {
+        theirs.fields[START] = json!(day(8).to_string());
+    }
+    theirs.updated = Utc::now() + chrono::TimeDelta::seconds(9);
+    store(&mut app, |store| store.save_work_items(&[theirs]).unwrap());
+    let keys = vec!["AB-3".into()];
+    news(&mut app, SyncEvent::WorkItemsChanged { keys });
+    frames(&mut app);
+    app.click("review-changes");
+    frames(&mut app);
+    let is_off = |app: &mut TestApp| {
+        app.window(|window, _| window.find("save-to-jira").disabled() == Some(true))
+    };
+    assert!(is_off(&mut app));
+    // The one brings the other, in both directions.
+    for (on, off) in [("review-3-0", "review-3-1"), ("review-3-1", "review-3-0")] {
+        app.click(on);
+        assert!(!is_off(&mut app));
+        app.click(off);
+        assert!(is_off(&mut app));
+    }
+    let why = "Goes together with Due date, which changed in Jira";
+    assert!(
+        both || app.window(|window, _| {
+            ["change-3-0", "change-3-1"].iter().any(|id| {
+                let line = window.find(*id);
+                line.label().is_some_and(|it| it.contains(why))
+            })
+        })
+    );
+    if both {
+        // Discarding goes the same way.
+        app.click("review-3-0");
+        app.click("discard-changes");
+        frames(&mut app);
+        app.click("ok");
+        frames(&mut app);
+        assert!(steps(&mut app).is_empty());
+        return;
+    }
+    // Both, or none.
+    app.click("review-3");
+    let says = app.window(|window, _| window.find("what-is-saved").label().unwrap().to_string());
+    assert!(says.contains("Changes 1 work item"), "{says}");
+    app.click("save-to-jira");
+    wait(&mut app);
+    assert_eq!(edits(&mut app).len(), 2);
+}
+
 #[gpui_kit::test]
 fn review_changes(cx: &mut TestAppContext) {
     let mut app = begin(cx);
@@ -1029,7 +1105,40 @@ fn duplicate_archive_delete(cx: &mut TestAppContext) {
         click_label(app, entry);
         frames(app);
     };
+    let views = |app: &mut TestApp, id: &str| {
+        let setting = format!("app.views.plan.{id}");
+        store(app, |store| store.setting(&setting).unwrap())
+    };
+    let setting = format!("app.views.plan.{ID}");
+    // A view can be about a new work item, which has another id in the copy.
+    let was = jirst_core::edits::new_id();
+    let new = jirst_core::edits::NewItem {
+        space: json!({"id": "1", "key": "AB"}),
+        work_type: json!({"id": "10", "name": "Task"}),
+        fields: json!({"summary": "New"}).as_object().unwrap().clone(),
+        status: status(TO_DO),
+        chosen: false,
+    };
+    let step = jirst_core::edits::Step {
+        item: was,
+        change: Change::Create(new),
+        after: Vec::new(),
+    };
+    store(&mut app, |store| {
+        let add = |plan: &mut Plan| super::scenarios::scenario_of(plan).add(step).unwrap();
+        store.change_plan(ID, add).unwrap();
+    });
+    let view = json!([{"of": was}]).to_string();
+    store(&mut app, |store| {
+        store.set_setting(&setting, &view).unwrap()
+    });
     choose(&mut app, "Duplicate");
+    let all = store(&mut app, |store| store.plans().unwrap());
+    let (copy, plan) = all.into_iter().find(|(id, _)| id != ID).unwrap();
+    let new = plan.unwrap().scenario().steps[0].item;
+    assert_ne!(new, was);
+    let view = json!([{"of": new}]).to_string();
+    assert_eq!(views(&mut app, &copy), Some(view));
     open(&mut app, Screen::Plans);
     assert!(!labels(&mut app, "Copy of Spring").is_empty());
     choose(&mut app, "Archive");

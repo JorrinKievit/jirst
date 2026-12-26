@@ -398,10 +398,10 @@ fn filters(cx: &mut TestAppContext) {
     // It stays open for the next choice.
     click_label(&mut app, "1.0");
     frames(&mut app);
-    click_label(&mut app, "No release");
+    click_label(&mut app, "No version");
     frames(&mut app);
     assert_eq!(view(&mut app).narrow.versions, ["70", ""]);
-    click_label(&mut app, "No release, chosen");
+    click_label(&mut app, "No version, chosen");
     frames(&mut app);
     // One way to look at dependencies takes the place of the other.
     type_text(&mut app, "dependency");

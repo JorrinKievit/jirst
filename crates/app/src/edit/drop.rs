@@ -4,7 +4,11 @@ use std::time::Duration;
 
 use gpui_kit::{
     AsyncApp, Context, WeakEntity, Window,
-    component::{WindowExt, dialog::DialogButtonProps, notification::Notification},
+    component::{
+        WindowExt,
+        dialog::{DialogButtonProps, DialogEntrance},
+        notification::Notification,
+    },
     prelude::*,
 };
 use jirst_core::{
@@ -196,6 +200,7 @@ impl Shell {
                 let name = way.to.name.clone();
                 dialog
                     .bg(cx.roles().menu)
+                    .entrance(DialogEntrance::None)
                     .title(format!("All sub-tasks of {} are done", shown_key(&key)))
                     .description(format!("Move it to {name} too?"))
                     .button_props(

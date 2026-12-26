@@ -722,7 +722,9 @@ fn hidden_done(cx: &mut TestAppContext) {
     let mut app = start(cx, settings("10"), items);
     assert_eq!(cards(&mut app)[DONE], [13]);
     app.window(|window, _| {
-        let line = window.find_by_label("12 finished items hidden").bounds();
+        let line = window
+            .find_by_label("12 finished work items hidden")
+            .bounds();
         let last = window.find(("column", DONE)).bounds();
         assert!(last.contains(&line.center()), "{last:?} {line:?}");
     });
@@ -732,7 +734,7 @@ fn hidden_done(cx: &mut TestAppContext) {
         app.settle();
     };
     toggle(&mut app);
-    assert_eq!(note(&mut app).0, "12 finished items hidden");
+    assert_eq!(note(&mut app).0, "12 finished work items hidden");
     toggle(&mut app);
     assert_eq!(notes(&mut app), []);
     app.click("show-finished");

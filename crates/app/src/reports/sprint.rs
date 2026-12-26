@@ -432,7 +432,7 @@ impl ReportView for SprintReport {
     fn head(numbers: &Numbers, known: &Known, cx: &App) -> Option<AnyElement> {
         let sprint = numbers.sprint.as_ref()?;
         let roles = cx.roles();
-        let state = if sprint.active { "Active" } else { "Completed" };
+        let state = if sprint.active { "Active" } else { "Closed" };
         let planned = [sprint.start, sprint.end].into_iter().flatten();
         let planned: Vec<_> = planned.map(|at| day(at, known)).collect();
         let completed = sprint.completed.map(|at| day(at, known));

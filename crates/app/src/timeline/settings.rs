@@ -7,7 +7,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Sizable,
+        ActiveTheme, Sizable, Size,
         button::{Button, ButtonVariants},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -40,6 +40,7 @@ use crate::{
     theme::{ActiveRoles, raised_shadow, runs_out, stripes},
     ui::{
         EPIC_COLOURS, Paint, StatusCategory, bar_colour, card_colour, chosen, epic_colour, problem,
+        wrong,
     },
 };
 
@@ -50,7 +51,8 @@ const WIDE: f32 = 640.;
 pub(super) struct Period {
     from: Entity<InputState>,
     to: Entity<InputState>,
-    wrong: Option<String>,
+    /// What is wrong, and whether that is in the first field.
+    wrong: Option<(bool, String)>,
     _typing: [Subscription; 2],
 }
 
@@ -63,20 +65,41 @@ pub(crate) fn day_input(day: NaiveDate, window: &mut Window, cx: &mut App) -> En
     })
 }
 
-/// The first and last day that someone typed, or what is wrong with them.
+/// The field for one of two days, with what is wrong with it.
+pub(crate) fn day_field(
+    label: &str,
+    input: &Entity<InputState>,
+    why: Option<&str>,
+    size: Size,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let focused = input.focus_handle(cx).is_focused(window);
+    let input = Input::new(input).with_size(size);
+    match why {
+        Some(why) => {
+            let input = input.aria_label(format!("{label}, {why}"));
+            wrong(input, focused, cx).into_any_element()
+        }
+        None => input.aria_label(label.to_string()).into_any_element(),
+    }
+}
+
+/// The first and last day that someone typed, or what is wrong and whether that is in the first
+/// field.
 pub(crate) fn read_days(
     from: &Entity<InputState>,
     to: &Entity<InputState>,
     cx: &App,
-) -> Result<(NaiveDate, NaiveDate), String> {
+) -> Result<(NaiveDate, NaiveDate), (bool, String)> {
     let style = DateStyle::of_system();
     let day = |input: &Entity<InputState>| style.read(&input.read(cx).value());
     match (day(from), day(to)) {
         (Some(first), Some(last)) if first <= last => Ok((first, last)),
-        (Some(_), Some(_)) => Err("The last day is before the first".into()),
-        _ => {
+        (Some(_), Some(_)) => Err((false, "The last day is before the first".into())),
+        (first, _) => {
             let today = style.write(chrono::Utc::now().date_naive());
-            Err(format!("Enter dates like {today}"))
+            Err((first.is_none(), format!("Enter dates like {today}")))
         }
     }
 }
@@ -206,6 +229,8 @@ impl Timeline {
         let zoom = match read_days(&period.from, &period.to, cx) {
             Ok((first, last)) => Zoom::Range(first, last),
             Err(why) => {
+                let field = if why.0 { &period.from } else { &period.to };
+                field.focus_handle(cx).focus(window, cx);
                 period.wrong = Some(why);
                 return cx.notify();
             }
@@ -231,12 +256,14 @@ impl Timeline {
                 this.ask_period(*open, window, cx);
             }))
             .trigger(chosen(button, is_on, cx))
-            .content(move |_, _, cx| {
+            .content(move |_, window, cx| {
                 let this = this.clone();
                 let form = this.upgrade().and_then(|it| {
                     let period = it.read(cx).period.as_ref()?;
-                    let field = |label: &'static str, input: &Entity<InputState>| {
-                        let input = Input::new(input).small().aria_label(label);
+                    let field = |label: &'static str, input: &Entity<InputState>, is_first| {
+                        let why = period.wrong.as_ref().filter(|it| it.0 == is_first);
+                        let why = why.map(|it| &*it.1);
+                        let input = day_field(label, input, why, Size::Small, window, cx);
                         v_flex().gap_1().text_sm().child(label).child(input)
                     };
                     let show = Button::new("show-period").primary().small().label("Show");
@@ -247,9 +274,9 @@ impl Timeline {
                         v_flex()
                             .w(px(220.))
                             .gap_3()
-                            .child(field("First day", &period.from))
-                            .child(field("Last day", &period.to))
-                            .children(period.wrong.clone().map(|text| problem(text, cx)))
+                            .child(field("First day", &period.from, true))
+                            .child(field("Last day", &period.to, false))
+                            .children(period.wrong.clone().map(|it| problem(it.1, cx)))
                             .child(show),
                     )
                 });
@@ -357,9 +384,9 @@ impl Timeline {
             }
         }
         for (name, state) in [
-            ("A release that is out", State::Released),
-            ("A release to come", State::Unreleased),
-            ("A release that is late", State::Overdue),
+            ("A version that is out", State::Released),
+            ("A version to come", State::Unreleased),
+            ("A version that is late", State::Overdue),
         ] {
             lines.push(row(release_mark(state, cx), name.into()));
         }

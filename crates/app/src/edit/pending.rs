@@ -4,7 +4,7 @@ use std::{mem, rc::Rc};
 
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use gpui_kit::{
-    AnyElement, Context, FontWeight, IntoElement, Role, SharedString, Window,
+    AnyElement, ClipboardItem, Context, FontWeight, IntoElement, Role, SharedString, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -130,6 +130,22 @@ pub(super) fn both(change: &Change, theirs: &Value) -> Option<(String, String)> 
     })
 }
 
+/// What someone wrote for it, to copy. `None` when nobody wrote much.
+pub(super) fn written(change: &Change) -> Option<String> {
+    let body = match change {
+        Change::AddComment { body, .. } => body,
+        Change::AddNote { text } => return Some(text.clone()),
+        Change::EditComment { to, .. } => to,
+        // Not a list, such as many labels.
+        Change::Field { to, .. } if change.is_text() && (to.is_string() || to["type"] == "doc") => {
+            to
+        }
+        _ => return None,
+    };
+    let text = body.as_str().map(String::from);
+    Some(text.unwrap_or_else(|| adf::to_markdown(body).unwrap_or_else(|| adf::plain(body))))
+}
+
 fn is_delete(edit: &Edit) -> bool {
     matches!(edit.change, Change::Delete { .. })
 }
@@ -177,7 +193,7 @@ fn refused_title(edit: &Edit) -> String {
             done: Some(true), ..
         } => format!("{key} isn't marked as done"),
         Change::Epic { .. } => format!("{key} is still marked as done"),
-        Change::Create(_) => format!("Jira didn't create '{}'", edit.summary),
+        Change::Create(_) => format!("Jira didn't create \"{}\"", edit.summary),
         Change::Link { .. } => format!("The link on {key} isn't added"),
         Change::Unlink { .. } => format!("The link on {key} isn't removed"),
         Change::WebLink { id: None, .. } => format!("The web link on {key} isn't added"),
@@ -341,7 +357,7 @@ impl Shell {
         let edits = match edits {
             Ok(edits) => edits,
             Err(error) => {
-                self.status = Status::Failed {
+                self.status = Status::CopyFailed {
                     reason: error.to_string(),
                 };
                 return self.refresh_status(cx);
@@ -565,6 +581,11 @@ impl Shell {
             EditState::Conflict { theirs } => both(&edit.change, theirs),
             _ => None,
         };
+        let text = written(&edit.change).filter(|_| trouble(edit).is_some());
+        let is_field = matches!(edit.change, Change::Field { .. });
+        let refused = matches!(edit.state, EditState::Refused { .. }) && is_field;
+        let ours = edit.change.both(&Value::Null).map(|it| it.0);
+        let ours = ours.filter(|it| refused && edit.change.is_text() && !it.is_empty());
         let mut label = format!(
             "{} {}, {}. {state}",
             shown_key(&edit.key),
@@ -593,7 +614,17 @@ impl Shell {
                 .accessibility_label(format!("{text}: {}", shown_key(&edit.key)))
                 .on_click(cx.listener(move |this, _, window, cx| this.act_on(id, act, window, cx)))
         });
-        let buttons: Vec<_> = buttons.collect();
+        let copy = text.map(|text| {
+            let place = if in_panel { "panel-" } else { "" };
+            Button::new(SharedString::from(format!("{place}copy-edit-{id}")))
+                .small()
+                .label("Copy text")
+                .accessibility_label(format!("Copy text: {}", shown_key(&edit.key)))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                })
+        });
+        let buttons: Vec<_> = copy.into_iter().chain(buttons).collect();
         let value = |id: &'static str, title: &'static str, text: String| {
             h_flex()
                 .items_start()
@@ -649,6 +680,7 @@ impl Shell {
                     .child(div().flex_shrink_0().child(ago(edit.made, now)))
             }))
             .child(clamped("change", edit.change.words(), 3))
+            .children(ours.map(|text| value("ours", "Yours", text)))
             .children(theirs.map(|(ours, theirs)| {
                 v_flex()
                     .gap_0p5()
@@ -706,11 +738,10 @@ impl Shell {
                 self.ask_discard_new(edit.item, window, cx);
             }
             Act::Discard(text) => {
-                let is_comment = edit.change.is_new_comment()
-                    || matches!(edit.change, Change::EditComment { .. });
                 let has_note =
                     matches!(&edit.change, Change::Share { note, .. } if !note.is_empty());
-                let is_written = is_comment || has_note || edit.change.is_filled_in();
+                let is_written =
+                    written(&edit.change).is_some() || has_note || edit.change.is_filled_in();
                 match is_written && text == "Discard" {
                     true => {
                         self.close_floating(window, cx);
@@ -756,10 +787,11 @@ impl Shell {
                 .bg(cx.roles().menu)
                 .title(match &edit.change {
                     Change::Status { .. } | Change::Action { .. } => {
-                        "Discard this move and what you filled in?"
+                        "Discard this move and what you filled in?".to_string()
                     }
-                    Change::Share { .. } => "Discard this message?",
-                    _ => "Discard this comment?",
+                    Change::Share { .. } => "Discard this message?".into(),
+                    Change::Field { name, .. } => format!("Discard your change to {name}?"),
+                    _ => "Discard this comment?".into(),
                 })
                 .entrance(DialogEntrance::None)
                 .description(edit.change.words())

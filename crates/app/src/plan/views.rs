@@ -636,6 +636,7 @@ impl PlanScreen {
         let (shown, all) = self.counts;
         let count = |it: usize| thousands(it as u64);
         let text = match (self.view.is_filtered(), all) {
+            (true, 1) => format!("{} of 1 work item", count(shown)),
             (true, _) => format!("{} of {} work items", count(shown), count(all)),
             (false, 1) => "1 work item".into(),
             (false, _) => format!("{} work items", count(all)),
@@ -683,7 +684,7 @@ impl PlanScreen {
         let teams = teams.map(|names| opened.teams(plan, names));
         let teams = by_name(teams.unwrap_or_default().into_values());
         let versions = values(opened, "fixVersions");
-        for (section, of, none) in [(1, versions, "No release"), (2, teams, "No team")] {
+        for (section, of, none) in [(1, versions, "No version"), (2, teams, "No team")] {
             all.extend(
                 of.iter()
                     .map(|it| pick(section, &it.id, it.name.to_string())),
@@ -826,7 +827,7 @@ impl PlanScreen {
                     .w(px(296.))
                     .child(
                         List::new(&list)
-                            .search_placeholder("Search levels, releases and teams")
+                            .search_placeholder("Search levels, versions and teams")
                             .w_full()
                             .max_h(px(360.))
                             .p_1(),
