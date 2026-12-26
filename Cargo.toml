@@ -15,8 +15,11 @@ unsafe_code = "forbid"
 [profile.dev]
 debug = "line-tables-only"
 
+# Optimised, because the tests of the app spend nearly all their time in GPUI: the whole set went from over
+# 100 minutes of processor time to 26, and a build after an edit takes as long as before.
 [profile.dev.package."*"]
 debug = false
+opt-level = 2
 
 # Most tests open an encrypted local copy. This saves a quarter of their processor time.
 [profile.dev.package]

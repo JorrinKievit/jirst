@@ -1,0 +1,21 @@
+# Sync, pending edits and the local copy
+
+## How it works
+
+- One thread syncs (`sync.rs`). Only `edits/send.rs` writes to work items. The app reads through its own connection and draws again on a `SyncEvent`. `Ask` answers a question that someone waits for. Changes to sprints, versions, filters and dashboards go through `site_changes.rs`.
+- One encrypted SQLite file per site and account. `LAYOUT` in `store.rs` is its version. A changed table or stored shape gets the next free number, a rewrite, and a test that opens an old copy. Check the number again when you rebase.
+- A round: send edits, the first copy if needed, the open board and dashboard, changes, lists every hour, removals every 10 minutes. It asks for changes every 15 seconds with focus and every 60 without.
+- `Client` tries once per call. 401 is `SignIn`, 429 and 503 with a wait are `SlowDown`, every other 5xx is `Offline`. So a lasting 500 looks like no connection.
+- A pending edit is saved first and laid over Jira's version when it is read. Its states: waiting, sending, sent, refused, conflict, unsure. Edits of one `Subject` go in order.
+- Comments, logged time and new work items carry the property `jirst.edit`, to find them back after a lost answer. Files and notes can't: compare with the ids from before the first try.
+- A new work item has a temporary id and a `new:` key. Any table with a work item id belongs in the test `real_id_takes_over`.
+
+## Facts that surprised
+
+- `INSERT OR REPLACE` doesn't fire a delete trigger. A rebuilt database starts `AUTOINCREMENT` at 1 again.
+- `serde(default)` covers missing fields only: one unknown enum value loses the whole struct. `json_extract` fails on a damaged row: guard it with `json_valid`.
+- The store keeps 50 answers of queries. The app keeps 10 screens.
+- `ask_jira` can give `Ok` with `failed: true, complete: false`.
+- `ReferencesChanged` is sent before `change()` returns its answer. After a reconnect, `WorkItemsChanged` comes before `Synced`.
+- `compare_ids` only compares ids, so a change that was missed once never heals.
+- Our clock can differ from Jira's: never compare times across them.

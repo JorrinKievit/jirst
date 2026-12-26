@@ -14,5 +14,6 @@ for profile in debug release; do
   mkdir -p "$cache/seed.new/$profile"
   rsync -a --exclude 'jirst*' "target/$profile/build" "$cache/seed.new/$profile/"
 done
+cat Cargo.toml Cargo.lock >"$cache/seed.new/made-from" # so check.sh sees when it's old
 rm -rf "$cache/seed"
 mv "$cache/seed.new" "$cache/seed"

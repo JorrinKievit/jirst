@@ -1,6 +1,6 @@
 # Design
 
-How Jirst looks. Jira decides the layout, words and behaviour, see [docs/ui.md](docs/ui.md). This file decides the rest.
+How Jirst looks. Jira decides the layout, words and behaviour, see the skill [jirst-screens](.agents/skills/jirst-screens/SKILL.md). This file decides the rest.
 
 See it all with `scripts/win.sh run -p jirst -- gallery`: every colour, text style and component, and a sample board, in light and dark. A new shared component gets a place there.
 

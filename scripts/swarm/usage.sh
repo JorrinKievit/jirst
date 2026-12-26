@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shows how much of the Claude limits is used, when they reset, and how many blocks may be busy.
 # Reads the numbers Claude sends with its answers from T3 Code's logs, so it asks nobody anything.
-# Usage: scripts/usage.sh [provider instance, default both accounts]
+# Usage: scripts/swarm/usage.sh [provider instance, default both accounts]
 # ponytail: depends on T3 Code's log format, which can change. Without numbers it says 3.
 set -euo pipefail
 if [[ $# == 0 ]]; then
@@ -15,9 +15,13 @@ instance, folder = sys.argv[1:]
 now = time.time()
 newest = ("", None)
 for path in glob.glob(f"{folder}/*.log"):
-    if os.path.getmtime(path) < now - 7 * 86400:
+    try:
+        if os.path.getmtime(path) < now - 7 * 86400:
+            continue
+        lines = open(path, errors="replace")
+    except FileNotFoundError:  # T3 Code removes old ones while we look
         continue
-    for line in open(path, errors="replace"):
+    for line in lines:
         if '"rate_limit_event"' not in line or f"provider-instance:{instance}:" not in line:
             continue
         try:
