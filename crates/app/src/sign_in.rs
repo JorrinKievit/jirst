@@ -241,6 +241,8 @@ impl SignIn {
                 .font_weight(FontWeight::NORMAL);
             h_flex()
                 .gap_3()
+                // The label cuts off what is outside it, such as the focus ring of the link.
+                .pr_1()
                 .child(name)
                 .when(place == Field::Token, |label| label.child(link))
         };

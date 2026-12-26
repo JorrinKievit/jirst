@@ -695,7 +695,7 @@ impl RenderOnce for Card {
             .text_decoration_0()
             .when(is_done, |key| key.line_through())
             .when_some(href, |link, href| link.href(href))
-            .child(key);
+            .child(key.clone());
         let key_text = div().id("key").min_w_0().child(key_text).test_support();
         v_flex()
             // The card that stays on the board while this one is in the hand has that id.
@@ -831,7 +831,7 @@ impl RenderOnce for Card {
                     .icon(Icon::new(IconName::Ellipsis).text_color(roles.text_muted))
                     // Tab would otherwise stop at every card of the board.
                     .tab_stop(is_current)
-                    .accessibility_label("More actions")
+                    .accessibility_label(format!("More actions for {key}"))
                     .tooltip("More actions")
                     .on_click({
                         let act = act.clone();

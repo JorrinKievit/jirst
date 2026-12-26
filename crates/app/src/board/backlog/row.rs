@@ -495,7 +495,7 @@ impl BoardArea {
             .icon(Icon::new(IconName::Ellipsis).text_color(roles.text_muted))
             .tab_stop(is_current)
             .tooltip("More actions")
-            .accessibility_label("More actions")
+            .accessibility_label(format!("More actions for {key}"))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(BoardEvent::Menu(id))));
         let more = div()
             .flex_shrink_0()

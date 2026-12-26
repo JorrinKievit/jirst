@@ -271,6 +271,8 @@ fn work_column(cx: &mut TestAppContext) {
     assert!(left(&mut app, 1) < left(&mut app, 2));
     assert!(is_on_screen(&mut app, ("open-row", 0usize)));
     assert!(!is_on_screen(&mut app, ("open-row", 4usize)));
+    // A screen reader hears which one it closes.
+    assert!(has_label(&mut app, "Close AB-1"));
 
     // A column more, and one less. The first one always stays.
     app.click("add-column");

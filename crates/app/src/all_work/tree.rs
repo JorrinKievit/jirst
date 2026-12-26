@@ -46,6 +46,8 @@ use crate::{
 pub use jirst_core::rows::WORK;
 /// How much further to the right a child is.
 const STEP: f32 = 20.;
+/// The heading of the work items that could have a parent and have none.
+const NO_PARENT: &str = "Work items without a parent";
 /// The width of the column with the boxes to tick.
 pub(super) const BOXES: f32 = 40.;
 
@@ -366,12 +368,22 @@ impl Rows {
             false => IconName::ChevronRight,
         };
         let table = self.table.clone();
+        let what = match self.lines.get(row) {
+            Some(Line::Row { row, .. }) => match row {
+                Row::Group { name, .. } => name.to_string(),
+                Row::Rest { .. } => NO_PARENT.into(),
+                Row::Item { id, .. } => self.key_of(*id, cx),
+            },
+            _ => String::new(),
+        };
+        let act = if is_open { "Close" } else { "Open" };
         let button = Button::new(("open-row", row))
             .ghost()
             .xsmall()
             .icon(Icon::new(icon).text_color(cx.roles().text_muted))
             .tab_stop(false)
-            .accessibility_label(if is_open { "Close" } else { "Open" })
+            .accessibility_label(format!("{act} {what}"))
+            .aria_expanded(is_open)
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 later(
@@ -419,8 +431,7 @@ impl Rows {
                 return head(arrow, name.to_string().into(), *count).into_any_element();
             }
             Row::Rest { count, .. } => {
-                return head(arrow, "Work items without a parent".into(), *count)
-                    .into_any_element();
+                return head(arrow, NO_PARENT.into(), *count).into_any_element();
             }
             Row::Item {
                 id, depth, muted, ..
@@ -469,7 +480,7 @@ impl Rows {
                 .icon(IconName::Plus)
                 .tab_stop(false)
                 .tooltip("Create child item")
-                .accessibility_label(format!("Create a child item of {}", facts.key))
+                .accessibility_label(format!("Create a child item of {}", shown_key(&facts.key)))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     let at = NewAt::Below {
@@ -540,8 +551,13 @@ impl Rows {
         Some(bar.test_support().into_any_element())
     }
 
+    fn key_of(&self, id: u64, cx: &App) -> String {
+        let facts = self.area.read(cx).index().and_then(|it| it.item(id));
+        facts.map_or(String::new(), |it| shown_key(&it.key).to_string())
+    }
+
     /// A "+" on the line below a row, to make one there.
-    fn add_after(&self, row: usize, id: u64) -> Option<AnyElement> {
+    fn add_after(&self, row: usize, id: u64, cx: &App) -> Option<AnyElement> {
         let tree = self.tree.as_ref().filter(|it| it.between)?;
         let landing = self.landing(row, Where::Below)?;
         // Below an open row is its first child, and for that one there is another "+".
@@ -549,13 +565,13 @@ impl Rows {
             return None;
         }
         let (table, group) = (self.table.clone(), self.group_at(row));
-        let parent = landing.under;
+        let (parent, key) = (landing.under, self.key_of(id, cx));
         let button = Button::new(("add-after", row))
             .xsmall()
             .icon(IconName::Plus)
             .tab_stop(false)
             .tooltip("Create below this one")
-            .accessibility_label("Create a work item below this one")
+            .accessibility_label(format!("Create a work item below {key}"))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 let at = NewAt::After {
@@ -630,7 +646,7 @@ impl Rows {
         line.when(is_held, crate::theme::left_behind)
             .when(self.is_target(row, cx), |line| line.bg(roles.selected))
             .children(edge)
-            .children(self.add_after(row, id))
+            .children(self.add_after(row, id, cx))
             .when(self.editing.is_none(), |line| {
                 line.on_drag(Held(ids), move |_, at, _, cx| {
                     let _ = taken.update(cx, |table, cx| table.hold(picked.clone(), cx));

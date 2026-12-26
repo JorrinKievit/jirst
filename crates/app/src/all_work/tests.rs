@@ -830,6 +830,20 @@ fn menu_of_a_column_with_the_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn keys_stay_in_the_menu_of_a_column(cx: &mut TestAppContext) {
+    let mut app = start(cx, five());
+    search(&mut app, "ORDER BY issuekey ASC");
+    click_cell(&mut app, 0, 9, Modifiers::default());
+    let before = current(&mut app);
+    assert!(before.is_some());
+    app.click("column-status");
+    for key in ["pagedown", "end", "home", "pageup"] {
+        press(&mut app, key);
+        assert_eq!(current(&mut app), before, "{key}");
+    }
+}
+
+#[gpui_kit::test]
 fn panel(cx: &mut TestAppContext) {
     let mut app = start(cx, five());
     let open = |app: &mut TestApp| with(app, |shell, _, cx| shell.panel.read(cx).item());

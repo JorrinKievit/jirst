@@ -17,6 +17,7 @@ use crate::{theme::ActiveRoles, ui::section};
 actions!(
     jirst,
     [
+        StayInMenu,
         NextCard,
         PreviousCard,
         SelectNext,
@@ -744,6 +745,12 @@ pub fn init(cx: &mut App) {
         bindings.push(KeyBinding::new(key, NoAction, Some(CHART)));
     }
     bindings.push(KeyBinding::new("escape", NoAction, Some("ChartPoint")));
+    // A menu doesn't know these. They would move the keyboard to the list behind it, and then
+    // Escape no longer closes the menu.
+    for key in ["home", "end", "pageup", "pagedown"] {
+        bindings.push(KeyBinding::new(key, StayInMenu, Some("PopupMenu")));
+    }
+    cx.on_action(|_: &StayInMenu, _| {});
     // Only what is in view is drawn there, and Tab has to go on to what is below it.
     bindings.push(KeyBinding::new("tab", TabInBacklog, Some(BACKLOG)));
     bindings.push(KeyBinding::new("shift-tab", BackInBacklog, Some(BACKLOG)));

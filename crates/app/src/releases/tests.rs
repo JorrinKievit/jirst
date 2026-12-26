@@ -635,6 +635,11 @@ fn archive_merge_delete(cx: &mut TestAppContext) {
     app.click("more-71");
     assert!(has_label(&mut app, "Archive"));
     assert!(!has_label(&mut app, "Merge…") && !has_label(&mut app, "Delete…"));
+
+    // These stay in the menu, so Escape can still close it.
+    press(&mut app, "end");
+    press(&mut app, "escape");
+    assert!(!has_label(&mut app, "Archive"));
 }
 
 #[gpui_kit::test]
