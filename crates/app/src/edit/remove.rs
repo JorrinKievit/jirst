@@ -9,7 +9,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         h_flex,
         input::{Input, InputEvent, InputState},
-        notification::{Notification, NotificationType},
         scroll::ScrollableElement,
         v_flex,
     },
@@ -25,6 +24,7 @@ use jirst_core::{
 use super::many::{show_dialog, work_items};
 use crate::{
     board::card::shown_key,
+    message::{Notification, close_button},
     shell::{Shell, thousands},
     theme::ActiveRoles,
     ui::{clamped, problem},
@@ -173,12 +173,10 @@ impl Shell {
             return;
         }
         let shell = cx.weak_entity();
-        let note = Notification::new()
-            .with_type(NotificationType::Success)
-            // No list has them any more, so this is the way back.
-            .autohide(false)
-            .id1::<ArchivedNote>(("archived", key))
-            .content(move |_, _, cx| {
+        let heard = title.clone();
+        let note = Notification::done(
+            move |_| heard.clone(),
+            move |_, _, cx| {
                 let (shell, ids) = (shell.clone(), ids.clone());
                 let restore =
                     Button::new("restore")
@@ -191,16 +189,18 @@ impl Shell {
                         }));
                 v_flex()
                     .id("archived")
-                    .role(Role::Status)
-                    .aria_label(title.clone())
                     .test_support()
                     .gap_2()
                     .items_start()
                     .text_sm()
                     .child(title.clone())
-                    .child(restore)
+                    .child(h_flex().gap_2().child(restore).child(close_button(cx)))
                     .into_any_element()
-            });
+            },
+        )
+        // No list has them any more, so this is the way back.
+        .autohide(false)
+        .id1::<ArchivedNote>(("archived", key));
         self.notify(note, cx);
     }
 

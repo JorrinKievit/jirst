@@ -1,9 +1,7 @@
 //! What someone can do with a work item. The "..." of the panel, the menu of a card and the
 //! palette all show this list.
 
-use gpui_kit::{
-    Action, ClipboardItem, Context, Window, assets::IconName, component::notification::Notification,
-};
+use gpui_kit::{Action, ClipboardItem, Context, Window, assets::IconName};
 use jirst_core::{
     development::branch_name,
     edits::{Change, Person, is_new},
@@ -19,6 +17,7 @@ use crate::{
         move_item::may_move,
         remove::{Closed, is_subtask},
     },
+    message::Notification,
     shell::Shell,
     shortcuts::{
         Assign, AssignToMe, Comment, EditDescription, EditLabels, LogTime, MoveToBottom, MoveToTop,

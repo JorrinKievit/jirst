@@ -56,7 +56,7 @@ roles! {
     flagged_hover: (0.935, 0.08, 95.), (0.34, 0.06, 90.);
 
     text: (0.24, 0.015, 215.), (0.94, 0.005, 215.);
-    text_muted: (0.48, 0.018, 215.), (0.76, 0.012, 215.);
+    text_muted: (0.45, 0.018, 215.), (0.79, 0.012, 215.);
     line: (0.90, 0.006, 215.), (0.32, 0.011, 215.);
     line_input: (0.61, 0.015, 215.), (0.635, 0.014, 215.);
 
@@ -513,7 +513,8 @@ fn colors(roles: &Roles, mode: ThemeMode) -> BTreeMap<&'static str, String> {
         ("link.active", roles.text),
         ("ring", roles.focus),
         ("caret", roles.text),
-        ("selection.background", roles.accent_text.alpha(0.3)),
+        // Stronger, and muted text can't be read on it.
+        ("selection.background", roles.accent_text.alpha(0.2)),
         ("drag.border", roles.accent_text),
         ("drop_target.background", roles.accent_text.alpha(0.15)),
         ("list.hover.background", roles.hover),
@@ -886,6 +887,138 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// The colours that GPUI Kit works out itself, and those that lie over something else.
+    #[gpui_kit::test]
+    fn components_can_be_read(cx: &mut TestAppContext) {
+        let mut wrong = Vec::new();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, None, cx);
+                let (it, roles) = (cx.theme(), cx.roles());
+                let mut check = |name: &str, text: Hsla, layers: &[Hsla], least: f32| {
+                    let back = layers.iter().fold(roles.page, |back, it| back.blend(*it));
+                    let ratio = contrast(back.blend(text), back);
+                    if ratio < least {
+                        wrong.push(format!("{mode:?}: {name} is {ratio:.2}, not {least}"));
+                    }
+                };
+                for (name, back) in [
+                    ("page", roles.page),
+                    ("chrome", roles.chrome),
+                    ("sunken", roles.sunken),
+                    ("raised", roles.raised),
+                    ("menu", roles.menu),
+                ] {
+                    let on = |what: &str| format!("{what} on {name}");
+                    check(
+                        &on("a placeholder"),
+                        it.muted_foreground,
+                        &[back, input_background(cx)],
+                        4.5,
+                    );
+                    check(&on("a link"), it.link, &[back], 4.5);
+                    check(&on("a tab"), it.tab_foreground, &[back, it.tab], 4.5);
+                    check(
+                        &on("the open tab"),
+                        it.tab_active_foreground,
+                        &[back, it.tab_active],
+                        4.5,
+                    );
+                    check(
+                        &on("text on a tab bar"),
+                        it.tab_foreground,
+                        &[back, it.tab_bar_segmented],
+                        4.5,
+                    );
+                    check(
+                        &on("a match in a list"),
+                        it.list_highlight_foreground,
+                        &[back, it.list_hover],
+                        4.5,
+                    );
+                    check(
+                        &on("a row in a list"),
+                        it.foreground,
+                        &[back, it.list_active],
+                        4.5,
+                    );
+                    for (what, text) in [("text", roles.text), ("muted text", roles.text_muted)] {
+                        check(
+                            &on(&format!("selected {what}")),
+                            text,
+                            &[back, it.selection],
+                            4.5,
+                        );
+                        check(
+                            &on(&format!("{what} to drop on")),
+                            text,
+                            &[back, it.drop_target],
+                            4.5,
+                        );
+                    }
+                    for (what, icon) in [
+                        ("the icon of info", it.info),
+                        ("the icon of success", it.success),
+                        ("the icon of a warning", it.warning),
+                        ("the icon of an error", it.danger),
+                    ] {
+                        check(&on(what), icon, &[back], 3.);
+                    }
+                }
+                for (name, text, back) in [
+                    ("a button", it.button_foreground, it.button),
+                    (
+                        "a primary button",
+                        it.button_primary_foreground,
+                        it.button_primary,
+                    ),
+                    (
+                        "a primary button, hovered",
+                        it.button_primary_foreground,
+                        it.button_primary_hover,
+                    ),
+                    (
+                        "a danger button",
+                        it.button_danger_foreground,
+                        it.button_danger,
+                    ),
+                    (
+                        "a danger button, hovered",
+                        it.button_danger_foreground,
+                        it.button_danger_hover,
+                    ),
+                    (
+                        "a second button",
+                        it.button_secondary_foreground,
+                        it.button_secondary,
+                    ),
+                    (
+                        "a second button, hovered",
+                        it.button_secondary_foreground,
+                        it.button_secondary_hover,
+                    ),
+                    ("a menu item", it.accent_foreground, it.accent),
+                    ("muted", it.muted_foreground, it.muted),
+                    (
+                        "the head of a table",
+                        it.table_head_foreground,
+                        it.table_head,
+                    ),
+                    (
+                        "the sidebar",
+                        it.sidebar_accent_foreground,
+                        it.sidebar_accent,
+                    ),
+                ] {
+                    check(name, text, &[back], 4.5);
+                }
+            }
+        });
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[gpui_kit::test]

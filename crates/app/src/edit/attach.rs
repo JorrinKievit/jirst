@@ -9,7 +9,6 @@ use gpui_kit::{
         WindowExt,
         button::ButtonVariant,
         dialog::{DialogButtonProps, DialogEntrance},
-        notification::Notification,
     },
     prelude::*,
 };
@@ -18,6 +17,7 @@ use jirst_core::edits::{Change, EditState, NewFile};
 use super::pending::state_text;
 use crate::{
     editor::{RichTextEvent, clipboard},
+    message::Notification,
     new_files::{self, Fresh},
     shell::{Shell, Status},
     theme::ActiveRoles,

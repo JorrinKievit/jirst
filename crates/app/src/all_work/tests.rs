@@ -1262,10 +1262,17 @@ fn export_loads_the_rest(cx: &mut TestAppContext) {
     search(&mut app, "status was Done ORDER BY issuekey ASC");
     assert!(has_label(&mut app, "Only the first 2 are here"));
 
+    // These messages stay, over the button.
+    let close = |app: &mut TestApp| {
+        app.click("close-note");
+        app.wait(Duration::from_secs(1));
+        assert_eq!(app.window(|window, cx| window.notifications(cx).len()), 0);
+    };
     // Half of them would look like all of them.
     answers(vec![first(), Err(ApiError::Offline)]);
     assert!(!export(&mut app, export::THESE, "half.csv").exists());
     assert_eq!(app.window(|window, cx| window.notifications(cx).len()), 1);
+    close(&mut app);
 
     answers(vec![first(), Ok((vec![99, 5], None))]);
     let all = lines(&export(&mut app, export::THESE, "all.csv"));
@@ -1276,6 +1283,7 @@ fn export_loads_the_rest(cx: &mut TestAppContext) {
         all[3]
     );
     assert!(all[4].contains(",AB-5,"));
+    close(&mut app);
 
     // The same when they are here already: 99 stays where it was. One that is deleted goes.
     answers(vec![Ok((vec![2, 99, 5, 4], None))]);
@@ -1287,6 +1295,7 @@ fn export_loads_the_rest(cx: &mut TestAppContext) {
         .map(|it| it.split(',').nth(1).unwrap())
         .collect();
     assert_eq!(keys, ["AB-2", "99", "AB-4"]);
+    close(&mut app);
 
     answers(vec![first()]);
     search(&mut app, "status was Done ORDER BY issuekey ASC");

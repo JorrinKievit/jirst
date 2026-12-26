@@ -27,7 +27,6 @@ use gpui_kit::{
         empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
-        notification::Notification,
         scroll::ScrollableElement,
         tooltip::Tooltip,
         v_flex,
@@ -56,6 +55,7 @@ use crate::{
     charts::{
         self, BarChart, BubbleChart, ChartState, Dot, DotChart, Marked, PieChart, TimeChart, Unit,
     },
+    message::Notification,
     releases::work_items,
     screens::Screen,
     shell::{LocalCopy, Shell, ago, thousands},

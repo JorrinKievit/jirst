@@ -12,7 +12,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         h_flex,
         input::{Input, InputEvent, InputState},
-        notification::Notification,
         v_flex,
     },
     div,
@@ -29,6 +28,7 @@ use serde_json::Value;
 
 use super::{RichText, popup::Popup};
 use crate::{
+    message::Notification,
     panel::rich_text::{self, Around},
     shell::LocalCopy,
     theme::ActiveRoles,

@@ -16,7 +16,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         h_flex,
         menu::{DropdownMenu, PopupMenuItem},
-        notification::Notification,
         v_flex,
     },
     div,
@@ -42,6 +41,7 @@ use super::{
 use crate::{
     board::card::shown_key,
     edit::note,
+    message::Notification,
     new_files::{self, is_waiting},
     theme::{ActiveRoles, picture_edge, ring},
     ui::{chosen, clamped, name},

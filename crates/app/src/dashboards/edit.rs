@@ -15,7 +15,6 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{PopupMenu, PopupMenuItem},
-        notification::Notification,
         scroll::ScrollableElement,
         v_flex,
     },
@@ -36,6 +35,7 @@ use super::{
 };
 use crate::{
     board::{FASTEST, pull},
+    message::Notification,
     releases::{
         OFFLINE,
         dialog::{Form, Values},

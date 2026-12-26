@@ -15,7 +15,8 @@ use chrono::{DateTime, Utc};
 use gpui_kit::{
     AnyElement, AnyView, AnyWindowHandle, App, ClickEvent, Context, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, NavigationDirection, Pixels,
-    Render, Role, ScrollStrategy, SharedString, Subscription, Task, WeakEntity, Window,
+    Render, Role, ScrollStrategy, SharedString, Subscription, Task, WeakEntity, WeakFocusHandle,
+    Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable, VirtualListScrollHandle, WindowExt,
@@ -412,6 +413,8 @@ pub struct Shell {
     is_sidebar_hidden: bool,
     /// Where the keyboard was when the panel opened.
     before_panel: Option<FocusHandle>,
+    /// Where the keyboard was in this window, the last one at the end. Not what lies over it.
+    places: Vec<WeakFocusHandle>,
     /// The screen fills the window. Only for this session.
     is_full: bool,
     pub(crate) has_shortcuts: bool,
@@ -469,9 +472,24 @@ impl Shell {
             if let Some(wallboard) = &this.wallboard {
                 return wallboard.read(cx).focus.clone().focus(window, cx);
             }
+            // GPUI Kit keeps it in there, or gives it back once the one above it is gone.
+            if window.has_active_dialog(cx) {
+                return;
+            }
             let nearest = window.focus_lost_restore_target(cx);
-            // Those two are around everything, so they say nothing about where it was.
-            let nearest = nearest.filter(|it| *it != this.focus && *it != this.view_focus);
+            let was_here = nearest
+                .as_ref()
+                .is_some_and(|it| *it == this.focus || this.focus.contains(it, window));
+            // A dialog gives the keyboard back to what had it before, but that can be gone: the
+            // menu that opened it, or a row that it deleted.
+            if !was_here && let Some(place) = this.last_place(window).filter(|it| *it != this.focus)
+            {
+                return place.focus(window, cx);
+            }
+            // Those two are around everything, so they say nothing about where it was. What is
+            // outside them is a dialog on its way out.
+            let nearest =
+                nearest.filter(|it| was_here && *it != this.focus && *it != this.view_focus);
             // Enter does something on the days.
             let days = this.calendar(cx).map(|it| it.read(cx));
             let days = days.filter(|it| !it.is_covered());
@@ -644,6 +662,7 @@ impl Shell {
             cursor: None,
             is_sidebar_hidden,
             before_panel: None,
+            places: Vec::new(),
             is_full: false,
             has_shortcuts: !shortcuts_off,
             releasing: Vec::new(),
@@ -744,6 +763,30 @@ impl Shell {
     #[cfg(test)]
     pub fn board_area(&self) -> &Entity<BoardArea> {
         &self.board_area
+    }
+
+    /// Remembers where the keyboard is, for when a dialog can't give it back.
+    fn keep_place(&mut self, window: &Window, cx: &App) {
+        // A menu is one too, and goes by itself when it closes.
+        const ENOUGH: usize = 8;
+        let Some(now) = window.focused(cx) else {
+            return;
+        };
+        let is_here = now == self.focus || self.focus.contains(&now, window);
+        let now = now.downgrade();
+        if !is_here || self.places.last() == Some(&now) {
+            return;
+        }
+        self.places.retain(|it| *it != now);
+        self.places.push(now);
+        let from = self.places.len().saturating_sub(ENOUGH);
+        self.places.drain(..from);
+    }
+
+    /// The last of those that is still on the screen.
+    fn last_place(&self, window: &Window) -> Option<FocusHandle> {
+        let mut all = self.places.iter().rev().filter_map(|it| it.upgrade());
+        all.find(|it| it.is_rendered(window))
     }
 
     #[cfg(test)]
@@ -2563,6 +2606,7 @@ fn ids(store: &Store, setting: &str) -> Vec<String> {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_place(window, cx);
         if !self.boards.is_empty() {
             window.on_next_frame(|_, _| crate::print_start_time());
         }
@@ -3059,6 +3103,91 @@ mod tests {
     fn press(app: &mut TestApp, key: &str) {
         app.window(|window, cx| window.press(key, cx));
         app.settle();
+    }
+
+    /// The menu that opened the dialog is gone by then, so it goes to the button of that menu.
+    #[gpui_kit::test]
+    fn a_dialog_from_a_menu_gives_the_keyboard_back(cx: &mut TestAppContext) {
+        let mut app = TestApp::signed_in(cx, site());
+        let is_focused = |app: &mut TestApp, id: &'static str| {
+            app.window(|window, _| window.find(id).focused() == Some(true))
+        };
+        let wait = std::time::Duration::from_secs(1);
+        // The mouse leaves the keyboard where it is, so then it goes back to the list.
+        for (tabs, with_mouse, back) in [(1, false, "account"), (2, true, "boards")] {
+            app.window(|window, cx| window.blur(cx));
+            app.settle();
+            for _ in 0..tabs {
+                press(&mut app, "tab");
+            }
+            assert!(is_focused(&mut app, back));
+            match with_mouse {
+                true => app.click("account"),
+                false => press(&mut app, "enter"),
+            }
+            assert!(!is_focused(&mut app, back), "the menu has it");
+            press(&mut app, "down");
+            press(&mut app, "down");
+            press(&mut app, "enter");
+            app.wait(wait);
+            assert!(app.window(|window, cx| window.has_active_dialog(cx)));
+            press(&mut app, "escape");
+            app.wait(wait);
+            assert!(!app.window(|window, cx| window.has_active_dialog(cx)));
+            assert!(is_focused(&mut app, back), "with the mouse: {with_mouse}");
+        }
+    }
+
+    /// Also for a shell that came after the window, as after signing in: then it hears about lost
+    /// focus after GPUI Kit does.
+    #[gpui_kit::test]
+    fn the_keyboard_stays_in_an_open_dialog(cx: &mut TestAppContext) {
+        let mut app = TestApp::with_sync(cx, std::sync::Arc::new(|_, _| Ok(None)));
+        let first = app.shell();
+        first.update(app.cx, |_, cx| cx.emit(ShellEvent::SignInAgain));
+        app.settle();
+        app.window(|window, cx| {
+            window.input("another token", cx);
+            window.press("enter", cx);
+        });
+        app.settle();
+        assert!(app.shell() != first);
+        let wait = std::time::Duration::from_secs(1);
+        press(&mut app, "tab");
+        press(&mut app, "tab");
+
+        // What has the keyboard in a dialog goes away.
+        let is_gone = Rc::new(std::cell::Cell::new(false));
+        let handle = app.window(|_, cx| cx.focus_handle());
+        let (gone, button) = (is_gone.clone(), handle.clone());
+        app.window(|window, cx| {
+            window.open_dialog(cx, move |dialog, _, _| {
+                let inside = Button::new("inside").label("Inside").track_focus(&button);
+                dialog
+                    .title("Lower")
+                    .children((!gone.get()).then_some(inside))
+            });
+        });
+        app.wait(wait);
+        app.window(|window, cx| handle.focus(window, cx));
+        app.settle();
+
+        // One above it closes, and that takes a moment.
+        app.window(|window, cx| {
+            window.open_dialog(cx, |dialog, _, _| dialog.title("Upper"));
+        });
+        app.wait(wait);
+        press(&mut app, "escape");
+        app.wait(wait);
+        assert!(app.window(|window, cx| window.has_active_dialog(cx)));
+        assert!(app.window(|window, _| handle.is_focused(window)));
+
+        is_gone.set(true);
+        app.window(|window, _| window.refresh());
+        app.wait(wait);
+        press(&mut app, "escape");
+        app.wait(wait);
+        assert!(!app.window(|window, cx| window.has_active_dialog(cx)));
     }
 
     #[gpui_kit::test]

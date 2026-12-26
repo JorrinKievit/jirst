@@ -11,7 +11,6 @@ use gpui_kit::{
         ActiveTheme, ElementExt, Icon, Sizable,
         button::{Button, ButtonVariants},
         menu::{PopupMenu, PopupMenuItem},
-        notification::Notification,
     },
     div, point,
     prelude::*,
@@ -27,6 +26,7 @@ use super::{
 use crate::{
     board::{FASTEST, pull},
     fields::FormOf,
+    message::Notification,
     shortcuts::CardMenu,
     theme::{ActiveRoles, left_behind, lifted_shadow, seen, unseen},
 };

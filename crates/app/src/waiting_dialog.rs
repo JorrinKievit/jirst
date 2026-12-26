@@ -31,7 +31,6 @@ use gpui_kit::{
         dialog::{DialogButtonProps, DialogEntrance, DialogId},
         h_flex,
         live_region::LiveRegion,
-        notification::Notification,
         scroll::ScrollableElement,
         v_flex,
     },
@@ -48,6 +47,7 @@ use serde_json::Value;
 
 use crate::{
     create::Send,
+    message::Notification,
     shell::Shell,
     theme::ActiveRoles,
     ui::{clamped, problem, section},
@@ -894,15 +894,7 @@ fn half_said(error: &ChangeError, name: &str) -> String {
 fn stays(text: String) -> Notification {
     Notification::error(text)
         .id1::<FailedNote>(SharedString::from(Utc::now().to_rfc3339()))
-        .autohide(false)
-        .content(|_, _, cx| {
-            // The kit's own button only shows under the pointer, so no key can get there.
-            let close = Button::new("close-note")
-                .small()
-                .label("Close")
-                .on_click(cx.listener(|note, _, window, cx| note.dismiss(window, cx)));
-            h_flex().pt_2().child(close).into_any_element()
-        })
+        .stays()
 }
 
 /// Before a dialog goes that someone filled in.

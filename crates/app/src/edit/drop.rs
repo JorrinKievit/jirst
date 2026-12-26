@@ -7,7 +7,6 @@ use gpui_kit::{
     component::{
         WindowExt,
         dialog::{DialogButtonProps, DialogEntrance},
-        notification::Notification,
     },
     prelude::*,
 };
@@ -21,6 +20,7 @@ use super::{
     status::{UNKNOWN_OFFLINE, status_of},
     why,
 };
+use crate::message::Notification;
 use crate::{board::card::shown_key, shell::Shell, theme::ActiveRoles};
 
 fn is_done(status: &StatusRef) -> bool {

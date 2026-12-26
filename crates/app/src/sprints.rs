@@ -7,8 +7,8 @@ use gpui_kit::{
     Context, Entity, FontWeight, IntoElement, Role, SharedString, Window,
     base::TestSupportExt,
     component::{
-        WindowExt, button::Button, dialog::DialogEntrance, h_flex, notification::Notification,
-        scroll::ScrollableElement, v_flex,
+        WindowExt, button::Button, dialog::DialogEntrance, h_flex, scroll::ScrollableElement,
+        v_flex,
     },
     div,
     prelude::*,
@@ -549,7 +549,7 @@ impl Shell {
         }
         let to = report(Report::Sprint, id, board);
         let shell = cx.weak_entity();
-        let note = done(said).action(move |_: &mut Notification, _, cx| {
+        let note = done(said).action(move |_, _, cx| {
             let (shell, to) = (shell.clone(), to.clone());
             Button::new("view-sprint-report")
                 .label("View sprint report")

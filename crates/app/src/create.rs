@@ -25,7 +25,6 @@ use gpui_kit::{
         checkbox::Checkbox,
         dialog::{DialogButtonProps, DialogEntrance},
         form, h_flex,
-        notification::{Notification, NotificationType},
         popover::Popover,
         scroll::ScrollableElement,
         v_flex,
@@ -54,6 +53,7 @@ use crate::{
     edit::{ask, attach::add_change, note, why},
     editor::{RichTextEvent, clipboard},
     fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, can_edit},
+    message::Notification,
     new_files,
     panel::attachments::{preview, size_text},
     shell::Shell,
@@ -678,43 +678,46 @@ impl Shell {
         let Some(item) = self.item(id) else { return };
         let summary = item.fields["summary"].as_str().unwrap_or_default();
         let (shell, summary) = (cx.weak_entity(), SharedString::from(shortened(summary)));
-        let note = Notification::new()
-            .with_type(NotificationType::Success)
-            .id1::<CreatedNote>(("created", id))
-            .content(move |_, _, cx| {
-                // Jira can have given it a key while this was on the screen.
+        let title = {
+            let shell = shell.clone();
+            // Jira can have given it a key while this was on the screen.
+            move |cx: &App| {
                 let key = shell.upgrade().map(|it| it.read(cx).key_now(id));
                 let key = shown_key(key.as_deref().unwrap_or_default());
-                let title = format!("Created {key} {summary}");
-                let shell = shell.clone();
-                let open = Button::new("open-item")
-                    .small()
-                    .label("Open")
-                    .on_click(cx.listener(move |note, _, window, cx| {
-                        note.dismiss(window, cx);
-                        let _ = shell.update(cx, |shell, cx| {
-                            let (id, key) = (shell.id_now(id), shell.key_now(id));
-                            shell.open_edited(id, &key, window, cx);
-                        });
-                    }));
-                v_flex()
-                    .id("created")
-                    .role(Role::Status)
-                    .aria_label(match &more {
-                        Some(more) => format!("{title}. {more}"),
-                        None => title.clone(),
-                    })
-                    .test_support()
-                    .gap_2()
-                    .items_start()
-                    .child(title)
-                    .children(more.clone().map(|more| {
-                        let line = div().text_sm().text_color(cx.roles().text_muted);
-                        line.child(more)
-                    }))
-                    .child(open)
-                    .into_any_element()
-            });
+                format!("Created {key} {summary}")
+            }
+        };
+        let (heard, about) = (title.clone(), more.clone());
+        let heard = move |cx: &App| match &about {
+            Some(about) => format!("{}. {about}", heard(cx)),
+            None => heard(cx),
+        };
+        let note = Notification::done(heard, move |_, _, cx| {
+            let shell = shell.clone();
+            let open = Button::new("open-item")
+                .small()
+                .label("Open")
+                .on_click(cx.listener(move |note, _, window, cx| {
+                    note.dismiss(window, cx);
+                    let _ = shell.update(cx, |shell, cx| {
+                        let (id, key) = (shell.id_now(id), shell.key_now(id));
+                        shell.open_edited(id, &key, window, cx);
+                    });
+                }));
+            v_flex()
+                .id("created")
+                .test_support()
+                .gap_2()
+                .items_start()
+                .child(title(cx))
+                .children(more.clone().map(|more| {
+                    let line = div().text_sm().text_color(cx.roles().text_muted);
+                    line.child(more)
+                }))
+                .child(open)
+                .into_any_element()
+        })
+        .id1::<CreatedNote>(("created", id));
         self.notify(note, cx);
     }
 

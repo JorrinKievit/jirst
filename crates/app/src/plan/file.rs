@@ -9,9 +9,7 @@ use gpui_kit::{
     component::{
         Sizable, WindowExt,
         button::{Button, ButtonVariants},
-        h_flex,
-        notification::Notification,
-        v_flex,
+        h_flex, v_flex,
     },
     div,
     prelude::*,
@@ -30,6 +28,7 @@ use crate::{
         comment::confirm,
         many::{buttons, show_dialog},
     },
+    message::Notification,
     shell::Shell,
     theme::ActiveRoles,
     ui::name as cut_off,

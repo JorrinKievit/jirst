@@ -9,7 +9,7 @@ use std::{
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, KeyContext, Pixels, SharedString,
-    Subscription, Task, Window, component::notification::Notification, prelude::*, px,
+    Subscription, Task, Window, prelude::*, px,
 };
 use jirst_core::{
     api::ApiError,
@@ -29,6 +29,7 @@ use super::{
 use crate::{
     edit::{comment::DESCRIPTION, why},
     fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help, Known, Left, can_edit, value_of},
+    message::Notification,
 };
 
 /// How long a form is used before Jira is asked again.

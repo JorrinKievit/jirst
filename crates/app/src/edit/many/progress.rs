@@ -11,9 +11,7 @@ use gpui_kit::{
     component::{
         Icon, Sizable, WindowExt,
         button::{Button, ButtonVariants},
-        h_flex,
-        notification::Notification,
-        v_flex,
+        h_flex, v_flex,
     },
     div,
     prelude::*,
@@ -27,6 +25,7 @@ use super::{
 };
 use crate::{
     board::card::shown_key,
+    message::{Notification, close_button},
     shell::{Shell, ago, thousands},
     theme::ActiveRoles,
 };
@@ -207,10 +206,8 @@ impl Shell {
                         shell.show_pending(window, cx);
                     });
                 }));
-                let close = Button::new("close-note").small().label("Close");
-                let close =
-                    close.on_click(cx.listener(|note, _, window, cx| note.dismiss(window, cx)));
-                let line = h_flex().pt_2().gap_2().child(show).child(close);
+                let line = h_flex().pt_2().gap_2().child(show);
+                let line = line.child(close_button(cx));
                 line.into_any_element()
             });
         self.notify(note, cx);

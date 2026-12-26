@@ -13,7 +13,7 @@ use gpui_kit::{
     ImageFormat, IntoElement, PathPromptOptions, PlatformInput, Role, SharedString, Task,
     WeakEntity, Window,
     base::TestSupportExt,
-    component::{ActiveTheme, WindowExt, h_flex, notification::Notification},
+    component::{ActiveTheme, WindowExt, h_flex},
     div,
     prelude::*,
 };
@@ -27,6 +27,7 @@ use jirst_core::{
 
 use crate::{
     editor::{RichText, RichTextEvent},
+    message::Notification,
     panel::{
         pictures::{Source, why_not},
         rich_text::Picture,

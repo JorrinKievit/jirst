@@ -20,7 +20,6 @@ use gpui_kit::{
         dialog::DialogEntrance,
         h_flex,
         input::{InputEvent, InputState},
-        notification::Notification,
         v_flex,
     },
     div,
@@ -45,6 +44,7 @@ use super::{
 use crate::{
     board::card::{shown_key, summary},
     charts::{Svg, colour},
+    message::Notification,
     theme::{ActiveRoles, stripe_colour},
     ui::{Paint, StatusCategory, bar_colour, chosen, problem},
 };

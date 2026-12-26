@@ -42,7 +42,6 @@ use gpui_kit::{
         kbd::Kbd,
         list::ListState,
         menu::{PopupMenu, PopupMenuItem},
-        notification::Notification,
         v_flex,
     },
     deferred, div, point,
@@ -65,6 +64,7 @@ use crate::{
         card::{browse_url, shown_key},
     },
     item_picker::ItemPicker,
+    message::Notification,
     palette::Palette,
     panel::menu::{
         ADD_VOTE, COMMENT, EDIT_DESCRIPTION, Entry, LOG_TIME, REMOVE_VOTE, SHOW_VOTERS,

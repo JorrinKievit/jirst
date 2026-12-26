@@ -21,7 +21,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         h_flex,
         menu::{DropdownMenu, PopupMenuItem},
-        notification::Notification,
         tooltip::Tooltip,
     },
     div,
@@ -43,6 +42,7 @@ use super::{AllWork, Base};
 use crate::{
     board::card::shown_key,
     edit::{many::work_items, why},
+    message::Notification,
     releases::done,
     shell::{Reader, thousands},
     theme::ActiveRoles,
@@ -580,7 +580,7 @@ pub(crate) fn said(end: End, path: Option<PathBuf>) -> Option<Notification> {
         // Someone can be doing something else, and has to know that there is nothing.
         End::Failed(why) => {
             let said = Notification::error(why).title("The file isn't saved");
-            Some(said.autohide(false))
+            Some(said.stays())
         }
         End::Saved(count, missing) => {
             let name = path.as_deref().and_then(Path::file_name);
@@ -608,7 +608,10 @@ pub(crate) fn said(end: End, path: Option<PathBuf>) -> Option<Notification> {
                     }))
             });
             // After the button, which would keep it there. A warning stays until it is read.
-            Some(said.autohide(missing == 0))
+            Some(match missing {
+                0 => said.autohide(true),
+                _ => said.stays(),
+            })
         }
     }
 }

@@ -14,7 +14,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         dialog::DialogEntrance,
         h_flex,
-        notification::Notification,
         radio::{Radio, RadioGroup},
         switch::Switch,
         v_flex,
@@ -27,6 +26,7 @@ use jirst_core::{api::ApiError, ask::Questions};
 
 use crate::{
     edit::why,
+    message::Notification,
     shell::{Shell, Status},
     theme::{ActiveRoles, Appearance},
     ui::{problem, section, web_link},

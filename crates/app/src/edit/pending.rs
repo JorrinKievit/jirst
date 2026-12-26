@@ -12,7 +12,6 @@ use gpui_kit::{
         button::{Button, ButtonVariant, ButtonVariants},
         dialog::{DialogButtonProps, DialogEntrance},
         h_flex,
-        notification::Notification,
         scroll::ScrollableElement,
         v_flex,
     },
@@ -30,6 +29,7 @@ use serde_json::Value;
 use super::{What, many, older_change};
 use crate::{
     board::card::{link_to, shown_key},
+    message::{Notification, close_button},
     shell::{Shell, Status, ago, thousands},
     theme::ActiveRoles,
     ui::{clamped, name, web_link},
@@ -415,7 +415,7 @@ impl Shell {
         self.editing.said.borrow_mut().push(title.clone());
         let why = "Jira didn't keep it internal. Delete it in Jirst or in Jira if they shouldn't \
                    read it.";
-        let note = Notification::error(why).title(title).autohide(false);
+        let note = Notification::error(why).title(title).stays();
         self.notify(note, cx);
     }
 
@@ -449,12 +449,8 @@ impl Shell {
                         });
                     },
                 ));
-                // The kit's own button only shows under the pointer, so no key can get there.
-                let close = Button::new("close-note")
-                    .small()
-                    .label("Close")
-                    .on_click(cx.listener(|note, _, window, cx| note.dismiss(window, cx)));
-                let line = h_flex().pt_2().gap_2().child(open).child(close);
+                let line = h_flex().pt_2().gap_2().child(open);
+                let line = line.child(close_button(cx));
                 line.into_any_element()
             });
         let window = self.window;

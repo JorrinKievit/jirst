@@ -21,6 +21,7 @@ mod gallery;
 mod insights;
 mod item_picker;
 mod jql_editor;
+mod message;
 mod new_files;
 mod notifications;
 mod palette;
@@ -57,6 +58,7 @@ use std::{
     time::Instant,
 };
 
+use crate::message::Notification;
 use async_channel::Sender;
 use gpui_kit::{
     App, Bounds, Context, Entity, IntoElement, Render, SharedString, Subscription, Task,
@@ -64,9 +66,7 @@ use gpui_kit::{
     component::{
         Theme, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
-        h_flex,
-        notification::Notification,
-        v_flex,
+        h_flex, v_flex,
     },
     div,
     prelude::*,
