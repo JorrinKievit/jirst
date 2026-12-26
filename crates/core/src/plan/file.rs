@@ -77,6 +77,10 @@ pub fn from_file(
         return Err(PlanError::Damaged);
     }
     let mut plan = plan;
+    let (boards, too_long): (Vec<_>, Vec<_>) = std::mem::take(&mut plan.boards)
+        .into_iter()
+        .partition(|board| board.trouble().is_none());
+    plan.boards = boards;
     let mut here = Here {
         db: &store.db,
         index,
@@ -84,7 +88,7 @@ pub fn from_file(
         choices: HashMap::new(),
         nested: HashMap::new(),
         news: HashMap::new(),
-        left_out: Vec::new(),
+        left_out: too_long.into_iter().map(|board| board.name).collect(),
     };
     for scenario in &mut plan.scenarios {
         here.scenario(scenario)?;

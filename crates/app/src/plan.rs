@@ -55,7 +55,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     board::Sprint,
-    edits::{Change, Place, Step},
+    edits::{Change, Place, Step as PlanStep},
     facts::Named,
     jql::parse,
     model::{RefKind, Reference},
@@ -79,6 +79,7 @@ pub use self::{
     file::{Kept, kept, lost},
     marks::Marks,
     page::PlansPage,
+    program::ProgramView,
     warnings::WarningKind,
 };
 use crate::{
@@ -87,7 +88,7 @@ use crate::{
         table::{WorkTable, WorkTableEvent},
         tree::{NewAt, Tree, WORK, Where, work as work_column},
     },
-    board::{BoardArea, End},
+    board::{BoardArea, End, Step},
     create::{Start, last_type},
     edit::levels,
     fields::Help,
@@ -153,6 +154,7 @@ pub struct PlanView {
     pub capacity: bool,
     pub warnings_off: Vec<WarningKind>,
     pub calendar: CalendarView,
+    pub program: ProgramView,
 }
 
 impl Default for PlanView {
@@ -176,6 +178,7 @@ impl Default for PlanView {
             capacity: false,
             warnings_off: Vec::new(),
             calendar: CalendarView::default(),
+            program: ProgramView::default(),
         }
     }
 }
@@ -294,6 +297,9 @@ pub struct PlanScreen {
     is_top: bool,
     table: Entity<WorkTable>,
     chart: Entity<Timeline>,
+    program: program::Program,
+    /// Whether the keyboard is on the program board.
+    program_ring: bool,
     marks: Rc<Marks>,
     shown: Vec<Row>,
     scope: Vec<u64>,
@@ -383,6 +389,8 @@ impl PlanScreen {
             is_top: false,
             table,
             chart,
+            program: program::Program::new(cx),
+            program_ring: false,
             marks: Rc::default(),
             shown: Vec::new(),
             scope: Vec::new(),
@@ -572,6 +580,7 @@ impl PlanScreen {
         match self.tab {
             TIMELINE => self.table.read(cx).current(cx),
             CALENDAR => self.pages.calendar.as_ref()?.read(cx).current(),
+            program::TAB => self.card_now(),
             DEPENDENCIES => self.pages.dependencies.as_ref()?.read(cx).current(),
             _ => None,
         }
@@ -590,6 +599,7 @@ impl PlanScreen {
         let focus = match self.tab {
             TIMELINE => Some(self.table.focus_handle(cx)),
             CALENDAR => pages.calendar.as_ref().map(|it| it.focus_handle(cx)),
+            program::TAB => Some(self.program.focus.clone()),
             DEPENDENCIES => pages.dependencies.as_ref().map(|it| it.focus_handle(cx)),
             _ => None,
         };
@@ -616,6 +626,7 @@ impl PlanScreen {
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.weak_entity();
         match self.tab {
+            program::TAB => self.program_page(window, cx),
             OVERVIEW => {
                 let page = self.pages.overview.take();
                 let page = page.unwrap_or_else(|| Overview::new(self, this, window, cx));
@@ -705,6 +716,7 @@ impl PlanScreen {
         self.mark();
         self.show_columns(cx);
         self.show(cx);
+        self.arrange(cx);
         self.resolve(cx);
         self.follow_card(cx);
         // Its result was about the plan as it was.
@@ -1089,6 +1101,7 @@ impl PlanScreen {
             .update(cx, |table, cx| table.is_real(was, id, cx));
         self.chart
             .update(cx, |chart, cx| chart.is_real(was, id, cx));
+        self.program.is_real(was, id);
         if let Some((card, _)) = &self.card {
             card.update(cx, |card, _| card.is_real(was, id));
         }
@@ -1665,6 +1678,12 @@ impl PlanScreen {
         )
     }
 
+    pub(crate) fn step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_program() {
+            self.step_card(step, window, cx);
+        }
+    }
+
     /// Only when there is something to choose.
     fn tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ready = TABS.into_iter().filter(|(_, is_ready)| *is_ready);
@@ -1677,6 +1696,8 @@ impl PlanScreen {
         let open = move |at: usize, _: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
                 this.tab = all[at];
+                this.close_card(cx);
+                this.arrange(cx);
                 cx.notify();
             });
         };
@@ -1909,7 +1930,9 @@ const BY_RANK: &str = "Sort by rank to change the order";
 
 impl Render for PlanScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.is_stale || self.area.read(cx).version() != self.version {
+        // News would move the cards under the pointer. It comes after the drop.
+        let is_held = self.program.drag_is_held();
+        if !is_held && (self.is_stale || self.area.read(cx).version() != self.version) {
             cx.defer_in(window, |this, _, cx| {
                 // Something else can have read it by now.
                 if this.is_stale || this.area.read(cx).version() != this.version {
@@ -1968,6 +1991,8 @@ impl Render for PlanScreen {
 /// What a plan does more with a work item. The palette and the menus show these too.
 pub(crate) const REMOVE: &str = "Remove from plan";
 const SHOW: &str = "Show on the timeline";
+/// Only for a card on a program board.
+const MOVE_TO: &str = "Move to";
 const OPEN_OUTSIDE: &str = "Open outside the plan";
 /// Those of every work item that a plan can keep.
 const IN_A_PLAN: [&str; 9] = [
@@ -1985,6 +2010,15 @@ const IN_A_PLAN: [&str; 9] = [
 /// The entries that only a plan has.
 fn own_entries() -> Vec<Entry> {
     vec![
+        Entry {
+            name: MOVE_TO,
+            group: Group::Change,
+            icon: IconName::Calendar,
+            key: None,
+            shown: |_, may| may.edit,
+            run: Shell::move_to_column,
+            several: None,
+        },
         Entry {
             name: "Change estimate",
             group: Group::Change,
@@ -2088,7 +2122,7 @@ impl Shell {
             return;
         };
         let (item, after) = (self.id_now(item), Vec::new());
-        let step = Step {
+        let step = PlanStep {
             item,
             change,
             after,
@@ -2101,7 +2135,7 @@ impl Shell {
     /// Puts changes in the open plan instead of saving them as edits.
     pub(crate) fn put_in_plan(
         &mut self,
-        steps: Vec<Step>,
+        steps: Vec<PlanStep>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let plan = self.plan_now().ok_or(CLOSING)?;
@@ -2130,7 +2164,7 @@ impl Shell {
     pub(crate) fn steps_to(
         &mut self,
         plan: &str,
-        steps: Vec<Step>,
+        steps: Vec<PlanStep>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let teams = Vec::new();
@@ -2179,7 +2213,12 @@ impl Shell {
     pub(crate) fn entries_in_plan(&self, mut all: Vec<Entry>, cx: &App) -> Vec<Entry> {
         all.retain(|entry| IN_A_PLAN.contains(&entry.name));
         let mut own = own_entries();
-        own.retain(|it| it.name != "Change team" || !self.teams_to_choose(cx).is_empty());
+        let on_board = self.on_program_board(cx);
+        own.retain(|it| match it.name {
+            "Change team" => on_board || !self.teams_to_choose(cx).is_empty(),
+            MOVE_TO => on_board,
+            _ => true,
+        });
         let at = all.iter().position(|it| it.group != Group::Change);
         let of_change = own.extract_if(.., |it| it.group == Group::Change);
         let of_change: Vec<Entry> = of_change.collect();
@@ -2202,9 +2241,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let (teams, plan) = (self.teams_to_choose(cx), self.screens.plan());
-        let Some(plan) = plan.map(|it| it.downgrade()) else {
-            return;
-        };
+        let Some(plan) = plan else { return };
+        // On a program board, work goes to the lane of that team.
+        if let [item] = items[..]
+            && plan.read(cx).is_on_board(item)
+        {
+            return plan.update(cx, |plan, cx| plan.choose_team_on_board(item, cx));
+        }
+        let plan = plan.downgrade();
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
             let menu = menu.accessibility_label("Change team");
             let teams = teams.into_iter().map(|(id, name)| (Some(id), name));

@@ -9,7 +9,7 @@ use std::{
 };
 
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, Bounds, Context, CursorStyle, Entity, EntityId,
+    Animation, AnimationExt, AnyElement, App, Bounds, Context, CursorStyle, Entity, EntityId,
     FontWeight, IntoElement, Pixels, Point, Role, ScrollHandle, SharedString, Subscription, Window,
     base::TestSupportExt,
     component::{ActiveTheme, h_flex, v_flex},
@@ -1529,7 +1529,7 @@ fn line(
 }
 
 /// A short text at the top of a column, where the card in the hand covers it least.
-pub(super) fn hint(text: SharedString, cx: &Context<BoardArea>) -> AnyElement {
+pub(crate) fn hint(text: SharedString, cx: &App) -> AnyElement {
     let roles = cx.roles();
     let text = div()
         .id("hint")

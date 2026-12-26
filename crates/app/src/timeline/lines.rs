@@ -48,7 +48,7 @@ use crate::{
 pub(super) const STUB: f32 = 18.;
 /// The corners of a line.
 const BEND: f32 = 4.;
-const ARROW: f32 = 6.;
+pub(crate) const ARROW: f32 = 6.;
 pub(crate) const DASHES: [Pixels; 2] = [px(5.), px(3.)];
 /// How close to a line a click has to be.
 const NEAR: f32 = 5.;

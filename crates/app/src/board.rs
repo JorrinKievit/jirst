@@ -79,9 +79,11 @@ pub use backlog::{GroupEvent, amount};
 use card::{Card, CardState, InHand};
 pub use cover::CoverPicker;
 pub use create::NewCard;
+pub(crate) use drag::hint;
 pub use drag::{EdgeScroll, End, FASTEST, cannot_go, pull};
 pub use face::LinkedItem;
 pub use filters::full_screen_label;
+pub(crate) use lanes::in_view;
 pub use moves::Step;
 use selection::Selection;
 pub use sprints::{Offered, SprintAct, State, To, load_text};
@@ -94,8 +96,8 @@ const KEPT: usize = 9;
 /// Queries such as "the last 24 hours" move with the clock.
 const EVERY_MINUTE: Duration = Duration::from_secs(60);
 /// A card with a summary of two lines. Only the scrollbar uses it, for cards not seen yet.
-const USUAL_HEIGHT: f32 = 100.;
-const BEYOND_VIEW: f32 = 200.;
+pub(crate) const USUAL_HEIGHT: f32 = 100.;
+pub(crate) const BEYOND_VIEW: f32 = 200.;
 /// Wide enough to read the name of a collapsed column.
 const COLLAPSED: f32 = 104.;
 const NARROWEST: f32 = 240.;
@@ -239,7 +241,12 @@ impl Column {
 
 /// Has a list take over new rows. What someone is looking at stays where it is. `id` says what a
 /// row is about.
-fn follow<T, K: Eq + Hash>(list: &mut ListState, old: &[T], new: &[T], id: impl Fn(&T) -> &K) {
+pub(crate) fn follow<T, K: Eq + Hash>(
+    list: &mut ListState,
+    old: &[T],
+    new: &[T],
+    id: impl Fn(&T) -> &K,
+) {
     let stayed = stayed(old, new, id);
     if stayed.len() == old.len() && stayed.len() == new.len() {
         return;
@@ -497,6 +504,10 @@ pub struct BoardArea {
 impl EventEmitter<BoardEvent> for BoardArea {}
 
 impl BoardArea {
+    pub(crate) fn site(&self) -> &SiteUrl {
+        &self.site
+    }
+
     pub fn new(
         session: &Session,
         copy: LocalCopy,

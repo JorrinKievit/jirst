@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Bounds, ClickEvent, Context, ElementId, Entity, FontWeight, IntoElement, MouseButton,
-    Pixels, Point, Render, RenderOnce, Role, SharedString, Window,
+    AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity, FontWeight, IntoElement,
+    MouseButton, Pixels, Point, Render, RenderOnce, Role, SharedString, Window,
     assets::IconName,
     base::TestSupportExt,
     canvas,
@@ -218,6 +218,8 @@ pub struct Card {
     on_links: Option<OnLinks>,
     grip: Option<Grip>,
     is_held: bool,
+    /// Before the others, such as the links of a program board.
+    sign: Option<AnyElement>,
 }
 
 type Lift = dyn Fn(Option<u64>, Point<Pixels>, &mut Window, &mut App) -> Entity<Carried>;
@@ -308,7 +310,14 @@ impl Card {
             on_links: None,
             grip: None,
             is_held: false,
+            sign: None,
         }
+    }
+
+    /// A small thing of one screen in the row with the key.
+    pub fn sign(mut self, sign: Option<AnyElement>) -> Card {
+        self.sign = sign;
+        self
     }
 
     /// Lets people drag the card and the sub-tasks in it.
@@ -743,6 +752,7 @@ impl RenderOnce for Card {
                             .ml_auto()
                             .max_w_full()
                             .gap_1p5()
+                            .children(self.sign)
                             .children(signs)
                             .children(self.mark.map(|mark| {
                                 let icon = Icon::new(IconName::TriangleAlert);

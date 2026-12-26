@@ -45,7 +45,7 @@ pub use capacity::{Load, Period, PeriodState, PlanTeam, Style, loads, periods, s
 pub use estimates::{Estimate, Estimated, PointsIn};
 pub use file::{from_file, to_file};
 pub use overview::{AROUND_TODAY, Blocker, Holds, Overview, Top, overview};
-pub use program::ProgramBoard;
+pub use program::{Placed, ProgramBoard, Room, add_sprints, placed, put, rooms};
 pub use releases::{PlanVersion, spaces, versions};
 pub use schedule::{Allowed, Overwrite, Schedule, Why, schedule};
 pub use scope::{Outside, why_not};
@@ -565,6 +565,8 @@ pub struct Opened {
     found_for: HashMap<u64, usize>,
     /// The work that the scenario gives to a team of the plan only.
     own_teams: BTreeMap<u64, String>,
+    /// The day it was opened.
+    today: NaiveDate,
 }
 
 impl Opened {
@@ -681,6 +683,7 @@ pub fn open(
         sprint_days,
         found_for: found.teams,
         own_teams: scenario.teams.clone(),
+        today: now.with_timezone(&zone).date_naive(),
     })
 }
 

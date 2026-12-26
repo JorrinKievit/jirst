@@ -34,6 +34,8 @@ use crate::{
     testing::TestApp,
 };
 
+mod program;
+
 const ID: &str = "0000000000000001";
 
 fn spring() -> Plan {
@@ -102,7 +104,7 @@ fn stored_plan(app: &mut TestApp) -> Plan {
     })
 }
 
-fn steps(app: &mut TestApp) -> Vec<Step> {
+fn steps(app: &mut TestApp) -> Vec<PlanStep> {
     stored_plan(app).scenario().steps.clone()
 }
 
@@ -1168,7 +1170,7 @@ fn discard_says_what_goes(cx: &mut TestAppContext) {
     let title = "Discard 1 change, with 2 that can't stay without it?";
     assert!(!labels(&mut app, title).is_empty());
     with(&mut app, |shell, _, cx| {
-        let step = Step {
+        let step = PlanStep {
             item: 4,
             change: due(3),
             after: Vec::new(),

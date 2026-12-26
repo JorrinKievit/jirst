@@ -304,7 +304,7 @@ impl Facts {
     }
 
     /// Everything with an id, with the field it is in.
-    fn named(&self) -> impl Iterator<Item = (&Arc<str>, &Named)> {
+    pub fn named(&self) -> impl Iterator<Item = (&Arc<str>, &Named)> {
         self.fields.iter().flat_map(|(field, fact)| {
             let items: &[Named] = match fact {
                 Fact::Items(items) => items,

@@ -1244,6 +1244,9 @@ impl Shell {
         if let Some(calendar) = self.calendar(cx) {
             return calendar.update(cx, |calendar, cx| calendar.step(step, window, cx));
         }
+        if let Some(plan) = self.screens.plan() {
+            return plan.update(cx, |plan, cx| plan.step(step, window, cx));
+        }
         if let Some(list) = self.screens.notifications() {
             list.update(cx, |list, cx| list.step(step, window, cx));
             // Reading comes with looking at it for a while, so going past one doesn't count.

@@ -224,7 +224,7 @@ fn periods_of_a_team() {
     assert!(periods(&weekly(1, 1.0), Estimate::Hours, far, &site.names, today()).is_empty());
 }
 
-fn save_sprint(site: &mut Site, id: u64, state: &str, start: &str, end: &str) {
+pub(super) fn save_sprint(site: &mut Site, id: u64, state: &str, start: &str, end: &str) {
     let time = |text: &str| match text {
         "" => Value::Null,
         text => json!(format!("2027-{text}T09:00:00.000Z")),

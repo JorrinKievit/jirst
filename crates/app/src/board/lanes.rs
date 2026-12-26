@@ -220,7 +220,7 @@ impl Lanes {
 
 /// Which cards of a column to draw, and the room that the ones above and below them take.
 /// `None` is a height that isn't known yet.
-fn in_view(
+pub(crate) fn in_view(
     heights: impl Iterator<Item = Option<f32>>,
     view: &Range<f32>,
 ) -> (Range<usize>, f32, f32) {
