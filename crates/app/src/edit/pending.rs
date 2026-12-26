@@ -37,7 +37,7 @@ use crate::{
 
 /// Most edits are in Jira before this. The status bar says nothing about those.
 const SOON: TimeDelta = TimeDelta::seconds(2);
-const MAY_BE_THERE: &str = "This may already be in Jira";
+pub(crate) const MAY_BE_THERE: &str = "This may already be in Jira";
 
 /// Marks the message about a refused edit, by the id of the edit.
 struct RefusedNote;
@@ -286,12 +286,20 @@ pub(super) fn acts(edit: &Edit, now: DateTime<Utc>) -> Vec<Act> {
 }
 
 /// Such as "3 edits pending, 1 needs you". `None` when there is nothing to say.
+/// `others` are changes to dashboards, by when they were made.
 /// `saving` takes the place of the number, while several are on their way together.
-fn summary(edits: &[Edit], saving: Option<String>, now: DateTime<Utc>) -> Option<String> {
+fn summary(
+    edits: &[Edit],
+    others: impl Iterator<Item = DateTime<Utc>>,
+    saving: Option<String>,
+    now: DateTime<Utc>,
+) -> Option<String> {
     let need = edits.iter().filter(|it| trouble(it).is_some()).count();
     // Also when the clock went back.
-    let is_late = |edit: &&Edit| trouble(edit).is_some() || (now - edit.made).abs() >= SOON;
-    let mut text = match edits.iter().filter(is_late).count() {
+    let is_old = |made: DateTime<Utc>| (now - made).abs() >= SOON;
+    let is_late = |edit: &&Edit| trouble(edit).is_some() || is_old(edit.made);
+    let others = others.filter(|made| is_old(*made)).count();
+    let mut text = match edits.iter().filter(is_late).count() + others {
         0 => return None,
         1 => "1 edit pending".to_string(),
         count => format!("{} edits pending", thousands(count as u64)),
@@ -466,7 +474,8 @@ impl Shell {
         let is_connected = !matches!(self.status, Status::Offline | Status::SignInNeeded);
         let edits = &self.editing.edits;
         let saving = is_connected.then(|| many::saving(edits, &self.editing.batches));
-        let text = summary(edits, saving.flatten(), Utc::now());
+        let others = self.sending.rows.iter().map(|it| it.made);
+        let text = summary(edits, others, saving.flatten(), Utc::now());
         let changed = text != self.editing.pending_text;
         self.editing.pending_text = text;
         // The times in the list move on.
@@ -508,10 +517,11 @@ impl Shell {
     }
 
     pub(super) fn pending_list(&self, _: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.editing.edits.is_empty() {
+        if self.editing.edits.is_empty() && self.sending.rows.is_empty() {
             return super::note("Everything is saved in Jira", cx);
         }
-        let rows = self.pending_rows(cx);
+        let mut rows = self.pending_rows(cx);
+        rows.extend(self.waiting_rows(rows.len(), cx));
         let list = v_flex()
             .id("pending-list")
             .role(Role::List)
@@ -757,14 +767,22 @@ impl Shell {
     }
 
     /// The button that was pressed goes away, and the keyboard would go with it.
-    pub(super) fn keep_in_list(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn keep_in_list(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = &self.editing.floating {
             open.what.focus(window, cx);
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn pending_focus(&self) -> Option<gpui_kit::FocusHandle> {
+        match &self.editing.floating.as_ref()?.what {
+            What::Pending(handle) => Some(handle.clone()),
+            _ => None,
+        }
+    }
+
     /// Opens the list of pending edits.
-    pub(super) fn show_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.float(What::Pending(cx.focus_handle()), window, cx);
     }
 

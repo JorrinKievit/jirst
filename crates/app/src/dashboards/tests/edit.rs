@@ -873,26 +873,131 @@ fn a_spacer_shows_while_editing(cx: &mut TestAppContext) {
     assert_eq!(sent(&fake).len(), 1);
 }
 
-/// Every press of the X asks, but one question at a time.
+fn waiting(app: &mut TestApp) -> Vec<SiteChange> {
+    let all = store(app, |store| store.waiting().unwrap());
+    all.into_iter().map(|it| it.change).collect()
+}
+
+/// Opening the local copy again is what signing in again does too.
 #[gpui_kit::test]
-fn closing_asks_once(cx: &mut TestAppContext) {
-    let (mut app, _) = mine(cx, Vec::new());
-    let shell = app.shell();
-    let asked = std::cell::RefCell::default();
-    let close = |app: &mut TestApp| {
-        app.window(|window, cx| crate::may_close(&shell.downgrade(), &asked, window, cx))
+fn what_waits_survives_a_restart(cx: &mut TestAppContext) {
+    let (mut app, fake) = mine(cx, four());
+    edit(&mut app);
+    let the_page = page(&mut app);
+    // The token is dead, but nobody noticed yet.
+    answers(&fake, Err(ChangeError::SignIn));
+    app.window(|window, cx| {
+        the_page.update(cx, |page, cx| {
+            page.move_to(11, (1, 0), window, cx);
+            page.change_look(12, Some("New".into()), None, window, cx);
+        });
+    });
+    frames(&mut app);
+    // Only the first was tried. Nothing was undone, and no message says that it failed.
+    assert_eq!(moves(&fake), [(11, (1, 0))]);
+    assert_eq!(shown(&mut app)[0], [12, 11, 13]);
+    assert_eq!(notes(&mut app), 0);
+    drop(the_page);
+
+    app.restart();
+    let fake = connect(&mut app, Fake::default());
+    go(&mut app, Screen::Dashboard("2".into()));
+    assert_eq!(shown(&mut app)[0], [12, 11, 13]);
+    assert_eq!(waiting(&mut app).len(), 2);
+    sent(&fake);
+    answers(&fake, Ok(None));
+    answers(&fake, Err(refused("Nope")));
+    app.sync_says(SyncEvent::Synced { at: Utc::now() });
+    frames(&mut app);
+    let went = sent(&fake);
+    assert!(matches!(went[0], SiteChange::MoveGadget { gadget: 11, .. }));
+    assert!(matches!(went[1], SiteChange::EditGadget { gadget: 12, .. }));
+    assert!(went.len() == 2 && waiting(&mut app).is_empty());
+    // This one says that it didn't work.
+    assert_eq!(notes(&mut app), 1);
+
+    // With a connection they go, also when sync fails on something else.
+    answers(&fake, Err(ChangeError::Offline));
+    let the_page = page(&mut app);
+    app.window(|window, cx| {
+        the_page.update(cx, |page, cx| {
+            page.start_editing(window, cx);
+            page.move_to(13, (0, 0), window, cx);
+        });
+    });
+    assert_eq!(waiting(&mut app).len(), 1);
+    frames(&mut app);
+    app.sync_says(SyncEvent::Offline);
+    app.wait(Duration::from_secs(11));
+    assert_eq!(sent(&fake).len(), 1);
+    answers(&fake, Ok(None));
+    let reason = "Jirst can't read this.".into();
+    app.sync_says(SyncEvent::Failed { reason });
+    frames(&mut app);
+    assert!(sent(&fake).len() == 1 && waiting(&mut app).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_waiting_change_can_be_discarded(cx: &mut TestAppContext) {
+    let (mut app, fake) = mine(cx, four());
+    edit(&mut app);
+    // Jira doesn't answer.
+    menu(&mut app, 11, "Move down");
+    assert_eq!(moves(&fake), [(11, (1, 0))]);
+    let page = page(&mut app);
+    app.window(|window, cx| {
+        page.update(cx, |page, cx| page.move_to(11, (2, 0), window, cx));
+    });
+    frames(&mut app);
+    assert_eq!(shown(&mut app)[0], [12, 13, 11]);
+    // It tries again by itself.
+    sent(&fake);
+    app.wait(Duration::from_secs(11));
+    assert_eq!(moves(&fake), [(11, (1, 0))]);
+    // The next time it waits longer.
+    app.wait(Duration::from_secs(11));
+    assert!(moves(&fake).is_empty());
+    app.wait(Duration::from_secs(10));
+    assert_eq!(moves(&fake), [(11, (1, 0))]);
+
+    with(&mut app, |shell, window, cx| shell.show_pending(window, cx));
+    frames(&mut app);
+    let rows = labels(&mut app, "waiting-");
+    let first = "Mine, Move One. Jira doesn't answer. Trying again at ";
+    assert!(rows[0].starts_with(first), "{rows:?}");
+    assert!(rows[0].ends_with(". Discard also takes back a later move"));
+    assert_eq!(rows[1], "Mine, Move One. Goes after another change");
+
+    // The button stays while it is sent, and the keyboard stays in the list after it.
+    let id = store(&mut app, |store| store.waiting().unwrap()[0].id) as u64;
+    app.window(|window, cx| window.click(("try-waiting", id), cx));
+    frames(&mut app);
+    assert_eq!(moves(&fake), [(11, (1, 0))]);
+    let in_list = |app: &mut TestApp| {
+        with(app, |shell, window, cx| {
+            let focus = shell.pending_focus().unwrap();
+            focus.contains_focused(window, cx)
+        })
     };
-    let is_asking = |app: &mut TestApp| app.window(|window, cx| window.has_active_dialog(cx));
-    assert!(close(&mut app));
-    let _unsent = app.window(|_, cx| shell.read(cx).unsent.clone());
-    for _ in 0..2 {
-        assert!(!close(&mut app));
-        assert!(!close(&mut app));
-        assert!(is_asking(&mut app));
-        press(&mut app, "escape");
-        frames(&mut app);
-        assert!(!is_asking(&mut app));
-    }
+    assert!(in_list(&mut app));
+    // The second move started from the first.
+    app.window(|window, cx| window.click(("discard-waiting", id), cx));
+    frames(&mut app);
+    assert!(in_list(&mut app));
+    assert!(waiting(&mut app).is_empty());
+    assert_eq!(shown(&mut app)[0], [11, 12, 13]);
+}
+
+#[gpui_kit::test]
+fn signing_out_counts_what_waits(cx: &mut TestAppContext) {
+    let (mut app, _) = mine(cx, four());
+    edit(&mut app);
+    menu(&mut app, 11, "Move down");
+    app.shell()
+        .update(app.cx, |_, cx| cx.emit(crate::shell::ShellEvent::SignOut));
+    app.settle();
+    assert!(has_text(&mut app, "Sign out and lose 1 edit?"));
+    assert!(has_text(&mut app, "Mine"));
 }
 
 /// Editing shows a list beside the gadgets, and a new setup still isn't cut off.

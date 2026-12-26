@@ -1,9 +1,9 @@
 //! Changing a dashboard: its gadgets move, and get another title, colour or setup. Every change goes
 //! to Jira by itself. It shows at once, and goes away again when Jira refuses.
 
-use std::{collections::HashMap, rc::Rc, time::Instant};
+use std::{collections::HashMap, time::Instant};
 
-use async_channel::Receiver;
+use chrono::Utc;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, CursorStyle, Entity, Focusable as _, FontWeight, IntoElement,
     Pixels, Point, Render, Role, SharedString, Subscription, WeakEntity, Window,
@@ -24,7 +24,8 @@ use gpui_kit::{
 };
 use jirst_core::{
     dashboards::{Gadget, GadgetColour, GadgetKind, KINDS, Kind, Setup, SetupFrom, SetupState},
-    site_changes::SiteChange,
+    site_changes::{Copied, SiteChange, Waiting},
+    store::StoreError,
 };
 
 use super::{
@@ -90,32 +91,30 @@ fn close_up<T>(all: &mut [(T, At)]) {
     }
 }
 
-/// A change that Jira hasn't answered yet.
-#[derive(Clone, PartialEq)]
-pub enum Pending {
-    Move(u64, At),
-    Look(u64, String, GadgetColour),
-    Remove(u64),
-    /// A gadget comes here.
-    Add(At),
-}
-
 /// What the dashboard looks like once Jira has all of these.
-pub fn apply(pending: &[(u64, Pending)], all: &mut Vec<Gadget>) {
-    for (_, change) in pending {
-        match change {
-            Pending::Remove(id) => all.retain(|it| it.id != *id),
-            Pending::Look(id, title, colour) => {
-                if let Some(it) = all.iter_mut().find(|it| it.id == *id) {
-                    (it.title, it.colour) = (Some(title.clone()), *colour);
+pub fn apply(pending: &[Waiting], all: &mut Vec<Gadget>) {
+    for it in pending {
+        match &it.change {
+            SiteChange::RemoveGadget { gadget, .. } => all.retain(|it| it.id != *gadget),
+            SiteChange::EditGadget {
+                gadget,
+                title,
+                colour,
+                ..
+            } => {
+                if let Some(it) = all.iter_mut().find(|it| it.id == *gadget) {
+                    if !title.is_empty() {
+                        it.title = Some(title.clone());
+                    }
+                    it.colour = colour.unwrap_or(it.colour);
                 }
             }
             _ => {}
         }
         let mut places: Vec<_> = all.iter().map(|it| (it.id, (it.row, it.column))).collect();
-        match change {
-            Pending::Move(id, to) if all.iter().any(|it| it.id == *id) => {
-                put(&mut places, *id, *to);
+        match &it.change {
+            SiteChange::MoveGadget { gadget, to, .. } if all.iter().any(|it| it.id == *gadget) => {
+                put(&mut places, *gadget, *to);
             }
             _ => close_up(&mut places),
         }
@@ -128,103 +127,12 @@ pub fn apply(pending: &[(u64, Pending)], all: &mut Vec<Gadget>) {
     all.sort_by_key(|it| (it.row, it.column));
 }
 
-/// What comes after Jira said yes.
-pub enum Then {
-    Nothing,
-    /// Someone chooses what the new gadget shows.
-    SetUp,
-    /// The new gadget becomes like the one that it is a copy of.
-    Copy {
-        setup: Option<Box<Setup>>,
-        title: String,
-        colour: GadgetColour,
-    },
-}
-
-pub struct Job {
-    number: u64,
-    /// For the message when it doesn't work.
-    title: String,
-    change: SiteChange,
-    then: Then,
-    /// Until it is answered.
-    unsent: Option<Rc<()>>,
-}
-
-/// Sends the changes one after the other, also when nobody looks at the dashboard any more.
-pub fn send_all(
-    jobs: Receiver<Job>,
-    dashboard: String,
-    shell: WeakEntity<Shell>,
-    window: &mut Window,
-    cx: &mut Context<DashboardPage>,
-) {
-    let sending = cx.spawn_in(window, async move |page, cx| {
-        while let Ok(job) = jobs.recv().await {
-            let Job {
-                number,
-                title,
-                change,
-                then,
-                unsent: _unsent,
-            } = job;
-            let is_wanted = page.read_with(cx, |page, _| {
-                page.pending.iter().any(|(it, _)| *it == number)
-            });
-            if !is_wanted.unwrap_or(true) {
-                continue;
-            }
-            let send = |change: SiteChange, cx: &mut gpui_kit::AsyncWindowContext| {
-                shell.update(cx, |shell, cx| {
-                    shell.make_on_site(title.clone(), change, cx)
-                })
-            };
-            let Ok(sending) = send(change, cx) else {
-                return;
-            };
-            let made = sending.await;
-            let is_done = made.is_some();
-            let made: Option<u64> = made.flatten().and_then(|id| id.parse().ok());
-            let mut opens = None;
-            match (then, made) {
-                (Then::SetUp, made) => opens = made,
-                (
-                    Then::Copy {
-                        setup,
-                        title,
-                        colour,
-                    },
-                    Some(gadget),
-                ) => {
-                    let dashboard = || dashboard.clone();
-                    let setup = setup.map(|setup| SiteChange::SetUpGadget {
-                        dashboard: dashboard(),
-                        gadget,
-                        setup: *setup,
-                    });
-                    let look = SiteChange::EditGadget {
-                        dashboard: dashboard(),
-                        gadget,
-                        title,
-                        colour: Some(colour),
-                    };
-                    // It is on the dashboard, so nothing has to keep its place any more.
-                    let _ = page.update_in(cx, |page, window, cx| page.came(number, window, cx));
-                    for change in setup.into_iter().chain([look]) {
-                        let Ok(sending) = send(change, cx) else {
-                            return;
-                        };
-                        sending.await;
-                    }
-                }
-                _ => {}
-            }
-            let _ = page.update_in(cx, |page, window, cx| {
-                page.answered(number, is_done, opens, window, cx);
-            });
-        }
-    });
-    sending.detach();
+/// Where this one puts a new gadget.
+pub fn comes_at(waiting: &Waiting) -> Option<At> {
+    match waiting.change {
+        SiteChange::AddGadget { at, .. } => Some(at),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -336,7 +244,7 @@ impl DashboardPage {
     /// Whether something can get a place now. While Jira adds a gadget, a row on the screen isn't
     /// that row in Jira yet.
     pub fn can_place(&self, cx: &App) -> bool {
-        let is_add = |(_, it): &(u64, Pending)| matches!(it, Pending::Add(_));
+        let is_add = |it| comes_at(it).is_some();
         self.can_change(cx) && !self.pending.iter().any(is_add)
     }
 
@@ -419,55 +327,56 @@ impl DashboardPage {
         cx.notify();
     }
 
+    /// Stores a change, which shows at once, and has it sent. Gives its id.
     fn send(
         &mut self,
-        pending: Pending,
-        (title, change): (String, SiteChange),
-        then: Then,
+        title: String,
+        change: SiteChange,
+        copy: Option<Copied>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        self.last_job += 1;
-        let number = self.last_job;
-        self.pending.push((number, pending));
-        let job = Job {
-            number,
-            title,
-            change,
-            then,
-            unsent: self.shell.upgrade().map(|it| it.read(cx).unsent.clone()),
+    ) -> Option<i64> {
+        let kept = self.copy.store.borrow_mut().as_mut()?.add_waiting(
+            &title,
+            &change,
+            copy.as_ref(),
+            Utc::now(),
+        );
+        let id = match kept {
+            Ok(id) => id,
+            Err(error) => {
+                self.cannot_keep(error, cx);
+                return None;
+            }
         };
-        // It is open for as long as this page is there.
-        let _ = self.jobs.try_send(job);
         self.read(window, cx);
+        let shell = self.shell.clone();
+        // Whoever asked for this can be the shell.
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |shell, cx| {
+                shell.read_waiting(cx);
+                shell.send_waiting(cx);
+            });
+        });
+        Some(id)
     }
 
-    /// The gadget that this job adds is there.
-    fn came(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.read(window, cx);
-        self.pending.retain(|(it, _)| *it != number);
-        self.read(window, cx);
+    fn cannot_keep(&self, error: StoreError, cx: &mut Context<Self>) {
+        let note = Notification::error(error.to_string()).title("Jirst can't keep this");
+        let _ = self.shell.update(cx, |shell, cx| shell.notify(note, cx));
     }
 
-    fn answered(
+    /// This change doesn't wait any more. `made` is the gadget that it added.
+    pub fn answered(
         &mut self,
-        number: u64,
-        is_done: bool,
-        opens: Option<u64>,
+        id: i64,
+        made: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Before it is forgotten, so what comes in counts as our own change.
-        self.read(window, cx);
-        let at = self.pending.iter().position(|(it, _)| *it == number);
-        let answered = at.map(|at| self.pending.remove(at).1);
-        if !is_done && !matches!(answered, None | Some(Pending::Look(..))) {
-            // The moves after it started from a dashboard that never was.
-            self.pending
-                .retain(|(_, it)| !matches!(it, Pending::Move(..)));
-        }
         self.read(window, cx);
         self.fill(None, cx);
+        let opens = self.sets_up.take_if(|it| *it == id).and(made);
         let is_here = self
             .shell
             .upgrade()
@@ -501,8 +410,7 @@ impl DashboardPage {
             gadget: id,
             to,
         };
-        let what = (format!("Move {title}"), change);
-        self.send(Pending::Move(id, to), what, Then::Nothing, window, cx);
+        self.send(format!("Move {title}"), change, None, window, cx);
     }
 
     fn title_of(&self, id: u64, cx: &App) -> String {
@@ -531,24 +439,22 @@ impl DashboardPage {
         if title == was && colour.is_none() {
             return;
         }
+        let what = match (title == was, colour) {
+            (false, None) => format!("Rename {was} to {title}"),
+            (true, Some(_)) => format!("Change the colour of {was}"),
+            _ => format!("Change {was}"),
+        };
         let change = SiteChange::EditGadget {
             dashboard: self.id.clone(),
             gadget: id,
             // Only what someone changed, because a colleague can have changed the other one.
             title: match title == was {
                 true => String::new(),
-                false => title.clone(),
+                false => title,
             },
             colour,
         };
-        let what = (format!("Change {was}"), change);
-        self.send(
-            Pending::Look(id, title, colour.unwrap_or(gadget.colour)),
-            what,
-            Then::Nothing,
-            window,
-            cx,
-        );
+        self.send(what, change, None, window, cx);
     }
 
     fn copy(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -566,15 +472,15 @@ impl DashboardPage {
                 ..
             }
             | SetupState::Asks { .. } => None,
-            SetupState::Ready { setup, .. } => Some(Box::new(setup)),
+            SetupState::Ready { setup, .. } => Some(setup),
         };
-        let then = Then::Copy {
+        let copy = Copied {
             setup,
             title: title.clone(),
             colour: gadget.colour,
         };
-        let what = (format!("Duplicate {title}"), self.adding(kind, (0, 0)));
-        self.send(Pending::Add((0, 0)), what, then, window, cx);
+        let change = self.adding(kind, (0, 0));
+        self.send(format!("Duplicate {title}"), change, Some(copy), window, cx);
         self.scroll.set_offset(Point::default());
     }
 
@@ -588,8 +494,8 @@ impl DashboardPage {
 
     pub fn add(&mut self, kind: &GadgetKind, at: At, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_place(cx) {
-            let what = (format!("Add {}", kind.name), self.adding(kind, at));
-            self.send(Pending::Add(at), what, Then::SetUp, window, cx);
+            let (title, change) = (format!("Add {}", kind.name), self.adding(kind, at));
+            self.sets_up = self.send(title, change, None, window, cx);
             if at == (0, 0) {
                 // Where it comes.
                 self.scroll.set_offset(Point::default());
@@ -616,8 +522,8 @@ impl DashboardPage {
         let next = next.map_or(self.add_button.clone(), |it| it.read(cx).focus.clone());
         if !has_setup(&gadget) {
             next.focus(window, cx);
-            let what = (format!("Remove {title}"), change);
-            return self.send(Pending::Remove(id), what, Then::Nothing, window, cx);
+            self.send(format!("Remove {title}"), change, None, window, cx);
+            return;
         }
         let form = Form {
             title: format!("Remove {title}"),
@@ -659,9 +565,7 @@ impl DashboardPage {
             None => return,
         };
         if let Err(error) = kept {
-            let note = Notification::error(error.to_string()).title("Jirst can't keep this");
-            let _ = self.shell.update(cx, |shell, cx| shell.notify(note, cx));
-            return;
+            return self.cannot_keep(error, cx);
         }
         // It can be about a board that isn't here yet.
         let _ = self

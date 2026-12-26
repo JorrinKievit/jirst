@@ -13,7 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use async_channel::Sender;
 use chrono::{DateTime, TimeDelta, Utc, Weekday};
 use gpui_kit::{
     Anchor, AnyElement, App, Bounds, Context, DragMoveEvent, Entity, IntoElement, Pixels, Point,
@@ -43,6 +42,7 @@ use jirst_core::{
     query::{AnsweredBy, Results, ask_jira, for_jira, is_history},
     reports::Days,
     session::Session,
+    site_changes::Waiting,
     store::{Store, StoreError},
     sync::SyncEvent,
 };
@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Known,
-    edit::{self, At, Editing, Glides, Hand, Held, Job, PANEL, Pending, What},
+    edit::{self, At, Editing, Glides, Hand, Held, PANEL, What},
     gadget::{GadgetFrame, HEAD, scroll_to},
     list::star,
     share::{can_edit, dashboard_menu},
@@ -152,10 +152,10 @@ pub struct DashboardPage {
     pub about: Option<Dashboard>,
     /// While someone changes it.
     pub editing: Option<Editing>,
-    /// What Jira hasn't answered yet, the oldest first, with the number of its job.
-    pub pending: Vec<(u64, Pending)>,
-    pub last_job: u64,
-    pub jobs: Sender<Job>,
+    /// The changes to it that Jira doesn't have yet, the oldest first.
+    pub pending: Vec<Waiting>,
+    /// The one of those that adds a gadget which someone sets up next.
+    pub sets_up: Option<i64>,
     /// The places that Jira has.
     places_in_jira: Vec<(u64, At)>,
     glides: Glides,
@@ -227,13 +227,10 @@ impl DashboardPage {
                 let look = store.setting(&format!("{LOOK}{id}")).ok()??;
                 serde_json::from_str(&look).ok()
             });
-            let (jobs, to_send) = async_channel::unbounded();
-            edit::send_all(to_send, id.clone(), this.clone(), window, cx);
             let mut page = DashboardPage {
                 editing: None,
                 pending: Vec::new(),
-                last_job: 0,
-                jobs,
+                sets_up: None,
                 places_in_jira: Vec::new(),
                 glides: Glides::default(),
                 edit_button: cx.focus_handle(),
@@ -424,9 +421,12 @@ impl DashboardPage {
                     &names
                 }
             };
-            Ok(Some((about, is_starred, store.gadgets(&self.id, names)?)))
+            let mut pending = store.waiting()?;
+            pending.retain(|it| it.dashboard == self.id);
+            let gadgets = store.gadgets(&self.id, names)?;
+            Ok(Some((about, is_starred, gadgets, pending)))
         };
-        let (about, is_starred, gadgets) = match read() {
+        let (about, is_starred, gadgets, pending) = match read() {
             Ok(Some(found)) => found,
             // The local copy was closed.
             Ok(None) => return,
@@ -436,7 +436,7 @@ impl DashboardPage {
             }
         };
         self.unreadable = None;
-        (self.about, self.is_starred) = (about, is_starred);
+        (self.about, self.is_starred, self.pending) = (about, is_starred, pending);
         let places = gadgets.iter().flatten();
         let places: Vec<_> = places.map(|it| (it.id, (it.row, it.column))).collect();
         let is_moved = std::mem::replace(&mut self.places_in_jira, places) != self.places_in_jira;
@@ -874,10 +874,8 @@ impl DashboardPage {
 
     fn places(&self, cx: &App) -> Layout {
         let mut slots = self.slots(cx);
-        for (_, pending) in &self.pending {
-            if let Pending::Add(at) = pending {
-                edit::put(&mut slots, None, *at);
-            }
+        for at in self.pending.iter().filter_map(edit::comes_at) {
+            edit::put(&mut slots, None, at);
         }
         if let Some(Hand {
             what,

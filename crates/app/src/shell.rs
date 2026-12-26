@@ -55,6 +55,7 @@ use crate::{
     board::{BoardArea, BoardEvent, End, Step, board_url, full_screen_button},
     create::{CreateForm, Start, dock},
     create_board,
+    dashboards::waiting::Sending,
     edit::Editing,
     editor::templates,
     filters,
@@ -353,8 +354,8 @@ pub fn thousands(number: u64) -> String {
 pub struct Shell {
     session: Session,
     pub(crate) copy: LocalCopy,
-    /// Changes to dashboards that Jira didn't answer yet have one of these each.
-    pub(crate) unsent: Rc<()>,
+    /// Changes to dashboards on their way to Jira.
+    pub(crate) sending: Sending,
     pub(crate) board_area: Entity<BoardArea>,
     /// What the reports of a board need from the local copy.
     pub(crate) reports: Entity<Source>,
@@ -628,7 +629,7 @@ impl Shell {
         let mut shell = Shell {
             session,
             window: window.window_handle(),
-            unsent: Rc::default(),
+            sending: Sending::default(),
             editing: Editing::new(questions),
             notices: Notices::new(window),
             creating: None,
@@ -684,6 +685,8 @@ impl Shell {
         shell.screens.here = shell.last_spot();
         shell.show_screen(window, cx);
         shell.read_edits(cx);
+        shell.read_waiting(cx);
+        shell.send_waiting(cx);
         shell.read_releasing(cx);
         shell.restore_create(cx);
         shell.notices_changed(cx);
@@ -709,11 +712,6 @@ impl Shell {
             sync.send(Command::Stop);
         }
         sync
-    }
-
-    /// Whether closing now loses changes to a dashboard, because those aren't stored.
-    pub fn is_sending(&self) -> bool {
-        Rc::strong_count(&self.unsent) > 1
     }
 
     /// What someone was still typing.
@@ -1938,6 +1936,8 @@ impl Shell {
             .update(cx, |area, cx| area.on_sync(&event, cx));
         self.panel.update(cx, |panel, cx| panel.on_sync(&event, cx));
         self.tell_dashboards(&event, cx);
+        let was_synced = matches!(self.status, Status::Synced { .. });
+        let was_offline = self.is_offline();
         self.status = match event {
             SyncEvent::ReferencesChanged => {
                 self.lists_changed(cx);
@@ -1957,7 +1957,12 @@ impl Shell {
             // It says when this person worked on something.
             SyncEvent::HistoryChanged { .. } => return self.tell_for_you(cx),
             // The board area shows these.
-            SyncEvent::DashboardChanged { .. } | SyncEvent::BoardFailed { .. } => return,
+            SyncEvent::BoardFailed { .. } => return,
+            // A dialog can have made a waiting change old.
+            SyncEvent::DashboardChanged { .. } => {
+                self.read_waiting(cx);
+                return;
+            }
             // A tab can depend on the settings.
             SyncEvent::BoardChanged { .. } => {
                 self.read_tabs();
@@ -1982,6 +1987,11 @@ impl Shell {
             SyncEvent::Failed { reason } => Status::Failed { reason },
         };
         self.refresh_status(cx);
+        // Sync can fail for a reason that these don't have.
+        let is_back = was_offline && !self.is_offline();
+        if is_back || !was_synced && matches!(self.status, Status::Synced { .. }) {
+            self.send_waiting_now(cx);
+        }
     }
 
     pub(crate) fn refresh_status(&mut self, cx: &mut Context<Self>) {

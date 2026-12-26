@@ -8,6 +8,7 @@ pub mod page;
 pub mod share;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod waiting;
 
 use gpui_kit::{App, Context, SharedString, Window};
 use jirst_core::{
@@ -125,10 +126,7 @@ impl Shell {
     }
 
     pub(crate) fn tell_dashboards(&self, event: &SyncEvent, cx: &mut Context<Self>) {
-        let on_wall = self.wallboard.iter();
-        let on_wall = on_wall.flat_map(|it| it.read(cx).pages().collect::<Vec<_>>());
-        let pages: Vec<_> = self.screens.dashboard_pages().chain(on_wall).collect();
-        for page in pages {
+        for page in self.all_pages(cx) {
             page.update(cx, |page, cx| page.on_sync(event, cx));
         }
         if let Some(list) = self.screens.dashboard_list() {

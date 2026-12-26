@@ -7,6 +7,7 @@ mod gadgets;
 mod steps;
 #[cfg(test)]
 mod tests;
+mod waiting;
 
 use std::{
     cell::Cell,
@@ -44,6 +45,7 @@ pub use forms::{
 use forms::{Form, body, same};
 use gadgets::position;
 use steps::Affected;
+pub use waiting::{Copied, Waiting};
 
 /// How long after a request without an answer Jira can still be doing it.
 const MAY_STILL_COME: TimeDelta = TimeDelta::minutes(2);
@@ -401,7 +403,6 @@ type Last = Option<(SiteChange, Instant, Option<String>)>;
 struct Memory {
     creating: Vec<SiteChange>,
     moving: Vec<Moving>,
-    adding: Vec<Adding>,
     sharing: Vec<Sharing>,
 }
 
@@ -418,13 +419,6 @@ struct Moving {
     swaps: Vec<u64>,
     /// The order that it should give.
     goal: Vec<String>,
-    at: DateTime<Utc>,
-}
-
-/// A new gadget without an answer. One that wasn't there before is ours.
-struct Adding {
-    change: SiteChange,
-    before: Vec<u64>,
     at: DateTime<Utc>,
 }
 

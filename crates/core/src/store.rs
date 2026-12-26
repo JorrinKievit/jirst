@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// The layout this version reads and writes, kept in `PRAGMA user_version`.
-const LAYOUT: i64 = 23;
+const LAYOUT: i64 = 24;
 
 const LAYOUT_1: &str = "
     CREATE TABLE work_item (id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE,
@@ -231,6 +231,12 @@ const LAYOUT_21: &str = "
     CREATE TRIGGER synced_deleted AFTER DELETE ON facts BEGIN
         DELETE FROM synced WHERE item = old.id;
     END;";
+
+/// Changes to the gadgets of a dashboard that Jira doesn't have yet. `before` are the gadgets that
+/// were there when a new one was sent.
+const LAYOUT_24: &str = "
+    CREATE TABLE waiting_change (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+        change TEXT NOT NULL, copy TEXT, before TEXT, made INTEGER NOT NULL);";
 
 /// The parent of a sub-task, and nothing for any other work item. The index has the same words.
 const PARENT_OF_SUBTASK: &str = "iif(json_valid(fields),
@@ -464,6 +470,9 @@ impl Store {
             }
             if found < 21 {
                 change.execute_batch(LAYOUT_21)?;
+            }
+            if found < 24 {
+                change.execute_batch(LAYOUT_24)?;
             }
             // Last, because it needs all tables.
             if found < 2 {
@@ -1815,7 +1824,7 @@ mod tests {
 
         let store = Store::open(&path, &key).unwrap();
         let mut after = everything(&store.db);
-        const NEW: [&str; 34] = [
+        const NEW: [&str; 35] = [
             "synced",
             "new_file",
             "mark",
@@ -1851,6 +1860,7 @@ mod tests {
             "talk",
             "worked",
             "talk_left",
+            "waiting_change",
         ];
         // FTS5 has a few tables of its own for `words`.
         after.retain(|(name, _)| !NEW.contains(&&**name) && !name.starts_with("words"));
@@ -2140,6 +2150,7 @@ mod tests {
             .execute_batch(
                 "DROP TABLE avatar; DROP TABLE new_file; DROP TRIGGER talk_deleted; DROP TABLE talk;
                  DROP TABLE worked; DROP TABLE talk_left; DROP TRIGGER synced_deleted; DROP TABLE synced;
+                 DROP TABLE waiting_change;
                  PRAGMA user_version = 17;",
             )
             .unwrap();

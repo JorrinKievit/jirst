@@ -16,7 +16,7 @@ pub(crate) mod log_time;
 pub(crate) mod many;
 pub(crate) mod move_item;
 mod page;
-mod pending;
+pub(crate) mod pending;
 pub(crate) mod remove;
 mod share;
 mod split;

@@ -6,8 +6,8 @@ use ureq::http::Method;
 use chrono::Utc;
 
 use super::{
-    Adding, DashboardForm, Done, Form, MAY_STILL_COME, Run, Share, SiteChange, Stop, body,
-    can_send, lock, refused,
+    ChangeError, DashboardForm, Done, Form, MAY_STILL_COME, Run, Share, SiteChange, Stop, body,
+    can_send, refused, waiting::Tried,
 };
 use crate::{
     api::{ApiError, DASHBOARDS, reference},
@@ -17,6 +17,8 @@ use crate::{
 };
 
 const SOMEONE_ELSE: &str = "Someone changed this dashboard.";
+const MAYBE_OURS: &str =
+    "The dashboard has a new gadget like this one. If it isn't yours, add the gadget again.";
 
 pub(super) fn position((row, column): (u16, u16)) -> Value {
     json!({"row": row, "column": column})
@@ -144,42 +146,69 @@ impl Run<'_> {
 
         let ids = |all: &[Value]| all.iter().filter_map(|it| it["id"].as_u64()).collect();
         let now: Vec<u64> = ids(&self.client.gadgets(dashboard)?);
-        let earlier = {
-            let adding = &mut lock(&self.ask.changing.memory).adding;
-            // After that, someone has seen whether it's there, and wants another one.
-            adding.retain(|it| Utc::now() < it.at + MAY_STILL_COME);
-            let at = adding.iter().position(|it| it.change == *change);
-            at.map(|at| adding.remove(at).before)
+        let earlier = self.home.store(|store| store.before_adding(change))?;
+        // Ours, and else whether there is a new one that someone changed.
+        let find = |before: &[u64]| {
+            let mut is_changed = false;
+            for json in self.client.gadgets(dashboard)? {
+                let id = json["id"].as_u64().filter(|id| !before.contains(id));
+                let Some(id) = id.filter(|_| is_it(&json)) else {
+                    continue;
+                };
+                let property = |name| self.client.gadget_property(dashboard, id, name);
+                if json["color"] == "blue"
+                    && property(OURS)?.is_none()
+                    && property(JIRAS)?.is_none()
+                {
+                    return Ok((Some(json), false));
+                }
+                is_changed = true;
+            }
+            Ok::<_, ApiError>((None, is_changed))
         };
-        let tried = earlier.is_some();
-        let before = earlier.unwrap_or(now);
-        let find = || {
-            let is_new = |json: &Value| {
-                let id = json["id"].as_u64();
-                is_it(json) && id.is_some_and(|id| !before.contains(&id))
-            };
-            let all = self.client.gadgets(dashboard)?;
-            Ok::<_, ApiError>(all.into_iter().find(is_new))
+        let (found, is_changed) = match &earlier {
+            Some(tried) => find(&tried.before)?,
+            None => (None, false),
         };
-        let found = if tried { find()? } else { None };
+        if let (None, Some(tried)) = (&found, &earlier) {
+            let again_at = tried.at + MAY_STILL_COME;
+            if Utc::now() < again_at {
+                return Err(ChangeError::Unsure { again_at }.into());
+            }
+            // Ours that someone set up since, or one of someone else. Only a person can tell.
+            if is_changed {
+                return Err(refused(MAYBE_OURS).into());
+            }
+        }
         let made = match found {
             Some(found) => found,
             None => {
+                // First, because Jirst can stop before the answer.
+                let write = |tried: Option<&Tried>| {
+                    self.home
+                        .store(|store| store.set_before_adding(change, tried))
+                };
+                let mut tried = Tried {
+                    at: Utc::now(),
+                    before: now,
+                };
+                write(Some(&tried))?;
                 let path = format!("{DASHBOARDS}/{dashboard}/gadget");
                 match self.send(Method::POST, &path, Some(&body)) {
                     Ok(made) => made,
-                    Err(failed) if failed.may_have_arrived => match find() {
-                        Ok(Some(found)) => found,
+                    Err(failed) if failed.may_have_arrived => match find(&tried.before) {
+                        Ok((Some(found), _)) => found,
                         _ => {
-                            lock(&self.ask.changing.memory).adding.push(Adding {
-                                change: change.clone(),
-                                before,
-                                at: Utc::now(),
-                            });
+                            // The request itself can have taken a minute.
+                            tried.at = Utc::now();
+                            write(Some(&tried))?;
                             return Err(failed.into());
                         }
                     },
-                    Err(failed) => return Err(self.why(dashboard, failed.into())),
+                    Err(failed) => {
+                        write(None)?;
+                        return Err(self.why(dashboard, failed.into()));
+                    }
                 }
             }
         };
@@ -205,6 +234,7 @@ impl Run<'_> {
                 return Err(self.why(dashboard, failed.into()));
             }
         }
+        self.home.store(|store| store.forget_waiting(id, true))?;
         self.refresh_gadgets(dashboard, None)
     }
 
@@ -228,6 +258,8 @@ impl Run<'_> {
             return Err(self.why(dashboard, stop));
         }
         self.save(RefKind::Dashboard, |store| {
+            // Of a copy that someone set up before the copied setup went.
+            store.forget_waiting(id, false)?;
             store.save_setup(dashboard, id, ours, jiras)
         })?;
         self.tell_about_gadgets(dashboard);

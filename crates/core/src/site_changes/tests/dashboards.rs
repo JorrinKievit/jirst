@@ -1,3 +1,4 @@
+use super::super::waiting::Tried;
 use super::*;
 use crate::{
     dashboards::{KINDS, Setup as GadgetSetup, SetupFrom, SetupState, stored_setup},
@@ -96,6 +97,14 @@ impl Setup {
             .collect();
         all.sort();
         all
+    }
+
+    /// Stores a change as the screen does.
+    fn wait(&mut self, change: &SiteChange, copy: Option<Copied>) -> Waiting {
+        let added = self.app.add_waiting("Words", change, copy.as_ref(), now());
+        let id = added.unwrap();
+        let mut all = self.app.waiting().unwrap().into_iter();
+        all.find(|it| it.id == id).unwrap()
     }
 
     /// Someone else drops this gadget in Jira.
@@ -378,7 +387,7 @@ fn place_that_is_gone() {
 
 #[test]
 fn made_but_no_answer() {
-    let s = with_dashboards();
+    let mut s = with_dashboards();
     let new = || SiteChange::CreateDashboard(form("New"));
     let count = || s.fake.list(RefKind::Dashboard).len();
     s.fake.trouble(Trouble::LoseAfter);
@@ -394,10 +403,11 @@ fn made_but_no_answer() {
     s.change(new()).unwrap().unwrap();
     assert_eq!((s.sent(), count()), (vec![], 3));
 
-    let count = || s.fake.gadgets("51").len();
+    let count = |s: &Setup| s.fake.gadgets("51").len();
     s.fake.trouble(Trouble::LoseAfter);
     let first = s.change(add(PIE, (0, 0))).unwrap();
-    assert_eq!(count(), 5);
+    assert_eq!(count(&s), 5);
+    let row = s.wait(&add(PIE, (0, 0)), None);
     s.fake.trouble(Trouble::LoseAfter);
     s.fake.before_write(|fake| fake.break_reading(true));
     assert!(matches!(
@@ -407,11 +417,13 @@ fn made_but_no_answer() {
     s.fake.break_reading(false);
     s.sent();
     let second = s.change(add(PIE, (0, 0))).unwrap();
-    assert_eq!((s.sent(), count()), (vec![], 6));
+    assert_eq!((s.sent(), count(&s)), (vec![], 6));
     assert!(first.is_some() && second.is_some() && first != second);
     // That one worked, so this is another one.
+    s.app.finish_waiting(&row, None).unwrap();
+    s.wait(&add(PIE, (0, 0)), None);
     s.change(add(PIE, (0, 0))).unwrap();
-    assert_eq!(count(), 7);
+    assert_eq!(count(&s), 7);
 }
 
 #[test]
@@ -700,4 +712,141 @@ fn a_new_gadget_doesnt_pretend() {
     };
     // Nobody knows yet what a colleague chose for theirs.
     assert!(is_ready(made.parse().unwrap()) && !is_ready(65));
+}
+
+fn now() -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(1_766_000_000_000).unwrap()
+}
+
+/// What someone sees at once isn't lost when Jirst stops.
+#[test]
+fn changes_that_wait_are_stored() {
+    let mut s = with_dashboards();
+    let copy = Copied {
+        setup: Some(GadgetSetup::default()),
+        title: "Pie".into(),
+        colour: GadgetColour::Red,
+    };
+    let first = s.wait(&add(PIE, (0, 0)), Some(copy));
+    let second = s.wait(&move_to(61, (1, 0)), None);
+    let waiting = s.app.again().unwrap().waiting().unwrap();
+    assert!(waiting == [first.clone(), second.clone()]);
+
+    // One of a newer Jirst doesn't keep the others from Jira.
+    let newer = s.wait(&move_to(62, (0, 0)), None);
+    let sql = r#"UPDATE waiting_change SET copy = '{"new": 1}' WHERE id = ?1"#;
+    s.app.db.execute(sql, [newer.id]).unwrap();
+    assert!(s.app.waiting().unwrap() == waiting);
+    assert_eq!(first.dashboard, "51");
+
+    // The copy comes after what waited already.
+    s.app.finish_waiting(&first, Some(70)).unwrap();
+    let left = s.app.waiting().unwrap();
+    assert!(left[0] == second);
+    let is_copy = |change: &SiteChange, nth: usize| match (change, nth) {
+        (SiteChange::SetUpGadget { gadget: 70, .. }, 1) => true,
+        (
+            SiteChange::EditGadget {
+                gadget: 70,
+                title,
+                colour: Some(GadgetColour::Red),
+                ..
+            },
+            2,
+        ) => title == "Pie",
+        _ => false,
+    };
+    assert_eq!(left.len(), 3);
+    assert!(is_copy(&left[1].change, 1) && is_copy(&left[2].change, 2));
+
+    // A refused title says nothing about places, and a refused move does.
+    let third = s.wait(&move_to(62, (0, 0)), None);
+    s.app.refuse_waiting(&left[2]).unwrap();
+    assert_eq!(s.app.waiting().unwrap().len(), 3);
+    s.app.refuse_waiting(&second).unwrap();
+    let left = s.app.waiting().unwrap();
+    assert!(left.len() == 1 && !left.contains(&third));
+}
+
+/// Jirst stopped after Jira made the gadget and before it heard that.
+#[test]
+fn a_new_gadget_after_a_restart() {
+    let mut s = with_dashboards();
+    let new = add(PIE, (0, 0));
+    s.wait(&new, None);
+    let mut tried = Tried {
+        at: Utc::now(),
+        before: s.gadgets().iter().map(|it| it.id).collect(),
+    };
+    s.app.set_before_adding(&new, Some(&tried)).unwrap();
+    // It can still arrive, so it isn't sent again yet.
+    let again = s.change(new.clone());
+    assert!(matches!(again, Err(ChangeError::Unsure { again_at }) if again_at > Utc::now()));
+    // A colleague set this one up, so it isn't ours.
+    let mut all = s.fake.gadgets("51");
+    all.push(gadget(89, PIE, 4, 0));
+    s.fake.set_gadgets("51", all.clone());
+    s.fake.set_gadget_property(89, "config", config());
+    assert!(s.change(new.clone()).is_err());
+    all.push(gadget(90, PIE, 5, 0));
+    s.fake.set_gadgets("51", all.clone());
+    assert_eq!(s.change(new.clone()).unwrap().as_deref(), Some("90"));
+    assert!(s.sent().is_empty());
+
+    // After a while it never came.
+    all.pop();
+    let mut s = with_dashboards();
+    s.fake.set_gadgets("51", all.clone());
+    s.fake.set_gadget_property(89, "config", config());
+    s.wait(&new, None);
+    tried.at -= MAY_STILL_COME;
+    s.app.set_before_adding(&new, Some(&tried)).unwrap();
+    // Someone can have set ours up, so a second one could be too many.
+    assert!(matches!(
+        s.change(new.clone()),
+        Err(ChangeError::Refused { .. })
+    ));
+    assert!(s.sent().is_empty());
+    all.pop();
+    s.fake.set_gadgets("51", all.clone());
+    assert!(s.change(new.clone()).is_ok() && s.sent().len() == 1);
+
+    // This one certainly didn't arrive, so a new one of someone else isn't ours.
+    let mut s = with_dashboards();
+    s.wait(&new, None);
+    s.fake.trouble(Trouble::Refuse(429, "Slow down"));
+    assert!(s.change(new.clone()).is_err());
+    assert!(s.app.before_adding(&new).unwrap().is_none());
+}
+
+/// Discarding a later one leaves the moves before it.
+#[test]
+fn only_later_moves_go_along() {
+    let mut s = with_dashboards();
+    let rows = [(1, 0), (2, 0), (0, 0)].map(|to| s.wait(&move_to(61, to), None));
+    s.app.refuse_waiting(&rows[1]).unwrap();
+    assert!(s.app.waiting().unwrap() == [rows[0].clone()]);
+}
+
+/// The dialogs don't wait for the others.
+#[test]
+fn what_a_dialog_did_counts() {
+    let mut s = with_dashboards();
+    let set_up = |gadget| SiteChange::SetUpGadget {
+        dashboard: "51".into(),
+        gadget,
+        setup: GadgetSetup::default(),
+    };
+    for change in [set_up(61), set_up(62), move_to(61, (1, 0))] {
+        s.wait(&change, None);
+    }
+    let left = |s: &Setup| s.app.waiting().unwrap().len();
+    s.change(set_up(61)).unwrap();
+    assert_eq!(left(&s), 2);
+    let remove = SiteChange::RemoveGadget {
+        dashboard: "51".into(),
+        gadget: 61,
+    };
+    s.change(remove).unwrap();
+    assert!(s.app.waiting().unwrap()[0].change == set_up(62) && left(&s) == 1);
 }

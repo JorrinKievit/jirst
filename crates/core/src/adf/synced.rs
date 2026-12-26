@@ -271,7 +271,8 @@ mod tests {
     #[test]
     fn copy_with_layout_20() {
         let (dir, key, store) = with(&[item(1, 0, json!([source("s", json!([text("Here")]))]))]);
-        let old = "DROP TRIGGER synced_deleted; DROP TABLE synced; PRAGMA user_version = 20;";
+        let old = "DROP TRIGGER synced_deleted; DROP TABLE synced;
+                   DROP TABLE waiting_change; PRAGMA user_version = 20;";
         store.db.execute_batch(old).unwrap();
         drop(store);
         let store = Store::open(&dir.path().join("copy.db"), &key).unwrap();

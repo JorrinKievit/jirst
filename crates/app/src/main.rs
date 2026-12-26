@@ -50,10 +50,8 @@ mod waiting_dialog;
 mod wallboard;
 
 use std::{
-    cell::RefCell,
     env,
     path::PathBuf,
-    rc::{Rc, Weak},
     sync::{Arc, OnceLock},
     time::Instant,
 };
@@ -61,8 +59,8 @@ use std::{
 use crate::message::Notification;
 use async_channel::Sender;
 use gpui_kit::{
-    App, Bounds, Context, Entity, IntoElement, Render, SharedString, Subscription, Task,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions,
+    Bounds, Context, Entity, IntoElement, Render, SharedString, Subscription, Task,
+    TitlebarOptions, Window, WindowBounds, WindowOptions,
     component::{
         Theme, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
@@ -147,36 +145,6 @@ enum State {
         reason: SharedString,
     },
     SigningOut(#[allow(dead_code, reason = "dropping it would stop the work")] Task<()>),
-}
-
-/// Asks first when closing loses something that Jira doesn't have.
-/// The question holds on to what `asked` points to for as long as it is open.
-fn may_close(
-    shell: &WeakEntity<Shell>,
-    asked: &RefCell<Weak<()>>,
-    window: &mut Window,
-    cx: &mut App,
-) -> bool {
-    let is_sending = shell.read_with(cx, |shell, _| shell.is_sending());
-    if !is_sending.unwrap_or(false) {
-        return true;
-    }
-    if asked.borrow().upgrade().is_some() {
-        return false;
-    }
-    let is_open = Rc::new(());
-    *asked.borrow_mut() = Rc::downgrade(&is_open);
-    edit::comment::confirm(
-        "Changes to a dashboard aren't in Jira yet. Close and lose them?",
-        ("Close", "Keep open"),
-        move |window, _| {
-            let _ = &is_open;
-            window.remove_window();
-        },
-        window,
-        cx,
-    );
-    false
 }
 
 /// The whole window: decides which screen is shown.
@@ -300,11 +268,6 @@ impl Jirst {
                     ShellEvent::ChooseSpaces => this.ask_spaces(shell, window, cx),
                 },
             ));
-        let closing = shell.downgrade();
-        let asked = RefCell::default();
-        window.on_window_should_close(cx, move |window, cx| {
-            may_close(&closing, &asked, window, cx)
-        });
         self.state = State::Main(shell);
         cx.notify();
     }
@@ -610,11 +573,18 @@ fn lost_templates(names: &[String]) -> Option<SharedString> {
     Some(text.into())
 }
 
-/// The key of the work item of every edit that Jira doesn't have.
+/// For every change that Jira doesn't have the key of the work item, or the name of the dashboard.
 fn unsent_edits(session: &Session) -> Result<Vec<String>, StoreError> {
-    let edits = Store::open(&session.db_path, &session.db_key)?.edits()?;
-    let unsent = edits.into_iter().filter(|it| it.state != EditState::Sent);
-    Ok(unsent.map(|edit| edit.key).collect())
+    let store = Store::open(&session.db_path, &session.db_key)?;
+    let unsent = store.edits()?.into_iter();
+    let unsent = unsent.filter(|it| it.state != EditState::Sent);
+    let names = store.dashboards()?;
+    let name = |id: String| {
+        let found = names.iter().find(|it| it.id == id);
+        found.map_or("a dashboard".into(), |it| it.name.clone())
+    };
+    let waiting = store.waiting()?.into_iter().map(|it| name(it.dashboard));
+    Ok(unsent.map(|edit| edit.key).chain(waiting).collect())
 }
 
 /// `ABC-1, ABC-2 and ABC-3`, each of them once and at most five.
