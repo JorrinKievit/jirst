@@ -18,6 +18,7 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         list::ListState,
+        menu::{PopupMenu, PopupMenuItem},
         v_flex,
     },
     div,
@@ -39,11 +40,12 @@ use crate::{
     board::card::shown_key,
     create::{Start, first_status, is_apart, last_type},
     edit::many::show_dialog,
-    fields::{FieldEditor, FieldEvent, FieldPlace, Help},
+    fields::{FieldEditor, FieldEvent, FieldPlace, FormOf, Help},
     item_picker::{self, Choose, Elsewhere, ItemPicker, Look},
+    panel::links,
     shell::Shell,
     theme::ActiveRoles,
-    ui::{problem, wrong},
+    ui::{clamped, problem, wrong},
 };
 
 /// The relation that someone used last.
@@ -208,6 +210,61 @@ impl Shell {
             window,
             cx,
         );
+    }
+
+    /// Whether a work item can be below another one: its site has a level above it, and its form
+    /// has the field.
+    pub(crate) fn can_have_parent(&self, item: &WorkItem) -> bool {
+        let above = self.level_of(item) + 1;
+        let form = FormOf::of(item).and_then(|about| {
+            let store = self.copy.store.borrow();
+            let form = store.as_ref()?;
+            let form = form.form(&about.space, &about.work_type, Purpose::Edit);
+            form.ok().flatten()
+        });
+        self.levels().values().any(|level| *level == above)
+            // Until Jira told, it probably has it.
+            && form.is_none_or(|form| form.fields.iter().any(|it| it.id == "parent"))
+    }
+
+    /// Asks which link has to go, when there are several.
+    pub(crate) fn choose_unlink(&mut self, item: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let all = self.item(item).map(|it| links::removable(&it));
+        let all = all.unwrap_or_default();
+        if let [only] = &all[..] {
+            return self.ask_unlink(item, &only.link, window, cx);
+        }
+        let shell = cx.weak_entity();
+        let room = window.viewport_size().height - px(24.);
+        let menu = PopupMenu::build(window, cx, |menu, _, _| {
+            let menu = menu
+                .accessibility_label("Remove link")
+                .max_w(px(400.))
+                .max_h(room);
+            all.into_iter().fold(menu, |menu, it| {
+                let summary = it.fields["summary"].as_str().unwrap_or_default();
+                let label = format!("{} {} {summary}", it.relation, shown_key(&it.key));
+                let label = SharedString::from(label.trim().to_string());
+                let (shell, text, link) = (shell.clone(), label.clone(), it.link);
+                let line = PopupMenuItem::element(move |_, _| {
+                    div()
+                        .max_w(px(360.))
+                        .child(clamped("link", text.to_string(), 1))
+                });
+                let line = line.accessibility_label(label);
+                menu.item(line.on_click(move |_, window, cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        // The dialog gives the keyboard back to what has it now.
+                        let open = shell.editing.floating.as_ref();
+                        if let Some(back) = open.and_then(|open| open.back.clone()) {
+                            back.focus(window, cx);
+                        }
+                        shell.ask_unlink(item, &link, window, cx);
+                    });
+                }))
+            })
+        });
+        self.float_menu(menu, window, cx);
     }
 
     /// Makes a change that takes something away when someone agrees.

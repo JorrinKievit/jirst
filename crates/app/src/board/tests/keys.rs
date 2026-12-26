@@ -387,12 +387,23 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Forward: Alt+Right",
         "Close what is on top: Esc",
         "Attach what you copied: Ctrl+V",
-        "Next board: Down",
-        "Previous board: Up",
-        "First board: Home",
-        "Last board: End",
-        "Open the board: Enter",
-        "Star the board: S or Space",
+        "Next row: Down",
+        "Previous row: Up",
+        "First row: Home",
+        "Last row: End",
+        "Open what the keyboard is on: Enter",
+        "Star the row: S or Space",
+        "Hide the boards of a space: Left",
+        "Show the boards of a space: Right",
+        "Go to backlog: 1",
+        "Go to board: 2",
+        "Go to reports: 3",
+        "Go to summary: 4",
+        "Go to timeline: 5",
+        "Go to calendar: 6",
+        "Go to list: 7",
+        "Go to releases: 8",
+        "Go to components: 9",
         "Next card: J or Down",
         "Previous card: K or Up",
         "Select the next card too: Shift+J or Shift+Down",
@@ -451,7 +462,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
 
     // Off leaves the keys that nobody types, also after a restart.
     app.click("use-shortcuts");
-    assert_eq!(labels(&mut app).len(), 37 + editor);
+    assert_eq!(labels(&mut app).len(), 39 + editor);
     press(&mut app, "escape");
     for _ in 0..2 {
         for key in ["j", "n", "[", "?"] {

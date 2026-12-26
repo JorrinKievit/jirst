@@ -41,7 +41,7 @@ use jirst_core::{
     facts::{Fact, Facts},
     for_you::{LATELY, Talk, assigned, changed_by, due_soon, unanswered, worked_on},
     jql::parse,
-    model::{RefKind, Reference},
+    model::Reference,
     query::{AnsweredBy, Results, ask_jira},
     store::Viewed,
 };
@@ -53,6 +53,7 @@ use crate::{
         card::{summary, work_type_of},
     },
     fields::choice::{Look, Pick},
+    filters,
     jql_editor::Knows,
     panel::{day_text, time_text},
     reports::source::Choosing,
@@ -60,7 +61,9 @@ use crate::{
     shell::{LocalCopy, Shell, ago, thousands},
     shortcuts::LIST,
     theme::{ActiveRoles, ring},
-    ui::{Lozenge, Note, SpaceIcon, StatusCategory, clamped, name, notes_below, person, section},
+    ui::{
+        self, Lozenge, Note, SpaceIcon, StatusCategory, clamped, name, notes_below, person, section,
+    },
 };
 
 /// The setting with the name of the tab that was open last.
@@ -117,7 +120,7 @@ impl Tab {
             ),
             Tab::Starred => (
                 "Nothing has a star yet",
-                "Star a board in the sidebar, or a filter or dashboard, to find it here.",
+                "Star a board, space, filter or dashboard to find it here.",
             ),
             Tab::WorkedOn => (
                 "You didn't work on anything in the last 30 days",
@@ -412,7 +415,7 @@ impl ForYou {
         let now = Utc::now();
         // What can't be read is only missing. The board says when the copy is broken.
         let viewed = store.viewed().unwrap_or_default();
-        self.spaces = last_spaces(&viewed, shell);
+        self.spaces = last_spaces(&viewed, shell, SPACES);
         let mine = assigned(index, names, &self.me);
         self.assigned = mine.iter().map(Vec::len).sum();
 
@@ -468,16 +471,16 @@ impl ForYou {
                 let boards = boards.map(|it| place(Kind::Board, &it.id, &it.name));
                 let has_star = |it: &&Reference| it.json["favourite"] == true;
                 let of = |kind| move |it: &Reference| place(kind, &it.id, &it.name);
-                let spaces = shell.copied_spaces().filter(has_star);
+                let is_starred = |it: &&Reference| shell.starred_spaces.contains(&it.id);
+                let spaces = shell.copied_spaces().filter(is_starred);
                 let filters = shell.filters.iter().filter(has_star);
-                let starred = store.starred_dashboards().unwrap_or_default();
-                let dashboards = store.references(RefKind::Dashboard).unwrap_or_default();
-                let dashboards = dashboards.iter().filter(|it| starred.contains(&it.id));
+                let dashboards = shell.starred_dashboards.iter();
+                let dashboards = dashboards.map(|(id, name)| place(Kind::Dashboard, id, name));
                 for (name, all) in [
                     ("Boards", boards.collect::<Vec<_>>()),
                     ("Spaces", spaces.map(of(Kind::Space)).collect()),
                     ("Filters", filters.map(of(Kind::Filter)).collect()),
-                    ("Dashboards", dashboards.map(of(Kind::Dashboard)).collect()),
+                    ("Dashboards", dashboards.collect()),
                 ] {
                     if !all.is_empty() {
                         rows.push(Row::Heading(name, None));
@@ -840,6 +843,11 @@ impl ForYou {
                 };
                 // As wide as the icon of a space, so the names line up.
                 let icon = h_flex().w_5().flex_shrink_0().justify_center().child(icon);
+                let star = place
+                    .at
+                    .is_none()
+                    .then(|| self.star(&row, place, cx))
+                    .flatten();
                 line.child(
                     self.pressed(&row, label, cx)
                         .child(icon)
@@ -852,9 +860,54 @@ impl ForYou {
                         .children(kind)
                         .children(when),
                 )
+                .children(star)
             }
         };
         line.into_any_element()
+    }
+
+    /// The star of something under "Starred". Its row can stay for a while without one, because rows
+    /// wait for the pointer, and then a click gives the star back.
+    fn star(&self, row: &Row, place: &Place, cx: &mut Context<Self>) -> Option<Button> {
+        let shell = self.shell.upgrade()?;
+        let shell = shell.read(cx);
+        let (kind, id) = (place.kind, place.id.clone());
+        let button = match kind {
+            Kind::Filter => {
+                let filter = shell.filters.iter().find(|it| it.id == id)?;
+                filters::star("for-you-star-Filter", filter, shell.is_offline(), cx)
+            }
+            kind => {
+                let is_starred = match kind {
+                    Kind::Board => shell.has_star(&id),
+                    Kind::Space => shell.starred_spaces.contains(&id),
+                    _ => shell.starred_dashboards.iter().any(|it| it.0 == id),
+                };
+                let star_id = format!("for-you-star-{}-{id}", kind.name()).into();
+                let what = kind.name().to_lowercase();
+                ui::star(star_id, &what, &place.name, is_starred, cx)
+            }
+        };
+        let row_id = row.id();
+        let button = button
+            .tab_stop(self.here == Some(row.id()))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.cursor = Some(row_id.clone());
+                let id = id.clone();
+                let star =
+                    move |shell: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| match kind {
+                        Kind::Board => shell.star(&id, cx),
+                        Kind::Space => shell.star_space(&id, cx),
+                        Kind::Filter => shell.star_filter(&id, cx),
+                        Kind::Dashboard => {
+                            let mut all = shell.starred_dashboards.iter();
+                            let on = !all.any(|it| it.0 == id);
+                            shell.star_dashboard(&id, on, cx);
+                        }
+                    };
+                this.with_shell(star, window, cx);
+            }));
+        Some(button)
     }
 
     fn space_icon(&self, id: &str, cx: &App) -> AnyElement {
@@ -1195,7 +1248,11 @@ fn is_recent(at: DateTime<Utc>) -> bool {
 }
 
 /// The spaces that someone was in last, by their boards too.
-fn last_spaces(viewed: &[(Viewed, DateTime<Utc>)], shell: &Shell) -> Vec<Reference> {
+pub fn last_spaces(
+    viewed: &[(Viewed, DateTime<Utc>)],
+    shell: &Shell,
+    most: usize,
+) -> Vec<Reference> {
     let mut last: Vec<Reference> = Vec::new();
     let viewed = viewed.iter().filter_map(|(what, _)| match what {
         Viewed::Board(id) => shell.board(id)?.space_id.as_deref(),
@@ -1203,13 +1260,13 @@ fn last_spaces(viewed: &[(Viewed, DateTime<Utc>)], shell: &Shell) -> Vec<Referen
         Viewed::Item(_) | Viewed::Filter(_) => None,
     });
     for id in viewed {
-        if last.len() == SPACES {
+        if last.len() == most {
             break;
         }
-        let space = shell.copied_spaces().find(|it| it.id == id);
-        if let Some(space) = space.filter(|it| last.iter().all(|last| last.id != it.id)) {
-            last.push(space.clone());
+        if last.iter().any(|it| it.id == id) {
+            continue;
         }
+        last.extend(shell.copied_space(id).cloned());
     }
     last
 }

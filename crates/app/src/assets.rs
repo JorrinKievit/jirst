@@ -105,6 +105,7 @@ icon_assets!(
         Trash,
         TrendingDown,
         TrendingUp,
+        Unlink,
         UserPlus,
         Users,
         Volume2,

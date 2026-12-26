@@ -973,21 +973,21 @@ impl DashboardPage {
     }
 
     fn flip_star(&mut self, cx: &mut Context<Self>) {
-        let on = !self.is_starred;
-        if let Some(store) = self.copy.store.borrow_mut().as_mut()
-            && store.star_dashboard(&self.id, on).is_ok()
-        {
-            self.is_starred = on;
-        }
-        let shell = self.shell.clone();
+        let (shell, id, on) = (self.shell.clone(), self.id.clone(), !self.is_starred);
+        // The sidebar and the list of dashboards show it too.
         cx.defer(move |cx| {
-            let _ = shell.update(cx, |shell, cx| {
-                if let Some(list) = shell.screens.dashboard_list() {
-                    list.update(cx, |list, cx| list.read(cx));
-                }
-            });
+            let _ = shell.update(cx, |shell, cx| shell.star_dashboard(&id, on, cx));
         });
-        cx.notify();
+    }
+
+    /// Someone gave a dashboard a star, or took it away.
+    pub fn read_star(&mut self, cx: &mut Context<Self>) {
+        let store = self.copy.store.borrow();
+        let starred = store.as_ref().and_then(|it| it.starred_dashboards().ok());
+        if let Some(starred) = starred {
+            self.is_starred = starred.contains(&self.id);
+            cx.notify();
+        }
     }
 
     fn bar(&self, about: &Dashboard, cx: &mut Context<Self>) -> impl IntoElement + use<> {

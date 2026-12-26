@@ -9,7 +9,7 @@ use jirst_core::{
 };
 
 use super::*;
-use crate::board::tests::{area, change_view, item, settings, start as start_board};
+use crate::board::tests::{area, change_view, click_in_menu, item, settings, start as start_board};
 
 const IN: [&str; 3] = [
     "Create a work item in To do",
@@ -321,10 +321,10 @@ fn boards_with_more_spaces(cx: &mut TestAppContext) {
     click_label(&mut app, IN[DOING]);
     assert!(has_label(&mut app, "Space: Beta"));
     app.click("new-space");
-    click_label(&mut app, "Alpha");
+    click_in_menu(&mut app, "Alpha");
     add(&mut app, "Paint the shed");
     app.click("new-space");
-    click_label(&mut app, "Beta");
+    click_in_menu(&mut app, "Beta");
     add(&mut app, "Sand the door");
     let new = new_ones(&mut app);
     let keys = new.iter().map(|(_, it)| it.space["key"].as_str().unwrap());

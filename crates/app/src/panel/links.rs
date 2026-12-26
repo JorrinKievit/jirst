@@ -53,6 +53,13 @@ pub(crate) fn read(all: &Value) -> Vec<Linked> {
     found
 }
 
+/// The links that Jira has, so they can go away again.
+pub(crate) fn removable(item: &WorkItem) -> Vec<Linked> {
+    let mut all = read(&item.fields["issuelinks"]);
+    all.retain(|it| !it.link.is_empty());
+    all
+}
+
 pub(super) fn rows(panel: &Panel, all: &[Linked], setup: &Setup, cx: &App) -> Option<Filled> {
     let (index, names) = panel.facts(cx)?;
     let may_link = panel.content().is_some_and(|it| it.may.link);

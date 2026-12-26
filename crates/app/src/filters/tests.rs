@@ -786,7 +786,7 @@ fn sidebar(cx: &mut TestAppContext) {
     let (mut app, fake) = open(cx, &all, vec![Ok(None)]);
     assert!(is_on_screen(&mut app, "row-filters-7") && !is_on_screen(&mut app, "row-filters-8"));
     app.click("board-spaces-10");
-    app.click("filter-7");
+    app.click("sidebar-filter-7");
     frames(&mut app);
     assert_eq!(rows(&mut app), [1, 3]);
     let is_open = app.window(|window, _| window.find("row-filters-7").selected());

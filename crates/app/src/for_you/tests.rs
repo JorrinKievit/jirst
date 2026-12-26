@@ -1,5 +1,10 @@
 use gpui_kit::{TestAppContext, size, test::TestWindowExt};
-use jirst_core::{model::WorkItem, query::AnsweredBy, store::Store, sync::SyncEvent};
+use jirst_core::{
+    model::{RefKind, WorkItem},
+    query::AnsweredBy,
+    store::Store,
+    sync::SyncEvent,
+};
 use serde_json::{Value, json};
 
 use super::*;
@@ -153,7 +158,9 @@ fn spaces_at_the_top(cx: &mut TestAppContext) {
     frames(&mut app);
     app.click("all-spaces");
     frames(&mut app);
-    click_label(&mut app, "Space 6");
+    app.window(|window, cx| window.input("Space 6", cx));
+    app.settle();
+    press(&mut app, "enter");
     assert_eq!(open(&mut app).as_deref(), Some("60"));
 }
 
@@ -306,6 +313,13 @@ fn starred(cx: &mut TestAppContext) {
     with(&mut app, |shell, _, cx| shell.star("20", cx));
     frames(&mut app);
     assert_eq!(rows(&mut app), expected[2..]);
+    // Its own star does that too.
+    app.click("for-you-star-Space-1");
+    frames(&mut app);
+    assert_eq!(rows(&mut app), expected[4..]);
+    assert!(with(&mut app, |shell, _, _| shell
+        .starred_spaces
+        .is_empty()));
     app.click("for-you-Filter-100");
     frames(&mut app);
     let is_open = with(&mut app, |shell, _, cx| shell.is_filter_open("100", cx));

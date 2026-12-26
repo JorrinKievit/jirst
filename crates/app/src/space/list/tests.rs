@@ -300,7 +300,7 @@ fn business_space(cx: &mut TestAppContext) {
             shell.screens.here.clone().unwrap().screen
         })
     };
-    for id in ["space-5", "board-spaces-40"] {
+    for id in ["sidebar-space-5", "board-spaces-40"] {
         app.click(id);
         frames(&mut app);
         assert!(here(&mut app) == list_of("5", None, None), "{id}");
@@ -308,9 +308,9 @@ fn business_space(cx: &mut TestAppContext) {
     }
     assert_eq!(app.cx.opened_url(), None);
     // The keyboard gets there too.
-    app.click("space-5");
+    app.click("sidebar-space-5");
     open(&mut app, Screen::AllWork);
-    app.click("space-5");
+    app.click("sidebar-space-5");
     press(&mut app, "enter");
     assert!(here(&mut app) == list_of("5", None, None));
     app.click("board-spaces-50");
@@ -931,7 +931,7 @@ fn business_columns(cx: &mut TestAppContext) {
         item(id, TO_DO, json!({"project": project, CATEGORY: category}))
     };
     let mut app = start(cx, vec![of(1, "Ads"), of(2, "Events")]);
-    app.click("space-5");
+    app.click("sidebar-space-5");
     frames(&mut app);
     let list = view(&mut app);
     let second = app.cx.read(|cx| {

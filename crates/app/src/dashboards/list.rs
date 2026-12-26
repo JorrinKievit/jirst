@@ -39,17 +39,7 @@ const HEADING: Pixels = px(36.);
 
 /// The button that stars a dashboard or takes the star away.
 pub fn star(id: SharedString, name: &str, is_starred: bool, cx: &App) -> Button {
-    let roles = cx.roles();
-    let (icon, colour, label) = match is_starred {
-        true => (IconName::StarFill, roles.star, "Remove star"),
-        false => (IconName::Star, roles.line_input, "Star this dashboard"),
-    };
-    Button::new(id)
-        .ghost()
-        .small()
-        .icon(Icon::new(icon).text_color(colour))
-        .tooltip(label)
-        .accessibility_label(format!("{label}: {name}"))
+    crate::ui::star(id, "dashboard", name, is_starred, cx)
 }
 
 struct Shown {
@@ -239,15 +229,11 @@ impl Dashboards {
     }
 
     fn flip_star(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
-        let mut store = self.copy.store.borrow_mut();
-        let is_done = store
-            .as_mut()
-            .is_some_and(|it| it.star_dashboard(id, on).is_ok());
-        drop(store);
-        if let Some(it) = self.all.iter_mut().find(|it| is_done && it.id == id) {
-            it.is_starred = on;
-            cx.notify();
-        }
+        let (shell, id) = (self.shell.clone(), id.to_string());
+        // The sidebar has the starred ones too.
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |shell, cx| shell.star_dashboard(&id, on, cx));
+        });
     }
 
     fn row(&self, place: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {

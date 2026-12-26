@@ -188,6 +188,28 @@ fn before_typing(cx: &mut TestAppContext) {
     assert_eq!(labels(&mut app), expected);
     assert_eq!(on(&mut app), "Story AB-4 Tools, x");
 
+    // With the spaces and filters that they were at, and the way to the others.
+    press(&mut app, "escape");
+    store(&mut app, |store| {
+        for what in [Viewed::Filter("8".into()), Viewed::Board("10".into())] {
+            store.view(&what, Utc::now()).unwrap();
+        }
+    });
+    press(&mut app, "secondary-k");
+    let palette = palette(&mut app).unwrap();
+    let groups = app.cx.read(|cx| {
+        let groups = palette.read(cx).groups.iter().rev().take(2);
+        let text = |it: &Group| {
+            let lines = it.lines.iter().map(|it| it.title.to_string());
+            (it.title.to_string(), lines.collect::<Vec<_>>())
+        };
+        groups.map(text).collect::<Vec<_>>()
+    });
+    let filters = vec!["Of the admins".to_string(), "Show all filters".into()];
+    assert_eq!(groups[0], ("Recent filters".to_string(), filters));
+    assert_eq!(groups[1].0, "Recent spaces");
+    assert_eq!(groups[1].1[0], "Alpha");
+
     // What someone looks at becomes the last one, and what they only pass doesn't.
     press(&mut app, "escape");
     for (id, time) in [(2, 1), (3, 600)] {
@@ -195,7 +217,8 @@ fn before_typing(cx: &mut TestAppContext) {
         app.wait(std::time::Duration::from_millis(time));
     }
     let viewed = store(&mut app, |store| store.viewed().unwrap());
-    let viewed: Vec<_> = viewed.into_iter().map(|(what, _)| what).collect();
+    let viewed = viewed.into_iter().map(|(what, _)| what);
+    let viewed: Vec<_> = viewed.filter(|it| matches!(it, Viewed::Item(_))).collect();
     assert_eq!(viewed, [3, 4, 2, 1, 5].map(Viewed::Item));
 }
 
@@ -268,6 +291,16 @@ fn finds_texts(cx: &mut TestAppContext) {
         "on the roof",
     ];
     assert_eq!(piece(&mut app).unwrap(), expected);
+    // A phrase is whole, and in this order.
+    look_for(&mut app, "\"strange pineapple\"");
+    let expected = [
+        "The customer called about a",
+        "strange pineapple",
+        "on the roof",
+    ];
+    assert_eq!(piece(&mut app).unwrap(), expected);
+    look_for(&mut app, "\"pineapple strange\"");
+    assert!(labels(&mut app).is_empty());
     look_for(&mut app, "ladder");
     assert_eq!(on(&mut app), "Story AB-4 Tools, x");
     assert_eq!(piece(&mut app).unwrap(), ["Send the", "ladder", ""]);

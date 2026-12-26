@@ -274,6 +274,46 @@ fn link_from_a_card(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn unlink_from_the_palette(cx: &mut TestAppContext) {
+    let mut items = four();
+    items[0].fields["issuelinks"] = json!([
+        {"id": "70", "type": blocks(), "outwardIssue": end(3)},
+        {"id": "71", "type": blocks(), "inwardIssue": end(2)},
+    ]);
+    items[2].fields["issuelinks"] = json!([{"id": "70", "type": blocks(), "inwardIssue": end(1)}]);
+    let mut app = begin(cx, items);
+    let choose = |app: &mut TestApp, item: u64, act: &str| {
+        show(app, item);
+        press(app, "secondary-k");
+        type_text(app, act);
+        press(app, "enter");
+        wait(app);
+    };
+    // Two, so it asks which one.
+    choose(&mut app, 1, "remove link");
+    press(&mut app, "down");
+    press(&mut app, "enter");
+    wait(&mut app);
+    assert!(has_label(
+        &mut app,
+        "Remove the link between AB-1 and AB-3?"
+    ));
+    click(&mut app, "cancel");
+    wait(&mut app);
+    // Only one.
+    choose(&mut app, 3, "remove link");
+    assert!(has_label(
+        &mut app,
+        "Remove the link between AB-3 and AB-1?"
+    ));
+    click(&mut app, "ok");
+    wait(&mut app);
+    assert!(links_of(&mut app, 3).is_empty());
+    choose(&mut app, 1, "change parent");
+    assert!(is_on_screen(&mut app, "floating"));
+}
+
+#[gpui_kit::test]
 fn unlink(cx: &mut TestAppContext) {
     let mut items = four();
     items[0].fields["issuelinks"] = json!([{"id": "70", "type": blocks(), "outwardIssue": end(3)}]);

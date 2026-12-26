@@ -17,6 +17,11 @@ use gpui_kit::{
 
 use crate::{theme::ActiveRoles, ui::section};
 
+/// Opens the tab of the open space with this name.
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = jirst, no_json)]
+pub struct GoToTab(pub &'static str);
+
 actions!(
     jirst,
     [
@@ -36,6 +41,8 @@ actions!(
         LastRow,
         OpenRow,
         StarBoard,
+        FoldRow,
+        UnfoldRow,
         Assign,
         AssignToMe,
         EditDescription,
@@ -159,6 +166,7 @@ pub enum Place {
 pub enum Group {
     Everywhere,
     Sidebar,
+    Tabs,
     Board,
     Backlog,
     Table,
@@ -169,9 +177,10 @@ pub enum Group {
 }
 
 impl Group {
-    const ALL: [Group; 9] = [
+    const ALL: [Group; 10] = [
         Group::Everywhere,
         Group::Sidebar,
+        Group::Tabs,
         Group::Board,
         Group::Backlog,
         Group::Table,
@@ -185,6 +194,7 @@ impl Group {
         match self {
             Group::Everywhere => "Everywhere",
             Group::Sidebar => "Sidebar",
+            Group::Tabs => "Tabs of a space",
             Group::Board => "Board",
             Group::Backlog => "Backlog",
             Group::Table => "Lists of work items",
@@ -208,7 +218,7 @@ pub struct Shortcut {
 
 /// All of them, in the order of the list on screen.
 pub fn shortcuts() -> &'static [Shortcut] {
-    use Group::{Backlog, Board, Calendar, Everywhere, Plan, Sidebar, Table, Timeline};
+    use Group::{Backlog, Board, Calendar, Everywhere, Plan, Sidebar, Table, Tabs, Timeline};
     const ALL: &[Shortcut] = &[
         Shortcut {
             name: "Search and commands",
@@ -267,46 +277,124 @@ pub fn shortcuts() -> &'static [Shortcut] {
             action: || Box::new(PasteFiles),
         },
         Shortcut {
-            name: "Next board",
+            name: "Next row",
             group: Sidebar,
             place: Place::Sidebar,
             keys: &["down"],
             action: || Box::new(RowDown),
         },
         Shortcut {
-            name: "Previous board",
+            name: "Previous row",
             group: Sidebar,
             place: Place::Sidebar,
             keys: &["up"],
             action: || Box::new(RowUp),
         },
         Shortcut {
-            name: "First board",
+            name: "First row",
             group: Sidebar,
             place: Place::Sidebar,
             keys: &["home"],
             action: || Box::new(FirstRow),
         },
         Shortcut {
-            name: "Last board",
+            name: "Last row",
             group: Sidebar,
             place: Place::Sidebar,
             keys: &["end"],
             action: || Box::new(LastRow),
         },
         Shortcut {
-            name: "Open the board",
+            name: "Open what the keyboard is on",
             group: Sidebar,
             place: Place::Sidebar,
             keys: &["enter"],
             action: || Box::new(OpenRow),
         },
         Shortcut {
-            name: "Star the board",
+            name: "Star the row",
             group: Sidebar,
             place: Place::Sidebar,
             keys: &["s", "space"],
             action: || Box::new(StarBoard),
+        },
+        Shortcut {
+            name: "Hide the boards of a space",
+            group: Sidebar,
+            place: Place::Sidebar,
+            keys: &["left"],
+            action: || Box::new(FoldRow),
+        },
+        Shortcut {
+            name: "Show the boards of a space",
+            group: Sidebar,
+            place: Place::Sidebar,
+            keys: &["right"],
+            action: || Box::new(UnfoldRow),
+        },
+        // The first three are Jira's own. It has none for the others.
+        Shortcut {
+            name: "Go to backlog",
+            group: Tabs,
+            place: Place::Main,
+            keys: &["1"],
+            action: || Box::new(GoToTab("Backlog")),
+        },
+        Shortcut {
+            name: "Go to board",
+            group: Tabs,
+            place: Place::Main,
+            keys: &["2"],
+            action: || Box::new(GoToTab("Board")),
+        },
+        Shortcut {
+            name: "Go to reports",
+            group: Tabs,
+            place: Place::Main,
+            keys: &["3"],
+            action: || Box::new(GoToTab("Reports")),
+        },
+        Shortcut {
+            name: "Go to summary",
+            group: Tabs,
+            place: Place::Main,
+            keys: &["4"],
+            action: || Box::new(GoToTab("Summary")),
+        },
+        Shortcut {
+            name: "Go to timeline",
+            group: Tabs,
+            place: Place::Main,
+            keys: &["5"],
+            action: || Box::new(GoToTab("Timeline")),
+        },
+        Shortcut {
+            name: "Go to calendar",
+            group: Tabs,
+            place: Place::Main,
+            keys: &["6"],
+            action: || Box::new(GoToTab("Calendar")),
+        },
+        Shortcut {
+            name: "Go to list",
+            group: Tabs,
+            place: Place::Main,
+            keys: &["7"],
+            action: || Box::new(GoToTab("List")),
+        },
+        Shortcut {
+            name: "Go to releases",
+            group: Tabs,
+            place: Place::Main,
+            keys: &["8"],
+            action: || Box::new(GoToTab("Releases")),
+        },
+        Shortcut {
+            name: "Go to components",
+            group: Tabs,
+            place: Place::Main,
+            keys: &["9"],
+            action: || Box::new(GoToTab("Components")),
         },
         Shortcut {
             name: "Next card",
@@ -769,6 +857,12 @@ pub fn keys_of(action: &dyn Action, is_on: bool) -> Option<&'static str> {
     let shortcut = all.find(|it| (it.action)().partial_eq(action))?;
     let mut keys = shortcut.keys.iter().copied();
     keys.find(|keys| is_on || !is_typed(keys))
+}
+
+/// The same for the action with this name in the list.
+pub fn keys_named(name: &str, is_on: bool) -> Option<&'static str> {
+    let shortcut = shortcuts().iter().find(|it| it.name == name)?;
+    keys_of(&*(shortcut.action)(), is_on)
 }
 
 /// How to say these keys, such as "S then T".

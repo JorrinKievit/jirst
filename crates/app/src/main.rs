@@ -37,6 +37,7 @@ mod settings;
 mod share;
 mod shell;
 mod shortcuts;
+mod sidebar;
 mod sign_in;
 mod space;
 mod sprints;

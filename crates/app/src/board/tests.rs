@@ -1090,7 +1090,7 @@ pub(crate) fn click_label(app: &mut TestApp, label: &str) {
 }
 
 /// For a name that something outside the menu has too.
-fn click_in_menu(app: &mut TestApp, label: &str) {
+pub(crate) fn click_in_menu(app: &mut TestApp, label: &str) {
     app.window(|window, cx| {
         let mut all = window.find_all_by_label(label).into_iter();
         let is_item = |it: &ElementSnapshot| {

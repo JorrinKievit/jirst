@@ -214,6 +214,25 @@ pub fn chosen(button: Button, on: bool, cx: &App) -> Button {
         .when(on, |button| button.text_color(cx.roles().accent_text))
 }
 
+/// The star of a thing such as a "board", to press.
+pub fn star(id: SharedString, what: &str, name: &str, is_starred: bool, cx: &App) -> Button {
+    let roles = cx.roles();
+    let (icon, colour, label) = match is_starred {
+        true => (IconName::StarFill, roles.star, "Remove star".to_string()),
+        false => (
+            IconName::Star,
+            roles.line_input,
+            format!("Star this {what}"),
+        ),
+    };
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(Icon::new(icon).text_color(colour))
+        .accessibility_label(format!("{label}: {name}"))
+        .tooltip(label)
+}
+
 /// An input with something wrong in it. It stays red with the focus on it.
 pub fn wrong(input: Input, focused: bool, cx: &App) -> gpui_kit::Div {
     let danger = cx.roles().danger;

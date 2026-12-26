@@ -13,7 +13,7 @@ use std::{
 use async_channel::Receiver;
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    AnyElement, AnyView, AnyWindowHandle, App, ClickEvent, Context, Entity, EventEmitter,
+    AnyElement, AnyView, AnyWindowHandle, App, ClickEvent, Context, Div, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, NavigationDirection, Pixels,
     Render, Role, ScrollStrategy, SharedString, StyleRefinement, Subscription, Task, WeakEntity,
     WeakFocusHandle, Window,
@@ -44,7 +44,7 @@ use jirst_core::{
     search::Part,
     session::Session,
     site_changes::Unfinished,
-    store::{Store, StoreError},
+    store::{Store, StoreError, Viewed},
     sync::{Command, SyncEvent, SyncHandle, chosen_spaces},
     timeline::Zoom,
 };
@@ -58,7 +58,7 @@ use crate::{
     dashboards::waiting::Sending,
     edit::Editing,
     editor::templates,
-    filters,
+    filters, for_you,
     insights::{Insights, InsightsEvent},
     new_files,
     notifications::Notices,
@@ -69,17 +69,18 @@ use crate::{
     settings,
     shortcuts::{
         self, Assign, AssignToMe, Back, CardMenu, Close, Comment, Create, EditDescription,
-        EditLabels, FirstRow, Forward, LastRow, LogTime, MoveToBottom, MoveToTop, NextCard,
-        NextColumn, NextPage, OpenCard, OpenRow, PasteFiles, PlanColumns, PreviousCard,
+        EditLabels, FirstRow, FoldRow, Forward, GoToTab, LastRow, LogTime, MoveToBottom, MoveToTop,
+        NextCard, NextColumn, NextPage, OpenCard, OpenRow, PasteFiles, PlanColumns, PreviousCard,
         PreviousColumn, PreviousPage, ReviewPlan, RowDown, RowUp, SIDEBAR, SearchPlan, SelectNext,
         SelectPrevious, ShowFilters, ShowPalette, ShowShortcuts, ShowToday, StarBoard, Today,
-        ToggleEpics, ToggleRead, ToggleSidebar, ToggleVersions, ToggleWatch, UndoPlan, ZoomMonths,
-        ZoomPeriod, ZoomQuarters, ZoomWeeks, ZoomYears,
+        ToggleEpics, ToggleRead, ToggleSidebar, ToggleVersions, ToggleWatch, UndoPlan, UnfoldRow,
+        ZoomMonths, ZoomPeriod, ZoomQuarters, ZoomWeeks, ZoomYears,
     },
+    sidebar,
     space::list::List,
     theme::{ActiveRoles, Appearance, ring, seen, unseen},
     timeline::Timeline,
-    ui::{Hint, LONG_NAME, SpaceIcon, chosen, if_long, person, section},
+    ui::{Hint, LONG_NAME, SpaceIcon, chosen, if_long, person, section, star},
     wallboard::Wallboard,
 };
 
@@ -90,9 +91,13 @@ const RECENT: &str = "app.recent_boards";
 const RECENT_COUNT: usize = 5;
 /// The section of the rows for screens without a board.
 const ENTRY: &str = "entry";
+/// How wide the button is that hides the boards of a space.
+const FOLD: Pixels = px(24.);
 /// The section of the starred filters.
 const FILTER: &str = "filters";
-/// That of the rows for spaces without a board.
+/// That of the starred dashboards.
+const DASHBOARD: &str = "dashboards";
+/// That of the rows for spaces. "Other boards" is one too, with an empty id.
 const SPACE: &str = "space";
 /// These two are "true" or "false".
 const SIDEBAR_HIDDEN: &str = "app.sidebar_hidden";
@@ -209,6 +214,9 @@ pub(crate) struct Places {
     /// The ones that were open last come first.
     pub boards: Vec<Board>,
     pub spaces: Vec<Reference>,
+    /// How many of `spaces` and `filters` were open lately. Those come first.
+    pub recent_spaces: usize,
+    pub recent_filters: usize,
     /// Of every space, also those that aren't copied.
     pub space_keys: Vec<String>,
     pub filters: Vec<Reference>,
@@ -241,14 +249,17 @@ pub(crate) enum Row {
     /// Its place in `Screens::entries`.
     Entry(usize),
     Section(&'static str),
+    /// Room above a screen that comes after a section.
+    Gap,
     Space {
+        /// Empty for "Other boards".
+        id: String,
         name: SharedString,
-        /// The id, when it opens. Other spaces have boards for that.
-        opens: Option<String>,
         /// `None` for what isn't a space.
         icon: Option<SpaceIcon>,
-        /// The id, when a board can go under it.
-        takes_boards: Option<String>,
+        takes_boards: bool,
+        /// Whether its boards are hidden. `None` when it has none.
+        is_folded: Option<bool>,
     },
     Board {
         /// Keeps ids apart when a board is listed twice.
@@ -258,6 +269,8 @@ pub(crate) enum Row {
     },
     /// A starred filter. Its place in `Shell::filters`.
     Filter(usize),
+    /// The same in `Shell::starred_dashboards`.
+    Dashboard(usize),
 }
 
 impl Row {
@@ -266,7 +279,8 @@ impl Row {
         match self {
             Row::Section(_) => px(40.),
             Row::Space { .. } => px(38.),
-            Row::Entry(_) | Row::Board { .. } | Row::Filter(_) => px(28.),
+            Row::Gap => px(12.),
+            Row::Entry(_) | Row::Board { .. } | Row::Filter(_) | Row::Dashboard(_) => px(28.),
         }
     }
 }
@@ -383,6 +397,12 @@ pub struct Shell {
     /// How often someone pressed the star of a filter.
     pub(crate) star_presses: usize,
     starred: Vec<String>,
+    /// Ids of the spaces with a star.
+    pub(crate) starred_spaces: Vec<String>,
+    /// The ids and names, in the order of Jira.
+    pub(crate) starred_dashboards: Vec<(String, SharedString)>,
+    /// Ids of the spaces whose boards are hidden.
+    pub(crate) folded: Vec<String>,
     /// As stored: newest first.
     recent: Vec<String>,
     /// The same boards in the order on screen. Opening one of them again doesn't move it.
@@ -468,6 +488,7 @@ impl Shell {
             }
         });
         let (starred, recent) = (ids(&store, STARRED), ids(&store, RECENT));
+        let folded = ids(&store, sidebar::FOLDED);
         let is_on = |setting| store.setting(setting).ok().flatten().as_deref() == Some("true");
         let (is_sidebar_hidden, shortcuts_off) = (is_on(SIDEBAR_HIDDEN), is_on(SHORTCUTS_OFF));
         let wants_insights = is_on(INSIGHTS);
@@ -643,6 +664,9 @@ impl Shell {
             notices: Notices::new(window),
             creating: None,
             starred,
+            starred_spaces: Vec::new(),
+            starred_dashboards: Vec::new(),
+            folded,
             shown_recent: recent.clone(),
             recent,
             copy,
@@ -933,6 +957,11 @@ impl Shell {
         self.spaces.iter().filter(|it| self.is_copied(&it.id))
     }
 
+    pub(crate) fn copied_space(&self, id: &str) -> Option<&Reference> {
+        let space = self.spaces.iter().find(|it| it.id == id)?;
+        self.is_copied(id).then_some(space)
+    }
+
     /// Where the open board is.
     pub(crate) fn space_of_board(&self) -> Option<String> {
         self.board(self.current_board()?)?.space_id.clone()
@@ -950,11 +979,27 @@ impl Shell {
         let last = |board: &Board| self.recent.iter().position(|id| *id == board.id);
         boards.sort_by_key(|board| last(board).unwrap_or(usize::MAX));
         let current = self.current_board().map(String::from);
+        let store = self.copy.store.borrow();
+        let viewed = store.as_ref().and_then(|it| it.viewed().ok());
+        let viewed = viewed.unwrap_or_default();
+        drop(store);
+        let mut spaces: Vec<Reference> = spaces.cloned().collect();
+        let last = for_you::last_spaces(&viewed, self, usize::MAX);
+        let last: Vec<&str> = last.iter().map(|it| &*it.id).collect();
+        let recent_spaces = recent_first(&mut spaces, &last);
+        let mut filters = self.filters.clone();
+        let last = viewed.iter().filter_map(|(what, _)| match what {
+            Viewed::Filter(id) => Some(&**id),
+            _ => None,
+        });
+        let recent_filters = recent_first(&mut filters, &last.collect::<Vec<_>>());
         Places {
             boards,
-            spaces: spaces.cloned().collect(),
+            spaces,
+            recent_spaces,
+            recent_filters,
             space_keys: keys.map(String::from).collect(),
-            filters: self.filters.clone(),
+            filters,
             current: current.map(|id| (id.clone(), self.starred.contains(&id))),
             screens: self
                 .screens
@@ -1618,8 +1663,7 @@ impl Shell {
     /// The places in `rows` that the keyboard goes to.
     fn board_rows(&self) -> Vec<usize> {
         let rows = self.rows.iter().enumerate();
-        let boards = rows
-            .filter(|(_, row)| !matches!(row, Row::Section(_) | Row::Space { opens: None, .. }));
+        let boards = rows.filter(|(_, row)| !matches!(row, Row::Section(_) | Row::Gap));
         boards.map(|(at, _)| at).collect()
     }
 
@@ -1630,24 +1674,37 @@ impl Shell {
             Row::Entry(at) => Some((ENTRY, self.screens.entries[*at].name.into())),
             Row::Board { section, index } => Some((section, self.boards[*index].id.clone())),
             Row::Filter(index) => Some((FILTER, self.filters[*index].id.clone())),
-            Row::Space { opens, .. } => Some((SPACE, opens.clone()?)),
-            Row::Section(_) => None,
+            Row::Dashboard(at) => Some((DASHBOARD, self.starred_dashboards[*at].0.clone())),
+            Row::Space { id, .. } => Some((SPACE, id.clone())),
+            Row::Section(_) | Row::Gap => None,
         }
     }
 
-    /// Whether the open filter has a row. Then that one is chosen, and not "All work" too.
-    fn has_open_filter(&self, cx: &App) -> bool {
+    /// Whether the open filter or dashboard has a row. Then that one is chosen, and not "All work"
+    /// or "Dashboards" too.
+    fn has_open_below(&self, cx: &App) -> bool {
         let is_open = |row: &Row| match row {
             Row::Filter(at) => self.is_filter_open(&self.filters[*at].id, cx),
+            Row::Dashboard(at) => self.is_dashboard_open(&self.starred_dashboards[*at].0),
             _ => false,
         };
         self.rows.iter().any(is_open)
     }
 
-    /// The space whose own screens are open, and not those of one of its boards.
-    fn open_space_id(&self) -> Option<&str> {
-        let is_alone = self.current_board().is_none();
-        self.current_space().filter(|_| is_alone)
+    fn is_dashboard_open(&self, id: &str) -> bool {
+        self.screens.dashboard() == Some(id)
+    }
+
+    /// Whether the open screen is one of the space itself, or of a board that is folded away.
+    fn is_space_open(&self, id: &str) -> bool {
+        let has_no_row = self.current_board().is_none() || self.is_folded(id);
+        if !id.is_empty() {
+            return has_no_row && self.current_space() == Some(id);
+        }
+        // "Other boards" has those of the spaces without a row.
+        let current = self.current_space();
+        let is_here = |row: &Row| matches!(row, Row::Space { id, .. } if Some(&**id) == current);
+        has_no_row && self.current_board().is_some() && !self.rows.iter().any(is_here)
     }
 
     /// The row that the keyboard is on. At first that is the open board.
@@ -1665,9 +1722,10 @@ impl Shell {
         let entry = self.screens.entry().map(|it| it.name);
         let open = || {
             find(&|section, id| match section {
-                ENTRY => entry == Some(id) && !self.has_open_filter(cx),
+                ENTRY => entry == Some(id) && !self.has_open_below(cx),
                 FILTER => self.is_filter_open(id, cx),
-                SPACE => self.open_space_id() == Some(id),
+                DASHBOARD => self.is_dashboard_open(id),
+                SPACE => self.is_space_open(id),
                 _ => self.current_board() == Some(id),
             })
         };
@@ -1728,14 +1786,63 @@ impl Shell {
         match row {
             Some(Row::Entry(at)) => self.go(self.screen_of(&self.screens.entries[*at]), window, cx),
             Some(Row::Filter(at)) => self.open_filter(&self.filters[*at].id.clone(), window, cx),
-            Some(Row::Space {
-                opens: Some(space), ..
-            }) => {
-                let space = space.clone();
-                self.open_space(&space, window, cx);
+            Some(Row::Dashboard(at)) => {
+                let id = self.starred_dashboards[*at].0.clone();
+                self.go(Screen::Dashboard(id), window, cx);
+            }
+            Some(Row::Space { id, .. }) => {
+                let id = id.clone();
+                self.press_space(&id, window, cx);
             }
             _ => self.with_cursor(|this, (_, id), cx| this.open_board(id, window, cx), cx),
         }
+    }
+
+    /// Opens a space. "Other boards" is none, so that folds.
+    fn press_space(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match id.is_empty() {
+            true => self.fold_in_place(id, !self.is_folded(id), cx),
+            false => self.open_any_space(id, window, cx),
+        }
+    }
+
+    fn fold_in_place(&mut self, space: &str, is_folded: bool, cx: &mut Context<Self>) {
+        self.keep_in_place(SPACE, space, |this| this.fold(space, is_folded, cx));
+    }
+
+    /// Hides or shows the boards of the space that the keyboard is on. From a board, the way to
+    /// hide it goes to its space first.
+    fn fold_row(&mut self, is_folded: bool, cx: &mut Context<Self>) {
+        let Some(at) = self.cursor_row(cx) else {
+            return;
+        };
+        match &self.rows[at] {
+            Row::Space {
+                id,
+                is_folded: Some(_),
+                ..
+            } => {
+                let id = id.clone();
+                self.cursor = Some((SPACE, id.clone()));
+                self.fold_in_place(&id, is_folded, cx);
+            }
+            Row::Board {
+                section: "spaces", ..
+            } if is_folded => {
+                let above = self.rows[..at].iter();
+                let is_space = |row: &&Row| matches!(row, Row::Space { .. });
+                if let Some(Row::Space { id, .. }) = above.rev().find(is_space) {
+                    self.cursor = Some((SPACE, id.clone()));
+                }
+            }
+            _ => return,
+        }
+        self.scroll_to_cursor(cx);
+    }
+
+    /// Whether a board has a star.
+    pub(crate) fn has_star(&self, board: &str) -> bool {
+        self.starred.iter().any(|id| id == board)
     }
 
     pub(crate) fn board(&self, id: &str) -> Option<&Board> {
@@ -1835,48 +1942,67 @@ impl Shell {
             self.screens.here = None;
         }
         self.filters = self.copy.filters();
-        self.rows = self.make_rows();
+        self.read_stars();
         Ok(())
     }
 
     pub(crate) fn make_rows(&self) -> Vec<Row> {
-        let entries = 0..self.screens.entries.len();
         let mut rows = Vec::new();
-        for at in entries {
-            rows.push(Row::Entry(at));
-            if (self.screens.entries[at].screen)() == Screen::Filters {
+        for (name, _) in self.parts().into_iter().filter(|(_, is_shown)| *is_shown) {
+            match &*name {
+                sidebar::STARRED => {
+                    let mut starred = self.places_of(&self.starred);
+                    starred.sort();
+                    add_boards(&mut rows, sidebar::STARRED, "starred", starred);
+                }
+                sidebar::RECENT => {
+                    let recent = self.places_of(&self.shown_recent);
+                    add_boards(&mut rows, sidebar::RECENT, "recent", recent);
+                }
+                sidebar::SPACES => self.add_spaces(&mut rows),
+                _ => {
+                    let mut entries = self.screens.entries.iter();
+                    if let Some(at) = entries.position(|it| it.name == name) {
+                        self.add_entry(&mut rows, at);
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    /// The places of these boards in `boards`, without those that are gone.
+    fn places_of(&self, ids: &[String]) -> Vec<usize> {
+        let boards = self.boards.iter().enumerate();
+        let places: HashMap<&str, usize> = boards.map(|(at, it)| (&*it.id, at)).collect();
+        let places = ids.iter().filter_map(|id| places.get(&**id).copied());
+        places.collect()
+    }
+
+    /// A screen, with what has a star in it below.
+    fn add_entry(&self, rows: &mut Vec<Row>, at: usize) {
+        let is_after_section = rows.last().is_some_and(|row| {
+            matches!(row, Row::Section(_) | Row::Board { .. } | Row::Space { .. })
+        });
+        if is_after_section {
+            rows.push(Row::Gap);
+        }
+        rows.push(Row::Entry(at));
+        match (self.screens.entries[at].screen)() {
+            Screen::Filters => {
                 let filters = self.filters.iter().enumerate();
                 let starred = filters.filter(|(_, it)| it.json["favourite"] == true);
                 rows.extend(starred.map(|(at, _)| Row::Filter(at)));
             }
-        }
-        let places: HashMap<&str, usize> = self
-            .boards
-            .iter()
-            .enumerate()
-            .map(|(index, board)| (&*board.id, index))
-            .collect();
-        for (title, section, ids) in [
-            ("Starred", "starred", &self.starred),
-            ("Recent", "recent", &self.shown_recent),
-        ] {
-            let mut boards: Vec<usize> = ids
-                .iter()
-                .filter_map(|id| places.get(&**id).copied())
-                .collect();
-            if section == "starred" {
-                boards.sort();
+            Screen::Dashboards => {
+                rows.extend((0..self.starred_dashboards.len()).map(Row::Dashboard));
             }
-            if !boards.is_empty() {
-                rows.push(Row::Section(title));
-                rows.extend(
-                    boards
-                        .into_iter()
-                        .map(|index| Row::Board { section, index }),
-                );
-            }
+            _ => {}
         }
+    }
 
+    /// The spaces with their boards, the starred ones first.
+    fn add_spaces(&self, rows: &mut Vec<Row>) {
         let mut per_space: HashMap<Option<&str>, Vec<Row>> = HashMap::new();
         let known: HashSet<&str> = self.spaces.iter().map(|space| &*space.id).collect();
         for (index, board) in self.boards.iter().enumerate() {
@@ -1887,31 +2013,41 @@ impl Shell {
             };
             per_space.entry(space).or_default().push(row);
         }
-        rows.push(Row::Section("Spaces"));
-        for space in self.spaces.iter().filter(|it| self.is_copied(&it.id)) {
-            let is_business = space.json["projectTypeKey"] == "business";
-            rows.push(Row::Space {
+        rows.push(Row::Section(sidebar::SPACES));
+        let mut add = |space: Row, id: &str, boards: Vec<Row>| {
+            rows.push(space);
+            if !self.is_folded(id) {
+                rows.extend(boards);
+            }
+        };
+        let folded = |id: &str, boards: &[Row]| (!boards.is_empty()).then(|| self.is_folded(id));
+        let mut spaces: Vec<&Reference> = self.copied_spaces().collect();
+        // The others keep their order.
+        spaces.sort_by_key(|it| !self.starred_spaces.contains(&it.id));
+        for space in spaces {
+            let boards = per_space.remove(&Some(&*space.id)).unwrap_or_default();
+            let row = Row::Space {
+                id: space.id.clone(),
                 name: space.name.clone().into(),
-                opens: is_business.then(|| space.id.clone()),
                 icon: Some(SpaceIcon {
                     name: space.name.clone().into(),
                     address: address_of(&space.json).map(Into::into),
                 }),
-                takes_boards: (space.json["projectTypeKey"] == "software")
-                    .then(|| space.id.clone()),
-            });
-            rows.extend(per_space.remove(&Some(&*space.id)).unwrap_or_default());
+                takes_boards: space.json["projectTypeKey"] == "software",
+                is_folded: folded(&space.id, &boards),
+            };
+            add(row, &space.id, boards);
         }
         if let Some(others) = per_space.remove(&None) {
-            rows.push(Row::Space {
+            let row = Row::Space {
+                id: String::new(),
                 name: "Other boards".into(),
-                opens: None,
                 icon: None,
-                takes_boards: None,
-            });
-            rows.extend(others);
+                takes_boards: false,
+                is_folded: folded("", &others),
+            };
+            add(row, "", others);
         }
-        rows
     }
 
     fn on_sync(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
@@ -1970,7 +2106,15 @@ impl Shell {
             // The board area shows these.
             SyncEvent::BoardFailed { .. } => return,
             // A dialog can have made a waiting change old.
-            SyncEvent::DashboardChanged { .. } => {
+            SyncEvent::DashboardChanged { id } => {
+                // One dashboard with an id has other gadgets, and the same name and star.
+                if id.is_none() {
+                    let before = self.starred_dashboards.clone();
+                    self.read_stars();
+                    if self.starred_dashboards != before {
+                        cx.notify();
+                    }
+                }
                 self.read_waiting(cx);
                 return;
             }
@@ -2020,7 +2164,7 @@ impl Shell {
             Row::Entry(at) => {
                 let entry = &self.screens.entries[at];
                 let is_open = self.screens.entry().is_some_and(|it| it.name == entry.name);
-                let is_open = is_open && !self.has_open_filter(cx);
+                let is_open = is_open && !self.has_open_below(cx);
                 let open = Button::new(SharedString::from(format!("entry-{}", entry.name)))
                     .ghost()
                     .small()
@@ -2060,64 +2204,21 @@ impl Shell {
             }
             Row::Filter(at) => {
                 let filter = &self.filters[at];
+                let star = filters::star("star-filter", filter, self.is_offline(), cx);
                 let (id, name) = (filter.id.clone(), SharedString::from(filter.name.clone()));
                 let is_open = self.is_filter_open(&id, cx);
-                let (to_open, to_star) = (id.clone(), id.clone());
-                let open = Button::new(SharedString::from(format!("filter-{id}")))
-                    .ghost()
-                    .small()
-                    .flex_1()
-                    .min_w_0()
-                    .justify_start()
-                    .tab_stop(false)
-                    .accessibility_label(name.clone())
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .truncate()
-                            .line_height(px(20.))
-                            .child(name.clone()),
-                    )
-                    .when(name.len() >= LONG_NAME, |open| open.tooltip(name.clone()))
-                    .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                        this.point_at(FILTER, &to_open, window, cx);
-                        if click.click_count() == 1 {
-                            this.open_filter(&to_open, window, cx);
-                        }
-                    }));
-                let star = filters::star("star-filter", filter, self.is_offline(), cx)
-                    .tab_stop(false)
-                    .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
-                        this.point_at(FILTER, &to_star, window, cx);
-                        if click.click_count() == 1 {
-                            this.keep_in_place(FILTER, &to_star, |this| {
-                                this.star_filter(&to_star, cx);
-                            });
-                        }
-                    }));
-                line.id(SharedString::from(format!("row-{FILTER}-{id}")))
-                    .role(Role::ListBoxOption)
-                    .aria_label(format!("Filter {name}, starred"))
-                    .aria_selected(is_open)
-                    .when(has_cursor, |line| line.aria_active_descendant())
-                    // Below the name of the screen, which has an icon.
-                    .pl_8()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_1()
-                            .rounded(cx.theme().radius)
-                            .when(has_cursor, |row| {
-                                row.shadow(vec![ring(roles.accent_text, 2.)])
-                                    .bg(roles.chrome)
-                            })
-                            .child(chosen(open, is_open, cx))
-                            .child(star),
-                    )
-                    .test_support()
-                    .into_any_element()
+                let what = (FILTER, "filter", id, name);
+                self.below_entry(line, what, star, is_open, has_cursor, cx)
             }
+            Row::Dashboard(at) => {
+                let (id, name) = self.starred_dashboards[at].clone();
+                let star_id = format!("star-dashboard-{id}").into();
+                let star = star(star_id, "dashboard", &name, true, cx);
+                let is_open = self.is_dashboard_open(&id);
+                let what = (DASHBOARD, "dashboard", id, name);
+                self.below_entry(line, what, star, is_open, has_cursor, cx)
+            }
+            Row::Gap => line.into_any_element(),
             Row::Section(name) => line
                 .items_end()
                 .pb_1()
@@ -2125,17 +2226,41 @@ impl Shell {
                 .child(section(name, cx))
                 .into_any_element(),
             Row::Space {
+                id,
                 name,
-                opens: Some(space),
                 icon,
-                takes_boards: _,
+                takes_boards,
+                is_folded,
             } => {
-                let is_open = self.open_space_id() == Some(&space);
-                let to_open = space.clone();
-                let open = Button::new(SharedString::from(format!("space-{space}")))
+                let is_open = self.is_space_open(&id);
+                let is_starred = self.starred_spaces.contains(&id);
+                let is_space = !id.is_empty();
+                let (to_open, to_fold, to_star) = (id.clone(), id.clone(), id.clone());
+                let fold = is_folded.map(|is_folded| {
+                    let (icon, label) = match is_folded {
+                        true => (IconName::ChevronRight, "Show boards"),
+                        false => (IconName::ChevronDown, "Hide boards"),
+                    };
+                    Button::new(SharedString::from(format!("hide-boards-{id}")))
+                        .ghost()
+                        .small()
+                        .w(FOLD)
+                        .px_0()
+                        .icon(Icon::new(icon).xsmall().text_color(roles.text_muted))
+                        .tab_stop(false)
+                        .tooltip(label)
+                        .accessibility_label(format!("{label}: {name}"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.point_at(SPACE, &to_fold, window, cx);
+                            this.fold_in_place(&to_fold, !is_folded, cx);
+                        }))
+                });
+                let open = Button::new(SharedString::from(format!("sidebar-space-{id}")))
                     .ghost()
                     .small()
-                    .w_full()
+                    .px_1()
+                    .flex_1()
+                    .min_w_0()
                     .justify_start()
                     .tab_stop(false)
                     .accessibility_label(name.clone())
@@ -2145,64 +2270,61 @@ impl Shell {
                             div()
                                 .min_w_0()
                                 .truncate()
+                                .line_height(px(20.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(name.clone()),
                         ),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                         this.point_at(SPACE, &to_open, window, cx);
-                        this.open_space(&to_open, window, cx);
+                        if click.click_count() == 1 {
+                            this.press_space(&to_open, window, cx);
+                        }
                     }));
-                line.id(SharedString::from(format!("row-{SPACE}-{space}")))
+                let star = is_space.then(|| {
+                    let star_id = format!("star-space-{id}").into();
+                    star(star_id, "space", &name, is_starred, cx)
+                        .tab_stop(false)
+                        .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                            this.point_at(SPACE, &to_star, window, cx);
+                            if click.click_count() == 1 {
+                                this.keep_in_place(SPACE, &to_star, |this| {
+                                    this.star_space(&to_star, cx);
+                                });
+                            }
+                        }))
+                });
+                let label = match is_starred {
+                    true => format!("{name}, starred"),
+                    false => name.to_string(),
+                };
+                let create = takes_boards.then(|| self.new_board_button(id.clone(), &name, cx));
+                line.id(SharedString::from(format!("row-{SPACE}-{id}")))
                     .role(Role::ListBoxOption)
-                    .aria_label(name)
+                    .aria_label(label)
                     .aria_selected(is_open)
+                    .when_some(is_folded, |line, is_folded| line.aria_expanded(!is_folded))
                     .when(has_cursor, |line| line.aria_active_descendant())
                     .items_end()
+                    .pb_0p5()
+                    .pl_1()
+                    .group("space-row")
                     .child(
-                        div()
+                        h_flex()
                             .w_full()
                             .rounded(cx.theme().radius)
                             .when(has_cursor, |row| {
                                 row.shadow(vec![ring(roles.accent_text, 2.)])
                                     .bg(roles.chrome)
                             })
-                            .child(chosen(open, is_open, cx)),
+                            .child(div().w(FOLD).flex_shrink_0().children(fold))
+                            .child(chosen(open, is_open, cx))
+                            .children(create)
+                            .children(star),
                     )
                     .test_support()
                     .into_any_element()
             }
-            Row::Space {
-                name,
-                opens: None,
-                icon,
-                takes_boards,
-            } => line
-                .items_end()
-                .gap_2()
-                .pb_0p5()
-                // The "+" lines up with the stars below it.
-                .pl_4()
-                .when(takes_boards.is_none(), |line| line.pr_4())
-                .group("space-row")
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .id(name.clone())
-                .when(name.len() >= LONG_NAME, |line| {
-                    let name = name.clone();
-                    line.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
-                })
-                .children(icon)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .line_height(px(20.))
-                        .child(name.clone()),
-                )
-                .children(takes_boards.map(|space| self.new_board_button(space, &name, cx)))
-                .into_any_element(),
             Row::Board { section, index } => {
                 let board = &self.boards[index];
                 let id = &board.id;
@@ -2250,23 +2372,9 @@ impl Shell {
                             });
                         }
                     }));
-                let label = if starred {
-                    "Remove star"
-                } else {
-                    "Star this board"
-                };
-                let icon = if starred {
-                    Icon::new(IconName::StarFill).text_color(roles.star)
-                } else {
-                    Icon::new(IconName::Star).text_color(roles.line_input)
-                };
-                let star = Button::new(SharedString::from(format!("star-{section}-{id}")))
-                    .ghost()
-                    .small()
-                    .icon(icon)
+                let star_id = format!("star-{section}-{id}").into();
+                let star = star(star_id, "board", &board.name, starred, cx)
                     .tab_stop(false)
-                    .tooltip(label)
-                    .accessibility_label(format!("{label}: {}", board.name))
                     .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                         this.point_at(section, &to_star, window, cx);
                         if click.click_count() == 1 {
@@ -2287,8 +2395,8 @@ impl Shell {
                     .when(has_cursor, |line| line.aria_active_descendant())
                     // Below the name of the space, which has a picture. "Other boards" has none.
                     .when(section == "spaces", |line| match has_space {
-                        true => line.pl_9(),
-                        false => line.pl_4(),
+                        true => line.pl(FOLD + px(28.)),
+                        false => line.pl(FOLD + px(8.)),
                     })
                     .child(
                         h_flex()
@@ -2305,6 +2413,92 @@ impl Shell {
                     .test_support()
                     .into_any_element()
             }
+        }
+    }
+
+    /// A starred filter or dashboard, below the name of their screen.
+    fn below_entry(
+        &self,
+        line: Div,
+        (section, what, id, name): (&'static str, &'static str, String, SharedString),
+        star: Button,
+        is_open: bool,
+        has_cursor: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let roles = cx.roles();
+        let (to_open, to_star) = (id.clone(), id.clone());
+        let open = Button::new(SharedString::from(format!("sidebar-{what}-{id}")))
+            .ghost()
+            .small()
+            .flex_1()
+            .min_w_0()
+            .justify_start()
+            .tab_stop(false)
+            .accessibility_label(name.clone())
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .line_height(px(20.))
+                    .child(name.clone()),
+            )
+            .when(name.len() >= LONG_NAME, |open| open.tooltip(name.clone()))
+            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                this.point_at(section, &to_open, window, cx);
+                if click.click_count() == 1 {
+                    match section {
+                        FILTER => this.open_filter(&to_open, window, cx),
+                        _ => this.go(Screen::Dashboard(to_open.clone()), window, cx),
+                    }
+                }
+            }));
+        let star = star.tab_stop(false).on_click(cx.listener(
+            move |this, click: &ClickEvent, window, cx| {
+                this.point_at(section, &to_star, window, cx);
+                if click.click_count() == 1 {
+                    this.keep_in_place(section, &to_star, |this| {
+                        this.star_row(section, &to_star, cx);
+                    });
+                }
+            },
+        ));
+        let kind = match section {
+            FILTER => "Filter",
+            _ => "Dashboard",
+        };
+        line.id(SharedString::from(format!("row-{section}-{id}")))
+            .role(Role::ListBoxOption)
+            .aria_label(format!("{kind} {name}, starred"))
+            .aria_selected(is_open)
+            .when(has_cursor, |line| line.aria_active_descendant())
+            // Below the name of the screen, which has an icon.
+            .pl(px(30.))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1()
+                    .rounded(cx.theme().radius)
+                    .when(has_cursor, |row| {
+                        row.shadow(vec![ring(roles.accent_text, 2.)])
+                            .bg(roles.chrome)
+                    })
+                    .child(chosen(open, is_open, cx))
+                    .child(star),
+            )
+            .test_support()
+            .into_any_element()
+    }
+
+    /// Gives what is in a row a star, or takes it away.
+    fn star_row(&mut self, section: &str, id: &str, cx: &mut Context<Self>) {
+        match section {
+            FILTER => self.star_filter(id, cx),
+            // Only starred ones have a row.
+            DASHBOARD => self.star_dashboard(id, false, cx),
+            SPACE => self.star_space(id, cx),
+            _ => self.star(id, cx),
         }
     }
 
@@ -2372,7 +2566,7 @@ impl Shell {
             .hint(if_long(&name))
             .dropdown_menu(move |menu, _, _| {
                 let (this, that) = (shell.clone(), shell.clone());
-                let (settings, shell) = (shell.clone(), shell.clone());
+                let (settings, arrange, shell) = (shell.clone(), shell.clone(), shell.clone());
                 let sync_now = PopupMenuItem::new("Sync now").disabled(!can_sync);
                 menu.item(sync_now.on_click(move |_, _, cx| {
                     let _ = this.update(cx, |this, cx| this.sync_now(cx));
@@ -2380,6 +2574,11 @@ impl Shell {
                 .item(
                     PopupMenuItem::new("Personal settings").on_click(move |_, window, cx| {
                         let _ = settings.update(cx, |this, cx| this.open_settings(window, cx));
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new("Customize sidebar").on_click(move |_, window, cx| {
+                        let _ = arrange.update(cx, |this, cx| this.customize_sidebar(window, cx));
                     }),
                 )
                 .item(
@@ -2439,15 +2638,13 @@ impl Shell {
                         cx.listener(|this, _: &OpenRow, window, cx| this.open_row(window, cx)),
                     )
                     .on_action(cx.listener(|this, _: &StarBoard, _, cx| {
-                        let star =
-                            |this: &mut Self, (section, id): (&str, &str), cx: &mut Context<_>| {
-                                match section {
-                                    FILTER => this.star_filter(id, cx),
-                                    _ => this.star(id, cx),
-                                }
-                            };
-                        this.with_cursor(star, cx)
+                        this.with_cursor(
+                            |this, (section, id), cx| this.star_row(section, id, cx),
+                            cx,
+                        )
                     }))
+                    .on_action(cx.listener(|this, _: &FoldRow, _, cx| this.fold_row(true, cx)))
+                    .on_action(cx.listener(|this, _: &UnfoldRow, _, cx| this.fold_row(false, cx)))
                     .flex_1()
                     .min_h_0()
                     .child(list.size_full().track_scroll(&self.scroll))
@@ -2621,6 +2818,21 @@ impl Shell {
             })
             .when_some(self.pending_button(cx), |bar, pending| bar.right(pending))
             .when_some(limited, |bar, limited| bar.right(div().child(limited)))
+    }
+}
+
+/// Puts what was open last in front, and says how many those are.
+fn recent_first(all: &mut [Reference], last: &[&str]) -> usize {
+    let place = |it: &Reference| last.iter().position(|id| *id == it.id);
+    all.sort_by_key(|it| place(it).unwrap_or(usize::MAX));
+    all.iter().filter(|it| place(it).is_some()).count()
+}
+
+/// Without boards, the section has no heading either.
+fn add_boards(rows: &mut Vec<Row>, title: &'static str, section: &'static str, all: Vec<usize>) {
+    if !all.is_empty() {
+        rows.push(Row::Section(title));
+        rows.extend(all.into_iter().map(|index| Row::Board { section, index }));
     }
 }
 
@@ -2920,6 +3132,12 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &NextPage, _, cx| this.turn_page(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousPage, _, cx| this.turn_page(false, cx)))
+            .on_action(cx.listener(|this, GoToTab(name), window, cx| {
+                let mut tabs = this.screens.shown.iter();
+                if let Some((_, screen)) = tabs.find(|(it, _)| it == name) {
+                    this.go(screen.clone(), window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.back(window, cx)))
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.forward(window, cx)))
             .on_mouse_down(
@@ -2965,12 +3183,13 @@ mod tests {
         let shell = app.shell();
         app.cx.read(|cx| {
             let rows = shell.read(cx).rows().iter();
-            let rows = rows.filter(|row| !matches!(row, Row::Entry(_) | Row::Filter(_)));
-            let rows = rows.map(|row| match row {
-                Row::Entry(_) | Row::Filter(_) => unreachable!(),
-                Row::Section(name) => name.to_uppercase(),
-                Row::Space { name, .. } => name.to_string(),
-                Row::Board { index, .. } => format!("  {}", shell.read(cx).boards[*index].name),
+            let rows = rows.filter_map(|row| match row {
+                Row::Entry(_) | Row::Filter(_) | Row::Dashboard(_) | Row::Gap => None,
+                Row::Section(name) => Some(name.to_uppercase()),
+                Row::Space { name, .. } => Some(name.to_string()),
+                Row::Board { index, .. } => {
+                    Some(format!("  {}", shell.read(cx).boards[*index].name))
+                }
             });
             rows.collect()
         })
@@ -3273,7 +3492,10 @@ mod tests {
         press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Plans", false));
         press(&mut app, "down");
+        assert_eq!(cursor(&mut app), row("Alpha", false));
+        press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Alpha board", false));
+        press(&mut app, "down");
         press(&mut app, "down");
         press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Beta board", false));
@@ -3282,11 +3504,9 @@ mod tests {
         press(&mut app, "down");
         assert_eq!(cursor(&mut app), row("Zoo 98", false));
         press(&mut app, "home");
-        press(&mut app, "down");
-        press(&mut app, "down");
-        press(&mut app, "down");
-        press(&mut app, "down");
-        press(&mut app, "down");
+        for _ in 0..6 {
+            press(&mut app, "down");
+        }
         assert_eq!(cursor(&mut app), row("Alpha board", false));
 
         // It opens and stars where it is, and rows that come in above it don't move it.

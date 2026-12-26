@@ -13,6 +13,7 @@ use jirst_core::{
 
 use super::*;
 use crate::{
+    board::tests::click_in_menu,
     create::tests::dialog,
     edit::tests::edits,
     ui::{EPIC_COLOURS, epic_colour},
@@ -576,7 +577,7 @@ fn create_epic(cx: &mut TestAppContext) {
     show(&mut app, SidePanel::Epics);
     // With several spaces it asks which.
     app.click("create-group");
-    click_label(&mut app, "Alpha");
+    click_in_menu(&mut app, "Alpha");
     // Only spaces are no name.
     type_text(&mut app, "  ");
     press(&mut app, "enter");
@@ -646,7 +647,7 @@ fn version_panel(cx: &mut TestAppContext) {
     assert!(versions(&mut app).is_empty());
 
     app.click("create-group");
-    click_label(&mut app, "Alpha");
+    click_in_menu(&mut app, "Alpha");
     type_text(&mut app, "4.0");
     app.click("send");
     let sent = fake.changes.lock().unwrap().pop();

@@ -250,6 +250,7 @@ const IN_ORDER: &str = "position, id";
 pub(crate) const TIME_ZONE: &str = "me.time_zone";
 /// The first day of the week on this site, such as `Mon`.
 pub(crate) const WEEK_START: &str = "me.week_start";
+const STARRED_SPACES: &str = "app.starred_spaces";
 /// The fields and functions of JQL, as JSON.
 pub(crate) const JQL_WORDS: &str = "jql.words";
 /// The account that is signed in.
@@ -1207,6 +1208,27 @@ impl Store {
         title: Option<&str>,
     ) -> Result<(), StoreError> {
         self.set_setting(&format!("{PAGE}{page}"), title.unwrap_or_default())
+    }
+
+    /// The ids of the starred spaces. Those of Jira until someone stars one here, because Jira
+    /// says which ones have a star but has no public API to change that.
+    pub fn starred_spaces(&self) -> Result<Vec<String>, StoreError> {
+        let own = self.setting(STARRED_SPACES)?;
+        if let Some(own) = own.and_then(|json| serde_json::from_str(&json).ok()) {
+            return Ok(own);
+        }
+        let all = self.references(RefKind::Space)?.into_iter();
+        let starred = all.filter(|it| it.json["favourite"] == true);
+        Ok(starred.map(|it| it.id).collect())
+    }
+
+    pub fn star_space(&mut self, id: &str, on: bool) -> Result<(), StoreError> {
+        let mut all = self.starred_spaces()?;
+        all.retain(|it| it != id);
+        if on {
+            all.push(id.into());
+        }
+        self.set_setting(STARRED_SPACES, &serde_json::json!(all).to_string())
     }
 
     /// The first day of the week on this site, once sync knows it.
@@ -2357,6 +2379,24 @@ mod tests {
         assert_eq!(ids(store.references(kind).unwrap()), ["2", "4"]);
         assert!(store.replace_in_space(kind, "1", &[]).unwrap());
         assert_eq!(ids(store.references(kind).unwrap()), ["4"]);
+    }
+
+    #[test]
+    fn stars_of_spaces() {
+        let (_dir, _path, _key, mut store) = new_store();
+        let space = |id: &str, favourite: bool| Reference {
+            kind: RefKind::Space,
+            id: id.into(),
+            name: id.into(),
+            json: serde_json::json!({"favourite": favourite}),
+        };
+        let all = [space("1", true), space("2", false)];
+        store.replace_references(RefKind::Space, &all).unwrap();
+        // Those of Jira, until someone changes one here.
+        assert_eq!(store.starred_spaces().unwrap(), ["1"]);
+        store.star_space("2", true).unwrap();
+        store.star_space("1", false).unwrap();
+        assert_eq!(store.starred_spaces().unwrap(), ["2"]);
     }
 
     #[test]

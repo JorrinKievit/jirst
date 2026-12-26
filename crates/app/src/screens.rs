@@ -17,7 +17,9 @@ use gpui_kit::{
     base::{self, TestSupportExt},
     component::{
         ActiveTheme, ElementExt,
+        kbd::Kbd,
         scroll::{Scrollbar, ScrollbarMode},
+        tooltip::Tooltip,
     },
     div,
     prelude::*,
@@ -42,7 +44,7 @@ use crate::{
     releases::{self, Releases, page::Page},
     reports::{self, Report, Subject},
     shell::Shell,
-    shortcuts,
+    shortcuts::{self, GoToTab},
     space::{self, list::List},
     theme::{ActiveRoles, ring},
     ui::time_until_drawn,
@@ -843,7 +845,7 @@ impl Shell {
         if self.screens.shown.is_empty() {
             return None;
         }
-        let names = self.screens.shown.iter().map(|(name, _)| *name);
+        let names = self.screens.shown.iter().map(|(name, _)| (*name, None));
         let shell = cx.weak_entity();
         let open = move |at: usize, window: &mut Window, cx: &mut App| {
             let _ = shell.update(cx, |shell, cx| {
@@ -853,15 +855,14 @@ impl Shell {
             });
         };
         let on = self.screens.on();
-        Some(tab_row(
-            "Screens",
-            names,
+        let (scroll, has_keys) = (&self.screens.scroll, self.has_shortcuts);
+        let row = Tabs {
             on,
-            open,
-            &self.screens.scroll,
-            cx.roles().page,
-            cx,
-        ))
+            scroll,
+            has_keys,
+            surface: cx.roles().page,
+        };
+        Some(row.draw("Screens", names, open, cx))
     }
 }
 
@@ -890,92 +891,132 @@ pub fn counted_tabs(
     surface: Hsla,
     cx: &App,
 ) -> AnyElement {
-    let roles = cx.roles();
-    let names: Vec<_> = names.collect();
-    let count = names.len();
-    let tabs = names.into_iter().enumerate().map(|(at, (name, count_on))| {
-        let text = match count_on {
-            Some(count) => format!("{name} {}", crate::shell::thousands(count as u64)).into(),
-            None => SharedString::from(name),
-        };
-        let (is_on, open) = (on == Some(at), open.clone());
+    let row = Tabs {
+        on,
+        scroll,
+        has_keys: false,
+        surface,
+    };
+    row.draw(label, names, open, cx)
+}
+
+struct Tabs<'a> {
+    on: Option<usize>,
+    scroll: &'a ScrollHandle,
+    /// Whether a tooltip says the key of each tab.
+    has_keys: bool,
+    surface: Hsla,
+}
+
+impl Tabs<'_> {
+    fn draw(
+        self,
+        label: &'static str,
+        names: impl Iterator<Item = (&'static str, Option<usize>)>,
+        open: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        let Tabs {
+            on,
+            scroll,
+            has_keys,
+            surface,
+        } = self;
+        let roles = cx.roles();
+        let names: Vec<_> = names.collect();
+        let count = names.len();
+        let tabs = names.into_iter().enumerate().map(|(at, (name, count_on))| {
+            let text = match count_on {
+                Some(count) => format!("{name} {}", crate::shell::thousands(count as u64)).into(),
+                None => SharedString::from(name),
+            };
+            let (is_on, open) = (on == Some(at), open.clone());
+            let scroll = scroll.clone();
+            let line = div().absolute().left_2().right_2().bottom_0().h(px(2.));
+            let keys = shortcuts::keys_of(&GoToTab(name), has_keys);
+            base::Tab::new(SharedString::from(format!("tab-{}", name.to_lowercase())))
+                // Their keys don't follow the order of the tabs, so nobody can guess them.
+                .when_some(keys, |tab, keys| {
+                    tab.tooltip(move |window, cx| {
+                        let keys = Kbd::label(shortcuts::spoken(keys));
+                        Tooltip::new(name).key_binding(Some(keys)).build(window, cx)
+                    })
+                })
+                .accessibility_label(text.clone())
+                .selected(is_on)
+                .set_position(at + 1, count)
+                .on_click(move |_, window, cx| open(at, window, cx))
+                // An arrow key brought the keyboard here, and this tab can be out of view.
+                .on_key_up(move |_, window, _| {
+                    scroll.scroll_to_item(at);
+                    window.refresh();
+                })
+                .relative()
+                .flex_shrink_0()
+                .h_8()
+                .px_2()
+                .rounded(cx.theme().radius)
+                .text_color(if is_on {
+                    roles.accent_text
+                } else {
+                    roles.text_muted
+                })
+                .when(!is_on, |tab| {
+                    tab.hover(|tab| tab.bg(roles.hover).text_color(roles.text))
+                        .active(|tab| tab.bg(roles.pressed))
+                })
+                // The shadow fills what is see-through, so it needs a background.
+                .focus_visible(|tab| tab.bg(surface).shadow(vec![ring(roles.accent_text, 2.)]))
+                .child(text)
+                .when(is_on, |tab| tab.child(line.bg(roles.accent_text)))
+        });
+        let row = base::Tabs::new("tabs")
+            .aria_label(label)
+            .flex()
+            .gap_1()
+            // Room for the ring, which would be cut off.
+            .p_0p5()
+            // Room for the scrollbar, below the line of the open tab.
+            .pb(px(10.))
+            .overflow_x_scroll()
+            .track_scroll(scroll)
+            .children(tabs);
+        // Without it, nothing says that there are more tabs.
+        // It stays in the room below the tabs, or it would take the clicks on their lower edge.
+        let scrollbar = Scrollbar::horizontal(scroll)
+            .mode(ScrollbarMode::Always)
+            .styles(|styles| {
+                styles
+                    .track(|track| track.width(px(8.)))
+                    .track_hover(|track| track.width(px(8.)))
+                    .track_active(|track| track.width(px(8.)))
+                    .thumb(|thumb| thumb.width(px(6.)).inset(px(1.)))
+                    .thumb_hover(|thumb| thumb.width(px(6.)).inset(px(1.)))
+                    .thumb_active(|thumb| thumb.width(px(6.)).inset(px(1.)))
+            });
         let scroll = scroll.clone();
-        let line = div().absolute().left_2().right_2().bottom_0().h(px(2.));
-        base::Tab::new(SharedString::from(format!("tab-{}", name.to_lowercase())))
-            .accessibility_label(text.clone())
-            .selected(is_on)
-            .set_position(at + 1, count)
-            .on_click(move |_, window, cx| open(at, window, cx))
-            // An arrow key brought the keyboard here, and this tab can be out of view.
-            .on_key_up(move |_, window, _| {
-                scroll.scroll_to_item(at);
-                window.refresh();
+        div()
+            .id("tab-row")
+            // The open tab can be out of view when it opens or when the window gets smaller.
+            .on_prepaint(move |bounds, window, cx| {
+                let now = (on, bounds.size.width);
+                let seen = window.use_keyed_state("open-tab", cx, |_, _| (None, px(0.)));
+                if let Some(at) = on
+                    && seen.update(cx, |seen, _| std::mem::replace(seen, now) != now)
+                {
+                    scroll.scroll_to_item(at);
+                    window.on_next_frame(|window, _| window.refresh());
+                }
             })
             .relative()
             .flex_shrink_0()
-            .h_8()
-            .px_2()
-            .rounded(cx.theme().radius)
-            .text_color(if is_on {
-                roles.accent_text
-            } else {
-                roles.text_muted
-            })
-            .when(!is_on, |tab| {
-                tab.hover(|tab| tab.bg(roles.hover).text_color(roles.text))
-                    .active(|tab| tab.bg(roles.pressed))
-            })
-            // The shadow fills what is see-through, so it needs a background.
-            .focus_visible(|tab| tab.bg(surface).shadow(vec![ring(roles.accent_text, 2.)]))
-            .child(text)
-            .when(is_on, |tab| tab.child(line.bg(roles.accent_text)))
-    });
-    let row = base::Tabs::new("tabs")
-        .aria_label(label)
-        .flex()
-        .gap_1()
-        // Room for the ring, which would be cut off.
-        .p_0p5()
-        // Room for the scrollbar, below the line of the open tab.
-        .pb(px(10.))
-        .overflow_x_scroll()
-        .track_scroll(scroll)
-        .children(tabs);
-    // Without it, nothing says that there are more tabs.
-    // It stays in the room below the tabs, or it would take the clicks on their lower edge.
-    let scrollbar = Scrollbar::horizontal(scroll)
-        .mode(ScrollbarMode::Always)
-        .styles(|styles| {
-            styles
-                .track(|track| track.width(px(8.)))
-                .track_hover(|track| track.width(px(8.)))
-                .track_active(|track| track.width(px(8.)))
-                .thumb(|thumb| thumb.width(px(6.)).inset(px(1.)))
-                .thumb_hover(|thumb| thumb.width(px(6.)).inset(px(1.)))
-                .thumb_active(|thumb| thumb.width(px(6.)).inset(px(1.)))
-        });
-    let scroll = scroll.clone();
-    div()
-        .id("tab-row")
-        // The open tab can be out of view when it opens or when the window gets smaller.
-        .on_prepaint(move |bounds, window, cx| {
-            let now = (on, bounds.size.width);
-            let seen = window.use_keyed_state("open-tab", cx, |_, _| (None, px(0.)));
-            if let Some(at) = on
-                && seen.update(cx, |seen, _| std::mem::replace(seen, now) != now)
-            {
-                scroll.scroll_to_item(at);
-                window.on_next_frame(|window, _| window.refresh());
-            }
-        })
-        .relative()
-        .flex_shrink_0()
-        // The names line up with the filters below.
-        .px_1p5()
-        .text_sm()
-        .key_context(shortcuts::TABS)
-        .child(row)
-        .child(div().absolute().inset_0().child(scrollbar))
-        .test_support()
-        .into_any_element()
+            // The names line up with the filters below.
+            .px_1p5()
+            .text_sm()
+            .key_context(shortcuts::TABS)
+            .child(row)
+            .child(div().absolute().inset_0().child(scrollbar))
+            .test_support()
+            .into_any_element()
+    }
 }

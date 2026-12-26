@@ -106,6 +106,7 @@ enum Act {
     Shortcuts,
     Settings,
     Sidebar,
+    ArrangeSidebar,
     StandUp,
     Insights,
     FullScreen,
@@ -118,13 +119,14 @@ enum Act {
 }
 
 impl Act {
-    const ALL: [Act; 15] = [
+    const ALL: [Act; 16] = [
         Act::Create,
         Act::Star,
         Act::Sync,
         Act::Shortcuts,
         Act::Settings,
         Act::Sidebar,
+        Act::ArrangeSidebar,
         Act::StandUp,
         Act::Insights,
         Act::FullScreen,
@@ -144,6 +146,7 @@ impl Act {
             Act::Shortcuts => IconName::Info,
             Act::Settings => IconName::Settings,
             Act::Sidebar => IconName::PanelLeft,
+            Act::ArrangeSidebar => IconName::SlidersHorizontal,
             Act::StandUp => IconName::Play,
             Act::Insights => IconName::Lightbulb,
             Act::FullScreen => IconName::Maximize2,
@@ -434,17 +437,21 @@ impl Palette {
             Page::Everything => {
                 let mut groups = Vec::new();
                 for kind in Kind::ALL {
-                    let is_left_out = match kind {
-                        Kind::Actions => without_actions,
-                        Kind::Spaces | Kind::Filters => text.is_empty(),
-                        _ => false,
-                    };
-                    if is_left_out {
+                    if kind == Kind::Actions && without_actions {
                         continue;
                     }
-                    let mut lines = self.lines(kind, text, FEW + 1, cx);
-                    if lines.len() > FEW {
-                        lines.truncate(FEW);
+                    // Without a text, only those that someone was at.
+                    let few = match kind {
+                        Kind::Spaces if text.is_empty() => self.places.recent_spaces.min(FEW),
+                        Kind::Filters if text.is_empty() => self.places.recent_filters.min(FEW),
+                        _ => FEW,
+                    };
+                    if few == 0 {
+                        continue;
+                    }
+                    let mut lines = self.lines(kind, text, few + 1, cx);
+                    if lines.len() > few {
+                        lines.truncate(few);
                         let label = format!("Show all {}", kind.name().to_lowercase());
                         let icon = Some(IconName::Ellipsis);
                         let mut line = plain(Row::All(kind), label, icon, i64::MAX);
@@ -453,6 +460,8 @@ impl Palette {
                     }
                     let title = match kind {
                         Kind::Items if text.is_empty() => "Recently viewed",
+                        Kind::Spaces if text.is_empty() => "Recent spaces",
+                        Kind::Filters if text.is_empty() => "Recent filters",
                         kind => kind.name(),
                     };
                     groups.push(Group {
@@ -711,7 +720,11 @@ impl Palette {
                 Act::DeleteBoard => self.places.can_delete_board,
                 Act::Wallboard => self.places.dashboard.is_some(),
                 Act::SlideShow => self.places.has_dashboards,
-                Act::Create | Act::Shortcuts | Act::Settings | Act::Sidebar => true,
+                Act::Create
+                | Act::Shortcuts
+                | Act::Settings
+                | Act::Sidebar
+                | Act::ArrangeSidebar => true,
                 Act::StandUp => self.places.has_standup.is_some(),
                 Act::Insights => self.places.has_insights.is_some(),
                 Act::FullScreen => self.places.is_full.is_some(),
@@ -731,6 +744,7 @@ impl Palette {
                 Act::Shortcuts => "Keyboard shortcuts",
                 Act::Settings => "Personal settings",
                 Act::Sidebar => "Show or hide the sidebar",
+                Act::ArrangeSidebar => "Customize sidebar",
                 Act::StandUp => standup_label(self.places.has_standup == Some(true)),
                 Act::Insights if self.places.has_insights == Some(true) => "Hide insights",
                 Act::Insights => "Show insights",
@@ -753,7 +767,12 @@ impl Palette {
         for (label, screen) in &self.places.screens {
             if let Some(fit) = fit_any(text, &[label]) {
                 let icon = Some(IconName::ArrowRight);
-                lines.push(plain(Row::Go(screen.clone()), label.clone(), icon, fit));
+                let mut line = plain(Row::Go(screen.clone()), label.clone(), icon, fit);
+                // Someone can give a plan the name of a tab.
+                if !matches!(screen, Screen::Plan { .. }) {
+                    line.has_keys(shortcuts::keys_named(label, has_shortcuts));
+                }
+                lines.push(line);
             }
         }
         sorted(lines, max)
@@ -1199,6 +1218,7 @@ impl Palette {
             Act::Shortcuts => shell.show_shortcuts(window, cx),
             Act::Settings => shell.open_settings(window, cx),
             Act::Sidebar => shell.toggle_sidebar(window, cx),
+            Act::ArrangeSidebar => shell.customize_sidebar(window, cx),
             Act::StandUp => {
                 let area = shell.board_area.clone();
                 area.update(cx, |area, cx| area.toggle_standup(window, cx));
@@ -1222,7 +1242,7 @@ impl Palette {
             Page::Space(_) => "Search boards".into(),
             Page::Sprints(None) => "Search sprints".into(),
             Page::Sprints(Some(_)) => "Search actions".into(),
-            _ => "Search work items, boards and actions".into(),
+            _ => "Search or go to…".into(),
         };
         let groups = self.groups.iter().enumerate().map(|(section, group)| {
             let lines = group.lines.iter().cloned().enumerate();

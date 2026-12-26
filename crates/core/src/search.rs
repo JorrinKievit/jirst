@@ -146,7 +146,46 @@ fn is_number(text: &str) -> bool {
 /// More words than this don't make a search better, only slower.
 const MOST_WORDS: usize = 10;
 
-/// The work items with all these words, best first: found by key, then in the summary, the
+/// A word that someone looks for, or a phrase: words between quotes, which have to be next to
+/// each other and whole.
+struct Term {
+    /// With one space between the words of a phrase.
+    text: String,
+    is_phrase: bool,
+}
+
+/// What someone looks for: the text without its quotes, and what is in it. A quote that isn't
+/// closed counts as nothing, because someone can still be typing.
+fn terms(typed: &str) -> (String, Vec<Term>) {
+    let typed = fold(typed.trim());
+    let parts: Vec<&str> = typed.split(['"', '“', '”', '„']).collect();
+    let last = parts.len() - 1;
+    let mut all = Vec::new();
+    for (at, part) in parts.iter().enumerate() {
+        let words = words_of(part);
+        if at % 2 == 1 && at < last {
+            let text = words.collect::<Vec<_>>().join(" ");
+            all.extend((!text.is_empty()).then_some(Term {
+                text,
+                is_phrase: true,
+            }));
+        } else {
+            all.extend(words.map(|word| Term {
+                text: word.into(),
+                is_phrase: false,
+            }));
+        }
+    }
+    all.truncate(MOST_WORDS);
+    (parts.concat().trim().into(), all)
+}
+
+fn words_of(text: &str) -> impl Iterator<Item = &str> {
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    words.filter(|word| !word.is_empty())
+}
+
+/// The work items with all these words and phrases, best first: found by key, then in the summary, the
 /// description and the comments. A part of a word is enough for a key, and for every word when
 /// the summary has them all. Otherwise only the last word can be half typed. Reads the store, but
 /// only when `max` isn't reached without.
@@ -274,12 +313,7 @@ fn find_among(
     last: FoundIn,
     keep: impl Fn(&Facts) -> bool,
 ) -> Result<Vec<Hit>, StoreError> {
-    let typed = fold(words.trim());
-    let words = typed.split(|c: char| !c.is_alphanumeric());
-    let words: Vec<&str> = words
-        .filter(|word| !word.is_empty())
-        .take(MOST_WORDS)
-        .collect();
+    let (typed, words) = terms(words);
     if words.is_empty() {
         return Ok(Vec::new());
     }
@@ -296,7 +330,8 @@ fn find_among(
     }
     // Nearly every text has a word that starts with any given letter. In Japanese and Chinese,
     // one can be a whole word. Those take three bytes, as in some scripts where it can't.
-    let is_one_letter = words.len() == 1 && words[0].len() < 3 && words[0].chars().count() == 1;
+    let is_one_letter =
+        words.len() == 1 && words[0].text.len() < 3 && words[0].text.chars().count() == 1;
     if found.len() < max && !is_one_letter {
         let mut known: HashSet<u64> = found.iter().map(|(.., facts)| facts.id).collect();
         let all = [
@@ -348,20 +383,33 @@ fn fit_key(typed: &str, key: &str) -> Option<i64> {
     fits.then_some(if key.len() == typed.len() { 0 } else { 1 })
 }
 
-fn fit_summary(typed: &str, words: &[&str], summary: &str) -> Option<i64> {
+fn fit_summary(typed: &str, words: &[Term], summary: &str) -> Option<i64> {
     let starts_word = |text: &str| {
         summary.match_indices(text).any(|(at, _)| {
             let before = summary[..at].chars().next_back();
             before.is_none_or(|c| !c.is_alphanumeric())
         })
     };
-    if !words.iter().all(|word| summary.contains(word)) {
+    // Only when there is one, because this runs for every work item.
+    let has_phrase = words.iter().any(|it| it.is_phrase);
+    let spaced = has_phrase.then(|| {
+        let words: Vec<&str> = words_of(summary).collect();
+        format!(" {} ", words.join(" "))
+    });
+    let has = |word: &Term| match &spaced {
+        Some(spaced) if word.is_phrase => spaced.contains(&format!(" {} ", word.text)),
+        _ => summary.contains(&word.text),
+    };
+    if !words.iter().all(has) {
         None
     } else if summary.starts_with(typed) {
         Some(0)
     } else if starts_word(typed) {
         Some(1)
-    } else if words.iter().all(|word| starts_word(word)) {
+    } else if words
+        .iter()
+        .all(|word| word.is_phrase || starts_word(&word.text))
+    {
         Some(2)
     } else {
         Some(3)
@@ -371,29 +419,37 @@ fn fit_summary(typed: &str, words: &[&str], summary: &str) -> Option<i64> {
 /// How well a name fits what someone typed, such as the name of a board. Lower is better: it
 /// starts with it, a word does, every word does, or it is somewhere in the name.
 pub fn fit(typed: &str, name: &str) -> Option<i64> {
-    let typed = fold(typed.trim());
-    let words = typed.split(|c: char| !c.is_alphanumeric());
-    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    let (typed, words) = terms(typed);
     (!words.is_empty()).then(|| fit_summary(&typed, &words, &fold(name)))?
 }
 
-/// The piece of a text around the first word that someone typed: what is before it, the word
-/// itself and what comes after it. `None` when the text doesn't have it.
+/// The piece of a text around the first word or phrase that someone typed: what is before it, the
+/// word itself and what comes after it. `None` when the text doesn't have it.
 pub fn around(typed: &str, text: &str) -> Option<[String; 3]> {
     const BEFORE: usize = 5;
     const AFTER: usize = 20;
     /// Something long before the word would push it out of view.
     const MOST_BEFORE: usize = 40;
-    let typed = fold(typed.trim());
-    let typed = typed.split(|c: char| !c.is_alphanumeric());
-    let typed: Vec<&str> = typed.filter(|word| !word.is_empty()).collect();
+    let (_, typed) = terms(typed);
     let words: Vec<&str> = text.split_whitespace().collect();
-    let has = |word: &&str| {
+    // Where each part is, because "log-in" is one word here and two in a phrase.
+    let mut parts: Vec<(usize, String)> = Vec::new();
+    for (at, word) in words.iter().enumerate() {
         let word = fold(word);
-        let mut parts = word.split(|c: char| !c.is_alphanumeric());
-        parts.any(|part| typed.iter().any(|typed| part.starts_with(typed)))
+        parts.extend(words_of(&word).map(|part| (at, part.to_string())));
+    }
+    // The word that it starts in, and the one that it ends in.
+    let find = |term: &Term| {
+        if !term.is_phrase {
+            let (at, _) = parts.iter().find(|(_, it)| it.starts_with(&term.text))?;
+            return Some((*at, *at));
+        }
+        let phrase: Vec<&str> = term.text.split(' ').collect();
+        let mut places = parts.windows(phrase.len());
+        let place = places.find(|it| it.iter().map(|(_, it)| it).eq(phrase.iter()))?;
+        Some((place[0].0, place[place.len() - 1].0))
     };
-    let at = words.iter().position(has)?;
+    let (at, last) = typed.iter().filter_map(find).min()?;
     let mut room = MOST_BEFORE;
     let near = words[..at].iter().rev().take(BEFORE).take_while(|word| {
         let length = word.chars().count() + 1;
@@ -406,8 +462,9 @@ pub fn around(typed: &str, text: &str) -> Option<[String; 3]> {
     if start > 0 {
         before.insert(0, '…');
     }
-    let end = words.len().min(at + 1 + AFTER);
-    Some([before, words[at].into(), words[at + 1..end].join(" ")])
+    let end = words.len().min(last + 1 + AFTER);
+    let found = words[at..=last].join(" ");
+    Some([before, found, words[last + 1..end].join(" ")])
 }
 
 /// Makes texts equal that differ only in capitals, accents or how a letter is stored. Changing
@@ -455,17 +512,21 @@ pub(crate) fn fold(text: &str) -> String {
 }
 
 impl Store {
-    /// The work items that have all these words in these columns, and how well each fits. Without
+    /// The work items that have all these words and phrases in these columns, and how well each fits. Without
     /// the `known` ones, because working out how well a text fits takes most of the time.
     fn with_words(
         &self,
-        words: &[&str],
+        words: &[Term],
         columns: &str,
         known: &HashSet<u64>,
     ) -> Result<Vec<(u64, i64)>, StoreError> {
-        // Quoted, so nothing in it is an operator. They hold only letters and digits.
-        let words: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
-        let query = format!("{columns}({} *)", words.join(" "));
+        // Quoted, so nothing in it is an operator and a phrase stays together. They hold only
+        // letters, digits and spaces.
+        let quoted = words.iter().map(|it| format!("\"{}\"", it.text));
+        let quoted: Vec<String> = quoted.collect();
+        let is_half_typed = words.last().is_some_and(|it| !it.is_phrase);
+        let start = if is_half_typed { " *" } else { "" };
+        let query = format!("{columns}({}{start})", quoted.join(" "));
         let sql = "SELECT rowid, rank FROM words WHERE words MATCH ?1
                        AND rowid NOT IN (SELECT value FROM json_each(?2))";
         let known: Vec<String> = known.iter().map(|id| (*id as i64).to_string()).collect();
@@ -553,9 +614,15 @@ mod tests {
         assert_eq!(around("one", text).unwrap()[..2], ["", "one"]);
         let long = format!("See {} the invoice", "x".repeat(60));
         assert_eq!(around("inv", &long).unwrap()[0], "…the");
-        for typed in ["", "voice", "\""] {
+        for typed in ["", "voice", "\"", "\"late invoice\"", "\"invo\""] {
             assert!(around(typed, text).is_none(), "{typed}");
         }
+        let piece = around("\"the invoice is\"", text).unwrap();
+        assert_eq!(piece[1..], ["The (Invoice) is", "late"]);
+        assert_eq!(
+            around("\"in progress\"", "Now in-progress").unwrap()[1],
+            "in-progress"
+        );
     }
 
     /// Later ids changed later.
@@ -760,6 +827,19 @@ mod tests {
             // Every key starts with this, and one comment has "about".
             ("ab", vec![(6, Comments)]),
             ("customer nothing", vec![]),
+            // A phrase is whole words in their order.
+            ("\"pay an invoice\"", vec![(12, Summary)]),
+            ("“PAY an” cust", vec![(12, Summary)]),
+            ("\"an pay\"", vec![]),
+            ("\"invoi\"", vec![]),
+            ("\"cafe is\"", vec![(3, Summary)]),
+            ("\"printing labels\"", vec![(5, Description)]),
+            ("\"labels printing\"", vec![]),
+            ("\"ask zoe\" ship", vec![(6, Comments)]),
+            ("ship \"ask zoe\"", vec![]),
+            // Someone still types it, or means inches.
+            ("\"invoice cust", vec![(12, Summary)]),
+            ("\"\"", vec![]),
         ] {
             assert_eq!(hits(&store, words), expected, "{words}");
         }

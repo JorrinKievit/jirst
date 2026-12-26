@@ -10,6 +10,7 @@ use jirst_core::{
     store::{Store, StoreError},
 };
 
+use super::links;
 use crate::{
     board::{End, card::browse_url},
     edit::{
@@ -67,6 +68,7 @@ pub(crate) const TO_BOTTOM: &str = "Move to bottom";
 pub(crate) const LINK: &str = "Link work item";
 const LINK_PAGE: &str = "Link Confluence page";
 pub(crate) const PARENT: &str = "Change parent";
+const REMOVE_LINK: &str = "Remove link";
 const REMOVE_COVER: &str = "Remove cover";
 pub(crate) const CREATE_CHILD: &str = "Create child item";
 pub const LOG_TIME: &str = "Log time";
@@ -267,7 +269,15 @@ pub fn entries() -> Vec<Entry> {
             run: |shell, item, _, cx| shell.choose_files(item, cx),
             several: None,
         },
-        // Elsewhere the panel has it.
+        Entry {
+            name: REMOVE_LINK,
+            group: Group::Change,
+            icon: IconName::Unlink,
+            key: None,
+            shown: |item, may| may.link && !links::removable(item).is_empty(),
+            run: Shell::choose_unlink,
+            several: None,
+        },
         Entry {
             name: PARENT,
             group: Group::Change,
@@ -569,7 +579,7 @@ impl Shell {
                     && is_new(id)
                     && entry.name != crate::plan::REMOVE)
                 && match entry.name {
-                    PARENT => in_plan,
+                    PARENT => in_plan || self.can_have_parent(&item),
                     LINK_PAGE => has_pages,
                     TO_ME => !is_mine,
                     WATCH | STOP_WATCHING => has_watchers,
