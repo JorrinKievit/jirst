@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{
     App, Context, Entity, Focusable, IntoElement, Render, SharedString, Subscription, WeakEntity,
     Window,
+    base::actions::Cancel,
     component::{WindowExt, button::Button, v_flex},
     div,
     prelude::*,
@@ -151,7 +152,9 @@ impl Shell {
                             cx.notify();
                         }
                     }
-                    CommentEvent::Opened | CommentEvent::Saved | CommentEvent::Left => {}
+                    // The dialog asks first when something is filled in.
+                    CommentEvent::Left => window.dispatch_action(Box::new(Cancel), cx),
+                    CommentEvent::Opened | CommentEvent::Saved => {}
                 },
             );
             NoteDialog {

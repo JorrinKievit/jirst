@@ -1,14 +1,15 @@
 //! Components that several screens share. `jirst gallery` shows them all.
 
 use gpui_kit::{
-    AnyElement, App, Bounds, Div, ElementId, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit,
-    Pixels, RenderOnce, Role, ScrollHandle, SharedString, Stateful, Window,
+    AnyElement, App, Bounds, Div, ElementId, Entity, FontWeight, Hsla, ImageSource, IntoElement,
+    ObjectFit, Pixels, RenderOnce, Role, ScrollHandle, SharedString, Stateful, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
         ActiveTheme, ElementExt, Icon, Selectable, Sizable,
         avatar::Avatar,
         button::{Button, ButtonVariants},
+        calendar::{Calendar, CalendarState},
         h_flex,
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
@@ -20,6 +21,7 @@ use gpui_kit::{
     px, relative, rems,
 };
 
+use jiff::civil::Weekday;
 use jirst_core::board::CardColour;
 
 use crate::{
@@ -578,6 +580,59 @@ pub struct Note {
     /// Whether something is wrong, and not only different.
     pub is_problem: bool,
     pub button: Option<Button>,
+}
+
+/// At the left of the row that Enter chooses, in a line that is `relative`. The fill of such a row
+/// alone is too faint in dark.
+pub fn enter_bar(cx: &App) -> gpui_kit::Div {
+    let bar = div().absolute().left(px(-6.)).top_1().bottom_1().w(px(2.));
+    bar.rounded_full().bg(cx.roles().accent_text)
+}
+
+/// The calendar of GPUI Kit, to choose a day in.
+pub fn month(state: &Entity<CalendarState>, first: Weekday, cx: &App) -> gpui_kit::Div {
+    const NAMES: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+    let start = first.to_sunday_zero_offset() as usize;
+    let names = (0..7).map(|at| {
+        let name = NAMES[(start + at) % 7];
+        div()
+            .size_8()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(name)
+    });
+    // It draws them as something that is off, which is too faint to read. So over those.
+    let names = h_flex()
+        .absolute()
+        .top(px(46.))
+        .left_3()
+        .right_3()
+        .justify_around()
+        .bg(cx.roles().menu)
+        .text_xs()
+        .text_color(cx.roles().text_muted)
+        .children(names);
+    let is_days = state.read(cx).view().is_day();
+    let calendar = Calendar::new(state).first_day_of_week(first).border_0();
+    div()
+        .relative()
+        .child(calendar)
+        .children(is_days.then_some(names))
+}
+
+/// With `JIRST_TIMING=1`, prints how long after this moment the next frame is on the screen.
+pub fn time_drawn(what: &'static str, window: &Window) {
+    if std::env::var_os("JIRST_TIMING").is_none() {
+        return;
+    }
+    let start = std::time::Instant::now();
+    window.on_next_frame(move |window, _| {
+        window.on_next_frame(move |_, _| {
+            println!("{what} drawn after {} ms", start.elapsed().as_millis());
+        });
+        window.refresh();
+    });
 }
 
 /// Scrolls as little as it takes to show all of something. For while it is laid out.

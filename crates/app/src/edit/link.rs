@@ -502,13 +502,12 @@ impl Shell {
             status: first,
             chosen: status.is_some(),
         };
-        let last = kind.id.to_string();
         let id = new_id();
         if let Err(reason) = self.add_new(id, new, then, cx) {
             self.say(format!("Jirst couldn't save this: {reason}"), cx);
             return None;
         }
-        self.set(&last_type(&space), &last, cx);
+        self.used_type(&space, kind, cx);
         Some(Some(id))
     }
 

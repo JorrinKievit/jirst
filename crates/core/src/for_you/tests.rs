@@ -7,6 +7,7 @@ use crate::{
     edits::Change,
     log::{Entry, Logged},
     model::{RefKind, Reference},
+    search,
     store::DbKey,
 };
 
@@ -119,6 +120,25 @@ fn answered_by_a_comment() {
     store.discard_edit(id).unwrap();
     assert_eq!(waiting(&store), [on(7, "2")]);
     store.remove_work_items(&[7]).unwrap();
+    assert_eq!(waiting(&store), []);
+}
+
+#[test]
+fn waits_for_who_has_it() {
+    let (_dir, mut store) = new_store();
+    let asked = comment("1", "kim", at(2, 9), text("Invoice?"));
+    let items = [with_comments(7, "kim", &[asked])];
+    store.save_work_items(&items).unwrap();
+    assert_eq!(waiting(&store), []);
+    let assign = |from: &str, to: &str| Change::Assignee {
+        from: Person::of(&person(from)),
+        to: Person::of(&person(to)),
+    };
+    store.add_edit(7, assign("kim", ME), at(2, 12)).unwrap();
+    assert_eq!(waiting(&store), [on(7, "1")]);
+    let index = Index::load(&store).unwrap();
+    assert_eq!(search::find("invoice", &index, &store, 9).unwrap().len(), 1);
+    store.add_edit(7, assign(ME, "kim"), at(2, 13)).unwrap();
     assert_eq!(waiting(&store), []);
 }
 

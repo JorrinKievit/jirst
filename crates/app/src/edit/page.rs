@@ -20,7 +20,11 @@ use jirst_core::{
 };
 
 use super::{What, ask, assignee::REST, note, why};
-use crate::{shell::Shell, theme::ActiveRoles, ui::name};
+use crate::{
+    shell::Shell,
+    theme::ActiveRoles,
+    ui::{enter_bar, name},
+};
 
 type Choose = Rc<dyn Fn(Page, &mut Window, &mut App)>;
 
@@ -93,7 +97,9 @@ impl ListDelegate for Pages {
         let space = div().min_w_0().child(name("space", page.space.clone()));
         let line = v_flex()
             .w_full()
+            .relative()
             .min_w_0()
+            .children((self.selected == Some(at)).then(|| enter_bar(cx)))
             .text_sm()
             .child(div().min_w_0().child(name("title", page.title.clone())))
             .child(space.text_xs().text_color(cx.roles().text_muted));

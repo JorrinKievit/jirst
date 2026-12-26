@@ -33,7 +33,7 @@ use crate::{
     edit::{REST, ask, note, why},
     shell::{LocalCopy, Shell},
     theme::ActiveRoles,
-    ui::{WorkType, name},
+    ui::{WorkType, enter_bar, name},
 };
 
 /// How many it shows. Someone who doesn't find it in these types some more.
@@ -265,6 +265,9 @@ impl ListDelegate for ItemPicker {
             .child(found.key.clone());
         let line = h_flex()
             .w_full()
+            .relative()
+            .min_h_6()
+            .children((self.selected == Some(at)).then(|| enter_bar(cx)))
             .min_w_0()
             .gap_2()
             .text_sm()

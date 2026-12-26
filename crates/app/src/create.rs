@@ -453,6 +453,7 @@ impl Shell {
         if form.read(cx).is_open {
             return;
         }
+        crate::ui::time_drawn("create dialog", window);
         form.update(cx, |form, _| form.is_open = true);
         let view = form.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
@@ -611,6 +612,14 @@ impl Shell {
         let known = names.and_then(|it| it.work_type(&kind.id));
         let is_subtask = known.is_some_and(|it| it.is_subtask);
         json!({"id": &*kind.id, "name": &*kind.name, "subtask": is_subtask})
+    }
+
+    /// The next new one starts with this work type. Not after a sub-task, because most places
+    /// can't make one of those.
+    pub(crate) fn used_type(&mut self, space: &str, kind: &Named, cx: &mut Context<Self>) {
+        if self.work_type_json(kind, cx)["subtask"] == false {
+            self.set(&last_type(space), &kind.id, cx);
+        }
     }
 
     /// Where the fields of a work item are that isn't there yet. Both are ids.
@@ -1401,7 +1410,6 @@ impl CreateForm {
                 status,
                 chosen,
             };
-            let last = last_type(&draft.space);
             if let Some(id) = draft.item {
                 return shell.change_new(id, new, &draft.files, cx).map(|()| id);
             }
@@ -1417,7 +1425,7 @@ impl CreateForm {
             }
             let id = new_id();
             shell.add_new_to(draft.plan, id, new, then, cx)?;
-            shell.set(&last, &draft.work_type, cx);
+            shell.used_type(&draft.space, work_type, cx);
             Ok(id)
         })
     }

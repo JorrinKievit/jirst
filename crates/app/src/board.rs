@@ -453,6 +453,8 @@ pub struct BoardArea {
     opens_panel: FocusHandle,
     /// While "Filter" is open. Only one of the two panels is.
     filter_panel: Option<(Entity<FilterPanel>, Subscription)>,
+    /// How much of the bottom something else lies over. "Filter" and "View settings" keep that free.
+    pub(crate) covered: Pixels,
     opens_filters: FocusHandle,
     /// The filters on fields that the bar has no button of its own for.
     more_filters: Entity<FilterBar>,
@@ -613,6 +615,7 @@ impl BoardArea {
             panel: None,
             opens_panel: cx.focus_handle(),
             filter_panel: None,
+            covered: px(0.),
             opens_filters,
             more_filters,
             followed: None,
@@ -1167,6 +1170,8 @@ impl BoardArea {
         }
         self.changed.extend(keys);
         self.refresh(cx);
+        // Sync says at once that it sends the first one.
+        self.rest(cx);
     }
 
     /// Whether a work item is on the board, as a card or in one.
@@ -1352,6 +1357,11 @@ impl BoardArea {
             return;
         }
         self.refresh(cx);
+        self.rest(cx);
+    }
+
+    /// What comes from sync shows a moment later, so this is drawn first.
+    fn rest(&mut self, cx: &mut Context<Self>) {
         self.resting = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REST).await;
             let _ = this.update(cx, |this, cx| {
@@ -2193,6 +2203,14 @@ impl Render for BoardArea {
             .children(drag_layer)
             .children(ring)
             .children(check);
+        let filters = self.filter_panel.as_ref().map(|(panel, _)| panel.clone());
+        let (covered, roles) = (self.covered, cx.roles());
+        let beside = |panel: AnyElement| {
+            let room = div().h(covered).flex_shrink_0().bg(roles.raised);
+            let room = room.border_l_1().border_color(roles.line);
+            let panel = div().flex_1().min_h_0().child(panel);
+            v_flex().h_full().flex_shrink_0().child(panel).child(room)
+        };
         v_flex()
             .size_full()
             // Otherwise the header above it gives this room.
@@ -2210,8 +2228,8 @@ impl Render for BoardArea {
                         false => self.standup(cx),
                     })
                     .child(body)
-                    .children(self.view_settings(cx))
-                    .children(self.filter_panel.as_ref().map(|(panel, _)| panel.clone())),
+                    .children(self.view_settings(cx).map(beside))
+                    .children(filters.map(|panel| beside(panel.into_any_element()))),
             )
             .children(self.note_lines(cx))
     }

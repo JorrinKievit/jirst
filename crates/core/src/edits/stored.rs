@@ -18,7 +18,7 @@ use crate::{
     api::Moves,
     board::{Backlog, BoardSettings},
     duration::WorkTime,
-    for_you::save_worked,
+    for_you::{save_talk, save_worked},
     goals,
     model::WorkItem,
     search::save_words,
@@ -41,10 +41,14 @@ const TRANSITIONS_KEEP: TimeDelta = TimeDelta::hours(1);
 const MOVE_FAILED: &str = "The move didn't go through";
 pub(super) const CHANGE_FAILED: &str = "The change before this one didn't go through";
 
-/// The key and summary follow the work item for as long as it is here.
+/// The one that the work item has now. SQLite goes through everything in the work item for it, so
+/// this is only for what people see.
+const NEWEST_SUMMARY: &str =
+    "ifnull(iif(json_valid(fields), json_extract(fields, '$.summary'), NULL), summary)";
+/// The key follows the work item for as long as it is here.
 const SELECT: &str = "SELECT edit.id, item, ifnull(work_item.key, edit.key),
-        ifnull(iif(json_valid(fields), json_extract(fields, '$.summary'), NULL), summary), change, state, made, may_have_arrived,
-        tries, first_try, last_try, next_try, marker,
+        {summary}, change, state, made, may_have_arrived, tries,
+        first_try, last_try, next_try, marker,
         (SELECT json_group_array(waits_for) FROM edit_after WHERE edit_after.edit = edit.id), there
     FROM edit LEFT JOIN work_item ON work_item.id = item";
 
@@ -719,7 +723,7 @@ pub(crate) fn add_steps(
             items.push(step.item);
             only_moved.insert(step.item);
         }
-        if !step.change.is_move() {
+        if !step.change.keeps_words() {
             only_moved.remove(&step.item);
         }
         if step.change.is_rich() {
@@ -1691,8 +1695,8 @@ pub(super) fn refresh_facts(saving: &Transaction, item: u64) -> Result<(), Store
     refresh(saving, item, true)
 }
 
-/// The same after a move. The words that search finds stay as they are, and those take most of the
-/// time.
+/// The same after a change that [keeps the words](Change::keeps_words) that search finds. Those take
+/// most of the time.
 fn refresh_place(saving: &Transaction, item: u64) -> Result<(), StoreError> {
     refresh(saving, item, false)
 }
@@ -1712,7 +1716,13 @@ fn refresh(saving: &Transaction, item_id: u64, words: bool) -> Result<(), StoreE
     };
     match words {
         true => save_facts(saving, &item)?,
-        false => drop(write_facts(saving, &with_edits(saving, item)?)?),
+        false => {
+            let item = with_edits(saving, item)?;
+            // Who has it decides which comments wait for an answer.
+            if write_facts(saving, &item)? {
+                save_talk(saving, &item)?;
+            }
+        }
     }
     for subtask in subtasks {
         if let Some(subtask) = crate::store::work_item_in_jira(saving, subtask)? {
@@ -1732,8 +1742,9 @@ pub(crate) fn all_edits(db: &Connection) -> Result<Vec<Edit>, StoreError> {
     read_edits(db, "", [])
 }
 
+/// Their summary is the one from when they were made.
 pub(crate) fn edits_of(db: &Connection, item: u64) -> Result<Vec<Edit>, StoreError> {
-    read_edits(db, "WHERE item = ?1", [item as i64])
+    read_with(db, "summary", "WHERE item = ?1", [item as i64])
 }
 
 /// The edits of a work item, and the links to it that someone made or removed on another one.
@@ -1742,7 +1753,7 @@ fn edits_about(db: &Connection, item: u64) -> Result<Vec<Edit>, StoreError> {
     // Nearly always there are none, and this says so many times faster than reading them.
     let mut any = db.prepare_cached(&format!("SELECT 1 FROM edit {filter}"))?;
     match any.exists([item as i64])? {
-        true => read_edits(db, &filter, [item as i64]),
+        true => read_with(db, "summary", &filter, [item as i64]),
         false => Ok(Vec::new()),
     }
 }
@@ -1756,7 +1767,17 @@ pub(super) fn read_edits(
     filter: &str,
     values: impl rusqlite::Params,
 ) -> Result<Vec<Edit>, StoreError> {
-    let mut query = db.prepare_cached(&format!("{SELECT} {filter} ORDER BY edit.id"))?;
+    read_with(db, NEWEST_SUMMARY, filter, values)
+}
+
+fn read_with(
+    db: &Connection,
+    summary: &str,
+    filter: &str,
+    values: impl rusqlite::Params,
+) -> Result<Vec<Edit>, StoreError> {
+    let select = SELECT.replace("{summary}", summary);
+    let mut query = db.prepare_cached(&format!("{select} {filter} ORDER BY edit.id"))?;
     let rows = query.query_map(values, |row| Ok(read(row)))?;
     rows.map(|row| row?).collect()
 }

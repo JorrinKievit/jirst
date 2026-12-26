@@ -32,7 +32,7 @@ use super::{Command, RichText, Step, is_table, templates};
 use crate::{
     panel::rich_text::Open,
     theme::ActiveRoles,
-    ui::{LONG_NAME, person},
+    ui::{LONG_NAME, enter_bar, person},
 };
 
 /// How many emoji are offered at a time, and how many are remembered.
@@ -834,8 +834,10 @@ impl RichText {
                 .aria_label(label)
                 .aria_selected(is_chosen)
                 .when(is_chosen, |row| {
-                    row.bg(roles.selected).aria_active_descendant()
+                    let bar = enter_bar(cx).left(px(2.));
+                    row.bg(roles.selected).aria_active_descendant().child(bar)
                 })
+                .relative()
                 .min_h_8()
                 .px_2()
                 .gap_2()

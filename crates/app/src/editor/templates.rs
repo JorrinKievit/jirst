@@ -32,7 +32,7 @@ use crate::{
     panel::rich_text::{self, Around},
     shell::LocalCopy,
     theme::ActiveRoles,
-    ui::{name, wrong},
+    ui::{enter_bar, name, wrong},
 };
 
 const ONLY_YOU: &str = "Only you see your own templates";
@@ -287,13 +287,17 @@ impl TemplateList {
             .role(Role::ListBoxOption)
             .aria_label(title.clone())
             .aria_selected(is_chosen)
+            .relative()
             .h_8()
             .px_2()
             .flex_shrink_0()
             .rounded(cx.theme().radius)
             .cursor_pointer()
             .map(|row| match is_chosen {
-                true => row.bg(roles.selected).aria_active_descendant(),
+                true => {
+                    let bar = enter_bar(cx).left(px(2.));
+                    row.bg(roles.selected).aria_active_descendant().child(bar)
+                }
                 false => row.hover(|row| row.bg(roles.hover)),
             })
             .child(div().min_w_0().child(name("template-name", title)))

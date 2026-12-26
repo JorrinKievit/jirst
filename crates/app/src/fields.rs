@@ -23,7 +23,7 @@ use gpui_kit::{
     component::{
         ElementExt, Icon, Sizable, ThemeStyled, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
-        calendar::{Calendar, CalendarEvent, CalendarState, Date},
+        calendar::{CalendarEvent, CalendarState, Date},
         dialog::{DialogButtonProps, DialogEntrance},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -57,7 +57,7 @@ use crate::{
     },
     panel::rich_text::Around,
     theme::ActiveRoles,
-    ui::{Priority, WorkType, name as cut_off, wrong, wrong_control},
+    ui::{Priority, WorkType, month, name as cut_off, wrong, wrong_control},
 };
 use choice::{Look, Offer, Pick, Picks, Search, Source};
 pub use date::DateStyle;
@@ -1674,7 +1674,7 @@ impl FieldEditor {
         Some(sentence(text, role, colour))
     }
 
-    fn draw_calendar(&self) -> Option<AnyElement> {
+    fn draw_calendar(&self, cx: &App) -> Option<AnyElement> {
         let Control::Day {
             calendar,
             is_open: true,
@@ -1687,8 +1687,7 @@ impl FieldEditor {
         let first = self.place.help.week_start.num_days_from_monday();
         let first = chrono::NaiveDate::from_ymd_opt(2024, 1, 1 + first).and_then(to_jiff);
         let first = first.map_or(jiff::civil::Weekday::Monday, |it| it.weekday());
-        let calendar = Calendar::new(calendar).first_day_of_week(first).border_0();
-        Some(calendar.into_any_element())
+        Some(month(calendar, first, cx).into_any_element())
     }
 
     /// Floats under the field, so nothing around it moves.
@@ -1755,7 +1754,7 @@ impl Render for FieldEditor {
             (below, None)
         };
         // Below the calendar, so the days stay where they are.
-        let floating: Vec<_> = self.draw_calendar().into_iter().chain(floating).collect();
+        let floating: Vec<_> = self.draw_calendar(cx).into_iter().chain(floating).collect();
         let context = match (&self.control, &self.field.kind) {
             // Its popups have inputs of their own.
             (Control::Long(_) | Control::Title(_), _) => "LongField",

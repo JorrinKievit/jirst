@@ -5,7 +5,10 @@ use jirst_core::{edits::LinkEnd, forms::May};
 use super::*;
 use crate::{
     board::tests::subtask,
-    create::tests::{dialog, know, new_ones, story},
+    create::{
+        last_type,
+        tests::{dialog, know, new_ones, story},
+    },
     panel::Panel,
     table::ItemTable,
 };
@@ -384,6 +387,9 @@ fn add_child(cx: &mut TestAppContext) {
         })
         .collect();
     assert_eq!(about, ["AB-1 Sand", "AB-1 Paint"]);
+    // "Create" goes on with the work type from before.
+    let used = last_type(made[0].1.space["id"].as_str().unwrap());
+    assert_eq!(store(&mut app, |store| store.setting(&used).unwrap()), None);
     assert_eq!(keys(&mut app, CHILDREN).len(), 2);
     assert!(has_label(&mut app, "0 of 2 done"));
     press(&mut app, "escape");

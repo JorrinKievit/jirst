@@ -22,8 +22,10 @@ use crate::{
 
 /// Longer texts are only for reading, and Jira finds them in its own way.
 const LONGEST_TEXT: usize = 255;
-/// With more work items than this, reading everything at once is faster than one by one.
+/// With more work items than this, reading everything at once can be faster than one by one.
 const MANY: usize = 100;
+/// It is when they are more than one in this many.
+const SHARE: usize = 20;
 /// How many letters of those a card can show.
 const START: usize = 500;
 
@@ -408,7 +410,7 @@ impl Index {
         }
         keys.sort_unstable();
         keys.dedup();
-        let many = keys.len() > MANY;
+        let many = keys.len() > MANY && keys.len() * SHARE > self.items.len();
         for key in &keys {
             match store.facts(key)? {
                 Some(facts) => {

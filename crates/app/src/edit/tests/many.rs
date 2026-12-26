@@ -505,6 +505,15 @@ fn comment_on_several(cx: &mut TestAppContext) {
     news(&mut app, changed(&[6]));
     select(&mut app, &[1, 2, 6]);
     app.click("several-comment");
+    // Escape closes it, and asks first when something is in it.
+    press(&mut app, "escape");
+    assert!(!is_on_screen(&mut app, "send-note"));
+    app.click("several-comment");
+    type_text(&mut app, "Hello");
+    press(&mut app, "escape");
+    assert!(is_on_screen(&mut app, "send-note") && is_on_screen(&mut app, "ok"));
+    press(&mut app, "escape");
+    press(&mut app, "secondary-a");
     assert!(has_label(
         &mut app,
         "1 request gets this as an internal note, without formatting"

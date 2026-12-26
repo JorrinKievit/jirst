@@ -37,7 +37,7 @@ use crate::{
     filter_bar::{FilterPanel, Offers, PanelEvent, Setup, side_switch},
     releases::{OFFLINE, work_items},
     theme::{ActiveRoles, ring},
-    ui::{Priority, chosen, name, person, search_icon},
+    ui::{Priority, chosen, enter_bar, name, person, search_icon},
 };
 
 /// More people than this are in a list behind "+7".
@@ -189,6 +189,9 @@ impl ListDelegate for Choices {
         };
         let line = h_flex()
             .w_full()
+            .relative()
+            .min_h_6()
+            .children((self.selected == Some(at)).then(|| enter_bar(cx)))
             .min_w_0()
             .gap_2()
             .text_sm()

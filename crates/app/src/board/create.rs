@@ -1009,7 +1009,7 @@ impl Shell {
             self.say(format!("Jirst couldn't save this: {reason}"), cx);
             return None;
         }
-        self.set(&last_type(space), &kind.id, cx);
+        self.used_type(space, kind, cx);
         Some(id)
     }
 

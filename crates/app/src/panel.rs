@@ -340,6 +340,8 @@ struct Open {
     has_draft: bool,
     /// Where what comes into view is.
     field_at: Rc<Cell<Bounds<Pixels>>>,
+    /// The same as in the panel.
+    covered: Pixels,
     _viewing: Task<()>,
 }
 
@@ -350,8 +352,10 @@ impl Open {
         reveal: &Rc<Cell<bool>>,
     ) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
         let (reveal, scroll) = (reveal.clone(), self.scroll.clone());
-        move |bounds, window, _| {
+        let covered = self.covered;
+        move |mut bounds, window, _| {
             if reveal.take() {
+                bounds.size.height += covered;
                 scroll_to(bounds, &scroll, window);
             }
         }
@@ -650,6 +654,9 @@ impl Panel {
     /// over the bottom of it, as high as `covered`.
     pub fn fits(&mut self, width: Pixels, has_room: bool, covered: Pixels) {
         self.covered = covered;
+        if let Some(open) = &mut self.open {
+            open.covered = covered;
+        }
         self.is_wide = width >= TWO_COLUMNS;
         self.is_narrow = width < px(400.);
         self.has_room = has_room;
@@ -729,6 +736,7 @@ impl Panel {
             description: None,
             has_draft,
             field_at: Rc::default(),
+            covered: self.covered,
             shows: None,
             goal: None,
             tab: None,

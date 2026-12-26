@@ -404,6 +404,130 @@ fn refused_while_writing(cx: &mut TestAppContext) {
     );
 }
 
+/// "Try again" on an own change that was refused, while someone writes. Nobody else did that.
+#[gpui_kit::test]
+fn sent_again_while_writing(cx: &mut TestAppContext) {
+    sent_again(cx, true);
+}
+
+#[gpui_kit::test]
+fn sent_again_before_writing(cx: &mut TestAppContext) {
+    sent_again(cx, false);
+}
+
+fn sent_again(cx: &mut TestAppContext, types: bool) {
+    let mut app = with_text(cx, "One");
+    press(&mut app, "e");
+    type_text(&mut app, " two");
+    press(&mut app, "secondary-enter");
+    let id = edits(&mut app)[0].id;
+    store(&mut app, |store| {
+        let reason = "No".into();
+        let state = jirst_core::edits::EditState::Refused { reason };
+        store.set_edit_state(id, state, false, None).unwrap();
+    });
+    news(&mut app, changed(&[1]));
+    press(&mut app, "e");
+    if types {
+        type_text(&mut app, " three");
+    }
+    store(&mut app, |store| store.retry_edit(id, None).unwrap());
+    news(&mut app, changed(&[1]));
+    assert!(!is_on_screen(&mut app, "description-changed"));
+    // What it goes over is still there to see, also after more news.
+    news(&mut app, changed(&[1]));
+    assert_eq!(is_on_screen(&mut app, "description-sent-again"), types);
+    let now = if types { "One three" } else { "One two" };
+    assert_eq!(written(&mut app).as_deref(), Some(now));
+    press(&mut app, "secondary-enter");
+    assert_eq!(shown(&mut app), now);
+}
+
+/// The text in the editor is the one that Jira refused, and that goes again.
+#[gpui_kit::test]
+fn refused_and_sent_again_while_open(cx: &mut TestAppContext) {
+    let mut app = with_text(cx, "One");
+    press(&mut app, "e");
+    type_text(&mut app, " two");
+    press(&mut app, "secondary-enter");
+    let id = edits(&mut app)[0].id;
+    press(&mut app, "e");
+    store(&mut app, |store| {
+        let reason = "No".into();
+        let state = jirst_core::edits::EditState::Refused { reason };
+        store.set_edit_state(id, state, false, None).unwrap();
+    });
+    news(&mut app, changed(&[1]));
+    assert_eq!(written(&mut app).as_deref(), Some("One two"));
+    store(&mut app, |store| store.retry_edit(id, None).unwrap());
+    news(&mut app, changed(&[1]));
+    assert!(!is_on_screen(&mut app, "description-sent-again"));
+    assert!(!is_on_screen(&mut app, "description-changed"));
+    assert_eq!(written(&mut app).as_deref(), Some("One two"));
+}
+
+/// The caret goes to the letter that was clicked, and the text stays where it is.
+#[gpui_kit::test]
+fn starts_where_you_click(cx: &mut TestAppContext) {
+    let words = "All boats leave the harbour at noon, and the last one is back by six. ";
+    let markdown = format!("{}\n\n## Boats\n\n- One\n- Two\n\nThe end", words.repeat(3));
+    let mut app = with_text(cx, &markdown);
+    // Low enough that the panel scrolls, or there is no room to keep the text in place.
+    let window = gpui_kit::VisualTestContext::from_window(app.handle, app.cx);
+    window.simulate_resize(gpui_kit::size(px(1200.), px(560.)));
+    app.settle();
+    app.window(|_, _| {});
+    let text = app.window(|window, _| window.find("description-text").bounds());
+    // In the first row, in a list, and past the end of the last line.
+    let last = text.size.height - px(8.);
+    for at in [
+        gpui_kit::point(px(90.), px(8.)),
+        gpui_kit::point(px(40.), last - px(38.)),
+        gpui_kit::point(px(300.), last),
+    ] {
+        let at = text.origin + at;
+        app.window(|window, cx| {
+            window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+            window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+        });
+        for _ in 0..5 {
+            app.window(|_, _| {});
+        }
+        let panel = panel(&mut app);
+        let caret = app.cx.read(|cx| panel.read(cx).caret(cx)).unwrap();
+        let y = scroll(&mut app);
+        assert!(
+            (caret.center().y - at.y).abs() < px(12.),
+            "{caret:?} {at:?} {text:?} {y:?}"
+        );
+        if at.x < text.left() + px(200.) {
+            assert!((caret.left() - at.x).abs() < px(8.), "{caret:?} {at:?}");
+        }
+        press(&mut app, "escape");
+        app.window(|_, _| {});
+        // The text is back where it was.
+        let now = app.window(|window, _| window.find("description-text").bounds());
+        assert_eq!(now, text);
+    }
+}
+
+/// The buttons that don't fit are behind the "+".
+#[gpui_kit::test]
+fn buttons_in_one_row(cx: &mut TestAppContext) {
+    let mut app = with_text(cx, "One");
+    press(&mut app, "e");
+    for _ in 0..3 {
+        app.window(|_, _| {});
+    }
+    let bar = app.window(|window, _| window.find("toolbar").bounds());
+    let ends =
+        app.window(|window, _| ["text-style", "bold", "insert"].map(|id| window.find(id).bounds()));
+    assert!(bar.size.height < px(40.), "{bar:?} {ends:?}");
+    assert!(is_on_screen(&mut app, "bold") && !is_on_screen(&mut app, "emoji"));
+    app.click("insert");
+    assert!(has(&mut app, "Emoji"));
+}
+
 /// Once Jira has your change, putting the old text back is a change by someone else.
 #[gpui_kit::test]
 fn put_back_while_writing(cx: &mut TestAppContext) {
@@ -446,7 +570,9 @@ fn draft_without_permission(cx: &mut TestAppContext) {
 /// A line of a text that is longer than its box, where the caret goes.
 #[gpui_kit::test]
 fn opens_where_the_text_ends(cx: &mut TestAppContext) {
-    let long: Vec<_> = (0..80).map(|at| format!("Line {at}")).collect();
+    // Each takes a few rows, which the list doesn't know before it draws them.
+    let words = "All boats leave the harbour at noon. ".repeat(6);
+    let long: Vec<_> = (0..40).map(|at| format!("{at} {words}")).collect();
     let mut app = with_text(cx, &long.join("\n\n"));
     press(&mut app, "e");
     for _ in 0..4 {
@@ -567,9 +693,16 @@ fn own_names(app: &mut TestApp) -> Vec<String> {
 fn own_template(cx: &mut TestAppContext) {
     let mut app = with_text(cx, "One **two**");
     app.click("description-text");
+    // The caret goes to where the click was once the editor is drawn.
+    for _ in 0..3 {
+        app.window(|_, _| {});
+    }
     press(&mut app, "secondary-a");
+    app.window(|_, _| {});
     app.click("insert");
-    click_label(&mut app, "Save as template");
+    // The last one. In a narrow panel the menu has so much that it scrolls.
+    press(&mut app, "up");
+    press(&mut app, "enter");
     assert!(has_label(&mut app, "Name for a template of the selection"));
     press(&mut app, "enter");
     assert!(has_label(&mut app, "Give it a name"));
@@ -605,7 +738,8 @@ fn own_template(cx: &mut TestAppContext) {
     // Every one that was deleted comes back, and a click on another one keeps a typed name.
     press(&mut app, "escape");
     app.click("insert");
-    click_label(&mut app, "Save as template");
+    press(&mut app, "up");
+    press(&mut app, "enter");
     assert!(has_label(&mut app, "Name for a template of the whole text"));
     type_text(&mut app, "Second");
     press(&mut app, "enter");
@@ -631,7 +765,8 @@ fn own_template(cx: &mut TestAppContext) {
         store.set_setting("app.templates", "{").unwrap()
     });
     app.click("insert");
-    click_label(&mut app, "Save as template");
+    press(&mut app, "up");
+    press(&mut app, "enter");
     type_text(&mut app, "More");
     press(&mut app, "enter");
     let kept = store(&mut app, |store| store.setting("app.templates").unwrap());

@@ -56,7 +56,7 @@ use crate::{
     shell::{Board, LocalCopy, Places, Shell},
     shortcuts::{self, Create, ShowShortcuts, ToggleSidebar},
     theme::ActiveRoles,
-    ui::{Lozenge, StatusCategory, WorkType, name},
+    ui::{Lozenge, StatusCategory, WorkType, enter_bar, name},
 };
 
 const WIDTH: Pixels = px(640.);
@@ -1387,11 +1387,8 @@ impl Line {
 
     fn draw(&self, is_selected: bool, cx: &App) -> AnyElement {
         let muted = cx.roles().text_muted;
-        // The fill alone is too faint to say what Enter does.
-        let bar = div().absolute().left(px(-6.)).top_1().bottom_1().w(px(2.));
-        let bar = bar.rounded_full().bg(cx.roles().accent_text);
         let line = h_flex().relative().w_full().min_w_0().min_h_6().gap_2();
-        let line = line.when(is_selected, |line| line.child(bar));
+        let line = line.when(is_selected, |line| line.child(enter_bar(cx)));
         match &self.look {
             Look::Plain {
                 icon,

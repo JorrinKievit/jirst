@@ -17,6 +17,18 @@ impl Change {
         }
     }
 
+    /// Whether search finds the same words after it.
+    pub(super) fn keeps_words(&self) -> bool {
+        match self {
+            Change::Status { form, .. } => form.is_none(),
+            Change::Assignee { .. } | Change::Estimate { .. } | Change::Items { .. } => true,
+            Change::Field { field, .. } => {
+                !self.is_rich() && !["summary", "description"].contains(&&**field)
+            }
+            _ => self.is_move(),
+        }
+    }
+
     /// Whether it changes the sprint, which sub-tasks follow.
     pub(super) fn is_sprint(&self) -> bool {
         self.to_sprint().is_some()

@@ -23,6 +23,8 @@ use crate::{
 
 /// The room that the bar takes at the bottom of what is behind it.
 pub(crate) const ROOM: Pixels = px(56.);
+/// Above the status bar.
+const BOTTOM: f32 = 40.;
 /// How far it comes up.
 const RISE: f32 = 8.;
 
@@ -45,6 +47,12 @@ impl Shell {
         let text = match summary.is_empty() {
             true => "New work item".to_string(),
             false => summary,
+        };
+        // The panel is in the corner itself, with that bar beside it.
+        let has_panel = self.panel.read(cx).item().is_some();
+        let bottom = match self.has_several_bar(cx) && !has_panel {
+            true => BOTTOM + f32::from(self.editing.several_height.get()),
+            false => BOTTOM,
         };
         let open = Button::new("open-new")
             .ghost()
@@ -79,7 +87,7 @@ impl Shell {
             .test_support()
             .absolute()
             .right_4()
-            .bottom(px(40.))
+            .bottom(px(bottom))
             .w(px(320.))
             .p_1()
             .gap_1()
@@ -98,8 +106,8 @@ impl Shell {
         let easing = motion.easing_enter.clone();
         let motion = Animation::new(motion.duration_normal);
         let motion = motion.with_easing(move |time| easing.sample(time));
-        let bar = bar.with_animation("new-item-bar-in", motion, |bar, at| {
-            fade(bar, at).bottom(px(40. - RISE * (1. - at)))
+        let bar = bar.with_animation("new-item-bar-in", motion, move |bar, at| {
+            fade(bar, at).bottom(px(bottom - RISE * (1. - at)))
         });
         Some(bar.into_any_element())
     }

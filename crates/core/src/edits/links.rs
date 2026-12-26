@@ -136,7 +136,7 @@ pub(super) fn find_again(fields: &Value, item: u64, of: u64, change: &mut Change
 fn as_other(db: &Connection, edit: &Edit) -> Result<Value, StoreError> {
     let mut fields = json!({"summary": edit.summary});
     if let Some(item) = work_item_in_jira(db, edit.item)? {
-        for field in ["status", "priority", "issuetype"] {
+        for field in ["summary", "status", "priority", "issuetype"] {
             if let Some(value) = item.fields.get(field) {
                 fields[field] = value.clone();
             }

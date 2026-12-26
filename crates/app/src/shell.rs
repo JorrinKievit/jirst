@@ -2581,6 +2581,9 @@ impl Render for Shell {
         self.panel.update(cx, |panel, _| {
             panel.fits(panel_width, widest.is_some(), covered)
         });
+        self.board_area.update(cx, |area, _| {
+            area.covered = if is_beside { px(0.) } else { covered };
+        });
         let right: AnyView = match has_insights {
             true => self.insights.clone().into(),
             false => self.panel.clone().into(),

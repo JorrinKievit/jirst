@@ -35,7 +35,7 @@ use super::pending::{self, acts, is_failing, state_text, trouble};
 use crate::{
     board::BoardArea,
     create::{LeaveNote, LeaveNoteBack, Send},
-    editor::{self, Mentionable, RichText, RichTextEvent},
+    editor::{self, InBlock, Mentionable, RichText, RichTextEvent},
     fields::FormOf,
     new_files,
     panel::rich_text::Around,
@@ -153,6 +153,18 @@ pub enum CommentEvent {
     Saved,
     /// Someone is done with it, without saving. In the form of a move: with the form.
     Left,
+}
+
+/// How the description changed while someone writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follows {
+    Same,
+    /// The change that someone went on from is gone again.
+    Refused,
+    /// An own change that was refused is on its way again, and isn't what someone goes on from.
+    SentAgain,
+    /// Someone else made it so.
+    Other,
 }
 
 /// How it is going with a comment that Jira doesn't have yet.
@@ -720,25 +732,43 @@ impl CommentEditor {
     }
 
     /// The description is this now, and `unsent` was there before an own change that is still on
-    /// its way. `false` when someone else made it so.
-    pub fn follow(&mut self, now: &Value, unsent: Option<Value>, cx: &mut Context<Self>) -> bool {
+    /// its way.
+    pub fn follow(
+        &mut self,
+        now: &Value,
+        unsent: Option<Value>,
+        cx: &mut Context<Self>,
+    ) -> Follows {
         let Purpose::Description { was, before, .. } = &mut self.purpose else {
-            return true;
+            return Follows::Same;
         };
         if adf::same(was, now) {
             // Nothing once Jira has it: whoever puts the old text back then is someone else.
             *before = unsent;
-            return true;
+            return Follows::Same;
         }
-        if !before.as_ref().is_some_and(|it| adf::same(it, now)) {
-            return false;
+        let is_taken_back = before.as_ref().is_some_and(|it| adf::same(it, now));
+        let is_sent_again = unsent.is_some() && !is_taken_back;
+        if !is_sent_again && !is_taken_back {
+            return Follows::Other;
         }
-        // Jira refused the change that someone went on from, or they took it back.
-        (*was, *before) = (now.clone(), None);
+        // Jira refused the change that someone went on from, or they took it back. Or it goes again
+        // after all.
+        (*was, *before) = (now.clone(), unsent);
+        let is_changed = self.is_changed(cx);
         self.start = jirst_core::editor::Editor::new(Some(now)).document();
+        if is_sent_again && !is_changed {
+            let start = self.start.clone();
+            self.text
+                .update(cx, |text, cx| text.show(start.as_ref(), cx));
+        }
         self.has_news = true;
         self.save_draft(cx);
-        true
+        // The text can still be the one that goes again.
+        match is_sent_again && self.is_changed(cx) {
+            true => Follows::SentAgain,
+            false => Follows::Refused,
+        }
     }
 
     /// The comment got its id in Jira, or it is gone.
@@ -766,6 +796,17 @@ impl CommentEditor {
             self.save_draft(cx);
         }
         cx.notify();
+    }
+
+    /// Starts where someone clicked in the text that it takes the place of.
+    pub fn focus_at(&mut self, at: InBlock, window: &mut Window, cx: &mut Context<Self>) {
+        self.text
+            .update(cx, |text, cx| text.go_on_at(at, window, cx));
+    }
+
+    #[cfg(test)]
+    pub fn caret(&self, cx: &App) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        self.text.read(cx).caret()
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {

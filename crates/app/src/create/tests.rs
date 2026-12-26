@@ -499,6 +499,73 @@ fn a_parent_gets_its_key(cx: &mut TestAppContext) {
     assert_eq!(new.fields["parent"]["id"], "4");
 }
 
+/// What the editor opens lies over the dialog, where a click reaches it.
+#[gpui_kit::test]
+fn choose_what_to_insert(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    press(&mut app, "c");
+    type_text(&mut app, "Paint");
+    let shell = app.shell();
+    app.window(|window, cx| {
+        let form = shell.read(cx).creating.clone().unwrap();
+        form.update(cx, |form, cx| form.focus_field("description", window, cx));
+    });
+    type_text(&mut app, "/quo");
+    app.window(|_, _| {});
+    click_label(&mut app, "Quote");
+    type_text(&mut app, "Hello");
+    press(&mut app, "secondary-enter");
+    let new = &new_ones(&mut app)[0].1;
+    assert_eq!(
+        new.fields["description"]["content"][0]["type"],
+        "blockquote"
+    );
+}
+
+/// "Clear selection" is in the same corner.
+#[gpui_kit::test]
+fn put_away_above_the_selection(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    press(&mut app, "c");
+    type_text(&mut app, "Not yet");
+    press(&mut app, "escape");
+    press(&mut app, "j");
+    press(&mut app, "shift-j");
+    app.window(|_, _| {});
+    let bars = ["new-item-bar", "several"];
+    let [new, several] = app.window(|window, _| bars.map(|id| window.find(id).bounds()));
+    assert!(new.bottom() <= several.top(), "{new:?} {several:?}");
+
+    // In a narrow window the buttons take more rows.
+    let window = gpui_kit::VisualTestContext::from_window(app.handle, app.cx);
+    window.simulate_resize(gpui_kit::size(px(700.), px(600.)));
+    app.settle();
+    for _ in 0..3 {
+        app.window(|_, _| {});
+    }
+    let [new, higher] = app.window(|window, _| bars.map(|id| window.find(id).bounds()));
+    assert!(higher.size.height > several.size.height, "{higher:?}");
+    assert!(new.bottom() <= higher.top(), "{new:?} {higher:?}");
+}
+
+/// It lies over the bottom of the panel, where the buttons of a new comment are.
+#[gpui_kit::test]
+fn put_away_below_a_comment(cx: &mut TestAppContext) {
+    let mut app = start(cx);
+    let window = gpui_kit::VisualTestContext::from_window(app.handle, app.cx);
+    window.simulate_resize(gpui_kit::size(px(1200.), px(420.)));
+    press(&mut app, "c");
+    type_text(&mut app, "Not yet");
+    press(&mut app, "escape");
+    press(&mut app, "j");
+    press(&mut app, "enter");
+    press(&mut app, "m");
+    app.peek(|_, _| {});
+    let ids = ["cancel-new-comment", "new-item-bar"];
+    let [cancel, bar] = app.window(|window, _| ids.map(|id| window.find(id).bounds()));
+    assert!(cancel.bottom() <= bar.top(), "{cancel:?} {bar:?}");
+}
+
 #[gpui_kit::test]
 fn put_away(cx: &mut TestAppContext) {
     let mut app = start(cx);

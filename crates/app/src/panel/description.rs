@@ -1,11 +1,11 @@
 //! The summary and the description of the work item: reading them, and writing them in their
 //! place.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Entity, Focusable, IntoElement, Role, SharedString,
-    Window,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Entity, Focusable, IntoElement,
+    Pixels, Point, Role, SharedString, Window,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt, TextSelection},
     component::{
@@ -27,14 +27,18 @@ use serde_json::Value;
 use super::{Content, Open, Panel, fields::How, part, related::pressable_with, rich_text::TickFn};
 use crate::{
     edit::comment::{
-        CommentEditor, DESCRIPTION, DISCARD, Purpose, confirm, forget_description,
+        CommentEditor, DESCRIPTION, DISCARD, Follows, Purpose, confirm, forget_description,
         unfinished_description, unsaved_words,
     },
+    editor::{self, InBlock},
     shortcuts::EditDescription,
     theme::ActiveRoles,
 };
 
 const CHANGED: &str = "Someone else changed this while you were writing.";
+const SENT_AGAIN: &str = "Your earlier text is on its way again. Saving this one replaces it.";
+/// The edge of the editor and its buttons, below the text.
+const BELOW: Pixels = px(56.);
 const UNSAVED: &str = "You have unsaved changes";
 
 /// The description while someone writes it.
@@ -42,7 +46,11 @@ pub(super) struct Writing {
     pub editor: Entity<CommentEditor>,
     /// What Jira has by now, when that isn't what someone started with.
     theirs: Option<Rc<[Block]>>,
+    /// It is an own change that Jira refused, and that goes again.
+    is_own: bool,
     shows_theirs: bool,
+    /// How far the panel scrolled to keep the text in place. It goes back when this closes.
+    scrolled: Pixels,
 }
 
 impl Content {
@@ -172,16 +180,23 @@ impl Panel {
                     .then(|| self.tick_description(content, raw))
                     .flatten();
                 let text = self.text("description", &content.description);
+                let places = Rc::<RefCell<Vec<Bounds<Pixels>>>>::default();
+                let drawn = places.clone();
                 div()
                     .id("description-text")
                     .test_support()
-                    .children(text.map(|it| it.on_tick(tick)))
+                    .children(text.map(|it| it.on_tick(tick).tells_places(drawn)))
                     .when(can_change, |it| {
                         // The button beside the heading does the same for the keyboard. Links and
                         // boxes in the text keep a press to themselves.
-                        it.on_click(cx.listener(|this, _, window, cx| {
+                        it.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                             if !TextSelection::has_selection(window, cx) {
-                                this.edit(DESCRIPTION, window, cx);
+                                this.edit_description_at(
+                                    &places.borrow(),
+                                    event.position(),
+                                    window,
+                                    cx,
+                                );
                             }
                         }))
                     })
@@ -202,7 +217,12 @@ impl Panel {
     ) -> AnyElement {
         let shows = writing.shows_theirs;
         let theirs = writing.theirs.as_ref().map(|theirs| {
-            let label = if shows { "Hide theirs" } else { "Show theirs" };
+            let label = match (shows, writing.is_own) {
+                (true, true) => "Hide it",
+                (false, true) => "Show it",
+                (true, false) => "Hide theirs",
+                (false, false) => "Show theirs",
+            };
             let toggle = act("show-theirs", label).on_click(cx.listener(|this, _, _, cx| {
                 let writing = this.open.as_mut().and_then(|it| it.description.as_mut());
                 if let Some(writing) = writing {
@@ -214,7 +234,10 @@ impl Panel {
                 true => div()
                     .text_sm()
                     .text_color(cx.roles().text_muted)
-                    .child("They made it empty")
+                    .child(match writing.is_own {
+                        true => "You made it empty",
+                        false => "They made it empty",
+                    })
                     .into_any_element(),
                 false => div()
                     .children(self.text("theirs", theirs))
@@ -223,7 +246,10 @@ impl Panel {
             let text = div()
                 .id("their-description")
                 .role(Role::Group)
-                .aria_label("Their description")
+                .aria_label(match writing.is_own {
+                    true => "Your earlier description",
+                    false => "Their description",
+                })
                 .test_support()
                 .border_l_2()
                 .border_color(cx.roles().line_input)
@@ -231,11 +257,15 @@ impl Panel {
                 .child(text);
             v_flex()
                 .gap_2()
-                .child(line("description-changed", CHANGED, true, [toggle], cx))
+                .child(match writing.is_own {
+                    true => line("description-sent-again", SENT_AGAIN, false, [toggle], cx),
+                    false => line("description-changed", CHANGED, true, [toggle], cx),
+                })
                 .when(shows, |it| it.child(text))
         });
         part("Description", None, cx)
-            .child(writing.editor.clone())
+            // The letters stay where they were.
+            .child(div().mx(-editor::BESIDE).child(writing.editor.clone()))
             // Below it, so the text doesn't move while someone types.
             .children(theirs)
             .on_prepaint(open.reveals(&open.fields.reveal))
@@ -271,6 +301,16 @@ impl Panel {
     /// For [`Panel::edit`]. Opens the editor, with what someone wrote before if that isn't saved.
     /// `false` when the description can't be changed here.
     pub(super) fn edit_description(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.write_description(true, window, cx)
+    }
+
+    /// `reveals`: scrolls until all of the editor shows.
+    fn write_description(
+        &mut self,
+        reveals: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(writing) = self.open.as_ref().and_then(|it| it.description.as_ref()) {
             writing.editor.focus_handle(cx).focus(window, cx);
             return true;
@@ -299,20 +339,71 @@ impl Panel {
             let reveal = open.fields.reveal.clone();
             window.on_next_frame(move |window, _| {
                 window.on_next_frame(move |window, _| {
-                    reveal.set(true);
+                    reveal.set(reveals);
                     window.refresh();
                 });
             });
             open.description = Some(Writing {
                 editor: editor.clone(),
                 theirs: None,
+                is_own: false,
                 shows_theirs: false,
+                scrolled: px(0.),
             });
         }
         self.follow_description(cx);
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         cx.notify();
         true
+    }
+
+    /// The caret goes to the letter that was clicked, and that stays under the pointer.
+    fn edit_description_at(
+        &mut self,
+        blocks: &[Bounds<Pixels>],
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_held(window, cx) {
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        // The blocks aren't those of what the editor opens with.
+        if open.has_draft {
+            self.edit(DESCRIPTION, window, cx);
+            return;
+        }
+        let (scroll, covered) = (Some(open.scroll.clone()), open.covered);
+        let ends = blocks.first().zip(blocks.last());
+        // A long text gets a box that scrolls itself. A short one keeps its height, and only its
+        // buttons come above it: there is room for those when the panel scrolls.
+        let stays = scroll.filter(|scroll| {
+            ends.is_some_and(|(first, last)| {
+                let height = last.bottom() - first.top() + px(24.);
+                height <= window.viewport_size().height / 2.
+                    && first.top() - editor::ABOVE >= scroll.bounds().top()
+                    && last.bottom() + BELOW <= scroll.bounds().bottom() - covered
+            })
+        });
+        if !self.write_description(stays.is_none(), window, cx) {
+            return;
+        }
+        let is_moved = stays.is_some();
+        if let Some(scroll) = stays {
+            let mut offset = scroll.offset();
+            offset.y -= editor::ABOVE;
+            scroll.set_offset(offset);
+        }
+        let writing = self.open.as_mut().and_then(|it| it.description.as_mut());
+        let Some(writing) = writing else { return };
+        if is_moved {
+            writing.scrolled = editor::ABOVE;
+        }
+        if let Some(at) = InBlock::of(blocks, at) {
+            let editor = writing.editor.clone();
+            editor.update(cx, |editor, cx| editor.focus_at(at, window, cx));
+        }
     }
 
     /// What the description was before an own change to `now`. Jira doesn't have that change yet, or
@@ -342,10 +433,19 @@ impl Panel {
             return;
         };
         let now = &content.item.fields[DESCRIPTION];
-        let is_other = writing
+        let is_going = unsent.is_some();
+        let follows = writing
             .editor
-            .update(cx, |editor, cx| !editor.follow(now, unsent, cx));
-        writing.theirs = is_other.then(|| content.description.clone());
+            .update(cx, |editor, cx| editor.follow(now, unsent, cx));
+        match follows {
+            // Still what it was a moment ago.
+            Follows::Same if writing.is_own && is_going => {}
+            Follows::Same | Follows::Refused => (writing.theirs, writing.is_own) = (None, false),
+            Follows::SentAgain | Follows::Other => {
+                writing.theirs = Some(content.description.clone());
+                writing.is_own = follows == Follows::SentAgain;
+            }
+        }
     }
 
     fn discard_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -360,7 +460,11 @@ impl Panel {
     /// The editor of the description is done.
     pub(super) fn left_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
-        open.description = None;
+        if let Some(writing) = open.description.take() {
+            let mut offset = open.scroll.offset();
+            offset.y = (offset.y + writing.scrolled).min(px(0.));
+            open.scroll.set_offset(offset);
+        }
         open.has_draft = false;
         let button = open.fields.buttons.get(DESCRIPTION);
         button.unwrap_or(&self.focus).focus(window, cx);

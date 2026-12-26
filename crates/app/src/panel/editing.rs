@@ -460,6 +460,20 @@ impl Panel {
         }
     }
 
+    /// Whether the field that is open can't be saved as it is. It keeps the keyboard then.
+    pub(super) fn is_held(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.open.as_ref();
+        let Some(open) = open.and_then(|open| open.fields.in_place.as_ref()) else {
+            return false;
+        };
+        let editor = open.editor.clone();
+        let is_wrong = editor.update(cx, |it, cx| it.end(cx).is_err() && !it.check(cx));
+        if is_wrong {
+            editor.focus_handle(cx).focus(window, cx);
+        }
+        is_wrong
+    }
+
     /// Opens the editor of a field in its place. `false` when it can't be changed here. The one
     /// that is open stays when something is wrong in it.
     pub(super) fn edit(
@@ -468,14 +482,10 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let open = self.open.as_ref();
-        if let Some(open) = open.and_then(|open| open.fields.in_place.as_ref()) {
-            let editor = open.editor.clone();
-            if editor.update(cx, |it, cx| it.end(cx).is_err() && !it.check(cx)) {
-                editor.focus_handle(cx).focus(window, cx);
-                return true;
-            }
+        if self.is_held(window, cx) {
+            return true;
         }
+        crate::ui::time_drawn("field", window);
         if field == DESCRIPTION {
             return self.edit_description(window, cx);
         }

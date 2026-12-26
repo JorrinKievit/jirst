@@ -11,7 +11,7 @@ use gpui_kit::{
     component::{
         FocusTrapElement, Sizable, ThemeStyled,
         button::{Button, ButtonVariants},
-        calendar::{Calendar, CalendarEvent, CalendarState, Date},
+        calendar::{CalendarEvent, CalendarState, Date},
         h_flex,
         input::{Input, InputEvent, InputState},
         tooltip::Tooltip,
@@ -38,7 +38,7 @@ use crate::{
     panel::rich_text::{Source, special},
     shortcuts::Close,
     theme::ActiveRoles,
-    ui::wrong,
+    ui::{month, wrong},
 };
 
 /// Jira's names for the colours of a status in a text, in its order.
@@ -485,11 +485,8 @@ impl RichText {
                 ("Link", form.into_any_element())
             }
             Popup::Date { calendar, .. } => {
-                let calendar = Calendar::new(calendar)
-                    .first_day_of_week(jiff::civil::Weekday::Monday)
-                    .border_0()
-                    .into_any_element();
-                ("Date", calendar)
+                let calendar = month(calendar, jiff::civil::Weekday::Monday, cx);
+                ("Date", calendar.into_any_element())
             }
             Popup::Status { input, color, .. } => {
                 let colors = STATUS_COLORS.map(|(id, name)| {

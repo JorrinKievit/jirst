@@ -802,7 +802,8 @@ impl Panel {
         let end = -open.scroll.max_offset().y;
         let mut offset = open.scroll.offset();
         let room = px(16.);
-        let (above, below) = (view.top() - field.top(), field.bottom() - view.bottom());
+        let bottom = view.bottom() - open.covered;
+        let (above, below) = (view.top() - field.top(), field.bottom() - bottom);
         // The buttons count most when it doesn't fit.
         let by = match (above > Pixels::ZERO, below > Pixels::ZERO) {
             (_, true) => -(below + room),
@@ -843,6 +844,13 @@ impl Panel {
     pub(crate) fn sees_caret(&self, cx: &App) -> Option<bool> {
         let writing = self.open.as_ref()?.description.as_ref()?;
         Some(writing.editor.read(cx).sees_caret(cx))
+    }
+
+    /// Where the caret in the description is.
+    #[cfg(test)]
+    pub(crate) fn caret(&self, cx: &App) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        let writing = self.open.as_ref()?.description.as_ref()?;
+        writing.editor.read(cx).caret(cx)
     }
 
     /// The text in the field for a new comment, or in the one of this comment.

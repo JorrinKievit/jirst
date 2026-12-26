@@ -25,7 +25,7 @@ use crate::{
     board::card::is_new_key,
     shell::Shell,
     theme::ActiveRoles,
-    ui::{name, person},
+    ui::{enter_bar, name, person},
 };
 
 /// How long after the last key Jira is asked.
@@ -243,6 +243,9 @@ impl ListDelegate for People {
         let email = who.as_ref().and_then(|it| self.email(it));
         let line = h_flex()
             .w_full()
+            .relative()
+            .min_h_6()
+            .children((self.selected == Some(at)).then(|| enter_bar(cx)))
             .min_w_0()
             .gap_2()
             .text_sm()

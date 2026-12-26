@@ -151,6 +151,8 @@ fn setup() -> Setup {
     let store = Store::open(&path, &key).unwrap();
     let (sender, events) = async_channel::unbounded();
     let mut syncer = Syncer::new(fake.client(), store, account(), sender);
+    // However busy this computer is, one round sends everything. Some tests make it stop.
+    syncer.send_at_most = std::time::Duration::MAX;
     syncer.round().unwrap();
     fake.forget_requests();
     let s = Setup {

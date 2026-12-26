@@ -27,7 +27,7 @@ use super::{What, ask, note, why};
 use crate::{
     shell::Shell,
     theme::ActiveRoles,
-    ui::{Lozenge, StatusCategory, name, section},
+    ui::{Lozenge, StatusCategory, enter_bar, name, section},
 };
 
 const UNDO: &str = "Undo your change";
@@ -244,7 +244,14 @@ impl ListDelegate for Moves {
         cx: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
         let row = self.row(at)?;
-        let line = h_flex().w_full().min_w_0().gap_2().text_sm();
+        let line = h_flex()
+            .relative()
+            .min_h_6()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .text_sm();
+        let line = line.children((self.selected == Some(at)).then(|| enter_bar(cx)));
         let line = match &row {
             Row::Now => {
                 line.child(lozenge(&self.in_jira))

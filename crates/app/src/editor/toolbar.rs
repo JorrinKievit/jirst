@@ -3,12 +3,12 @@
 use std::iter;
 
 use gpui_kit::{
-    App, Context, Div, Hsla, IntoElement, Role, SharedString, Stateful, WeakEntity, Window,
+    App, Context, Div, Hsla, IntoElement, Pixels, Role, SharedString, Stateful, WeakEntity, Window,
     accesskit::Toggled,
     assets::IconName,
     base::TestSupportExt,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable,
+        ActiveTheme, Disableable, ElementExt, Icon, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         menu::{DropdownMenu, PopupMenuItem},
@@ -56,18 +56,28 @@ const BACK_COLORS: [(&str, &str); 8] = [
     ("Purple", "#dfd8fd"),
 ];
 
+/// These have a button when there is room, and are behind the "+" when there isn't. The first one
+/// goes first: typing `:` or `@` does the same.
+const LEAVE: [&str; 5] = ["Emoji", "Mention", "Action item", "Numbered list", "Link"];
+/// The room that one button takes.
+const BUTTON: Pixels = px(26.);
+/// The room of the button with the longest text style.
+const STYLE: Pixels = px(108.);
+/// The room that all of them need.
+const ALL: Pixels = px(424.);
+
 /// These have a button or the menu for the text style, so they aren't behind the "+" too.
-fn has_button(name: &str) -> bool {
-    let buttons = [
-        "Normal text",
-        "Bullet list",
-        "Numbered list",
-        "Action item",
-        "Link",
-        "Mention",
-        "Emoji",
-    ];
-    name.starts_with("Heading") || buttons.contains(&name)
+fn has_button(name: &str, left: &[&str]) -> bool {
+    let buttons = ["Normal text", "Bullet list"];
+    name.starts_with("Heading")
+        || buttons.contains(&name)
+        || LEAVE.contains(&name) && !left.contains(&name)
+}
+
+/// The buttons that don't fit in a row this wide.
+fn that_leave(width: Pixels) -> &'static [&'static str] {
+    let short = ((ALL - width) / BUTTON).ceil().max(0.) as usize;
+    &LEAVE[..short.min(LEAVE.len())]
 }
 
 /// What is on for the selection.
@@ -103,6 +113,9 @@ impl RichText {
     pub fn toolbar(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let roles = cx.roles();
         let state = self.state();
+        let width = self.toolbar_width.clone();
+        let left = width.get().map_or(&[][..], that_leave);
+        let stays = |name: &str| !left.contains(&name);
         let view = cx.weak_entity();
         let button =
             |id: &'static str, name: &'static str, icon: IconName, on: bool, command: Command| {
@@ -135,6 +148,8 @@ impl RichText {
             .ghost()
             .small()
             .label(now)
+            // The other buttons stay in place when the caret goes to a heading.
+            .w(STYLE)
             .accessibility_label(format!("Text style: {now}"))
             .dropdown_caret(true)
             .tooltip("Text style")
@@ -187,7 +202,7 @@ impl RichText {
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu.scrollable(true).max_h(px(420.));
                 let others = INSERTS.iter().zip(&can_add);
-                let others = others.filter(|(it, can)| **can && !has_button(it.name));
+                let others = others.filter(|(it, can)| **can && !has_button(it.name, left));
                 let menu = others.fold(menu, |menu, (insert, _)| {
                     let view = menu_view.clone();
                     let item = PopupMenuItem::new(insert.name)
@@ -213,7 +228,7 @@ impl RichText {
                 menu.separator().item(save)
             });
         let is_code = matches!(state.kind, TextKind::Code { .. });
-        let mention = self.about.people.is_some().then(|| {
+        let mention = (self.about.people.is_some() && stays("Mention")).then(|| {
             Button::new("mention")
                 .disabled(is_code)
                 .ghost()
@@ -242,7 +257,19 @@ impl RichText {
             .role(Role::Toolbar)
             .aria_label("Formatting")
             .flex_shrink_0()
-            .flex_wrap()
+            // How wide it is shows in the first frame. Two rows in that one would move the text.
+            .map(|bar| match width.get() {
+                Some(_) => bar.flex_wrap(),
+                None => bar.overflow_hidden(),
+            })
+            .on_prepaint(move |bounds, window, _| {
+                // The room at both sides.
+                let now = Some(bounds.size.width - px(16.));
+                let is_same = |old: Option<Pixels>| old.map(that_leave) == now.map(that_leave);
+                if !is_same(width.replace(now)) {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            })
             .gap_0p5()
             .px_2()
             .py_1()
@@ -274,30 +301,36 @@ impl RichText {
                 state.bullets,
                 Command::Bullets,
             ))
-            .child(button(
-                "numbers",
-                "Numbered list",
-                IconName::ListOrdered,
-                state.numbers,
-                Command::Numbers,
-            ))
-            .child(button(
-                "tasks",
-                "Action item",
-                IconName::SquareCheck,
-                state.tasks,
-                Command::Tasks,
-            ))
+            .children(stays("Numbered list").then(|| {
+                button(
+                    "numbers",
+                    "Numbered list",
+                    IconName::ListOrdered,
+                    state.numbers,
+                    Command::Numbers,
+                )
+            }))
+            .children(stays("Action item").then(|| {
+                button(
+                    "tasks",
+                    "Action item",
+                    IconName::SquareCheck,
+                    state.tasks,
+                    Command::Tasks,
+                )
+            }))
             .child(line())
-            .child(button(
-                "link",
-                "Link",
-                IconName::Link,
-                marks.link.is_some(),
-                Command::Link,
-            ))
+            .children(stays("Link").then(|| {
+                button(
+                    "link",
+                    "Link",
+                    IconName::Link,
+                    marks.link.is_some(),
+                    Command::Link,
+                )
+            }))
             .children(mention)
-            .child(emoji)
+            .children(stays("Emoji").then_some(emoji))
             .child(insert)
             .rounded_t(cx.theme().radius)
             .test_support()

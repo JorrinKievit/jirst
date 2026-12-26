@@ -7,21 +7,21 @@
 mod words;
 
 use std::{
-    cell,
+    cell::{self, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
 };
 
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, Image, ImageFormat, IntoElement,
+    AnyElement, App, Bounds, Div, ElementId, Entity, FontWeight, Image, ImageFormat, IntoElement,
     MouseButton, ObjectFit, Pixels, Role, ScrollHandle, SharedString, Stateful, Styled,
     StyledImage, Window,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
     canvas,
     component::{
-        ActiveTheme, Icon, Sizable,
+        ActiveTheme, ElementExt, Icon, Sizable,
         button::Button,
         h_flex,
         scroll::{Scrollbar, ScrollbarMode},
@@ -592,6 +592,7 @@ pub struct RichText {
     around: Rc<Around>,
     still: bool,
     tick: Option<Rc<TickFn>>,
+    places: Option<Rc<RefCell<Vec<Bounds<Pixels>>>>>,
 }
 
 impl RichText {
@@ -603,7 +604,14 @@ impl RichText {
             around,
             still: false,
             tick: None,
+            places: None,
         }
+    }
+
+    /// Where each block of the document itself is, with the room above it.
+    pub fn tells_places(mut self, places: Rc<RefCell<Vec<Bounds<Pixels>>>>) -> RichText {
+        self.places = Some(places);
+        self
     }
 
     /// Makes the boxes of its tasks something to press.
@@ -630,6 +638,7 @@ impl RenderOnce for RichText {
             counts: HashMap::new(),
             levels: 0,
             in_copy: false,
+            places: self.places,
             window,
             cx,
         };
@@ -656,6 +665,7 @@ struct Draw<'a> {
     /// In the content of a copy. Another copy in there isn't looked up, because the two can have
     /// each other.
     in_copy: bool,
+    places: Option<Rc<RefCell<Vec<Bounds<Pixels>>>>>,
     window: &'a mut Window,
     cx: &'a mut App,
 }
@@ -689,9 +699,20 @@ impl Draw<'_> {
         }
         self.levels += 1;
         let mut above = None;
-        for block in blocks {
+        let places = self.places.take();
+        for (index, block) in blocks.iter().enumerate() {
             let drawn = self.block(block, depth);
-            all = all.child(div().w_full().pt(gap(above, block)).child(drawn));
+            let drawn = div().w_full().pt(gap(above, block)).child(drawn);
+            all = all.child(match places.clone() {
+                Some(places) => drawn
+                    .on_prepaint(move |bounds, _, _| {
+                        let mut places = places.borrow_mut();
+                        places.truncate(index);
+                        places.push(bounds);
+                    })
+                    .into_any_element(),
+                None => drawn.into_any_element(),
+            });
             above = Some(block);
         }
         self.levels -= 1;

@@ -19,7 +19,7 @@ use crate::{
     edit::{ask, why},
     shell::thousands,
     theme::ActiveRoles,
-    ui::{Priority, WorkType, card_colour, name, person, section},
+    ui::{Priority, WorkType, card_colour, enter_bar, name, person, section},
 };
 
 /// How long after the last key Jira is asked.
@@ -577,10 +577,13 @@ impl ListDelegate for Picks {
             _ => None,
         };
         let line = h_flex()
+            .relative()
             .w_full()
             .min_w_0()
+            .min_h_6()
             .gap_2()
             .text_sm()
+            .when(self.selected == Some(at), |line| line.child(enter_bar(cx)))
             .children(look)
             .child(div().min_w_0().child(name("name", text)))
             .children(detail.map(|detail| {

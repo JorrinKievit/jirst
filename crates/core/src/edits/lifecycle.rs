@@ -240,6 +240,11 @@ pub(super) fn check(db: &Connection, steps: &[Step]) -> Result<(), EditError> {
             moving.insert(edit.item);
         }
     }
+    let is_move = |step: &Step| matches!(step.change, Change::Move(_));
+    // Nearly always, and reading each work item takes most of the time for a hundred.
+    if moving.is_empty() && !steps.iter().any(is_move) {
+        return Ok(());
+    }
     for step in steps {
         // Of a sub-task, the parent that it has and the one that it gets.
         let row = work_item_in_jira(db, step.item)?;
@@ -262,7 +267,7 @@ pub(super) fn check(db: &Connection, steps: &[Step]) -> Result<(), EditError> {
         if about.any(|id| moving.contains(&id)) {
             return Err(EditError::Moving);
         }
-        if matches!(step.change, Change::Move(_)) {
+        if is_move(step) {
             moving.insert(step.item);
         }
     }

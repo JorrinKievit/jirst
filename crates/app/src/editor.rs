@@ -14,7 +14,7 @@ mod tests;
 mod toolbar;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     env,
     ops::Range,
@@ -63,6 +63,13 @@ pub const CONTEXT: &str = "RichText";
 const BLINK: Duration = Duration::from_millis(530);
 /// The height of a line of text.
 const LINE: Pixels = px(14. * READING);
+/// Beside and above the text of an editor that grows with it.
+const SIDE: Pixels = px(12.);
+/// How far that text is from the edge of the editor. Move the editor this much, and the text is
+/// where it was without one.
+pub const BESIDE: Pixels = px(13.);
+/// How much lower the text is than without an editor around it.
+pub const ABOVE: Pixels = px(46.);
 /// Drawn above and below what can be seen, so scrolling has something to show at once.
 const AROUND: Pixels = px(300.);
 
@@ -294,6 +301,23 @@ struct Lands {
     select: bool,
 }
 
+/// A place in the text of the panel, to go on from in the editor. The two draw a text the same.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct InBlock {
+    index: usize,
+    /// From the top left of the block, with the room above it.
+    offset: Point<Pixels>,
+}
+
+impl InBlock {
+    /// `blocks` are where the blocks of the document are, from top to bottom.
+    pub fn of(blocks: &[Bounds<Pixels>], at: Point<Pixels>) -> Option<InBlock> {
+        let index = blocks.iter().rposition(|block| block.top() <= at.y)?;
+        let offset = at - blocks[index].origin;
+        Some(InBlock { index, offset })
+    }
+}
+
 pub struct RichText {
     editor: Editor,
     about: About,
@@ -341,6 +365,10 @@ pub struct RichText {
     titles: HashMap<u64, (Entity<InputState>, String, Subscription)>,
     /// Where the caret goes when the next frame has drawn what is there.
     lands: Option<Lands>,
+    /// The caret goes here once that block is drawn.
+    clicked: Option<InBlock>,
+    /// Of the row with buttons, in the last frame. It leaves out the ones that don't fit.
+    toolbar_width: Rc<Cell<Option<Pixels>>>,
     /// Tables and code can scroll sideways.
     sideways: HashMap<u64, ScrollHandle>,
     /// With `JIRST_TIMING=1`, when the last change came in. It prints how long the frame took.
@@ -419,6 +447,8 @@ impl RichText {
             folded: HashSet::new(),
             titles: HashMap::new(),
             lands: None,
+            clicked: None,
+            toolbar_width: Rc::default(),
             sideways: HashMap::new(),
             since: None,
             _focus: subscriptions,
@@ -469,6 +499,24 @@ impl RichText {
         }
     }
 
+    /// Goes on at this place, with the keyboard.
+    pub fn go_on_at(&mut self, at: InBlock, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        let mut leaves = Vec::new();
+        add_leaves(
+            self.listed.get(at.index).map_or(&[], std::slice::from_ref),
+            &mut leaves,
+        );
+        if let Some(first) = leaves.first() {
+            let start = Spot {
+                text: first.key(),
+                at: 0,
+            };
+            self.select(start, start, false, window, cx);
+            self.clicked = Some(at);
+        }
+    }
+
     /// Whether the keyboard is in a menu or popup of the editor, or somewhere else.
     pub fn is_elsewhere(&self, window: &Window) -> bool {
         self.popup.is_some() || self.suggest.is_some() || !self.focus.is_focused(window)
@@ -476,10 +524,15 @@ impl RichText {
 
     /// Starts again with nothing in it.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.show(None, cx);
+    }
+
+    /// Starts again with this in it.
+    pub fn show(&mut self, document: Option<&Value>, cx: &mut Context<Self>) {
         self.editor = if self.about.plain {
             Editor::plain("")
         } else {
-            Editor::new(None)
+            Editor::new(document)
         };
         self.close_suggestions();
         self.dismissed = None;
@@ -506,6 +559,7 @@ impl RichText {
     ) {
         self.since = env::var_os("JIRST_TIMING").map(|_| Instant::now());
         change(&mut self.editor);
+        self.clicked = None;
         // It belongs to a place in the text that can be somewhere else now.
         self.popup = None;
         self.follow(cx);
@@ -820,6 +874,7 @@ impl RichText {
         cx: &mut Context<Self>,
     ) {
         self.editor.select(Selection { anchor, head });
+        self.clicked = None;
         self.upstream = upstream;
         self.close_suggestions();
         self.dismissed = None;
@@ -925,7 +980,21 @@ impl RichText {
     }
 
     /// Ends a step that had to wait for this frame.
-    fn land(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn land(&mut self, grew: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Someone who types or moves meanwhile has gone on. Until the box has its height, the
+        // letter can be below what is drawn.
+        if let Some(clicked) = self.clicked
+            && !grew
+            && let Some(block) = self.list.bounds_for_item(clicked.index)
+        {
+            self.clicked = None;
+            // The list leaves out the room above its first block.
+            let at = block.origin + clicked.offset + point(px(0.), SIDE);
+            let nearest = self.places.borrow().nearest(at);
+            if let Some((spot, upstream)) = nearest {
+                self.select(spot, spot, upstream, window, cx);
+            }
+        }
         let Some(Lands {
             at,
             x,
@@ -1056,6 +1125,11 @@ impl RichText {
     fn caret_bounds(&self, spot: Spot, upstream: bool) -> Option<Bounds<Pixels>> {
         let places = self.places.borrow();
         Some(places.leaves.get(&spot.text)?.caret(spot.at, upstream))
+    }
+
+    #[cfg(test)]
+    pub fn caret(&self) -> Option<Bounds<Pixels>> {
+        self.caret_bounds(self.editor.selection().head, self.upstream)
     }
 
     #[cfg(test)]
@@ -1342,9 +1416,9 @@ impl RichText {
 
     /// Whether the list draws this block now. Then it scrolls into view by itself.
     fn is_near(&self, index: usize) -> bool {
-        // Nothing is drawn yet.
+        // Nothing is drawn yet. One that grows starts at its top, or it doesn't find its height.
         if self.list.viewport_bounds().size.height <= px(0.) {
-            return false;
+            return self.about.grows;
         }
         let top = self.list.logical_scroll_top().item_ix;
         let mut above = (top..index).rev();
@@ -1355,10 +1429,10 @@ impl RichText {
     }
 
     /// Follows the height of what was drawn, one frame later. The list itself doesn't know it: it
-    /// counts a paragraph as one line, also when that wraps.
-    fn grow(&mut self, most: Pixels, cx: &mut Context<Self>) {
+    /// counts a paragraph as one line, also when that wraps. `true` when it is another height.
+    fn grow(&mut self, most: Pixels, cx: &mut Context<Self>) -> bool {
         if !self.about.grows {
-            return;
+            return false;
         }
         let last = self
             .list
@@ -1367,11 +1441,13 @@ impl RichText {
         let height = last.map(|it| it.bottom() - self.list.viewport_bounds().top() - above);
         // The last one isn't drawn yet, so there is more than fits.
         let height = Some(height.unwrap_or(most));
-        if self.height != height {
+        let is_other = self.height != height;
+        if is_other {
             self.height = height;
             let this = cx.weak_entity();
             cx.defer(move |cx| drop(this.update(cx, |_, cx| cx.notify())));
         }
+        is_other
     }
 
     fn is_blank(&self) -> bool {
@@ -1406,12 +1482,13 @@ impl Render for RichText {
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 this.update(cx, |this, cx| {
-                    this.land(window, cx);
-                    this.grow(half, cx);
+                    let grew = this.grow(half, cx);
+                    this.land(grew, window, cx);
                     if let Some(since) = this.since.take() {
                         println!("typing: {:?}", since.elapsed());
                     }
-                    if std::mem::take(&mut this.reveal) {
+                    // In a box of another height the caret can be out of sight again.
+                    if !grew && std::mem::take(&mut this.reveal) {
                         this.reveal_sideways(window);
                     }
                 });
@@ -1420,6 +1497,7 @@ impl Render for RichText {
         );
         let places = self.places.clone();
         let selection = self.editor.selection();
+        let (plain, grows) = (self.about.plain, self.about.grows);
         let hint = self.is_blank().then(|| {
             div()
                 .absolute()
@@ -1430,14 +1508,19 @@ impl Render for RichText {
                         hint.top_3()
                     }
                 })
-                .left_4()
+                .map(|hint| {
+                    if grows {
+                        hint.left(SIDE)
+                    } else {
+                        hint.left_4()
+                    }
+                })
                 .text_sm()
                 .line_height(gpui_kit::relative(READING))
                 .text_color(roles.text_muted)
                 .child(self.about.hint.clone())
         });
         let focused = self.focus.is_focused(window);
-        let (plain, grows) = (self.about.plain, self.about.grows);
         let least = match () {
             () if plain => px(0.),
             () if self.is_small => LINE + px(8.),
@@ -1493,7 +1576,7 @@ impl Render for RichText {
                 }
                 () if grows => {
                     let room = px(if self.is_small { 8. } else { 24. });
-                    let blocks = blocks(self, cx).w_full().min_h(least).max_h(half).px_4();
+                    let blocks = blocks(self, cx).w_full().min_h(least).max_h(half).px(SIDE);
                     let blocks = match self.height {
                         Some(height) => blocks.h((height + room).max(least).min(half)),
                         None => blocks.with_sizing_behavior(ListSizingBehavior::Infer),

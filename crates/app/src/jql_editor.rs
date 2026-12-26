@@ -37,7 +37,7 @@ use jirst_core::{
 
 use crate::{
     theme::{ActiveRoles, Roles, focus_ring, input_background},
-    ui::{name, web_link},
+    ui::{enter_bar, name, web_link},
 };
 
 actions!(jirst, [ShowSuggestions]);
@@ -675,8 +675,10 @@ impl JqlEditor {
                 .aria_label(it.text.clone())
                 .aria_selected(is_chosen)
                 .when(is_chosen, |row| {
-                    row.bg(roles.selected).aria_active_descendant()
+                    let bar = enter_bar(cx).left(px(2.));
+                    row.bg(roles.selected).aria_active_descendant().child(bar)
                 })
+                .relative()
                 .min_h_7()
                 .justify_center()
                 .when(address.is_some(), |row| row.py_1())

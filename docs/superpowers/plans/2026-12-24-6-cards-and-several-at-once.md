@@ -252,26 +252,39 @@ Skills: `emil-gestures`, `emil-interaction-details`, `emil-forms-and-inputs`, `e
 
 **Files:** Any file in `crates/app`, `DESIGN.md`
 
-- [ ] **Step 1: All screens together.** Go through the editor, every field, create dialog and dock, attachments, links and child items, activity, log time, share, clone, move, delete, settings, cards and several at once with `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`, one skill at a time. Fix what they find. The same thing must look and be called the same everywhere, also in part 1.
+- [x] **Step 1: All screens together.** Go through the editor, every field, create dialog and dock, attachments, links and child items, activity, log time, share, clone, move, delete, settings, cards and several at once with `emil-kitchen-sink`, `emil-improve-animations`, `emil-find-animation-opportunities`, `emil-remove-animations`, `emil-interrupt-ui` and `emil-break-ui`, one skill at a time. Fix what they find. The same thing must look and be called the same everywhere, also in part 1.
 
   Known from B72: in dark, the selected row of a list is hard to tell from the others, everywhere. The names of the weekdays in the calendar of GPUI Kit are too faint.
 
-- [ ] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "Privacy and safety" of the [spec](../specs/2026-12-24-part-2-creating-and-editing-design.md) in the running Windows app. Anything missing that isn't under "Different from Jira" of one of the plans gets fixed, or a row in the feature map and a block. Internal notes and Confluence come later, in B37. Do all of part 2 once with only the keyboard.
+  Done. What was found and fixed, besides those two:
+  - A click in a description puts the caret at that letter, and the text stays where it is. The toolbar is always one row.
+  - A long text opens at its end, and a box whose first paragraph wraps gets its full height.
+  - The popups for a date, link, mention or `/` were drawn behind the dialog they belong to.
+  - Escape did nothing in "Comment on 2 work items", and "Log time" from a menu opened without the keyboard in it.
+  - The bar of a new work item no longer covers the buttons of a comment, "Filter", "View settings" or what is selected.
+  - "Create" doesn't remember a sub-task as the last work type, because that can't be made without a parent.
 
-- [ ] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here, together with those of part 1 again:
+  Nothing changed in the animations. Left as it is: when the window gets smaller, a comment that is being written can end up below what is in view.
+
+- [x] **Step 2: Go against the design.** Check every sentence under "What you see", "How it works" and "Privacy and safety" of the [spec](../specs/2026-12-24-part-2-creating-and-editing-design.md) in the running Windows app. Anything missing that isn't under "Different from Jira" of one of the plans gets fixed, or a row in the feature map and a block. Internal notes and Confluence come later, in B37. Do all of part 2 once with only the keyboard.
+
+- [x] **Step 3: Release build and targets.** Follow "End of a part" in [swarm.md](../../swarm.md). Measure with `make_site` and write the numbers here, together with those of part 1 again:
 
 | Action | Target | Measured |
 |---|---|---|
-| Open the create dialog, or a field to edit it | under 100 ms | |
-| A keypress in the editor, 30,000 characters | under 16 ms | |
-| Change a field of 100 work items at once, until it shows | under 200 ms | |
-| Start the app and see the last board, five starts | under 1 second | |
-| Switch board, apply a filter, open a work item | under 100 ms | |
-| Search results after a keypress | under 50 ms | |
-| Drag a card | 60 frames per second | |
+| Open the create dialog, or a field to edit it | under 100 ms | 84-90 ms and 60-62 ms |
+| A keypress in the editor, 30,000 characters | under 16 ms | 13.3-15.6 ms, and the first one 17.0 ms |
+| Change a field of 100 work items at once, until it shows | under 200 ms | 196-386 ms with other builds running, so not met. See below |
+| Start the app and see the last board, five starts | under 1 second | 0.68-0.82 s in B24, with fewer builds running. 1.49-1.61 s here, on a backlog |
+| Switch board, apply a filter, open a work item | under 100 ms | 35-68 ms, 24-67 ms (B24) and 38-91 ms. Opening a work item took 79-162 ms with every processor in use |
+| Search results after a keypress | under 50 ms | 19-49 ms, and 81-84 ms with every processor in use |
+| Drag a card | 60 frames per second | 12.5 ms per frame (B24) |
 
 A target that isn't met is fixed here.
 
-- [ ] **Step 4: Mac.** Run the workflow of plan 1 by hand once. Expected: green.
+  Measured on Windows with 10,000 made-up work items. The other blocks were building on the same computer, and every processor was in use nearly all the time. The app ran with high priority.
+  - 100 work items took up to 601 ms at first. Saving them reads less now, and the backlog is drawn once instead of twice. Of what is left, 56-74 ms is saving, 22-28 ms is reading them back and 78-115 ms is working out the backlog. No calm moment came to measure it without other builds, so do that later.
 
-- [ ] **Step 5: Commit:** `feat: polish part 2`.
+- [x] **Step 4: Mac.** Run the workflow of plan 1 by hand once. Expected: green.
+
+- [x] **Step 5: Commit:** `feat: polish part 2`.

@@ -828,13 +828,17 @@ impl Shell {
         self.save_steps(steps, cx)
     }
 
+    pub(crate) fn has_several_bar(&self, cx: &App) -> bool {
+        let has_place = self.screens.view().is_none() || self.work_table(cx).is_some();
+        has_place && !self.several(cx).is_empty()
+    }
+
     /// What is selected and what someone can do with it, below the cards or the rows.
     pub(crate) fn several_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let count = self.several(cx).len();
-        let has_table = self.work_table(cx).is_some();
-        if count == 0 || (self.screens.view().is_some() && !has_table) {
+        if !self.has_several_bar(cx) {
             return None;
         }
+        let count = self.several(cx).len();
         let all: [(&str, &str, ActOnAll); 5] = [
             ("several-status", "Change status", Shell::choose_status_of),
             ("several-fields", "Edit fields", Shell::edit_fields),
@@ -873,6 +877,7 @@ impl Shell {
             }));
         let text = format!("{} selected", thousands(count as u64));
         let roles = cx.roles();
+        let height = self.editing.several_height.clone();
         let bar = h_flex()
             .id("several")
             .role(Role::Toolbar)
@@ -895,7 +900,13 @@ impl Shell {
             )
             .children(actions.collect::<Vec<_>>())
             .child(div().flex_1())
-            .child(clear);
+            .child(clear)
+            .on_prepaint(move |bounds, window, _| {
+                // The bar of a new work item is above it.
+                if height.replace(bounds.size.height) != bounds.size.height {
+                    window.refresh();
+                }
+            });
         Some(bar.into_any_element())
     }
 }

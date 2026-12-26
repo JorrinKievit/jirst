@@ -129,6 +129,8 @@ pub struct Editing {
     pub(crate) has_form: bool,
     /// Changes of several work items at once, by the time at which they were made.
     batches: HashMap<i64, many::Batch>,
+    /// How high the bar of what is selected is. It wraps in a narrow window.
+    pub(crate) several_height: Rc<Cell<Pixels>>,
     /// The one in the list of pending edits that is open.
     open_batch: Option<i64>,
     /// The edit that someone took back last, so it didn't arrive.
@@ -212,6 +214,7 @@ impl Editing {
             folded: HashMap::new(),
             has_form: false,
             batches: HashMap::new(),
+            several_height: Rc::default(),
             open_batch: None,
             taken_back: None,
             uploading: None,
@@ -767,9 +770,16 @@ impl Shell {
                              cx: &mut Context<Shell>| {
                     let open = this.editing.floating.as_ref();
                     // It can have opened something else already.
-                    if open.is_some_and(|open| matches!(&open.what, What::Card(it) if it == menu)) {
-                        this.close_floating(window, cx);
+                    if open.is_none_or(|open| !matches!(&open.what, What::Card(it) if it == menu)) {
+                        return;
                     }
+                    // A dialog that it opened keeps the keyboard.
+                    let focus = menu.focus_handle(cx);
+                    if window.focused(cx).is_none() || focus.contains_focused(window, cx) {
+                        return this.close_floating(window, cx);
+                    }
+                    this.editing.floating = None;
+                    cx.notify();
                 };
                 Some(cx.subscribe_in(menu, window, close))
             }
@@ -908,7 +918,14 @@ impl Shell {
                     Some(keys) => line(name.into(), keys),
                 };
                 line.on_click(move |_, window, cx| {
-                    let _ = shell.update(cx, |shell, cx| act(shell, window, cx));
+                    let _ = shell.update(cx, |shell, cx| {
+                        // A dialog gives the keyboard back to what has it now.
+                        let open = shell.editing.floating.as_ref();
+                        if let Some(back) = open.and_then(|open| open.back.clone()) {
+                            back.focus(window, cx);
+                        }
+                        act(shell, window, cx);
+                    });
                 })
             };
             let pending: Act = Rc::new(|shell, window, cx| shell.show_pending(window, cx));

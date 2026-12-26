@@ -1,6 +1,7 @@
 //! The tabs with comments, history and logged time.
 
-use gpui_kit::component::WindowExt;
+use chrono::Datelike;
+use gpui_kit::{MouseButton, component::WindowExt, test::TestEventExt};
 use jirst_core::{
     edits::{Change, EditState, Left, TimeEntry},
     forms::May,
@@ -294,6 +295,48 @@ fn two_thousand_events(cx: &mut TestAppContext) {
     reveal(&mut app, "more-activity");
     app.click("more-activity");
     assert_eq!(deeds(&mut app).len(), 2 * ROWS);
+}
+
+/// The calendar lies over the dialog, where a click reaches it.
+#[gpui_kit::test]
+fn choose_the_day(cx: &mut TestAppContext) {
+    let (mut app, _) = open_on(cx, Tab::Comments, with_time(), None);
+    press(&mut app, "q");
+    app.window(|_, _| {});
+    let before = value(&mut app, "Date started");
+    app.click("calendar");
+    for _ in 0..3 {
+        app.window(|_, _| {});
+    }
+    let today = chrono::Local::now().date_naive();
+    let day = if today.day() == 15 { 16 } else { 15 };
+    click_label(&mut app, &today.with_day(day).unwrap().to_string());
+    app.window(|_, _| {});
+    assert_ne!(value(&mut app, "Date started"), before);
+    assert!(is_on_screen(&mut app, "save-time"));
+}
+
+/// The menu closes after the dialog opens, and leaves the keyboard there.
+#[gpui_kit::test]
+fn log_time_from_the_menu(cx: &mut TestAppContext) {
+    let (mut app, _) = open_on(cx, Tab::Comments, with_time(), None);
+    let before = app.window(|window, cx| window.focused(cx)).unwrap();
+    press(&mut app, "shift-f10");
+    let item = app.window(|window, _| {
+        let all = window.find_all_by_label("Log time").into_iter();
+        let mut all = all.filter(|it| it.role() == Some(Role::MenuItem));
+        all.next().unwrap().bounds().center()
+    });
+    app.window(|window, cx| window.pointer_down(item, MouseButton::Left, cx));
+    app.window(|window, cx| window.pointer_up(item, MouseButton::Left, cx));
+    app.window(|_, _| {});
+    type_text(&mut app, "1h");
+    assert_eq!(value(&mut app, "Time spent"), "1h");
+    press(&mut app, "secondary-enter");
+    assert!(matches!(change(&mut app), Change::LogTime(_)));
+    assert!(!is_on_screen(&mut app, "save-time"));
+    // Back to where it was before the menu.
+    assert!(app.window(|window, _| before.is_focused(window)));
 }
 
 #[gpui_kit::test]
