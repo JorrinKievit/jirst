@@ -24,7 +24,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 **Public:** `TreeView` on `Shell::wiki.tree`, with `space()`, `order()`, `set_order(Order::{Tree, Visits, Changed, Title})` and `reveal(id)`. It opens content with `Shell::go`. `tree::Tree` is the same without a screen. `ROW_ACTIONS` in `tree_view.rs` is the menu of a row, one line per feature. `hover::card(about)` with `About::read(store, id)`, used by later screens. `WikiCopy::{read, read_soon}` reads the copy, on this thread or another.
 
 **Behaviour**
-- A virtual list in the sidebar with the open space on top: name, star and menu. **With C26:** pressing the star, which only shows until then. `+` comes with C35. Rows have the emoji or an icon of their kind, "Draft", "Live doc" for the reader's ear, and a lock when restricted.
+- A virtual list in the sidebar with the open space on top: name, star and menu. Pressing the star shows at once and goes to Confluence through the queue, also from the palette. `+` comes with C35. Rows have the emoji or an icon of their kind, "Draft", "Live doc" for the reader's ear, and a lock when restricted.
 - What is open stays open per space, also after a restart. Opening a page shows its row and opens what is above it.
 - Right opens or goes in, Left closes or goes to the parent, letters jump to a title, Home and End.
 - The orders "My visits", "Last updated" and "Title, A to Z" are flat lists. Numbers and signs come first in the last one. The choice is remembered per space.

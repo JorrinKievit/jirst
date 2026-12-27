@@ -1,21 +1,27 @@
 //! The content tree on the screen.
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui_kit::{
     Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, test::TestWindowExt,
 };
 use jirst_core::{
-    sync::SyncEvent,
-    wiki::{Content, Extras, Kind, Life, Limits, Space, Store, Version, Who, WikiEvent},
+    sync::{Command, SyncEvent, SyncHandle},
+    wiki::{
+        Content, Extras, Kind, Life, Limits, Space, Store, Version, Who, WikiCommand, WikiEvent,
+        WikiSync,
+    },
 };
 
 use super::{
     screens::WikiScreen,
     tests::{go, has_confluence, here, open, page as screen, with},
     tree::{Key, Order},
-    tree_view::TreeView,
+    tree_view::{TreeView, commands},
 };
 use crate::{
     board::tests::{has_label, is_on_screen, press, type_text},
@@ -948,4 +954,91 @@ fn blog_post(cx: &mut TestAppContext) {
     let selected = app.window(|window, _| window.find("tree-row-blog").selected());
     assert_eq!(selected, Some(true));
     assert!(!keys(&mut app).contains(&Key::Content(9)));
+}
+
+/// Whether the button in the head says that the space has a star, and the copy too.
+fn has_star(app: &mut TestApp) -> (bool, bool) {
+    app.settle();
+    let label = app.window(|window, _| window.find("star-space").label().unwrap().to_string());
+    assert!(label.ends_with(": Team"), "{label}");
+    let copy = wiki(app, |store| store.space(TEAM).unwrap().unwrap().starred);
+    (label.starts_with("Remove star"), copy.unwrap())
+}
+
+#[gpui_kit::test]
+fn star_of_the_space(cx: &mut TestAppContext) {
+    let mut app = start(cx, &small());
+    assert_eq!(has_star(&mut app), (true, true));
+    app.click("star-space");
+    assert_eq!(has_star(&mut app), (false, false));
+    let waits = wiki(&mut app, |store| store.edits().unwrap());
+    assert_eq!((waits.len(), &*waits[0].step), (1, "star space"));
+
+    // Quickly, so the last click counts.
+    let tree = tree(&mut app);
+    app.window(|_, cx| {
+        for _ in 0..3 {
+            tree.update(cx, |tree, cx| tree.press_star(cx));
+        }
+    });
+    assert_eq!(has_star(&mut app), (true, true));
+    assert!(wiki(&mut app, |store| store.edits().unwrap()).is_empty());
+
+    // The copy has another one, and sync only says that something about the space changed.
+    wiki(&mut app, |store| {
+        let mut team = store.space(TEAM).unwrap().unwrap();
+        team.starred = Some(false);
+        store.put_spaces(&[team]).unwrap();
+    });
+    says(&mut app, WikiEvent::Changed(vec![TEAM]));
+    assert_eq!(has_star(&mut app), (false, false));
+
+    // From the palette.
+    let commands = with(&mut app, |shell, _, cx| commands(shell, cx));
+    let star = commands.iter().find(|it| it.name == "Star this space");
+    let run = star.unwrap().run;
+    with(&mut app, run);
+    assert_eq!(has_star(&mut app), (true, true));
+}
+
+/// Sync hears that there is something to send, or it would wait for the next start.
+#[gpui_kit::test]
+fn star_goes_out(cx: &mut TestAppContext) {
+    let mut app = start(cx, &small());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let heard = seen.clone();
+    let wiki = WikiSync::stand_in(move |commands| {
+        commands
+            .iter()
+            .for_each(|it| heard.lock().unwrap().push(it));
+    });
+    let jira = SyncHandle::stand_in(
+        |commands| {
+            while commands.recv().is_ok_and(|it| it != Command::Stop) {}
+        },
+    );
+    with(&mut app, |shell, _, _| {
+        shell.sync = Some(jira.and_wiki(wiki))
+    });
+    app.click("star-space");
+    app.settle();
+    // It arrives on another thread.
+    let start = Instant::now();
+    let is_there = || seen.lock().unwrap().contains(&WikiCommand::Send);
+    while !is_there() && start.elapsed().as_secs() < 10 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(is_there());
+}
+
+#[gpui_kit::test]
+fn star_that_cannot_be_saved(cx: &mut TestAppContext) {
+    let mut app = start(cx, &small());
+    with(&mut app, |shell, _, _| shell.wiki.copy.close());
+    app.click("star-space");
+    assert_eq!(has_star(&mut app), (true, true), "as it was");
+    assert!(has_label(
+        &mut app,
+        "Jirst couldn't save the star. Try again."
+    ));
 }

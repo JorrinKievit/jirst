@@ -1,7 +1,8 @@
 //! The open space in the sidebar, with its content tree.
 
-use std::{ops::Range, rc::Rc, time::Duration};
+use std::{collections::HashMap, ops::Range, rc::Rc, time::Duration};
 
+use chrono::Utc;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, FontWeight,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, Role,
@@ -9,7 +10,7 @@ use gpui_kit::{
     assets::IconName,
     base::{POPUP_PRIORITY, TestSupportExt},
     component::{
-        ActiveTheme, Icon, Sizable, VirtualListScrollHandle,
+        ActiveTheme, Disableable, Icon, Sizable, VirtualListScrollHandle,
         button::{Button, ButtonVariants},
         h_flex,
         input::{Escape, Input, InputEvent, InputState, MoveDown},
@@ -27,7 +28,9 @@ use jirst_core::{
     search::fold,
     site::SiteUrl,
     store::StoreError,
-    wiki::{self, Kind, Life, Node, Space, Store, WikiCommand, WikiEvent, links::link_to},
+    wiki::{
+        self, Kind, Life, Node, Space, Store, WikiCommand, WikiEvent, links::link_to, macros::Reach,
+    },
 };
 
 use super::{
@@ -39,12 +42,13 @@ use super::{
     tree::{Filter, Key, Look, Order, Row, Tree, about, letters, lock, title},
 };
 use crate::{
+    message::Notification,
     palette::Command,
     screens::Screen,
     shell::{LocalCopy, Shell, thousands},
     shortcuts::{CONTENT_TREE, LIST},
     theme::{ActiveRoles, ring, seen, unseen},
-    ui::{Hint, LONG_NAME, search_icon},
+    ui::{self, Hint, LONG_NAME, search_icon},
     wiki::side::Side,
 };
 
@@ -222,6 +226,10 @@ pub struct TreeView {
     scroll: VirtualListScrollHandle,
     /// Of the rows.
     focus: FocusHandle,
+    /// Stars by space, as someone wants them and the copy doesn't have them yet.
+    stars: HashMap<u64, bool>,
+    /// They are saved one after the other, so that the last click counts.
+    is_saving_star: bool,
     /// Around all of it.
     whole: FocusHandle,
     /// The rows had the keyboard when someone went to another window.
@@ -301,6 +309,8 @@ impl TreeView {
                 focus,
                 whole: cx.focus_handle(),
                 left_window: false,
+                stars: HashMap::new(),
+                is_saving_star: false,
                 _heard: [typing, left, focused],
             }
         })
@@ -345,6 +355,62 @@ impl TreeView {
         window.defer(cx, move |window, cx| {
             let _ = shell.update(cx, |shell, cx| act(shell, window, cx));
         });
+    }
+
+    // The star.
+
+    /// `None` when Jirst doesn't know it yet.
+    fn is_starred(&self) -> Option<bool> {
+        let space = self.space.as_ref()?;
+        space
+            .starred
+            .map(|it| self.stars.get(&space.id).copied().unwrap_or(it))
+    }
+
+    pub fn press_star(&mut self, cx: &mut Context<Self>) {
+        if let (Some(id), Some(is_starred)) = (self.space(), self.is_starred()) {
+            self.stars.insert(id, !is_starred);
+            self.save_stars(cx);
+            cx.notify();
+        }
+    }
+
+    fn save_stars(&mut self, cx: &mut Context<Self>) {
+        if self.is_saving_star {
+            return;
+        }
+        let Some((id, on)) = self.stars.iter().next().map(|it| (*it.0, *it.1)) else {
+            return;
+        };
+        self.is_saving_star = true;
+        let (mut away, shell) = (self.copy.away(), self.shell.clone());
+        // It can wait for sync, which can be writing.
+        let saved =
+            cx.background_spawn(async move { away.with(|it| it.star_space(id, on, Utc::now())) });
+        cx.spawn(async move |this, cx| {
+            let is_saved = matches!(saved.await, Ok(Ok(_)));
+            let _ = this.update(cx, |this, cx| {
+                this.is_saving_star = false;
+                // What is on its way can still have the old star. The news of this one reads again.
+                (this.reading, this.reads_again) = (None, false);
+                if !is_saved || this.stars.get(&id) == Some(&on) {
+                    this.stars.remove(&id);
+                    if let Some(space) = this.space.as_mut().filter(|it| is_saved && it.id == id) {
+                        space.starred = Some(on);
+                    }
+                }
+                this.save_stars(cx);
+                cx.notify();
+            });
+            let _ = shell.update(cx, |shell, cx| match is_saved {
+                true => shell.space_is_starred(cx),
+                false => {
+                    let said = "Jirst couldn't save the star. Try again.";
+                    shell.notify(Notification::error(said), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     // Reading.
@@ -594,7 +660,8 @@ impl TreeView {
                 if self.waits_for.is_some_and(|id| all.contains(&id)) {
                     return self.follow(self.shown, cx);
                 }
-                false
+                // Such as a star that Confluence refused.
+                self.space().is_some_and(|id| all.contains(&id))
             }
             WikiEvent::Spaces => true,
             // The first copy can end without a change in this space.
@@ -1241,41 +1308,40 @@ impl TreeView {
 
     /// The name of the space, and what can be done with it.
     fn head(&self, space: &Space, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let roles = cx.roles();
         let name = SharedString::from(space.name.clone());
-        let is_starred = space.starred == Some(true);
-        let label = match is_starred {
-            true => format!("{name}, starred space"),
-            false => format!("{name}, space"),
-        };
         let open = Button::new("open-space")
             .ghost()
             .small()
             .flex_1()
             .min_w_0()
             .justify_start()
-            .accessibility_label(label)
+            .accessibility_label(format!("{name}, space"))
             .when(name.len() >= LONG_NAME, |open| open.tooltip(name.clone()))
             .child(
-                h_flex()
-                    .w_full()
-                    .gap_1()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .line_height(px(20.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name.clone()),
-                    )
-                    .when(is_starred, |line| {
-                        let star = Icon::new(IconName::StarFill).xsmall();
-                        line.child(star.text_color(roles.star).flex_shrink_0())
-                    }),
+                // Full width, or the button puts a short name in its middle.
+                h_flex().w_full().child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .line_height(px(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name.clone()),
+                ),
             )
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_row(Key::Overview, How::Here, window, cx);
             }));
+        let is_starred = self.is_starred();
+        let star = ui::star(
+            "star-space".into(),
+            "space",
+            &name,
+            is_starred == Some(true),
+            cx,
+        )
+        // Until Jirst knows it, a click could do the opposite.
+        .disabled(is_starred.is_none())
+        .on_click(cx.listener(|this, _, _, cx| this.press_star(cx)));
         let mut url = url::Url::parse(&self.site.to_string()).ok();
         if let Some(mut path) = url.as_mut().and_then(|it| it.path_segments_mut().ok()) {
             path.extend(["wiki", "spaces", &space.key]);
@@ -1305,7 +1371,7 @@ impl TreeView {
                 }))
                 .item(browse.on_click(move |_, _, cx| cx.open_url(&url)))
             });
-        h_flex().px_2().gap_1().child(open).child(more)
+        h_flex().px_2().gap_1().child(open).child(star).child(more)
     }
 
     /// The search and the orders.
@@ -1565,7 +1631,16 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
             shell.with_tree(window, cx, |tree, window, cx| tree.search(window, cx));
         },
     };
-    [search].into_iter().chain(orders).collect()
+    let star = tree.is_starred().map(|is_starred| Command {
+        name: match is_starred {
+            true => "Remove star from this space".into(),
+            false => "Star this space".into(),
+        },
+        icon: IconName::Star,
+        keys: None,
+        run: |shell, window, cx| shell.with_tree(window, cx, |tree, _, cx| tree.press_star(cx)),
+    });
+    [search].into_iter().chain(star).chain(orders).collect()
 }
 
 fn icon_of(order: Order) -> IconName {
@@ -1615,6 +1690,14 @@ impl Shell {
         };
         let shown = Shown::of(self.screens.wiki());
         tree.update(cx, |tree, cx| tree.follow(shown, cx));
+    }
+
+    /// The copy has another star, so sync sends it, and the screens show it.
+    fn space_is_starred(&mut self, cx: &mut Context<Self>) {
+        if let Some(sync) = self.sync.as_ref().and_then(|it| it.wiki()) {
+            sync.look(WikiCommand::Send);
+        }
+        self.on_wiki(WikiEvent::Spaces, cx);
     }
 
     /// What moved in it comes sooner than in the others.

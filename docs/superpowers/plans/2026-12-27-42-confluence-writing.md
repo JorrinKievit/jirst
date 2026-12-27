@@ -354,6 +354,7 @@ Tests: `picture_then_publish_offline`, `delete_and_undo_a_new_picture`, `same_pi
 - A live doc starts from the published text. In the browser that is about 30 seconds behind what someone types there, and Confluence merges what Jirst sends into it (measured). So Jirst never takes `get-draft` as the start of an edit, or words would come twice.
 - A live doc opens for editing, as in Confluence, with "Only read" to switch (Ctrl+Shift+E). It has no "Publish". It is sent after 30 seconds without typing, when you leave it, and at the latest after 5 minutes of typing. "Saved", "Saving", "Waiting" are next to the title.
 - Versions of others come in while you type: merged when it can, otherwise the block shows both.
+- A change that Confluence refused says why. Until then the star of a space goes back without a word (C26).
 - The list of waiting changes shows those of Confluence with their page: try again, look at it, take my text along, drop. The number in the sidebar counts both sides.
 - Offline: a line that says so, with the time of the copy. Everything that waits is counted. What can't be done offline is grey with the reason.
 - A login that expired while a draft is open: sign in on top of it, and the text is still there.
