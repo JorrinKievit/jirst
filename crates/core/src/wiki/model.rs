@@ -120,8 +120,28 @@ pub struct Extras {
     pub emoji: Option<String>,
     pub labels: Vec<String>,
     pub likes: u64,
+    /// Whether this person likes it. `None` when Jirst doesn't know, and storing that keeps what
+    /// the copy has.
+    #[serde(default)]
+    pub liked: Option<bool>,
     pub starred: bool,
     pub status: Option<PageStatus>,
+    /// Its text has the whole width of the window. `None` in a copy from before Jirst kept this and
+    /// the cover.
+    #[serde(default)]
+    pub wide: Option<bool>,
+    #[serde(default)]
+    pub cover: Option<Cover>,
+}
+
+/// The picture above a page. The names are those of Confluence.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(Debug))]
+pub struct Cover {
+    /// The `fileId` of a file of the page, or the address of a picture elsewhere.
+    pub id: String,
+    /// How far down the part is that shows, in percent.
+    pub position: f64,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -153,6 +173,99 @@ impl Who {
     }
 }
 
+/// Who may see and edit something, for a screen that changes it. [`Limits`] is what the copy has
+/// of it.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(Debug))]
+pub struct Restrictions {
+    pub access: Access,
+    /// Confluence keeps this list too when everyone may see and edit.
+    pub all: Vec<Allowed>,
+}
+
+/// What people that aren't on the list may do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Access {
+    #[default]
+    #[serde(rename = "OPEN")]
+    Everyone,
+    #[serde(rename = "EDIT_RESTRICTED")]
+    OnlySee,
+    #[serde(rename = "VIEW_RESTRICTED")]
+    Nothing,
+}
+
+impl Access {
+    pub(crate) const ALL: [Access; 3] = [Access::Everyone, Access::OnlySee, Access::Nothing];
+
+    /// How Confluence writes it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Access::Everyone => "OPEN",
+            Access::OnlySee => "EDIT_RESTRICTED",
+            Access::Nothing => "VIEW_RESTRICTED",
+        }
+    }
+}
+
+/// Someone on the list. They may always see it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(Debug))]
+pub struct Allowed {
+    pub who: Principal,
+    pub may_edit: bool,
+}
+
+/// By account id, or the id of a group.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(Debug))]
+pub enum Principal {
+    Person(String),
+    Group(String),
+}
+
+impl Principal {
+    /// The kind in Confluence's words, and the id.
+    pub(crate) fn parts(&self) -> (&'static str, &str) {
+        match self {
+            Principal::Person(id) => ("user", id),
+            Principal::Group(id) => ("group", id),
+        }
+    }
+
+    pub(crate) fn key(&self) -> String {
+        let (kind, id) = self.parts();
+        format!("{kind}:{id}")
+    }
+
+    pub(crate) fn read(key: &str) -> Option<Principal> {
+        match key.split_once(':')? {
+            ("user", id) => Some(Principal::Person(id.into())),
+            ("group", id) => Some(Principal::Group(id.into())),
+            _ => None,
+        }
+    }
+}
+
+impl Restrictions {
+    pub fn limits(&self) -> Limits {
+        let who = |is_limited: bool, fits: fn(&Allowed) -> bool| {
+            let mut who = Who::default();
+            for it in self.all.iter().filter(|it| is_limited && fits(it)) {
+                match &it.who {
+                    Principal::Person(id) => who.people.push(id.clone()),
+                    Principal::Group(id) => who.groups.push(id.clone()),
+                }
+            }
+            who
+        };
+        Limits {
+            view: who(self.access == Access::Nothing, |_| true),
+            edit: who(self.access != Access::Everyone, |it| it.may_edit),
+        }
+    }
+}
+
 /// A space of Confluence. For the last three `None` means the same as in [`Content`].
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(Debug))]
@@ -168,6 +281,15 @@ pub struct Space {
     pub categories: Option<Vec<String>>,
     pub starred: Option<bool>,
     pub operations: Option<Vec<String>>,
+}
+
+impl Space {
+    /// Whether this person may change who watches what in it. Also when Jirst doesn't know yet, and
+    /// then Confluence can refuse it.
+    pub fn may_administer(&self) -> bool {
+        let all = self.operations.as_ref();
+        all.is_none_or(|it| it.iter().any(|it| it == "administer"))
+    }
 }
 
 /// The title and the text of a page together, because both are published at once.

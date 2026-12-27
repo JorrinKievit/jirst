@@ -18,7 +18,7 @@ use crate::{
     edits::is_new,
     store::StoreError,
     wiki::{
-        Asked, Content, Kind, Life, Store, Text, Version,
+        Asked, Content, Extras, Kind, Life, Limits, Store, Text, Version,
         calls::pages,
         layers::nothing,
         publish::{is_refusal, publish, sent_as_first, start_first},
@@ -555,8 +555,13 @@ fn place(
         made_by: old.as_ref().and_then(|it| it.made_by.clone()),
         owner: old.as_ref().and_then(|it| it.owner.clone()),
         changed_by: None,
-        extras: None,
-        limits: None,
+        // Confluence has nothing around it, so what waits shows.
+        extras: Some(Extras {
+            liked: Some(false),
+            wide: Some(false),
+            ..Extras::default()
+        }),
+        limits: Some(Limits::default()),
         contributed: None,
         operations: None,
     };

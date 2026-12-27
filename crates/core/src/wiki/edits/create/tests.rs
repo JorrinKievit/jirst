@@ -3,9 +3,10 @@ use serde_json::{Value, json};
 use super::*;
 use crate::{
     edits::{new_id, waiting_id},
-    fake_wiki::{Trouble, doc},
+    fake_wiki::{ACCOUNT_ID, Plan, Trouble, doc},
     wiki::{
-        Layer, LayerKind,
+        Access, Allowed, Layer, LayerKind, PageStatus, Principal, Restrictions, Undo,
+        calls::restrictions::of,
         edits::{
             FILE, FileBytes,
             tests::{Page, page, paragraphs},
@@ -796,7 +797,7 @@ fn another_place_for_a_publish() {
             });
         } else {
             let first = page.store().create(id, &place, "", now).unwrap().unwrap();
-            page.add("restrict", "").unwrap();
+            page.add("untold", "").unwrap();
             page.put(&["a", "more"]);
             page.store().drop_edit(first).unwrap().unwrap();
         }
@@ -861,7 +862,7 @@ fn first_comment() {
 fn restricted_before_its_text() {
     let mut page = draft("New", doc(&["secret"]));
     page.it.wiki.plan(crate::fake_wiki::Plan::Paid);
-    page.add("restrict", "").unwrap();
+    page.add("untold", "").unwrap();
     create(&mut page, MakeAs::Page);
     page.send();
     let steps = page.it.wiki.requests().into_iter();
@@ -1164,4 +1165,112 @@ fn picture_without_a_size() {
         let text = page.it.wiki.text(page.id);
         assert_eq!(text["content"][1]["content"][0]["attrs"]["height"], 1);
     }
+}
+
+fn only_me() -> Restrictions {
+    Restrictions {
+        access: Access::Nothing,
+        all: vec![Allowed {
+            who: Principal::Person(ACCOUNT_ID.into()),
+            may_edit: true,
+        }],
+    }
+}
+
+fn restrict(page: &mut Page) -> Undo {
+    let (id, now) = (page.id, page.now());
+    let both = (&Restrictions::default(), &only_me());
+    let done = page.store().restrict(id, both, ACCOUNT_ID, false, now);
+    done.unwrap().unwrap()
+}
+
+/// What someone chose before Confluence had the page.
+#[test]
+fn around_a_new_page() {
+    let mut page = draft("New", doc(&["secret"]));
+    page.it.wiki.plan(Plan::Paid);
+    let was = page.id;
+    let closed = restrict(&mut page);
+    create(&mut page, MakeAs::Page);
+    let now = page.now();
+    let labelled = page.store().set_labels(was, &["x"], &[], now);
+    let labelled = labelled.unwrap().unwrap();
+    let status = PageStatus {
+        name: "Busy".into(),
+        colour: "#ff7452".into(),
+    };
+    let set = page.store().set_status(was, Some(&status), now);
+    let _ = set.unwrap().unwrap();
+    let shown = page.store().content(was).unwrap().unwrap().extras.unwrap();
+    assert_eq!(
+        (&shown.labels[..], &shown.status),
+        (&["x".into()][..], &Some(status))
+    );
+    // The text goes after the restriction.
+    page.it.wiki.after(1, POST, move |wiki| {
+        let all = wiki.send("GET /wiki/api/v2/pages?limit=250&title=New", Value::Null);
+        assert_eq!(all.1["results"], json!([]), "only a draft");
+    });
+    page.finish();
+    assert_made(&mut page);
+    let id = page.id;
+    let there = |page: &Page| of(&page.it.wiki.client(), Kind::Page, id).unwrap();
+    assert_eq!(there(&page), only_me());
+    let extras = page.store().content(id).unwrap().unwrap().extras.unwrap();
+    assert_eq!(extras.labels, ["x"]);
+    assert_eq!(extras.status.unwrap().name, "Busy");
+
+    // An undo from before that still knows which page it is.
+    for undo in [labelled, closed] {
+        let _ = page.store().undo(&undo, now).unwrap().unwrap();
+    }
+    page.finish();
+    assert_eq!(page.states(), []);
+    let extras = page.store().content(id).unwrap().unwrap().extras.unwrap();
+    assert_eq!(extras.labels, [""; 0]);
+    assert_eq!(there(&page).access, Access::Everyone);
+}
+
+/// Taking back the restriction of a page that isn't made makes it only a draft again.
+#[test]
+fn undo_before_it_is_made() {
+    let mut page = draft("New", doc(&["secret"]));
+    let undo = restrict(&mut page);
+    create(&mut page, MakeAs::Page);
+    let (was, now) = (page.id, page.now());
+    let _ = page.store().undo(&undo, now).unwrap().unwrap();
+    page.finish();
+    assert!(titled(&page, "pages", "New").is_empty());
+    assert_eq!(page.store().real_id(was).unwrap(), was);
+    assert_eq!(page.draft_words().unwrap(), ["secret"]);
+    // Publishing it anyway is for everyone.
+    create(&mut page, MakeAs::Page);
+    page.finish();
+    assert_made(&mut page);
+}
+
+/// Files are as secret as the words.
+#[test]
+fn files_behind_a_restriction() {
+    let mut page = page(&["a"]);
+    let undo = restrict(&mut page);
+    let (id, now) = (page.id, page.now());
+    let mark = keep(&mut page, "roof.png");
+    page.write_doc(blocks(&[p("a"), picture(&mark)]));
+    page.publish();
+    let bytes = FileBytes::Here(b"x");
+    page.store().add_file(id, "list.txt", bytes, now).unwrap();
+    page.send();
+    assert_eq!(page.states()[0], WikiState::Refused(Why::CantRestrict));
+    let _ = page.store().undo(&undo, now).unwrap().unwrap();
+    page.finish();
+    assert_eq!(files(&mut page), []);
+    assert_eq!(page.states(), [WikiState::Refused(Why::NotRestricted)]);
+    assert_eq!(page.site(), ["a"]);
+    // The person wants that file there anyway.
+    let edit = page.store().edits().unwrap()[0].id;
+    page.store().retry(edit).unwrap();
+    page.finish();
+    assert_eq!(files(&mut page), [("list.txt".into(), 1)]);
+    assert_eq!(page.states(), []);
 }

@@ -22,10 +22,11 @@ use ureq::http::Method;
 pub use self::store::{BrowserAnswer, BrowserChanges};
 pub(super) use self::store::{cancel, fetched_for, publish, sent_as_first, start_first};
 use super::{
-    Asked, Content, Text, Version,
+    Asked, Content, PageStatus, Text, Version,
     calls::{
         V1, comments, pages,
         pages::{draft_body, save_body},
+        states,
     },
     compare::has_changes,
     edits::{Arrived, Next, Step, Why, WikiEdit, WikiState, is_made_of, refuse},
@@ -59,6 +60,9 @@ struct Progress {
     made: Option<Made>,
     /// For a live doc: what didn't arrive the last time.
     missing: Option<u64>,
+    /// For an owner: it arrived, and tidying up has its own tries.
+    #[serde(default)]
+    is_tidying: bool,
 }
 
 /// What someone has in the browser and didn't publish.
@@ -82,6 +86,9 @@ struct Sent {
     is_live: bool,
     /// The version of the answer.
     answer: Option<Version>,
+    /// Of a draft, which has it apart from the page.
+    #[serde(default)]
+    status: Option<PageStatus>,
 }
 
 /// Confluence has it. What is left is tidying up.
@@ -90,6 +97,9 @@ struct Made {
     text: Text,
     /// What it was based on, with the comments of that moment. `None` for a first publish.
     on: Option<Text>,
+    /// What the draft had, to be sent again.
+    #[serde(default)]
+    status: Option<PageStatus>,
 }
 
 pub(super) struct Publish;
@@ -217,6 +227,7 @@ impl WikiSyncer {
                 is_first,
                 is_live: page.live,
                 answer: fetched.version,
+                status: None,
                 fetched: fetched.clone(),
             };
             if !self
@@ -228,12 +239,17 @@ impl WikiSyncer {
             self.made(edit, &sent, &fetched, Answer::Came)?;
             return Ok(Some(Next::Done));
         }
+        let status = match is_first {
+            true => self.store.content(id)?.and_then(|it| it.extras?.status),
+            false => None,
+        };
         let sent = Sent {
             fetched,
             text: mine,
             is_first,
             is_live: page.live,
             answer: None,
+            status,
         };
         if !self
             .store
@@ -460,6 +476,23 @@ impl WikiSyncer {
         Ok(true)
     }
 
+    /// The first publish leaves the status of a draft behind.
+    fn take_status_along(&mut self, edit: &WikiEdit, status: &PageStatus) -> Result<(), Halt> {
+        let path = states::path(edit.content, false);
+        let Err((halt, _)) = self.write_again(Method::PUT, &path, &states::body(status)) else {
+            return Ok(());
+        };
+        let may_pass = is_conflict(&halt)
+            || matches!(halt, Halt::Asked(Asked::Offline | Asked::Unexpected(_)));
+        if may_pass && gives_up(edit) {
+            self.check_sign_in()?;
+        } else if may_pass || !is_refusal(&halt) {
+            return Err(halt);
+        }
+        // The page is there, so the rest goes on without it.
+        Ok(())
+    }
+
     /// After the text arrived: comments that came in between get their place back, and old changes
     /// in the browser get the new text.
     fn tidy_up(&mut self, edit: &WikiEdit) -> Result<Next, Halt> {
@@ -467,6 +500,9 @@ impl WikiSyncer {
         let Some(made) = progress.made else {
             return Ok(Next::Done);
         };
+        if let Some(status) = &made.status {
+            self.take_status_along(edit, status)?;
+        }
         if !self.put_comments_back(edit, &made)? {
             return Ok(Next::Later(WAIT));
         }

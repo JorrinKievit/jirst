@@ -30,8 +30,8 @@ use std::{
 use chrono::TimeDelta;
 
 use super::{
-    Asked, Comment, Content, Kind, Store, Version, WikiAsk,
-    calls::{Part as Answer, part, spaces},
+    Asked, Comment, Content, Kind, Store, Text, Version, WikiAsk,
+    calls::{Part as Answer, content::one, part, spaces},
 };
 use crate::{
     api::{ApiError, Client},
@@ -458,6 +458,8 @@ pub(crate) struct WikiSyncer {
     copy_again: bool,
     /// What Confluence said itself, and when. Search still has the old labels then.
     direct: HashMap<u64, Instant>,
+    /// The same for who can see it, which doesn't come with the page.
+    direct_limits: HashMap<u64, Instant>,
     /// Whose extras go before the round, and how often that was tried.
     extras_first: VecDeque<(u64, u8)>,
     extras_round: Instant,
@@ -506,6 +508,7 @@ impl WikiSyncer {
             watched: looks.watched,
             copy_again: false,
             direct: HashMap::new(),
+            direct_limits: HashMap::new(),
             extras_first: VecDeque::new(),
             extras_round: now,
             extras_batch: extras::MOST,
@@ -546,6 +549,32 @@ impl WikiSyncer {
 
     pub(super) fn wake(&mut self, part: Part) {
         self.plans[part as usize].due = Some(Instant::now());
+    }
+
+    /// The restrictions in the copy are what Confluence said itself.
+    pub(super) fn knows_limits(&mut self, id: u64) {
+        self.direct_limits.insert(id, Instant::now());
+    }
+
+    /// The same for its labels, stars and the like.
+    pub(super) fn knows_extras(&mut self, id: u64) {
+        self.direct.insert(id, Instant::now());
+    }
+
+    /// Other texts than before can be missing now.
+    pub(super) fn want_texts(&mut self) {
+        self.texts_changed = true;
+        self.wake(Part::Texts);
+    }
+
+    /// One content as Confluence gives it now, with its text. See [`one`].
+    pub(super) fn ask_one(
+        &mut self,
+        kind: Option<Kind>,
+        id: u64,
+    ) -> Result<Option<(Content, Option<Text>)>, Halt> {
+        let me = self.way.site.account_id().to_string();
+        self.ask(|client| one(client, kind, id, &me))
     }
 
     /// Everything that needs the lists to be there.

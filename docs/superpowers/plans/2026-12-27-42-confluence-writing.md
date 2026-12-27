@@ -20,18 +20,38 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 
 ### Task 1: Changes around a page (C26)
 
-**Files:** Create `crates/core/src/wiki/edits/{labels,stars,watch,status,owner,title_extras,tasks,restrictions,classification}.rs`.
+**Files:** Create `crates/core/src/wiki/edits/{around,labels,stars,watch,status,owner,title_extras,tasks,restrictions,classification}.rs` and `crates/core/src/wiki/calls/{watch,states,restrictions,classification}.rs`.
 
-**Public:** one function per change on `Store`, such as `set_labels(id, add, remove)`, `star(id, bool)`, `like(id, bool)`, `watch(Watched::{Content, Space, Label}, bool)`, `watchers(id)`, `set_watcher(id, person, bool)`, `set_status`, `set_owner`, `set_emoji`, `set_width`, `set_cover`, `tick_task`, `restrict(id, Restrictions)`; `restrictions(id)` with those of the parents.
+**Public:** one function per change on `Store`: `set_labels(id, add, remove)`, `star`, `star_space`, `like`, `watch(Watched::{Content, Space, Label}, on)`, `set_watcher(id, person, on)`, `set_status`, `set_owner`, `set_emoji`, `set_width`, `set_cover`, `tick_task(page, local id, done)`, `restrict(id, (from, to), me, locks_out)` and `set_classification(id, from, to)`. Each gives an `Undo` for `Store::undo`, which gives one that does it again, or a `NotNow` that says why not. `WikiCommand::Send` after each.
+
+**What shows:** `Store::{content, children, current, tree, space, spaces, tasks, shown}` have what waits laid over what Confluence has. Who watches, the level of a page and the list of a restriction aren't in the copy. A screen asks for those with `calls::{watch, classification, restrictions}` and lays what waits over the answer with `Store::{watching, watchers, classification, restrictions_now}`. `Store::restrictions(id)` has what the copy knows of a content and everything above it, and `None` is "not known", not "open". `calls::states::choices` has the statuses to choose from.
 
 **Behaviour**
 - Each shows at once and has an undo, except a new owner: only an administrator could turn that back, so it asks first. The overview and blog posts have no owner to change. The last value counts when someone clicks quickly.
-- Labels send what was added and what was removed. A space in a label becomes a hyphen, as the help says, because Confluence makes two labels of it otherwise.
+- Labels send what was added and what was removed, one request each, because Confluence refuses all of a request for one wrong label. A space in a label becomes a hyphen, as the help says, because Confluence makes two labels of it otherwise. A sign that Confluence refuses is `NotNow::InLabel`, before anything goes out.
 - Page status, a ticked task, a new owner and a rename make a version of the page. So their step and "Publish" of the same page go one after the other, and an open draft follows through `follow` of C07.
 - Emoji, width and header image are properties with a version of their own. 409: read and send again.
 - A task that is in a page is ticked with `PUT /tasks/{id}`. A task without an id on the site yet is part of the text.
 - **Restrictions:** who may see and who may edit, people and groups. What you changed goes with `POST` and `DELETE` for those people, never the whole list, so that someone whom a colleague just took off stays off. To close a page, you go on the list first with `update`, together with the people you chose, and then the state. To open it, the state goes last. Only a question that names what you lose sends `allow-self-lockout=true`. A page that isn't made yet and has restrictions is a draft first, then restricted, then published. When restricting is refused, publishing waits.
 - Stars and watches of spaces too.
+
+**Decided while building:**
+- A new value takes the place of the last change about the same thing that waits, and of one that was stopped. That one keeps its place in the queue, so a publish that waited for a restriction waits for the new one. When the page has the value already, nothing is left.
+- **Taking back a restriction that Confluence never got** puts the publishes that waited behind it back into the draft, both with "Undo" and with "Cancel". Otherwise the secret text would go out to more people than it was meant for. Any change that lets someone see or edit more does the same with what still waits and was meant for fewer people, also when Confluence has the first restriction already. What a text was meant for is the last restriction before it. When the text itself is on its way, the change has to wait (`OnItsWay`). A new title or a file that waited behind it stops with `NotRestricted`, and "Try again" sends it.
+- **A page that isn't made yet** takes all of these too, by its temporary id. They wait for the edit that makes it, and show meanwhile. An `Undo` from before still finds the page by its real id. Taking back a restriction that waits makes such a page only a draft again.
+- When a page is open and stays open, a name that Confluence doesn't let you take off its list is left there, because the list means nothing then.
+- `restrict` adds this person to the list when a page is closed and neither list names them. `LocksYouOut` comes before sending when they are certainly off, and from Confluence when only a group could still have them in it. The answer to the question is `locks_out`, or `Store::restrict_anyway` for one that Confluence refused.
+- What takes this person's own right away goes after the state, because they couldn't change the state any more otherwise.
+- Emoji, width and header picture have a second property that ends in `-draft`, which the editor in the browser uses. When it is there it gets the same value, so that publishing in the browser doesn't bring the old one back.
+- The first publish leaves the status of a draft behind, so publishing sends it again. The publish remembers it, and goes on without it when Confluence refuses.
+- An owner goes with the text that the page has. Comments that came in between get their place back, as after a publish, also when the answer got lost.
+- A task is found by its `localId`, and isn't sent when it is ticked on the site already. One that isn't on the page any more is refused with `NoTask`.
+- Watching a label that nothing has is refused with `NoLabel`. Each label has its own place in the queue, so that one doesn't hold up another.
+- A star or like on a page that was never published is refused by Confluence. The screens leave those out for drafts.
+- While the copy doesn't know yet what is around a page, a change of it goes out and its `Undo` is empty. Turning it back would take away what Confluence had.
+- Search is behind, so for a minute what Confluence said about the page itself counts, also for its restrictions.
+
+**Left out:** holding a label or a status that waited behind a restriction which was taken back, because those are short names and not the words of the page; watching the pages below, only new blog posts, and another emoji than a like (no API). Tried on the test site: everything except restrictions, classification, another owner and other watchers, which need a paid plan or a second person. Those are tested against the fake.
 
 | Test | Asserts |
 |---|---|
@@ -44,6 +64,19 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | `taken_off_meanwhile` | the dialog is open, a colleague removes Bob, I add Kim: Bob is still off |
 | `watcher_added` | an administrator of the space adds and removes someone, and others don't see the button |
 | `answer_lost` | per step: `arrived` says yes and no in the right cases |
+| `undo_before_public` | undoing a refused restriction doesn't publish what waited for it |
+| `status_of_a_new_page` | the status of a draft is there after its first publish |
+| `restricting_and_a_lost_answer` | at each request: nobody else ever sees the secret text |
+| `undo_of_what_was_not_known` | an emoji that the copy didn't know of isn't deleted by an undo |
+| `undo_that_shows_it_to_more_people` | the same for a page that was restricted a bit already, and before anything went out |
+| `undo_after_it_went_out` | the same when the restriction is on its way or arrived, and the text still waits |
+| `undo_leaves_other_words_alone` | what was for everyone already still goes out |
+| `undo_before_a_rename` | a new title doesn't go out either |
+| `another_owner_and_a_comment` | a comment made meanwhile keeps its place when the answer gets lost |
+| `emoji_of_a_draft_and_a_lost_request` | both properties are there in the end |
+| `around_a_new_page` | labels, status and restriction chosen before the page was made arrive before its text, and an old undo still works |
+| `undo_before_it_is_made` | the page is only a draft again |
+| `files_behind_a_restriction` | no file or picture goes out either |
 | `free_plan` | 404 "must have permissions" is a refusal with words, not "gone" |
 
 ### Task 2: Changes in the tree (C27)

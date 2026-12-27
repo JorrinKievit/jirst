@@ -86,6 +86,12 @@ impl Setup {
         Ok(())
     }
 
+    /// A minute later search counts again.
+    pub fn forget_direct(&mut self) {
+        self.syncer.direct.clear();
+        self.syncer.direct_limits.clear();
+    }
+
     /// Someone opens this page.
     pub fn look_open(&mut self, id: u64) {
         self.look(WikiCommand::Open(id));

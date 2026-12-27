@@ -10,11 +10,20 @@ use super::{
 };
 use crate::{
     api::{ApiError, Client},
-    wiki::{Content, Extras, Kind, Limits, PageStatus, Text, Who},
+    wiki::{Content, Cover, Extras, Kind, Life, Limits, PageStatus, Text, Who},
 };
 
-const EMOJI: &str = "emoji-title-published";
-const STATUS: &str = "content-state-published";
+/// Properties of a page, without [`PUBLISHED`] or [`DRAFT`].
+pub(crate) const EMOJI: &str = "emoji-title";
+pub(crate) const COVER: &str = "cover-picture-id";
+pub(crate) const WIDTH: &str = "content-appearance";
+const STATUS: &str = "content-state";
+
+/// What everyone sees, and what the editor in the browser has.
+pub(crate) const PUBLISHED: &str = "-published";
+pub(crate) const DRAFT: &str = "-draft";
+/// A value of [`WIDTH`].
+pub(crate) const WIDE: &str = "full-width";
 
 /// What changes without a new version, and what this person did.
 pub(crate) struct Around {
@@ -25,11 +34,13 @@ pub(crate) struct Around {
 }
 
 /// One content and its text, when it has one that Jirst can read. Tries every kind when it isn't
-/// known. `None` when there is nothing with this id, or with a login that doesn't work.
+/// known. `None` when there is nothing with this id, or with a login that doesn't work. `me` is who
+/// asks.
 pub(crate) fn one(
     client: &Client,
     kind: Option<Kind>,
     id: u64,
+    me: &str,
 ) -> Result<Option<(Content, Option<Text>)>, ApiError> {
     let kinds = match kind {
         Some(kind) => vec![kind],
@@ -58,7 +69,7 @@ pub(crate) fn one(
         let unreadable = || ApiError::Unexpected("a content without what it needs".into());
         let mut content = read(kind, &it).ok_or_else(unreadable)?;
         content.operations = operations_in(&it, type_of(kind));
-        content.extras = has_text.then(|| extras(&it)).flatten();
+        content.extras = has_text.then(|| extras(&it, content.status, me)).flatten();
         let text = text(&it, &content);
         return Ok(Some((content, text)));
     }
@@ -81,19 +92,43 @@ pub(crate) fn text(it: &Value, content: &Content) -> Option<Text> {
 }
 
 /// From one page in the new API. `None` when a part of it isn't there.
-fn extras(it: &Value) -> Option<Extras> {
+fn extras(it: &Value, life: Life, me: &str) -> Option<Extras> {
     let properties = it["properties"]["results"].as_array()?;
-    let property = |key: &str| {
-        let found = properties.iter().find(|it| it["key"] == key);
-        found.map(|it| &it["value"])
+    let end = match life {
+        Life::Draft => DRAFT,
+        _ => PUBLISHED,
+    };
+    let property = |name: &str| {
+        let key = format!("{name}{end}");
+        let found = properties.iter().find(|it| it["key"] == *key);
+        found.map_or(&Value::Null, |it| &it["value"])
+    };
+    let likes = it["likes"]["meta"]["count"].as_u64()?;
+    let by = it["likes"]["results"].as_array()?;
+    let liked = match by.iter().any(|it| it["accountId"] == me) {
+        true => Some(true),
+        // Confluence doesn't name all of them when there are many.
+        false => (by.len() as u64 >= likes).then_some(false),
     };
     Some(Extras {
-        emoji: property(EMOJI).and_then(text_in),
         labels: labels_in(it, "global")?,
-        likes: it["likes"]["meta"]["count"].as_u64()?,
+        likes,
+        liked,
         starred: it["isFavoritedByCurrentUser"].as_bool()?,
-        status: property(STATUS).and_then(status),
+        ..of_properties(property)
     })
+}
+
+/// What is in the properties, by their names without an end.
+fn of_properties<'a>(property: impl Fn(&str) -> &'a Value) -> Extras {
+    let cover = property(COVER).as_str();
+    Extras {
+        emoji: text_in(property(EMOJI)).filter(|it| !it.is_empty()),
+        status: status(property(STATUS)),
+        wide: Some(property(WIDTH) == WIDE),
+        cover: cover.and_then(|it| serde_json::from_str::<Cover>(it).ok()),
+        ..Extras::default()
+    }
 }
 
 /// The value is JSON in a text.
@@ -102,11 +137,7 @@ fn status(value: &Value) -> Option<PageStatus> {
         Some(text) => serde_json::from_str(text).ok()?,
         None => value.clone(),
     };
-    let state = &inner["contentState"];
-    Some(PageStatus {
-        name: text_in(&state["name"])?,
-        colour: text_in(&state["color"])?,
-    })
+    super::states::read(&inner["contentState"])
 }
 
 /// What is around these, at most 200. Search is up to half a minute behind.
@@ -115,9 +146,13 @@ pub(crate) fn around(ids: &[u64]) -> String {
     let cql = format!("id in ({})", ids.join(", "));
     let who =
         |what: &str| ["user", "group"].map(|it| format!("restrictions.{what}.restrictions.{it}"));
-    let property = |key: &str| format!("metadata.properties.{}", key.replace('-', "_"));
+    let property = |key: &str| {
+        let key = format!("{key}{PUBLISHED}").replace('-', "_");
+        format!("metadata.properties.{key}")
+    };
     let expand = [
-        vec!["metadata.labels".into(), property(EMOJI), property(STATUS)],
+        vec!["metadata.labels".into()],
+        [EMOJI, STATUS, COVER, WIDTH].map(property).to_vec(),
         [
             "likes",
             "currentuser.favourited",
@@ -136,16 +171,16 @@ pub(crate) fn around(ids: &[u64]) -> String {
 /// One of those.
 pub(crate) fn read_around(it: &Value) -> Option<Around> {
     let about = &it["metadata"];
-    let property = |key: &str| &about["properties"][key]["value"];
+    let property = |name: &str| &about["properties"][format!("{name}{PUBLISHED}")]["value"];
     let own = &about["currentuser"];
     Some(Around {
         id: id_in(&it["id"])?,
         extras: Some(Extras {
-            emoji: text_in(property(EMOJI)),
             labels: labels_in(about, "global")?,
             likes: about["likes"]["count"].as_u64().unwrap_or(0),
+            liked: about["likes"]["currentUser"].as_bool(),
             starred: own["favourited"]["isFavourite"] == true,
-            status: status(property(STATUS)),
+            ..of_properties(property)
         }),
         limits: limits(&it["restrictions"]),
         contributed: time_in(&own["lastcontributed"]["when"]),

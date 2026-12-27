@@ -197,7 +197,11 @@ impl State {
             "_links": {"webui": format!("/spaces/{}", it.key)},
         });
         if ask.is("include-operations") && ask.path != "v2/spaces" {
-            space["operations"] = super::pages::included(self.may(it.home, ask.who()));
+            let mut all = self.may(it.home, ask.who());
+            if self.is_administrator(id, ask.who()) {
+                all.push(json!({"operation": "administer", "targetType": "space"}));
+            }
+            space["operations"] = super::pages::included(all);
         }
         if ask.get("description-format").is_some() {
             space["description"] = json!({"plain": {"representation": "plain", "value": ""}});

@@ -73,6 +73,17 @@ impl Content {
         &self.last().title
     }
 
+    /// Another version with the same text.
+    pub fn again(&mut self, who: &str, now: DateTime<Utc>) {
+        let last = self.last().clone();
+        self.versions.push(Version {
+            at: now,
+            by: who.into(),
+            message: String::new(),
+            ..last
+        });
+    }
+
     pub fn is_page(&self) -> bool {
         matches!(self.kind, "page" | "blogpost")
     }
@@ -590,8 +601,17 @@ impl State {
             };
             // The draft stays, also with this same text. The site merges them, so words come twice.
         }
-        if let Some(owner) = ask.body["ownerId"].as_str() {
-            self.content_mut(id).owner = owner.into();
+        if let Some(owner) = ask.body["ownerId"].as_str()
+            && self.contents[&id].owner != owner
+        {
+            let is_same = self.contents[&id].versions.len() == current as usize;
+            let now = self.now;
+            let content = self.content_mut(id);
+            content.owner = owner.into();
+            // Also when the text stays as it was.
+            if is_same && content.status == "current" {
+                content.again(ask.who(), now);
+            }
         }
         if let Some(parent) = parent {
             self.content_mut(id).parent = Some(parent);

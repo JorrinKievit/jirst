@@ -12,7 +12,6 @@ use crate::{
     store::StoreError,
     wiki::{
         Asked, Content, Life, Text,
-        calls::content::one,
         layers::Followed,
         sync::{AFTER_JIRA, Halt, Part, WikiEvent, WikiSyncer},
     },
@@ -25,6 +24,11 @@ const CAN_ARRIVE: TimeDelta = TimeDelta::minutes(2);
 pub(in crate::wiki) enum Place {
     Here(Box<Content>, Text),
     Not(Why),
+}
+
+/// `null` is a request without a body.
+fn some(body: &Value) -> Option<&Value> {
+    Some(body).filter(|it| !it.is_null())
 }
 
 impl WikiSyncer {
@@ -142,7 +146,7 @@ impl WikiSyncer {
         body: &Value,
     ) -> Result<Option<Value>, Halt> {
         self.write_with(edit, |client| {
-            client.change(method.clone(), path, Some(body))
+            client.change(method.clone(), path, some(body))
         })
     }
 
@@ -176,7 +180,7 @@ impl WikiSyncer {
         path: &str,
         body: &Value,
     ) -> Result<Value, (Halt, bool)> {
-        self.write_as_often(|client| client.change(method.clone(), path, Some(body)))
+        self.write_as_often(|client| client.change(method.clone(), path, some(body)))
     }
 
     pub(in crate::wiki) fn write_as_often(
@@ -214,7 +218,7 @@ impl WikiSyncer {
         id: u64,
     ) -> Result<Option<(Content, Option<Text>)>, Halt> {
         let known = self.store.known_kind(id)?;
-        let found = match self.ask(|client| one(client, known, id)) {
+        let found = match self.ask_one(known, id) {
             Err(Halt::Asked(Asked::Gone)) => None,
             found => found?,
         };
@@ -240,6 +244,8 @@ impl WikiSyncer {
     pub(in crate::wiki) fn refresh(&mut self, id: u64) -> Result<(), Halt> {
         if let Some((page, text)) = self.look_anywhere(id)? {
             self.put(&[page])?;
+            // Search still has what was there before.
+            self.knows_extras(id);
             self.take_texts(&text.map(|it| (id, it)).into_iter().collect::<Vec<_>>())?;
             self.ask_extras(id);
             self.wake(Part::Extras);

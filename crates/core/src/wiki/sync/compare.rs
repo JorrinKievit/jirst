@@ -10,7 +10,6 @@ use super::{HOUR, Halt, Part, WikiEvent, WikiSyncer, agreed};
 use crate::wiki::{
     Asked, Content, Kind,
     calls::{
-        content::one,
         files, id_in,
         lists::{all, by_id, others, plural, read, read_old},
         spaces, text_in,
@@ -183,7 +182,7 @@ impl WikiSyncer {
             }
             *left -= 1;
             let (id, kind) = (it.id, it.kind);
-            match self.ask(|client| one(client, Some(kind), id)) {
+            match self.ask_one(Some(kind), id) {
                 Ok(Some((now, _))) => *it = now,
                 Ok(None) => {}
                 // One that Confluence can't give must not keep the others away.
@@ -235,7 +234,7 @@ impl WikiSyncer {
                 Kind::Slides => drop(slides.insert(*id)),
                 kind => {
                     self.breathe()?;
-                    match self.ask(|client| one(client, Some(kind), *id)) {
+                    match self.ask_one(Some(kind), *id) {
                         Ok(Some((content, _))) => drop(self.put(&[content])?),
                         Ok(None) => gone.push(*id),
                         // It may be there. When nothing can be reached at all, this says so.

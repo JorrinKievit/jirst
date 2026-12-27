@@ -656,7 +656,7 @@ fn publish_restrict_publish() {
         let mut page = page(&["a"]);
         page.it.wiki.plan(plan);
         page.put(&["a", "public"]);
-        page.add("restrict", "").unwrap();
+        page.add("untold", "").unwrap();
         page.put(&["a", "public", "secret"]);
         page.finish();
         let is_restricted = plan == Plan::Paid;
@@ -673,7 +673,7 @@ fn conflict_before_a_restriction() {
     let mut page = page(&["red", "b"]);
     page.it.wiki.plan(Plan::Paid);
     page.put(&["green", "b"]);
-    page.add("restrict", "").unwrap();
+    page.add("untold", "").unwrap();
     page.put(&["green", "b", "secret"]);
     let id = page.id;
     page.kim.publish(id, doc(&["blue", "b"]));

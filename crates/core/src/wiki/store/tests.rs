@@ -254,10 +254,16 @@ fn keeps_everything_after_reopening() {
             emoji: Some("1f600".into()),
             labels: vec!["vat".into()],
             likes: 3,
+            liked: Some(true),
             starred: true,
             status: Some(PageStatus {
                 name: "In progress".into(),
                 colour: "#2684ff".into(),
+            }),
+            wide: Some(true),
+            cover: Some(crate::wiki::Cover {
+                id: "f1".into(),
+                position: 33.3,
             }),
         }),
         limits: Some(Limits {

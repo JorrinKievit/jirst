@@ -239,6 +239,7 @@ fn page(space: u64, at: u64, dice: &mut Dice) -> Content {
                 name: "In progress".into(),
                 colour: "#2684ff".into(),
             }),
+            ..Extras::default()
         }),
         limits: Some(Limits {
             view: who(view),

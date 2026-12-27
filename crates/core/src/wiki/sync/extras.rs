@@ -117,12 +117,17 @@ impl WikiSyncer {
 
     /// Gives the ids that Confluence knew.
     fn store_extras(&mut self, items: &[serde_json::Value]) -> Result<Vec<u64>, Halt> {
-        self.direct.retain(|_, at| at.elapsed() < MINUTE);
+        for direct in [&mut self.direct, &mut self.direct_limits] {
+            direct.retain(|_, at| at.elapsed() < MINUTE);
+        }
         let mut all: Vec<_> = items.iter().filter_map(read_around).collect();
         for it in &mut all {
             // Search is behind what Confluence said about the page itself.
             if self.direct.contains_key(&it.id) {
                 it.extras = None;
+            }
+            if self.direct_limits.contains_key(&it.id) {
+                it.limits = None;
             }
         }
         let changed = self.store.put_around(&all)?;

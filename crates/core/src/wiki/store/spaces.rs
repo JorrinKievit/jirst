@@ -3,7 +3,10 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Store, from_json, layout::Feature, to_json};
-use crate::{store::StoreError, wiki::Space};
+use crate::{
+    store::StoreError,
+    wiki::{Space, edits::lay_space},
+};
 
 pub(super) const FEATURE: Feature = Feature {
     steps: &[(
@@ -15,6 +18,7 @@ pub(super) const FEATURE: Feature = Feature {
     mine: &[],
 };
 
+/// As Confluence has it, without what waits.
 pub(crate) fn read_space(db: &Connection, id: u64) -> Result<Option<Space>, StoreError> {
     let mut query = db.prepare_cached("SELECT data FROM space WHERE id = ?1")?;
     let data = query.query_row([id as i64], |row| row.get::<_, String>(0));
@@ -23,7 +27,11 @@ pub(crate) fn read_space(db: &Connection, id: u64) -> Result<Option<Space>, Stor
 
 impl Store {
     pub fn space(&self, id: u64) -> Result<Option<Space>, StoreError> {
-        read_space(&self.db, id)
+        let mut space = read_space(&self.db, id)?;
+        if let Some(space) = &mut space {
+            lay_space(&self.db, space)?;
+        }
+        Ok(space)
     }
 
     /// Without an order that means something.
@@ -32,7 +40,13 @@ impl Store {
             .db
             .prepare_cached("SELECT data FROM space ORDER BY id")?;
         let all = query.query_map([], |row| row.get::<_, String>(0))?;
-        all.map(|data| from_json(&data?)).collect()
+        let mut all: Vec<Space> = all
+            .map(|data| from_json(&data?))
+            .collect::<Result<_, StoreError>>()?;
+        for space in &mut all {
+            lay_space(&self.db, space)?;
+        }
+        Ok(all)
     }
 
     /// Adds or changes spaces, and gives the ids of those that differ from what was there.

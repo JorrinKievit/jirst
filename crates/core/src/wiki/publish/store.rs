@@ -301,6 +301,38 @@ impl Store {
         set_progress(&self.db, id, new)
     }
 
+    /// This edit saves a page with the text that it has, so that [`Publish`] can tidy up after it.
+    ///
+    /// [`Publish`]: super::Publish
+    pub(in crate::wiki) fn saves_again(&mut self, id: i64, text: &Text) -> Result<(), StoreError> {
+        let made = Made {
+            text: text.clone(),
+            on: Some(text.clone()),
+            status: None,
+        };
+        let progress = Progress {
+            made: Some(made),
+            ..Progress::default()
+        };
+        self.set_publishing(id, &progress)
+    }
+
+    /// The owner of [`Store::saves_again`] arrived. Tidying up has its own tries.
+    pub(in crate::wiki) fn starts_tidying(
+        &mut self,
+        edit: &mut WikiEdit,
+    ) -> Result<(), StoreError> {
+        let mut progress = self.publishing(edit.id)?;
+        if !progress.is_tidying {
+            progress.is_tidying = true;
+            self.set_publishing(edit.id, &progress)?;
+            let sql = "UPDATE edit SET tries = 0 WHERE id = ?1";
+            self.db.execute(sql, [edit.id])?;
+            edit.tries = 0;
+        }
+        Ok(())
+    }
+
     /// The published text and the one that goes out on it. The inner one is `None` when it is in
     /// conflict, and the outer one when the person took it back.
     #[allow(clippy::type_complexity)]
@@ -408,6 +440,7 @@ impl Store {
         progress.made = Some(Made {
             text: made.clone(),
             on: (!sent.is_first).then(|| sent.fetched.clone()),
+            status: sent.status.clone(),
         });
         set_progress(&change, id, &progress)?;
         // Tidying up has its own tries.
@@ -582,6 +615,8 @@ fn set_first(
         is_first: true,
         is_live,
         answer,
+        // It never was a draft in Confluence.
+        status: None,
     });
     set_progress(change, edit.id, &progress)?;
     trying(change, edit.id, now)

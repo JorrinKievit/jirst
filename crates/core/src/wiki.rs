@@ -18,7 +18,8 @@ pub mod templates;
 mod words;
 
 pub use self::{
-    calls::{Asked, WikiAsk, tasks::Of},
+    calls::{Asked, WikiAsk, tasks::Of, watch::Watched},
+    edits::Undo,
     model::*,
     publish::{BrowserAnswer, BrowserChanges},
     store::{Lock, NewFile, Node, Store, Tree, Unpublished, Unsent},

@@ -13,7 +13,11 @@ use super::{
 };
 use crate::{
     store::StoreError,
-    wiki::{Content, Extras, Kind, Life, Limits, Text, Version, words},
+    wiki::{
+        Content, Extras, Kind, Life, Limits, Text, Version,
+        edits::{lay, lay_these},
+        words,
+    },
 };
 
 /// The rows of pages that no list of Confluence has, and that only this copy knows the place of: new
@@ -139,8 +143,14 @@ impl Lock {
 }
 
 impl Store {
+    /// With what this person changed around it and Confluence doesn't have yet, like everything
+    /// here that has labels, stars and the like. The title and the text are in [`Store::shown`].
     pub fn content(&self, id: u64) -> Result<Option<Content>, StoreError> {
-        read_content(&self.db, id)
+        let mut content = read_content(&self.db, id)?;
+        if let Some(content) = &mut content {
+            lay(&self.db, content)?;
+        }
+        Ok(content)
     }
 
     /// What is directly below it, in the order of the tree. Without what is archived or in the
@@ -155,7 +165,16 @@ impl Store {
         while let Some(row) = rows.next()? {
             all.push(read(row)?);
         }
+        self.lay_all(&mut all)?;
         Ok(all)
+    }
+
+    fn lay_all(&self, all: &mut [Content]) -> Result<(), StoreError> {
+        let edits = super::edits::around(&self.db)?;
+        let about: HashSet<u64> = edits.iter().map(|it| it.content).collect();
+        let all = all.iter_mut().filter(|it| about.contains(&it.id));
+        all.for_each(|it| lay_these(&edits, it));
+        Ok(())
     }
 
     /// All content that isn't a draft, archived or in the trash, in no order. Without who may do
@@ -215,6 +234,7 @@ impl Store {
             let mut done = threads.into_iter().map(|it| it.join());
             done.try_for_each(|it| it.unwrap_or(Err(StoreError::Damaged)))
         })?;
+        self.lay_all(&mut all)?;
         Ok(all)
     }
 
@@ -232,9 +252,18 @@ impl Store {
                        AND status <> 'trashed'";
         let mut query = self.db.prepare_cached(sql)?;
         let mut rows = query.query([space as i64])?;
+        let edits = super::edits::around(&self.db)?;
+        let about: HashSet<u64> = edits.iter().map(|it| it.content).collect();
         let (mut nodes, mut archived) = (Vec::new(), Vec::new());
         while let Some(row) = rows.next()? {
-            let node = read_node(row)?;
+            let mut node = read_node(row)?;
+            if about.contains(&node.id)
+                && let Some(mut content) = read_content(&self.db, node.id)?
+            {
+                lay_these(&edits, &mut content);
+                node.lock = Lock::of(content.limits.as_ref());
+                node.emoji = content.extras.and_then(|it| it.emoji);
+            }
             let position: Option<i64> = row.get(11)?;
             match node.status {
                 Life::Archived => archived.push(node),
@@ -395,6 +424,9 @@ pub(crate) fn put_content(change: &Transaction, new: &Content) -> Result<bool, S
             return Ok(false);
         }
         new.extras = new.extras.or_else(|| old.extras.clone());
+        if let (Some(new), Some(old)) = (&mut new.extras, &old.extras) {
+            new.liked = new.liked.or(old.liked);
+        }
         new.limits = new.limits.or_else(|| old.limits.clone());
         new.contributed = new.contributed.or(old.contributed);
         new.operations = new.operations.or_else(|| old.operations.clone());

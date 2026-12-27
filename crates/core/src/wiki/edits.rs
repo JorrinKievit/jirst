@@ -1,13 +1,23 @@
 //! Changes that Confluence doesn't have yet. Each content has its own queue, in order. What a
 //! change does is a [`Step`], and [`STEPS`] has one line per kind.
 
+mod around;
+mod classification;
 mod create;
 mod files;
+mod labels;
 mod lost;
+mod owner;
 mod rename;
+mod restrictions;
 mod send;
+mod stars;
+mod status;
+mod tasks;
 #[cfg(test)]
 pub(super) mod tests;
+mod title_extras;
+mod watch;
 
 use std::{fmt, time::Duration};
 
@@ -17,14 +27,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use self::{
+    around::Undo,
     create::{MakeAs, Spot},
     files::{FileBytes, FileError},
+    labels::label,
 };
-pub(super) use self::{files::send_pictures, lost::is_made_of, send::Place};
+pub(super) use self::{
+    around::{lay, lay_space, lay_these},
+    files::send_pictures,
+    lost::is_made_of,
+    send::Place,
+};
 use super::{
-    LayerKind, Store, Text,
+    Content, LayerKind, Space, Store, Text,
     publish::{Publish, cancel},
-    store::{edits as rows, layers, read_text},
+    store::{edits as rows, layers, put_content, read_text},
     sync::{Halt, WikiSyncer},
 };
 use crate::store::StoreError;
@@ -35,10 +52,24 @@ const STEPS: &[(&str, &dyn Step)] = &[
     (RENAME, &rename::Rename),
     (CREATE, &create::Create),
     (FILE, &files::File),
+    (LABEL, &labels::Label),
+    (STAR, &stars::Star),
+    (STAR_SPACE, &stars::StarSpace),
+    (LIKE, &stars::Like),
+    (WATCH, &watch::Watch),
+    (WATCH_SPACE, &watch::Watch),
+    (WATCH_LABEL, &watch::Watch),
+    (WATCHER, &watch::Watch),
+    (STATUS, &status::Status),
+    (OWNER, &owner::Owner),
+    (EMOJI, &title_extras::TitleExtra(EMOJI)),
+    (WIDTH, &title_extras::TitleExtra(WIDTH)),
+    (COVER, &title_extras::TitleExtra(COVER)),
+    (TICK, &tasks::Tick),
+    (RESTRICT, &restrictions::Restrict),
+    (CLASSIFICATION, &classification::Classification),
     #[cfg(test)]
-    ("restrict", &tests::Restrict),
-    #[cfg(test)]
-    ("label", &tests::Label),
+    ("untold", &tests::Untold),
 ];
 
 pub(super) const PUBLISH: &str = "publish";
@@ -46,6 +77,23 @@ const RENAME: &str = "rename";
 /// Of a page that Confluence doesn't have. It goes before everything else about that page.
 pub(super) const CREATE: &str = "create";
 const FILE: &str = "file";
+const LABEL: &str = "label";
+const STAR: &str = "star";
+const STAR_SPACE: &str = "star space";
+const LIKE: &str = "like";
+const WATCH: &str = "watch";
+const WATCH_SPACE: &str = "watch space";
+const WATCH_LABEL: &str = "watch label";
+/// Someone else who watches.
+const WATCHER: &str = "watcher";
+const STATUS: &str = "status";
+const OWNER: &str = "owner";
+const EMOJI: &str = "emoji";
+const WIDTH: &str = "width";
+const COVER: &str = "cover";
+pub(super) const TICK: &str = "tick";
+const RESTRICT: &str = "restrict";
+const CLASSIFICATION: &str = "classification";
 
 pub(super) fn step(name: &str) -> Option<&'static dyn Step> {
     STEPS.iter().find(|it| it.0 == name).map(|it| it.1)
@@ -57,12 +105,22 @@ pub(crate) trait Step: Sync {
     /// [`WikiSyncer::write`], which remembers that it may have arrived.
     fn send(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Next, Halt>;
 
-    /// Looks whether a request without an answer did it.
-    fn arrived(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Arrived, Halt>;
+    /// Looks whether a request without an answer did it. Without a way of its own: whether the
+    /// content is already as [`Step::lay`] makes it.
+    fn arrived(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Arrived, Halt> {
+        let Some((page, _)) = to.look_anywhere(edit.content)? else {
+            // It says why.
+            return Ok(Arrived::No);
+        };
+        let mut new = page.clone();
+        let is_known = self.lay(&edit.about, edit.to(), &mut new);
+        Ok(Arrived::when(is_known && new == page))
+    }
 
     /// Confluence has it. Gets what became of it, before the edit goes.
     fn after(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Next, Halt> {
         to.refresh(edit.content)?;
+        to.settle(edit)?;
         Ok(Next::Done)
     }
 
@@ -71,6 +129,20 @@ pub(crate) trait Step: Sync {
     fn replace(&self, _old: &Value, _new: &mut Value) -> bool {
         true
     }
+
+    /// Shows on a content what a change makes of it: `to` in its data. `false` when `on` didn't
+    /// say what it was before.
+    fn lay(&self, _about: &str, _to: &Value, _on: &mut Content) -> bool {
+        false
+    }
+
+    /// The same on a space.
+    fn lay_space(&self, _about: &str, _to: &Value, _on: &mut Space) -> bool {
+        false
+    }
+
+    /// The same on a text.
+    fn lay_text(&self, _about: &str, _to: &Value, _on: &mut Text) {}
 }
 
 /// What to do with an edit now.
@@ -97,8 +169,17 @@ pub(crate) enum Arrived {
     /// It can still come, so it goes again after two minutes.
     NotYet,
     /// Nobody can see it, so the person has to say.
-    #[allow(dead_code, reason = "for the steps of C26 and later")]
+    #[allow(dead_code, reason = "for the steps of C27 and later")]
     Unknown,
+}
+
+impl Arrived {
+    fn when(it_did: bool) -> Arrived {
+        match it_did {
+            true => Arrived::Yes,
+            false => Arrived::NotYet,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -152,6 +233,16 @@ pub enum Why {
     NotAllowed,
     /// The same part didn't arrive twice.
     LeftOut,
+    /// The action item isn't in the text any more.
+    NoTask,
+    /// Nothing has the label.
+    NoLabel,
+    /// The site is on a free plan, or this person may not.
+    CantRestrict,
+    /// This person would lose the right to edit it. See [`Store::restrict_anyway`].
+    LocksYouOut,
+    /// A new title or a file that waited for a restriction, and that one was taken back.
+    NotRestricted,
     /// The copy has the change, and it is damaged.
     Unreadable,
     /// Another page or blog post in the space has this title. `None` when this person can't see
@@ -174,8 +265,19 @@ impl fmt::Display for Why {
         f.write_str(match self {
             Why::Trashed => "This page is in the trash",
             Why::Gone => "This page is gone, or you can't see it any more",
-            Why::NotAllowed => "Confluence doesn't allow you to change this page",
+            Why::NotAllowed => "Confluence doesn't allow you to change this",
             Why::LeftOut => "Confluence keeps leaving something out of this text",
+            Why::NoTask => "This action item isn't on the page any more",
+            Why::NoLabel => "Nothing has this label any more",
+            Why::CantRestrict => {
+                "Confluence doesn't let you restrict this. It needs a paid plan, and the right to \
+                 edit the page"
+            }
+            Why::LocksYouOut => "You couldn't edit this page any more after this",
+            Why::NotRestricted => {
+                "This waited for a restriction that you took back. Try again if everyone who can \
+                 see the page may see it"
+            }
             Why::Unreadable => "Jirst can't read this change any more",
             Why::TitleTaken(_) => "There is a page with this title already",
             Why::NoPlace => "The place for this page is gone, or you can't see it any more",
@@ -260,13 +362,20 @@ pub enum NotNow {
     HasPlace,
     #[error("Publish the page above this one first")]
     AboveIsNew,
+    #[error("Only a published page has an owner that can change, and not the overview of a space")]
+    NoOwner,
+    /// See `locks_out` of [`Store::restrict`].
+    #[error("You couldn't edit this page any more after this")]
+    LocksYouOut,
+    #[error("A label can't have {0} in it")]
+    InLabel(char),
 }
 
 impl Store {
     /// Adds a change to the queue. It takes the place of an earlier one about the same thing when
     /// that is the last one of this content and didn't go out. Gives `None` when they cancel each
     /// other out.
-    #[allow(dead_code, reason = "for the steps of C26 and later")]
+    #[allow(dead_code, reason = "for the steps of C27 and later")]
     pub(crate) fn add_edit(
         &mut self,
         content: u64,
@@ -326,12 +435,10 @@ impl Store {
     pub fn shown(&self, content: u64) -> Result<Option<Text>, StoreError> {
         let mut shown = read_text(&self.db, content)?;
         let mut publishes = layers(&self.db, content)?.into_iter();
-        for edit in rows::edits_of(&self.db, content)? {
+        let edits = rows::edits_of(&self.db, content)?;
+        for edit in &edits {
             // The page has none of a change that someone still has to look at.
-            let is_going = matches!(
-                edit.state,
-                WikiState::Waiting | WikiState::Sending | WikiState::Asks
-            );
+            let is_going = edit.is_going();
             if edit.step == PUBLISH {
                 let layer = publishes.find(|it| it.kind == LayerKind::Publish);
                 let Some(layer) = layer.filter(|_| is_going) else {
@@ -349,6 +456,10 @@ impl Store {
             {
                 shown.title = to.into();
             }
+        }
+        // A publish doesn't have a tick that waits before it.
+        if let Some(shown) = &mut shown {
+            around::lay_text(&edits, shown);
         }
         Ok(shown)
     }
@@ -371,8 +482,9 @@ impl Store {
         Ok(change.commit()?)
     }
 
-    /// Takes an edit back. The text of a publish goes into the draft, and a page that isn't made
-    /// yet is only a draft again. A picture whose file doesn't go becomes the name of that file.
+    /// Takes an edit back. The text of a publish goes into the draft, and so does one that waits
+    /// for a restriction that is taken back. A page that isn't made yet is only a draft again. A
+    /// picture whose file doesn't go becomes the name of that file.
     pub fn drop_edit(&mut self, id: i64) -> Result<Result<(), NotNow>, StoreError> {
         let change = self.change()?;
         let Some(edit) = rows::edit(&change, id)? else {
@@ -435,6 +547,13 @@ fn drop(change: &Transaction, edit: &WikiEdit) -> Result<Result<(), NotNow>, Sto
     }
     if edit.step == FILE {
         files::take_back(change, edit)?;
+    }
+    if around::loosens(edit, &edit.data["from"]) {
+        let mut behind = rows::edits_of(change, edit.content)?;
+        behind.retain(|it| it.id > edit.id);
+        if let Err(why) = around::hold_words(change, behind)? {
+            return Ok(Err(why));
+        }
     }
     rows::remove(change, edit.id)?;
     if is_text {

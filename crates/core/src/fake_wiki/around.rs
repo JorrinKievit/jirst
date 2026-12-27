@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{
     Answer, Ask, FakeWiki, Plan, State,
-    pages::{Content, Version, body, id_in, included},
+    pages::{Content, body, id_in, included},
     person, time,
 };
 
@@ -22,6 +22,8 @@ pub(super) struct Around {
     pub state: &'static str,
     state_set: (String, DateTime<Utc>),
     permissions: Vec<Permission>,
+    /// The id of its level.
+    level: Option<String>,
 }
 
 #[derive(Clone)]
@@ -73,6 +75,12 @@ pub(super) const TASK_FILTERS: [&str; 14] = [
     "completed-at-to",
 ];
 
+/// The levels of a site that has classification, with the first one as the default.
+const LEVELS: [(&str, &str); 2] = [("level-1", "Public"), ("level-2", "Secret")];
+
+/// What Confluence refuses in a label.
+const NOT_IN_LABELS: &str = "!#&()*,.:;<>?@[]^";
+
 /// What one can do with a page, in the order of the test site.
 const OPERATIONS: [(&str, &str); 16] = [
     ("read", ""),
@@ -110,6 +118,7 @@ impl Around {
                 at: now,
                 by: who.into(),
             }],
+            level: None,
         }
     }
 
@@ -262,6 +271,10 @@ impl State {
         self.left.iter().any(|it| it.0 == who && it.1 == space)
     }
 
+    pub(super) fn is_administrator(&self, space: u64, who: &str) -> bool {
+        self.spaces.get(&space).is_some_and(|it| it.owner == who)
+    }
+
     pub(super) fn is_allowed(&self, id: u64, who: &str, operation: &str) -> bool {
         let first = operation.split(' ').next().unwrap();
         let is_same = |it: &str| it == operation || it == first;
@@ -363,7 +376,8 @@ impl State {
             page["labels"] = included(self.labels(id, ask.who()));
         }
         if ask.is("include-likes") {
-            let likes = around.likes.iter().map(|it| json!({"accountId": it}));
+            let likes = around.likes.iter().take(self.named_likers);
+            let likes = likes.map(|it| json!({"accountId": it}));
             page["likes"] = included(likes.collect());
             page["likes"]["meta"]["count"] = json!(around.likes.len());
         }
@@ -418,6 +432,19 @@ impl State {
         if let ["v1", "user", "watch", kind, target] = path.as_slice() {
             return self.watching(ask, kind, target);
         }
+        if let ("GET", ["v1", "space", key, "watch"]) = (method, path.as_slice()) {
+            let Some(space) = self.spaces.values().find(|it| it.key == *key) else {
+                return Some(ask.not_found());
+            };
+            let all = space.watchers.iter();
+            let all =
+                all.map(|it| json!({"type": "space-watch", "watcher": user(it), "spaceKey": key}));
+            return Some(self.old_list(ask, all.collect(), 200));
+        }
+        if let ("GET", ["v2", "classification-levels"]) = (method, path.as_slice()) {
+            let all = LEVELS.iter().filter(|_| self.plan == Plan::Paid);
+            return Some((200, all.map(level).collect()));
+        }
         if let ["v2", "tasks", rest @ ..] = path.as_slice() {
             return self.tasks(ask, rest);
         }
@@ -445,6 +472,13 @@ impl State {
             ("GET", ["labels"]) => self.listed(ask, self.labels(id, who)),
             ("POST", ["label"]) => {
                 let names = ask.body.as_array()?.iter();
+                let is_wrong = |it: &Value| {
+                    let name = it["name"].as_str().unwrap();
+                    name.contains(|it| NOT_IN_LABELS.contains(it))
+                };
+                if names.clone().any(is_wrong) {
+                    return Some(ask.bad("Could not add labels to content"));
+                }
                 // A space makes two of one.
                 let names = names.flat_map(|it| it["name"].as_str().unwrap().split_whitespace());
                 for name in names.map(str::to_lowercase) {
@@ -465,6 +499,9 @@ impl State {
             ("DELETE", ["label", ..]) => {
                 let name = ask.get("name").or(rest.get(1).copied()).unwrap_or_default();
                 let name = percent(name);
+                if !around.labels.iter().any(|it| it.2 == name) {
+                    return Some(ask.missing(&format!("No label found with name: {name}")));
+                }
                 self.content_mut(id).around.labels.retain(|it| it.2 != name);
                 (204, Value::Null)
             }
@@ -479,6 +516,28 @@ impl State {
             }
             (_, ["state"]) => return self.page_status(ask, id),
             (_, ["properties", rest @ ..]) => return self.properties(ask, id, rest),
+            (_, ["classification-level", rest @ ..]) => {
+                if self.plan == Plan::Free {
+                    return Some(ask.refusal(404, "Feature is disabled"));
+                }
+                match (method, rest) {
+                    ("GET", []) => {
+                        let mut all = LEVELS.iter();
+                        let wanted = around.level.as_deref().unwrap_or(LEVELS[0].0);
+                        (200, level(all.find(|it| it.0 == wanted)?))
+                    }
+                    ("PUT", []) => {
+                        let wanted = ask.body["id"].as_str().map(String::from);
+                        self.content_mut(id).around.level = wanted;
+                        (204, Value::Null)
+                    }
+                    ("POST", ["reset"]) => {
+                        self.content_mut(id).around.level = None;
+                        (204, Value::Null)
+                    }
+                    _ => return None,
+                }
+            }
             (_, ["restriction-state" | "permissions"]) => {
                 return self.restrictions(ask, id, rest[0], around, now);
             }
@@ -512,8 +571,12 @@ impl State {
             }
             ("like" | "favourite", "content") => {
                 let id = target.parse().ok()?;
-                if !self.contents.contains_key(&id) {
-                    return Some(ask.not_found());
+                if self
+                    .contents
+                    .get(&id)
+                    .is_none_or(|it| it.status != "current")
+                {
+                    return Some(ask.missing("Could not find content with status current"));
                 }
                 let around = &mut self.content_mut(id).around;
                 match name {
@@ -539,7 +602,29 @@ impl State {
 
     fn watching(&mut self, ask: &Ask, kind: &str, target: &str) -> Option<Answer> {
         let who = ask.get("accountId").unwrap_or(ask.who()).to_string();
+        let space = match kind {
+            "content" => target
+                .parse()
+                .ok()
+                .and_then(|it| self.contents.get(&it))
+                .map(|it| it.space),
+            _ => None,
+        };
+        // For someone else.
+        if who != ask.who() && !space.is_some_and(|it| self.is_administrator(it, ask.who())) {
+            return Some(ask.refusal(403, "Only an administrator can do this"));
+        }
+        if !self.is_person(&who) {
+            return Some(ask.missing("No user found with accountId"));
+        }
         let all = match kind {
+            "label" => {
+                let mut labels = self.contents.values().flat_map(|it| &it.around.labels);
+                if !labels.any(|it| it.2 == percent(target)) {
+                    return Some(ask.refusal(403, "Requested label doesn't exist"));
+                }
+                self.label_watchers.entry(percent(target)).or_default()
+            }
             "content" => {
                 let id = target
                     .parse()
@@ -570,39 +655,53 @@ impl State {
 
     /// Such as "In progress". It makes a version of the page.
     fn page_status(&mut self, ask: &Ask, id: u64) -> Option<Answer> {
-        const KEY: &str = "content-state-published";
         let now = self.now;
+        let is_draft = self.contents[&id].status == "draft";
+        // The first publish doesn't take the one of the draft along.
+        let key = match ask.get("status") {
+            Some("draft") => "content-state-draft",
+            _ if is_draft && ask.method != "GET" => return Some(ask.not_found()),
+            _ => "content-state-published",
+        };
+        let value = |state: &State| -> Option<Value> {
+            let it = state.contents[&id].around.property(key)?;
+            serde_json::from_str(it.value.as_str()?).ok()
+        };
+        let old = value(self).map_or(Value::Null, |it| it["contentState"].clone());
         match &*ask.method {
             "GET" => {}
             "PUT" | "DELETE" => {
+                let name = ask.body["name"].as_str().unwrap_or_default();
+                if name.chars().count() > 20 {
+                    return Some(ask.bad("Name must be between no more than 20 characters."));
+                }
                 let new = self.new_id();
+                let state = match &*ask.method {
+                    "PUT" => json!({"id": new, "color": ask.body["color"],
+                        "restrictionLevel": "NONE", "name": name}),
+                    _ => Value::Null,
+                };
+                let is_same = ["name", "color"].iter().all(|it| old[it] == state[it]);
                 let content = self.content_mut(id);
-                let last = content.last().clone();
-                content.versions.push(Version {
-                    at: now,
-                    by: ask.who().into(),
-                    message: String::new(),
-                    ..last
-                });
-                let number = content.versions.len();
-                if ask.method == "DELETE" {
-                    content.around.properties.retain(|it| it.key != KEY);
-                } else {
-                    let state = json!({"id": new, "color": ask.body["color"],
-                        "restrictionLevel": "NONE", "name": ask.body["name"]});
-                    let value = json!({"contentState": state, "version": number,
+                if !is_same && key == "content-state-published" {
+                    content.again(ask.who(), now);
+                }
+                if !is_same {
+                    let value = json!({"contentState": state, "version": content.versions.len(),
                         "isSpaceState": false, "isNewState": true, "setterAAID": ask.who()});
                     let value = value.to_string().into();
-                    content.around.set_property(new, KEY, value, ask.who(), now);
+                    content.around.set_property(new, key, value, ask.who(), now);
                 }
             }
             _ => return None,
         }
-        let Some(it) = self.contents[&id].around.property(KEY) else {
-            return Some((200, json!({"contentState": null, "lastUpdated": null})));
+        let Some(it) = self.contents[&id].around.property(key) else {
+            return Some((200, json!({})));
         };
-        let value: Value = serde_json::from_str(it.value.as_str()?).ok()?;
-        let state = &value["contentState"];
+        let state = &value(self)?["contentState"];
+        if state.is_null() {
+            return Some((200, json!({"lastUpdated": time(it.at)})));
+        }
         let state = json!({"id": state["id"], "name": state["name"], "color": state["color"]});
         Some((
             200,
@@ -896,7 +995,11 @@ impl State {
             let last = self.contents[&page].last().clone();
             let mut doc = last.doc;
             tick(&mut doc, &local, state);
-            self.add_version(page, ask.who(), &last.title, doc, "");
+            if !self.add_version(page, ask.who(), &last.title, doc, "") {
+                // Ticking it again makes one too.
+                let now = self.now;
+                self.content_mut(page).again(ask.who(), now);
+            }
         }
         let mut answer = self.task_json(id, ask);
         if ask.get("body-format").is_none() {
@@ -904,6 +1007,11 @@ impl State {
         }
         Some((200, answer))
     }
+}
+
+fn level((id, name): &(&str, &str)) -> Value {
+    json!({"id": id, "status": "PUBLISHED", "order": 1, "name": name, "description": "",
+        "guideline": "", "color": "RED"})
 }
 
 fn likes(state: &State, ask: &Ask, all: &[String], rest: &str) -> Option<Answer> {

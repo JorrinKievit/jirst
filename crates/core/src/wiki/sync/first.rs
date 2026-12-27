@@ -1,14 +1,14 @@
 //! The texts, also those that changed later, and what someone looks at. The lists of the first copy
 //! are the same as those of a comparison.
 
-use std::{collections::VecDeque, time::Instant};
+use std::collections::VecDeque;
 
 use super::{Halt, Part, WikiEvent, WikiSyncer, on_site};
 use crate::wiki::{
     Asked, Kind,
     calls::{
         comments,
-        content::{one, text},
+        content::text,
         lists::{by_id, plural, read},
         people, spaces,
     },
@@ -99,7 +99,7 @@ impl WikiSyncer {
             return Ok(());
         };
         let known = self.store.known_kind(id)?;
-        let found = match self.ask(|client| one(client, known, id)) {
+        let found = match self.ask_one(known, id) {
             Err(Halt::Asked(Asked::Gone | Asked::NotAllowed)) => None,
             answer => answer?,
         };
@@ -110,7 +110,7 @@ impl WikiSyncer {
         };
         let (kind, space) = (content.kind, content.space);
         self.put(&[content])?;
-        self.direct.insert(id, Instant::now());
+        self.knows_extras(id);
         self.take_texts(&text.map(|it| (id, it)).into_iter().collect::<Vec<_>>())?;
         self.no_text.remove(&id);
         // Who can see it comes from search.

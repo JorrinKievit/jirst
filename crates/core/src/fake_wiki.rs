@@ -136,6 +136,8 @@ struct State {
     comments: BTreeMap<u64, comments::Comment>,
     files: BTreeMap<u64, files::File>,
     tasks: BTreeMap<u64, around::Task>,
+    /// By label.
+    label_watchers: HashMap<String, Vec<String>>,
     long_tasks: HashMap<String, Value>,
     jobs: HashMap<String, convert::Job>,
     converts: HashMap<String, String>,
@@ -149,6 +151,7 @@ struct State {
     troubles: VecDeque<Trouble>,
     /// For the next request with this in it.
     troubles_at: Vec<(String, Trouble)>,
+    named_likers: usize,
     arounds: Vec<Around>,
     /// What got lost on its way, from old to new.
     lost: VecDeque<Ask>,
@@ -209,6 +212,7 @@ impl FakeWiki {
             comments: BTreeMap::new(),
             files: BTreeMap::new(),
             tasks: BTreeMap::new(),
+            label_watchers: HashMap::new(),
             long_tasks: HashMap::new(),
             jobs: HashMap::new(),
             converts: HashMap::new(),
@@ -218,6 +222,7 @@ impl FakeWiki {
             left: Vec::new(),
             troubles: VecDeque::new(),
             troubles_at: Vec::new(),
+            named_likers: usize::MAX,
             arounds: Vec::new(),
             lost: VecDeque::new(),
             answers: HashMap::new(),
@@ -297,6 +302,11 @@ impl FakeWiki {
     /// This person can't see this space any more.
     pub fn leave(&self, space: u64) {
         self.state().left.push((self.account.into(), space));
+    }
+
+    /// Pages say who like them for at most this many people. The count has all of them.
+    pub fn name_likers(&self, most: usize) {
+        self.state().named_likers = most;
     }
 
     pub fn plan(&self, plan: Plan) {

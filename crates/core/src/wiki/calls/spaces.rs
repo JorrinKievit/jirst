@@ -48,6 +48,13 @@ pub(crate) fn by_id(client: &Client, ids: &[u64]) -> Result<Vec<u64>, ApiError> 
     Ok(found)
 }
 
+pub(crate) fn is_starred(client: &Client, id: u64, me: &str) -> Result<bool, ApiError> {
+    let id = id.to_string();
+    let query = [("ids", &*id), ("favorited-by", me), ("limit", "1")];
+    let found = whole(client, address(&format!("{V2}/spaces"), &query))?;
+    Ok(!found.is_empty())
+}
+
 /// One with its categories, and what this person may do in it.
 pub(crate) fn one(client: &Client, id: u64) -> Result<Space, ApiError> {
     let query = [

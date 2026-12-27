@@ -1,14 +1,18 @@
 //! What Jirst asks Confluence, one file per feature. A screen sends these through [`WikiAsk::ask`],
 //! so that a login that stopped working never looks like something that is gone.
 
+pub mod classification;
 pub mod comments;
 pub mod content;
 pub mod files;
 pub mod lists;
 pub mod pages;
 pub mod people;
+pub mod restrictions;
 pub mod spaces;
+pub mod states;
 pub mod tasks;
+pub mod watch;
 
 use std::{fmt, time::Duration};
 

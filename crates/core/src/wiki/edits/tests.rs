@@ -1,3 +1,6 @@
+mod around;
+mod restrictions;
+
 use chrono::TimeDelta;
 use serde_json::json;
 use ureq::http::Method;
@@ -6,7 +9,7 @@ use super::*;
 use crate::{
     fake_wiki::{ACCOUNT_ID, FakeWiki, Plan, Trouble, doc},
     wiki::{
-        calls::{V1, V2},
+        calls::V2,
         layers::{close, editor, store},
         sync::{
             Part,
@@ -15,10 +18,10 @@ use crate::{
     },
 };
 
-/// Stands in for the step of C26, which goes between two publishes.
-pub(super) struct Restrict;
+/// One that nobody can look up afterwards.
+pub(super) struct Untold;
 
-impl Step for Restrict {
+impl Step for Untold {
     fn send(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Next, Halt> {
         let path = format!("{V2}/pages/{}/restriction-state", edit.content);
         let body = json!({"state": "EDIT_RESTRICTED"});
@@ -28,21 +31,6 @@ impl Step for Restrict {
 
     fn arrived(&self, _: &mut WikiSyncer, _: &WikiEdit) -> Result<Arrived, Halt> {
         Ok(Arrived::Unknown)
-    }
-}
-
-pub(super) struct Label;
-
-impl Step for Label {
-    fn send(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Next, Halt> {
-        let path = format!("{V1}/content/{}/label", edit.content);
-        let body = json!([{"prefix": "global", "name": edit.about}]);
-        to.write(edit, Method::POST, &path, &body)?;
-        Ok(Next::Done)
-    }
-
-    fn arrived(&self, _: &mut WikiSyncer, _: &WikiEdit) -> Result<Arrived, Halt> {
-        Ok(Arrived::NotYet)
     }
 }
 
@@ -127,7 +115,7 @@ impl Page {
     pub fn add(&mut self, step: &str, about: &str) -> Option<i64> {
         let (id, now) = (self.id, self.now());
         self.store()
-            .add_edit(id, (step, about), json!({}), now)
+            .add_edit(id, (step, about), json!({"from": false, "to": true}), now)
             .unwrap()
     }
 
@@ -437,12 +425,12 @@ fn renaming_a_blog_post() {
     assert_eq!(p.site(), ["a"]);
 }
 
-/// What someone else put in the queue isn't there for a restriction that nobody can look up.
+/// The person has to say whether it arrived.
 #[test]
 fn nobody_can_tell() {
     let mut p = page(&["a"]);
     p.it.wiki.plan(Plan::Paid);
-    let id = p.add("restrict", "").unwrap();
+    let id = p.add("untold", "").unwrap();
     p.it.wiki.trouble(Trouble::LoseAfter);
     p.send();
     p.wait(1);

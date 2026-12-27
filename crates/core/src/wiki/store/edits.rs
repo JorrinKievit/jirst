@@ -57,7 +57,8 @@ impl Store {
     /// The edit that can go now, and otherwise when the next one can. Only the first edit of a
     /// content can go, so one that someone has to look at holds up the later ones: a text must
     /// never go before the restriction that it waited for. A new page goes before all else about it,
-    /// and after the page above it is published.
+    /// and after the page above it is published. Until it is there, nothing else about it can go.
+    /// Labels aren't content, so what is about those has 0, and each label its own order.
     pub(crate) fn next_edit(
         &self,
         now: DateTime<Utc>,
@@ -65,7 +66,8 @@ impl Store {
     ) -> Result<(Option<WikiEdit>, Option<DateTime<Utc>>), StoreError> {
         let sql = "SELECT * FROM edit AS it WHERE state IN ('waiting', 'sending')
                    AND NOT EXISTS (SELECT 1 FROM edit WHERE content = it.content
-                       AND iif(it.step = 'create', 0, step = 'create' OR id < it.id))
+                       AND iif(it.step = 'create', 0, step = 'create' OR id < it.id)
+                       AND (it.content <> 0 OR about = it.about))
                    AND NOT (step = 'create' AND EXISTS (SELECT 1 FROM content AS new
                        JOIN content AS above ON above.id = new.parent AND above.status = 'draft'
                        JOIN edit AS first ON first.content = above.id AND first.step = 'publish'
@@ -252,6 +254,19 @@ pub(crate) fn edits_of(db: &Connection, content: u64) -> Result<Vec<WikiEdit>, S
     let sql = "SELECT * FROM edit WHERE content = ?1 ORDER BY step <> 'create', id";
     let mut query = db.prepare_cached(sql)?;
     let mut rows = query.query([content as i64])?;
+    let mut all = Vec::new();
+    while let Some(row) = rows.next()? {
+        all.push(read(row)?);
+    }
+    Ok(all)
+}
+
+/// What waits around any content, in the order in which it goes. There are few of these.
+pub(crate) fn around(db: &Connection) -> Result<Vec<WikiEdit>, StoreError> {
+    let sql = "SELECT * FROM edit WHERE step NOT IN ('publish', 'rename')
+                   AND state IN ('waiting', 'sending') ORDER BY id";
+    let mut query = db.prepare_cached(sql)?;
+    let mut rows = query.query([])?;
     let mut all = Vec::new();
     while let Some(row) = rows.next()? {
         all.push(read(row)?);
