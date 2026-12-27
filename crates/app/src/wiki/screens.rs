@@ -15,6 +15,7 @@ use crate::{
     screens::{Screen, TopEntry},
     shell::Shell,
     ui::web_link,
+    wiki::page::{PageView, Where},
 };
 
 /// Spaces, people and content go by their id.
@@ -144,6 +145,14 @@ pub fn make(
     _: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyView {
+    // An older version is for the block that compares them.
+    if let WikiScreen::Content {
+        id, version: None, ..
+    } = screen
+        && let Ok(id) = id.parse()
+    {
+        return PageView::new(id, Where::Main, shell, cx).into();
+    }
     let site = &shell.session().credentials.site;
     let (link, address) = match screen.address() {
         Some(address) => ("Open in browser", address),

@@ -409,7 +409,7 @@ fn sidebars_apart(cx: &mut TestAppContext) {
 fn not_built_yet(cx: &mut TestAppContext) {
     let mut app = open(cx);
     go(&mut app, page("7"));
-    app.click("open-wiki");
+    app.click("page-in-browser");
     let expected = "https://example.atlassian.net/wiki/pages/viewpage.action?pageId=7";
     assert_eq!(app.cx.opened_url().as_deref(), Some(expected));
     // Drafts has no address of its own, and the link doesn't promise one.

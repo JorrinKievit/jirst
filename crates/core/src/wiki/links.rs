@@ -3,6 +3,7 @@
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use chrono::NaiveDate;
+use serde_json::Value;
 use url::{Url, form_urlencoded};
 
 use super::{Content, Kind, Life};
@@ -137,6 +138,42 @@ pub fn link_to(
     }
     url.set_fragment(anchor.map(|it| it.replace('%', "%25")).as_deref());
     Some(url)
+}
+
+/// Gives the links in a text that only work inside Confluence their whole address: `#name` on the page
+/// itself, whose address is `page`, and `/wiki/…` on the site.
+pub fn make_whole(doc: &mut Value, page: &Url, site: &SiteUrl) {
+    let whole = |link: &mut Value| {
+        let Some(short) = link.as_str() else { return };
+        let is_path = short.starts_with('/') && !short.starts_with("//");
+        *link = match short.strip_prefix('#') {
+            Some(name) if !name.is_empty() => {
+                let mut url = page.clone();
+                url.set_fragment(Some(name));
+                url.to_string().into()
+            }
+            _ if is_path => format!("{site}{short}").into(),
+            _ => return,
+        };
+    };
+    // Without going into itself, because a text can be deeper than the stack.
+    let mut left = vec![doc];
+    while let Some(node) = left.pop() {
+        let Value::Object(node) = node else { continue };
+        for (name, value) in node.iter_mut() {
+            match (&**name, value) {
+                ("content", Value::Array(all)) => left.extend(all),
+                ("marks", Value::Array(all)) => {
+                    let links = all.iter_mut().filter(|it| it["type"] == "link");
+                    links.for_each(|it| whole(&mut it["attrs"]["href"]));
+                }
+                ("attrs", Value::Object(attrs)) => {
+                    attrs.get_mut("url").into_iter().for_each(whole);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// The id in the code of `/wiki/x/<code>`: its eight bytes in base64, lowest first, without the
@@ -381,10 +418,38 @@ fn plain_sign(letter: char) -> char {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::permalink;
 
     const SITE: &str = "https://example.atlassian.net";
+
+    #[test]
+    fn whole_addresses() {
+        let link = |href: &str| json!({"type": "link", "attrs": {"href": href}});
+        let doc = |one: &str, two: &str, three: &str| {
+            json!({"type": "doc", "content": [
+                {"type": "panel", "content": [{"type": "paragraph", "content": [
+                    {"type": "text", "text": "a", "marks": [{"type": "strong"}, link(one)]},
+                    {"type": "inlineCard", "attrs": {"url": two}}]}]},
+                {"type": "text", "text": "b", "marks": [link(three)]}]})
+        };
+        let mut text = doc("#My-plan", "/wiki/spaces/HR", "https://x.example/#a");
+        let page = Url::parse(&format!("{SITE}/wiki/pages/viewpage.action?pageId=7")).unwrap();
+        make_whole(&mut text, &page, &site());
+        let own = format!("{page}#My-plan");
+        let whole = doc(
+            &own,
+            &format!("{SITE}/wiki/spaces/HR"),
+            "https://x.example/#a",
+        );
+        assert_eq!(text, whole);
+        // Another site can start with two of them.
+        let mut text = doc("//x.example", "#", "mailto:a@b.example");
+        make_whole(&mut text, &page, &site());
+        assert_eq!(text, doc("//x.example", "#", "mailto:a@b.example"));
+    }
 
     fn site() -> SiteUrl {
         SiteUrl::parse(SITE).unwrap()

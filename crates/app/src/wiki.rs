@@ -5,27 +5,168 @@
 //! asks the functions below for everything else, so it doesn't change with a new feature.
 
 pub mod commands;
-mod copy;
+pub mod copy;
+mod header;
 pub mod keys;
+pub mod links;
+mod outline;
+pub mod page;
 pub mod screens;
 pub mod side;
+pub mod side_panel;
 
+#[cfg(test)]
+mod page_tests;
 #[cfg(test)]
 mod tests;
 
-use gpui_kit::{AnyElement, Context, SharedString};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use crate::shell::Shell;
+use gpui_kit::{
+    AnyElement, App, Context, Entity, ListOffset, SharedString, Task, Window, prelude::*,
+};
+use jirst_core::{
+    session::Session,
+    wiki::{WikiCommand, WikiEvent},
+};
+
+use self::{copy::WikiCopy, page::PageView, side::Side};
+use crate::shell::{Reader, Shell};
+
+/// What the main window keeps for the side of Confluence.
+pub(crate) struct Wiki {
+    pub copy: WikiCopy,
+    pub side: side_panel::SidePanel,
+    /// How far someone was in pages whose view is gone, for "Back".
+    pub places: Places,
+    /// The login stopped working, so nothing new comes.
+    pub is_signed_out: bool,
+    /// Looks for the work item of a link. Going somewhere else stops it.
+    pub going: Option<Task<()>>,
+}
+
+pub(crate) type Places = Rc<RefCell<HashMap<u64, ListOffset>>>;
+
+impl Wiki {
+    pub fn new(session: &Session, reader: Reader) -> Wiki {
+        Wiki {
+            copy: WikiCopy::new(session, reader),
+            side: side_panel::SidePanel::default(),
+            places: Places::default(),
+            is_signed_out: false,
+            going: None,
+        }
+    }
+}
 
 impl Shell {
-    /// Above the open screen of Confluence.
-    pub(crate) fn wiki_title(&self) -> Option<SharedString> {
-        self.screens.wiki().map(|it| it.name().into())
+    /// Above the open screen of Confluence. A page has its own title below it, so this says what it
+    /// is.
+    pub(crate) fn wiki_title(&self, cx: &App) -> Option<SharedString> {
+        let screen = self.screens.wiki()?;
+        let page = self.open_page();
+        Some(page.map_or(screen.name(), |it| it.read(cx).kind()).into())
+    }
+
+    /// The page on the main screen.
+    pub(crate) fn open_page(&self) -> Option<Entity<PageView>> {
+        self.screens.view()?.downcast().ok()
+    }
+
+    /// The page on the main screen and the one beside it.
+    pub(crate) fn shown_pages(&self) -> [Option<Entity<PageView>>; 2] {
+        [self.open_page(), self.side_page()]
+    }
+
+    /// The page that someone reads: the one beside the main screen when the keyboard is there or
+    /// nothing else is in view.
+    pub(crate) fn read_page(&self, window: &Window, cx: &App) -> Option<Entity<PageView>> {
+        let [main, side] = self.shown_pages();
+        let in_side = self.side_covers(window, cx) || self.side_has_keyboard(window, cx);
+        side.filter(|_| in_side || main.is_none()).or(main)
+    }
+
+    /// Has sync keep fresh what is on the screen. The side panel was opened last.
+    pub(crate) fn look_at_open(&self, cx: &App) {
+        let Some(sync) = self.sync.as_ref().and_then(|it| it.wiki()) else {
+            return;
+        };
+        if self.screens.side() != Side::Confluence {
+            return;
+        }
+        let [main, side] = self.shown_pages().map(|it| it.map(|it| it.read(cx)));
+        // The one at the side was opened last, but a page that shows nothing yet comes first.
+        let first = main.filter(|it| side.is_none() || it.waits_for_sync());
+        let id = first.or(side).map(|it| it.id);
+        if let Some(id) = id {
+            sync.look(WikiCommand::Open(id));
+        }
+    }
+
+    /// The pages on the screen hear it. The others read the copy when they come back, but one that is
+    /// gone is gone everywhere.
+    pub(crate) fn tell_pages(&mut self, event: &WikiEvent, cx: &mut Context<Self>) {
+        if let WikiEvent::SignIn = event {
+            self.wiki.is_signed_out = true;
+        }
+        let shown = self.shown_pages();
+        let waits = |page: &Entity<PageView>| {
+            let page = page.read(cx);
+            page.trouble.is_some() || page.waits_for_sync()
+        };
+        let main_waits = shown[0].as_ref().is_some_and(waits);
+        let is_for_all = matches!(
+            event,
+            WikiEvent::Gone(_)
+                | WikiEvent::SignIn
+                | WikiEvent::CantOpen(..)
+                | WikiEvent::Unreadable { .. }
+        );
+        let pages = self.screens.pages().chain(self.wiki.side.pages());
+        for page in pages.collect::<Vec<_>>() {
+            if is_for_all || shown.contains(&Some(page.clone())) {
+                page.update(cx, |page, cx| page.hear(event, cx));
+            }
+        }
+        self.look_at_other(event, main_waits, cx);
+        cx.notify();
+    }
+
+    /// Sync looks at one page at a time. When it has the main page that had to wait, it goes on with
+    /// the one at the side. When that works again, it's the turn of a main page that didn't come.
+    fn look_at_other(&self, event: &WikiEvent, main_waited: bool, cx: &App) {
+        let [Some(main), Some(side)] = self.shown_pages() else {
+            return;
+        };
+        let (main, side) = (main.read(cx).id, side.read(cx).id);
+        let (WikiEvent::Changed(ids) | WikiEvent::Gone(ids)) = event else {
+            // Sync tries again by itself.
+            return;
+        };
+        if !main_waited || main == side {
+            return;
+        }
+        if ids.contains(&main) {
+            self.look_at_open(cx);
+        } else if ids.contains(&side)
+            && let Some(sync) = self.sync.as_ref().and_then(|it| it.wiki())
+        {
+            sync.look(WikiCommand::Open(main));
+        }
     }
 
     /// The buttons at the right above it, where Jira has "Create".
-    pub(crate) fn wiki_buttons(&self, _: &mut Context<Self>) -> Vec<AnyElement> {
-        Vec::new()
+    pub(crate) fn wiki_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let waiting = self.side_counts().0;
+        let is_free = !self.shows_side() && self.panel.read(cx).item().is_none();
+        // A page has it in its own row.
+        if waiting == 0 || !is_free || self.open_page().is_some() {
+            return Vec::new();
+        }
+        let next = side_panel::next(waiting, "Show what waits in the side panel");
+        let next =
+            next.on_click(cx.listener(|shell, _, window, cx| shell.show_waiting(window, cx)));
+        vec![next.into_any_element()]
     }
 
     /// Below the screens in the sidebar, in the room that they leave.

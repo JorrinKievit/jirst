@@ -4,26 +4,32 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use chrono::NaiveDate;
 use gpui_kit::{
-    AnyElement, App, Bounds, CursorStyle, Element, ElementId, Entity, FontStyle, FontWeight,
+    AnyElement, App, Bounds, CursorStyle, Div, Element, ElementId, Entity, FontStyle, FontWeight,
     GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    Pixels, Point, Role, SharedString, StrikethroughStyle, StyledText, Subscription, TextAlign,
-    TextLayout, UnderlineStyle, Window,
+    MouseButton, Pixels, Point, Role, SharedString, Stateful, StrikethroughStyle, StyledText,
+    Subscription, TextAlign, TextLayout, UnderlineStyle, Window,
     base::{
         A11yDisabledExt, TestSupportExt, TextSelection, TextSelectionHandle,
         TextSelectionRegistration, TextSelectionRun,
     },
-    component::{ActiveTheme, tooltip::Tooltip},
+    component::{ActiveTheme, WindowExt, tooltip::Tooltip},
     div, fill,
     prelude::*,
     px, size,
 };
-use jirst_core::adf::{Align, Inline, Marks, Media, is_safe_link};
+use jirst_core::{
+    adf::{Align, Inline, Marks, Media, is_safe_link},
+    wiki::links::is_honest,
+};
 
 use super::{
-    Open, OpenFn, address, cut,
+    Beside, BesideFn, Open, OpenFn, address, cut,
     reader::{Drawn, Reader},
 };
-use crate::theme::{ActiveRoles, chosen_background, chosen_text, mono, selection};
+use crate::{
+    theme::{ActiveRoles, chosen_background, chosen_text, mono, selection},
+    wiki::links::{LinkMenu, OpenAtSide, OpenBehind},
+};
 
 /// How far the background of a mention, a label or code reaches past its letters. It takes no room.
 pub const AROUND: Pixels = px(2.);
@@ -411,6 +417,7 @@ pub struct Line {
     about: Option<String>,
     tabs: Vec<usize>,
     open: Rc<OpenFn>,
+    beside: Option<Rc<BesideFn>>,
     align: Align,
     page: Option<OnPage>,
 }
@@ -462,9 +469,15 @@ impl Line {
             tabs: words.tabs,
             text,
             open,
+            beside: None,
             align: Align::Start,
             page: None,
         }
+    }
+
+    pub(super) fn beside(mut self, open: Option<Rc<BesideFn>>) -> Line {
+        self.beside = open;
+        self
     }
 
     /// The box around it has to align its text in the same way.
@@ -558,8 +571,12 @@ impl Line {
                 },
             };
             for (row, bounds) in self.rows(&link.words).into_iter().enumerate() {
-                let (open, to) = (self.open.clone(), link.open.clone());
+                let (open, to) = (self.open.clone(), link.open.clone().checked(&words));
+                let beside = self.beside.clone().filter(|_| to.is_link());
+                let pressed = (beside.clone(), to.clone());
                 let id = ElementId::from((ElementId::from(("link", index)), row.to_string()));
+                let hint = link.open.hint(&words);
+                let hint = hint.filter(|_| !window.has_active_dialog(cx));
                 let mut target = div()
                     .id(id)
                     .size_full()
@@ -567,9 +584,22 @@ impl Line {
                     .on_click(move |event, window, cx| {
                         // The end of selecting text isn't a press.
                         cx.stop_propagation();
-                        if event.is_keyboard() || !TextSelection::has_selection(window, cx) {
-                            open(&to, window, cx);
+                        if !event.is_keyboard() && TextSelection::has_selection(window, cx) {
+                            return;
                         }
+                        let keys = event.modifiers();
+                        let how = match (keys.alt, keys.secondary(cx)) {
+                            (true, _) => Some(Beside::Side),
+                            (_, true) => Some(Beside::Behind),
+                            _ => None,
+                        };
+                        match how.zip(pressed.0.as_ref()) {
+                            Some((how, beside)) => beside(&pressed.1, how, window, cx),
+                            None => open(&pressed.1, window, cx),
+                        }
+                    })
+                    .when_some(beside, |target, beside| {
+                        with_other_ways(target, bounds, &to, beside)
                     })
                     // One stop for the keyboard, also when the link goes on in the next row.
                     .when(row == 0, |target| {
@@ -580,7 +610,8 @@ impl Line {
                             .tab_index(0)
                             .focus_visible(|style| style.border_1().border_color(ring))
                     })
-                    .when_some(link.open.hint(&words), |target, hint| {
+                    // It would be above the question that a press opens.
+                    .when_some(hint, |target, hint| {
                         target
                             .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
                     })
@@ -596,7 +627,46 @@ impl Line {
     }
 }
 
+/// The menu of a link and the keys that open it elsewhere.
+fn with_other_ways(
+    target: Stateful<Div>,
+    bounds: Bounds<Pixels>,
+    to: &Open,
+    beside: Rc<BesideFn>,
+) -> Stateful<Div> {
+    let open = |how: Beside| {
+        let (beside, to) = (beside.clone(), to.clone());
+        move |window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            beside(&to, how, window, cx);
+        }
+    };
+    let (side, behind) = (open(Beside::Side), open(Beside::Behind));
+    let menu = open(Beside::Menu(bounds.bottom_left()));
+    let (at_pointer, to) = (beside.clone(), to.clone());
+    target
+        .on_action(move |_: &OpenAtSide, window, cx| side(window, cx))
+        .on_action(move |_: &OpenBehind, window, cx| behind(window, cx))
+        .on_action(move |_: &LinkMenu, window, cx| menu(window, cx))
+        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+            cx.stop_propagation();
+            at_pointer(&to, Beside::Menu(event.position), window, cx);
+        })
+}
+
 impl Open {
+    fn is_link(&self) -> bool {
+        matches!(self, Open::Link(_) | Open::FalseLink(_))
+    }
+
+    /// Whether these words tell the truth about a link.
+    fn checked(self, words: &str) -> Open {
+        match self {
+            Open::Link(url) if !is_honest(words, &url) => Open::FalseLink(url),
+            open => open,
+        }
+    }
+
     fn link(url: &str) -> Option<Open> {
         is_safe_link(url).then(|| Open::Link(url.to_string().into()))
     }
@@ -604,7 +674,9 @@ impl Open {
     /// Where it goes, when the words don't say so.
     pub(super) fn hint(&self, words: &str) -> Option<SharedString> {
         match self {
-            Open::Link(url) => Some(address(url)).filter(|address| **address != *words),
+            Open::Link(url) | Open::FalseLink(url) => {
+                Some(address(url)).filter(|address| **address != *words)
+            }
             Open::Browser(_) => Some("Open in browser".into()),
             Open::Comments(_) => Some("Show comment".into()),
             _ => None,

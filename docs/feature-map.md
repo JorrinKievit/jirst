@@ -238,7 +238,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F207 | Local copy of Confluence, changes and removals | 6 | API | done |  |
 | F208 | CQL engine | 6 | Local | done |  |
 | F209 | Pending edits, writing offline and conflicts of pages | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/edit-content-offline/) |
-| F210 | Open an address of Confluence in Jirst | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/insert-links-and-anchors/) |
+| F210 | Open an address of Confluence in Jirst | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/insert-links-and-anchors/) |
 
 ## Confluence: finding your way
 
@@ -260,11 +260,11 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 
 | ID | Feature | Part | Source | Status | Confluence help |
 |---|---|---|---|---|---|
-| F222 | Read a page, live doc or blog post | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/view-a-page/) |
+| F222 | Read a page, live doc or blog post | 6 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/view-a-page/) |
 | F223 | Layouts, panels, tables and other elements | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/insert-elements-into-a-page/) |
 | F224 | Pictures, video and files in a page | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/display-files-and-images/) |
 | F225 | Smart links as text, card or embed | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/get-started-with-smart-link-embeds/) |
-| F226 | Open a link in a side panel | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/view-content-in-a-side-panel/) |
+| F226 | Open a link in a side panel | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/view-content-in-a-side-panel/) |
 | F227 | Details of a page | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/get-to-know-the-new-and-simplified-content-layout/) |
 | F228 | Read time and views | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/view-insights-on-pages/) |
 | F229 | Synced blocks in a page | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/reuse-content-with-synced-blocks/) |

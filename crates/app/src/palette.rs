@@ -37,6 +37,7 @@ use jirst_core::{
     board::Swimlanes,
     facts::Index,
     model::{RefKind, WorkItem},
+    permalink::{self, SiteLink},
     search::{self, FoundIn, Part, Typed, around, fit},
     site::SiteUrl,
     store::{Store, Viewed},
@@ -57,7 +58,10 @@ use crate::{
     shortcuts::{self, Create, ShowShortcuts, ToggleSidebar},
     theme::ActiveRoles,
     ui::{Lozenge, StatusCategory, WorkType, enter_bar, name},
-    wiki::side::Side,
+    wiki::{
+        links::{How, Link},
+        side::Side,
+    },
 };
 
 const WIDTH: Pixels = px(640.);
@@ -242,6 +246,8 @@ enum Row {
     /// Shows everything of this kind.
     All(Kind),
     Browser(String),
+    /// An address in Confluence.
+    Link(String),
 }
 
 /// A row on the screen.
@@ -917,6 +923,12 @@ impl Palette {
             let lines = ids.filter_map(|id| self.item_line(id, None, 0, cx));
             return lines.take(max).collect();
         }
+        if let SiteLink::Content { .. } | SiteLink::ByTitle { .. } | SiteLink::WikiSpace { .. } =
+            permalink::read(text.trim(), &self.site)
+        {
+            let row = Row::Link(text.trim().into());
+            return vec![plain(row, "Open this link", Some(IconName::ArrowRight), 0)];
+        }
         let mut lines = Vec::new();
         let mut words = text;
         match search::read(text, &self.site) {
@@ -1269,6 +1281,12 @@ impl Palette {
             }
             Row::Sprints(id) => self.go(Page::Sprints(id), window, cx),
             Row::Browser(url) => self.browse(&url, window, cx),
+            Row::Link(url) => {
+                let link = Link::new(url.into(), false);
+                self.close_and(window, cx, |shell, window, cx| {
+                    shell.follow_link(&link, How::Here, window, cx);
+                });
+            }
             Row::Space(id) => self.go(Page::Space(id), window, cx),
             Row::Filter(id) => {
                 self.close_and(window, cx, |shell, window, cx| {

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -282,6 +282,47 @@ impl Store {
         }
         change.commit()?;
         Ok(stored)
+    }
+
+    /// The page with this title in a space, or the blog post of that day. Titles are the same without
+    /// their capitals and accents, as in Confluence, and one that is the same with them wins.
+    // ponytail: reads every title of the space, some 10 ms for 20,000. An old address is rare.
+    pub fn find_title(
+        &self,
+        space: u64,
+        title: &str,
+        posted: Option<NaiveDate>,
+    ) -> Result<Option<u64>, StoreError> {
+        let kind = match posted {
+            Some(_) => Kind::Blog,
+            None => Kind::Page,
+        };
+        let sql = "SELECT id, title, made FROM content WHERE space = ?1 AND kind = ?2
+                       AND status IN ('current', 'archived') ORDER BY status DESC, id";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query(params![space as i64, kind.name()])?;
+        let folded = crate::search::fold(title);
+        let mut found = None;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            let is_same = name == title;
+            if !is_same && crate::search::fold(&name) != folded {
+                continue;
+            }
+            // The day in the address is that of the writer, in a time zone that we don't know.
+            let made: Option<i64> = row.get(2)?;
+            if let (Some(posted), Some(made)) = (posted, made)
+                && (from_time(made)?.date_naive() - posted).num_days().abs() > 1
+            {
+                continue;
+            }
+            let id = row.get::<_, i64>(0)? as u64;
+            if is_same {
+                return Ok(Some(id));
+            }
+            found = found.or(Some(id));
+        }
+        Ok(found)
     }
 
     /// Remembers that this person opened it.

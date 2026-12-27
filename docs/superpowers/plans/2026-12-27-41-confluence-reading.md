@@ -47,15 +47,15 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 
 ### Task 2: A page on screen (C17)
 
-**Files:** Create `crates/app/src/wiki/{page,header,side_panel,links}.rs`.
+**Files:** Create `crates/app/src/wiki/{page,header,outline,side_panel,links}.rs`.
 
-**Public:** `PageView::new(id, Where::{Main, Side}, …)` with `slots`: `header`, `actions`, `below`, `side`, each a list with one line per feature; `links::open(address, how)`.
+**Public:** `PageView::new(id, Where::{Main, Side}, …)`. What a feature adds to a page is one line in `HEADER`, `ACTIONS`, `BELOW` or `SIDE` in `page.rs`. `Shell::follow_link(link, How::{Here, Side, Behind})` opens any address, `Shell::open_content(id, …)` content by its id. Every `PageView` hears the news of sync through `hear`.
 
 **Behaviour**
 - From top to bottom: where it is (breadcrumbs, the middle ones in a menu when narrow), actions, header picture, title with emoji, page status, who changed it and when, text, labels, comments. Blog posts have their date and author.
 - From the copy at once. A page without a stored text shows its title and lines that stand for text, and loads it.
 - **Someone changed it:** when the top is in view and nothing is selected, the new text comes in quietly. Otherwise a bar "Kim changed this page. Show", and the place stays: the block at the top of the window is found again in the new text.
-- "On this page" on the right has the headings, with the one you are at marked. Above 1,100 pixels it is there, below that behind a button.
+- "On this page" on the right has the headings, with the one you are at marked. It is there when the page itself has 1,010 pixels, which is the text of 760 with its edges and the column of 220. Below that it is behind a button. The window says too little, because the sidebar and the side panel take from it. The side panel always has the button.
 - Going back shows the page where you left it. Opening with `#heading` or a comment scrolls there.
 - A link to content opens in Jirst: plain in place, Alt or the menu in the side panel, Ctrl as a stack behind it. A work item opens in the panel of Jira. A link to elsewhere goes to the browser, and when its words are another address, it asks first.
 - The side panel shows pages, work items and databases, one at a time, keeps its width, and can become the main screen.
@@ -63,7 +63,34 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - Folder, whiteboard, slides and smart link each have a page: title, who, when, what is below it, and the button to open them. A smart link shows its address.
 - **With C31:** comments. **With C25:** details. **With C28:** editing. **With C20:** macros. **With C23, C54 and C55:** pictures and files, the card on a name, smart links and embeds. Whoever lands last joins them.
 
-**Help** (`view-a-page`, `get-to-know-the-new-and-simplified-content-layout`, `view-content-in-a-side-panel`, `insert-links-and-anchors`). Left out: who else is reading, and the names at the pointer (no API).
+**Decided**
+- "Behind" is a queue: what someone opened first comes first when the side panel closes. A page that a work item takes the place of comes back too. "Next (2)" says how many wait: in the side panel, in the panel of a work item, and on the page itself when nothing is at the side. "Open as main screen" shows the next one.
+- In a window without room for both, whatever someone opens on the main screen closes the page or work item in front of it, also when that screen was open already. Only the switch between Jira and Confluence brings it back.
+- The side panel and the work item panel are the same place with one width, so it is remembered as one.
+- A link in the side panel goes on in it, with its own "Back". Alt+Left goes back there while the keyboard is in it.
+- A comment puts its mark in the text without a new version. That comes in at once, also while someone reads, because no words move.
+- A link to an older version goes to the browser until C33, and so does an old address with a title that the copy doesn't have. `/overview` opens the home page until C22.
+- A page counts as visited when it is on the screen for half a second, each time.
+- The palette is about the page that someone reads: the one at the side when the keyboard is there or when it covers the other.
+- Only the pages on the screen follow the news of sync. The others read the copy when they come back, but one that is gone loses its text at once.
+- Sync keeps one page fresh, the one at the side. A main page without anything to read goes first, and one that didn't come gets its turn when the other works again.
+- The menu of a breadcrumb or a row in a folder copies the address of its own kind. `viewpage.action` gives 403 for a folder and a smart link.
+- A link to Confluence in a work item, on a dashboard or pasted in the palette opens here too, when the site has Confluence. The web links in the list of a work item still open the browser.
+- Until C23 a picture shows as a file with its name. The header picture comes with C34.
+
+**Help** (`view-a-page`, `get-to-know-the-new-and-simplified-content-layout`, `view-content-in-a-side-panel`, `insert-links-and-anchors`). Read as summaries on 2026-12-27.
+
+| In Confluence | Here |
+|---|---|
+| Breadcrumbs, title with emoji, status, owner, who changed it and when, labels | Built. The exact time is in the tooltip |
+| Live docs | Built for reading. The byline says "Live doc" |
+| Links to a heading, comment or anchor, and copying the link of a heading | Built. Names of anchors are case sensitive |
+| The side panel: one at a time, width remembered, closes with Escape, as main screen | Built for content and work items. Projects, teams and goals open in the browser |
+| Commenting and editing in the side panel | C31 and C28, which join the same `PageView` |
+| Read time, views, classification | C25 |
+| Likes | C31. Other reactions are for the browser (F290) |
+| Star, watch, copy, move, history, presenting | C34, C35, C33 and C47 |
+| Who else is reading, names at the pointer | Left out, no API |
 
 | Test | Asserts |
 |---|---|
@@ -72,6 +99,12 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | `selection_stays` | selected text isn't lost by sync |
 | `gone` | with a live login says so and the tree goes on; with a dead one asks to sign in |
 | `false_link` | a question with the real address, as task 12 decides |
+| `one_at_a_time`, `without_room` | the queue behind the side panel, and a window without room for both |
+| `main_screen_keeps_what_waits`, `nothing_hides_what_someone_opens` | nothing in the queue is lost, and what opens is in view, also at 720 pixels and from Jira |
+| `keys_and_clicks_on_a_link`, `folder_from_the_keyboard` | Alt and Ctrl with a click and with Enter; one Tab stop for what is below a folder |
+| `commands_are_about_what_is_read` | the palette copies the link of the page at the side when that is the one in view |
+| `states` | draft, trash, hidden parent, smart link, not allowed, offline, a copy that can't be read |
+| `both_pages_are_fetched` | what sync is asked for with two pages on the screen |
 | `side_panel` | open, resize, restart: the same width; Escape gives the focus back to the link |
 | `old_addresses` | `/spaces/KEY/pages/ID/Title`, `/pages/viewpage.action?pageId=`, `/display/KEY/Title`, `?focusedCommentId=`, `/spaces/KEY/blog/…`, `/folder/`, `/database/`, `/whiteboard/`, `/overview` |
 

@@ -15,7 +15,6 @@ use jirst_core::{
     facts::Index,
     jql::{Clause, Names, Query, parse, write},
     model::RefKind,
-    search::{self, Typed},
     sync::SyncEvent,
 };
 
@@ -162,18 +161,6 @@ impl Shell {
         if let Some(id) = index.and_then(|index| Some(index.by_key(key)?.id)) {
             self.open_item(id, window, cx);
         }
-    }
-
-    /// Opens a link from a text: a work item that is here in the panel, and anything else in the
-    /// browser.
-    pub(crate) fn follow_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Typed::Key(key, _) = search::read(url, &self.session().credentials.site) {
-            let index = self.board_area.read(cx).index();
-            if index.is_some_and(|index| index.by_key(&key).is_some()) {
-                return self.open_key(&key, window, cx);
-            }
-        }
-        cx.open_url(url);
     }
 
     /// The open one.

@@ -1,0 +1,1020 @@
+//! Content of Confluence on the screen: a page, live doc or blog post with its text, and what
+//! Jirst can say about a folder, whiteboard, database, smart link or slides.
+//!
+//! It shows what the local copy has, at once. What a feature adds goes in one of the lists below.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+
+use chrono::{DateTime, Local, Utc};
+use gpui_kit::{
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, ListOffset, Pixels,
+    Render, Role, SharedString, Subscription, Task, WeakEntity, Window,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{ElementExt, h_flex, live_region::LiveRegion, v_flex},
+    div,
+    prelude::*,
+    px,
+};
+use jirst_core::{
+    adf,
+    permalink::{self, SiteLink},
+    site::SiteUrl,
+    store::StoreError,
+    wiki::{
+        Asked, Content, Kind, Space, Store, Text, Version, WikiEvent,
+        calls::content::link_address,
+        links::{link_to, make_whole},
+    },
+};
+use url::Url;
+
+use super::{
+    copy::WikiCopy,
+    header,
+    links::{Link, look_of, with_shell},
+    outline, side_panel,
+};
+use crate::{
+    palette::Command,
+    panel::{
+        rich_text::{Around, Open, Picture, Reader, RichText, Title},
+        title_of_item,
+    },
+    shell::{LocalCopy, Shell},
+    theme::{ActiveRoles, lifted_shadow},
+};
+
+/// A part of a page. It draws nothing when there is nothing to say.
+pub type Slot = fn(&PageView, &mut Window, &mut Context<PageView>) -> Option<AnyElement>;
+
+/// Above the text, and scrolls with it.
+const HEADER: &[Slot] = &[
+    header::life,
+    header::title,
+    header::byline,
+    header::nothing_yet,
+];
+/// At the end of the row above the page, which stays.
+const ACTIONS: &[Slot] = &[
+    header::trouble,
+    outline::button,
+    header::copy_link,
+    header::in_browser,
+    side_panel::buttons,
+];
+/// Below the text.
+const BELOW: &[Slot] = &[header::opens, header::children, header::labels];
+/// Right of the text, when there is room for both.
+const SIDE: &[Slot] = &[outline::column];
+
+/// With this much, the text keeps its whole width next to what is at the side.
+const ROOM_FOR_SIDE: Pixels = px(1010.);
+/// From then on, someone looked at it.
+const VISITED: Duration = Duration::from_millis(500);
+/// How long a comment that a link goes to may take to come.
+const COMMENT_COMES: Duration = Duration::from_secs(10);
+/// More parents than this is a loop.
+const MOST_ABOVE: usize = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Where {
+    Main,
+    Side,
+}
+
+/// Where in a page someone starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Goal {
+    /// What stands behind the `#`.
+    Heading(String),
+    Comment(u64),
+}
+
+/// Everything around the text, read at once.
+pub struct About {
+    pub content: Content,
+    pub space: Option<Space>,
+    /// The parents, the highest first, without the overview of the space.
+    pub above: Vec<(u64, SharedString)>,
+    /// Above those is something that this person can't see.
+    pub has_hidden_parent: bool,
+    /// What is directly below something that has no text.
+    pub below: Vec<Content>,
+    /// The addresses of the parents and of what is below.
+    pub links: HashMap<u64, Url>,
+    /// The copy has the whole tree, so nothing below means nothing.
+    pub is_copied: bool,
+    pub changed_by: Option<SharedString>,
+    pub owner: Option<SharedString>,
+    pub made_by: Option<SharedString>,
+    /// The marks of the inline comments, by their ids. `None` for a footer comment.
+    comments: HashMap<u64, Option<String>>,
+    /// The names of the files, by what the text calls them.
+    files: HashMap<String, SharedString>,
+}
+
+impl About {
+    fn read(store: &Store, site: &SiteUrl, id: u64) -> Result<Option<About>, StoreError> {
+        let Some(content) = store.content(id)? else {
+            return Ok(None);
+        };
+        let space = store.space(content.space)?;
+        let home = space.as_ref().and_then(|it| it.home);
+        let mut above: Vec<(u64, SharedString)> = Vec::new();
+        let mut has_hidden_parent = false;
+        // A folder has another address than a page.
+        let mut links = HashMap::new();
+        let mut link = |it: &Content| {
+            let url = space
+                .as_ref()
+                .and_then(|space| link_to(site, &space.key, it, None, None));
+            links.extend(url.map(|url| (it.id, url)));
+        };
+        if let Some(home) = home.map(|it| store.content(it)).transpose()?.flatten() {
+            link(&home);
+        }
+        let mut next = content.parent;
+        // The overview counts too, although it isn't in `above`.
+        let mut seen = HashSet::from([id]);
+        while let Some(parent) = next.take() {
+            if !seen.insert(parent) || seen.len() > MOST_ABOVE {
+                break;
+            }
+            match store.content(parent)? {
+                Some(it) => {
+                    link(&it);
+                    next = it.parent;
+                    // The space stands for it.
+                    if Some(parent) != home {
+                        above.push((parent, it.title.into()));
+                    }
+                }
+                // While the first copy goes on, it can still come.
+                None => has_hidden_parent = store.is_copied()?,
+            }
+        }
+        above.reverse();
+        let below = match has_text(content.kind) {
+            true => Vec::new(),
+            false => store.children(id)?,
+        };
+        below.iter().for_each(&mut link);
+        let name = |id: &Option<String>| -> Result<Option<SharedString>, StoreError> {
+            let name = id.as_deref().map(|id| store.person(id)).transpose()?;
+            Ok(name.flatten().map(SharedString::from))
+        };
+        let comments = store.comments(id)?.into_iter();
+        let comments = comments.map(|it| (it.id, it.about.map(|it| it.mark)));
+        let files = store.files(id)?.into_iter();
+        let files = files.map(|it| (it.media, it.name.into()));
+        Ok(Some(About {
+            space,
+            above,
+            has_hidden_parent,
+            below,
+            links,
+            is_copied: store.is_copied()?,
+            changed_by: name(&content.changed_by)?,
+            owner: name(&content.owner)?,
+            made_by: name(&content.made_by)?,
+            comments: comments.collect(),
+            files: files.collect(),
+            content,
+        }))
+    }
+
+    /// Whether something about these shows here.
+    fn has_any(&self, ids: &[u64]) -> bool {
+        let above = self.above.iter().map(|it| it.0);
+        let mut all = above.chain(self.below.iter().map(|it| it.id));
+        // Something that comes back can be a parent that was missing.
+        all.any(|id| ids.contains(&id)) || self.has_hidden_parent
+    }
+}
+
+pub fn has_text(kind: Kind) -> bool {
+    matches!(kind, Kind::Page | Kind::Blog)
+}
+
+/// Why there may be something newer than what shows.
+#[derive(Clone, PartialEq)]
+pub enum Trouble {
+    Asked(Asked),
+    /// The local copy couldn't be read.
+    Unread,
+}
+
+type AskAddress = Arc<dyn Fn(u64) -> Option<Option<String>> + Send + Sync>;
+
+pub struct PageView {
+    pub id: u64,
+    pub place: Where,
+    shell: WeakEntity<Shell>,
+    copy: WikiCopy,
+    site: SiteUrl,
+    /// `None` until the copy has it, and after it is gone.
+    pub about: Option<About>,
+    pub is_gone: bool,
+    pub trouble: Option<Trouble>,
+    /// When Confluence last said that this is all.
+    pub checked: Option<DateTime<Utc>>,
+    /// The text on the screen, as it is in the copy.
+    text: Option<Text>,
+    /// Someone changed it while this person was reading.
+    newer: Option<Text>,
+    pub reader: Entity<Reader>,
+    around: Rc<Around>,
+    titles: Rc<RefCell<HashMap<String, Option<Title>>>>,
+    files: Rc<RefCell<HashMap<String, SharedString>>>,
+    /// Still on the way there.
+    goal: Option<Goal>,
+    /// The heading that someone is at, by its place in [`Reader::headings`].
+    pub heading: Option<usize>,
+    /// Around everything, to know where the keyboard is.
+    root: FocusHandle,
+    pub outline: outline::Outline,
+    /// The keyboard goes through what is below a folder with these.
+    pub rows: Vec<(u64, FocusHandle)>,
+    /// The one that Tab goes to.
+    pub row: usize,
+    /// It left while the keyboard can be on it.
+    lost: Vec<FocusHandle>,
+    width: Rc<Cell<Pixels>>,
+    /// Where a smart link goes, once Confluence said so. The inner one is `None` without an address.
+    pub address: Option<Option<SharedString>>,
+    /// Asks Confluence for the address of a smart link, on another thread. `None` when that fails.
+    pub(super) questions: Option<AskAddress>,
+    /// Asks for that address. `None` when it may be asked again.
+    _asking: Option<Task<()>>,
+    _visit: Option<Task<()>>,
+    _waiting: Option<Task<()>>,
+    _following: Subscription,
+}
+
+impl PageView {
+    pub fn new(id: u64, place: Where, shell: &Shell, cx: &mut Context<Shell>) -> Entity<PageView> {
+        let (weak, copy) = (cx.weak_entity(), shell.wiki.copy.clone());
+        let jira = shell.copy.clone();
+        let site = shell.session().credentials.site.clone();
+        let places = shell.wiki.places.clone();
+        // Whoever comes by a link goes to the top after this.
+        let was = places.borrow().get(&id).copied();
+        let is_signed_out = shell.wiki.is_signed_out;
+        let sync = shell.sync.as_ref().and_then(|it| it.wiki());
+        let questions = sync.map(|it| {
+            let questions = it.ask();
+            let ask = move |id| questions.ask(|it| link_address(it, id)).ok();
+            Arc::new(ask) as AskAddress
+        });
+        cx.new(|cx| {
+            let reader = cx.new(|cx| Reader::new(Rc::new([]), cx));
+            let (titles, files) = (Rc::default(), Rc::default());
+            let around = around(&weak, place, &site, &copy, jira, &titles, &files, cx);
+            let this = cx.weak_entity();
+            reader.read(cx).list().set_scroll_handler(move |_, _, cx| {
+                // The list is still busy with it.
+                let this = this.clone();
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |this, cx| this.follow_heading(cx));
+                });
+            });
+            let following = cx.observe(&reader, |this: &mut PageView, _, cx| {
+                this.follow_heading(cx);
+                cx.notify();
+            });
+            cx.on_release(move |page: &mut PageView, cx| {
+                let place = page.place(cx);
+                if page.place == Where::Main {
+                    places.borrow_mut().insert(page.id, place);
+                }
+            })
+            .detach();
+            let mut page = PageView {
+                id,
+                place,
+                shell: weak,
+                copy,
+                site,
+                about: None,
+                is_gone: false,
+                trouble: is_signed_out.then_some(Trouble::Asked(Asked::SignIn)),
+                checked: None,
+                text: None,
+                newer: None,
+                reader,
+                around: Rc::new(around),
+                titles,
+                files,
+                goal: None,
+                heading: None,
+                root: cx.focus_handle(),
+                outline: outline::Outline::new(cx),
+                rows: Vec::new(),
+                row: 0,
+                lost: Vec::new(),
+                width: Rc::default(),
+                address: None,
+                questions,
+                _asking: None,
+                _visit: None,
+                _waiting: None,
+                _following: following,
+            };
+            page.show(cx);
+            if let (Where::Main, Some(place)) = (place, was) {
+                page.go_to_place(place, cx);
+            }
+            page
+        })
+    }
+
+    /// It comes on the screen, for the first time or again.
+    pub fn show(&mut self, cx: &mut Context<Self>) {
+        self.read(cx);
+        self._visit = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(VISITED).await;
+            let _ = this.update(cx, |this, cx| {
+                let me = Some(cx.entity());
+                let shell = this.shell();
+                // Someone can have gone on by then.
+                if shell.is_some_and(|it| it.read(cx).shown_pages().contains(&me)) {
+                    this.copy.visited(this.id, cx);
+                }
+            });
+        }));
+    }
+
+    /// Where a smart link goes isn't in the copy.
+    fn ask_address(&mut self, cx: &mut Context<Self>) {
+        let kind = self.about.as_ref().map(|it| it.content.kind);
+        if kind != Some(Kind::Link) || self.address.is_some() || self._asking.is_some() {
+            return;
+        }
+        let (id, Some(questions)) = (self.id, self.questions.clone()) else {
+            return;
+        };
+        self._asking = Some(cx.spawn(async move |this, cx| {
+            let asking = cx.background_spawn(async move { questions(id) });
+            let answer = asking.await;
+            let _ = this.update(cx, |this: &mut PageView, cx| {
+                // After a failure the next news about it asks again.
+                this._asking = None;
+                this.address = answer.map(|it| it.map(SharedString::from));
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn shell(&self) -> Option<Entity<Shell>> {
+        self.shell.upgrade()
+    }
+
+    pub(super) fn with_shell(
+        &self,
+        act: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        with_shell(&self.shell, act, window, cx);
+    }
+
+    /// What it is, such as "Blog post".
+    pub fn kind(&self) -> &'static str {
+        let content = self.about.as_ref().map(|it| &it.content);
+        content.map_or("Page", |it| look_of(it.kind, it.live).1)
+    }
+
+    pub fn focus(&self, cx: &App) -> FocusHandle {
+        self.reader.focus_handle(cx)
+    }
+
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.root.contains_focused(window, cx)
+    }
+
+    /// How far it is scrolled.
+    pub fn place(&self, cx: &App) -> ListOffset {
+        self.reader.read(cx).list().logical_scroll_top()
+    }
+
+    pub fn go_to_place(&mut self, place: ListOffset, cx: &mut Context<Self>) {
+        self.reader.update(cx, |reader, cx| {
+            reader.list().scroll_to(place);
+            cx.notify();
+        });
+    }
+
+    /// In the browser.
+    pub fn url(&self) -> Option<Url> {
+        match &self.about {
+            Some(_) => self.link(None),
+            // One that isn't in the copy can still be there.
+            None => self.address_by_id(),
+        }
+    }
+
+    fn address_by_id(&self) -> Option<Url> {
+        self.address_of(self.id)
+    }
+
+    pub(super) fn address_of(&self, id: u64) -> Option<Url> {
+        let site = &self.site;
+        Url::parse(&format!("{site}/wiki/pages/viewpage.action?pageId={id}")).ok()
+    }
+
+    fn link(&self, anchor: Option<&str>) -> Option<Url> {
+        let about = self.about.as_ref()?;
+        let space = about.space.as_ref()?;
+        link_to(&self.site, &space.key, &about.content, anchor, None)
+    }
+
+    pub fn is_wide(&self) -> bool {
+        self.place == Where::Main && self.width.get() >= ROOM_FOR_SIDE
+    }
+
+    /// Whether the row at the top has more buttons than room.
+    pub fn is_tight(&self) -> bool {
+        self.place == Where::Side && self.width.get() < px(480.)
+    }
+
+    /// Nobody asked Confluence for it yet, and there is nothing to read.
+    pub fn waits_for_sync(&self) -> bool {
+        let content = self.about.as_ref().map(|it| it.content.kind);
+        let is_empty = content.is_none_or(|kind| has_text(kind) && self.text.is_none());
+        is_empty && !self.is_gone && self.trouble.is_none() && self.checked.is_none()
+    }
+
+    pub fn has_newer(&self) -> bool {
+        self.newer.is_some()
+    }
+
+    pub fn is_narrow(&self) -> bool {
+        self.width.get() < px(640.)
+    }
+
+    /// Reads everything from the local copy again.
+    pub fn read(&mut self, cx: &mut Context<Self>) {
+        self.read_some(true, cx);
+    }
+
+    fn read_some(&mut self, with_text: bool, cx: &mut Context<Self>) {
+        let (id, site) = (self.id, self.site.clone());
+        let read = self.copy.read(|store| {
+            let about = About::read(store, &site, id)?;
+            let text = match &about {
+                Some(it) if with_text && has_text(it.content.kind) => store.text(id)?,
+                _ => None,
+            };
+            Ok((about, text))
+        });
+        cx.notify();
+        let Ok(read) = read else {
+            // What is here stays.
+            self.trouble = Some(Trouble::Unread);
+            return;
+        };
+        self.titles.borrow_mut().clear();
+        match read {
+            // It waits for someone to agree with a new copy.
+            None if self.copy.is_shut() => self.trouble = Some(Trouble::Unread),
+            None => {}
+            Some((about, text)) => {
+                if self.trouble == Some(Trouble::Unread) {
+                    self.trouble = None;
+                }
+                match about {
+                    Some(about) => {
+                        self.is_gone = false;
+                        *self.files.borrow_mut() = about.files.clone();
+                        self.take_rows(&about.below, cx);
+                        self.about = Some(about);
+                        self.take_text(text, cx);
+                    }
+                    None => self.clear(cx),
+                }
+            }
+        }
+        self.ask_address(cx);
+        self.go_to_goal(cx);
+    }
+
+    /// The keyboard stays on the same content when something comes in above it.
+    fn take_rows(&mut self, below: &[Content], cx: &mut Context<Self>) {
+        let on = self.rows.get(self.row).map(|it| it.0);
+        let mut old: HashMap<_, _> = std::mem::take(&mut self.rows).into_iter().collect();
+        let rows = below.iter().take(header::MOST_BELOW).map(|it| {
+            let known = old.remove(&it.id);
+            (it.id, known.unwrap_or_else(|| cx.focus_handle()))
+        });
+        self.rows = rows.collect();
+        self.lost.extend(old.into_values());
+        let same = self.rows.iter().position(|it| Some(it.0) == on);
+        self.row = same.unwrap_or(self.row.min(self.rows.len().saturating_sub(1)));
+    }
+
+    /// Work items changed, and links show their status.
+    pub fn forget_titles(&mut self, cx: &mut Context<Self>) {
+        self.titles.borrow_mut().clear();
+        cx.notify();
+    }
+
+    /// Nothing of a page that someone may not see stays on the screen.
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        self.about = None;
+        self.text = None;
+        self.newer = None;
+        self.files.borrow_mut().clear();
+        self.reader
+            .update(cx, |reader, cx| reader.show(Rc::new([]), cx));
+    }
+
+    fn take_text(&mut self, text: Option<Text>, cx: &mut Context<Self>) {
+        // A copy that starts again has none for a while.
+        let Some(text) = text else { return };
+        let Some(old) = &self.text else {
+            return self.show_text(text, cx);
+        };
+        if old.version == text.version && old.doc == text.doc {
+            self.newer = None;
+            return;
+        }
+        // A comment puts its mark in the text without a new version, and moves no words.
+        let is_same_version = old.version == text.version;
+        let reader = self.reader.read(cx);
+        let at_top = reader.list().logical_scroll_top().item_ix == 0;
+        if is_same_version || at_top && reader.selection(cx).is_none() {
+            return self.show_text(text, cx);
+        }
+        self.newer = Some(text);
+    }
+
+    fn show_text(&mut self, text: Text, cx: &mut Context<Self>) {
+        let mut doc = text.doc.clone();
+        if let Some(page) = self.address_by_id() {
+            make_whole(&mut doc, &page, &self.site);
+        }
+        let blocks = adf::read(&doc).into();
+        self.reader.update(cx, |reader, cx| reader.show(blocks, cx));
+        self.text = Some(text);
+        self.newer = None;
+        self.follow_heading(cx);
+    }
+
+    pub fn has_words(&self, cx: &App) -> bool {
+        !self.reader.read(cx).blocks().is_empty()
+    }
+
+    pub fn has_loaded(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// The version on the screen, when the copy knows about a newer one without its text.
+    pub fn is_behind(&self) -> bool {
+        let at = |version: Option<Version>| version.map(|it| it.at);
+        let content = self.about.as_ref().and_then(|it| at(it.content.version));
+        let text = self.newer.as_ref().or(self.text.as_ref());
+        text.is_some_and(|it| at(it.version) < content)
+    }
+
+    /// The time of the version on the screen.
+    pub fn version_at(&self) -> Option<DateTime<Utc>> {
+        Some(self.text.as_ref()?.version?.at)
+    }
+
+    /// Shows what someone else published. The block at the top of the window stays there.
+    pub fn show_newer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = self.newer.take() {
+            self.show_text(text, cx);
+        }
+        // The button that had it is gone.
+        self.focus(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn hear(&mut self, event: &WikiEvent, cx: &mut Context<Self>) {
+        let is_own = |ids: &[u64]| ids.contains(&self.id);
+        let is_near = |ids: &[u64]| self.about.as_ref().is_some_and(|it| it.has_any(ids));
+        match event {
+            WikiEvent::Changed(ids) if is_own(ids) => {
+                self.trouble = None;
+                self.checked = Some(Utc::now());
+                self.read(cx);
+            }
+            WikiEvent::Gone(ids) if is_own(ids) => {
+                self.is_gone = true;
+                self.trouble = None;
+                self.clear(cx);
+            }
+            WikiEvent::Changed(ids) | WikiEvent::Gone(ids) if is_near(ids) => {
+                self.read_some(false, cx);
+            }
+            WikiEvent::Changed(_) | WikiEvent::Gone(_) => self.titles.borrow_mut().clear(),
+            WikiEvent::Tree(space) => {
+                let content = self.about.as_ref().map(|it| &it.content);
+                if content.is_none_or(|it| it.space == *space) {
+                    self.read_some(self.text.is_none(), cx);
+                }
+            }
+            WikiEvent::People | WikiEvent::Spaces => self.read_some(false, cx),
+            WikiEvent::CantOpen(id, why) if *id == self.id => {
+                self.trouble = Some(Trouble::Asked(why.clone()));
+            }
+            WikiEvent::SignIn => self.trouble = Some(Trouble::Asked(Asked::SignIn)),
+            WikiEvent::Unreadable { .. } => self.trouble = Some(Trouble::Unread),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Someone comes here by a link: to the top, or to a place in the text.
+    pub fn start_at(&mut self, goal: Option<Goal>, cx: &mut Context<Self>) {
+        self._waiting = None;
+        // The link can go to something that is only in the new text.
+        if let Some(text) = self.newer.take() {
+            self.show_text(text, cx);
+        }
+        self.goal = goal;
+        self.go_to_place(ListOffset::default(), cx);
+        self.go_to_goal(cx);
+    }
+
+    /// A comment can come a moment after the text.
+    fn wait_for_comment(&mut self, cx: &mut Context<Self>) {
+        if self._waiting.is_some() {
+            return;
+        }
+        self._waiting = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COMMENT_COMES).await;
+            let _ = this.update(cx, |this: &mut PageView, cx| {
+                if this.goal.take().is_some() {
+                    let text = match this.trouble {
+                        Some(_) => "Jirst can't get that comment now",
+                        None => "That comment isn't on this page",
+                    };
+                    this.say(text, cx);
+                }
+            });
+        }));
+    }
+
+    fn say(&self, text: &'static str, cx: &mut Context<Self>) {
+        let shell = self.shell.clone();
+        // It can be what asked for this.
+        cx.defer(move |cx| {
+            let _ = shell.update(cx, |shell, cx| shell.say(text.into(), cx));
+        });
+    }
+
+    fn go_to_goal(&mut self, cx: &mut Context<Self>) {
+        let (Some(goal), true) = (self.goal.clone(), self.text.is_some()) else {
+            return;
+        };
+        let reader = self.reader.clone();
+        match goal {
+            Goal::Heading(name) => {
+                self.goal = None;
+                if !reader.update(cx, |reader, cx| reader.scroll_to_heading(&name, cx)) {
+                    self.say(
+                        "The part that this link goes to isn't on the page any more",
+                        cx,
+                    );
+                }
+            }
+            Goal::Comment(id) => {
+                let comments = self.about.as_ref().map(|it| &it.comments);
+                let Some(mark) = comments.and_then(|it| it.get(&id)).cloned() else {
+                    return self.wait_for_comment(cx);
+                };
+                self.goal = None;
+                let is_there = mark.is_some_and(|mark| {
+                    reader.update(cx, |reader, cx| reader.scroll_to_comment(&mark, cx))
+                });
+                if !is_there {
+                    // Those about the whole page are below it.
+                    reader.read(cx).list().scroll_to_end();
+                }
+            }
+        }
+    }
+
+    fn follow_heading(&mut self, cx: &mut Context<Self>) {
+        let now = self.reader.read(cx).heading_in_view();
+        if now != self.heading {
+            self.heading = now;
+            self.outline_follows(cx);
+            cx.notify();
+        }
+    }
+
+    fn slots(
+        &self,
+        slots: &[Slot],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let drawn = slots.iter().map(|slot| slot(self, window, cx));
+        drawn.collect::<Vec<_>>().into_iter().flatten().collect()
+    }
+
+    /// Over the text, so nothing moves when it comes.
+    fn news(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.newer.as_ref()?;
+        let about = self.about.as_ref()?;
+        let by = about.content.changed_by.as_deref();
+        let me = self.shell()?.read(cx).session().account.account_id.clone();
+        let who = match &about.changed_by {
+            _ if by == Some(&me) => "You",
+            Some(name) => name,
+            None => "Someone",
+        };
+        let text = SharedString::from(format!("{who} changed this page"));
+        let roles = cx.roles();
+        let bar = h_flex()
+            .id("page-changed")
+            .role(Role::Group)
+            .aria_label(text.clone())
+            .test_support()
+            .max_w_full()
+            .occlude()
+            .pl_3()
+            .pr_1()
+            .py_1()
+            .gap_2()
+            .rounded_md()
+            .bg(roles.menu)
+            .shadow(lifted_shadow(cx))
+            .text_sm()
+            // A screen reader says it when it comes.
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(LiveRegion::new("page-changed-said", text)),
+            )
+            .child(
+                header::button("show-newer", "Show", cx).on_click(cx.listener(
+                    |page, _, window, cx| {
+                        page.show_newer(window, cx);
+                    },
+                )),
+            );
+        let row = h_flex().absolute().top_2().left_4().right_4();
+        Some(row.justify_center().child(bar).into_any_element())
+    }
+}
+
+/// What the text needs from the screen around it.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is another part of the window"
+)]
+fn around(
+    shell: &WeakEntity<Shell>,
+    place: Where,
+    site: &SiteUrl,
+    copy: &WikiCopy,
+    jira: LocalCopy,
+    titles: &Rc<RefCell<HashMap<String, Option<Title>>>>,
+    files: &Rc<RefCell<HashMap<String, SharedString>>>,
+    cx: &Context<PageView>,
+) -> Around {
+    let (page, opening) = (cx.weak_entity(), shell.clone());
+    let open = move |open: &Open, window: &mut Window, cx: &mut App| {
+        if let Some(link) = Link::of(open, place) {
+            return with_shell(
+                &opening,
+                move |shell, window, cx| {
+                    shell.follow_link(&link, super::links::How::Here, window, cx);
+                },
+                window,
+                cx,
+            );
+        }
+        // A file and what Jirst can't show. Its comments aren't marked, so nobody presses those.
+        let address = match open {
+            Open::Browser(Some(url)) => Some(url.to_string()),
+            _ => page
+                .upgrade()
+                .and_then(|it| it.read(cx).url())
+                .map(String::from),
+        };
+        if let Some(address) = address {
+            cx.open_url(&address);
+        }
+    };
+    let beside = shell.clone();
+    let heading = cx.weak_entity();
+    let (names, more_names) = (files.clone(), files.clone());
+    let (titles, site, copy) = (titles.clone(), site.clone(), copy.clone());
+    Around {
+        open: Rc::new(open),
+        beside: Some(Rc::new(move |open, how, window, cx| {
+            if let Some(link) = Link::of(open, place) {
+                with_shell(
+                    &beside,
+                    move |shell, window, cx| shell.link_beside(link, how, window, cx),
+                    window,
+                    cx,
+                );
+            }
+        })),
+        picture: Box::new(move |media, _| {
+            let name = media.media_id.as_ref();
+            Picture::File(name.and_then(|id| names.borrow().get(id).cloned()))
+        }),
+        attachment: Box::new(move |id| more_names.borrow().get(id).map(|it| it.to_string())),
+        title: Box::new(move |url| {
+            if let Some(known) = titles.borrow().get(url) {
+                return known.clone();
+            }
+            let title = match permalink::read(url, &site) {
+                SiteLink::Item(key) => {
+                    let store = jira.store.borrow();
+                    store.as_ref().and_then(|it| title_of_item(it, &key))
+                }
+                SiteLink::Content { id, .. } => {
+                    let content = copy.read(|store| store.content(id));
+                    let content = content.ok().flatten().flatten();
+                    content.map(|it| Title {
+                        text: it.title,
+                        status: None,
+                    })
+                }
+                _ => None,
+            };
+            titles.borrow_mut().insert(url.into(), title.clone());
+            title
+        }),
+        has_page: Cell::new(true),
+        on_heading: Some(Rc::new(move |name, window, cx| {
+            let Some(page) = heading.upgrade() else {
+                return;
+            };
+            let page = page.read(cx);
+            let Some(url) = page.link(Some(name)).map(String::from) else {
+                return;
+            };
+            let shell = page.shell.clone();
+            with_shell(
+                &shell,
+                move |shell, _, cx| {
+                    shell.copy_text(url, "Copied the link to the heading".into(), cx);
+                },
+                window,
+                cx,
+            );
+        })),
+        today: Box::new(|| Some(Local::now().date_naive())),
+        ..Around::default()
+    }
+}
+
+impl Render for PageView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The text knows it once it is drawn, and draws again when it changed.
+        self.follow_heading(cx);
+        let lost = std::mem::take(&mut self.lost);
+        if lost.iter().any(|it| it.is_focused(window)) {
+            let row = self.rows.get(self.row).map(|it| it.1.clone());
+            row.unwrap_or_else(|| self.focus(cx)).focus(window, cx);
+        }
+        let roles = cx.roles();
+        let (surface, line) = match self.place {
+            Where::Main => (roles.page, roles.line),
+            Where::Side => (roles.raised, roles.line),
+        };
+        let back = side_panel::back(self, window, cx);
+        let crumbs = header::crumbs(self, window, cx);
+        let actions = self.slots(ACTIONS, window, cx);
+        let top = h_flex()
+            .flex_shrink_0()
+            .h_10()
+            .px_3()
+            .gap_1()
+            .border_b_1()
+            .border_color(line)
+            .children(back)
+            .child(div().flex_1().min_w_0().child(crumbs))
+            .children(actions);
+        let side = match self.is_wide() {
+            true => self.slots(SIDE, window, cx),
+            false => Vec::new(),
+        };
+        let part = |slots: &'static [Slot]| {
+            let page = cx.entity();
+            move |window: &mut Window, cx: &mut App| {
+                let drawn = page.update(cx, |page, cx| page.slots(slots, window, cx));
+                v_flex().children(drawn).into_any_element()
+            }
+        };
+        let id = SharedString::from(format!("content-{}", self.id));
+        let text = RichText::page(id, &self.reader, self.around.clone(), cx);
+        let text = text.above(part(HEADER)).below(part(BELOW));
+        let named = self.about.as_ref().map(|it| it.content.title.clone());
+        let text = text.label(named.unwrap_or_else(|| self.kind().into()));
+        let (width, this) = (self.width.clone(), cx.weak_entity());
+        let title = self.about.as_ref().map(|it| it.content.title.clone());
+        let label = match (self.place, title) {
+            (_, None) => self.kind().into(),
+            (Where::Main, Some(title)) => format!("{} {title}", self.kind()),
+            (Where::Side, Some(title)) => format!("Side panel, {} {title}", self.kind()),
+        };
+        v_flex()
+            .id(match self.place {
+                Where::Main => "page",
+                Where::Side => "side-page",
+            })
+            .track_focus(&self.root)
+            .role(Role::Region)
+            .aria_label(label)
+            .test_support()
+            .size_full()
+            .bg(surface)
+            .on_prepaint(move |bounds, window, _| {
+                let was = width.replace(bounds.size.width);
+                if was != bounds.size.width {
+                    // What is at the side and how the row above looks depend on it.
+                    let this = this.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            })
+            .child(top)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_start()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(text)
+                            .children(self.news(cx)),
+                    )
+                    .children(side),
+            )
+    }
+}
+
+/// What the palette can do with the page that someone reads.
+pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
+    let pages: Vec<_> = shell.shown_pages().into_iter().flatten().collect();
+    type Act = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+    let mut all: Vec<(&str, IconName, Act)> = Vec::new();
+    if pages.iter().any(|it| it.read(cx).has_newer()) {
+        all.push((
+            "Show the new version of this page",
+            IconName::RefreshCw,
+            |shell, window, cx| {
+                let pages = shell.shown_pages().into_iter().flatten();
+                let mut pages: Vec<_> = pages.filter(|it| it.read(cx).has_newer()).collect();
+                let read = shell.read_page(window, cx);
+                pages.sort_by_key(|it| Some(it) != read.as_ref());
+                if let Some(page) = pages.first() {
+                    page.update(cx, |page, cx| page.show_newer(window, cx));
+                }
+            },
+        ));
+    }
+    // Something that Confluence doesn't have has no address.
+    if pages.iter().any(|it| it.read(cx).url().is_some()) {
+        all.push((
+            "Copy link to this page",
+            IconName::Link,
+            |shell, window, cx| {
+                let page = shell.read_page(window, cx);
+                if let Some(url) = page.and_then(|it| it.read(cx).url()) {
+                    shell.copy_text(url.into(), "Copied the link".into(), cx);
+                }
+            },
+        ));
+        all.push((
+            "Open this page in the browser",
+            IconName::ExternalLink,
+            |shell, window, cx| {
+                let page = shell.read_page(window, cx);
+                if let Some(url) = page.and_then(|it| it.read(cx).url()) {
+                    cx.open_url(url.as_str());
+                }
+            },
+        ));
+    }
+    let commands = all.into_iter().map(|(name, icon, run)| Command {
+        name: name.into(),
+        icon,
+        keys: None,
+        run,
+    });
+    commands.collect()
+}

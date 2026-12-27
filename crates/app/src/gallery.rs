@@ -1110,6 +1110,7 @@ fn around(opened: Entity<SharedString>) -> Around {
     let open = move |open: &Open, _: &mut Window, cx: &mut App| {
         let text = match open {
             Open::Link(url) => format!("Link: {url}"),
+            Open::FalseLink(url) => format!("Link that looks like another one: {url}"),
             Open::Media(media) => format!("Media: {}", media.name.as_deref().unwrap_or("no name")),
             Open::Comments(ids) => format!("Comments: {}", ids.join(", ")),
             Open::Browser(_) => "The work item in the browser".into(),

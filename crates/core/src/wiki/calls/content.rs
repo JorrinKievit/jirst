@@ -65,6 +65,12 @@ pub(crate) fn one(
     Ok(None)
 }
 
+/// Where a smart link in the tree goes. `None` when it has no address yet.
+pub fn link_address(client: &Client, id: u64) -> Result<Option<String>, ApiError> {
+    let it = client.get(&format!("{V2}/embeds/{id}"), &[])?;
+    Ok(text_in(&it["embedUrl"]))
+}
+
 /// The text that came along with a content.
 pub(crate) fn text(it: &Value, content: &Content) -> Option<Text> {
     Some(Text {

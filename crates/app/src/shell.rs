@@ -380,6 +380,7 @@ pub fn thousands(number: u64) -> String {
 pub struct Shell {
     session: Session,
     pub(crate) copy: LocalCopy,
+    pub(crate) wiki: wiki::Wiki,
     /// Changes to dashboards on their way to Jira.
     pub(crate) sending: Sending,
     pub(crate) board_area: Entity<BoardArea>,
@@ -451,7 +452,7 @@ pub struct Shell {
     cursor: Option<(&'static str, String)>,
     is_sidebar_hidden: bool,
     /// Where the keyboard was when the panel opened.
-    before_panel: Option<FocusHandle>,
+    pub(crate) before_panel: Option<FocusHandle>,
     /// Where the keyboard was in this window, the last one at the end. Not what lies over it.
     places: Vec<WeakFocusHandle>,
     /// The screen fills the window. Only for this session.
@@ -670,8 +671,10 @@ impl Shell {
             );
         // Closing the window drops everything in it, with what someone was still typing.
         let quitting = cx.on_release(|shell, cx| shell.save_typed(cx));
+        let wiki = wiki::Wiki::new(&session, copy.reader());
         let mut shell = Shell {
             session,
+            wiki,
             window: window.window_handle(),
             sending: Sending::default(),
             editing: Editing::new(questions),
@@ -762,6 +765,7 @@ impl Shell {
         self.save_typed(cx);
         self.panel.update(cx, |panel, cx| panel.save_drafts(cx));
         self.copy.close();
+        self.wiki.copy.close();
         let sync = self.sync.take();
         if let Some(sync) = &sync {
             sync.send(Command::Stop);
@@ -845,7 +849,6 @@ impl Shell {
         all.find(|it| it.is_rendered(window))
     }
 
-    #[cfg(test)]
     pub fn focus(&self) -> &FocusHandle {
         &self.focus
     }
@@ -1243,6 +1246,9 @@ impl Shell {
         if self.insights.read(cx).focus.contains_focused(window, cx) {
             return self.toggle_insights(window, cx);
         }
+        if !is_typing && self.shows_side() {
+            return self.close_side(window, cx);
+        }
         if !is_typing && !is_in("ViewSettings") && self.panel.read(cx).item().is_some() {
             return self.close_panel(window, cx);
         }
@@ -1519,6 +1525,7 @@ impl Shell {
         if self.panel.read(cx).item().is_none() {
             self.before_panel = window.focused(cx);
         }
+        let from_side = self.put_side_away(window, cx);
         let insights = self.insights.read(cx).focus.clone();
         let from_insights = insights.contains_focused(window, cx);
         self.insights.update(cx, |it, _| it.forget_row());
@@ -1527,7 +1534,7 @@ impl Shell {
         self.follow_plan(cx);
         self.tell_spaces(cx);
         // What had the keyboard in the insights is gone.
-        if from_insights || self.panel_covers(window, cx) {
+        if from_insights || from_side || self.panel_covers(window, cx) {
             self.panel.read(cx).focus.clone().focus(window, cx);
         }
     }
@@ -1575,6 +1582,9 @@ impl Shell {
     pub(crate) fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel.update(cx, |panel, cx| panel.close(cx));
         self.follow_plan(cx);
+        if self.next_beside(window, cx) {
+            return;
+        }
         if let Some(plan) = self.screens.plan() {
             return plan.read(cx).focus_now(cx).focus(window, cx);
         }
@@ -1683,7 +1693,7 @@ impl Shell {
     }
 
     /// How wide the panel can be with a column of the board next to it, if there is room for both.
-    fn widest_panel(&self, window: &Window, cx: &App) -> Option<Pixels> {
+    pub(crate) fn widest_panel(&self, window: &Window, cx: &App) -> Option<Pixels> {
         const BOARD: Pixels = px(280.);
         // Beside a plan, it wouldn't be clear which changes go to Jira.
         if self.screens.plan().is_some() {
@@ -2155,6 +2165,9 @@ impl Shell {
             // It has no event of its own when an edit goes on.
             SyncEvent::WorkItemsChanged { .. } => {
                 Avatars::news(cx);
+                for page in self.shown_pages().into_iter().flatten() {
+                    page.update(cx, |page, cx| page.forget_titles(cx));
+                }
                 // Those of a work item that is gone went too.
                 self.notices_changed(cx);
                 return self.read_edits(cx);
@@ -2803,7 +2816,7 @@ impl Shell {
         let entry = self.screens.entry().map(|it| it.name.into());
         let space = self.current_space().and_then(|id| self.space(id));
         let space = space.map(|it| it.name.clone().into());
-        let title = self.wiki_title().or_else(|| self.plan_title(cx));
+        let title = self.wiki_title(cx).or_else(|| self.plan_title(cx));
         let title = title.or(board.map(|it| it.name.clone()));
         let title = title.or_else(|| self.dashboard_name(cx));
         let bell = self.screens.notifications().map(|_| "Notifications".into());
@@ -2975,8 +2988,10 @@ impl Render for Shell {
         let has_room = self.widest_panel(window, cx).is_some();
         // When that room goes, the board stays.
         self.asked_for_insights &= !has_room;
-        let covers = covers || has_insights && !has_room;
-        let is_beside = !covers && (has_insights || self.panel.read(cx).item().is_some());
+        let has_side = self.shows_side();
+        let covers = covers || (has_insights || has_side) && !has_room;
+        let has_item = self.panel.read(cx).item().is_some();
+        let is_beside = !covers && (has_insights || has_side || has_item);
         let widths = self.widths.read(cx).sizes();
         let widest = self.widest_panel(window, cx);
         let most = widest.unwrap_or(WIDEST);
@@ -2996,9 +3011,10 @@ impl Render for Shell {
         self.board_area.update(cx, |area, _| {
             area.covered = if is_beside { px(0.) } else { covered };
         });
-        let right: AnyView = match has_insights {
-            true => self.insights.clone().into(),
-            false => self.panel.clone().into(),
+        let right: AnyView = match self.side_page() {
+            Some(page) => page.into(),
+            None if has_insights => self.insights.clone().into(),
+            None => self.panel.clone().into(),
         };
         let panel = resizable_panel()
             .size(chosen)
@@ -3016,7 +3032,8 @@ impl Render for Shell {
                 let width = widths.read(cx).sizes().get(2).copied();
                 let _ = this.update(cx, |this, cx| {
                     let has_insights = this.board_area.read(cx).has_insights;
-                    let is_there = has_insights || this.panel.read(cx).item().is_some();
+                    let is_there =
+                        has_insights || this.shows_side() || this.panel.read(cx).item().is_some();
                     // A small window can make it narrower than someone chose. That isn't a choice.
                     let is_chosen = |width: &Pixels| {
                         *width >= NARROWEST && (*width < most || this.panel.read(cx).width() < most)

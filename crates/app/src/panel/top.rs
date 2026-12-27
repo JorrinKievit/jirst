@@ -22,6 +22,7 @@ use crate::{
     shell::Shell,
     theme::ActiveRoles,
     ui::WorkType,
+    wiki::side_panel,
 };
 
 pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> impl IntoElement + use<> {
@@ -144,6 +145,12 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> impl IntoElement
             .accessibility_label(label)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_full(cx)))
     });
+    let waiting = panel.shell.upgrade();
+    let waiting = waiting.map_or(0, |it| it.read(cx).side_counts().0);
+    let next = (waiting > 0).then(|| {
+        side_panel::next(waiting, "Close this one and show the next")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close)))
+    });
     let line = h_flex()
         .h(px(48.))
         // A button has room around its icon, and the icon is what lines up.
@@ -162,6 +169,7 @@ pub(super) fn render(panel: &Panel, cx: &mut Context<Panel>) -> impl IntoElement
                 .flex_shrink_0()
                 .children(tools)
                 .children(full)
+                .children(next)
                 .child(
                     Button::new("close-panel")
                         .ghost()

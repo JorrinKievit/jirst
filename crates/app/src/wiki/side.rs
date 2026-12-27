@@ -135,7 +135,7 @@ impl Shell {
     /// Goes to where someone was on this side.
     pub(crate) fn switch_side(&mut self, to: Side, window: &mut Window, cx: &mut Context<Self>) {
         if self.screens.side() != to {
-            self.go_to_spot(self.place_on(to), window, cx);
+            self.go_back_to_spot(self.place_on(to), window, cx);
         }
     }
 
@@ -258,6 +258,10 @@ impl Shell {
     ) {
         let offset = crossing.back.as_ref().map(|it| it.sidebar);
         self.show_other_sidebar(offset.unwrap_or_default());
+        if let Some(page) = self.side_page() {
+            // It heard no news meanwhile.
+            page.update(cx, |page, cx| page.show(cx));
+        }
         let Some(back) = crossing.back else { return };
         if let Some(kept) = back.panel {
             let panel = self.panel.clone();

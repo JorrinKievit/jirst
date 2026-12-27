@@ -24,6 +24,10 @@ use crate::{
     dashboards::gadget::GadgetFrame,
     panel::rich_text::{self, RichText},
     theme::ActiveRoles,
+    wiki::{
+        links::{How, Link, with_shell},
+        page::Where,
+    },
 };
 
 #[derive(Default)]
@@ -54,8 +58,13 @@ impl GadgetView for Text {
         let shell = around.shell.clone();
         let open = rich_text::Around {
             open: Rc::new(move |to, window, cx| {
-                if let rich_text::Open::Link(url) = to {
-                    let _ = shell.update(cx, |shell, cx| shell.follow_link(url, window, cx));
+                if let Some(link) = Link::of(to, Where::Main) {
+                    with_shell(
+                        &shell,
+                        move |shell, window, cx| shell.follow_link(&link, How::Here, window, cx),
+                        window,
+                        cx,
+                    );
                 }
             }),
             ..rich_text::Around::default()

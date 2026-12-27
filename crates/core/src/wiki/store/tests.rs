@@ -1,5 +1,6 @@
 use std::{fs, path::PathBuf};
 
+use chrono::NaiveDate;
 use rusqlite::types::ValueRef;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -498,6 +499,37 @@ fn every_table_forgets() {
         let is_known = forgets.any(|sql| sql.starts_with(&start));
         assert!(is_known, "{table} keeps spaces that are gone");
     }
+}
+
+#[test]
+fn finds_a_title() {
+    let mut it = copy();
+    let titled = |id, title: &str, status| Content {
+        status,
+        ..page(id, title)
+    };
+    let blog = Content {
+        kind: Kind::Blog,
+        ..page(5, "Café")
+    };
+    let all = [
+        titled(1, "cafe", Life::Archived),
+        titled(2, "Café", Life::Trashed),
+        titled(3, "CAFÉ", Life::Current),
+        blog,
+    ];
+    it.store.put_content(&all).unwrap();
+    let find = |title: &str, day: Option<u32>| {
+        let day = day.map(|day| NaiveDate::from_ymd_opt(2026, 12, day).unwrap());
+        it.store.find_title(7, title, day).unwrap()
+    };
+    // The same one first, then one that people use now.
+    assert_eq!(find("cafe", None), Some(1));
+    assert_eq!(find("Cafe", None), Some(3));
+    assert_eq!(find("tea", None), None);
+    assert_eq!(find("Cafe", Some(2)), Some(5));
+    assert_eq!(find("Cafe", Some(9)), None);
+    assert_eq!(it.store.find_title(8, "cafe", None).unwrap(), None);
 }
 
 #[test]

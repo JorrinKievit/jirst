@@ -1,0 +1,416 @@
+//! Where a link goes: to content or a work item in this window, or to the browser.
+
+use gpui_kit::{
+    App, Context, Modifiers, Pixels, Point, SharedString, WeakEntity, Window, actions,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{
+        WindowExt,
+        button::ButtonVariant,
+        dialog::DialogEntrance,
+        menu::{PopupMenu, PopupMenuItem},
+    },
+    div,
+    prelude::*,
+};
+use jirst_core::{
+    permalink::{self, SiteLink},
+    search::{self, Part, Typed},
+    store::StoreError,
+    wiki::Kind,
+};
+
+use super::{
+    keys::Keys,
+    page::{Goal, Where},
+    side::Side,
+};
+use crate::{
+    edit::ask,
+    panel::rich_text::{Beside, Open, address},
+    shell::Shell,
+    shortcuts::{Group, Place, Shortcut},
+    theme::ActiveRoles,
+};
+
+actions!(jirst, [OpenAtSide, OpenBehind, LinkMenu]);
+
+pub const KEYS: Keys = Keys {
+    group: Group {
+        name: "Links in a page",
+        shortcuts: &[
+            Shortcut {
+                name: "Open the link in the side panel",
+                side: Some(Side::Confluence),
+                place: Place::Main,
+                keys: &["alt-enter"],
+                action: || Box::new(OpenAtSide),
+            },
+            Shortcut {
+                name: "Open the link behind the side panel",
+                side: Some(Side::Confluence),
+                place: Place::Main,
+                keys: &["secondary-enter"],
+                action: || Box::new(OpenBehind),
+            },
+            Shortcut {
+                name: "More actions for the link",
+                side: Some(Side::Confluence),
+                place: Place::Main,
+                keys: &["shift-f10"],
+                action: || Box::new(LinkMenu),
+            },
+        ],
+    },
+    // The link that has the keyboard does it.
+    act: |root, _| root,
+};
+
+/// How someone opens a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// In the place of the page that it is on.
+    Here,
+    Side,
+    /// It waits until what is in the side panel closes.
+    Behind,
+}
+
+impl How {
+    /// With these keys pressed. The same as for a link in a text.
+    pub fn of(keys: Modifiers, cx: &App) -> How {
+        match (keys.alt, keys.secondary(cx)) {
+            (true, _) => How::Side,
+            (_, true) => How::Behind,
+            _ => How::Here,
+        }
+    }
+}
+
+/// An address that someone pressed.
+#[derive(Clone)]
+pub struct Link {
+    url: SharedString,
+    /// Its words look like the address of somewhere else.
+    is_false: bool,
+    /// The page that it is on.
+    from: Where,
+}
+
+impl Link {
+    pub fn new(url: SharedString, is_false: bool) -> Link {
+        Link {
+            url,
+            is_false,
+            from: Where::Main,
+        }
+    }
+
+    pub fn from(self, from: Where) -> Link {
+        Link { from, ..self }
+    }
+
+    pub fn of(open: &Open, from: Where) -> Option<Link> {
+        let link = match open {
+            Open::Link(url) => Link::new(url.clone(), false),
+            Open::FalseLink(url) => Link::new(url.clone(), true),
+            _ => return None,
+        };
+        Some(Link { from, ..link })
+    }
+}
+
+/// Has the main window do something after what draws now is done.
+pub fn with_shell(
+    shell: &WeakEntity<Shell>,
+    act: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let shell = shell.clone();
+    window.defer(cx, move |window, cx| {
+        let _ = shell.update(cx, |shell, cx| act(shell, window, cx));
+    });
+}
+
+/// What an address in the site goes to, as far as Jirst can show that.
+enum Goes {
+    Content(u64, Option<Goal>),
+    Item(String, Option<Part>),
+}
+
+impl Shell {
+    fn goes(&self, url: &str) -> Option<Goes> {
+        let site = &self.session().credentials.site;
+        let goal = |anchor: Option<String>, comment: Option<u64>| {
+            let comment = comment.map(Goal::Comment);
+            comment.or(anchor.map(Goal::Heading))
+        };
+        let (id, goal) = match permalink::read(url, site) {
+            SiteLink::Item(_) => match search::read(url, site) {
+                Typed::Key(key, part) => return Some(Goes::Item(key, part)),
+                _ => return None,
+            },
+            SiteLink::Content {
+                id,
+                anchor,
+                comment,
+                // Only the browser has older ones for now.
+                version: None,
+                ..
+            } => (id, goal(anchor, comment)),
+            SiteLink::ByTitle {
+                space,
+                title,
+                posted,
+                anchor,
+                comment,
+            } => {
+                let id = self.in_space(&space, |store, space| {
+                    store.find_title(space.id, &title, posted)
+                })?;
+                (id, goal(anchor, comment))
+            }
+            // Its overview is a page.
+            SiteLink::WikiSpace {
+                key,
+                anchor,
+                comment,
+            } => {
+                let id = self.in_space(&key, |_, space| Ok(space.home))?;
+                (id, goal(anchor, comment))
+            }
+            _ => return None,
+        };
+        self.has_confluence().then_some(Goes::Content(id, goal))
+    }
+
+    /// Looks for something in the space with this key.
+    fn in_space(
+        &self,
+        key: &str,
+        find: impl FnOnce(
+            &jirst_core::wiki::Store,
+            &jirst_core::wiki::Space,
+        ) -> Result<Option<u64>, StoreError>,
+    ) -> Option<u64> {
+        let found = self.wiki.copy.read(|store| {
+            let spaces = store.spaces()?;
+            let space = spaces.iter().find(|it| it.key.eq_ignore_ascii_case(key));
+            space.map_or(Ok(None), |space| find(store, space))
+        });
+        // Without an answer the browser knows.
+        found.ok().flatten().flatten()
+    }
+
+    /// Whether this address opens in this window. An old one whose page isn't in the copy doesn't.
+    pub(crate) fn opens_here(&self, url: &str) -> bool {
+        self.goes(url).is_some()
+    }
+
+    pub(crate) fn follow_link(
+        &mut self,
+        link: &Link,
+        how: How,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.wiki.going = None;
+        match self.goes(&link.url) {
+            Some(Goes::Content(id, goal)) => {
+                self.open_content(id, goal, how, link.from, window, cx);
+            }
+            Some(Goes::Item(key, part)) => self.follow_key(key, part, link, how, window, cx),
+            None => self.browse(link, window, cx),
+        }
+    }
+
+    /// Opens content on the main screen or in the side panel. Whoever follows a link starts at the
+    /// top, or at `goal`.
+    pub(crate) fn open_content(
+        &mut self,
+        id: u64,
+        goal: Option<Goal>,
+        how: How,
+        from: Where,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (how, from) {
+            (How::Here, Where::Main) => {
+                let screen = super::screens::WikiScreen::Content {
+                    id: id.to_string(),
+                    comment: None,
+                    version: None,
+                };
+                self.go(crate::screens::Screen::Wiki(screen), window, cx);
+                if let Some(page) = self.open_page().filter(|it| it.read(cx).id == id) {
+                    page.update(cx, |page, cx| page.start_at(goal, cx));
+                    // Such as after the palette: the arrow keys scroll.
+                    if window.last_input_was_keyboard() {
+                        page.read(cx).focus(cx).focus(window, cx);
+                    }
+                }
+            }
+            (How::Here, Where::Side) => self.go_in_side(id, goal, window, cx),
+            (How::Side, _) => self.open_at_side(id, goal, window, cx),
+            (How::Behind, _) => self.put_behind(id, goal, window, cx),
+        }
+    }
+
+    fn follow_key(
+        &mut self,
+        key: String,
+        part: Option<Part>,
+        link: &Link,
+        how: How,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let item = {
+            let store = self.copy.store.borrow();
+            let item = store.as_ref().and_then(|it| it.work_item(&key).ok()?);
+            item.map(|it| it.id)
+        };
+        if let Some(item) = item {
+            return self.item_beside(item, part, how, window, cx);
+        }
+        // It can be the key it had before it moved to another space.
+        let Some(questions) = self.editing.questions.clone() else {
+            return self.browse(link, window, cx);
+        };
+        let link = link.clone();
+        let asking = ask(Some(questions), move |it| it.find_key(&key), cx);
+        self.wiki.going = Some(cx.spawn_in(window, async move |this, cx| {
+            let found = asking.await.ok().flatten();
+            let _ = this.update_in(cx, |this, window, cx| {
+                match found.filter(|id| this.item(*id).is_some()) {
+                    Some(item) => this.item_beside(item, part, how, window, cx),
+                    None => this.browse(&link, window, cx),
+                }
+            });
+        }));
+    }
+
+    /// Opens a link in the browser. When its words say something else, it asks first.
+    pub(crate) fn browse(&mut self, link: &Link, window: &mut Window, cx: &mut Context<Self>) {
+        let url = link.url.clone();
+        if !link.is_false {
+            return cx.open_url(&url);
+        }
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let url = url.clone();
+            let shown = match url.starts_with("http") {
+                true => address(&url),
+                false => url.clone(),
+            };
+            let shown = div()
+                .id("real-address")
+                .p_2()
+                .rounded_md()
+                .bg(cx.roles().sunken)
+                .text_sm()
+                .child(shown.clone())
+                .role(gpui_kit::Role::Label)
+                .aria_label(shown)
+                .test_support();
+            dialog
+                .bg(cx.roles().menu)
+                .title("This link goes somewhere else")
+                .entrance(DialogEntrance::None)
+                .description("Its words look like another address. It really goes to:")
+                .child(shown)
+                .ok_text("Open in browser")
+                .ok_variant(ButtonVariant::Primary)
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    cx.open_url(&url);
+                    true
+                })
+        });
+    }
+
+    /// Does what someone asked of a link with a key or the right button.
+    pub(crate) fn link_beside(
+        &mut self,
+        link: Link,
+        beside: Beside,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match beside {
+            Beside::Side => self.follow_link(&link, How::Side, window, cx),
+            Beside::Behind => self.follow_link(&link, How::Behind, window, cx),
+            Beside::Menu(at) => self.link_menu(link, at, window, cx),
+        }
+    }
+
+    fn link_menu(
+        &mut self,
+        link: Link,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        type Act = fn(&mut Shell, &Link, &mut Window, &mut Context<Shell>);
+        let here: [(&str, IconName, Act); 3] = [
+            ("Open", IconName::ArrowRight, |shell, link, window, cx| {
+                shell.follow_link(link, How::Here, window, cx);
+            }),
+            (
+                "Open in side panel",
+                IconName::PanelRight,
+                |shell, link, window, cx| shell.follow_link(link, How::Side, window, cx),
+            ),
+            (
+                "Open behind side panel",
+                IconName::CopyPlus,
+                |shell, link, window, cx| shell.follow_link(link, How::Behind, window, cx),
+            ),
+        ];
+        let anywhere: [(&str, IconName, Act); 2] = [
+            (
+                "Open in browser",
+                IconName::ExternalLink,
+                |shell, link, window, cx| shell.browse(link, window, cx),
+            ),
+            ("Copy link", IconName::Link, |shell, link, _, cx| {
+                shell.copy_text(link.url.to_string(), "Copied the link".into(), cx);
+            }),
+        ];
+        let here = here.into_iter().filter(|_| self.opens_here(&link.url));
+        let all: Vec<_> = here.chain(anywhere).collect();
+        let shell = cx.weak_entity();
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let menu = menu.accessibility_label("Link");
+            all.into_iter().fold(menu, |menu, (name, icon, act)| {
+                let (shell, link) = (shell.clone(), link.clone());
+                let line = PopupMenuItem::new(name).icon(icon);
+                menu.item(line.on_click(move |_, window, cx| {
+                    let link = link.clone();
+                    // The menu gives the keyboard back first.
+                    let act =
+                        move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                            act(shell, &link, window, cx);
+                        };
+                    with_shell(&shell, act, window, cx);
+                }))
+            })
+        });
+        self.open_menu_at(at, menu, window, cx);
+    }
+}
+
+/// The icon and the name of a kind of content.
+pub fn look_of(kind: Kind, is_live: bool) -> (IconName, &'static str) {
+    match kind {
+        Kind::Page if is_live => (IconName::Zap, "Live doc"),
+        Kind::Page => (IconName::FileText, "Page"),
+        Kind::Blog => (IconName::Newspaper, "Blog post"),
+        Kind::Folder => (IconName::Folder, "Folder"),
+        Kind::Whiteboard => (IconName::Shapes, "Whiteboard"),
+        Kind::Database => (IconName::Database, "Database"),
+        Kind::Link => (IconName::Link, "Smart link"),
+        Kind::Slides => (IconName::Presentation, "Slides"),
+    }
+}

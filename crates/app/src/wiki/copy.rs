@@ -1,22 +1,115 @@
-//! What the main window does itself with news about the copy of Confluence.
+//! The copy of Confluence as the screens read it, and what the main window does itself with news
+//! about it.
 
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+};
+
+use chrono::Utc;
 use gpui_kit::{
-    Context, SharedString, Window,
+    App, Context, SharedString, Window,
     component::{
         WindowExt,
         button::{Button, ButtonVariant},
     },
     prelude::*,
 };
-use jirst_core::wiki::{WikiCommand, WikiEvent};
+use jirst_core::{
+    session::Session,
+    store::{DbKey, StoreError},
+    wiki::{Store, WikiCommand, WikiEvent},
+};
 
-use crate::{message::Notification, shell::Shell, theme::ActiveRoles};
+use crate::{
+    message::Notification,
+    shell::{Reader, Shell},
+    theme::ActiveRoles,
+};
+
+/// The local copy of Confluence, shared by its screens. Sync makes it, so it can come later.
+#[derive(Clone)]
+pub struct WikiCopy {
+    path: PathBuf,
+    key: DbKey,
+    /// Says when the window is done with every file.
+    reader: Reader,
+    store: Rc<RefCell<Option<Store>>>,
+    /// Sync is about to delete the file, and Windows can't delete one that is open.
+    is_shut: Rc<Cell<bool>>,
+}
+
+impl WikiCopy {
+    pub fn new(session: &Session, reader: Reader) -> WikiCopy {
+        WikiCopy {
+            path: session.wiki_path(),
+            key: session.db_key.clone(),
+            reader,
+            store: Rc::default(),
+            is_shut: Rc::default(),
+        }
+    }
+
+    /// Gives `None` while there is no copy.
+    pub fn read<T>(
+        &self,
+        read: impl FnOnce(&Store) -> Result<T, StoreError>,
+    ) -> Result<Option<T>, StoreError> {
+        if self.store.borrow().is_none() {
+            if self.is_shut.get() || !self.path.exists() {
+                return Ok(None);
+            }
+            let store = Store::read_only(&self.path, &self.key)?;
+            *self.store.borrow_mut() = Some(store);
+        }
+        self.store.borrow().as_ref().map(read).transpose()
+    }
+
+    /// Until [`WikiCopy::open_again`].
+    pub fn close(&self) {
+        self.is_shut.set(true);
+        self.store.borrow_mut().take();
+    }
+
+    pub fn is_shut(&self) -> bool {
+        self.is_shut.get()
+    }
+
+    fn open_again(&self) {
+        self.is_shut.set(false);
+    }
+
+    /// Remembers that someone opened this content. It never waits for sync, which can be writing.
+    pub fn visited(&self, id: u64, cx: &App) {
+        let (path, key, reader) = (self.path.clone(), self.key.clone(), self.reader.clone());
+        let is_shut = self.is_shut.get();
+        cx.background_spawn(async move {
+            reader.read(|| {
+                // Without it, only the lists of what was open last miss one.
+                if !is_shut && path.exists() {
+                    let store = Store::open(&path, &key);
+                    let _ = store.and_then(|mut it| it.visit(id, Utc::now()));
+                }
+            });
+        })
+        .detach();
+    }
+}
 
 /// There is at most one message about a copy that Jirst can't open.
 struct Unreadable;
 
 impl Shell {
     pub(crate) fn on_wiki(&mut self, event: WikiEvent, cx: &mut Context<Self>) {
+        match event {
+            WikiEvent::Unreadable { loses_drafts: true } => self.wiki.copy.close(),
+            WikiEvent::Tree(_) | WikiEvent::Changed(_) | WikiEvent::Spaces => {
+                self.wiki.copy.open_again();
+            }
+            _ => {}
+        }
+        self.tell_pages(&event, cx);
         match event {
             WikiEvent::Unreadable { loses_drafts } => self.offer_copy_again(loses_drafts, cx),
             WikiEvent::NeedsUpdate => {

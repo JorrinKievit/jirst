@@ -50,6 +50,7 @@ use crate::{
     ui::time_until_drawn,
     wiki::{
         self,
+        page::PageView,
         screens::WikiScreen,
         side::{Left, Side},
     },
@@ -392,6 +393,12 @@ impl Screens {
         }
     }
 
+    /// Every page of Confluence that has a view, also those that aren't open.
+    pub fn pages(&self) -> impl Iterator<Item = Entity<PageView>> {
+        let views = self.views.iter();
+        views.filter_map(|(_, view)| view.clone().downcast().ok())
+    }
+
     /// The pages of dashboards that were opened. The one that was open last is at the end.
     pub fn dashboard_pages(&self) -> impl Iterator<Item = Entity<DashboardPage>> {
         let pages = self.views.iter();
@@ -602,6 +609,17 @@ impl Shell {
     }
 
     pub(crate) fn go_to_spot(&mut self, to: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_back_to_spot(to, window, cx);
+        self.uncover_page(window, cx);
+    }
+
+    /// Goes to what was left there, with what was in front of it.
+    pub(crate) fn go_back_to_spot(
+        &mut self,
+        to: Spot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if to.side == Side::Confluence && !self.has_confluence() {
             return self.say(wiki::side::NOT_HERE.into(), cx);
         }
@@ -660,9 +678,13 @@ impl Shell {
         if self.panel.read(cx).can_go_back() {
             return self.panel.update(cx, |panel, cx| panel.back(cx));
         }
+        if self.goes_back_in_side(window, cx) {
+            return;
+        }
         if let Some(to) = self.next_spot(|screens| &mut screens.before) {
             self.screens.after.extend(self.screens.here.clone());
             self.show(to, window, cx);
+            self.uncover_page(window, cx);
         }
     }
 
@@ -670,6 +692,7 @@ impl Shell {
         if let Some(to) = self.next_spot(|screens| &mut screens.after) {
             self.screens.before.extend(self.screens.here.clone());
             self.show(to, window, cx);
+            self.uncover_page(window, cx);
         }
     }
 
@@ -771,6 +794,7 @@ impl Shell {
             }
         }
         self.uncover(&to.screen, window, cx);
+        self.wiki.going = None;
         if is_other {
             self.under_insights = None;
         }
@@ -802,7 +826,8 @@ impl Shell {
         self.show_screen(window, cx);
         // What had the keyboard is gone, and Tab would start above the screen.
         if was_in_view && window.focused(cx) == before {
-            let to = self.screens.view().map(|_| self.view_focus.clone());
+            let page = self.open_page().map(|it| it.read(cx).focus(cx));
+            let to = page.or_else(|| self.screens.view().map(|_| self.view_focus.clone()));
             to.unwrap_or_else(|| self.board_area.read(cx).focus.clone())
                 .focus(window, cx);
         }
@@ -835,6 +860,9 @@ impl Shell {
                         // Someone was elsewhere in the meantime.
                         page.update(cx, |page, cx| page.read_again(cx));
                     }
+                    if let Ok(page) = view.clone().downcast::<PageView>() {
+                        page.update(cx, |page, cx| page.show(cx));
+                    }
                     if let Ok(list) = view.clone().downcast::<Notifications>() {
                         list.update(cx, |list, cx| list.read(cx));
                     }
@@ -854,6 +882,7 @@ impl Shell {
             }
         }
         self.dashboard_opened(cx);
+        self.look_at_open(cx);
         self.show_board(cx);
         self.follow_plan(cx);
         if was_in_plan != self.plan_now() {

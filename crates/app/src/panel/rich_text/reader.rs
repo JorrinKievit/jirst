@@ -456,7 +456,7 @@ impl Reader {
     }
 
     #[cfg(test)]
-    pub(super) fn lines_in_view(&self) -> Vec<(String, Bounds<Pixels>)> {
+    pub(crate) fn lines_in_view(&self) -> Vec<(String, Bounds<Pixels>)> {
         let drawn = self.drawn.borrow();
         let lines = drawn.iter();
         let lines = lines.map(|it| (it.run.text().to_string(), it.seen));

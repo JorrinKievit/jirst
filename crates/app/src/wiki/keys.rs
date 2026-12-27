@@ -2,7 +2,11 @@
 
 use gpui_kit::{Context, Div};
 
-use crate::{shell::Shell, shortcuts::Group, wiki::side};
+use crate::{
+    shell::Shell,
+    shortcuts::Group,
+    wiki::{links, side},
+};
 
 /// The shortcuts of a feature, below a heading of their own in the list.
 pub struct Keys {
@@ -15,6 +19,7 @@ pub struct Keys {
 /// A feature adds a line.
 pub const KEYS: &[Keys] = &[
     side::KEYS,
+    links::KEYS,
     #[cfg(test)]
     super::tests::MADE_UP,
 ];

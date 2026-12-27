@@ -97,6 +97,7 @@ use crate::{
     shortcuts::PANEL,
     theme::ActiveRoles,
     ui::{Lozenge, StatusCategory, name, scroll_to},
+    wiki::links::{How, Link, with_shell},
 };
 use attachments::{Attachment, Looks, SavingAll, Transfer};
 use children::Adding;
@@ -223,21 +224,7 @@ impl Sources {
             let store = store.as_ref()?;
             let link = permalink::read(url, &self.site);
             match &link {
-                SiteLink::Item(key) => {
-                    let item = store.work_item(key).ok()??;
-                    let status = &item.fields["status"];
-                    let colour = match status["statusCategory"]["key"].as_str() {
-                        Some("done") => "green",
-                        Some("indeterminate") => "blue",
-                        _ => "neutral",
-                    };
-                    let name = status["name"].as_str();
-                    let summary = item.fields["summary"].as_str().unwrap_or_default();
-                    Some(Title {
-                        text: format!("{} {summary}", item.key).trim_end().into(),
-                        status: name.map(|name| (name.into(), colour)),
-                    })
-                }
+                SiteLink::Item(key) => title_of_item(store, key),
                 _ => {
                     let id = link.page()?.to_string();
                     let heard = self.pages.borrow().get(&id).cloned();
@@ -271,6 +258,23 @@ impl Sources {
         self.known.borrow_mut().insert(id.into(), found.clone());
         found
     }
+}
+
+/// A work item in the place of its address.
+pub(crate) fn title_of_item(store: &Store, key: &str) -> Option<Title> {
+    let item = store.work_item(key).ok()??;
+    let status = &item.fields["status"];
+    let colour = match status["statusCategory"]["key"].as_str() {
+        Some("done") => "green",
+        Some("indeterminate") => "blue",
+        _ => "neutral",
+    };
+    let name = status["name"].as_str();
+    let summary = item.fields["summary"].as_str().unwrap_or_default();
+    Some(Title {
+        text: format!("{} {summary}", item.key).trim_end().into(),
+        status: name.map(|name| (name.into(), colour)),
+    })
 }
 
 /// The work item in the panel.
@@ -1051,10 +1055,24 @@ impl Panel {
             rich_text::Open::Comments(_) => {}
             rich_text::Open::Browser(url) => cx.open_url(url.as_ref().unwrap_or(&self.url())),
             rich_text::Open::Media(media) => self.open_media(media, window, cx),
-            rich_text::Open::Link(url) => match search::read(url, &self.session.credentials.site) {
-                Typed::Key(key, part) => self.open_key(key, part, url.clone(), cx),
-                _ => cx.open_url(url),
-            },
+            rich_text::Open::Link(url) | rich_text::Open::FalseLink(url) => {
+                match search::read(url, &self.session.credentials.site) {
+                    Typed::Key(key, part) => self.open_key(key, part, url.clone(), cx),
+                    _ => {
+                        let is_false = matches!(to, rich_text::Open::FalseLink(_));
+                        let link = Link::new(url.clone(), is_false);
+                        // It looks at this panel, which is busy now.
+                        with_shell(
+                            &self.shell,
+                            move |shell, window, cx| {
+                                shell.follow_link(&link, How::Here, window, cx)
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
         }
     }
 

@@ -23,7 +23,7 @@ use std::{
 use chrono::NaiveDate;
 use gpui_kit::{
     AnyElement, App, Bounds, Div, ElementId, Entity, FocusHandle, FontWeight, Image, ImageFormat,
-    IntoElement, MouseButton, ObjectFit, Pixels, Role, ScrollHandle, SharedString, Stateful,
+    IntoElement, MouseButton, ObjectFit, Pixels, Point, Role, ScrollHandle, SharedString, Stateful,
     Styled, StyledImage, Window,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
@@ -77,6 +77,8 @@ const MOST_LEVELS: usize = 12;
 pub enum Open {
     /// A web page or mail address. Only safe ones, but it can be a work item of this site.
     Link(SharedString),
+    /// The same, with words that look like the address of somewhere else.
+    FalseLink(SharedString),
     /// A picture or file.
     Media(Media),
     /// Something Jirst can't show or change, in the browser: this address, or the work item itself.
@@ -85,7 +87,19 @@ pub enum Open {
     Comments(Vec<String>),
 }
 
+/// Another way to open a link than a plain press.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Beside {
+    /// In the side panel.
+    Side,
+    /// Behind what is in there.
+    Behind,
+    /// With a menu, at this place.
+    Menu(Point<Pixels>),
+}
+
 pub type OpenFn = dyn Fn(&Open, &mut Window, &mut App);
+pub type BesideFn = dyn Fn(&Open, Beside, &mut Window, &mut App);
 /// Gets which task of the document was pressed, for [`jirst_core::adf::tick`].
 pub type TickFn = dyn Fn(usize, &mut Window, &mut App);
 type PictureFn = dyn Fn(&Media, &App) -> Picture;
@@ -118,6 +132,8 @@ pub struct Around {
     /// on other sites.
     pub picture: Box<PictureFn>,
     pub open: Rc<OpenFn>,
+    /// Opens a link in another way. Without it, every press is a plain one.
+    pub beside: Option<Rc<BesideFn>>,
     /// The attachment behind the id of a picture, as far as Jira has it.
     pub attachment: Box<AttachmentFn>,
     /// The source of a copy of a synced block, by the id in the copy. Called for every frame.
@@ -144,6 +160,7 @@ impl Default for Around {
         Around {
             picture: Box::new(|_, _| Picture::File(None)),
             open: Rc::new(|_, _, _| ()),
+            beside: None,
             attachment: Box::new(|_| None),
             synced: Box::new(|_| None),
             title: Box::new(|_| None),
@@ -320,7 +337,7 @@ fn cannot_show(kind: &str) -> String {
 
 /// An address as people read it, with the name of the site as the browser reads it. What stands in
 /// front of that name is left out: it can look like another site.
-fn address(url: &str) -> SharedString {
+pub fn address(url: &str) -> SharedString {
     /// A site that exists has at most 253 letters.
     const LONGEST: usize = 300;
     let web = Url::parse(url).ok();
@@ -968,7 +985,8 @@ impl<'a> Draw<'a> {
             words.press_nothing();
         }
         let id = ("line", self.next());
-        Line::new(id, words, self.around.open.clone(), self.cx)
+        let line = Line::new(id, words, self.around.open.clone(), self.cx);
+        line.beside(self.around.beside.clone())
     }
 
     /// Words of the text itself, which count as a line of it.
