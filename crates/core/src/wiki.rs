@@ -18,6 +18,8 @@ pub mod macros;
 pub mod merge;
 pub mod model;
 mod publish;
+pub mod reading_time;
+pub mod related;
 pub mod store;
 pub mod sync;
 pub mod templates;
@@ -28,7 +30,7 @@ pub use self::{
     edits::{NewSpace, SpaceChange, Undo},
     model::*,
     publish::{BrowserAnswer, BrowserChanges},
-    store::{Lock, NewFile, Node, Store, Tree, Unpublished, Unsent},
+    store::{LeadsTo, Lock, NewFile, Node, Store, Tree, Unpublished, Unsent},
     sync::{WikiCommand, WikiEvent, WikiSync},
     words::Fit,
 };

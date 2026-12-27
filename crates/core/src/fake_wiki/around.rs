@@ -235,6 +235,12 @@ fn property_json(it: &Property) -> Value {
 }
 
 impl FakeWiki {
+    pub fn view(&self, page: u64) {
+        let mut state = self.state();
+        let one = (self.account.to_string(), state.now);
+        state.views.entry(page).or_default().push(one);
+    }
+
     pub fn label(&self, page: u64, name: &str) {
         let line = format!("POST /wiki/rest/api/content/{page}/label");
         let (status, answer) = self.send(&line, json!([{"prefix": "global", "name": name}]));
@@ -432,6 +438,9 @@ impl State {
         if let ["v1", "user", "watch", kind, target] = path.as_slice() {
             return self.watching(ask, kind, target);
         }
+        if let ("GET", ["v1", "analytics", "content", id, what]) = (method, path.as_slice()) {
+            return Some(self.count_views(ask, id, what));
+        }
         if let ("GET", ["v1", "space", key, "watch"]) = (method, path.as_slice()) {
             let Some(space) = self.spaces.values().find(|it| it.key == *key) else {
                 return Some(ask.not_found());
@@ -557,6 +566,25 @@ impl State {
 
     fn likes_of_comment(&self, ask: &Ask, id: u64, rest: &str) -> Option<Answer> {
         likes(self, ask, &self.comments.get(&id)?.likes, rest)
+    }
+
+    fn count_views(&self, ask: &Ask, id: &str, what: &str) -> Answer {
+        let id: u64 = id.parse().unwrap();
+        if !self.contents.contains_key(&id) || !self.can_see(id, ask.who()) {
+            return ask.missing(&format!("No content found with id : {id}"));
+        }
+        let from = match ask.get("fromDate").map(DateTime::parse_from_rfc3339) {
+            Some(Err(_)) => return ask.bad("Invalid value at 'fromDate'"),
+            Some(Ok(from)) => from.to_utc(),
+            None => DateTime::<Utc>::MIN_UTC,
+        };
+        let all = self.views.get(&id).into_iter().flatten();
+        let all: Vec<_> = all.filter(|it| it.1 >= from).map(|it| &it.0).collect();
+        let count = match what {
+            "views" => all.len(),
+            _ => all.iter().collect::<std::collections::HashSet<_>>().len(),
+        };
+        (200, json!({"id": id, "count": count}))
     }
 
     fn relation(&mut self, ask: &Ask, name: &str, kind: &str, target: &str) -> Option<Answer> {

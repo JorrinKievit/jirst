@@ -10,7 +10,7 @@ mod formatting;
 mod lists;
 mod out;
 mod params;
-mod preview;
+pub(super) mod preview;
 mod site;
 
 #[cfg(test)]
@@ -233,4 +233,4 @@ pub fn work_out(it: &Macro, around: &Around) -> Result<Out, StoreError> {
 }
 
 /// The app that Confluence's own macros are from.
-const CORE: &str = "com.atlassian.confluence.macro.core";
+pub(super) const CORE: &str = "com.atlassian.confluence.macro.core";

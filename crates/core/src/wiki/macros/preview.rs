@@ -80,7 +80,7 @@ fn excerpt(node: &Value) -> Option<&Value> {
 
 /// The text with the bodies of macros in their place, and without the others. A list in a list
 /// could otherwise show itself without an end.
-fn without_macros(node: &Value) -> Value {
+pub(in crate::wiki) fn without_macros(node: &Value) -> Value {
     fn add(node: &Value, out: &mut Vec<Value>) {
         match adf::kind(node) {
             "extension" | "inlineExtension" => {}

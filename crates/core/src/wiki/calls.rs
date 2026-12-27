@@ -16,6 +16,8 @@ pub mod spaces;
 pub mod states;
 pub mod tasks;
 pub mod tree;
+pub mod versions;
+pub mod views;
 pub mod watch;
 
 use std::{fmt, time::Duration};
@@ -52,7 +54,7 @@ pub enum Asked {
     #[error("Confluence refused this ({status})")]
     Refused { status: u16, messages: Vec<String> },
     /// What was wrong with it is only for a log.
-    #[error("Confluence gave an answer that Jirst can't read. Try again later.")]
+    #[error("Confluence gave an answer that Jirst can't read. Try again later")]
     Unexpected(String),
 }
 

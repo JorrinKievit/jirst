@@ -125,6 +125,8 @@ pub const CARDS: &str = "Cards";
 pub const TABS: &str = "Tabs";
 /// The key context of a list where the arrows go through the rows.
 pub const LIST: &str = "RowList";
+/// The key context of the details of a page: a list that Escape closes.
+pub const DETAILS: &str = "RowList PageDetails";
 /// The key context of tiles where the arrows go every way.
 pub const TILES: &str = "Tiles";
 /// The key context of the line between two lists of the backlog.
@@ -336,6 +338,7 @@ pub fn init(cx: &mut App) {
         bindings.push(KeyBinding::new(key, NoAction, Some(CHART)));
     }
     bindings.push(KeyBinding::new("escape", NoAction, Some("ChartPoint")));
+    bindings.push(KeyBinding::new("escape", NoAction, Some("PageDetails")));
     // A menu doesn't know these. They would move the keyboard to the list behind it, and then
     // Escape no longer closes the menu.
     for key in ["home", "end", "pageup", "pagedown"] {

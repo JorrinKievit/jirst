@@ -914,3 +914,35 @@ fn file_that_comes_later(cx: &mut TestAppContext) {
     settle(&mut app);
     assert_eq!(notes(&mut app), before + 1);
 }
+
+/// Someone can put a file on a page without showing it in the text.
+#[gpui_kit::test]
+fn file_from_details(cx: &mut TestAppContext) {
+    let files = vec![
+        file(1, "a.png", "image/png"),
+        file(2, "b.pdf", "application/pdf"),
+    ];
+    let (mut app, _) = with_files(cx, files, vec![line("Slate")]);
+    click_id(&mut app, "page-details");
+    settle(&mut app);
+    let is_at = |app: &mut TestApp, at: usize| {
+        app.window(|window, _| window.find(("details-file", at)).focused() == Some(true))
+    };
+    let mut tabs = 0;
+    while !is_at(&mut app, 0) {
+        press(&mut app, "tab");
+        tabs += 1;
+        assert!(tabs < 30, "Tab doesn't come at the files");
+    }
+    press(&mut app, "enter");
+    settle(&mut app);
+    assert!(is_on_screen(&mut app, "large-picture"));
+    press(&mut app, "escape");
+    settle(&mut app);
+    assert!(!is_on_screen(&mut app, "large-picture"));
+    assert!(is_at(&mut app, 0));
+    press(&mut app, "down");
+    press(&mut app, "enter");
+    settle(&mut app);
+    assert!(app.cx.opened_path().is_some());
+}

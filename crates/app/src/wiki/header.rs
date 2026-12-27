@@ -24,6 +24,7 @@ use jirst_core::wiki::{Asked, Kind, Life, PageStatus, WikiCommand};
 use super::{
     links::{How, Link, LinkMenu, OpenAtSide, OpenBehind, look_of},
     page::{PageView, Trouble, Where, has_text},
+    rows::{EDGE, row},
     screens::WikiScreen,
     tree::letters,
 };
@@ -128,13 +129,22 @@ pub fn crumbs(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> An
 
 /// A button to content that can do what a link in a text does: with Alt or Ctrl, also from the
 /// keyboard, and with a menu.
-fn to_content(
+pub(super) fn to_content(
     button: Button,
     id: u64,
     page: &PageView,
     cx: &Context<PageView>,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let link = page.link_to(id);
+    to_link(button, ("to", id).into(), page.link_to(id), cx)
+}
+
+/// The same to any address.
+pub(super) fn to_link(
+    button: Button,
+    id: ElementId,
+    link: Link,
+    cx: &Context<PageView>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
     let beside = |how: Beside| {
         let link = link.clone();
         move |page: &mut PageView, window: &mut Window, cx: &mut Context<PageView>| {
@@ -174,7 +184,7 @@ fn to_content(
         },
     ));
     div()
-        .id(("to", id))
+        .id(id)
         .on_action(cx.listener(move |page, _: &OpenAtSide, window, cx| side(page, window, cx)))
         .on_action(cx.listener(move |page, _: &OpenBehind, window, cx| behind(page, window, cx)))
         .on_action(cx.listener(move |page, _: &LinkMenu, window, cx| {
@@ -360,6 +370,11 @@ pub fn byline(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Op
                 .child(text)
                 .tooltip(move |window, cx| Tooltip::new(at.clone()).build(window, cx))
         }))
+        .children(page.minutes().map(super::details::read_time))
+        .children(page.views.filter(|it| *it > 0).map(|views| match views {
+            1 => "1 view".to_string(),
+            _ => format!("{} views", thousands(views)),
+        }))
         .when(content.live, |row| {
             let icon = Icon::new(IconName::Zap).size_3p5();
             row.child(h_flex().gap_1().child(icon).child("Live doc"))
@@ -368,7 +383,7 @@ pub fn byline(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Op
 }
 
 /// Its colour is one that people chose, so it is a square beside the name.
-fn status_mark(status: &PageStatus, cx: &Context<PageView>) -> AnyElement {
+pub(super) fn status_mark(status: &PageStatus, cx: &Context<PageView>) -> AnyElement {
     let roles = cx.roles();
     let colour = chosen_line(&status.colour, cx).unwrap_or(roles.line_input);
     h_flex()
@@ -721,21 +736,19 @@ pub fn children(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> 
         let line = div().text_sm().text_color(cx.roles().text_muted);
         return is_folder.then(|| line.child(text).into_any_element());
     }
-    let row = page.row.min(count.min(MOST_BELOW) - 1);
+    let here = page.row.min(count.min(MOST_BELOW) - 1);
     let lines = about.below.iter().zip(&page.rows).enumerate();
     let lines = lines.map(|(at, (it, (_, focus)))| {
         let (id, (icon, kind)) = (it.id, look_of(it.kind, it.live));
         let title = SharedString::from(it.title.clone());
-        let button = Button::new(("below", id))
-            .ghost()
-            .w_full()
-            .justify_start()
-            .icon(icon)
-            .label(title.clone())
-            .accessibility_label(format!("{title}, {}", kind.to_lowercase()))
-            .track_focus(focus)
-            .tab_stop(at == row)
-            .when(title.len() >= LONG_NAME, |it| it.tooltip(title));
+        let button = row(
+            Button::new(("below", id)),
+            icon,
+            title,
+            &kind.to_lowercase(),
+        )
+        .track_focus(focus)
+        .tab_stop(at == here);
         to_content(button, id, page, cx).w_full()
     });
     let more = (count > MOST_BELOW).then(|| {
@@ -757,16 +770,14 @@ pub fn children(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> 
         .on_key_down(cx.listener(PageView::press_in_rows))
         .pb_4()
         .child(ui::section("In here", cx));
-    Some(all.children(lines).children(more).into_any_element())
+    let lines = v_flex().mx(-EDGE).children(lines);
+    Some(all.child(lines).children(more).into_any_element())
 }
 
-pub fn labels(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
+/// Each label as a button to what has it too. `None` without any.
+pub(super) fn label_chips(page: &PageView, cx: &mut Context<PageView>) -> Option<Vec<AnyElement>> {
     let content = &page.about.as_ref()?.content;
     let labels = &content.extras.as_ref()?.labels;
-    if labels.is_empty() {
-        // Room below the last line.
-        return Some(div().h_12().into_any_element());
-    }
     let space = content.space.to_string();
     let chips = labels.iter().enumerate().map(|(at, label)| {
         let screen = Screen::Wiki(WikiScreen::Labels {
@@ -787,8 +798,18 @@ pub fn labels(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Op
                     cx,
                 );
             }));
-        div().max_w_full().overflow_hidden().child(button)
+        let chip = div().max_w_full().overflow_hidden().child(button);
+        chip.into_any_element()
     });
+    Some(chips.collect()).filter(|it: &Vec<_>| !it.is_empty())
+}
+
+pub fn labels(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    page.about.as_ref()?.content.extras.as_ref()?;
+    let Some(chips) = label_chips(page, cx) else {
+        // Room below the last line.
+        return Some(div().h_12().into_any_element());
+    };
     let row = h_flex()
         .id("labels")
         .role(Role::Group)

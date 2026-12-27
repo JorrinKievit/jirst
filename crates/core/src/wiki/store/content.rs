@@ -540,6 +540,7 @@ pub(crate) fn put_text(change: &Transaction, id: u64, text: &Text) -> Result<boo
         pack(&text.doc)?,
     ])?;
     words::save(change, id, Some(&text.doc))?;
+    super::links::save(change, id, &text.doc)?;
     let sql = "DELETE FROM text_again WHERE content = ?1";
     change.prepare_cached(sql)?.execute([id as i64])?;
     Ok(true)

@@ -176,6 +176,85 @@ pub fn make_whole(doc: &mut Value, page: &Url, site: &SiteUrl) {
     }
 }
 
+/// A link in a text, or what a macro takes from another page.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
+pub enum InText {
+    /// The address as it is in the text, and the words that go there. A card has none.
+    Address { url: String, words: String },
+    /// The page that an include or excerpt shows: `Title`, `KEY:Title`, or `/2026/12/27/Title` for a
+    /// blog post.
+    Shows(String),
+}
+
+/// The macros that show a part of another page.
+const SHOW_A_PAGE: [&str; 2] = ["include", "excerpt-include"];
+
+/// Every link in a text, from top to bottom. Pieces side by side with the same address are one
+/// link, because words with other marks are pieces of their own.
+pub fn in_text(doc: &Value) -> Vec<InText> {
+    let mut all: Vec<InText> = Vec::new();
+    // Without going into itself, because a text can be deeper than the stack.
+    // With whether a piece stands right behind one with this link.
+    let mut left: Vec<(&Value, bool)> = vec![(doc, false)];
+    while let Some((node, goes_on)) = left.pop() {
+        let attrs = &node["attrs"];
+        if let Some(url) = link_on(node) {
+            let more = node["text"].as_str().unwrap_or_default();
+            match all.last_mut() {
+                Some(InText::Address { words, .. }) if goes_on => words.push_str(more),
+                _ => all.push(InText::Address {
+                    url: url.into(),
+                    words: more.into(),
+                }),
+            }
+        }
+        let card = ["inlineCard", "blockCard", "embedCard"];
+        if card.iter().any(|it| node["type"] == *it)
+            && let Some(url) = attrs["url"].as_str()
+        {
+            all.push(InText::Address {
+                url: url.into(),
+                words: String::new(),
+            });
+        }
+        if attrs["extensionType"] == super::macros::CORE
+            && SHOW_A_PAGE.iter().any(|it| attrs["extensionKey"] == *it)
+            && let Some(page) = attrs["parameters"]["macroParams"][""]["value"].as_str()
+            && !page.trim().is_empty()
+        {
+            all.push(InText::Shows(page.trim().into()));
+        }
+        let inside = node["content"].as_array().map_or(&[][..], Vec::as_slice);
+        left.extend(inside.iter().enumerate().rev().map(|(at, it)| {
+            let link = link_on(it);
+            let before = at.checked_sub(1).and_then(|at| link_on(&inside[at]));
+            (it, link.is_some() && link == before)
+        }));
+    }
+    all
+}
+
+fn link_on(node: &Value) -> Option<&str> {
+    let marks = node["marks"].as_array().into_iter().flatten();
+    let mut links = marks.filter(|it| it["type"] == "link");
+    links.find_map(|it| it["attrs"]["href"].as_str())
+}
+
+/// `KEY:Title` taken apart. A title can have a colon in it too.
+pub(crate) fn with_key(page: &str) -> Option<(&str, &str)> {
+    let (key, title) = page.split_once(':')?;
+    let (key, title) = (key.trim(), title.trim());
+    (is_key(key) && !title.is_empty()).then_some((key, title))
+}
+
+/// The day and title of a blog post in a macro.
+pub(crate) fn posted(page: &str) -> Option<(NaiveDate, &str)> {
+    let mut parts = page.strip_prefix('/')?.splitn(4, '/');
+    let day = date(parts.next()?, parts.next()?, parts.next()?)?;
+    Some((day, parts.next()?))
+}
+
 /// The id in the code of `/wiki/x/<code>`: its eight bytes in base64, lowest first, without the
 /// zeroes at the end. So nobody has to be asked where a short link goes.
 fn in_short_link(code: &str) -> Option<u64> {

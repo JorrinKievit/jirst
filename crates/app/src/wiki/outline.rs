@@ -204,7 +204,8 @@ pub fn column(
 
 pub fn button(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
     let all = headings(page, cx);
-    if page.is_wide() || !is_useful(&all) {
+    // The details take the place of the column.
+    if page.is_wide() && !page.shows_details() || !is_useful(&all) {
         return None;
     }
     let this = cx.weak_entity();

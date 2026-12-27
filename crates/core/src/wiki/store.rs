@@ -8,6 +8,7 @@ mod drafts;
 pub(crate) mod edits;
 mod files;
 mod layout;
+mod links;
 mod macros;
 mod new;
 mod people;
@@ -44,6 +45,7 @@ pub(crate) use self::{
 pub use self::{
     content::{Lock, Node, Tree},
     drafts::{Unpublished, Unsent},
+    links::LeadsTo,
     new::NewFile,
 };
 use super::words;

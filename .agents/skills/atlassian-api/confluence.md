@@ -106,7 +106,8 @@ Dropped without a word: unknown marks, unknown attributes, the `title` of a link
 - **Emoji, width and header image** are page properties. The answer to making one has a made-up id (`emoji-title-published66762`), with which a `PUT` gives 400. The list has the real one a moment later. The keys: `emoji-title-published` (a hex code point), `content-appearance-published` (`full-width` or `default`), `cover-picture-id-published`. A `PUT` needs the version plus one. Making one that is there gives 409, and removing one that is gone 404. They don't make a version of the page. **The editor in the browser has the same with `-draft` at the end.** The picture is JSON in a text: `{"id": "<fileId>", "position": 0}` (C26).
 - **Owner:** `ownerId` in the `PUT` of the whole page. The same owner makes no version, and an unknown one gives 400 (C26). A page that was never published can't be liked or starred (404).
 - **Classification:** `GET /classification-levels` is an empty list on the free plan, and `GET /pages/{id}/classification-level` 404 "Feature is disabled". The rest is documented: `PUT` with `id` and `status`, and `POST .../reset` for the one of the space.
-- **Views:** `GET ~/analytics/content/{id}/views` and `/viewers`.
+- **Views** (C25, `views.json`): `GET ~/analytics/content/{id}/views` and `/viewers` give a `count`, all of the time or since `fromDate`, a day or a moment such as `2026-12-20T23:00:00.000Z`. There is no end date, so a week is the difference of two answers. A wrong date gives 400, a page that is gone 404, a dead login 403. The free plan answers too, although the help says it needs Standard. Of 45 pages that were made and read through the API only one had a view, so that doesn't seem to count.
+- `GET ~/content/{id}/history` is gone (410). Who changed a page and how often is in `/pages/{id}/versions`, 250 at a time.
 - **People:** `POST /users-bulk` by id, `GET ~/search/user?cql=user.fullname~"kim"`.
 
 ## Spaces and the tree

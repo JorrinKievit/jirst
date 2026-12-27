@@ -143,6 +143,8 @@ struct State {
     tasks: BTreeMap<u64, around::Task>,
     /// By label.
     label_watchers: HashMap<String, Vec<String>>,
+    /// By content, who looked and when.
+    views: HashMap<u64, Vec<(String, DateTime<Utc>)>>,
     long_tasks: HashMap<String, Value>,
     /// By task, the space that goes when it is done.
     deleting: Vec<(String, u64)>,
@@ -230,6 +232,7 @@ impl FakeWiki {
             files: BTreeMap::new(),
             tasks: BTreeMap::new(),
             label_watchers: HashMap::new(),
+            views: HashMap::new(),
             long_tasks: HashMap::new(),
             deleting: Vec::new(),
             role_mode: "ROLES",
@@ -767,6 +770,7 @@ fn worked_out(ask: &Ask) -> Vec<&'static str> {
         (_, ["v1", "content", _, "label"]) => vec!["name"],
         ("DELETE", ["v1", "space", _, "label"]) => vec!["name", "prefix"],
         (_, ["v1", "user", "watch", ..]) => vec!["accountId"],
+        ("GET", ["v1", "analytics", ..]) => vec!["fromDate"],
         // A page and its draft have one status here, and a file of a draft is one of its page.
         (_, ["v1", "content", _, "state"] | ["v1", .., "attachment"]) => vec!["status"],
         ("GET", _) => list.into(),

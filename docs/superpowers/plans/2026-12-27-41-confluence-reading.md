@@ -87,7 +87,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - The side panel shows pages, work items and databases, one at a time, keeps its width, and can become the main screen.
 - States: gone or not allowed, in the trash, archived (with the bar of Confluence), draft, offline with the time of the copy, a restricted parent.
 - Folder, whiteboard, slides and smart link each have a page: title, who, when, what is below it, and the button to open them. A smart link shows its address.
-- **With C31:** comments. **With C25:** details. **With C54 and C55:** the card on a name, smart links and embeds. Whoever lands last joins them.
+- **With C31:** comments. **With C54 and C55:** the card on a name, smart links and embeds. Whoever lands last joins them.
 
 **Decided**
 - "Behind" is a queue: what someone opened first comes first when the side panel closes. A page that a work item takes the place of comes back too. "Next (2)" says how many wait: in the side panel, in the panel of a work item, and on the page itself when nothing is at the side. "Open as main screen" shows the next one.
@@ -113,7 +113,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | Links to a heading, comment or anchor, and copying the link of a heading | Built. Names of anchors are case sensitive |
 | The side panel: one at a time, width remembered, closes with Escape, as main screen | Built for content and work items. Projects, teams and goals open in the browser |
 | Commenting and editing in the side panel | Editing is built. Comments come with C31, which joins the same `PageView` |
-| Read time, views, classification | C25 |
+| Read time, views, classification | Built in task 10 |
 | Likes | C31. Other reactions are for the browser (F290) |
 | Star, watch, copy, move, history, presenting | C34, C35, C33 and C47 |
 | Who else is reading, names at the pointer | Left out, no API |
@@ -454,21 +454,56 @@ Tests: `chart_without_its_table`, `numbers_in_two_languages`, `jql_with_current_
 
 ### Task 10: Details, views and related pages (C25)
 
-**Files:** Create `crates/app/src/wiki/{details,related}.rs`, `crates/core/src/wiki/{related,reading_time}.rs`.
+**Files:** Create `crates/app/src/wiki/{details,related,rows}.rs`, `crates/core/src/wiki/{related,reading_time}.rs`, `crates/core/src/wiki/store/links.rs`, `crates/core/src/wiki/calls/{views,versions}.rs`.
 
-**Public:** `details::SECTIONS`, one line per feature.
+**Public:** `details::SECTIONS`, one line per feature. `Store::{links_to, leads_to, knows_all_links}` for links between pages, `wiki::links::in_text(doc)` for the links in one text, `calls::versions::of` for the versions with their comments, `rows::Rows` for a list that is one Tab stop.
 
 **Behaviour**
-- "Details" in the panel on the right: owner, made by and when, contributors with their number of changes, status, classification when there are levels, labels, read time (265 words per minute, as Confluence), number of words, views and viewers, links to this page and from it, files, versions.
-- Views come when the panel opens and are kept for an hour. A refusal hides them.
-- Links to this page are found in the texts of the copy, also those by include and excerpt.
+- "Details" is a button in the row above the page, and in the palette. The panel is a column of 300 pixels at the right, in the place of "On this page", when the page has 1,090. Below that it lies over the text. Escape closes it and gives the keyboard back to the button.
+- Owner, made by and when, changed by and when, status, labels, read time (265 words per minute, as Confluence) with the number of words, views and viewers, links to this page and from it, files, classification when there is one, contributors with their number of versions, versions with their comments.
+- A file opens over the page, as a file in the text does.
+- Views, versions and classification are asked when the panel opens and kept for an hour, or until the page has a new version. That is asked for a minute after the last question at the earliest, because a live doc has one with every save. When a part of an answer has trouble, the rest shows, that part stays as it was, the panel says why, and it asks again after one minute, then two, up to an hour. A refusal hides that part, except that the views say so. Without a connection the panel says so in the place of the views, with "Try again", and asks by itself when the connection is back.
+- Links to this page are found in the texts of the copy, also those by include and excerpt. The table `link` gets its rows when a text is stored. A copy from before that asks for all texts again, once. Until every text is read the list says that there can be more.
 - **Related pages** below the text: up to five, by shared labels, links between them, the same parent and rare words that both have, with the reason. A setting turns it off. Nothing for a page without words of its own.
 - **With C34:** the sections can be changed.
-- Views over time as a small chart, asked with a start date per week, only when someone opens it.
+- Views over the last eight weeks as a small chart, asked with a start date per week, only when someone opens it.
 
-**Help** (`get-to-know-the-new-and-simplified-content-layout`, `view-insights-on-pages`, `discover-relevant-content-with-related-pages`). Left out: who read it and for how long (paid, no API for the detail), Rovo.
+**Decided**
+- The read time is in the byline too. So are the views, when they were known before the page came on the screen: a byline that grows while someone reads would move the text.
+- The panel is closed on each page that someone opens, so nobody asks Confluence for numbers that nobody looks at. "Back" to a page that still has its view shows it as it was.
+- It isn't there while someone edits. The text keeps the whole width then.
+- Reading in Jirst isn't a view, because Confluence doesn't seem to count what goes through the API. So the panel says "in the browser" when there are none.
+- One shared rare word can be chance, so there have to be two. A label that more than 50 pages have counts for a quarter. What is directly below the overview isn't related because of that.
+- Contributors are counted in the last 1,000 versions, and the panel says so when there are more. A live doc makes a version with every save.
 
-Tests: `links_to_this_page` (by id, by address, by include), `related_without_labels`, `restricted_related`, `views_refused`, `panel_at_720`, `spoken`.
+**Help** (read as summaries on 2026-12-27)
+
+| In Confluence | Here |
+|---|---|
+| `get-to-know-the-new-and-simplified-content-layout`: Details with owner, views, length and read time, contributors, who made it and when, status, classification, labels, files and links | Built. Changing them comes with C34 |
+| Read time and views in the byline, the year in a date of an earlier year | Built. Every date of more than a week ago has its year |
+| Who changed it last, at the date | In the byline itself |
+| The bar at the bottom right with comments, details and reactions | "Details" is in the row above the page. Comments come with C31. Other reactions are for the browser (F290) |
+| Breadcrumbs that hide while you type | Left out: they have a row of their own here |
+| Loom, Atlassian Intelligence, buttons of apps | Left out, no API |
+| Fixed or inline toolbar, selecting blocks, "More actions" | C49, C34 and C35 |
+| `view-insights-on-pages`: total views and different viewers, of people and agents together, and a chart | Built: totals, and views per week. Different viewers per week would need Confluence to give periods, and it only counts up to now |
+| Only people or only agents, who looked, engagement, mentions, clicks on links | Left out: paid, and the API has none of it |
+| `discover-relevant-content-with-related-pages`: at the end of the page and before the comments, with the reason, not on a page with only macros, only pages that you may see | Built, from what is in the pages instead of who reads what, because the API doesn't tell that. So it also works before several people read a page |
+| An administrator turns it off for a space | A setting of your own, for all spaces. The API has no way to read that of a space |
+| "Was this helpful?" | Left out, no API |
+
+| Test | Asserts |
+|---|---|
+| `links_to_this_page` | by id, by old and short addresses, by title, by card, by include and excerpt; not from another site, the archive, the trash or itself |
+| `leads_to_other_places`, `older_copy` | each place once; a copy without links reads them again and says so |
+| `related_without_labels`, `related_by_labels`, `restricted_related` | the order and the reason; nothing of a page that this person lost |
+| `views_per_week`, `who_made_them` | the calls, against the fake |
+| `new_version_while_open`, `new_version_before_the_answer` | the open panel asks again, once |
+| `trouble_in_a_part`, `waits_after_trouble` | what arrived shows, the rest stays with the reason, and it is asked again |
+| `views_refused`, `offline`, `kept_for_an_hour` | what shows without an answer, and when Confluence is asked again |
+| `file_from_details` | a file that isn't in the text opens |
+| `panel_at_720`, `lists_follow_sync`, `spoken` | over the text, by keyboard, and with news of sync |
 
 ### Task 11: Macros that show other pages, people and labels (C50)
 

@@ -7,6 +7,7 @@
 mod ask;
 pub mod commands;
 pub mod copy;
+mod details;
 pub mod edit;
 mod edit_bar;
 mod entries;
@@ -21,7 +22,9 @@ mod macros;
 mod media;
 mod outline;
 pub mod page;
+mod related;
 pub mod results;
+mod rows;
 pub mod screens;
 pub mod search;
 mod search_filters;
@@ -90,6 +93,8 @@ pub(crate) struct Wiki {
     pub going: Option<Task<()>>,
     /// What the macros of all pages share.
     pub macros: macros::Common,
+    /// What Confluence said about pages.
+    pub details: details::Common,
 }
 
 pub(crate) type Places = Rc<RefCell<HashMap<u64, ListOffset>>>;
@@ -109,6 +114,7 @@ impl Wiki {
             problem: None,
             going: None,
             macros: macros::Common::default(),
+            details: details::Common::default(),
         }
     }
 }
@@ -168,6 +174,7 @@ impl Shell {
         if let WikiEvent::SignIn = event {
             self.wiki.is_signed_out = true;
         }
+        self.wiki.details.hear(event);
         let shown = self.shown_pages();
         let waits = |page: &Entity<PageView>| {
             let page = page.read(cx);

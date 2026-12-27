@@ -157,6 +157,8 @@ impl Settings {
                     }
                 });
             }));
-        Some(group("Confluence", cx).child(cards).into_any_element())
+        let related = self.related_switch(&shell.copy.clone(), cx);
+        let group = group("Confluence", cx).child(cards).child(related);
+        Some(group.into_any_element())
     }
 }

@@ -28,10 +28,11 @@ use jirst_core::{
     site::SiteUrl,
     store::StoreError,
     wiki::{
-        Asked, Content, Kind, LayerKind, Space, Store, Text, Version, WikiEvent,
+        Asked, Content, FileOf, Kind, LayerKind, Space, Store, Text, Version, WikiEvent,
         calls::content::link_address,
         edits::{Remark, WikiEdit, WikiState},
         links::{link_to, make_whole},
+        reading_time,
     },
 };
 use serde_json::Value;
@@ -39,12 +40,13 @@ use url::Url;
 
 use super::{
     copy::WikiCopy,
+    details::{self, Details},
     edit::{self, EditPage, Shows},
     edit_bar, header,
     links::{Link, look_of, with_shell},
     macros::PageMacros,
     media::PageMedia,
-    outline, side_panel,
+    outline, related, side_panel,
 };
 use crate::{
     palette::Command,
@@ -73,15 +75,21 @@ const ACTIONS: &[Slot] = &[
     header::trouble,
     edit_bar::waiting,
     outline::button,
+    details::button,
     header::copy_link,
     header::in_browser,
     edit_bar::edit,
     side_panel::buttons,
 ];
 /// Below the text.
-const BELOW: &[Slot] = &[header::opens, header::children, header::labels];
+const BELOW: &[Slot] = &[
+    header::opens,
+    header::children,
+    header::labels,
+    related::list,
+];
 /// Right of the text, when there is room for both.
-const SIDE: &[Slot] = &[outline::column];
+const SIDE: &[Slot] = &[details_column, outline::column];
 
 /// With this much, the text keeps its whole width next to what is at the side.
 const ROOM_FOR_SIDE: Pixels = px(1010.);
@@ -91,6 +99,15 @@ const VISITED: Duration = Duration::from_millis(500);
 const COMMENT_COMES: Duration = Duration::from_secs(10);
 /// More parents than this is a loop.
 const MOST_ABOVE: usize = 100;
+
+fn details_column(
+    page: &PageView,
+    window: &mut Window,
+    cx: &mut Context<PageView>,
+) -> Option<AnyElement> {
+    let has_room = page.has_room_for_details();
+    has_room.then(|| details::panel(page, false, window, cx))?
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Where {
@@ -229,7 +246,9 @@ pub struct PageView {
     pub place: Where,
     pub(super) shell: WeakEntity<Shell>,
     pub(super) copy: WikiCopy,
-    site: SiteUrl,
+    /// That of Jira, which has the settings. The main window can be busy when a page needs one.
+    pub(super) jira: LocalCopy,
+    pub(super) site: SiteUrl,
     /// The account of this person.
     pub me: String,
     /// `None` until the copy has it, and after it is gone.
@@ -268,12 +287,22 @@ pub struct PageView {
     /// Around everything, to know where the keyboard is.
     root: FocusHandle,
     pub outline: outline::Outline,
+    /// How many words the text on the screen has.
+    pub words: usize,
+    /// The views that were known when it came on the screen. News waits, or the byline would grow
+    /// while someone reads.
+    pub views: Option<u64>,
+    /// `None` when they aren't open.
+    pub details: Option<Details>,
+    pub details_button: FocusHandle,
+    pub(super) common_details: details::Common,
+    pub related: related::Shown,
     /// The keyboard goes through what is below a folder with these.
     pub rows: Vec<(u64, FocusHandle)>,
     /// The one that Tab goes to.
     pub row: usize,
     /// It left while the keyboard can be on it.
-    lost: Vec<FocusHandle>,
+    pub(super) lost: Vec<FocusHandle>,
     pub(super) width: Rc<Cell<Pixels>>,
     /// Where a smart link goes, once Confluence said so. The inner one is `None` without an address.
     pub address: Option<Option<SharedString>>,
@@ -311,6 +340,10 @@ impl PageView {
         if let Some(questions) = &ask {
             common.asks(questions.clone());
         }
+        let common_details = shell.wiki.details.clone();
+        if let Some(questions) = &ask {
+            common_details.asks(questions);
+        }
         let me = shell.session().account.account_id.clone();
         let questions = ask.map(|questions| {
             let ask = move |id| questions.ask(|it| link_address(it, id)).ok();
@@ -322,7 +355,15 @@ impl PageView {
             let macros = PageMacros::new(id, &site, me.clone(), &copy, &jira, &common, cx);
             let macros = Rc::new(macros);
             let mut around = around(
-                &weak, place, &site, &copy, jira, &titles, &files, &media, cx,
+                &weak,
+                place,
+                &site,
+                &copy,
+                jira.clone(),
+                &titles,
+                &files,
+                &media,
+                cx,
             );
             around.macros = Some(macros.clone());
             let this = cx.weak_entity();
@@ -351,6 +392,7 @@ impl PageView {
                 place,
                 shell: weak,
                 copy,
+                jira,
                 site,
                 me,
                 about: None,
@@ -376,6 +418,12 @@ impl PageView {
                 heading: None,
                 root: cx.focus_handle(),
                 outline: outline::Outline::new(cx),
+                words: 0,
+                views: None,
+                details: None,
+                details_button: cx.focus_handle(),
+                common_details,
+                related: related::Shown::default(),
                 rows: Vec::new(),
                 row: 0,
                 lost: Vec::new(),
@@ -400,7 +448,9 @@ impl PageView {
         self.edits_soon = false;
         // It heard nothing while it wasn't on the screen.
         self.media.update(cx, |media, _| media.forget_lists(None));
+        self.views = self.common_details.views(self.id);
         self.read(cx);
+        self.refresh_details(cx);
         self._visit = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(VISITED).await;
             let _ = this.update(cx, |this, cx| {
@@ -409,6 +459,7 @@ impl PageView {
                 // Someone can have gone on by then.
                 if shell.is_some_and(|it| it.read(cx).shown_pages().contains(&me)) {
                     this.copy.visited(this.id, cx);
+                    this.find_related(cx);
                 }
             });
         }));
@@ -503,6 +554,21 @@ impl PageView {
 
     pub fn is_wide(&self) -> bool {
         self.place == Where::Main && self.width.get() >= ROOM_FOR_SIDE
+    }
+
+    /// Whether they are beside the text and not over it.
+    fn has_room_for_details(&self) -> bool {
+        self.place == Where::Main && self.width.get() >= details::ROOM
+    }
+
+    /// How long reading it takes. `None` without words.
+    pub fn minutes(&self) -> Option<usize> {
+        reading_time::minutes(self.words)
+    }
+
+    /// What a link shows here instead of its address.
+    pub(super) fn title_of(&self, url: &str) -> Option<Title> {
+        (self.around.title)(url)
     }
 
     /// Whether the row at the top has more buttons than room.
@@ -608,6 +674,9 @@ impl PageView {
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.about = None;
         self.text = None;
+        self.words = 0;
+        // The keyboard can be on one of them.
+        self.set_related(Vec::new(), cx);
         self.newer = None;
         self.files.borrow_mut().clear();
         self.macros.set_text(None, cx);
@@ -655,6 +724,7 @@ impl PageView {
             media.forget_lists(None);
             media.refresh(cx)
         });
+        self.words = reading_time::words(&text.doc);
         self.text = Some(text);
         self.newer = None;
         self.follow_heading(cx);
@@ -740,6 +810,9 @@ impl PageView {
 
     pub fn hear(&mut self, event: &WikiEvent, cx: &mut Context<Self>) {
         self.macros.hear(event, cx);
+        if let WikiEvent::Gone(ids) = event {
+            self.drop_related(ids, cx);
+        }
         let is_own = |ids: &[u64]| ids.contains(&self.id);
         let is_near = |ids: &[u64]| self.about.as_ref().is_some_and(|it| it.has_any(ids));
         // A text can show a file of another page.
@@ -804,7 +877,7 @@ impl PageView {
             }
             WikiEvent::SignIn => self.trouble = Some(Trouble::Asked(Asked::SignIn)),
             WikiEvent::Unreadable { .. } => self.trouble = Some(Trouble::Unread),
-            _ => return,
+            _ => return self.details_hear(event, cx),
         }
         // The open text is the last one to hear what changed below it.
         let is_about_text = match event {
@@ -815,6 +888,10 @@ impl PageView {
         if is_about_text {
             self.tell_editor(cx);
         }
+        if matches!(event, WikiEvent::Changed(ids) if ids.contains(&self.id)) {
+            self.find_related(cx);
+        }
+        self.details_hear(event, cx);
         cx.notify();
     }
 
@@ -898,20 +975,25 @@ impl PageView {
                     return self.wait_for_goal(cx);
                 };
                 self.goal = None;
-                self.opens_soon = Some(adf::Media {
-                    media_id: Some(file.media),
-                    name: Some(file.name.clone()),
-                    file: Some(adf::MediaFile {
-                        name: Some(file.name),
-                        size: None,
-                        kind: Some(file.kind),
-                        page: Some(page),
-                    }),
-                    ..adf::Media::default()
-                });
-                cx.notify();
+                self.open_soon(file, cx);
             }
         }
+    }
+
+    /// Opens a file of this page over it, as when someone presses it in the text.
+    pub(super) fn open_soon(&mut self, file: FileOf, cx: &mut Context<Self>) {
+        self.opens_soon = Some(adf::Media {
+            media_id: Some(file.media),
+            name: Some(file.name.clone()),
+            file: Some(adf::MediaFile {
+                name: Some(file.name),
+                size: None,
+                kind: Some(file.kind),
+                page: Some(self.id),
+            }),
+            ..adf::Media::default()
+        });
+        cx.notify();
     }
 
     fn follow_heading(&mut self, cx: &mut Context<Self>) {
@@ -1124,6 +1206,15 @@ impl Render for PageView {
             let row = self.rows.get(self.row).map(|it| it.1.clone());
             row.unwrap_or_else(|| self.focus(cx)).focus(window, cx);
         }
+        if self.has_lost_details(window, cx) {
+            self.focus(cx).focus(window, cx);
+        }
+        if let Some(details) = &mut self.details {
+            let lost = std::mem::take(&mut details.lost);
+            if lost.iter().any(|it| it.is_focused(window)) {
+                details.focus.focus(window, cx);
+            }
+        }
         let roles = cx.roles();
         let (surface, line) = match self.place {
             Where::Main => (roles.page, roles.line),
@@ -1171,9 +1262,13 @@ impl Render for PageView {
                 let room = room.map(IntoElement::into_any_element);
                 room.into_iter().collect()
             }
-            true => self.slots(SIDE, window, cx),
+            // They share one place.
+            true => self.slots(SIDE, window, cx).into_iter().take(1).collect(),
             false => Vec::new(),
         };
+        let over = (!self.has_room_for_details())
+            .then(|| details::panel(self, true, window, cx))
+            .flatten();
         let part = |slots: &'static [Slot]| {
             let page = cx.entity();
             move |window: &mut Window, cx: &mut App| {
@@ -1224,6 +1319,7 @@ impl Render for PageView {
             .child(top)
             .child(
                 h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .items_start()
@@ -1236,7 +1332,8 @@ impl Render for PageView {
                             .child(text)
                             .children(self.news(cx).filter(|_| self.editor.is_none())),
                     )
-                    .children(side),
+                    .children(side)
+                    .children(over),
             )
     }
 }
