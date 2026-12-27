@@ -28,10 +28,29 @@ pub fn to_markdown(document: &Value) -> Option<String> {
         let document = tidy(document);
         // A `*` right next to a `**` can be read in two ways. Then `_` often works.
         ['*', '_'].into_iter().find_map(|italic| {
-            let markdown = Writer { italic }.blocks(content(&document));
+            let (file, one_line) = (false, false);
+            let markdown = Writer {
+                italic,
+                file,
+                one_line,
+            }
+            .blocks(content(&document));
             let back = doc(parse(&markdown, Origin::Typed)?);
             same(&back, &document).then_some(markdown)
         })
+    })
+}
+
+/// The document for a file that other programs read. Always gives something: what Markdown has no
+/// signs for is only its words. It also takes tables, tasks, and a `media` with `url` and `alt`.
+pub(crate) fn to_file(document: &Value) -> Option<String> {
+    on_parser(|| {
+        let writer = Writer {
+            italic: '*',
+            file: true,
+            one_line: false,
+        };
+        Some(writer.blocks(content(&tidy(document))))
     })
 }
 
@@ -786,6 +805,10 @@ fn is_space(node: &Value) -> bool {
 /// Writes only what it knows. `to_markdown` finds out whether that was everything.
 struct Writer {
     italic: char,
+    /// For another program, which also knows html, and makes one line of two.
+    file: bool,
+    /// In a heading or a cell, where a new line would end it.
+    one_line: bool,
 }
 
 impl Writer {
@@ -799,9 +822,13 @@ impl Writer {
             other_marker = kind == before && !other_marker;
             let text = match kind {
                 "paragraph" => self.line(content(node)),
+                "table" => self.table(node),
+                "taskList" => self.tasks(node),
+                "mediaSingle" => pictures(node),
                 "heading" => {
                     let level = node["attrs"]["level"].as_u64().unwrap_or(1).clamp(1, 6);
-                    let mut line = self.line(content(node));
+                    let one_line = self.file || self.one_line;
+                    let mut line = Writer { one_line, ..*self }.line(content(node));
                     let without = line.trim_end_matches('#').len();
                     if without < line.len() && line[..without].ends_with(' ') {
                         line.insert(without, '\\');
@@ -850,8 +877,58 @@ impl Writer {
         items.join("\n")
     }
 
+    fn tasks(&self, list: &Value) -> String {
+        let tasks = content(list).iter().map(|node| match kind(node) {
+            "taskList" => prefix(&self.tasks(node), "  ", "  ", ""),
+            _ => {
+                let done = if node["attrs"]["state"] == "DONE" {
+                    "x"
+                } else {
+                    " "
+                };
+                prefix(&self.line(content(node)), &format!("- [{done}] "), "  ", "")
+            }
+        });
+        tasks.collect::<Vec<_>>().join("\n")
+    }
+
+    /// The first row is the head. All rows have the same number of cells.
+    fn table(&self, table: &Value) -> String {
+        let row = |row: &Value| {
+            let cells = content(row).iter().map(|cell| {
+                let one_line = true;
+                let text = Writer { one_line, ..*self }.blocks(content(cell));
+                let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+                let text = lines.collect::<Vec<_>>().join("<br>");
+                format!(" {} |", text.replace('|', r"\|"))
+            });
+            format!("|{}", cells.collect::<String>())
+        };
+        let mut rows: Vec<_> = content(table).iter().map(row).collect();
+        let columns = content(table).first().map_or(0, |row| content(row).len());
+        rows.insert(rows.len().min(1), format!("|{}", " --- |".repeat(columns)));
+        rows.join("\n")
+    }
+
     /// The text of a paragraph or heading.
     fn line(&self, nodes: &[Value]) -> String {
+        if self.file {
+            // A `*` right next to a `**` can be read in two ways, and a `_` in a word in none.
+            let written = |italic| Writer { italic, ..*self }.marked_line(nodes);
+            let line = doc(vec![json!({"type": "paragraph", "content": nodes})]);
+            let is_right = |text: &String| {
+                parse(text, Origin::File).is_some_and(|back| same(&doc(back), &line))
+            };
+            let first = written('*');
+            return match is_right(&first) {
+                true => first,
+                false => Some(written('_')).filter(is_right).unwrap_or(first),
+            };
+        }
+        self.marked_line(nodes)
+    }
+
+    fn marked_line(&self, nodes: &[Value]) -> String {
         let mut out = String::new();
         let mut open: Vec<&Value> = Vec::new();
         for (i, node) in nodes.iter().enumerate() {
@@ -890,8 +967,14 @@ impl Writer {
                 "text" => {
                     let in_link = has_mark(node, "link");
                     let at_end = open.is_empty() && next.is_none();
-                    escape(text, in_link, at_end, &mut out);
+                    match self.file {
+                        true => escape_in_file(text, in_link, at_end, &mut out),
+                        false => escape(text, in_link, at_end, &mut out),
+                    }
                 }
+                "mediaSingle" => out.push_str(&pictures(node)),
+                "hardBreak" if self.file && self.one_line => out.push_str("<br>"),
+                "hardBreak" if self.file => out.push_str("\\\n"),
                 "hardBreak" if out.is_empty() || out.ends_with('\n') => out.push_str("\\\n"),
                 "hardBreak" => out.push('\n'),
                 "mention" => {
@@ -913,7 +996,11 @@ impl Writer {
         while !open.is_empty() {
             self.close(&mut open, &mut out);
         }
-        let lines: Vec<_> = out.split('\n').map(escape_start).collect();
+        let start = |line: &str| match self.file && is_under_line(line) {
+            true => format!("\\{line}"),
+            false => escape_start(line),
+        };
+        let lines: Vec<_> = out.split('\n').map(start).collect();
         lines.join("\n")
     }
 
@@ -925,6 +1012,9 @@ impl Writer {
             "em" => Some("*"),
             "strike" => Some("~~"),
             "link" => Some("["),
+            "underline" if self.file => Some("<u>"),
+            "subsup" if self.file && mark["attrs"]["type"] == "sub" => Some("<sub>"),
+            "subsup" if self.file => Some("<sup>"),
             _ => None,
         }
     }
@@ -932,7 +1022,8 @@ impl Writer {
     fn close(&self, open: &mut Vec<&Value>, out: &mut String) {
         let Some(mark) = open.pop() else { return };
         if kind(mark) != "link" {
-            out.push_str(self.delimiter(mark).unwrap_or_default());
+            let sign = self.delimiter(mark).unwrap_or_default();
+            out.push_str(&sign.replace('<', "</"));
             return;
         }
         let attrs = &mark["attrs"];
@@ -1049,6 +1140,52 @@ pub(crate) fn escape(text: &str, in_link: bool, at_end: bool, out: &mut String) 
         out.push(c);
         before = Some(c);
     }
+}
+
+/// The same for a file, where html, `&amp;` and `[name]: address` count too.
+fn escape_in_file(text: &str, in_link: bool, at_end: bool, out: &mut String) {
+    let before = out.pop();
+    let mut escaped: String = before.iter().collect();
+    let start = escaped.len();
+    escape(text, in_link, at_end, &mut escaped);
+    out.extend(before);
+    let mut rest = escaped[start..].chars().peekable();
+    while let Some(c) = rest.next() {
+        if c == '\\' {
+            out.push(c);
+            out.extend(rest.next_if(char::is_ascii_punctuation));
+            continue;
+        }
+        // Before a link this one makes a picture of it.
+        if "&<[".contains(c) || c == '!' && rest.peek().is_none() && !at_end {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+}
+
+/// Whether this makes a heading or a table of the line above it.
+fn is_under_line(line: &str) -> bool {
+    let is_table = line.contains('|') && line.contains('-');
+    !line.is_empty() && line.chars().all(|c| c == '=')
+        || is_table && line.chars().all(|c| "|-: ".contains(c))
+}
+
+fn pictures(node: &Value) -> String {
+    let pictures = content(node).iter().map(|it| {
+        let mut name = String::new();
+        let alt = it["attrs"]["alt"].as_str().unwrap_or_default();
+        escape_in_file(&alt.replace('\n', " "), true, false, &mut name);
+        let address = destination(it["attrs"]["url"].as_str().unwrap_or_default());
+        match marks(it).first() {
+            Some(link) => {
+                let to = destination(link["attrs"]["href"].as_str().unwrap_or_default());
+                format!("[![{name}]({address})]({to})")
+            }
+            None => format!("![{name}]({address})"),
+        }
+    });
+    pictures.collect::<Vec<_>>().join("\n\n")
 }
 
 fn can_be_mail(c: char) -> bool {

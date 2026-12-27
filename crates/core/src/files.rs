@@ -263,7 +263,7 @@ pub fn write_whole(
 }
 
 /// As browsers do, so Office opens the file protected and Windows warns for a program.
-fn mark_as_downloaded(path: &Path) -> io::Result<()> {
+pub(crate) fn mark_as_downloaded(path: &Path) -> io::Result<()> {
     if cfg!(windows) {
         let mut mark = path.as_os_str().to_owned();
         mark.push(":Zone.Identifier");

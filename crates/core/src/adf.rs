@@ -10,7 +10,7 @@ use std::{collections::HashMap, ops::Range};
 use chrono::{DateTime, NaiveDate};
 use serde_json::{Map, Value, json};
 
-pub(crate) use self::markdown::{Parsed, from_file, from_pasted, only_text};
+pub(crate) use self::markdown::{Parsed, from_file, from_pasted, only_text, to_file};
 use self::same::{is_text, join};
 pub use self::{
     macros::{Macro, Params},

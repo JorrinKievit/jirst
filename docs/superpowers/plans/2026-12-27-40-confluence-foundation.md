@@ -390,27 +390,40 @@ These rules were tried in a small model with 80,000 random orders for pages and 
 
 ### Task 9: Write a page as a file (C10)
 
-**Files:** Create `crates/core/src/wiki/export.rs`, `crates/core/src/wiki/export/{html,word,markdown,pdf,styles.css}`.
+**Files:** Create `crates/core/src/wiki/export.rs`, `crates/core/src/wiki/export/{html,word,markdown,pdf,tests}.rs` and `styles.css` there. Modify `adf/markdown.rs`.
 
-**Public:** `Pack { pages: Vec<ExportPage { title, level, doc, macros, files }>, options }`; `html(&Pack, folder)`, `word(&Pack) -> Vec<u8>`, `markdown(&Pack, folder)`, `pdf(&Pack, to, browser)`; `find_browser() -> Option<PathBuf>`; `Options { contents, page_break, paper, landscape, comments }`.
+**Public:** `Pack { site, pages: Vec<ExportPage { id, space, title, level, doc, macros, files, comments }>, options, links, bytes }`; `html(&Pack, put)`, `markdown(&Pack, put)`, `word(&Pack, out)`, `pdf(&Pack, to, browser, stop)`, which all give a `Report { too_wide, left_out }`; `in_folder(folder)`, a `put` that writes in a folder; `find_browser() -> Option<PathBuf>`; `clean_up()`; `Options { contents, page_break, paper, landscape, comments }`.
+
+- `put` gets the path and the bytes of each file, so the same export goes in a folder or a zip. An error from it stops the export.
+- `macros` has what each macro shows, next to the macro itself as `adf::read` gives it, because not every macro has an id. That of a chart or drawing is a picture with a media id of its own.
+- `bytes` gives a file by its media id, and a picture on another site by its address. It is asked when a file is written, so that the pictures of 300 pages are never in memory together. For Word it is asked twice, and a picture that is gone the second time is in `left_out`.
+- For C46: Word through `files::write_whole`, a zip with its own `put`, `clean_up()` at the start of the app, and a page without its text as a page with that as its only line.
 
 **Behaviour**
-- One HTML writer for all of ADF: layouts as columns, panels, expands open, tables with their widths and colours, code, charts and drawings as pictures, macros as the result that was handed over. Every text is escaped, and an address with another scheme than `http`, `https` or `mailto` becomes text.
-- Word: that HTML in a `.doc` with pictures inside, which is what Confluence's own export is too.
-- PDF: Edge or Chrome with `--headless --print-to-pdf` and a profile folder of its own that is deleted afterwards. It needs no network. A limit of 60 seconds plus 1 per page, after which the process and its children are stopped. Without a browser: "Install Edge or Chrome, or export HTML and print it".
-- Several pages in one file: a list of contents, headings one level deeper per level of the tree, links between the pages work. A wide table gets smaller letters, down to 6 points, and then the option landscape is named.
-- Markdown goes through `adf::to_markdown`, with pictures in a folder next to it.
-- Names of files go through `files::safe_name`, two equal titles get a number.
+- One HTML writer for all of ADF: layouts as columns, panels with a sign, expands open, tables with their widths and colours, code, charts and drawings as pictures, macros as the result that was handed over. The result of a macro in a line becomes one line, with code and cards in it. Every text is escaped, and an address with another scheme than `http`, `https` or `mailto` becomes text. A colour only counts when it is `#` with hex or a name. The file has a policy that allows no scripts and fetches nothing.
+- What isn't there has a note in the file and a line in `left_out`: a macro without a result, a file without bytes, a synced text. A picture on another site without bytes becomes a link, so opening the file asks nothing of that site.
+- HTML and Markdown have a file per page next to each other, their files in `files`, and with several pages an `index`. Word and PDF have all pages in one file.
+- Word: that HTML in a `.doc` with pictures inside, which is what Confluence's own export is too. The parts are those of a mail. Columns are a table there. Seen in Word on 2026-12-27: it takes no second class, puts a bullet before each item of a list whatever the style says, makes one of two tables with nothing between them, and starts a list from 0 at 1.
+- PDF: Edge or Chrome with `--headless --print-to-pdf` and a profile folder of its own that is deleted afterwards. It needs no network. A limit of 60 seconds plus 1 per page, after which the process and its children are stopped. Without a browser: "Install Edge or Chrome, or export HTML and print it". The folder can only be read by this person, and `clean_up` deletes one that stayed after a crash and is older than a day.
+- Several pages in one file: a list of contents, headings one level deeper per level of the tree, links between the pages work. A wide table gets smaller letters, down to 6 points, and then the page is in `too_wide`, for the advice to choose landscape. How wide a table is, is guessed from its longest words.
+- Markdown goes through `adf::to_file`, next to `to_markdown`, which gives nothing when something would get lost. Pictures are in a folder next to it. Panels are quotes, merged cells are empty cells, colours are gone. A link to a heading goes to the wrong one when the result of a macro above it has a heading with the same words, or a cell of a table has. Not tried: what GitHub makes of a heading with a line break.
+- Names of files go through `files::safe_name`, two equal titles get a number, also when only the capitals or the way an accent is written differ.
 - Seen on 2026-12-27: Edge made a PDF of two pages in 1.6 s with `--headless --no-first-run --user-data-dir --no-pdf-header-footer --print-to-pdf`. Links inside the page and letters such as é, 日 and 😀 came along. It writes an error about a pipe to its log although it worked, so go by the file and the exit code.
+
+**Help** (`export-content-to-word-pdf-html-and-xml`, `customize-exports-to-pdf`, `wide-tables-may-be-cut-off-in-pdf-export`), read on 2026-12-27 in a summary, not word by word. Built: contents, sheets, paper, landscape, and headings by their depth in the tree. Left out: a title page, headers, footers, page numbers, margins and style sheets of a space, which an administrator sets in the browser; XML and CSV, which are for moving a whole space; line numbers in code.
 
 | Test | Asserts |
 |---|---|
 | `scripts_are_text` | `<script>` in a title, a link `javascript:` and an attribute with a quote stay harmless |
-| `everything` | `everything.json` and `confluence.json` as HTML have every word |
+| `everything` | `everything.json` and `confluence.json` as HTML and Markdown have every word |
 | `links_between_pages` | a link to a page in the same pack goes to its place, one outside to the site |
-| `browser_hangs` | a program that never ends is stopped, no process and no folder stays |
+| `macros`, `anchors_in_results`, `pictures_and_files`, `picture_that_goes_away`, `comments_are_a_choice` | results, one inside itself, what is missing and is named, and one copy of each file |
+| `an_error_stops_it` | nothing is written after a full disk |
+| `tables`, `wide_tables`, `room_of_a_cell`, `tables_and_columns_in_word` | heads, merged cells, numbers, smaller letters and when landscape helps |
+| `markdown_reads_back`, `list_of_pages_in_markdown`, `heading_with_the_words_of_the_title` | text that looks like html or Markdown stays text, and links go to the right heading |
+| `browser_hangs`, `no_browser`, `old_folders_go` | a program that never ends is stopped, also by the person; no process and no folder stays |
 | `strange_titles` | `CON`, `a/b`, 300 letters and an emoji give files on Windows |
-| `on_windows` | Edge makes a PDF with two pages, letters outside ASCII and a picture |
+| `on_windows` | Edge makes a PDF with two pages, letters outside ASCII and a picture. Also runs with Chrome elsewhere |
 
 ### Task 10: Read Word, HTML and Markdown (C11)
 

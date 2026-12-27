@@ -811,7 +811,7 @@ fn from_data(data: &str) -> Option<Arc<Vec<u8>>> {
 }
 
 /// The usual extension of a picture that Confluence can show, from what is in it.
-fn picture_kind(bytes: &[u8]) -> Option<&'static str> {
+pub(super) fn picture_kind(bytes: &[u8]) -> Option<&'static str> {
     use imagesize::ImageType;
     Some(match imagesize::image_type(bytes) {
         Ok(ImageType::Bmp) => "bmp",
