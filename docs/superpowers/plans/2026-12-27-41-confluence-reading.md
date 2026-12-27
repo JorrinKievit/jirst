@@ -29,7 +29,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - Right opens or goes in, Left closes or goes to the parent, letters jump to a title, Home and End.
 - The orders "My visits", "Last updated" and "Title, A to Z" are flat lists. Numbers and signs come first in the last one. The choice is remembered per space.
 - "Search by title" filters while you type, with the words joined by OR as in Confluence, and with the parents of each hit in grey. The syntax of the search box works here too (`words` of C08).
-- After half a second on a row: title, who changed it and when, owner. **With C28:** "Edit". **With C34:** "Star". A setting turns it off.
+- After half a second on a row: title, who changed it and when, owner, and "Edit". **With C34:** "Star". A setting turns it off.
 - Archived content is behind "Archived" at the bottom. What is in the trash isn't in the tree: it has the screen `Trash`.
 - The menu of a row has what a later block adds through `row_actions`, a list with one line per feature. This block has "Open", "Open in side panel", "Open behind side panel", "Copy link" and "Open in browser". Alt and Ctrl with a click or Enter do the same as on a link.
 
@@ -51,9 +51,9 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | "Search by title", words joined by OR, and the syntax of the search | Built |
 | The views Tree, My visits, Last updated and Title, remembered | Built, per space |
 | The card with when it was updated and the owner, and turning it off | Built, with who updated it. "Share" and "watch" aren't on the card in Confluence either |
-| Edit and star from the card | C28 and C34 |
+| Edit and star from the card | "Edit" is built. The star comes with C34 |
 | "More actions" on a row: copy link | Built, with "Open" and "Open in browser" |
-| Edit, rename, star, add to shortcuts, copy, move, archive and delete there | C28, C35, C34 and C21 |
+| Edit, rename, star, add to shortcuts, copy, move, archive and delete there | "Edit" is built. The others come with C35, C34 and C21 |
 | Dragging, only in the order Tree | C35 |
 
 | Test | Asserts |
@@ -87,7 +87,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - The side panel shows pages, work items and databases, one at a time, keeps its width, and can become the main screen.
 - States: gone or not allowed, in the trash, archived (with the bar of Confluence), draft, offline with the time of the copy, a restricted parent.
 - Folder, whiteboard, slides and smart link each have a page: title, who, when, what is below it, and the button to open them. A smart link shows its address.
-- **With C31:** comments. **With C25:** details. **With C28:** editing. **With C23, C54 and C55:** pictures and files, the card on a name, smart links and embeds. Whoever lands last joins them.
+- **With C31:** comments. **With C25:** details. **With C23, C54 and C55:** pictures and files, the card on a name, smart links and embeds. Whoever lands last joins them.
 
 **Decided**
 - "Behind" is a queue: what someone opened first comes first when the side panel closes. A page that a work item takes the place of comes back too. "Next (2)" says how many wait: in the side panel, in the panel of a work item, and on the page itself when nothing is at the side. "Open as main screen" shows the next one.
@@ -112,7 +112,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | Live docs | Built for reading. The byline says "Live doc" |
 | Links to a heading, comment or anchor, and copying the link of a heading | Built. Names of anchors are case sensitive |
 | The side panel: one at a time, width remembered, closes with Escape, as main screen | Built for content and work items. Projects, teams and goals open in the browser |
-| Commenting and editing in the side panel | C31 and C28, which join the same `PageView` |
+| Commenting and editing in the side panel | Editing is built. Comments come with C31, which joins the same `PageView` |
 | Read time, views, classification | C25 |
 | Likes | C31. Other reactions are for the browser (F290) |
 | Star, watch, copy, move, history, presenting | C34, C35, C33 and C47 |

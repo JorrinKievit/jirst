@@ -49,12 +49,16 @@ use url::Url;
 
 #[allow(unused_imports, reason = "for the editor")]
 pub use self::words::{AROUND, Look, marks, raised_or_lowered, special};
+pub(crate) use self::{
+    layouts::{BETWEEN, COLUMNS_FROM, Widths, shares},
+    reader::EdgeFn,
+};
 pub use self::{
     macros::{Macros, Seat, Shown, name as macro_name},
     reader::Reader,
 };
 use self::{
-    reader::{EdgeFn, Goal, Page},
+    reader::{Goal, Page},
     words::{Extra, Line, Words},
 };
 pub use self::{

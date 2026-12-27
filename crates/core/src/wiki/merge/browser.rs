@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::{
     Both, Merge, Place,
     marks::{Key, comments, deadline, units, with_comments},
-    tree::{Node, hashes, invert, norm, pair},
+    tree::{Node, hashes, invert, norm, pair, pair_by_place},
 };
 use crate::wiki::Text;
 
@@ -47,8 +47,18 @@ pub(in crate::wiki) fn take_along(
     let [base, own, theirs] =
         [(published, 0), (mine, 1), (browser, 2)].map(|(it, n)| blocks(&it.doc, &norms[n]));
     let to_own = pair(&base, &own, false);
-    let to_theirs = pair(&base, &theirs, false);
+    let mut to_theirs = pair(&base, &theirs, false);
     let from_own = invert(&to_own, own.len());
+    let mut mine_new: Vec<u64> = {
+        let hashes = hashes(&own);
+        let new = (0..own.len()).filter(|it| from_own[*it].is_none());
+        new.map(|it| hashes[it]).collect()
+    };
+    let theirs_hashes = hashes(&theirs);
+    // Written anew it is no removal with something new beside it.
+    let is_new = |it: usize| !old.contains(&it) && !mine_new.contains(&theirs_hashes[it]);
+    let asks = |was: usize| to_own[was].is_some();
+    pair_by_place(&base, &theirs, &mut to_theirs, asks, is_new);
     let from_theirs = invert(&to_theirs, theirs.len());
 
     // Which comments there are follows what is published.
@@ -85,12 +95,6 @@ pub(in crate::wiki) fn take_along(
         });
     }
     // The rest goes behind the block that it follows in the browser.
-    let mut mine_new: Vec<u64> = {
-        let hashes = hashes(&own);
-        let new = (0..own.len()).filter(|it| from_own[*it].is_none());
-        new.map(|it| hashes[it]).collect()
-    };
-    let theirs_hashes = hashes(&theirs);
     let mut last: Option<usize> = None;
     for (at, from) in from_theirs.iter().enumerate() {
         let new = match from {

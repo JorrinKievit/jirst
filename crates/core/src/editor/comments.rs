@@ -82,7 +82,7 @@ impl Editor {
     }
 }
 
-fn is_on(nodes: &[Node], id: &str) -> bool {
+pub(super) fn is_on(nodes: &[Node], id: &str) -> bool {
     let on_line = |line: &Line| {
         let mut ids = line.spans.iter().flat_map(|span| &span.marks.comments);
         let mut media = line.atoms.iter().filter_map(|atom| match &atom.inline {

@@ -119,6 +119,7 @@ icon_assets!(
         X,
         Zap,
         ZoomOut,
+        Upload,
     ]
 );
 

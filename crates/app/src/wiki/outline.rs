@@ -1,7 +1,8 @@
 //! "On this page": the headings, beside the text or behind a button.
 
 use gpui_kit::{
-    AnyElement, Context, FocusHandle, KeyDownEvent, Role, ScrollHandle, SharedString, Window,
+    AnyElement, Context, FocusHandle, KeyDownEvent, Pixels, Role, ScrollHandle, SharedString,
+    Window,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
     component::{
@@ -19,6 +20,9 @@ use jirst_core::adf::Anchor;
 
 use super::page::PageView;
 use crate::{shortcuts, theme::ActiveRoles, ui::section};
+
+/// Of the column beside the text.
+pub const WIDTH: Pixels = px(220.);
 
 /// The list, which is one stop for Tab.
 pub struct Outline {
@@ -185,7 +189,7 @@ pub fn column(
         .track_scroll(&page.outline.scroll)
         .children(lines);
     let column = v_flex()
-        .w(px(220.))
+        .w(WIDTH)
         .flex_shrink_0()
         .h_full()
         .pt_4()

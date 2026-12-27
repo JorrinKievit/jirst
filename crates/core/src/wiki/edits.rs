@@ -566,7 +566,8 @@ impl Store {
 
     /// Takes an edit back. The text of a publish goes into the draft, and so does one that waits
     /// for a restriction that is taken back. A page that isn't made yet is only a draft again. A
-    /// picture whose file doesn't go becomes the name of that file.
+    /// picture whose file doesn't go becomes the name of that file. A later publish still goes out,
+    /// see [`Store::back_to_draft`].
     pub fn drop_edit(&mut self, id: i64) -> Result<Result<(), NotNow>, StoreError> {
         let change = self.change()?;
         let Some(edit) = rows::edit(&change, id)? else {
@@ -577,6 +578,23 @@ impl Store {
             change.commit()?;
         }
         Ok(done)
+    }
+
+    /// Takes a publish back with the later ones of the page: these have its text too, so they would
+    /// still publish it.
+    pub fn back_to_draft(&mut self, id: i64) -> Result<Result<(), NotNow>, StoreError> {
+        let change = self.change()?;
+        let Some(edit) = rows::edit(&change, id)? else {
+            return Ok(Ok(()));
+        };
+        let all = rows::edits_of(&change, edit.content)?.into_iter().rev();
+        for edit in all.filter(|it| it.step == PUBLISH && it.id >= id) {
+            if let Err(why) = drop(&change, &edit)? {
+                return Ok(Err(why));
+            }
+        }
+        change.commit()?;
+        Ok(Ok(()))
     }
 }
 

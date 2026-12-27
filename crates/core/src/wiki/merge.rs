@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 pub(super) use self::browser::{is_still, old_blocks, take_along};
 use self::{
     marks::{comments, deadline, has_once, with_comments, words_of},
-    tree::{Node, Shape, at_place, copy_field, hashes, in_order, invert, leaves, norm, pair},
+    tree::{
+        Node, Shape, at_place, copy_field, hashes, in_order, invert, leaves, norm, pair,
+        pair_by_place,
+    },
 };
 use super::Text;
 use crate::adf::{content, kind};
@@ -426,6 +429,25 @@ impl Work {
             (pair(base, mine, by_place), pair(base, theirs, by_place));
         part_added(&mut to_theirs, blocks, theirs, (mine, &to_mine));
         part_added(&mut to_mine, blocks, mine, (theirs, &to_theirs));
+        // What one changed and the other wrote anew is a question with both texts.
+        let changed = |to: &[Option<usize>], nodes: &[Node]| -> HashSet<usize> {
+            let all = to.iter().enumerate();
+            let all = all.filter(|(at, to)| to.is_some_and(|it| nodes[it] != base[*at]));
+            all.map(|(at, _)| at).collect()
+        };
+        let new = |to: &[Option<usize>], nodes: &[Node]| -> HashSet<u64> {
+            let all = hashes(nodes).into_iter().zip(invert(to, nodes.len()));
+            all.filter(|it| it.1.is_none()).map(|it| it.0).collect()
+        };
+        let by = [changed(&to_mine, mine), changed(&to_theirs, theirs)];
+        let added = [new(&to_mine, mine), new(&to_theirs, theirs)];
+        let mut guessed = HashSet::new();
+        for (to, nodes, other) in [(&mut to_theirs, theirs, 0), (&mut to_mine, mine, 1)] {
+            let hashes = hashes(nodes);
+            let is_new = |it: usize| !added[other].contains(&hashes[it]);
+            let asks = |at: usize| by[other].contains(&at);
+            guessed.extend(pair_by_place(base, nodes, to, asks, is_new));
+        }
         let (from_mine, from_theirs) = (
             invert(&to_mine, mine.len()),
             invert(&to_theirs, theirs.len()),
@@ -438,6 +460,8 @@ impl Work {
                 to_theirs[at].map(|it| theirs[it]),
             );
             outcomes.push(match (mine, theirs) {
+                // What is in them has nothing to do with each other.
+                (mine, theirs) if guessed.contains(&at) => Some(self.asks(*base, mine, theirs)),
                 (Some(mine), Some(theirs)) => Some(self.node(*base, mine, theirs)),
                 (None, None) => None,
                 (Some(it), None) | (None, Some(it)) if it == *base => None,

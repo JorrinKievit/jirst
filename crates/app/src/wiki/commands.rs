@@ -5,10 +5,14 @@ use gpui_kit::App;
 use crate::{
     palette::Command,
     shell::Shell,
-    wiki::{page, side, tree_view},
+    wiki::{edit, page, side, tree_view},
 };
 
 /// Asked when the palette opens and when something changed, and only with a Confluence. A feature
 /// adds a line, and gives nothing for what can't be done now.
-pub const COMMANDS: &[fn(&Shell, &App) -> Vec<Command>] =
-    &[side::commands, page::commands, tree_view::commands];
+pub const COMMANDS: &[fn(&Shell, &App) -> Vec<Command>] = &[
+    side::commands,
+    edit::commands,
+    page::commands,
+    tree_view::commands,
+];

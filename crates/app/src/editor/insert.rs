@@ -308,6 +308,38 @@ struct Used(VecDeque<&'static Emoji>);
 
 impl Global for Used {}
 
+/// Something that `/` finds. A feature adds a line.
+pub struct Source {
+    /// Whether it is there without a letter behind the `/`.
+    pub at_once: bool,
+    pub choices: fn(&RichText, &App) -> Vec<Choice>,
+}
+
+pub const SOURCES: &[Source] = &[
+    Source {
+        at_once: true,
+        choices: |text, _| {
+            let all = INSERTS.iter().filter(|it| text.can_add(it));
+            all.map(Choice::Insert).collect()
+        },
+    },
+    Source {
+        at_once: true,
+        choices: |text, _| match text.around().iter().any(|node| is_table(node)) {
+            true => IN_A_TABLE.iter().map(Choice::Insert).collect(),
+            false => Vec::new(),
+        },
+    },
+    Source {
+        at_once: false,
+        choices: |_, cx| {
+            let own = templates::own(cx).unwrap_or_default();
+            let all = own.iter().chain(templates::from_jirst()).cloned();
+            all.map(Choice::Template).collect()
+        },
+    },
+];
+
 type Find = dyn Fn(&str) -> Result<Vec<Person>, ApiError> + Send + Sync;
 
 /// Who can be mentioned.
@@ -362,7 +394,7 @@ pub fn only_known(error: &ApiError) -> &'static str {
 }
 
 /// What fits what was typed. Names that start with it come first.
-fn inserts(typed: &str, in_table: bool, can: impl Fn(&Insert) -> bool, cx: &App) -> Vec<Choice> {
+fn inserts(typed: &str, text: &RichText, cx: &App) -> Vec<Choice> {
     let typed = typed.trim().to_lowercase();
     let rank = |name: &str, words: &str| {
         let name = name.to_lowercase();
@@ -375,19 +407,18 @@ fn inserts(typed: &str, in_table: bool, can: impl Fn(&Insert) -> bool, cx: &App)
             () => None,
         }
     };
-    let table = IN_A_TABLE.iter().filter(|_| in_table);
-    let mut found: Vec<_> = INSERTS
-        .iter()
-        .filter(|it| can(it))
-        .chain(table)
-        .filter_map(|it| Some((rank(it.name, it.words)?, Choice::Insert(it))))
+    let sources = SOURCES.iter().filter(|it| it.at_once || !typed.is_empty());
+    let all = sources.flat_map(|it| (it.choices)(text, cx));
+    let mut found: Vec<_> = all
+        .filter_map(|it| {
+            let rank = match &it {
+                Choice::Insert(it) => rank(it.name, it.words),
+                Choice::Template(it) => rank(&it.name, ""),
+                Choice::Emoji(_) | Choice::Person(_) => None,
+            };
+            Some((rank?, it))
+        })
         .collect();
-    if !typed.is_empty() {
-        let own = templates::own(cx).unwrap_or_default();
-        let all = own.iter().chain(templates::from_jirst());
-        found
-            .extend(all.filter_map(|it| Some((rank(&it.name, "")?, Choice::Template(it.clone())))));
-    }
     found.sort_by_key(|(rank, _)| *rank);
     found.into_iter().map(|(_, it)| it).collect()
 }
@@ -459,11 +490,10 @@ impl RichText {
         if self.about.plain || self.editor.composing().is_some() {
             return;
         }
-        let in_table = self.around().iter().any(|node| is_table(node));
         let slash = self.editor.typed_before('/');
         let has_slash = slash.is_some();
         let slash = slash
-            .map(|(from, typed)| (from, inserts(&typed, in_table, |it| self.can_add(it), cx)))
+            .map(|(from, typed)| (from, inserts(&typed, self, cx)))
             // A path before it isn't a reason to have no emoji.
             .filter(|(_, choices)| !choices.is_empty());
         let mut note = None;

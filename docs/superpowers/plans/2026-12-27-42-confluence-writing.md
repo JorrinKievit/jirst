@@ -138,7 +138,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 
 ### Task 3: Editing a page (C28)
 
-**Files:** Create `crates/app/src/wiki/{edit,edit_bar}.rs`. Modify `crates/app/src/editor.rs`, `crates/app/src/editor/{insert,look}.rs`.
+**Files:** Create `crates/core/src/wiki/editing.rs`, `crates/core/src/editor/take.rs`, `crates/app/src/wiki/{edit,edit_bar,ask}.rs` and `crates/app/src/editor/place.rs`. Modify `crates/app/src/editor.rs`, `crates/app/src/editor/{blocks,insert,look,toolbar}.rs`, `crates/app/src/wiki/{page,copy}.rs`.
 
 **Public:** `EditPage`, `edit::BAR`, `editor::TOOLBAR` and `insert::SOURCES`, lists with one line per feature. The toolbar of descriptions is there at first; task 15 completes it.
 
@@ -155,7 +155,27 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - A page above 2 MB, one that Confluence doesn't give as ADF, or one that this person may only read doesn't open for editing and says why.
 - Deleting words with a comment on them says "The comment of Kim loses its place", with undo.
 
-**Help** (`create-edit-and-publish-a-page`). Left out: scheduled publishing, typing together, and leaving watchers out (no API).
+**Decided while building**
+- `Writing` in the core is the open editor of one page. It gives back what came in as an offer, and the screen says when the editor has it. So letters typed in between are never counted as written on a text that they weren't written on.
+- Everything goes to the copy in the background, with a number. An older text that arrives late is skipped. Closing the window stores at once, on the main thread.
+- "Publish" closes the editor, as in Confluence. "Publish and keep editing" is in the menu beside it. Someone who typed on meanwhile stays in the editor too.
+- A page has one editor. Opening it in the side panel closes the one on the main screen, which stores first.
+- Closing goes back to the block that was in view. At the top of the page it shows the very top, because the note about the draft is there.
+- "Edit" on the card and in the menu of the tree opens the page first, and its editor when the copy has the text.
+- "Show" opens what the other person published, in the place of the editor. "Solve" and the questions about the browser show both texts for each place, with "Keep yours", "Keep theirs" and "Keep both". C33 can add what changed in words.
+- "Discard" always asks for a draft from an earlier time, because Jirst doesn't know how much work is in that.
+- A page that is deleted while someone edits it keeps its editor, with "Copy my text".
+- An open editor says what its publish needs, such as "What you published didn't arrive: …", and has the remarks about it. With several publishes in a row, the first one that needs someone shows, because it keeps the others from going.
+- What someone types while a conflict is solved goes on top of the answers. The core gives the solved text as an offer, like any other text that came in.
+- A paragraph that one changed and the other wrote anew is one question with both texts, also when something new stands beside it.
+- When the copy takes nothing, the editor says "Not stored" and tries again. Another view of the page doesn't take over the editor until it is stored, and an editor that was closed goes on trying. Until its letters are stored, nobody can open another editor of that page, and "Discard" throws them away too.
+- "Back to draft" takes the later publishes of the page back too. They have the same text, so they would still publish it.
+- Pictures and files can't be added yet: C32 and C38. Alignment and indentation of a paragraph don't show in the editor until C49 has buttons for them.
+
+**Help** (`create-edit-and-publish-a-page`)
+- Built: editing with `E`, storing by itself, "Close" keeps the draft, only you see it, unpublished changes with a mark on the page, "Update" (called "Publish", see the glossary), a comment for the version with Ctrl+Shift+Enter, "Preview", and throwing unpublished changes away, here with an undo.
+- Other blocks: making content and its place (C29, C35), the list of drafts and a title for a new one (C29), who can see it (C34), find and replace (C49), "View changes" and versions (C33), templates (C43), "Convert to live doc" (C39).
+- Left out: scheduled publishing, typing together with its avatars and invitations, and leaving watchers out (no API); making a blog post of a published page (the API ignores it); Rovo.
 
 | Test | Asserts |
 |---|---|
@@ -166,8 +186,17 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | `merge_undo_publish` | Kim's paragraph came in, I undo and publish: it is on the site |
 | `comment_undo_publish` | I change a paragraph, Kim comments on it, I publish, undo and publish: the comment has its place |
 | `publish_and_type_on` | in the same open editor, with a merge in between: nothing of Kim goes at the second publish |
-| `sixteen_ms` | a letter in 30,000 characters with 20 tables |
+| `sixteen_ms` | a letter in 30,000 characters with 20 tables. Measured in a release build: 10 ms, the slowest of 50 took 16 ms |
 | `spoken` | a layout says "column 1 of 3" |
+| `first_one_refused` | two publishes in a row, the first is refused: the page says so, and "Try again" is about that one |
+| `publish_fails_while_editing` | the open editor says it, and "Back to draft" keeps the text |
+| `back_to_draft_takes_both` | nothing goes out, and the draft has all of it |
+| `another_list_is_one_question` | two unrelated lists are never merged line by line |
+| `typed_while_solving` | letters typed before the answers are stored stay |
+| `not_stored` | the copy is shut: nothing typed is lost, also when the editor closes |
+| `written_anew_is_one_question` | "Keep yours" leaves the other text out |
+| `no_title_far_below` | publishing without a title, 150 blocks down, goes to the title |
+| `lines_leave_the_title_free` | in the side panel, without moving the text |
 
 ### Task 4: New pages and drafts (C29)
 

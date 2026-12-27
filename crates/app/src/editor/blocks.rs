@@ -28,7 +28,9 @@ use super::{
     look::{self, gap, marker_top, text_style},
 };
 use crate::{
-    panel::rich_text::{self, DEEPEST, ITEM_GAP, code, indent, marker, panel, quote},
+    panel::rich_text::{
+        self, BETWEEN, COLUMNS_FROM, DEEPEST, ITEM_GAP, code, indent, marker, panel, quote, shares,
+    },
     theme::{ActiveRoles, selection},
     ui::{LONG_NAME, READING, title},
 };
@@ -42,6 +44,8 @@ pub struct Inside {
     pub cell: Option<u64>,
     /// How many lists it is in.
     pub lists: usize,
+    /// Of the block, when it is one of a page itself.
+    pub width: Option<Pixels>,
 }
 
 impl RichText {
@@ -49,6 +53,7 @@ impl RichText {
     pub fn item(
         &mut self,
         index: usize,
+        width: Option<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -59,12 +64,27 @@ impl RichText {
             .checked_sub(1)
             .and_then(|above| self.listed.get(above));
         let gap = gap(above, &node);
-        let block = self.block(&node, Inside::default(), window, cx);
+        let inside = Inside {
+            width,
+            ..Inside::default()
+        };
+        let block = self.block(&node, inside, window, cx);
+        // On a page this scrolls along.
+        let hint = (self.about.page && self.is_blank()).then(|| {
+            text_style(&TextKind::Paragraph, div(), cx)
+                .when(self.about.plain, title)
+                .absolute()
+                .top_0()
+                .text_color(cx.roles().text_muted)
+                .child(self.about.hint.clone())
+        });
         div()
             .id(("block", node.key()))
+            .relative()
             .w_full()
             .pt(gap)
             .child(block)
+            .children(hint)
             .into_any_element()
     }
 
@@ -75,6 +95,10 @@ impl RichText {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let inside = Inside {
+            width: None,
+            ..inside
+        };
         let mut all = v_flex().w_full().min_w_0();
         let mut above = None;
         for node in nodes {
@@ -232,8 +256,14 @@ impl RichText {
                     .test_support()
                     .into_any_element()
             }
-            // Columns are below each other, as in the panel.
             Holder::Layout => {
+                // Without room they are below each other, as in the reading view.
+                let beside = inside
+                    .width
+                    .filter(|it| *it >= COLUMNS_FROM && nodes.len() > 1);
+                if let Some(width) = beside {
+                    return self.columns(node, width, inside, window, cx);
+                }
                 let columns = nodes.iter().enumerate().map(|(at, column)| {
                     let name = format!("Column {} of {}", at + 1, nodes.len());
                     let above = at.checked_sub(1).and_then(|above| nodes.get(above));
@@ -264,6 +294,61 @@ impl RichText {
             | Holder::Cell { .. }
             | Holder::Column { .. } => self.blocks(nodes, inside, window, cx).into_any_element(),
         }
+    }
+
+    /// Columns next to each other. Each is a place of its own for the mouse and the arrows.
+    fn columns(
+        &mut self,
+        node: &HolderNode,
+        width: Pixels,
+        inside: Inside,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let count = node.children.len();
+        let room = width - BETWEEN * (count - 1) as f32;
+        let wide = node.children.iter().map(|column| match column {
+            Node::Holder(it) => match it.kind {
+                Holder::Column { width } => width,
+                _ => 0.,
+            },
+            _ => 0.,
+        });
+        let shares = shares(wide);
+        let columns = node.children.iter().zip(shares).enumerate();
+        let columns = columns.map(|(at, (column, share))| {
+            let key = column.key();
+            let inside = Inside {
+                cell: Some(key),
+                ..inside
+            };
+            let blocks = self.blocks(column.children(), inside, window, cx);
+            let places = self.places.clone();
+            let place = canvas(
+                move |bounds, _, _| _ = places.borrow_mut().cells.insert(key, bounds),
+                |_, (), _, _| (),
+            );
+            div()
+                .id(("column", key))
+                .role(Role::Group)
+                .aria_label(format!("Column {} of {count}", at + 1))
+                .relative()
+                .flex_none()
+                .w(room * share)
+                .child(place.absolute().inset_0())
+                .child(blocks)
+                .test_support()
+        });
+        let columns: Vec<_> = columns.collect();
+        div()
+            .id(("columns", node.key))
+            .role(Role::Group)
+            .aria_label("Columns")
+            .flex()
+            .gap(BETWEEN)
+            .children(columns)
+            .test_support()
+            .into_any_element()
     }
 
     fn list(
@@ -413,7 +498,10 @@ impl RichText {
         let (icon, name) = whole_name(node);
         // ponytail: read again for every frame, here and for the gaps around it. Keep it per block
         // if a text full of them is slow.
-        let shown = look::whole(node);
+        let shown = match self.about.page {
+            true => Some(look::whole_on_page(node)),
+            false => look::whole(node),
+        };
         let is_named = shown.is_none();
         let content = match shown {
             Some(blocks) => {

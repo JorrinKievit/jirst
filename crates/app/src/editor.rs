@@ -4,14 +4,15 @@
 mod blocks;
 pub(crate) mod clipboard;
 mod element;
-mod insert;
+pub mod insert;
 mod look;
+pub mod place;
 pub mod popup;
 mod table;
 pub mod templates;
 #[cfg(test)]
 mod tests;
-mod toolbar;
+pub mod toolbar;
 
 use std::{
     cell::{Cell, RefCell},
@@ -39,8 +40,8 @@ use gpui_kit::{
 use jirst_core::{
     adf,
     editor::{
-        Act, By, Editor, Holder, Mark, NewBlock, Node, Selection, Spot, TableAct, TextKind,
-        TextNode, with_new_pictures, without_sources,
+        Act, By, Editor, Holder, Mark, NewBlock, Node, Selection, Snapshot, Spot, TableAct,
+        TextKind, TextNode, with_new_pictures, without_sources,
     },
 };
 use serde_json::Value;
@@ -49,11 +50,12 @@ pub use self::insert::Mentionable;
 use self::{
     element::{Geometry, Marked, Places},
     insert::{Asked, Suggest},
+    place::Bring,
     popup::{LinkTo, Popup},
 };
 use crate::{
     new_files::{self, Added},
-    panel::rich_text::Around,
+    panel::rich_text::{Around, EdgeFn},
     theme::{ActiveRoles, focus_ring},
     ui::READING,
 };
@@ -70,6 +72,8 @@ const SIDE: Pixels = px(12.);
 pub const BESIDE: Pixels = px(13.);
 /// How much lower the text is than without an editor around it.
 pub const ABOVE: Pixels = px(46.);
+/// Room below the last line of a page, so that nobody types at the edge of the window.
+const BELOW: Pixels = px(160.);
 /// Drawn above and below what can be seen, so scrolling has something to show at once.
 const AROUND: Pixels = px(300.);
 
@@ -256,6 +260,8 @@ pub struct About {
     pub item: Option<String>,
     /// As high as its text, up to half of the window. Otherwise it fills the place it gets.
     pub grows: bool,
+    /// A page of Confluence: as wide as in the reading view, without a box around it.
+    pub page: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -325,6 +331,14 @@ pub struct RichText {
     list: ListState,
     /// The blocks that the list knows about.
     listed: Vec<Node>,
+    /// Scrolls along above the text, as the first row of the list.
+    above: Option<Rc<EdgeFn>>,
+    /// The room at the top of that for what floats there.
+    free: Pixels,
+    /// How wide the text can be on a page, from the last frame.
+    room: Cell<Pixels>,
+    /// A block on its way to a place in the window.
+    bring: Option<Bring>,
     places: Places,
     /// The caret is at the end of a row that wraps, and not at the start of the next one.
     upstream: bool,
@@ -423,6 +437,10 @@ impl RichText {
             about,
             focus,
             listed,
+            above: None,
+            free: px(0.),
+            room: Cell::default(),
+            bring: None,
             places: Rc::new(RefCell::new(Geometry::default())),
             upstream: false,
             column: None,
@@ -540,6 +558,59 @@ impl RichText {
         self.follow(cx);
     }
 
+    /// The text as it is now. Another thread can write it down.
+    pub fn snapshot(&self) -> Snapshot {
+        self.editor.snapshot()
+    }
+
+    /// How many steps back there are.
+    pub fn steps(&self) -> usize {
+        self.editor.steps()
+    }
+
+    pub fn has_comment(&self, id: &str) -> bool {
+        self.editor.has_comment(id)
+    }
+
+    /// The comments that lost their words since the last time this was asked.
+    pub fn take_lost(&mut self) -> Vec<String> {
+        self.editor.take_lost().map_or(Vec::new(), |it| it.0)
+    }
+
+    /// Whether another version of the text would be in the way of what someone is doing.
+    pub fn is_busy(&self) -> bool {
+        self.editor.composing().is_some()
+            || !self.after.is_empty()
+            || self.popup.is_some()
+            || self.suggest.is_some()
+            || self.drag.is_some()
+    }
+
+    /// Goes on with another version of the text. The caret stays on its words, and what is in view
+    /// stays where it is. Nobody hears `Changed`.
+    pub fn take(&mut self, document: &Value, cx: &mut Context<Self>) {
+        let top = self.list.logical_scroll_top();
+        let first = self.row(0);
+        let block = top.item_ix.checked_sub(first);
+        let block = block.and_then(|at| self.listed.get(at)).map(Node::key);
+        match document {
+            Value::String(text) if self.about.plain => self.editor = Editor::plain(text),
+            document => self.editor.go_on_with(document),
+        }
+        self.clicked = None;
+        self.lands = None;
+        self.draw_again(cx);
+        // Nobody typed, so the caret can stay out of sight.
+        self.reveal = false;
+        let now = block.and_then(|key| self.listed.iter().position(|it| it.key() == key));
+        if let Some(now) = now {
+            self.list.scroll_to(ListOffset {
+                item_ix: now + first,
+                ..top
+            });
+        }
+    }
+
     // Changing the document.
 
     /// Everything that changes the document goes through here.
@@ -570,6 +641,13 @@ impl RichText {
 
     /// Brings everything on screen in line with the document.
     fn follow(&mut self, cx: &mut Context<Self>) {
+        if self.draw_again(cx) {
+            cx.emit(RichTextEvent::Changed);
+        }
+    }
+
+    /// The same without telling anyone. Whether something is different.
+    fn draw_again(&mut self, cx: &mut Context<Self>) -> bool {
         self.upstream = false;
         self.column = None;
         self.reveal = true;
@@ -582,9 +660,12 @@ impl RichText {
         let ends = old.iter().rev().zip(new.iter().rev());
         let after = ends.take(most).take_while(same).count();
         let (was, is) = (before..old.len() - after, before..new.len() - after);
+        cx.notify();
         if was.is_empty() && is.is_empty() {
-            return cx.notify();
+            return false;
         }
+        let rows = |blocks: Range<usize>| self.row(blocks.start)..self.row(blocks.end);
+        let (was, is) = (rows(was), rows(is));
         if was.len() == is.len() {
             self.list.remeasure_items(was);
         } else {
@@ -597,8 +678,12 @@ impl RichText {
             }
         }
         self.listed = new.to_vec();
-        cx.emit(RichTextEvent::Changed);
-        cx.notify();
+        true
+    }
+
+    /// The row of a block in the list.
+    fn row(&self, block: usize) -> usize {
+        block + usize::from(self.above.is_some())
     }
 
     pub fn run(&mut self, command: &Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -985,7 +1070,7 @@ impl RichText {
         // letter can be below what is drawn.
         if let Some(clicked) = self.clicked
             && !grew
-            && let Some(block) = self.list.bounds_for_item(clicked.index)
+            && let Some(block) = self.list.bounds_for_item(self.row(clicked.index))
         {
             self.clicked = None;
             // The list leaves out the room above its first block.
@@ -1007,7 +1092,7 @@ impl RichText {
         let Selection { anchor, head } = self.editor.selection();
         let view = self.list.viewport_bounds();
         let is_at_end = if down {
-            let last = self.list.bounds_for_item(self.listed.len() - 1);
+            let last = self.list.bounds_for_item(self.row(self.listed.len() - 1));
             last.is_some_and(|last| last.bottom() <= view.bottom())
         } else {
             let top = self.list.logical_scroll_top();
@@ -1425,7 +1510,7 @@ impl RichText {
         if self.list.viewport_bounds().size.height <= px(0.) {
             return self.about.grows;
         }
-        let top = self.list.logical_scroll_top().item_ix;
+        let (top, index) = (self.list.logical_scroll_top().item_ix, self.row(index));
         let mut above = (top..index).rev();
         // A block that was just made has no bounds yet.
         let above = above.find_map(|above| self.list.bounds_for_item(above));
@@ -1439,9 +1524,8 @@ impl RichText {
         if !self.about.grows {
             return false;
         }
-        let last = self
-            .list
-            .bounds_for_item(self.listed.len().saturating_sub(1));
+        let last = self.row(self.listed.len().saturating_sub(1));
+        let last = self.list.bounds_for_item(last);
         let above = self.list.scroll_px_offset_for_scrollbar().y;
         let height = last.map(|it| it.bottom() - self.list.viewport_bounds().top() - above);
         // The last one isn't drawn yet, so there is more than fits.
@@ -1477,7 +1561,7 @@ impl Render for RichText {
         {
             let offset_in_item = px(0.);
             self.list.scroll_to(ListOffset {
-                item_ix,
+                item_ix: self.row(item_ix),
                 offset_in_item,
             });
         }
@@ -1488,6 +1572,8 @@ impl Render for RichText {
             move |bounds, (), window, cx| {
                 this.update(cx, |this, cx| {
                     let grew = this.grow(half, cx);
+                    this.measure(bounds, window, cx);
+                    this.come_closer(window, cx);
                     this.land(grew, window, cx);
                     if let Some(since) = this.since.take() {
                         println!("typing: {:?}", since.elapsed());
@@ -1502,8 +1588,9 @@ impl Render for RichText {
         );
         let places = self.places.clone();
         let selection = self.editor.selection();
-        let (plain, grows) = (self.about.plain, self.about.grows);
-        let hint = self.is_blank().then(|| {
+        let (plain, grows, page) = (self.about.plain, self.about.grows, self.about.page);
+        // On a page the hint scrolls along with its line.
+        let hint = (self.is_blank() && !page).then(|| {
             div()
                 .absolute()
                 .map(|hint| {
@@ -1534,7 +1621,7 @@ impl Render for RichText {
         let toolbar = (!plain && !self.is_small).then(|| self.toolbar(window, cx));
         let blocks = |this: &Self, cx: &mut Context<Self>| {
             let item =
-                cx.processor(|this: &mut Self, index, window, cx| this.item(index, window, cx));
+                cx.processor(|this: &mut Self, row, window, cx| this.draw_row(row, window, cx));
             list(this.list.clone(), item)
         };
         let text = div()
@@ -1576,7 +1663,7 @@ impl Render for RichText {
             .map(|text| match () {
                 // The letters stay where the heading had them.
                 () if plain => {
-                    let line = self.item(0, window, cx);
+                    let line = self.item(0, None, window, cx);
                     text.child(div().w_full().px(px(7.)).py(px(3.)).child(line))
                 }
                 () if grows => {
@@ -1588,6 +1675,10 @@ impl Render for RichText {
                     };
                     text.child(blocks.py(room / 2.))
                 }
+                () if page => text
+                    .flex_1()
+                    .min_h_0()
+                    .child(blocks(self, cx).size_full().pb(BELOW)),
                 () => text
                     .flex_1()
                     .min_h_0()
@@ -1601,15 +1692,21 @@ impl Render for RichText {
             .relative()
             .w_full()
             .when(!plain && !grows, |editor| editor.h_full().min_h_0())
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(roles.line_input)
-            .bg(roles.raised)
+            .when(!page, |editor| {
+                editor
+                    .rounded(cx.theme().radius)
+                    .border_1()
+                    .border_color(roles.line_input)
+                    .bg(roles.raised)
+            })
             .text_color(roles.text)
             .children(toolbar)
             .child(text)
             .children(popup)
-            .when(focused, |editor| editor.child(focus_ring(roles.focus, cx)))
+            // The caret is enough on a page, which nothing stands next to.
+            .when(focused && !page, |editor| {
+                editor.child(focus_ring(roles.focus, cx))
+            })
             .when(new_files::is_over(&cx.weak_entity(), cx), |editor| {
                 let hint = new_files::drop_hint("drop-in-text", "Drop to put it in the text", cx);
                 editor.child(focus_ring(roles.accent_text, cx)).child(hint)

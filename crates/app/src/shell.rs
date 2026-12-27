@@ -798,6 +798,7 @@ impl Shell {
             plan.update(cx, |plan, cx| plan.save_typed(cx));
         }
         self.save_create(cx);
+        self.save_open_pages(cx);
         self.board_area
             .update(cx, |board_area, cx| board_area.save_queries(cx));
     }

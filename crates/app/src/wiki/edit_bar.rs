@@ -1,0 +1,603 @@
+//! What is around an open editor: the buttons in the row above it, and the lines that say what
+//! happened. And what a page says about a draft and about a publish that isn't done.
+
+use chrono::{DateTime, Local, Utc};
+use gpui_kit::{
+    AnyElement, App, Context, Role, SharedString, Window,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{
+        ActiveTheme, ElementExt, Icon, Sizable,
+        button::{Button, ButtonVariants},
+        h_flex,
+        kbd::Kbd,
+        live_region::LiveRegion,
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        tooltip::Tooltip,
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use jirst_core::wiki::{
+    Life,
+    edits::{Remark, WikiEdit, WikiState},
+};
+
+use super::{
+    ask,
+    edit::{self, EditPage, How, Shows},
+    page::{PageView, has_text},
+};
+use crate::{
+    panel::{time_text, when},
+    shortcuts,
+    theme::{ActiveRoles, lifted_shadow},
+    ui::title,
+};
+
+// In the row above the editor.
+
+/// Whether there is something that readers don't see yet.
+pub fn state(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    let (words, more) = match (it.has_trouble, it.has_draft) {
+        (true, _) => (
+            "Not stored",
+            "Jirst can't write in its copy now. It tries again by itself.",
+        ),
+        (_, true) => (
+            "Unpublished changes",
+            "They are stored on this computer until you publish.",
+        ),
+        _ if it.is_going => (
+            "Publishing",
+            "Confluence doesn't have it yet. Jirst sends it as soon as it can.",
+        ),
+        _ => return None,
+    };
+    let row = h_flex()
+        .id("draft-state")
+        .role(Role::Status)
+        .aria_label(format!("{words}. {more}"))
+        .test_support()
+        .min_w_0()
+        .px_1()
+        .gap_1()
+        .text_xs()
+        .text_color(cx.roles().text_muted)
+        .when(it.has_trouble, |row| {
+            let icon = Icon::new(IconName::TriangleAlert).size_3p5();
+            row.child(icon.text_color(cx.roles().warning))
+        })
+        .child(match (it.is_tight, words) {
+            (true, "Unpublished changes") => "Draft",
+            _ => words,
+        })
+        .tooltip(move |window, cx| Tooltip::new(more).build(window, cx));
+    Some(row.into_any_element())
+}
+
+pub fn preview(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    let is_editor = matches!(it.shows, Shows::Editor);
+    let button = Button::new("preview").ghost().small();
+    let button = match is_editor {
+        true => button
+            .icon(IconName::Eye)
+            .accessibility_label("Preview")
+            .tooltip("See the page as readers will see it")
+            .on_click(cx.listener(|this, _, window, cx| this.show_preview(window, cx))),
+        false => button
+            .icon(IconName::Pencil)
+            .label("Go on editing")
+            .on_click(cx.listener(|this, _, window, cx| this.show_editor(window, cx))),
+    };
+    Some(button.into_any_element())
+}
+
+pub fn more(_: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    type Act = fn(&mut EditPage, &mut Window, &mut Context<EditPage>);
+    let view = cx.weak_entity();
+    let item = move |name: &'static str, icon: IconName, act: Act| {
+        let view = view.clone();
+        let item = PopupMenuItem::new(name).icon(Icon::new(icon));
+        item.on_click(move |_, window, cx| {
+            // After the menu gave the keyboard back.
+            let view = view.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = view.update(cx, |this, cx| act(this, window, cx));
+            });
+        })
+    };
+    let button = Button::new("more-publishing")
+        .ghost()
+        .small()
+        .icon(IconName::Ellipsis)
+        .tooltip("More ways to publish, and discard")
+        .accessibility_label("More ways to publish, and discard")
+        .dropdown_menu(move |menu: PopupMenu, _, _| {
+            menu.item(
+                item(
+                    "Publish with a comment",
+                    IconName::Upload,
+                    EditPage::ask_comment,
+                )
+                .action(Box::new(edit::PublishWithComment)),
+            )
+            .item(item(
+                "Publish and keep editing",
+                IconName::Upload,
+                |this, window, cx| {
+                    let how = How {
+                        stays: true,
+                        ..How::default()
+                    };
+                    this.publish(how, window, cx);
+                },
+            ))
+            .separator()
+            .item(item(
+                "Discard changes",
+                IconName::Trash,
+                EditPage::ask_discard,
+            ))
+        });
+    Some(button.into_any_element())
+}
+
+pub fn close(_: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    let button = Button::new("close-editor")
+        .ghost()
+        .small()
+        .label("Close")
+        .tooltip("Stop editing. Your draft stays")
+        .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
+    Some(button.into_any_element())
+}
+
+pub fn publish(_: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    let button = Button::new("publish")
+        .primary()
+        .small()
+        .label("Publish")
+        .on_click(cx.listener(|this, _, window, cx| this.publish(How::default(), window, cx)));
+    // The button itself looks for its key around the tooltip, where there is no editor.
+    let around = div()
+        .id("publish-key")
+        .child(button)
+        .tooltip(move |window, cx| {
+            let keys = shortcuts::keys_of(&edit::Publish, true);
+            let keys = keys.map(|it| Kbd::label(shortcuts::spoken(it)));
+            Tooltip::new("Publish").key_binding(keys).build(window, cx)
+        });
+    Some(around.into_any_element())
+}
+
+// Over the text, so nothing moves when one comes. The text keeps room for them at its top.
+
+/// One line: what it says, and its buttons.
+struct Line {
+    id: &'static str,
+    text: SharedString,
+    is_warning: bool,
+    buttons: Vec<Button>,
+}
+
+fn button(
+    id: &'static str,
+    label: &'static str,
+    act: fn(&mut EditPage, &mut Window, &mut Context<EditPage>),
+    cx: &Context<EditPage>,
+) -> Button {
+    let button = Button::new(id).small().label(label);
+    button.on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
+}
+
+fn dismiss(id: &'static str, act: fn(&mut EditPage), cx: &Context<EditPage>) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(IconName::X)
+        .tooltip("Close this line")
+        .accessibility_label("Close this line")
+        .on_click(cx.listener(move |this, _, window, cx| {
+            act(this);
+            // The button that had it is gone.
+            this.focus(cx).focus(window, cx);
+            cx.notify();
+        }))
+}
+
+fn all_lines(it: &EditPage, cx: &Context<EditPage>) -> Vec<Line> {
+    let mut all = Vec::new();
+    match &it.shows {
+        Shows::Preview(_) => return Vec::new(),
+        Shows::Published(_) => {
+            let text = match &it.news {
+                Some(news) => format!("This is what {} published", news.who),
+                None => "This is the published page".into(),
+            };
+            return vec![Line {
+                id: "shows-published",
+                text: text.into(),
+                is_warning: false,
+                buttons: vec![button(
+                    "back-to-mine",
+                    "Go on editing",
+                    EditPage::show_editor,
+                    cx,
+                )],
+            }];
+        }
+        Shows::Editor => {}
+    }
+    if it.is_gone {
+        all.push(Line {
+            id: "page-gone",
+            text: "This page was deleted, or you can't see it any more".into(),
+            is_warning: true,
+            buttons: vec![button(
+                "copy-my-text",
+                "Copy my text",
+                |it, _, cx| it.copy_text(cx),
+                cx,
+            )],
+        });
+    }
+    let page = it.page.upgrade();
+    let page = page.as_ref().map(|it| it.read(cx));
+    if let Some(publish) = page.and_then(|it| it.publish.as_ref()) {
+        all.extend(about_publish(publish, it.is_conflict, cx));
+    }
+    if let Some(text) = page.and_then(|it| remark_text(&it.remarks)) {
+        let ok = button(
+            "read-remarks",
+            "OK",
+            |it, window, cx| {
+                it.in_page(
+                    |page, window, cx| page.clear_remarks(window, cx),
+                    window,
+                    cx,
+                );
+            },
+            cx,
+        );
+        all.push(Line {
+            id: "remarks",
+            text,
+            is_warning: false,
+            buttons: vec![ok],
+        });
+    }
+    let news = it.news.as_ref();
+    if it.is_conflict {
+        let about = page.and_then(|it| it.about.as_ref());
+        let is_me = about
+            .zip(page)
+            .is_some_and(|(it, page)| it.content.changed_by.as_ref() == Some(&page.me));
+        let who = news.map(|it| it.who.clone());
+        let who = who.or_else(|| about?.changed_by.clone());
+        let what = match (is_me, who) {
+            (true, _) => "You changed the same place somewhere else".into(),
+            (_, Some(who)) => format!("{who} changed the same place as you"),
+            (_, None) => "Someone changed the same place as you".into(),
+        };
+        let text = format!("{what}. Your text stays until you solve it.");
+        all.push(Line {
+            id: "conflict",
+            text: text.into(),
+            is_warning: true,
+            buttons: vec![
+                button("show-news", "Show", EditPage::show_news, cx),
+                button("solve", "Solve", EditPage::solve, cx),
+            ],
+        });
+    } else if let Some(news) = news {
+        let ago = when(news.at, Utc::now());
+        let merged = match it.came_in {
+            true => ". It is in your text now, and undo starts again.",
+            false => "",
+        };
+        all.push(Line {
+            id: "news",
+            text: format!("{} published this {ago}{merged}", news.who).into(),
+            is_warning: false,
+            buttons: vec![
+                button("show-news", "Show", EditPage::show_news, cx),
+                dismiss("close-news", |it| (it.news, it.came_in) = (None, false), cx),
+            ],
+        });
+    } else if it.came_in {
+        all.push(Line {
+            id: "came-in",
+            text: "Something from Confluence is in your text now. Undo starts again.".into(),
+            is_warning: false,
+            buttons: vec![dismiss("close-news", |it| it.came_in = false, cx)],
+        });
+    }
+    if let Some(lost) = &it.lost {
+        let undo = it.can_undo_lost();
+        let undo = undo.then(|| button("undo-lost", "Undo", EditPage::undo_lost, cx));
+        let close = dismiss("close-lost", |it| it.lost = None, cx);
+        all.push(Line {
+            id: "comment-lost",
+            text: lost.text.clone(),
+            is_warning: true,
+            buttons: undo.into_iter().chain([close]).collect(),
+        });
+    }
+    all
+}
+
+/// What someone has to do about what they published, for as long as they go on editing.
+fn about_publish(edit: &WikiEdit, is_conflict: bool, cx: &Context<EditPage>) -> Option<Line> {
+    let (text, label) = match &edit.state {
+        WikiState::Waiting | WikiState::Sending => return None,
+        // The line of the editor says it.
+        WikiState::Conflict if is_conflict => return None,
+        WikiState::Conflict => (
+            "Someone changed the same place as what you published".into(),
+            "Solve",
+        ),
+        WikiState::Asks => (
+            "What you published waits for an answer about changes in the browser".into(),
+            "Answer",
+        ),
+        WikiState::Unsure => (
+            "Confluence didn't say whether it got what you published".into(),
+            "See what to do",
+        ),
+        WikiState::Refused(why) => (
+            format!("What you published didn't arrive: {why}"),
+            "See what to do",
+        ),
+    };
+    let ask = button(
+        "publish-needs",
+        label,
+        |it, window, cx| {
+            it.in_page(
+                |page, window, cx| page.ask_about_publish(window, cx),
+                window,
+                cx,
+            );
+        },
+        cx,
+    );
+    Some(Line {
+        id: "publish-line",
+        text: text.into(),
+        is_warning: true,
+        buttons: vec![ask],
+    })
+}
+
+/// Below the title, because that is what it's about.
+pub fn title_problem(problem: &'static str, cx: &App) -> AnyElement {
+    let icon = Icon::new(IconName::CircleX).size_4().flex_shrink_0();
+    h_flex()
+        .id("title-problem")
+        .role(Role::Group)
+        .aria_label(problem)
+        .test_support()
+        .pt_1()
+        .gap_2()
+        .text_sm()
+        .text_color(cx.roles().danger)
+        .child(icon)
+        .child(LiveRegion::new("title-problem-says", problem))
+        .into_any_element()
+}
+
+pub fn lines(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    let all = all_lines(it, cx);
+    let text = it.text.downgrade();
+    let free = it.text.read(cx).free();
+    if all.is_empty() {
+        if free > px(0.) {
+            cx.defer(move |cx| _ = text.update(cx, |it, cx| it.keep_free(px(0.), cx)));
+        }
+        return None;
+    }
+    let roles = cx.roles();
+    let lines = all.into_iter().map(|line| {
+        let words = LiveRegion::new((line.id, 0_usize), line.text.clone());
+        let icon = Icon::new(IconName::TriangleAlert).size_4().flex_shrink_0();
+        h_flex()
+            .id(line.id)
+            .role(Role::Group)
+            .aria_label(line.text)
+            .test_support()
+            .max_w_full()
+            .occlude()
+            .pl_3()
+            .pr_1()
+            .py_1()
+            .min_h_9()
+            .gap_2()
+            .rounded(cx.theme().radius)
+            .bg(roles.menu)
+            .shadow(lifted_shadow(cx))
+            .text_sm()
+            .when(line.is_warning, |row| {
+                row.child(icon.text_color(roles.warning))
+            })
+            .child(div().min_w_0().child(words))
+            .children(line.buttons)
+    });
+    let lines: Vec<_> = lines.collect();
+    let is_editor = matches!(it.shows, Shows::Editor);
+    let all = v_flex()
+        .id("lines")
+        .on_prepaint(move |bounds, window, _| {
+            let room = bounds.size.height + px(8.);
+            if is_editor && room != free {
+                let text = text.clone();
+                window.on_next_frame(move |_, cx| {
+                    let _ = text.update(cx, |it, cx| it.keep_free(room, cx));
+                });
+            }
+        })
+        .absolute()
+        // Below the buttons for the text.
+        .top(px(41.))
+        .left_4()
+        .right_4()
+        .gap_2()
+        .items_center()
+        .test_support();
+    Some(all.children(lines).into_any_element())
+}
+
+/// The title above the page as readers will see it.
+pub fn above_preview(name: Option<String>) -> impl Fn(&mut Window, &mut App) -> AnyElement {
+    let name = name.map(SharedString::from);
+    move |_, _| {
+        let name = name.clone().map(|name| {
+            title(div().id("preview-title"))
+                .role(Role::Heading)
+                .aria_level(1)
+                .aria_label(name.clone())
+                .child(name)
+                .test_support()
+        });
+        let room = div().pt_10().pb_4();
+        room.children(name).into_any_element()
+    }
+}
+
+// On a page that someone reads.
+
+pub fn edit(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    if !page.offers_edit() {
+        return None;
+    }
+    let button = Button::new("edit-page-button")
+        .small()
+        .icon(IconName::Pencil)
+        .accessibility_label("Edit")
+        .when(!page.is_tight(), |it| it.label("Edit"))
+        .tooltip_with_action("Edit the page", &edit::Edit, None)
+        .on_click(cx.listener(|page, _, window, cx| page.start_edit(window, cx)));
+    Some(button.into_any_element())
+}
+
+/// Of today only the time.
+fn moment(at: DateTime<Utc>) -> String {
+    let local = at.with_timezone(&Local);
+    match local.date_naive() == Local::now().date_naive() {
+        true => local.format("%H:%M").to_string(),
+        false => time_text(at),
+    }
+}
+
+fn note(id: &'static str, text: SharedString, buttons: Vec<Button>, cx: &App) -> AnyElement {
+    let roles = cx.roles();
+    h_flex()
+        .id(id)
+        .role(Role::Note)
+        .aria_label(text.clone())
+        .test_support()
+        .mt_4()
+        .pl_3()
+        .pr_1p5()
+        .py_1p5()
+        .gap_2()
+        .flex_wrap()
+        .rounded(cx.theme().radius)
+        .bg(roles.sunken)
+        .text_sm()
+        .child(div().flex_1().min_w(px(200.)).child(text))
+        .child(h_flex().gap_2().children(buttons))
+        .into_any_element()
+}
+
+/// "You have unpublished changes from 14:20", also after a crash.
+pub fn draft(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    let at = page.draft?;
+    let text = format!("You have unpublished changes from {}", moment(at));
+    let discard = Button::new("discard-draft")
+        .ghost()
+        .small()
+        .label("Discard")
+        .on_click(cx.listener(|_, _, window, cx| {
+            let this = cx.weak_entity();
+            let act = move |window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| this.discard_draft(window, cx));
+            };
+            let title = "Discard your changes to this page?";
+            crate::edit::comment::confirm(title, ask::DISCARD, act, window, cx);
+        }));
+    let go_on = Button::new("edit-draft")
+        .small()
+        .label("Go on editing")
+        .on_click(cx.listener(|page, _, window, cx| page.start_edit(window, cx)));
+    Some(note("draft-note", text.into(), vec![discard, go_on], cx))
+}
+
+/// What there is to know about what this person published.
+fn remark_text(remarks: &[Remark]) -> Option<SharedString> {
+    let text = remarks.iter().map(|it| match it {
+        Remark::ChangedByConfluence => {
+            "Confluence changed something in what you published. What it left out is still in your \
+             draft."
+        }
+        Remark::OldChangesInBrowser => {
+            "Someone has changes in the browser from before your version. Publishing those can undo \
+             yours."
+        }
+    });
+    let text = text.collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then(|| text.into())
+}
+
+pub fn remarks(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    let text = remark_text(&page.remarks)?;
+    let ok = Button::new("read-remarks")
+        .small()
+        .label("OK")
+        .on_click(cx.listener(|page, _, window, cx| page.clear_remarks(window, cx)));
+    Some(note("remarks", text, vec![ok], cx))
+}
+
+/// In a word, and whether someone has to do something.
+pub fn word_of(edit: &WikiEdit) -> (&'static str, bool) {
+    match edit.state {
+        WikiState::Waiting | WikiState::Sending => ("Publishing", false),
+        WikiState::Asks => ("Needs an answer", true),
+        WikiState::Conflict => ("Conflict", true),
+        WikiState::Unsure => ("Not sure it arrived", true),
+        WikiState::Refused(_) => ("Not published", true),
+    }
+}
+
+/// How a publish is getting on. It stands in the row that is always there.
+pub fn waiting(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
+    let edit = page.publish.as_ref()?;
+    let (word, needs_me) = word_of(edit);
+    let icon = Icon::new(match needs_me {
+        true => IconName::TriangleAlert,
+        false => IconName::RefreshCw,
+    });
+    let button = Button::new("publish-state")
+        .ghost()
+        .small()
+        .icon(icon.when(needs_me, |it| it.text_color(cx.roles().warning)))
+        .when(!page.is_tight(), |it| it.label(word))
+        .accessibility_label(word)
+        .tooltip(match needs_me {
+            true => "See what this publish needs",
+            false => "Confluence doesn't have it yet",
+        })
+        .on_click(cx.listener(|page, _, window, cx| page.ask_about_publish(window, cx)));
+    Some(button.into_any_element())
+}
+
+impl PageView {
+    /// Whether "Edit" is there. What is in the way for a text that has it, is said after a press.
+    pub fn offers_edit(&self) -> bool {
+        let content = self.about.as_ref().map(|it| &it.content);
+        let is_here = |status| matches!(status, Life::Current | Life::Draft);
+        self.editor.is_none() && content.is_some_and(|it| has_text(it.kind) && is_here(it.status))
+    }
+}

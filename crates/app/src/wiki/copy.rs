@@ -3,6 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     path::PathBuf,
     rc::Rc,
 };
@@ -41,7 +42,15 @@ pub struct WikiCopy {
     store: Rc<RefCell<Option<Store>>>,
     /// Sync is about to delete the file, and Windows can't delete one that is open.
     is_shut: Rc<Cell<bool>>,
+    late: Late,
 }
+
+/// Stores the last letters of a closed editor. `false` when that doesn't work now.
+pub type StoreLate = Rc<dyn Fn(&WikiCopy) -> bool>;
+
+/// By their page, what the copy didn't take when its editor closed. Nobody may write there before
+/// that is stored or thrown away.
+type Late = Rc<RefCell<HashMap<u64, (StoreLate, Task<()>)>>>;
 
 impl WikiCopy {
     pub fn new(session: &Session, reader: Reader) -> WikiCopy {
@@ -51,6 +60,34 @@ impl WikiCopy {
             reader,
             store: Rc::default(),
             is_shut: Rc::default(),
+            late: Late::default(),
+        }
+    }
+
+    /// Keeps this until it works. `trying` does that from time to time.
+    pub(super) fn keep_late(&self, page: u64, act: StoreLate, trying: Task<()>) {
+        self.late.borrow_mut().insert(page, (act, trying));
+    }
+
+    /// Throws that away.
+    pub(super) fn drop_late(&self, page: u64) -> Option<StoreLate> {
+        Some(self.late.borrow_mut().remove(&page)?.0)
+    }
+
+    /// Tries it now. `true` when nothing is left.
+    pub(super) fn store_late(&self, page: u64) -> bool {
+        let act = self.late.borrow().get(&page).map(|it| it.0.clone());
+        let is_done = act.is_none_or(|act| act(self));
+        if is_done {
+            self.late.borrow_mut().remove(&page);
+        }
+        is_done
+    }
+
+    pub(super) fn store_all_late(&self) {
+        let pages: Vec<_> = self.late.borrow().keys().copied().collect();
+        for page in pages {
+            self.store_late(page);
         }
     }
 
@@ -103,23 +140,36 @@ impl WikiCopy {
         .detach();
     }
 
-    /// The same on another thread, with a connection of its own.
+    /// [`WikiCopy::read`] on another thread, with a connection of its own.
     pub fn read_soon<T: Send + 'static>(
         &self,
         read: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
         cx: &App,
     ) -> Task<Result<Option<T>, StoreError>> {
-        let (path, key, reader) = (self.path.clone(), self.key.clone(), self.reader.clone());
-        let is_shut = self.is_shut.get();
+        let way = self.away();
         cx.background_spawn(async move {
-            let done = reader.read(|| {
-                if is_shut || !path.exists() {
-                    return Ok(None);
-                }
-                read(&Store::read_only(&path, &key)?).map(Some)
-            });
-            done.unwrap_or(Ok(None))
+            let read = |way: &Away| read(&Store::read_only(&way.path, &way.key)?);
+            way.with_copy(read).transpose()
         })
+    }
+
+    /// Changes the copy in the background, because it can have to wait for sync, which writes too.
+    /// Gives `None` while there is no copy.
+    pub fn write<T: Send + 'static>(
+        &self,
+        act: impl FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
+        cx: &App,
+    ) -> Task<Option<Result<T, StoreError>>> {
+        let way = self.away();
+        cx.background_spawn(async move { way.write(act) })
+    }
+
+    /// The same right now, for when there is no later.
+    pub fn write_now<T>(
+        &self,
+        act: impl FnOnce(&mut Store) -> Result<T, StoreError>,
+    ) -> Option<Result<T, StoreError>> {
+        self.away().write(act)
     }
 }
 
@@ -133,6 +183,19 @@ pub struct Away {
 }
 
 impl Away {
+    /// Gives `None` while there is no copy, and after the window is done with every file.
+    fn with_copy<T>(&self, act: impl FnOnce(&Away) -> T) -> Option<T> {
+        let act = || (!self.is_shut && self.path.exists()).then(|| act(self));
+        self.reader.read(act).flatten()
+    }
+
+    fn write<T>(
+        self,
+        act: impl FnOnce(&mut Store) -> Result<T, StoreError>,
+    ) -> Option<Result<T, StoreError>> {
+        self.with_copy(|way| Store::open(&way.path, &way.key).and_then(|mut it| act(&mut it)))
+    }
+
     /// Gives `None` while there is no copy.
     pub fn read<T>(
         &self,

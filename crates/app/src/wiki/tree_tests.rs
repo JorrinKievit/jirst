@@ -619,6 +619,46 @@ fn menu(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn edit_from_here(cx: &mut TestAppContext) {
+    let mut app = start(cx, &small());
+    let is_editing = |app: &mut TestApp| {
+        with(app, |shell, _, cx| {
+            let page = shell.open_page();
+            page.is_some_and(|it| it.read(cx).editor.is_some())
+        })
+    };
+    let text = |id: u64| jirst_core::wiki::Text {
+        title: format!("Page {id}"),
+        doc: serde_json::json!({"type": "doc", "version": 1, "content": []}),
+        version: Some(jirst_core::wiki::Version {
+            number: 9,
+            at: chrono::Utc::now(),
+        }),
+    };
+    crate::wiki::page_tests::wiki(&mut app, |store| {
+        store.put_text(1, &text(1)).unwrap();
+    });
+    app.window(|window, cx| window.hover("tree-row-1", cx));
+    app.wait(Duration::from_secs(1));
+    app.click("card-edit");
+    crate::wiki::page_tests::settle(&mut app);
+    assert!(!is_on_screen(&mut app, "content-card"));
+    assert!(is_editing(&mut app));
+    // Of this one the text comes later.
+    app.window(|window, cx| window.right_click("tree-row-200", cx));
+    app.settle();
+    crate::board::tests::click_in_menu(&mut app, "Edit");
+    crate::wiki::page_tests::settle(&mut app);
+    assert!(!is_editing(&mut app));
+    crate::wiki::page_tests::wiki(&mut app, |store| {
+        store.put_text(200, &text(200)).unwrap();
+    });
+    crate::wiki::page_tests::says(&mut app, WikiEvent::Changed(vec![200]));
+    crate::wiki::page_tests::settle(&mut app);
+    assert!(is_editing(&mut app));
+}
+
+#[gpui_kit::test]
 fn beside(cx: &mut TestAppContext) {
     let mut app = start(cx, &small());
     let side = |app: &mut TestApp| {

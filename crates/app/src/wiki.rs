@@ -4,8 +4,11 @@
 //! [`keys::KEYS`] for its shortcuts and to [`commands::COMMANDS`] for the palette. The main window
 //! asks the functions below for everything else, so it doesn't change with a new feature.
 
+mod ask;
 pub mod commands;
 pub mod copy;
+pub mod edit;
+mod edit_bar;
 mod header;
 pub mod hover;
 pub mod keys;
@@ -19,6 +22,8 @@ pub mod side_panel;
 pub mod tree;
 pub mod tree_view;
 
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 mod page_tests;
 #[cfg(test)]
@@ -85,6 +90,11 @@ impl Shell {
         self.screens.view()?.downcast().ok()
     }
 
+    /// Every page that has a view, also when it isn't on the screen.
+    pub(crate) fn wiki_pages(&self) -> Vec<Entity<PageView>> {
+        self.screens.pages().chain(self.wiki.side.pages()).collect()
+    }
+
     /// The page on the main screen and the one beside it.
     pub(crate) fn shown_pages(&self) -> [Option<Entity<PageView>>; 2] {
         [self.open_page(), self.side_page()]
@@ -134,9 +144,10 @@ impl Shell {
                 | WikiEvent::CantOpen(..)
                 | WikiEvent::Unreadable { .. }
         );
-        let pages = self.screens.pages().chain(self.wiki.side.pages());
-        for page in pages.collect::<Vec<_>>() {
-            if is_for_all || shown.contains(&Some(page.clone())) {
+        for page in self.wiki_pages() {
+            // An open editor keeps up, also behind another screen.
+            let is_edited = page.read(cx).editor.is_some();
+            if is_for_all || is_edited || shown.contains(&Some(page.clone())) {
                 page.update(cx, |page, cx| page.hear(event, cx));
             } else {
                 page.update(cx, |page, cx| page.hear_hidden(event, cx));

@@ -1074,6 +1074,67 @@ fn take_along_asks() {
     assert!(same(&asked.text().doc, &text(expected).doc));
 }
 
+/// The browser has another text in the place of a block, and something new beside it.
+#[test]
+fn written_anew_is_one_question() {
+    let published = text(json!([p("one"), p("We ship in May"), p("three")]));
+    let mine = text(json!([p("one"), p("My words. We ship in May"), p("three")]));
+    let theirs = json!([
+        p("one"),
+        p("Browser words here, again"),
+        p("And more of those"),
+        p("three")
+    ]);
+    let words = |merge: &Merge, choice: Choice| {
+        let mut merge = merge.clone();
+        assert_eq!(merge.both.len(), 1);
+        merge.choose(0, choice);
+        plain(&merge.doc)
+    };
+    let of_browser = take_along(&published, &mine, &text(theirs.clone()), (&[], false));
+    let solve = merge(&published, &mine, &text(theirs.clone()));
+    let swapped = merge(&published, &text(theirs), &mine);
+    for (all, own, other) in [
+        (&of_browser, Choice::Mine, Choice::Theirs),
+        (&solve, Choice::Mine, Choice::Theirs),
+        (&swapped, Choice::Theirs, Choice::Mine),
+    ] {
+        assert!(all.both[0].mine.is_some() && all.both[0].theirs.is_some());
+        let kept = words(all, own);
+        assert!(kept.contains("My words") && !kept.contains("Browser words"));
+        let kept = words(all, other);
+        assert!(!kept.contains("My words") && kept.contains("Browser words"));
+        let kept = words(all, Choice::Each);
+        assert!(kept.contains("My words") && kept.contains("Browser words"));
+        // What has no place of mine is never part of the question.
+        assert!(kept.contains("And more of those"));
+    }
+}
+
+/// Another list in the place of mine isn't mine with other lines.
+#[test]
+fn another_list_is_one_question() {
+    let list = |lines: &[&str]| {
+        let lines = lines.iter();
+        let items: Vec<_> = lines
+            .map(|it| json!({"type": "listItem", "content": [p(it)]}))
+            .collect();
+        json!({"type": "bulletList", "content": items})
+    };
+    let base = text(json!([p("one"), list(&["a", "b"]), p("three")]));
+    let mine = list(&["a", "b", "c"]);
+    let theirs = list(&["x", "y"]);
+    let with_mine = text(json!([p("one"), mine, p("three")]));
+    let with_theirs = text(json!([p("one"), theirs, p("new"), p("three")]));
+    let asked = merge(&base, &with_mine, &with_theirs);
+    assert_eq!(asked.both.len(), 1);
+    let sides = |it: &Both| (it.mine.clone().unwrap(), it.theirs.clone().unwrap());
+    assert_eq!(sides(&asked.both[0]), (mine.clone(), theirs.clone()));
+    let asked = merge(&base, &with_theirs, &with_mine);
+    assert_eq!(asked.both.len(), 1);
+    assert_eq!(sides(&asked.both[0]), (theirs, mine));
+}
+
 #[test]
 fn still_what_was_shown() {
     let is = |now: Value, shown: Value, published: Value| {

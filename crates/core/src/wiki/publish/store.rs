@@ -461,6 +461,37 @@ impl Store {
     }
 }
 
+impl Store {
+    /// What sync does with the first publish of this content and what someone has in the browser, for
+    /// tests of the app.
+    #[doc(hidden)]
+    pub fn stand_in_answer(
+        &mut self,
+        content: u64,
+        state: &WikiState,
+        browser: Option<Text>,
+    ) -> Result<(), StoreError> {
+        let change = self.change()?;
+        let Some(edit) = edits_of(&change, content)?.into_iter().next() else {
+            return Ok(());
+        };
+        let browser = browser.map(|text| super::Browser {
+            text,
+            by: None,
+            old: Vec::new(),
+            is_title_old: false,
+            answered: None,
+        });
+        let progress = Progress {
+            browser,
+            ..Progress::default()
+        };
+        set_progress(&change, edit.id, &progress)?;
+        set_state(&change, edit.id, state)?;
+        Ok(change.commit()?)
+    }
+}
+
 fn browser_changes(db: &Connection, edit: &WikiEdit) -> Result<Option<BrowserChanges>, StoreError> {
     let browser = progress::<Progress>(db, edit.id)?.and_then(|it| it.browser);
     let site = read_text(db, edit.content)?;

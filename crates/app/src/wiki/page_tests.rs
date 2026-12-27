@@ -193,7 +193,7 @@ pub(super) fn go(app: &mut TestApp, id: u64) {
     );
 }
 
-fn follow(app: &mut TestApp, url: &str, how: How) {
+pub(super) fn follow(app: &mut TestApp, url: &str, how: How) {
     let link = Link::new(url.to_string().into(), false);
     with(app, |shell, window, cx| {
         shell.follow_link(&link, how, window, cx)
@@ -207,7 +207,7 @@ pub(super) fn main(app: &mut TestApp) -> Option<u64> {
     })
 }
 
-fn side(app: &mut TestApp) -> Option<u64> {
+pub(super) fn side(app: &mut TestApp) -> Option<u64> {
     with(app, |shell, _, cx| {
         shell.side_page().map(|it| it.read(cx).id)
     })
@@ -258,7 +258,7 @@ pub(super) fn click_id(app: &mut TestApp, id: impl Into<gpui_kit::ElementId>) {
     settle(app);
 }
 
-fn count(app: &mut TestApp, id: &'static str) -> usize {
+pub(super) fn count(app: &mut TestApp, id: &'static str) -> usize {
     app.window(|window, _| window.find_all(id).len())
 }
 
@@ -306,7 +306,7 @@ fn at_once(cx: &mut TestAppContext) {
 }
 
 /// Someone else publishes the long page with this text.
-fn publish(app: &mut TestApp, blocks: Vec<Value>, number: u64) {
+pub(super) fn publish(app: &mut TestApp, blocks: Vec<Value>, number: u64) {
     wiki(app, |store| {
         let new = Content {
             version: Some(version(number)),

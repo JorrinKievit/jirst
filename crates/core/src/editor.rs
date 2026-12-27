@@ -15,6 +15,7 @@ mod macros;
 mod paste;
 mod steps;
 mod table;
+mod take;
 mod tree;
 mod typing;
 
@@ -36,6 +37,7 @@ pub use self::{
     line::{ATOM, Atom, Line, Span},
     paste::{Copied, read_paste, with_new_pictures, without_sources},
     table::{Area, Grid},
+    take::Snapshot,
     tree::{Holder, HolderNode, Node, TextKind, TextNode, Whole, WholeNode},
 };
 use self::{

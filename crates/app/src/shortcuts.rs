@@ -147,6 +147,8 @@ pub const TREE: &str = "WorkTree";
 pub const ON_TIMELINE: &str = "OnTimeline";
 /// The same while a plan is open.
 const ON_PLAN: &str = "OnPlan";
+/// The key context of a page while someone edits it.
+pub const PAGE_EDITOR: &str = "PageEditor";
 /// The key context of a timeline: its rows and its bars.
 pub const TIMELINE: &str = "Timeline";
 /// The key context of the bars.
@@ -178,6 +180,8 @@ pub enum Place {
     Timeline,
     /// On a bar.
     Bars,
+    /// While a page is edited, also in its text and its buttons.
+    PageEditor,
 }
 
 /// Shortcuts below one heading in the list on screen.
@@ -292,6 +296,7 @@ fn context(side: Option<Side>, place: Place, keys: &str) -> String {
             format!("{TIMELINE} > ({TABLE} || {BARS}) && !({typing} || {in_menu})")
         }
         Place::Bars => format!("{TIMELINE} > {BARS} && !({typing} || {in_menu})"),
+        Place::PageEditor => format!("({window}) > {PAGE_EDITOR} && !({in_menu})"),
     }
 }
 
@@ -531,7 +536,8 @@ mod tests {
                     | Place::OnTimeline
                     | Place::OnPlan
                     | Place::Timeline
-                    | Place::Bars => Some(group.name),
+                    | Place::Bars
+                    | Place::PageEditor => Some(group.name),
                     _ => None,
                 };
                 let sides = shortcut.side.map_or(Side::ALL.to_vec(), |it| vec![it]);

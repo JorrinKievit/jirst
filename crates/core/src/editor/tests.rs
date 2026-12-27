@@ -9,6 +9,7 @@ use crate::adf::same;
 mod pages;
 mod random;
 mod schema;
+mod take;
 
 /// Reads the short form.
 struct Short<'a> {

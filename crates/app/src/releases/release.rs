@@ -1,7 +1,7 @@
 //! What someone does with a version: change it, release it, take that back, put it away, merge it
 //! or delete it. And releases of finished kanban work that wait for something.
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use chrono::{Local, NaiveDate};
 use gpui_kit::{
@@ -9,7 +9,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        Disableable, Icon, Sizable,
+        Disableable, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         h_flex,
         menu::{PopupMenu, PopupMenuItem},
@@ -66,6 +66,31 @@ fn day(values: &Values) -> NaiveDate {
 
 pub fn done(title: String) -> Notification {
     Notification::success(title)
+}
+
+/// Something that was done, with a way back. Turn hiding on or off after this.
+fn with_undo(
+    button: &'static str,
+    said: String,
+    undo: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
+    cx: &Context<Shell>,
+) -> Notification {
+    let (shell, undo) = (cx.weak_entity(), Rc::new(undo));
+    done(said).action(move |_, _, cx| {
+        let (shell, undo) = (shell.clone(), undo.clone());
+        Button::new(button)
+            .label("Undo")
+            .on_click(cx.listener(move |note, _, window, cx| {
+                let (shell, undo) = (shell.clone(), undo.clone());
+                note.dismiss(window, cx);
+                // It was done in Jira, and a plan can be open by now.
+                cx.defer(move |cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.outside_plan(cx, |shell, cx| undo(shell, cx));
+                    });
+                });
+            }))
+    })
 }
 
 impl Shell {
@@ -268,24 +293,29 @@ impl Shell {
         undo: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let (shell, undo) = (cx.weak_entity(), Rc::new(undo));
-        let said = done(said).action(move |_, _, cx| {
-            let (shell, undo) = (shell.clone(), undo.clone());
-            Button::new(button)
-                .label("Undo")
-                .on_click(cx.listener(move |note, _, window, cx| {
-                    let (shell, undo) = (shell.clone(), undo.clone());
-                    note.dismiss(window, cx);
-                    // It was done in Jira, and a plan can be open by now.
-                    cx.defer(move |cx| {
-                        let _ = shell.update(cx, |shell, cx| {
-                            shell.outside_plan(cx, |shell, cx| undo(shell, cx));
-                        });
-                    });
-                }))
-        });
-        // After the action, which turns it off.
-        self.notify(said.autohide(true), cx);
+        self.notify(with_undo(button, said, undo, cx).autohide(true), cx);
+    }
+
+    /// The same, for as long as this. The one with the same `key` goes.
+    pub(crate) fn say_with_undo_for(
+        &mut self,
+        (time, key): (Duration, u64),
+        button: &'static str,
+        said: String,
+        undo: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        struct WithUndo;
+        let said = with_undo(button, said, undo, cx).id1::<WithUndo>(key);
+        self.notify(said.autohide(false), cx);
+        let window = self.window;
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(time).await;
+            let _ = window.update(cx, |_, window, cx| {
+                window.remove_notification1::<WithUndo>(key, cx);
+            });
+        })
+        .detach();
     }
 
     /// Changes something that can be taken back, so without a question. `then` runs when it is

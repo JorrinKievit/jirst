@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, IntoElement, Role,
     base::TestSupportExt,
-    component::{Icon, Sizable, ThemeStyled, h_flex, switch::Switch, v_flex},
+    component::{Icon, Sizable, ThemeStyled, button::Button, h_flex, switch::Switch, v_flex},
     div,
     prelude::*,
     px,
@@ -87,8 +87,8 @@ impl About {
     }
 }
 
-/// The card itself, without its place.
-pub fn card(about: &About, cx: &App) -> impl IntoElement + use<> {
+/// The card itself, without its place. `edit` is its button.
+pub fn card(about: &About, edit: Option<Button>, cx: &App) -> impl IntoElement + use<> {
     let roles = cx.roles();
     let content = &about.content;
     let (icon, kind) = look_of(content.kind, content.live);
@@ -109,7 +109,7 @@ pub fn card(about: &About, cx: &App) -> impl IntoElement + use<> {
     let exact = content.changed().map(time_text);
     v_flex()
         .id("content-card")
-        .role(Role::Tooltip)
+        .role(Role::Group)
         .aria_label(label.join(", "))
         .test_support()
         .popover_style(cx)
@@ -134,6 +134,7 @@ pub fn card(about: &About, cx: &App) -> impl IntoElement + use<> {
         )
         .children(lines)
         .children(exact.map(|it| div().text_xs().text_color(roles.text_muted).child(it)))
+        .children(edit.map(|it| h_flex().child(it)))
 }
 
 impl Settings {

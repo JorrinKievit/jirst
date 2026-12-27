@@ -3,7 +3,8 @@
 use std::iter;
 
 use gpui_kit::{
-    App, Context, Div, Hsla, IntoElement, Pixels, Role, SharedString, Stateful, WeakEntity, Window,
+    AnyElement, App, Context, Div, Hsla, IntoElement, Pixels, Role, SharedString, Stateful,
+    WeakEntity, Window,
     accesskit::Toggled,
     assets::IconName,
     base::TestSupportExt,
@@ -111,147 +112,13 @@ impl RichText {
     }
 
     pub fn toolbar(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let roles = cx.roles();
-        let state = self.state();
         let width = self.toolbar_width.clone();
-        let left = width.get().map_or(&[][..], that_leave);
-        let stays = |name: &str| !left.contains(&name);
-        let view = cx.weak_entity();
-        let button =
-            |id: &'static str, name: &'static str, icon: IconName, on: bool, command: Command| {
-                chosen(Button::new(id), on, cx)
-                    .toggled(on)
-                    .ghost()
-                    .small()
-                    .icon(icon)
-                    .accessibility_label(name)
-                    .tooltip_with_action(name, &Do(command.clone()), Some(CONTEXT))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.press(&command, window, cx)),
-                    )
-            };
-        let line = || div().w_px().h_4().mx_1().flex_shrink_0().bg(roles.line);
-
-        let kinds = [
-            ("Normal text", Command::Text, TextKind::Paragraph),
-            ("Heading 1", Command::Heading(1), TextKind::Heading(1)),
-            ("Heading 2", Command::Heading(2), TextKind::Heading(2)),
-            ("Heading 3", Command::Heading(3), TextKind::Heading(3)),
-            ("Heading 4", Command::Heading(4), TextKind::Heading(4)),
-            ("Heading 5", Command::Heading(5), TextKind::Heading(5)),
-            ("Heading 6", Command::Heading(6), TextKind::Heading(6)),
-        ];
-        let now = kinds.iter().find(|(.., kind)| *kind == state.kind);
-        let now = now.map_or("Normal text", |(name, ..)| *name);
-        let (focus, kind) = (self.focus.clone(), state.kind.clone());
-        let kind = Button::new("text-style")
-            .ghost()
-            .small()
-            .label(now)
-            // The other buttons stay in place when the caret goes to a heading.
-            .w(STYLE)
-            .accessibility_label(format!("Text style: {now}"))
-            .dropdown_caret(true)
-            .hint("Text style")
-            .dropdown_menu(move |menu, _, _| {
-                let menu = menu.action_context(focus.clone());
-                kinds.iter().fold(menu, |menu, (name, command, of)| {
-                    menu.menu_with_check(*name, *of == kind, Box::new(Do(command.clone())))
-                })
-            });
-
-        let marks = &state.marks;
-        let more = [
-            ("Underline", Command::Underline, marks.underline),
-            ("Strikethrough", Command::Strike, marks.strike),
-            ("Code", Command::Code, marks.code),
-            ("Subscript", Command::Sub, marks.sub),
-            ("Superscript", Command::Sup, marks.sup),
-        ];
-        let focus = self.focus.clone();
-        let more_on = more.iter().any(|(.., on)| *on);
-        let more = chosen(Button::new("more-formatting"), more_on, cx)
-            .ghost()
-            .small()
-            .icon(IconName::Ellipsis)
-            .accessibility_label("More formatting")
-            .hint("More formatting")
-            .dropdown_menu(move |menu, _, _| {
-                let menu = menu.action_context(focus.clone());
-                let menu = more.iter().fold(menu, |menu, (name, command, on)| {
-                    menu.menu_with_check(*name, *on, Box::new(Do(command.clone())))
-                });
-                menu.separator()
-                    .menu("Clear formatting", Box::new(Do(Command::Clear)))
-            });
-
-        let colors = colors(marks, view.clone(), cx);
-
-        let menu_view = view;
-        let can_be_template = self.can_be_template(cx);
-        let can_add = INSERTS
-            .iter()
-            .map(|it| self.can_add(it))
-            .collect::<Vec<_>>();
-        let insert = Button::new("insert")
-            .ghost()
-            .small()
-            .icon(IconName::Plus)
-            .accessibility_label("Insert")
-            .hint("Insert, or type /")
-            .dropdown_menu(move |menu, _, _| {
-                let menu = menu.scrollable(true).max_h(px(420.));
-                let others = INSERTS.iter().zip(&can_add);
-                let others = others.filter(|(it, can)| **can && !has_button(it.name, left));
-                let menu = others.fold(menu, |menu, (insert, _)| {
-                    let view = menu_view.clone();
-                    let item = PopupMenuItem::new(insert.name)
-                        .icon(Icon::new(insert.icon))
-                        .on_click(move |_, window, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                this.focus.focus(window, cx);
-                                this.add(&insert.adds, None, window, cx);
-                            });
-                        });
-                    menu.item(item)
-                });
-                let view = menu_view.clone();
-                let save = PopupMenuItem::new("Save as template")
-                    .icon(Icon::new(IconName::Bookmark))
-                    .disabled(!can_be_template)
-                    .on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            this.focus.focus(window, cx);
-                            this.name_template(window, cx);
-                        });
-                    });
-                menu.separator().item(save)
-            });
-        let is_code = matches!(state.kind, TextKind::Code { .. });
-        let mention = (self.about.people.is_some() && stays("Mention")).then(|| {
-            Button::new("mention")
-                .disabled(is_code)
-                .ghost()
-                .small()
-                .icon(IconName::AtSign)
-                .accessibility_label("Mention")
-                .tooltip("Mention, or type @")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.focus.focus(window, cx);
-                    this.add(&Adds::Mention, None, window, cx);
-                }))
-        });
-        let emoji = Button::new("emoji")
-            .ghost()
-            .small()
-            .icon(IconName::FaceSlightlySmiling)
-            .accessibility_label("Emoji")
-            .tooltip("Emoji, or type :")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.focus.focus(window, cx);
-                this.add(&Adds::Emoji, None, window, cx);
-            }));
-
+        let bar = Bar {
+            state: self.state(),
+            left: width.get().map_or(&[][..], that_leave),
+        };
+        let tools = TOOLBAR.iter().filter_map(|tool| tool(self, &bar, cx));
+        let tools: Vec<_> = tools.collect();
         h_flex()
             .id("toolbar")
             .role(Role::Toolbar)
@@ -274,67 +141,229 @@ impl RichText {
             .px_2()
             .py_1()
             .border_b_1()
-            .border_color(roles.line)
-            .child(kind)
-            .child(line())
-            .child(button(
-                "bold",
-                "Bold",
-                IconName::Bold,
-                marks.bold,
-                Command::Bold,
-            ))
-            .child(button(
-                "italic",
-                "Italic",
-                IconName::Italic,
-                marks.italic,
-                Command::Italic,
-            ))
-            .child(more)
-            .child(colors)
-            .child(line())
-            .child(button(
-                "bullets",
-                "Bullet list",
-                IconName::List,
-                state.bullets,
-                Command::Bullets,
-            ))
-            .children(stays("Numbered list").then(|| {
-                button(
-                    "numbers",
-                    "Numbered list",
-                    IconName::ListOrdered,
-                    state.numbers,
-                    Command::Numbers,
-                )
-            }))
-            .children(stays("Action item").then(|| {
-                button(
-                    "tasks",
-                    "Action item",
-                    IconName::SquareCheck,
-                    state.tasks,
-                    Command::Tasks,
-                )
-            }))
-            .child(line())
-            .children(stays("Link").then(|| {
-                button(
-                    "link",
-                    "Link",
-                    IconName::Link,
-                    marks.link.is_some(),
-                    Command::Link,
-                )
-            }))
-            .children(mention)
-            .children(stays("Emoji").then_some(emoji))
-            .child(insert)
+            .border_color(cx.roles().line)
+            .children(tools)
             .rounded_t(cx.theme().radius)
             .test_support()
     }
+}
+
+/// What the tools need to know.
+pub struct Bar {
+    state: State,
+    /// The names of those without room.
+    left: &'static [&'static str],
+}
+
+impl Bar {
+    fn has(&self, name: &str) -> bool {
+        !self.left.contains(&name)
+    }
+}
+
+/// A button above the text, or nothing.
+type Tool = fn(&RichText, &Bar, &mut Context<RichText>) -> Option<AnyElement>;
+
+/// From left to right. A feature adds a line.
+pub const TOOLBAR: &[Tool] = &[
+    kind,
+    line,
+    |_, bar, cx| {
+        let is_on = bar.state.marks.bold;
+        let icon = IconName::Bold;
+        Some(button("bold", "Bold", icon, is_on, Command::Bold, cx))
+    },
+    |_, bar, cx| {
+        let is_on = bar.state.marks.italic;
+        let icon = IconName::Italic;
+        Some(button("italic", "Italic", icon, is_on, Command::Italic, cx))
+    },
+    more,
+    |_, bar, cx| Some(colors(&bar.state.marks, cx.weak_entity(), cx).into_any_element()),
+    line,
+    |_, bar, cx| {
+        let (icon, is_on) = (IconName::List, bar.state.bullets);
+        let command = Command::Bullets;
+        Some(button("bullets", "Bullet list", icon, is_on, command, cx))
+    },
+    |_, bar, cx| {
+        let (icon, is_on) = (IconName::ListOrdered, bar.state.numbers);
+        let name = "Numbered list";
+        let has_room = bar.has(name);
+        has_room.then(|| button("numbers", name, icon, is_on, Command::Numbers, cx))
+    },
+    |_, bar, cx| {
+        let (icon, is_on) = (IconName::SquareCheck, bar.state.tasks);
+        let name = "Action item";
+        let has_room = bar.has(name);
+        has_room.then(|| button("tasks", name, icon, is_on, Command::Tasks, cx))
+    },
+    line,
+    |_, bar, cx| {
+        let is_on = bar.state.marks.link.is_some();
+        let has_room = bar.has("Link");
+        has_room.then(|| button("link", "Link", IconName::Link, is_on, Command::Link, cx))
+    },
+    mention,
+    emoji,
+    insert,
+];
+
+fn button(
+    id: &'static str,
+    name: &'static str,
+    icon: IconName,
+    is_on: bool,
+    command: Command,
+    cx: &mut Context<RichText>,
+) -> AnyElement {
+    chosen(Button::new(id), is_on, cx)
+        .toggled(is_on)
+        .ghost()
+        .small()
+        .icon(icon)
+        .accessibility_label(name)
+        .tooltip_with_action(name, &Do(command.clone()), Some(CONTEXT))
+        .on_click(cx.listener(move |this, _, window, cx| this.press(&command, window, cx)))
+        .into_any_element()
+}
+
+fn line(_: &RichText, _: &Bar, cx: &mut Context<RichText>) -> Option<AnyElement> {
+    let line = div().w_px().h_4().mx_1().flex_shrink_0();
+    Some(line.bg(cx.roles().line).into_any_element())
+}
+
+fn kind(text: &RichText, bar: &Bar, _: &mut Context<RichText>) -> Option<AnyElement> {
+    let kinds = [
+        ("Normal text", Command::Text, TextKind::Paragraph),
+        ("Heading 1", Command::Heading(1), TextKind::Heading(1)),
+        ("Heading 2", Command::Heading(2), TextKind::Heading(2)),
+        ("Heading 3", Command::Heading(3), TextKind::Heading(3)),
+        ("Heading 4", Command::Heading(4), TextKind::Heading(4)),
+        ("Heading 5", Command::Heading(5), TextKind::Heading(5)),
+        ("Heading 6", Command::Heading(6), TextKind::Heading(6)),
+    ];
+    let now = kinds.iter().find(|(.., kind)| *kind == bar.state.kind);
+    let now = now.map_or("Normal text", |(name, ..)| *name);
+    let (focus, kind) = (text.focus.clone(), bar.state.kind.clone());
+    let button = Button::new("text-style")
+        .ghost()
+        .small()
+        .label(now)
+        // The other buttons stay in place when the caret goes to a heading.
+        .w(STYLE)
+        .accessibility_label(format!("Text style: {now}"))
+        .dropdown_caret(true)
+        .hint("Text style")
+        .dropdown_menu(move |menu, _, _| {
+            let menu = menu.action_context(focus.clone());
+            kinds.iter().fold(menu, |menu, (name, command, of)| {
+                menu.menu_with_check(*name, *of == kind, Box::new(Do(command.clone())))
+            })
+        });
+    Some(button.into_any_element())
+}
+
+fn more(text: &RichText, bar: &Bar, cx: &mut Context<RichText>) -> Option<AnyElement> {
+    let marks = &bar.state.marks;
+    let more = [
+        ("Underline", Command::Underline, marks.underline),
+        ("Strikethrough", Command::Strike, marks.strike),
+        ("Code", Command::Code, marks.code),
+        ("Subscript", Command::Sub, marks.sub),
+        ("Superscript", Command::Sup, marks.sup),
+    ];
+    let focus = text.focus.clone();
+    let is_on = more.iter().any(|(.., on)| *on);
+    let button = chosen(Button::new("more-formatting"), is_on, cx)
+        .ghost()
+        .small()
+        .icon(IconName::Ellipsis)
+        .accessibility_label("More formatting")
+        .hint("More formatting")
+        .dropdown_menu(move |menu, _, _| {
+            let menu = menu.action_context(focus.clone());
+            let menu = more.iter().fold(menu, |menu, (name, command, on)| {
+                menu.menu_with_check(*name, *on, Box::new(Do(command.clone())))
+            });
+            menu.separator()
+                .menu("Clear formatting", Box::new(Do(Command::Clear)))
+        });
+    Some(button.into_any_element())
+}
+
+fn mention(text: &RichText, bar: &Bar, cx: &mut Context<RichText>) -> Option<AnyElement> {
+    if text.about.people.is_none() || !bar.has("Mention") {
+        return None;
+    }
+    let button = Button::new("mention")
+        .disabled(matches!(bar.state.kind, TextKind::Code { .. }))
+        .ghost()
+        .small()
+        .icon(IconName::AtSign)
+        .accessibility_label("Mention")
+        .tooltip("Mention, or type @")
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.focus.focus(window, cx);
+            this.add(&Adds::Mention, None, window, cx);
+        }));
+    Some(button.into_any_element())
+}
+
+fn emoji(_: &RichText, bar: &Bar, cx: &mut Context<RichText>) -> Option<AnyElement> {
+    let button = Button::new("emoji")
+        .ghost()
+        .small()
+        .icon(IconName::FaceSlightlySmiling)
+        .accessibility_label("Emoji")
+        .tooltip("Emoji, or type :")
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.focus.focus(window, cx);
+            this.add(&Adds::Emoji, None, window, cx);
+        }));
+    bar.has("Emoji").then(|| button.into_any_element())
+}
+
+fn insert(text: &RichText, bar: &Bar, cx: &mut Context<RichText>) -> Option<AnyElement> {
+    let (view, left) = (cx.weak_entity(), bar.left);
+    let can_be_template = text.can_be_template(cx);
+    let can_add = INSERTS.iter().map(|it| text.can_add(it));
+    let can_add: Vec<_> = can_add.collect();
+    let button = Button::new("insert")
+        .ghost()
+        .small()
+        .icon(IconName::Plus)
+        .accessibility_label("Insert")
+        .hint("Insert, or type /")
+        .dropdown_menu(move |menu, _, _| {
+            let menu = menu.scrollable(true).max_h(px(420.));
+            let others = INSERTS.iter().zip(&can_add);
+            let others = others.filter(|(it, can)| **can && !has_button(it.name, left));
+            let menu = others.fold(menu, |menu, (insert, _)| {
+                let view = view.clone();
+                let item = PopupMenuItem::new(insert.name)
+                    .icon(Icon::new(insert.icon))
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.focus.focus(window, cx);
+                            this.add(&insert.adds, None, window, cx);
+                        });
+                    });
+                menu.item(item)
+            });
+            let view = view.clone();
+            let save = PopupMenuItem::new("Save as template")
+                .icon(Icon::new(IconName::Bookmark))
+                .disabled(!can_be_template)
+                .on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.focus.focus(window, cx);
+                        this.name_template(window, cx);
+                    });
+                });
+            menu.separator().item(save)
+        });
+    Some(button.into_any_element())
 }
 
 /// Colours for the text and for behind it.

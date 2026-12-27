@@ -230,6 +230,44 @@ pub(crate) fn pair(a: &[Node], b: &[Node], by_place: bool) -> Vec<Option<usize>>
     to
 }
 
+/// Pairs what is left by its place alone: a block that `asks` with the first new one of its kind
+/// there, and gives those of `a`. That is only a guess, so each has to become a question, where the
+/// person sees both.
+pub(crate) fn pair_by_place(
+    a: &[Node],
+    b: &[Node],
+    to: &mut [Option<usize>],
+    asks: impl Fn(usize) -> bool,
+    is_new: impl Fn(usize) -> bool,
+) -> Vec<usize> {
+    let from = invert(to, b.len());
+    let stays = in_order(to);
+    // Where the next clear pair is, for each block.
+    let mut ends = vec![b.len(); a.len()];
+    for at in (1..a.len()).rev() {
+        ends[at - 1] = to[at].filter(|_| stays[at]).unwrap_or(ends[at]);
+    }
+    let (mut next, mut guessed) = (0, Vec::new());
+    for at in 0..a.len() {
+        if let Some(other) = to[at] {
+            next = if stays[at] { other + 1 } else { next };
+            continue;
+        }
+        let fits = |it: &usize| {
+            let is_free = from[*it].is_none() && b[*it].kind() == a[at].kind();
+            is_free && !words(b[*it]).is_empty() && is_new(*it)
+        };
+        if asks(at)
+            && let Some(other) = (next..ends[at]).find(fits)
+        {
+            to[at] = Some(other);
+            next = other + 1;
+            guessed.push(at);
+        }
+    }
+    guessed
+}
+
 /// The places of what is in it exactly once.
 fn only_once<T: Hash + Eq>(all: impl Iterator<Item = Option<T>>) -> HashMap<T, usize> {
     let mut places: HashMap<T, Option<usize>> = HashMap::new();

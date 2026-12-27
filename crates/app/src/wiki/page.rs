@@ -28,16 +28,19 @@ use jirst_core::{
     site::SiteUrl,
     store::StoreError,
     wiki::{
-        Asked, Content, Kind, Space, Store, Text, Version, WikiEvent,
+        Asked, Content, Kind, LayerKind, Space, Store, Text, Version, WikiEvent,
         calls::content::link_address,
+        edits::{Remark, WikiEdit, WikiState},
         links::{link_to, make_whole},
     },
 };
+use serde_json::Value;
 use url::Url;
 
 use super::{
     copy::WikiCopy,
-    header,
+    edit::{self, EditPage, Shows},
+    edit_bar, header,
     links::{Link, look_of, with_shell},
     macros::PageMacros,
     outline, side_panel,
@@ -58,6 +61,8 @@ pub type Slot = fn(&PageView, &mut Window, &mut Context<PageView>) -> Option<Any
 /// Above the text, and scrolls with it.
 const HEADER: &[Slot] = &[
     header::life,
+    edit_bar::draft,
+    edit_bar::remarks,
     header::title,
     header::byline,
     header::nothing_yet,
@@ -65,9 +70,11 @@ const HEADER: &[Slot] = &[
 /// At the end of the row above the page, which stays.
 const ACTIONS: &[Slot] = &[
     header::trouble,
+    edit_bar::waiting,
     outline::button,
     header::copy_link,
     header::in_browser,
+    edit_bar::edit,
     side_panel::buttons,
 ];
 /// Below the text.
@@ -217,21 +224,34 @@ type AskAddress = Arc<dyn Fn(u64) -> Option<Option<String>> + Send + Sync>;
 pub struct PageView {
     pub id: u64,
     pub place: Where,
-    shell: WeakEntity<Shell>,
-    copy: WikiCopy,
+    pub(super) shell: WeakEntity<Shell>,
+    pub(super) copy: WikiCopy,
     site: SiteUrl,
+    /// The account of this person.
+    pub me: String,
     /// `None` until the copy has it, and after it is gone.
     pub about: Option<About>,
     pub is_gone: bool,
     pub trouble: Option<Trouble>,
     /// When Confluence last said that this is all.
     pub checked: Option<DateTime<Utc>>,
-    /// The text on the screen, as it is in the copy.
-    text: Option<Text>,
+    /// The text on the screen: that of the copy, or what this person published since.
+    pub(super) text: Option<Text>,
+    /// This person did something, so what comes in now is no news.
+    pub(super) is_own: bool,
+    /// The open editor, in the place of the text.
+    pub editor: Option<Entity<EditPage>>,
+    /// Someone chose "Edit" elsewhere, and the text may not be here yet.
+    pub edits_soon: bool,
+    /// When this person changed it last without publishing that.
+    pub draft: Option<DateTime<Utc>>,
+    /// What isn't in Confluence yet of what they published.
+    pub publish: Option<WikiEdit>,
+    pub remarks: Vec<Remark>,
     /// Someone changed it while this person was reading.
     newer: Option<Text>,
     pub reader: Entity<Reader>,
-    around: Rc<Around>,
+    pub(super) around: Rc<Around>,
     pub(super) macros: Rc<PageMacros>,
     titles: Rc<RefCell<HashMap<String, Option<Title>>>>,
     files: Rc<RefCell<HashMap<String, SharedString>>>,
@@ -248,7 +268,7 @@ pub struct PageView {
     pub row: usize,
     /// It left while the keyboard can be on it.
     lost: Vec<FocusHandle>,
-    width: Rc<Cell<Pixels>>,
+    pub(super) width: Rc<Cell<Pixels>>,
     /// Where a smart link goes, once Confluence said so. The inner one is `None` without an address.
     pub address: Option<Option<SharedString>>,
     /// Asks Confluence for the address of a smart link, on another thread. `None` when that fails.
@@ -283,7 +303,7 @@ impl PageView {
         cx.new(|cx| {
             let reader = cx.new(|cx| Reader::new(Rc::new([]), cx));
             let (titles, files) = (Rc::default(), Rc::default());
-            let macros = PageMacros::new(id, &site, me, &copy, &jira, &common, cx);
+            let macros = PageMacros::new(id, &site, me.clone(), &copy, &jira, &common, cx);
             let macros = Rc::new(macros);
             let mut around = around(&weak, place, &site, &copy, jira, &titles, &files, cx);
             around.macros = Some(macros.clone());
@@ -313,11 +333,18 @@ impl PageView {
                 shell: weak,
                 copy,
                 site,
+                me,
                 about: None,
                 is_gone: false,
                 trouble: is_signed_out.then_some(Trouble::Asked(Asked::SignIn)),
                 checked: None,
                 text: None,
+                is_own: false,
+                editor: None,
+                edits_soon: false,
+                draft: None,
+                publish: None,
+                remarks: Vec::new(),
                 newer: None,
                 reader,
                 around: Rc::new(around),
@@ -349,6 +376,7 @@ impl PageView {
 
     /// It comes on the screen, for the first time or again.
     pub fn show(&mut self, cx: &mut Context<Self>) {
+        self.edits_soon = false;
         self.read(cx);
         self._visit = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(VISITED).await;
@@ -404,6 +432,9 @@ impl PageView {
     }
 
     pub fn focus(&self, cx: &App) -> FocusHandle {
+        if let Some(editor) = &self.editor {
+            return editor.read(cx).focus(cx);
+        }
         self.reader.focus_handle(cx)
     }
 
@@ -481,10 +512,21 @@ impl PageView {
         let read = self.copy.read(|store| {
             let about = About::read(store, &site, id)?;
             let text = match &about {
-                Some(it) if with_text && has_text(it.content.kind) => store.text(id)?,
+                Some(it) if with_text && has_text(it.content.kind) => store.shown(id)?,
                 _ => None,
             };
-            Ok((about, text))
+            let edits = store.edits()?.into_iter();
+            let mut edits: Vec<_> = edits
+                .filter(|it| it.content == id && it.step == "publish")
+                .collect();
+            // The first one that waits for someone keeps the later ones from going.
+            let needs_me = edits.iter().position(|it| edit_bar::word_of(it).1);
+            let publish = match needs_me {
+                Some(at) => Some(edits.swap_remove(at)),
+                None => edits.pop(),
+            };
+            let own = (store.draft_of(id)?, publish, store.remarks(id)?);
+            Ok((about, text, own))
         });
         cx.notify();
         let Ok(read) = read else {
@@ -497,7 +539,8 @@ impl PageView {
             // It waits for someone to agree with a new copy.
             None if self.copy.is_shut() => self.trouble = Some(Trouble::Unread),
             None => {}
-            Some((about, text)) => {
+            Some((about, text, own)) => {
+                (self.draft, self.publish, self.remarks) = own;
                 if self.trouble == Some(Trouble::Unread) {
                     self.trouble = None;
                 }
@@ -554,9 +597,20 @@ impl PageView {
         let Some(old) = &self.text else {
             return self.show_text(text, cx);
         };
-        if old.version == text.version && old.doc == text.doc {
+        if old.version == text.version && old.doc == text.doc && old.title == text.title {
             self.newer = None;
             return;
+        }
+        // Of what this person publishes, nothing is new when it arrives.
+        let is_going = self.publish.as_ref().is_some_and(|it| {
+            matches!(
+                it.state,
+                WikiState::Waiting | WikiState::Sending | WikiState::Asks
+            )
+        });
+        let is_own = std::mem::take(&mut self.is_own) || is_going;
+        if is_own || old.version.is_none() && adf::same(&old.doc, &text.doc) {
+            return self.show_text(text, cx);
         }
         // A comment puts its mark in the text without a new version, and moves no words.
         let is_same_version = old.version == text.version;
@@ -569,16 +623,53 @@ impl PageView {
     }
 
     fn show_text(&mut self, text: Text, cx: &mut Context<Self>) {
-        let mut doc = text.doc.clone();
-        if let Some(page) = self.address_by_id() {
-            make_whole(&mut doc, &page, &self.site);
-        }
         self.macros.set_text(Some(&text.doc), cx);
-        let blocks = adf::read(&doc).into();
+        let blocks = self.blocks_of(&text.doc).into();
         self.reader.update(cx, |reader, cx| reader.show(blocks, cx));
         self.text = Some(text);
         self.newer = None;
         self.follow_heading(cx);
+    }
+
+    /// The macros are about the text of the page again, after a preview.
+    pub fn macros_of_page(&self, cx: &mut Context<Self>) {
+        self.macros
+            .set_text(self.text.as_ref().map(|it| &it.doc), cx);
+    }
+
+    /// A text of this page for the reading view.
+    pub fn blocks_of(&self, doc: &Value) -> Vec<adf::Block> {
+        let mut doc = doc.clone();
+        if let Some(page) = self.address_by_id() {
+            make_whole(&mut doc, &page, &self.site);
+        }
+        adf::read(&doc)
+    }
+
+    /// As this person published it, also before Confluence has it.
+    pub fn shown_title(&self) -> Option<SharedString> {
+        let title = self.text.as_ref().map(|it| it.title.clone());
+        let title = title.filter(|it| !it.is_empty());
+        let title = title.or_else(|| Some(self.about.as_ref()?.content.title.clone()));
+        title.map(SharedString::from)
+    }
+
+    /// What didn't get published, with what this person published after it.
+    pub fn text_of_publish(&self) -> Option<Text> {
+        let layers = self.copy.read(|store| store.layers(self.id)).ok()??;
+        let mut layers = layers.into_iter().rev();
+        let layer = layers.find(|it| matches!(it.kind, LayerKind::Publish))?;
+        Some(layer.text)
+    }
+
+    /// The main window can be what asked for this.
+    pub(super) fn shell_later(
+        &self,
+        act: impl FnOnce(&mut Shell, &mut Context<Shell>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let shell = self.shell.clone();
+        cx.defer(move |cx| _ = shell.update(cx, act));
     }
 
     pub fn has_words(&self, cx: &App) -> bool {
@@ -594,7 +685,7 @@ impl PageView {
         let at = |version: Option<Version>| version.map(|it| it.at);
         let content = self.about.as_ref().and_then(|it| at(it.content.version));
         let text = self.newer.as_ref().or(self.text.as_ref());
-        text.is_some_and(|it| at(it.version) < content)
+        self.publish.is_none() && text.is_some_and(|it| at(it.version) < content)
     }
 
     /// The time of the version on the screen.
@@ -632,7 +723,25 @@ impl PageView {
                 self.is_gone = true;
                 self.trouble = None;
                 self.clear(cx);
+                if let Some(editor) = &self.editor {
+                    editor.update(cx, |it, cx| it.page_is_gone(cx));
+                }
             }
+            // Only what this page says about its own edits.
+            WikiEvent::Edits => self.read(cx),
+            WikiEvent::CommentsLost(page, marks) if *page == self.id => match &self.editor {
+                Some(editor) => {
+                    editor.update(cx, |it, cx| it.say_lost(marks.clone(), None, cx));
+                }
+                None => {
+                    let text = self
+                        .copy
+                        .read(|store| edit::lost_words(store, *page, marks));
+                    if let Ok(Some(text)) = text {
+                        self.say(text, cx);
+                    }
+                }
+            },
             WikiEvent::Changed(ids) | WikiEvent::Gone(ids) if is_near(ids) => {
                 self.read_some(false, cx);
             }
@@ -651,7 +760,22 @@ impl PageView {
             WikiEvent::Unreadable { .. } => self.trouble = Some(Trouble::Unread),
             _ => return,
         }
+        // The open text is the last one to hear what changed below it.
+        let is_about_text = match event {
+            WikiEvent::Changed(ids) => ids.contains(&self.id),
+            WikiEvent::Edits => true,
+            _ => false,
+        };
+        if is_about_text {
+            self.tell_editor(cx);
+        }
         cx.notify();
+    }
+
+    pub(super) fn tell_editor(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor.clone() {
+            editor.update(cx, |it, cx| it.hear(self, cx));
+        }
     }
 
     /// Someone comes here by a link: to the top, or to a place in the text.
@@ -685,12 +809,9 @@ impl PageView {
         }));
     }
 
-    fn say(&self, text: &'static str, cx: &mut Context<Self>) {
-        let shell = self.shell.clone();
-        // It can be what asked for this.
-        cx.defer(move |cx| {
-            let _ = shell.update(cx, |shell, cx| shell.say(text.into(), cx));
-        });
+    pub(super) fn say(&self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into().to_string();
+        self.shell_later(move |shell, cx| shell.say(text, cx), cx);
     }
 
     fn go_to_goal(&mut self, cx: &mut Context<Self>) {
@@ -749,9 +870,8 @@ impl PageView {
         self.newer.as_ref()?;
         let about = self.about.as_ref()?;
         let by = about.content.changed_by.as_deref();
-        let me = self.shell()?.read(cx).session().account.account_id.clone();
         let who = match &about.changed_by {
-            _ if by == Some(&me) => "You",
+            _ if by == Some(&self.me) => "You",
             Some(name) => name,
             None => "Someone",
         };
@@ -901,6 +1021,13 @@ impl Render for PageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The text knows it once it is drawn, and draws again when it changed.
         self.follow_heading(cx);
+        if self.edits_soon && self.text.is_some() {
+            self.edits_soon = false;
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| {
+                this.update(cx, |this, cx| this.start_edit(window, cx));
+            });
+        }
         let lost = std::mem::take(&mut self.lost);
         if lost.iter().any(|it| it.is_focused(window)) {
             let row = self.rows.get(self.row).map(|it| it.1.clone());
@@ -913,7 +1040,22 @@ impl Render for PageView {
         };
         let back = side_panel::back(self, window, cx);
         let crumbs = header::crumbs(self, window, cx);
-        let actions = self.slots(ACTIONS, window, cx);
+        let actions = match self.editor.clone() {
+            None => self.slots(ACTIONS, window, cx),
+            Some(editor) => {
+                let is_tight = self.is_tight();
+                // What needs someone is a line in the editor.
+                let publish = self.publish.as_ref();
+                let is_going = publish.is_some_and(|it| !edit_bar::word_of(it).1);
+                let mut bar = editor.update(cx, |editor, cx| {
+                    (editor.is_tight, editor.is_going) = (is_tight, is_going);
+                    let drawn = edit::BAR.iter().filter_map(|slot| slot(editor, window, cx));
+                    drawn.collect::<Vec<_>>()
+                });
+                bar.extend(side_panel::buttons(self, window, cx));
+                bar
+            }
+        };
         let top = h_flex()
             .flex_shrink_0()
             .h_10()
@@ -925,6 +1067,19 @@ impl Render for PageView {
             .child(div().flex_1().min_w_0().child(crumbs))
             .children(actions);
         let side = match self.is_wide() {
+            true if self.editor.is_some() => {
+                // The text keeps its place.
+                let room = !self.slots(SIDE, window, cx).is_empty();
+                // The line below the buttons for the text goes on over it.
+                let has_tools = self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|it| matches!(it.read(cx).shows, Shows::Editor));
+                let below = has_tools.then(|| div().h(edit::TOOLS).border_b_1().border_color(line));
+                let room = room.then(|| div().w(outline::WIDTH).flex_none().children(below));
+                let room = room.map(IntoElement::into_any_element);
+                room.into_iter().collect()
+            }
             true => self.slots(SIDE, window, cx),
             false => Vec::new(),
         };
@@ -938,10 +1093,14 @@ impl Render for PageView {
         let id = SharedString::from(format!("content-{}", self.id));
         let text = RichText::page(id, &self.reader, self.around.clone(), cx);
         let text = text.above(part(HEADER)).below(part(BELOW));
-        let named = self.about.as_ref().map(|it| it.content.title.clone());
+        let named = self.shown_title();
         let text = text.label(named.unwrap_or_else(|| self.kind().into()));
+        let text = match &self.editor {
+            Some(editor) => editor.clone().into_any_element(),
+            None => text.into_any_element(),
+        };
         let (width, this) = (self.width.clone(), cx.weak_entity());
-        let title = self.about.as_ref().map(|it| it.content.title.clone());
+        let title = self.shown_title();
         let label = match (self.place, title) {
             (_, None) => self.kind().into(),
             (Where::Main, Some(title)) => format!("{} {title}", self.kind()),
@@ -953,6 +1112,9 @@ impl Render for PageView {
                 Where::Side => "side-page",
             })
             .track_focus(&self.root)
+            .when(self.editor.is_some(), |it| {
+                it.key_context(crate::shortcuts::PAGE_EDITOR)
+            })
             .role(Role::Region)
             .aria_label(label)
             .test_support()
@@ -981,7 +1143,7 @@ impl Render for PageView {
                             .min_w_0()
                             .h_full()
                             .child(text)
-                            .children(self.news(cx)),
+                            .children(self.news(cx).filter(|_| self.editor.is_none())),
                     )
                     .children(side),
             )

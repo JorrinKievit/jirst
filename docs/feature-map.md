@@ -291,8 +291,8 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | ID | Feature | Part | Source | Status | Confluence help |
 |---|---|---|---|---|---|
 | F242 | Create a page, live doc or blog post | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/create-and-edit-content/) |
-| F243 | Drafts and unpublished changes | 7 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/create-edit-and-publish-a-page/) |
-| F244 | Publish with a version comment | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/create-edit-and-publish-a-page/) |
+| F243 | Drafts and unpublished changes | 7 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/create-edit-and-publish-a-page/) |
+| F244 | Publish with a version comment | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/create-edit-and-publish-a-page/) |
 | F245 | Edit layouts, alignment, indents and text size | 7 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/create-and-manage-layouts/) |
 | F246 | Insert menu, block menu and Markdown | 7 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/transform-content-with-the-block-menu/) |
 | F247 | Edit tables in full | 7 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/simplify-data-with-tables/) |

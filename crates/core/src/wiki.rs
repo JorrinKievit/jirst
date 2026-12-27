@@ -4,6 +4,7 @@ pub mod calls;
 pub mod compare;
 pub mod cql;
 pub mod databases;
+pub mod editing;
 pub mod edits;
 pub mod export;
 pub mod import;

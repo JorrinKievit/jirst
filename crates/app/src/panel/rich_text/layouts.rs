@@ -20,12 +20,12 @@ const FULL: Pixels = px(1800.);
 /// Between the text and the edge of the window.
 const MARGIN: Pixels = px(24.);
 /// Narrower than this, columns are below each other.
-const COLUMNS_FROM: Pixels = px(640.);
-const BETWEEN: Pixels = px(24.);
+pub(crate) const COLUMNS_FROM: Pixels = px(640.);
+pub(crate) const BETWEEN: Pixels = px(24.);
 
 /// The widths on a page, for the room that there is.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Widths {
+pub(crate) struct Widths {
     pub text: Pixels,
     room: Pixels,
 }
@@ -66,7 +66,7 @@ impl Widths {
         wanted.min(self.room).max(self.text)
     }
 
-    fn of_look(self, look: &Look) -> Pixels {
+    pub fn of_look(self, look: &Look) -> Pixels {
         let wanted = match look.width {
             Width::Text => self.text,
             Width::Wide => WIDE,
@@ -74,6 +74,17 @@ impl Widths {
         };
         wanted.min(self.room).max(self.text)
     }
+}
+
+/// What part of the room each column gets. Their widths don't always add up to 100.
+pub(crate) fn shares(widths: impl Iterator<Item = f32>) -> Vec<f32> {
+    let usable = |width: f32| match width.is_finite() && width > 0. {
+        true => width,
+        false => 1.,
+    };
+    let widths: Vec<_> = widths.map(usable).collect();
+    let all: f32 = widths.iter().sum();
+    widths.into_iter().map(|width| width / all).collect()
 }
 
 impl Draw<'_> {
@@ -113,14 +124,10 @@ impl Draw<'_> {
 
     fn beside(&mut self, columns: &[Column], width: Pixels, depth: usize) -> gpui_kit::Div {
         let room = width - BETWEEN * (columns.len() - 1) as f32;
-        let usable = |column: &Column| match column.width.is_finite() && column.width > 0. {
-            true => column.width,
-            false => 1.,
-        };
-        // They don't always add up to 100.
-        let all: f32 = columns.iter().map(usable).sum();
-        let columns = columns.iter().enumerate().map(|(index, column)| {
-            let own = room * (usable(column) / all);
+        let shares = shares(columns.iter().map(|it| it.width));
+        let columns = columns.iter().zip(shares).enumerate();
+        let columns = columns.map(|(index, (column, share))| {
+            let own = room * share;
             let blocks = self.narrower(width - own, |draw| draw.blocks(&column.blocks, depth));
             div()
                 .id(("column", index))

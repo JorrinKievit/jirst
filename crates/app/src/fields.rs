@@ -651,6 +651,7 @@ impl FieldEditor {
                     no_files: place.help.no_files,
                     item: place.item.clone(),
                     grows: false,
+                    page: false,
                 };
                 let document = Some(value).filter(|it| !it.is_null());
                 let text = cx.new(|cx| RichText::new(document, about, window, cx));

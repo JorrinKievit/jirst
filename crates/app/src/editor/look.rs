@@ -11,7 +11,7 @@ use jirst_core::{
 use serde_json::json;
 
 use crate::{
-    panel::rich_text::{self, ITEM_GAP, Look, marks, raised_or_lowered, special},
+    panel::rich_text::{self, ITEM_GAP, Look, Widths, marks, raised_or_lowered, special},
     theme::mono,
 };
 
@@ -29,8 +29,42 @@ pub fn text_style<E: Styled>(kind: &TextKind, text: E, cx: &App) -> E {
 /// A block that the editor can't change, as the panel shows it. `None` when the panel has nothing
 /// for it either: then the editor only says what it is.
 pub fn whole(node: &WholeNode) -> Option<Vec<Block>> {
-    let blocks = adf::read(&json!({"type": "doc", "content": [node.raw]}));
+    let blocks = read(node);
     can_show(&blocks).then_some(blocks)
+}
+
+/// The same on a page, which has something for macros and charts too.
+pub fn whole_on_page(node: &WholeNode) -> Vec<Block> {
+    read(node)
+}
+
+fn read(node: &WholeNode) -> Vec<Block> {
+    adf::read(&json!({"type": "doc", "content": [node.raw]}))
+}
+
+/// How wide a block of a page is, when it isn't as wide as the text.
+pub fn width(node: &Node, widths: Widths) -> Pixels {
+    let look = match node {
+        Node::Text(it) if it.is_code() => it.look(),
+        Node::Holder(it) => it.look(),
+        Node::Whole(it) => match read(it).first() {
+            Some(block) => return widths.of(block),
+            None => return widths.text,
+        },
+        Node::Text(_) => return widths.text,
+    };
+    let sized = Block::Table {
+        rows: Vec::new(),
+        numbered: false,
+        widths: Vec::new(),
+        id: None,
+        look: look.clone(),
+    };
+    match node {
+        // Only these say it in pixels.
+        Node::Holder(it) if matches!(it.kind, Holder::Table | Holder::Layout) => widths.of(&sized),
+        _ => widths.of_look(&look),
+    }
 }
 
 fn can_show(blocks: &[Block]) -> bool {

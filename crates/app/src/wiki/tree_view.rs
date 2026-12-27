@@ -37,7 +37,7 @@ use super::{
     copy::WikiCopy,
     hover::{self, About},
     links::{How, look_of},
-    page::Where,
+    page::{Where, has_text},
     screens::WikiScreen,
     tree::{Filter, Key, Look, Order, Row, Tree, about, letters, lock, title},
 };
@@ -93,6 +93,12 @@ pub const ROW_ACTIONS: &[RowAction] = &[
         icon: IconName::CopyPlus,
         is_there: |_, _| true,
         run: |tree, id, window, cx| tree.open_row(Key::Content(id), How::Behind, window, cx),
+    },
+    RowAction {
+        name: "Edit",
+        icon: IconName::Pencil,
+        is_there: |_, node| has_text(node.kind),
+        run: |tree, id, window, cx| tree.edit(id, window, cx),
     },
     RowAction {
         name: "Copy link",
@@ -1005,6 +1011,13 @@ impl TreeView {
         });
     }
 
+    fn edit(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_card();
+        self.in_shell(window, cx, move |shell, window, cx| {
+            shell.edit_content(id, window, cx);
+        });
+    }
+
     fn address(&self, node: &Node) -> Option<String> {
         let space = self.space.as_ref()?;
         let content = self.copy.read(|store| store.content(node.id)).ok()??;
@@ -1576,6 +1589,14 @@ impl Render for TreeView {
                     this.close_card_soon(cx);
                 }
             });
+            let id = card.about.id();
+            let edit = self.tree.node(id).filter(|it| has_text(it.kind)).map(|_| {
+                Button::new("card-edit")
+                    .xsmall()
+                    .icon(IconName::Pencil)
+                    .label("Edit")
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit(id, window, cx)))
+            });
             let place = anchored()
                 .position(card.at)
                 .snap_to_window_with_margin(px(8.))
@@ -1585,7 +1606,7 @@ impl Render for TreeView {
                         // Here and not on the card, or the card keeps the pointer from this.
                         .occlude()
                         .on_hover(over)
-                        .child(hover::card(&card.about, cx)),
+                        .child(hover::card(&card.about, edit, cx)),
                 );
             deferred(place).with_priority(POPUP_PRIORITY)
         });

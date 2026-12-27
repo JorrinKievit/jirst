@@ -274,7 +274,7 @@ pub fn life(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opti
 
 pub fn title(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Option<AnyElement> {
     let content = &page.about.as_ref()?.content;
-    let title = SharedString::from(content.title.clone());
+    let title = page.shown_title()?;
     let emoji = content.extras.as_ref().and_then(|it| it.emoji.as_deref());
     let emoji = emoji.and_then(letters);
     // A page has no icon of its own, and what isn't one says so.

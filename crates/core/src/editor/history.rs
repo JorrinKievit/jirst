@@ -63,6 +63,10 @@ impl History {
     pub(super) fn typed(&mut self, spot: Spot, now: Instant) {
         self.typing = Some((spot, now));
     }
+
+    pub(super) fn steps(&self) -> usize {
+        self.undo.len()
+    }
 }
 
 impl Editor {
