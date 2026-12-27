@@ -271,6 +271,30 @@ fn is_going(edit: &WikiEdit) -> bool {
     matches!(edit.state, WikiState::Waiting | WikiState::Sending)
 }
 
+impl Store {
+    /// What is on its way to the trash or the archive.
+    pub(crate) fn leaving(&self) -> Result<HashMap<u64, Life>, StoreError> {
+        let mut all = HashMap::new();
+        let edits = edits_of_steps(&self.db, &[TRASH, ARCHIVE, RESTORE])?;
+        for edit in edits.into_iter().filter(is_going) {
+            match &*edit.step {
+                TRASH => {
+                    all.insert(edit.content, Life::Trashed);
+                    continue;
+                }
+                RESTORE => {
+                    all.remove(&edit.content);
+                    continue;
+                }
+                _ => {}
+            }
+            let ids = edit.data["ids"].as_array().into_iter().flatten();
+            all.extend(ids.filter_map(|it| Some((it.as_u64()?, Life::Archived))));
+        }
+        Ok(all)
+    }
+}
+
 fn moves(db: &Connection) -> Result<Vec<(u64, Target)>, StoreError> {
     let all = edits_of_steps(db, &[MOVE])?.into_iter().filter(is_going);
     let mut found = Vec::new();

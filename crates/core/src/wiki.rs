@@ -9,6 +9,7 @@ pub mod edits;
 pub mod export;
 pub mod files;
 pub mod find;
+pub mod home;
 pub mod import;
 pub mod layers;
 pub mod links;

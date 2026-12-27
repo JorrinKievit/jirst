@@ -39,6 +39,7 @@ use super::{
     links::{How, look_of},
     page::{Where, has_text},
     screens::WikiScreen,
+    space_shortcuts::{Shortcut, Shortcuts},
     tree::{Filter, Key, Look, Order, Row, Tree, about, letters, lock, title},
 };
 use crate::{
@@ -99,6 +100,18 @@ pub const ROW_ACTIONS: &[RowAction] = &[
         icon: IconName::Pencil,
         is_there: |_, node| has_text(node.kind),
         run: |tree, id, window, cx| tree.edit(id, window, cx),
+    },
+    RowAction {
+        name: "Add to shortcuts",
+        icon: IconName::Bookmark,
+        is_there: |tree, node| !tree.shortcuts.has(node.id),
+        run: |tree, id, _, cx| _ = tree.add_shortcut(Shortcut::Content(id), cx),
+    },
+    RowAction {
+        name: "Remove from shortcuts",
+        icon: IconName::Bookmark,
+        is_there: |tree, node| tree.shortcuts.has(node.id),
+        run: |tree, id, window, cx| tree.remove_content_shortcut(id, window, cx),
     },
     RowAction {
         name: "Copy link",
@@ -187,17 +200,18 @@ struct Card {
 }
 
 pub struct TreeView {
-    shell: WeakEntity<Shell>,
+    pub(super) shell: WeakEntity<Shell>,
     window: AnyWindowHandle,
-    site: SiteUrl,
-    copy: WikiCopy,
+    pub(super) site: SiteUrl,
+    pub(super) copy: WikiCopy,
     /// Has the settings.
     local: LocalCopy,
     space: Option<Space>,
     tree: Tree,
-    look: Look,
+    pub(super) look: Look,
     /// Whether that is what someone chose, as far as Jirst can read it.
     knows_look: bool,
+    pub(super) shortcuts: Shortcuts,
     rows: Vec<Row>,
     sizes: Rc<Vec<Size<Pixels>>>,
     /// Whether everything is there after the first sign-in.
@@ -290,6 +304,7 @@ impl TreeView {
                 tree: Tree::default(),
                 look: Look::default(),
                 knows_look: true,
+                shortcuts: Shortcuts::new(cx),
                 rows: Vec::new(),
                 sizes: Rc::default(),
                 is_copied: false,
@@ -326,6 +341,11 @@ impl TreeView {
         self.space.as_ref().map(|it| it.id)
     }
 
+    /// Whether it is in the tree of this space.
+    pub fn has_content(&self, id: u64) -> bool {
+        self.tree.node(id).is_some()
+    }
+
     pub fn order(&self) -> Order {
         self.look.order
     }
@@ -351,7 +371,7 @@ impl TreeView {
         cx.notify();
     }
 
-    fn in_shell(
+    pub(super) fn in_shell(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -529,16 +549,16 @@ impl TreeView {
         Ok(first.map(|it| it.id))
     }
 
-    fn setting(&self, name: &str) -> Result<Option<String>, StoreError> {
+    pub(super) fn setting(&self, name: &str) -> Result<Option<String>, StoreError> {
         let store = self.local.store.borrow();
         store.as_ref().map_or(Ok(None), |it| it.setting(name))
     }
 
-    /// Without what this saves, only the next start is different.
-    fn save(&self, name: &str, value: &str) {
-        if let Some(store) = self.local.store.borrow_mut().as_mut() {
-            let _ = store.set_setting(name, value);
-        }
+    /// Tells whether it could. Without how the tree looks, only the next start is different.
+    pub(super) fn save(&self, name: &str, value: &str) -> bool {
+        let mut store = self.local.store.borrow_mut();
+        let store = store.as_mut();
+        store.is_some_and(|it| it.set_setting(name, value).is_ok())
     }
 
     fn show_space(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -573,6 +593,9 @@ impl TreeView {
                     });
                 }
                 self.take(read, cx);
+                if is_other {
+                    self.read_shortcuts(id, cx);
+                }
             }
             // A page can say that it is in a space that isn't here yet.
             Ok(_) => {
@@ -652,6 +675,19 @@ impl TreeView {
 
     /// News from sync.
     pub(super) fn hear(&mut self, event: &WikiEvent, cx: &mut Context<Self>) {
+        // They can be about any space.
+        if matches!(
+            event,
+            WikiEvent::Tree(_)
+                | WikiEvent::Changed(_)
+                | WikiEvent::Gone(_)
+                | WikiEvent::Spaces
+                | WikiEvent::Made { .. }
+                | WikiEvent::Progress { .. }
+                | WikiEvent::Unreadable { .. }
+        ) {
+            self.name_shortcuts(cx);
+        }
         let is_space = match event {
             WikiEvent::Tree(space) => self.waits_for_space == Some(*space),
             WikiEvent::Spaces => self.waits_for_space.is_some(),
@@ -745,7 +781,7 @@ impl TreeView {
         (self.scroll.bounds().size.height / ROW).ceil() as usize
     }
 
-    fn save_look(&self) {
+    pub(super) fn save_look(&self) {
         let Some(space) = self.space().filter(|_| self.knows_look) else {
             return;
         };
@@ -1355,12 +1391,9 @@ impl TreeView {
         // Until Jirst knows it, a click could do the opposite.
         .disabled(is_starred.is_none())
         .on_click(cx.listener(|this, _, _, cx| this.press_star(cx)));
-        let mut url = url::Url::parse(&self.site.to_string()).ok();
-        if let Some(mut path) = url.as_mut().and_then(|it| it.path_segments_mut().ok()) {
-            path.extend(["wiki", "spaces", &space.key]);
-        }
-        let url = url.map(String::from);
+        let url = space_url(&self.site, &space.key);
         let (this, id) = (cx.weak_entity(), space.id);
+        let in_dialog = this.clone();
         let more = Button::new("space-menu")
             .ghost()
             .small()
@@ -1368,6 +1401,11 @@ impl TreeView {
             .accessibility_label(format!("More actions for the space {name}"))
             .hint("More actions")
             .dropdown_menu(move |menu, _, _| {
+                let in_dialog = in_dialog.clone();
+                let add = PopupMenuItem::new("Add a shortcut").icon(IconName::Bookmark);
+                let menu = menu.item(add.on_click(move |_, window, cx| {
+                    let _ = in_dialog.update(cx, |this, cx| this.edit_shortcut(None, window, cx));
+                }));
                 let (Some(url), this) = (url.clone(), this.clone()) else {
                     return menu;
                 };
@@ -1496,6 +1534,15 @@ impl TreeView {
     }
 }
 
+/// Where a space is in the browser.
+pub(super) fn space_url(site: &SiteUrl, key: &str) -> Option<String> {
+    let mut url = url::Url::parse(&site.to_string()).ok()?;
+    url.path_segments_mut()
+        .ok()?
+        .extend(["wiki", "spaces", key]);
+    Some(url.into())
+}
+
 /// How far a row is to the right. A narrow list keeps room for the title.
 fn indent(level: usize, width: Pixels) -> Pixels {
     let most = STEP * DEEPEST as f32;
@@ -1523,7 +1570,11 @@ fn id_of(what: &str, key: Key) -> SharedString {
 }
 
 impl Render for TreeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            // Or the next thing that someone drags dims it again.
+            self.shortcuts.moving = None;
+        }
         let roles = cx.roles();
         let said = |text: SharedString| {
             div()
@@ -1626,6 +1677,7 @@ impl Render for TreeView {
         let is_partial = !self.is_copied && note.is_none() && trouble.is_none();
         let partial = is_partial.then(|| said("Still copying. More can come.".into()));
         all.child(self.head(&space, cx))
+            .children(self.shortcut_section(window, cx))
             .child(self.tools(cx))
             .children(note.map(said))
             .child(list)
@@ -1690,7 +1742,7 @@ impl Shell {
     }
 
     /// Shows the sidebar when it is hidden, and does something with the tree in it.
-    fn with_tree(
+    pub(super) fn with_tree(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1726,9 +1778,7 @@ impl Shell {
 
     /// The copy has another star, so sync sends it, and the screens show it.
     fn space_is_starred(&mut self, cx: &mut Context<Self>) {
-        if let Some(sync) = self.sync.as_ref().and_then(|it| it.wiki()) {
-            sync.look(WikiCommand::Send);
-        }
+        self.send_wiki_edits();
         self.on_wiki(WikiEvent::Spaces, cx);
     }
 

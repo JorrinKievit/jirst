@@ -192,6 +192,7 @@ impl Store {
             owner: Option<String>,
             changed_by: Option<String>,
             extras: Option<Extras>,
+            contributed: Option<DateTime<Utc>>,
         }
         let sql =
             "SELECT id, kind, space, parent, position, title, version, version_at, live, made,
@@ -229,6 +230,7 @@ impl Store {
                 it.owner = part.owner;
                 it.changed_by = part.changed_by;
                 it.extras = part.extras;
+                it.contributed = part.contributed;
             }
             Ok(())
         };

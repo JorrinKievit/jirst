@@ -128,6 +128,39 @@ impl Store {
         Ok(all)
     }
 
+    /// The pages that this person commented on, with the last time.
+    pub(crate) fn commented_by(&self, me: &str) -> Result<Vec<(u64, DateTime<Utc>)>, StoreError> {
+        let sql = "SELECT page, max(version_at) FROM comment WHERE person = ?1 GROUP BY page";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query([me])?;
+        let mut all = Vec::new();
+        while let Some(row) = rows.next()? {
+            all.push((row.get::<_, i64>(0)? as u64, from_time(row.get(1)?)?));
+        }
+        Ok(all)
+    }
+
+    /// Every comment that was written since then, the last one first.
+    pub(crate) fn comments_since(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<LastComment>, StoreError> {
+        // Nobody can change a comment before it is there, so the index on that leaves out the rest.
+        let sql = "SELECT page, person, at FROM comment WHERE version_at >= ?1 AND at >= ?1
+                   ORDER BY at DESC, id DESC";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query([time(since)])?;
+        let mut all = Vec::new();
+        while let Some(row) = rows.next()? {
+            all.push(LastComment {
+                page: row.get::<_, i64>(0)? as u64,
+                by: row.get(1)?,
+                at: from_time(row.get(2)?)?,
+            });
+        }
+        Ok(all)
+    }
+
     pub fn remove_comments(&mut self, ids: &[u64]) -> Result<(), StoreError> {
         let sql = "DELETE FROM comment WHERE id IN (SELECT value FROM json_each(?1))";
         self.db.execute(sql, [to_json(&ids)?])?;

@@ -29,14 +29,14 @@ use crate::{
     testing::TestApp,
 };
 
-const TEAM: u64 = 7;
-const HOME: u64 = 100;
+pub(super) const TEAM: u64 = 7;
+pub(super) const HOME: u64 = 100;
 
 fn at(minutes: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(1_780_000_000, 0).unwrap() + TimeDelta::minutes(minutes)
 }
 
-fn content(id: u64, parent: u64, title: &str) -> Content {
+pub(super) fn content(id: u64, parent: u64, title: &str) -> Content {
     Content {
         id,
         kind: Kind::Page,
@@ -61,7 +61,7 @@ fn content(id: u64, parent: u64, title: &str) -> Content {
     }
 }
 
-fn space(id: u64, name: &str, home: Option<u64>) -> Space {
+pub(super) fn space(id: u64, name: &str, home: Option<u64>) -> Space {
     Space {
         id,
         key: format!("K{id}"),
@@ -76,21 +76,21 @@ fn space(id: u64, name: &str, home: Option<u64>) -> Space {
     }
 }
 
-fn wiki<R>(app: &mut TestApp, act: impl FnOnce(&mut Store) -> R) -> R {
+pub(super) fn wiki<R>(app: &mut TestApp, act: impl FnOnce(&mut Store) -> R) -> R {
     let shell = app.shell();
     let session = app.cx.read(|cx| shell.read(cx).session().clone());
     act(&mut Store::open(&session.wiki_path(), &session.db_key).unwrap())
 }
 
-fn put(app: &mut TestApp, all: &[Content]) {
+pub(super) fn put(app: &mut TestApp, all: &[Content]) {
     wiki(app, |store| store.put_content(all).unwrap());
 }
 
-fn says(app: &mut TestApp, event: WikiEvent) {
+pub(super) fn says(app: &mut TestApp, event: WikiEvent) {
     app.sync_says(SyncEvent::Wiki(event));
 }
 
-fn tree(app: &mut TestApp) -> Entity<TreeView> {
+pub(super) fn tree(app: &mut TestApp) -> Entity<TreeView> {
     with(app, |shell, _, _| shell.wiki.tree.clone().unwrap())
 }
 
@@ -142,7 +142,7 @@ fn small() -> Vec<Content> {
 }
 
 /// On the side of Confluence, with this in a space "Team".
-fn start<'a>(cx: &'a mut TestAppContext, all: &[Content]) -> TestApp<'a> {
+pub(super) fn start<'a>(cx: &'a mut TestAppContext, all: &[Content]) -> TestApp<'a> {
     let mut app = open(cx);
     wiki(&mut app, |store| {
         let spaces = [space(TEAM, "Team", Some(HOME)), space(8, "Another", None)];
@@ -158,7 +158,7 @@ fn start<'a>(cx: &'a mut TestAppContext, all: &[Content]) -> TestApp<'a> {
     app
 }
 
-fn focus(app: &mut TestApp) {
+pub(super) fn focus(app: &mut TestApp) {
     let tree = tree(app);
     app.window(|window, cx| tree.read(cx).focus_handle(cx).focus(window, cx));
     app.settle();

@@ -66,7 +66,7 @@ pub enum WikiCommand {
     Database(u64),
     /// Someone looks at this space, so what moved in it comes now.
     Watch(u64),
-    /// Check for changes right now.
+    /// Check for changes right now, and try again what didn't work.
     Now,
     /// Someone looks at their tasks.
     Tasks,
@@ -406,7 +406,14 @@ impl Way {
                 Err(error) => {
                     failures += 1;
                     self.tell_problem(Some(error.to_string()));
-                    self.sleep(retry(failures))?;
+                    // "Try again" doesn't wait.
+                    let until = Instant::now() + retry(failures);
+                    let left = || until.saturating_duration_since(Instant::now());
+                    while let Some(command) = self.next(Some(left()))? {
+                        if command == WikiCommand::Now {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -680,6 +687,13 @@ impl WikiSyncer {
 
     fn take(&mut self, command: WikiCommand) {
         let is_copied = self.store.is_copied().unwrap_or(false);
+        if command == WikiCommand::Now {
+            for part in Part::ALL {
+                if self.plans[part as usize].failures > 0 {
+                    self.wake(part);
+                }
+            }
+        }
         match command {
             WikiCommand::Focus(focused) => {
                 self.focused = focused;

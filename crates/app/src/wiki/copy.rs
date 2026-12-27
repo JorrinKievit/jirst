@@ -247,7 +247,12 @@ impl Shell {
         if let WikiEvent::Gone(gone) = &event {
             tidy_files(&self.wiki.copy, self.session(), gone, cx);
         }
+        self.tell_home(&event, cx);
         match event {
+            WikiEvent::Problem(why) => {
+                self.wiki.problem = why.map(Into::into);
+                cx.notify();
+            }
             WikiEvent::Unreadable { loses_drafts } => self.offer_copy_again(loses_drafts, cx),
             WikiEvent::NeedsUpdate => {
                 let said = Notification::error(

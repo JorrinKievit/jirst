@@ -16,6 +16,7 @@ use crate::{
     shell::Shell,
     ui::web_link,
     wiki::{
+        home::{HomePage, Which},
         labels::Labels,
         page::{PageView, Where},
         search::SearchPage,
@@ -155,6 +156,16 @@ pub fn make(
             return Labels::new(space.as_deref(), label.as_deref(), shell, window, cx).into();
         }
         _ => {}
+    }
+    let start = match screen {
+        WikiScreen::Home => Some(Which::Home),
+        WikiScreen::Recent => Some(Which::Recent),
+        WikiScreen::Starred => Some(Which::Starred),
+        WikiScreen::Drafts => Some(Which::Drafts),
+        _ => None,
+    };
+    if let Some(which) = start {
+        return HomePage::new(which, shell, window, cx).into();
     }
     // An older version is for the block that compares them.
     if let WikiScreen::Content {

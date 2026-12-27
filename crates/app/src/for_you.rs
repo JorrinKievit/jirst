@@ -77,7 +77,7 @@ const ASK_EVERY: TimeDelta = TimeDelta::minutes(15);
 /// More than this in 30 days nobody looks through.
 const MOST_WORKED_ON: usize = 1_000;
 /// Wider than this, the end of a row is too far from its start.
-const WIDEST: Pixels = px(920.);
+pub(crate) const WIDEST: Pixels = px(920.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
@@ -1278,22 +1278,27 @@ fn icon_of(space: &Reference) -> SpaceIcon {
     }
 }
 
+/// The heading that something of then is under.
+pub(crate) fn day_of(at: DateTime<Utc>, now: DateTime<Utc>) -> &'static str {
+    let day = |at: DateTime<Utc>| at.with_timezone(&Local).date_naive();
+    match (day(now) - day(at)).num_days() {
+        ..1 => "Today",
+        1 => "Yesterday",
+        2..7 => "In the last week",
+        7..30 => "In the last month",
+        _ => "Longer ago",
+    }
+}
+
 /// Puts these under headings such as "Yesterday". They come with the last one first.
 fn by_day(
     all: impl Iterator<Item = (DateTime<Utc>, Row)>,
     now: DateTime<Utc>,
     rows: &mut Vec<Row>,
 ) {
-    let day = |at: DateTime<Utc>| at.with_timezone(&Local).date_naive();
     let mut last = None;
     for (at, row) in all {
-        let heading = match (day(now) - day(at)).num_days() {
-            ..1 => "Today",
-            1 => "Yesterday",
-            2..7 => "In the last week",
-            7..30 => "In the last month",
-            _ => "Longer ago",
-        };
+        let heading = day_of(at, now);
         if last != Some(heading) {
             rows.push(Row::Heading(heading, None));
             last = Some(heading);
@@ -1303,7 +1308,7 @@ fn by_day(
 }
 
 /// How long ago something was, with the exact time in a tooltip.
-fn when(at: DateTime<Utc>, cx: &App) -> AnyElement {
+pub(crate) fn when(at: DateTime<Utc>, cx: &App) -> AnyElement {
     let exact = time_text(at);
     div()
         .id("when")

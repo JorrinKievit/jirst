@@ -1312,6 +1312,28 @@ fn file_that_doesnt_open() {
     sync.stop();
 }
 
+/// Something else is in the way, and "Try again" doesn't wait for the next time.
+#[test]
+fn now_opens_again() {
+    let it = setup();
+    let path = it.path.with_file_name("busy-wiki.db");
+    std::fs::create_dir(&path).unwrap();
+    let (sync, events) = start(&it, &path);
+    let next = |is_problem: bool| {
+        wait_until(|| {
+            let event = events.try_recv().ok();
+            matches!(event, Some(SyncEvent::Wiki(WikiEvent::Problem(why))) if why.is_some() == is_problem)
+        });
+    };
+    next(true);
+    std::fs::remove_dir(&path).unwrap();
+    let start = Instant::now();
+    sync.look(WikiCommand::Now);
+    next(false);
+    assert!(start.elapsed() < retry(1) / 2);
+    sync.stop();
+}
+
 /// A row that can't be read says so, instead of looking empty.
 #[test]
 fn damaged_row() {
@@ -1640,6 +1662,22 @@ fn problem_goes_with_a_new_copy() {
     it.settle();
     let mut problems = it.events().into_iter();
     let last = problems.rfind(|it| matches!(it, WikiEvent::Problem(_)));
+    assert_eq!(last, Some(WikiEvent::Problem(None)));
+}
+
+/// "Try again" is about what didn't work, which would wait for minutes.
+#[test]
+fn now_tries_again() {
+    let mut it = setup();
+    it.wiki.trouble_at("v2/tasks", Trouble::Refuse(500, "Oops"));
+    it.settle();
+    let mut said = it.events().into_iter();
+    let last = said.rfind(|it| matches!(it, WikiEvent::Problem(_)));
+    assert!(matches!(last, Some(WikiEvent::Problem(Some(_)))));
+    it.commands.send(WikiCommand::Now).unwrap();
+    it.settle();
+    let mut said = it.events().into_iter();
+    let last = said.rfind(|it| matches!(it, WikiEvent::Problem(_)));
     assert_eq!(last, Some(WikiEvent::Problem(None)));
 }
 

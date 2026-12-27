@@ -412,8 +412,8 @@ fn not_built_yet(cx: &mut TestAppContext) {
     app.click("page-in-browser");
     let expected = "https://example.atlassian.net/wiki/pages/viewpage.action?pageId=7";
     assert_eq!(app.cx.opened_url().as_deref(), Some(expected));
-    // Drafts has no address of its own, and the link doesn't promise one.
-    go(&mut app, Screen::Wiki(WikiScreen::Drafts));
+    // Tasks has no address of its own, and the link doesn't promise one.
+    go(&mut app, Screen::Wiki(WikiScreen::Tasks));
     assert!(has_label(&mut app, "Open Confluence"));
     app.click("open-wiki");
     let expected = "https://example.atlassian.net/wiki/home";

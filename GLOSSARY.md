@@ -175,6 +175,9 @@ _Avoid_: Homepage. Only the API calls it that
 The content of a Confluence space as parents and children, in an order that everyone shares.
 _Avoid_: Page tree
 
+**Shortcut**:
+A page, space or address that someone keeps above the content tree of a Confluence space. Only they see it, on this computer. In Confluence shortcuts are for everyone in the space.
+
 **Folder**:
 A place in the content tree with only a title.
 

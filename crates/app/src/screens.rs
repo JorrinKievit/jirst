@@ -11,8 +11,8 @@ use std::mem::discriminant;
 
 use chrono::Utc;
 use gpui_kit::{
-    AnyElement, AnyView, App, Context, Entity, Hsla, IntoElement, ScrollHandle, SharedString,
-    Window,
+    AnyElement, AnyView, App, Context, Entity, Focusable, Hsla, IntoElement, ScrollHandle,
+    SharedString, Window,
     assets::IconName,
     base::{self, TestSupportExt},
     component::{
@@ -50,6 +50,7 @@ use crate::{
     ui::time_until_drawn,
     wiki::{
         self,
+        home::HomePage,
         page::PageView,
         screens::WikiScreen,
         side::{Left, Side},
@@ -397,6 +398,13 @@ impl Screens {
     pub fn pages(&self) -> impl Iterator<Item = Entity<PageView>> {
         let views = self.views.iter();
         views.filter_map(|(_, view)| view.clone().downcast().ok())
+    }
+
+    /// The start screens of Confluence that have a view, also those that aren't open.
+    pub fn home_pages(&self) -> Vec<Entity<HomePage>> {
+        let views = self.views.iter();
+        let pages = views.filter_map(|(_, view)| view.clone().downcast().ok());
+        pages.collect()
     }
 
     /// The pages of dashboards that were opened. The one that was open last is at the end.
@@ -828,6 +836,8 @@ impl Shell {
         if was_in_view && window.focused(cx) == before {
             let page = self.open_page().map(|it| it.read(cx).focus(cx));
             let page = page.or_else(|| self.back_in_results(cx));
+            // Back on the row that they opened.
+            let page = page.or_else(|| Some(self.home_page()?.focus_handle(cx)));
             let to = page.or_else(|| self.screens.view().map(|_| self.view_focus.clone()));
             to.unwrap_or_else(|| self.board_area.read(cx).focus.clone())
                 .focus(window, cx);
@@ -862,6 +872,9 @@ impl Shell {
                         page.update(cx, |page, cx| page.read_again(cx));
                     }
                     if let Ok(page) = view.clone().downcast::<PageView>() {
+                        page.update(cx, |page, cx| page.show(cx));
+                    }
+                    if let Ok(page) = view.clone().downcast::<HomePage>() {
                         page.update(cx, |page, cx| page.show(cx));
                     }
                     if let Ok(list) = view.clone().downcast::<Notifications>() {

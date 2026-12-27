@@ -72,7 +72,7 @@ fn other_of(link: &Value) -> Option<u64> {
 }
 
 /// An address as Jira takes it. People leave the start out.
-fn address(text: &str) -> String {
+pub(crate) fn address(text: &str) -> String {
     let text = text.trim();
     // An address can have another one in it.
     let has_start = text

@@ -43,6 +43,7 @@ pub struct Look {
     pub open: BTreeSet<u64>,
     pub hides_other: bool,
     pub shows_archived: bool,
+    pub hides_shortcuts: bool,
 }
 
 /// What a row is about. It stays the same when the list around it changes.

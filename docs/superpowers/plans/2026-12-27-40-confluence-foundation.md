@@ -550,7 +550,7 @@ Tests: `every_test` has one line per operator and type; `null_is_not_empty`; `fi
 - Someone without Confluence has a thread that sleeps and asks again every hour, and no file.
 - An own change is written by task 14. Sync doesn't replace a content that has a pending edit with something older: the store skips each older version.
 - **A copy that can't be read:** the window says so, with "Copy again". That keeps drafts when the copy can still be emptied. When the file is too broken for that, or doesn't open, they are lost with it, and the question says that. The command carries what the person agreed to, so a yes to the first question never deletes drafts. A screen that holds a `Store::read_only` closes it at `Unreadable { loses_drafts: true }`, because Windows doesn't delete an open file. A file in use or a full disk is no reason to delete anything: sync tries again by itself. A copy from a newer Jirst stays as it is, and the window says to update.
-- **Open:** no screen shows `Problem` yet. The sidebar of Confluence (C21) is the place, as the status of Jira is in that of Jira.
+- `Problem` shows at the bottom of the sidebar of Confluence (C21), as the status of Jira does in that of Jira.
 
 **Help** (`view-a-page`, `delete-restore-or-purge-a-page`, `archive-pages`): what counts as gone, archived or in the trash.
 

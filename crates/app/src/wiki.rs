@@ -9,8 +9,10 @@ pub mod commands;
 pub mod copy;
 pub mod edit;
 mod edit_bar;
+mod entries;
 pub mod finder;
 mod header;
+pub mod home;
 pub mod hover;
 pub mod keys;
 pub mod labels;
@@ -25,11 +27,14 @@ pub mod search;
 mod search_filters;
 pub mod side;
 pub mod side_panel;
+mod space_shortcuts;
 pub mod tree;
 pub mod tree_view;
 
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod home_tests;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]
@@ -44,7 +49,16 @@ mod tree_tests;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, ListOffset, SharedString, Task, Window, prelude::*,
+    AnyElement, App, Context, Entity, ListOffset, Role, SharedString, Task, Window,
+    assets::IconName,
+    base::TestSupportExt,
+    component::{
+        Icon, Sizable,
+        button::{Button, ButtonVariants},
+        h_flex, v_flex,
+    },
+    div,
+    prelude::*,
 };
 use jirst_core::{
     session::Session,
@@ -52,7 +66,11 @@ use jirst_core::{
 };
 
 use self::{copy::WikiCopy, finder::Finder, page::PageView, side::Side, tree_view::TreeView};
-use crate::shell::{LocalCopy, Shell};
+use crate::{
+    shell::{LocalCopy, Shell},
+    theme::ActiveRoles,
+    ui,
+};
 
 /// What the main window keeps for the side of Confluence.
 pub(crate) struct Wiki {
@@ -66,6 +84,8 @@ pub(crate) struct Wiki {
     pub places: Places,
     /// The login stopped working, so nothing new comes.
     pub is_signed_out: bool,
+    /// What doesn't work in sync, in its own words.
+    pub problem: Option<SharedString>,
     /// Looks for the work item of a link. Going somewhere else stops it.
     pub going: Option<Task<()>>,
     /// What the macros of all pages share.
@@ -86,6 +106,7 @@ impl Wiki {
             side: side_panel::SidePanel::default(),
             places: Places::default(),
             is_signed_out: false,
+            problem: None,
             going: None,
             macros: macros::Common::default(),
         }
@@ -211,7 +232,48 @@ impl Shell {
     }
 
     /// Below the screens in the sidebar, in the room that they leave.
-    pub(crate) fn wiki_sidebar(&self, _: &mut Context<Self>) -> Option<AnyElement> {
-        Some(self.wiki.tree.clone()?.into_any_element())
+    pub(crate) fn wiki_sidebar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tree = div().flex_1().min_h_0().child(self.wiki.tree.clone()?);
+        let all = v_flex().size_full().child(tree);
+        Some(all.children(self.wiki_problem(cx)).into_any_element())
+    }
+
+    /// Why nothing new comes from Confluence. The status bar says it of Jira.
+    fn wiki_problem(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let why = self.wiki.problem.clone()?;
+        let said = format!("Not up to date: {}", why.trim_end_matches('.'));
+        let roles = cx.roles();
+        let again = Button::new("sync-confluence")
+            .link()
+            .xsmall()
+            .label("Try again")
+            .accessibility_label("Try Confluence again")
+            .on_click(cx.listener(|shell, _, _, _| {
+                if let Some(sync) = shell.sync.as_ref().and_then(|it| it.wiki()) {
+                    sync.look(WikiCommand::Now);
+                }
+            }));
+        let row = h_flex()
+            .id("confluence-problem")
+            .role(Role::Status)
+            .aria_label(format!("Confluence: {said}"))
+            .test_support()
+            .flex_shrink_0()
+            .px_3()
+            .py_1p5()
+            .gap_1p5()
+            .border_t_1()
+            .border_color(roles.line)
+            .text_xs()
+            .text_color(roles.text_muted)
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .xsmall()
+                    .flex_shrink_0()
+                    .text_color(roles.warning),
+            )
+            .child(div().flex_1().min_w_0().child(ui::name("problem", said)))
+            .child(div().flex_shrink_0().child(again));
+        Some(row.into_any_element())
     }
 }

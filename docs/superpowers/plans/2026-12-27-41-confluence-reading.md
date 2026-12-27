@@ -313,7 +313,7 @@ Left out, because the text of the page has another way to show it: first line an
 
 ### Task 6: Home, recent, starred and the sidebar (C21)
 
-**Files:** Create `crates/app/src/wiki/{home,recent,entries}.rs`, `crates/core/src/wiki/home.rs`.
+**Files:** Create `crates/app/src/wiki/{home,entries,space_shortcuts}.rs`, `crates/core/src/wiki/home.rs`.
 
 **Behaviour**
 - **For you:** the five you were in last, with what you did ("You changed this yesterday"). What happened: in spaces and pages you star, **with C41** also those you watch, and "Popular" by likes and comments of 7 days.
@@ -324,9 +324,44 @@ Left out, because the text of the page has another way to show it: first line an
 - When sync has a problem, the sidebar says so, as it does for Jira. The words are in `WikiEvent::Problem`, and `None` takes them away. Until this is built, nothing shows them.
 - Drafts and tasks have their entry here. **With C29:** the list of drafts. **With C42:** tasks.
 
-**Help** (`use-home-to-jump-into-work-and-see-whats-happening`, `what-is-the-new-navigation-in-confluence`, `save-a-page-for-later`). Left out: announcements of administrators and following people (no API), calendars.
+**As built**
+- `Store::home` in the core makes all lists in one read, away from the screen: the last five, visited, worked on, owned, drafts, starred, news and popular. `HomePage` shows them as "For you", "Recent", "Starred" and "Drafts".
+- A row says the last thing you did there. When you opened a page within a day after you changed or commented on it, it says that you changed or commented, because opening it says less. The five are the ones you were in last, in the order of the times that they show.
+- What happened is about the last 30 days, without your own changes. "Popular" counts comments of the last 7 days, and likes only of content that was made in those days: Confluence gives likes without a date.
+- While the pointer is on the list, rows that sync brings wait behind "Show what changed" if they would move the others. What left the copy goes at once.
+- What is on its way to the trash or the archive is out of the lists at once, as in the content tree. In Confluence, a comment doesn't change `lastcontributed` (measured on the test site), so "You changed this" is never about a comment.
+- Drafts whose page is gone stay in the list, because the text is only there.
+- A row whose star you take away in "Starred" stays until you come back, change the filter, or can't see it any more. So pressing it again undoes it, also after sync sent the first press.
+- Shortcuts are in the settings on this computer, by id, so a title that this person lost isn't in them. One whose page went says so and stays until you remove it. They are above the content tree, and move by dragging or with "Move up" and "Move down" in their menu.
+- When Jirst can't read the shortcuts of a space it shows no list and changes nothing, so a newer version of Jirst finds them again. When it can't save them, it says so and the list stays as it was.
+- "Try again" next to a problem of sync also wakes the parts that were waiting after an error.
+- **With C29:** "Drafts" lists what is on this computer. C29 adds what someone can do with one there. **With C41:** what you watch joins "What happened". **With C42:** the entry of tasks opens a screen that isn't built yet.
 
-Tests: `first_day` (empty states that say what will come), `worked_on_elsewhere`, `hidden_entry_in_the_palette` (still there), `shortcut_to_a_page_that_went`, `keyboard_order`, `restricted_page_in_recent` (its title goes too).
+**Help** (`use-home-to-jump-into-work-and-see-whats-happening`, `what-is-the-new-navigation-in-confluence`, `save-a-page-for-later`), read on 2026-12-27.
+
+| In Confluence | Here |
+|---|---|
+| Pick up where you left off, with what you did | Built, five rows |
+| Discover what's happening: following, popular, announcements | "What happened" for what you star, and "Popular this week". Following people and announcements have no API |
+| Recent: visited, worked on, drafts, owned, filter | Built. Visits are only those in Jirst, because Confluence doesn't give the others |
+| Starred: spaces and content, star again to take it away | Built |
+| Sidebar: show, hide and reorder entries | Built by C02, "Customize sidebar" |
+| Shortcuts of a space | Built, but yours. Those that an administrator makes for everyone have no API |
+| Calendars, apps, company hub, AI in the sidebar | Left out |
+| Resize and collapse the sidebar | Built for Jira, and the same here |
+
+| Test | Asserts |
+|---|---|
+| `first_day` | empty lists say what will come |
+| `worked_on_elsewhere` | a change made in the browser is in "Worked on" (core and app) |
+| `hidden_entry_in_the_palette` | an entry that is hidden is still there |
+| `restricted_page_in_recent` | its title leaves every list, at once |
+| `rows_wait_for_the_pointer`, `show_all`, `stars`, `pressed_stars_stay`, `pressed_star_follows_the_copy` | nothing moves under the pointer or the keyboard |
+| `far_down` | "End" in a list of 300, and back to a row that moved |
+| `drafts`, `on_the_way_out` | a draft whose page is gone, and what goes to the trash |
+| `only_the_keyboard`, `keyboard_order` | the lists, and the order of shortcuts |
+| `shortcut_to_a_page_that_went`, `typed_shortcut`, `dragged_shortcut`, `undo_in_another_space`, `unreadable_shortcuts`, `shortcut_that_cannot_be_saved` | shortcuts |
+| `problem_in_the_sidebar`, `now_tries_again`, `now_opens_again` | the words of sync, and "Try again" |
 
 ### Task 7: Spaces, overview and blog (C22)
 
