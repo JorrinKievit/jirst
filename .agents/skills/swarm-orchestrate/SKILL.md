@@ -29,9 +29,9 @@ Which queue is yours: the row in `docs/swarm.md` with your own thread id (`t3_th
 | No thread id in the queue | Someone claimed it and stopped. Look for an open thread with its title and write that id down. Only without one: launch it |
 | `owner` | Try it in the T3 browser yourself before you tell the owner |
 
-**4. Hand out.** While there is room and something can start, take the first one `wake.sh` lists for your queue. They are in order: first what most others wait for, then what needs no base, then the order of the queue. With several orchestrators, each keeps to its share of the eight while the others have blocks that can start.
+**4. Hand out.** While there is room and something can start, take the first one `wake.sh` lists for your queue. They are in order: first what most others wait for, then what needs no base, then the order of the queue. With several orchestrators, each keeps to its share of the room while the others have blocks that can start.
 
-1. Claim it: `scripts/swarm/mark.sh B07 busy`, with `--base B05,B06` if the list names a base. It refuses when eight are open, also when another orchestrator was just faster.
+1. Claim it: `scripts/swarm/mark.sh B07 busy`, with `--base B05,B06` if the list names a base. It refuses when there is no room, also when another orchestrator was just faster.
 2. `t3_thread_launch`: title `B07 <what it is>`, `workspaceStrategy` `{"type": "worktree", "baseRef": "origin/main", "startFromOrigin": true, "branch": "feat/block-b07"}`, and `modelSelection` `{"instanceId": <account>, "model": ..., "options": {"effort": ...}}` with the values from `docs/swarm.md`. The account is the one with the most room: the number `usage.sh` gives, minus the blocks that the thread list shows as open on it. Message: `Build block B07, following docs/swarm.md as a worker thread.` With a base: `Your base: origin/feat/block-b05, origin/feat/block-b06.`
 3. `scripts/swarm/mark.sh B07 busy --thread <id>`.
 

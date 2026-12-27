@@ -33,7 +33,7 @@ for n in 1 2 3; do git worktree add -q -b "feat/block-b0$n" "$temp/b0$n"; done
 
 # The queue counts both files.
 out=$(scripts/swarm/queue.py)
-has "$out" "Room for 6 more"; has "$out" "can start: C01"
+has "$out" "Room for 3 more"; has "$out" "can start: C01"
 grep -q "can start: B03" <<<"$out" && fail "B03 can't start yet"
 
 # In review: only the last one lets something start.
@@ -108,10 +108,10 @@ scripts/swarm/land.sh C03 >"$temp/5" 2>&1 && fail "landed with edits"
 git fetch -q; [[ $(git rev-parse origin/main) == "$at" ]] || fail "published edits"; grep -q during code/a || fail "lost edits"
 git reset -q --hard origin/main
 
-# No more than eight.
+# No more than five.
 cd "$temp/main"; git pull -q
-cp docs/blocks.md "$temp/blocks"; sed -i 's/| done |/| busy |/' docs/*blocks.md; for n in 5 6 7 8; do echo "| B0$n | 1 | x | none | | busy |  |" >>docs/blocks.md; done
-scripts/swarm/queue.py set C04 busy 2>/dev/null && fail "nine open"; git checkout -q docs
+cp docs/blocks.md "$temp/blocks"; sed -i 's/| done |/| busy |/' docs/blocks.md
+scripts/swarm/queue.py set C04 busy 2>/dev/null && fail "six open"; git checkout -q docs
 
 # Only what is on main can be cleaned up.
 git branch feat/block-c02; scripts/swarm/finish.sh C02 >/dev/null 2>&1 && fail "cleaned a block that isn't done"
