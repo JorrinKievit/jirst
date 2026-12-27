@@ -29,7 +29,7 @@ const AT_ONCE: usize = 4;
 const FRESH: TimeDelta = TimeDelta::hours(1);
 /// How often to look whether Confluence is done, and for how long.
 const LOOK: Duration = Duration::from_millis(300);
-const PATIENCE: Duration = Duration::from_secs(60);
+pub(in crate::wiki) const PATIENCE: Duration = Duration::from_secs(60);
 
 /// What Confluence made of a macro.
 #[derive(Clone)]
@@ -253,40 +253,52 @@ impl Converter {
             &format!("{path}/export_view"),
             &[("contentIdContext", &page)],
         );
-        let task = self.ask.ask(|client| {
-            let answer = client.post(&to, &body)?;
-            let unreadable = || ApiError::Unexpected("a conversion without an id".into());
-            answer["asyncId"]
-                .as_str()
-                .map(String::from)
-                .ok_or_else(unreadable)
-        })?;
-        let end = Instant::now() + self.patience;
-        loop {
-            let look = |client: &Client| {
-                let mut answer = client.get(&format!("{path}/{task}"), &[])?;
-                let value = answer["value"].take();
-                match (answer["status"].as_str(), value) {
-                    (Some("COMPLETED"), Value::String(html)) => {
-                        Ok(Some(whole_links(&html, &client.address("/"))))
-                    }
-                    (Some("COMPLETED"), Value::Null) => Ok(Some(String::new())),
-                    (Some("WORKING" | "QUEUED" | "RERUNNING"), _) => Ok(None),
-                    (status, _) => {
-                        let status = status.unwrap_or("nothing");
-                        let what = format!("a conversion that is {status}");
-                        Err(ApiError::Unexpected(what))
-                    }
+        let html = convert(&self.ask, &to, &body, self.patience)?;
+        let site = self.ask.ask(|client| Ok(client.address("/")))?;
+        Ok(whole_links(&html, &site))
+    }
+}
+
+/// Has Confluence turn a text into another form, and waits for it. `to` is the address with the
+/// form in it.
+pub(in crate::wiki) fn convert(
+    ask: &WikiAsk,
+    to: &str,
+    body: &Value,
+    patience: Duration,
+) -> Result<String, NoResult> {
+    let task = ask.ask(|client| {
+        let answer = client.post(to, body)?;
+        let unreadable = || ApiError::Unexpected("a conversion without an id".into());
+        answer["asyncId"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(unreadable)
+    })?;
+    let end = Instant::now() + patience;
+    loop {
+        let look = |client: &Client| {
+            let path = format!("{V1}/contentbody/convert/async/{task}");
+            let mut answer = client.get(&path, &[])?;
+            let value = answer["value"].take();
+            match (answer["status"].as_str(), value) {
+                (Some("COMPLETED"), Value::String(text)) => Ok(Some(text)),
+                (Some("COMPLETED"), Value::Null) => Ok(Some(String::new())),
+                (Some("WORKING" | "QUEUED" | "RERUNNING"), _) => Ok(None),
+                (status, _) => {
+                    let status = status.unwrap_or("nothing");
+                    let what = format!("a conversion that is {status}");
+                    Err(ApiError::Unexpected(what))
                 }
-            };
-            if let Some(html) = self.ask.ask(look)? {
-                return Ok(html);
             }
-            if Instant::now() > end {
-                return Err(NoResult::TooLong);
-            }
-            std::thread::sleep(LOOK);
+        };
+        if let Some(text) = ask.ask(look)? {
+            return Ok(text);
         }
+        if Instant::now() > end {
+            return Err(NoResult::TooLong);
+        }
+        std::thread::sleep(LOOK);
     }
 }
 

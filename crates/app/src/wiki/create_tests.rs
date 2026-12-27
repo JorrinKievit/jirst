@@ -43,7 +43,7 @@ fn stored(app: &mut TestApp) {
 }
 
 /// Presses "Create" and chooses this.
-fn create(app: &mut TestApp, what: &str) -> u64 {
+pub(super) fn create(app: &mut TestApp, what: &str) -> u64 {
     click_id(app, "create-content");
     click_in_menu(app, what);
     settle(app);

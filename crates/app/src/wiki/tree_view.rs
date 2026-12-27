@@ -200,6 +200,7 @@ impl Shown {
                 | WikiScreen::Trash { space }
                 | WikiScreen::SpaceFiles { space }
                 | WikiScreen::Manage { space }
+                | WikiScreen::Templates { space: Some(space) }
                 | WikiScreen::Labels {
                     space: Some(space), ..
                 },

@@ -58,7 +58,7 @@ pub(crate) use self::{
     wide::{NUMBERS, widths},
 };
 pub use self::{
-    macros::{Macros, Seat, Shown, name as macro_name},
+    macros::{Macros, Seat, Shown, name as macro_name, variable_of},
     reader::Reader,
 };
 use self::{

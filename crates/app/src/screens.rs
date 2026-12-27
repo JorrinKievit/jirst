@@ -59,6 +59,7 @@ use crate::{
         space::SpaceView,
         space_settings::SettingsView,
         spaces::SpacesView,
+        templates::Templates,
     },
 };
 
@@ -971,6 +972,9 @@ impl Shell {
                     }
                     if let Ok(settings) = view.clone().downcast::<SettingsView>() {
                         settings.update(cx, |it, cx| it.show(cx));
+                    }
+                    if let Ok(templates) = view.clone().downcast::<Templates>() {
+                        templates.update(cx, |it, cx| it.read(cx));
                     }
                     if let Ok(page) = view.clone().downcast::<FilesPage>() {
                         page.update(cx, |page, cx| page.show(cx));

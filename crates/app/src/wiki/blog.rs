@@ -40,6 +40,8 @@ use super::{
     space::{self, COPYING, GONE, Part, SpaceView, message, top_row},
     space_settings::SettingsView,
     spaces::SpacesView,
+    template_edit::TemplateEdit,
+    templates::Templates,
     trash::TrashView,
     tree::{letters, lock},
 };
@@ -847,6 +849,9 @@ impl Shell {
         for settings in self.screens.all::<SettingsView>() {
             settings.update(cx, |it, cx| it.hear(event, cx));
         }
+        if matches!(event, WikiEvent::Spaces | WikiEvent::Tree(_)) {
+            self.templates_changed(cx);
+        }
         if let Some(space) = shown.and_then(|it| it.clone().downcast::<SpaceView>().ok()) {
             space.update(cx, |it, cx| it.hear(event, cx));
         }
@@ -867,6 +872,12 @@ impl Shell {
         }
         if let Ok(settings) = view.clone().downcast::<SettingsView>() {
             return Some(settings.read(cx).focus());
+        }
+        if let Ok(templates) = view.clone().downcast::<Templates>() {
+            return Some(templates.focus_handle(cx));
+        }
+        if let Ok(template) = view.clone().downcast::<TemplateEdit>() {
+            return Some(template.focus_handle(cx));
         }
         let list = view.downcast::<SpacesView>().ok()?;
         let list = list.read(cx);

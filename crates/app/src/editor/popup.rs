@@ -30,6 +30,7 @@ use serde_json::Value;
 
 use super::{
     RichText, RichTextEvent, Wants, links,
+    macros::Came,
     templates::{self, TemplateList},
     toolbar::swatch,
     whole,
@@ -158,7 +159,7 @@ impl Popup {
 }
 
 impl RichText {
-    fn atom(&self, at: Spot) -> Option<&Inline> {
+    pub fn atom(&self, at: Spot) -> Option<&Inline> {
         let line = &self.text(at.text)?.line;
         let atom = line.atoms.iter().find(|atom| atom.at == at.at)?;
         Some(&atom.inline)
@@ -172,7 +173,9 @@ impl RichText {
         let atom = self.atom(first).filter(|_| only)?;
         let opens = match atom {
             Inline::Date(_) | Inline::Status { .. } | Inline::Link { .. } => true,
-            Inline::Media(_) | Inline::Macro(_) => self.is_on_page(),
+            Inline::Media(_) => self.is_on_page(),
+            Inline::Macro(_) => self.about.page,
+            Inline::Placeholder(_) => self.about.template,
             _ => false,
         };
         opens.then_some(first)
@@ -240,6 +243,10 @@ impl RichText {
                     card: Some(at),
                 },
             }),
+            Inline::Placeholder(_) if self.about.template => {
+                self.select(at, after, false, window, cx);
+                return self.set_up(at, Came::Before, window, cx);
+            }
             other => {
                 // The other ones are selected as one.
                 self.select(at, after, false, window, cx);
@@ -253,7 +260,13 @@ impl RichText {
         cx.notify();
     }
 
-    fn replace_atom(&mut self, at: Spot, new: Inline, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn replace_atom(
+        &mut self,
+        at: Spot,
+        new: Inline,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.popup = None;
         self.focus.focus(window, cx);
         if self.atom(at) == Some(&new) {

@@ -590,9 +590,9 @@ fn toolbar(cx: &mut TestAppContext) {
 fn slash_menu(cx: &mut TestAppContext) {
     let mut page = Page::new(cx, json!([paragraph("")]));
     page.write("/");
-    // Macros and files are for pages, there is nobody to mention here, and no work item to open in
-    // the browser.
-    assert_eq!(page.offered().len(), insert::INSERTS.len() - 5);
+    // Macros and files are for pages, variables and instructions for templates, there is nobody to
+    // mention here, and no work item to open in the browser.
+    assert_eq!(page.offered().len(), insert::INSERTS.len() - 7);
     page.write("quo");
     assert_eq!(page.offered(), ["Quote"]);
     page.press("enter");
@@ -637,9 +637,14 @@ fn slash_menu(cx: &mut TestAppContext) {
 
     // Everything in the list does something, also with the mouse.
     page.people = Some(jira(&[kim()], &Arc::default()));
-    use insert::Adds::{Files, FilesOfPage, Macros, Synced};
+    use insert::Adds::{Files, FilesOfPage, Instruction, Macros, Synced, Variable};
     let all = insert::INSERTS.iter();
-    for insert in all.filter(|it| !matches!(it.adds, Synced | Files | FilesOfPage | Macros)) {
+    let elsewhere = |it: &&insert::Insert| {
+        // Those two are only in a template.
+        let of_template = matches!(it.adds, Variable | Instruction);
+        of_template || matches!(it.adds, Synced | Files | FilesOfPage | Macros)
+    };
+    for insert in all.filter(|it| !elsewhere(it)) {
         page.show(json!([paragraph("")]));
         page.write("/");
         let before = page.shown();

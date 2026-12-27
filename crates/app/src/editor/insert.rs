@@ -22,12 +22,12 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
-    adf::{Align, Inline, PanelKind, Width},
+    adf::{Align, Inline, Macro, PanelKind, Width},
     api::ApiError,
     editor::{Act, By, Holder, NewBlock, Spot, TableAct, TextKind},
     edits::Person,
     templates::Template,
-    wiki::macros::forms::Offer,
+    wiki::{edits::templates::variable, macros::forms::Offer, templates::Kind},
 };
 
 use super::{
@@ -64,6 +64,10 @@ pub enum Adds {
     FilesOfPage,
     /// Only Jira can make one.
     Synced,
+    /// What a template asks who starts from it.
+    Variable,
+    /// Words in a template that go away when someone types there.
+    Instruction,
 }
 
 pub struct Insert {
@@ -104,7 +108,7 @@ const fn insert(
 }
 
 /// In Jira's order.
-pub static INSERTS: [Insert; 32] = {
+pub static INSERTS: [Insert; 34] = {
     use Adds::Act as Do;
     [
         insert(
@@ -329,6 +333,20 @@ pub static INSERTS: [Insert; 32] = {
             "sync share reuse",
             "",
             Adds::Synced,
+        ),
+        insert(
+            "Variable",
+            IconName::TextCursorInput,
+            "template field form ask answer",
+            "",
+            Adds::Variable,
+        ),
+        insert(
+            "Instruction",
+            IconName::MessageSquareText,
+            "template placeholder hint explain",
+            "",
+            Adds::Instruction,
         ),
     ]
 };
@@ -731,6 +749,7 @@ impl RichText {
             Adds::Macros => !self.macro_offers().is_empty(),
             Adds::Synced => self.about.pictures.has_page.get(),
             Adds::Files | Adds::FilesOfPage => self.is_on_page(),
+            Adds::Variable | Adds::Instruction => self.about.template,
             // No expand in a macro, and no table in a cell.
             Adds::Act(act) => match act() {
                 Act::InsertBlock(block) => self.editor.can_insert(block),
@@ -1093,6 +1112,8 @@ impl RichText {
                     | Adds::Run(_)
                     | Adds::Files
                     | Adds::FilesOfPage
+                    | Adds::Variable
+                    | Adds::Instruction
             ) => {}
             None => self.act(act, window, cx),
         }
@@ -1104,6 +1125,14 @@ impl RichText {
             Adds::FilesOfPage => cx.emit(RichTextEvent::Wants(Wants::FilesOfPage)),
             Adds::Templates => self.open_templates(window, cx),
             Adds::Macros => self.open_macros(window, cx),
+            // Something to start with. What it is about is asked at once.
+            Adds::Variable => {
+                let attrs = variable("Variable", &Kind::Line);
+                self.add_part(Inline::Macro(Macro::of(&attrs)), window, cx);
+            }
+            Adds::Instruction => {
+                self.add_part(Inline::Placeholder("Say what goes here".into()), window, cx);
+            }
             Adds::Synced => {
                 let open = self.about.pictures.open.clone();
                 window.defer(cx, move |window, cx| open(&Open::Browser(None), window, cx));

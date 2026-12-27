@@ -7,6 +7,7 @@ mod database;
 mod fallback;
 mod jira;
 mod lists;
+mod maker;
 mod people;
 mod reuse;
 mod search;
@@ -1061,6 +1062,9 @@ impl MacroView {
 impl Render for MacroView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let one = self.effective().clone();
+        if one.key == "create-from-template" {
+            return self.draw_maker(&one, cx);
+        }
         self.works.update(cx, |works, cx| works.want(&one, cx));
         let works = self.works.read(cx);
         let page = works.page;
@@ -1144,5 +1148,6 @@ impl Render for MacroView {
                 }
             })
             .child(drawn)
+            .into_any_element()
     }
 }

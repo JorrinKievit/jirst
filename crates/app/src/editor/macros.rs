@@ -30,7 +30,9 @@ use super::{
     popup::{LinkTo, Popup},
     templates, whole,
 };
-use crate::{message::Notification, theme::ActiveRoles, wiki::macro_browser};
+use crate::{
+    message::Notification, panel::rich_text::variable_of, theme::ActiveRoles, wiki::macro_browser,
+};
 
 /// Whether the address of a video becomes the video itself, by the name of the site.
 const SHOWN: &str = "app.wiki_shown_addresses";
@@ -139,6 +141,16 @@ impl RichText {
             }
         };
         self.set_up(at, came, window, cx);
+    }
+
+    /// Puts a variable or an instruction in a template, and asks for its settings.
+    pub(super) fn add_part(&mut self, part: Inline, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        self.act(Act::Insert(part), window, cx);
+        let step = self.editor.steps();
+        let head = self.editor.selection().head;
+        let at = self.editor.step(head, By::Letter, false);
+        self.set_up(at, Came::New { step }, window, cx);
     }
 
     /// Puts something around the blocks that are selected. Says when that can't be.
@@ -377,13 +389,14 @@ impl RichText {
         };
         let mut all = Vec::new();
         let settings = Settings::of(&it).filter(|it| !it.params().is_empty());
-        let first = match settings {
-            Some(_) => button("set-up-macro", IconName::Settings2, "Set up")
+        let can_set_up = settings.is_some() || variable_of(&it).is_some();
+        let first = match can_set_up {
+            true => button("set-up-macro", IconName::Settings2, "Set up")
                 .when(in_popup, |it| it.label("Set up"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.set_up(at, Came::Before, window, cx);
                 })),
-            None => {
+            false => {
                 let (open, to) = (
                     self.about.pictures.open.clone(),
                     self.about.pictures.page_of(None),
@@ -674,6 +687,9 @@ impl RichText {
 
 /// What people call it. The title in the page is in the language of whoever saved it.
 pub fn name_of(it: &Macro) -> SharedString {
+    if let Some(it) = variable_of(it) {
+        return it.name.into();
+    }
     let known = forms::about_of(it).map(|it| SharedString::from(it.name));
     let title = || it.title.clone().filter(|it| !it.is_empty());
     let key = || Some(it.key.clone()).filter(|it| !it.is_empty());

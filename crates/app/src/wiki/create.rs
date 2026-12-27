@@ -302,14 +302,21 @@ impl Shell {
                     space: below.space.id,
                     parent: below.parent.map(|it| it.0),
                 };
-                self.start_draft(spot, String::new(), cx);
+                self.start_draft(spot, String::new(), None, cx);
             }
             None => NewOther::open(what, below, window, cx),
         }
     }
 
-    /// Opens an editor on something new that is only here.
-    fn start_draft(&mut self, spot: Spot, title: String, cx: &mut Context<Self>) {
+    /// Opens an editor on something new that is only here. `template`: the id of the one to start
+    /// from.
+    pub(super) fn start_draft(
+        &mut self,
+        spot: Spot,
+        title: String,
+        template: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let link = title.clone();
         let writing = self.wiki.copy.write(
             move |store| store.start_draft(&spot, &title, Utc::now()),
@@ -322,10 +329,12 @@ impl Shell {
                 this.update(cx, |shell, cx| match done {
                     Some(Ok(Ok(id))) => {
                         // In the tree before it opens, or that would look for it.
-                        if !link.is_empty() {
+                        // The title of a button isn't that of a red link.
+                        if !link.is_empty() && template.is_none() {
                             shell.wiki.started.insert(id, link);
                         }
                         shell.on_wiki(WikiEvent::Tree(spot.space), cx);
+                        shell.wiki.templates.starts = template.map(|it| (id, it));
                         shell.edit_content(id, window, cx);
                     }
                     Some(Ok(Err(why))) => shell.say(why.to_string(), cx),
@@ -417,7 +426,7 @@ impl Shell {
                                 move |shell: &mut Shell,
                                       _: &mut Window,
                                       cx: &mut Context<Shell>| {
-                                    shell.start_draft(spot, title, cx);
+                                    shell.start_draft(spot, title, None, cx);
                                 };
                             with_shell(&create, act, window, cx);
                         }),

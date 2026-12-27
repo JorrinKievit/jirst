@@ -430,6 +430,8 @@ pub struct About {
     pub page: bool,
     /// How wide the lines of that page are.
     pub width: adf::Width,
+    /// A template of Confluence, which can have variables and instructions.
+    pub template: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -1272,6 +1274,10 @@ impl RichText {
 
     /// Puts files where the caret is, as pictures when they are.
     fn take_in(&mut self, event: RichTextEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.about.template {
+            let why = "Confluence can't have pictures or files in a template";
+            return new_files::say(vec![why.into()], window, cx);
+        }
         if !new_files::is_on(cx) || self.is_on_page() {
             return cx.emit(event);
         }
@@ -1346,9 +1352,10 @@ impl RichText {
         }
     }
 
-    /// The text of a page, and not its title.
+    /// The text of a page, and not its title. A template looks like one, and has no files or page
+    /// of its own.
     fn is_on_page(&self) -> bool {
-        self.about.page && !self.about.plain
+        self.about.page && !self.about.plain && !self.about.template
     }
 
     // The caret.

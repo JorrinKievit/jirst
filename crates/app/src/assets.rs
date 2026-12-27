@@ -85,6 +85,7 @@ icon_assets!(
         LockOpen,
         Maximize2,
         MessageSquare,
+        MessageSquareText,
         Milestone,
         Minimize2,
         Palette,

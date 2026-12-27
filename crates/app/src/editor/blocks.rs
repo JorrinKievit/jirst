@@ -35,6 +35,7 @@ use super::{
 use crate::{
     panel::rich_text::{
         self, BETWEEN, COLUMNS_FROM, DEEPEST, ITEM_GAP, code, indent, marker, panel, quote, shares,
+        variable_of,
     },
     theme::{ActiveRoles, seen, selection, unseen},
     ui::{LONG_NAME, READING, title},
@@ -179,7 +180,10 @@ impl RichText {
                 // name, and only the name is text.
                 let alone = match &node.line.atoms[..] {
                     [one] if node.line.text.chars().count() == 1 => match &one.inline {
-                        Inline::Macro(it) if it.anchor().is_none() => Some(it.clone()),
+                        // The name of a variable is all there is to it.
+                        Inline::Macro(it) if it.anchor().is_none() && variable_of(it).is_none() => {
+                            Some(it.clone())
+                        }
                         _ => None,
                     },
                     _ => None,

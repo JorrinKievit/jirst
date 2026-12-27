@@ -124,7 +124,7 @@ Tests: `tasks_of_a_space` (Kim gives Bob a task on a page that I can read: it is
 **Files:** Create `crates/app/src/wiki/{templates,template_form,template_edit}.rs`, `crates/core/src/wiki/edits/templates.rs`.
 
 **Behaviour**
-- A panel next to a new page (**with C29**, until then from the palette): templates of this space, of the site, those that come with Confluence, and your own blocks. Search, categories, starred, a preview. It goes away when you type and comes back from the menu.
+- A panel next to a new page: templates of this space, of the site, those that come with Confluence, and your own blocks. Search, categories, starred, a preview. It goes away when you type and comes back from the menu.
 - A form for the variables, then the page as a draft. The labels of the template come along. Instructions show in grey in the editor only.
 - **A template has no version,** so before sending, the one on the site is fetched and compared with the one the edit started from. Different: the merge of C07, or a question. The old body is kept until what comes back is `same`, and otherwise "Put the old one back" is there. Making one stores the ids that were there, and after a lost answer a new one with that name and text is it.
 - The steps from a template to a page are in task 12 of plan 40. Keep the words of `heard` with the template, because asking them takes a conversion of its own. When `Listed.unreadable` isn't 0, nothing is removed from the kept list.
@@ -134,9 +134,39 @@ Tests: `tasks_of_a_space` (Kim gives Bob a task on a page that I can read: it is
 - **For who may:** make, change and delete templates of a space, and those of the site for administrators of Confluence. The editor writes ADF, and Confluence takes storage format, so it is converted, and compared after reading it back. Variables of all three kinds survive that in both directions (measured). A template with variables keeps them: they are single blocks in the editor, `/variable` and `/instruction` make them.
 - `create-from-template` in a page is a button that does this.
 
+**Decided while building** (2026-12-28)
+- Confluence converts a template once, with a word of our own in the place of each answer and a day in 1971 in the place of today. That text is kept, and the answers go in on this computer. So one that was used before works offline with any answer. It is thrown away when the template changes.
+- Saving a template doesn't go through the queue of page edits, because a template has no version and no place among the content. What someone writes is a draft in the copy. It stays until Confluence has it, also after a restart or a lost answer.
+- Between the look at the site and the save is a moment that nobody can guard.
+- What is typed while a save is on its way is stored after the answer, as a change of what was sent. When an earlier text turns out to have arrived, the same save sends the newer one after it.
+- Once a save puts the change of someone else in, that is in the draft and on the screen too, before it is sent. So saving again, or putting the old one back, never takes it away. What is typed before the screen has it is put together with it in `TemplateDraft::typed`, which every store goes through. When that can't, the next save asks.
+- "Put the old one back" is a save of its own. What this person wrote and the old text both stay in the draft until Confluence has it.
+- The labels of a template go only on a new page. One that is published already keeps its own.
+- A button asks for its template by its id when the lists don't have it, such as one of another space or one made just now.
+- Signing out names the templates that aren't in Confluence yet, like it does pages.
+- A star is only on this computer, because the API doesn't give the stars of Confluence.
+- Losing a space takes its templates away. A draft of this person for it stays, and can't be sent. Every list of templates shows it, so someone can still copy the text.
+- Blueprints are never changed. The API takes that, and then the whole site has the changed one.
+- Labels are one field with a space between them. A list like that of a page would need a template that Confluence already has.
+- The list next to a page doesn't ask Confluence again within ten minutes.
+
+**Help pages, sentence by sentence** (from a paraphrase of the pages, not word by word)
+
+Built: the list next to a new page, live doc and blog post, that goes when you type and comes back from the menu; categories, search, preview and star; the form for variables; making, changing and deleting templates of a space and of the site; name, description and labels; variables with one line, several lines or a list; instructions; the button in a page, with its title and space.
+
+| Left out | Why |
+|---|---|
+| Rows and columns of a field with several lines | Our fields grow with the text |
+| "With a template" below the title of a page | No API says it |
+| Turning off, promoting or changing a template of Confluence | In the browser |
+| Sharing block templates, and the ones of others | No API. Your own are on this computer |
+| A preview under the mouse | The chosen one shows its preview |
+| A button for a template of Confluence itself | Its key is only known to Confluence, so the button opens the page in the browser |
+| Templates from the Marketplace, and those of the old editor | In the browser |
+
 **Help** (`create-a-page-from-a-template`, `create-a-template`, `edit-a-template`, `delete-or-disable-a-template`, `create-and-manage-block-templates`, `insert-the-create-from-template-macro`). Left out: promoting and turning off those of Confluence (browser).
 
-Tests: `templates_of_a_lost_space` (nothing of them stays, also not offline), `template_changed_meanwhile`, `template_answer_lost`, `template_came_back_different`, `variables_everywhere`, `convert_fails` (the page stays empty and says so), `variable_survives_editing`, `offline_used_before`, `template_deleted_meanwhile`, `keyboard`, `not_allowed`.
+Tests: `templates_of_a_lost_space` (nothing of them stays, also not offline), `template_changed_meanwhile`, `template_answer_lost`, `template_came_back_different`, `variables_everywhere`, `convert_fails` (the page stays empty and says so), `variable_survives_editing`, `offline_used_before`, `template_deleted_meanwhile`, `not_allowed`, `typed_while_it_was_sent`, `keeps_what_someone_else_did`, `screen_lacks_what_someone_else_did`, `goes_on_after_it_is_saved`, `one_draft_for_one_template`, `one_by_its_id` and `unsent_has_changed_templates`. These are in the core and ran. On the screen, in `wiki/template_tests.rs`: starting from one with the keyboard only, a page with text and undo, a conversion that fails, the button (also of another space and offline), writing one, a conflict, the change of someone else, a draft of a lost space, and who may change what. Nobody has seen it in the running app, see [later/C43.md](../../later/C43.md).
 
 ### Task 5: Making and setting up a space (C44)
 

@@ -48,7 +48,7 @@ pub(super) const FEATURE: Feature = Feature {
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 pub struct Unsent {
-    /// The page or space that it is about.
+    /// The page or space that it is about. 0 for a template.
     pub content: u64,
     /// Empty for a page without a title, `None` when that isn't in the copy any more.
     pub title: Option<String>,
@@ -160,7 +160,8 @@ impl Store {
     }
 
     /// Everything that signing out loses: each layer, half-written comment and pending edit. A
-    /// publish that waits is a layer and an edit, and counts once, also for a new page.
+    /// publish that waits is a layer and an edit, and counts once, also for a new page. Templates
+    /// that aren't in Confluence come last.
     pub fn unsent(&self) -> Result<Vec<Unsent>, StoreError> {
         let sql = "WITH unsent (content, kind, place, words) AS (
                 SELECT content, 'text', '', title || hex(text) FROM layer
@@ -188,7 +189,9 @@ impl Store {
                 what: format!("{} {:x}", row.get::<_, String>(2)?, words.finish()),
             })
         })?;
-        Ok(all.collect::<rusqlite::Result<_>>()?)
+        let mut all: Vec<_> = all.collect::<rusqlite::Result<_>>()?;
+        all.extend(self.unsent_templates()?);
+        Ok(all)
     }
 }
 

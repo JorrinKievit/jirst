@@ -13,6 +13,7 @@ mod lists;
 mod pages;
 mod saving;
 mod spaces;
+mod templates;
 mod tests;
 mod tree;
 
@@ -161,6 +162,11 @@ struct State {
     takes_entries: bool,
     converts: HashMap<String, String>,
     on_convert: Option<convert::Look>,
+    templates: Vec<templates::Template>,
+    /// What a key in a template becomes.
+    words: HashMap<String, String>,
+    on_template: Option<templates::Change>,
+    converting_fails: bool,
     /// By account, what it can't do, such as `update` or `create comment`.
     forbidden: Vec<(String, String)>,
     signed_out: Vec<String>,
@@ -244,6 +250,10 @@ impl FakeWiki {
             takes_entries: false,
             converts: HashMap::new(),
             on_convert: None,
+            templates: Vec::new(),
+            words: HashMap::new(),
+            on_template: None,
+            converting_fails: false,
             forbidden: Vec::new(),
             signed_out: Vec::new(),
             left: Vec::new(),
@@ -780,6 +790,11 @@ fn worked_out(ask: &Ask) -> Vec<&'static str> {
         ("DELETE", ["v1", "space", _, "label"]) => vec!["name", "prefix"],
         (_, ["v1", "user", "watch", ..]) => vec!["accountId"],
         ("GET", ["v1", "analytics", ..]) => vec!["fromDate"],
+        // It always has the text.
+        ("GET", ["v1", "template", "page" | "blueprint"]) => {
+            vec!["spaceKey", "limit", "start", "expand"]
+        }
+        ("GET", ["v1", "template", _] | ["v1", "user", "current"]) => vec!["expand"],
         // A page and its draft have one status here, and a file of a draft is one of its page.
         (_, ["v1", "content", _, "state"] | ["v1", .., "attachment"]) => vec!["status"],
         ("GET", _) => list.into(),
@@ -848,6 +863,8 @@ impl State {
         let answer = answer.or_else(|| self.files(ask));
         let answer = answer.or_else(|| self.databases(ask));
         let answer = answer.or_else(|| self.tree(ask));
+        // Before the one that takes every number for content.
+        let answer = answer.or_else(|| self.templates(ask));
         let answer = answer.or_else(|| self.around(ask));
         if ask.changes() {
             self.remember();

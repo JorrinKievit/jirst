@@ -153,6 +153,13 @@ pub fn menu(menu: PopupMenu, about: &About, shell: &WeakEntity<Shell>) -> PopupM
             shell.go(Screen::Wiki(WikiScreen::SpaceFiles { space }), window, cx);
         },
     ));
+    let menu = menu.item(item(
+        "Templates",
+        IconName::LayoutGrid,
+        |shell, id, window, cx| {
+            shell.go(super::templates::screen(Some(id)), window, cx);
+        },
+    ));
     let menu = menu.item(item("Trash", IconName::Trash, |shell, id, window, cx| {
         shell.go(trash(id), window, cx);
     }));

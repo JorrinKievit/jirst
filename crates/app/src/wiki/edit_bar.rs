@@ -191,11 +191,21 @@ fn more_of_new(now: MakeAs, cx: &mut Context<EditPage>) -> AnyElement {
                     let _ = view.update(cx, |this, cx| this.becomes(make, cx));
                 }))
             });
-            let view = view.clone();
+            let (view, list) = (view.clone(), view.clone());
+            let templates = PopupMenuItem::new("Start from a template").icon(IconName::LayoutGrid);
+            let templates = templates.on_click(move |_, window, cx| {
+                // After the menu gave the keyboard back.
+                let list = list.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = list.update(cx, |this, cx| this.open_templates(window, cx));
+                });
+            });
             let delete = PopupMenuItem::new("Delete draft").icon(IconName::Trash);
-            menu.separator().item(delete.on_click(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| this.ask_discard(window, cx));
-            }))
+            menu.separator()
+                .item(templates)
+                .item(delete.on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.ask_discard(window, cx));
+                }))
         });
     button.into_any_element()
 }
@@ -245,6 +255,11 @@ pub fn more(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option
                     };
                     this.publish(how, window, cx);
                 },
+            ))
+            .item(item(
+                "Start from a template",
+                IconName::LayoutGrid,
+                EditPage::open_templates,
             ))
             .separator()
             .item(item(

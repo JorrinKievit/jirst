@@ -7,7 +7,7 @@ use rusqlite::{Connection, Transaction};
 
 use super::{
     comments, content, databases, drafts, edits, files, links, macros, new, notices, people,
-    progress, settings, spaces, tasks, tree_edits,
+    progress, settings, spaces, tasks, templates, tree_edits,
 };
 use crate::store::{EVERY_COMMIT, StoreError, begin, keep_a_log};
 
@@ -46,6 +46,7 @@ pub(super) const FEATURES: &[Feature] = &[
     edits::FEATURE,
     new::FEATURE,
     tree_edits::FEATURE,
+    templates::FEATURE,
 ];
 
 /// Runs the steps that this file doesn't have yet.

@@ -11,9 +11,12 @@ use quick_xml::escape::escape;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod body;
 mod built_in;
 mod storage;
 
+pub use body::{body, has_files, one, page, refresh, with_names};
+pub(super) use body::{to_adf, to_storage};
 pub use storage::Unreadable;
 use storage::What;
 
@@ -82,7 +85,7 @@ pub fn read(json: &Value) -> Option<Listed> {
 }
 
 /// `None` when it can't be read, `Some(None)` when nobody can start from it.
-fn template(json: &Value) -> Option<Option<Template>> {
+pub(super) fn template(json: &Value) -> Option<Option<Template>> {
     let text = |value: &Value| value.as_str().map(str::to_string);
     let storage = text(&json["body"]["storage"]["value"])?;
     let parts = storage::parts(&storage).ok()?;
@@ -241,12 +244,16 @@ pub fn fill(template: &Template, filling: &Filling) -> Result<String, Unreadable
 
 /// An answer as text in storage format. One character that XML doesn't allow would spoil the whole page.
 fn answered(answer: &str, several: bool) -> String {
+    escape(allowed(answer)).replace('\n', if several { "<br/>" } else { " " })
+}
+
+/// Without what XML doesn't allow, and with one kind of line end.
+fn allowed(answer: &str) -> String {
     let answer = answer.replace("\r\n", "\n").replace('\r', "\n");
     let allowed = |c: &char| {
         matches!(c, '\n' | '\t') || !(c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
     };
-    let answer: String = answer.trim_end().chars().filter(allowed).collect();
-    escape(answer).replace('\n', if several { "<br/>" } else { " " })
+    answer.trim_end().chars().filter(allowed).collect()
 }
 
 /// The title that a template button gives a new page. Confluence writes the date like this in every language.

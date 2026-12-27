@@ -26,6 +26,8 @@ use crate::{
         space::SpaceView,
         space_settings::SettingsView,
         spaces::SpacesView,
+        template_edit::TemplateEdit,
+        templates::{Place, Templates},
         trash::TrashView,
     },
 };
@@ -71,6 +73,14 @@ pub enum WikiScreen {
     SpaceFiles {
         space: String,
     },
+    /// Those of a space with those of the whole site, or only the latter.
+    Templates {
+        space: Option<String>,
+    },
+    /// One that this person writes, by its number in the copy.
+    TemplateDraft {
+        draft: String,
+    },
     /// Everything in a space, to change several at once.
     Manage {
         space: String,
@@ -103,6 +113,8 @@ impl WikiScreen {
             WikiScreen::SpaceSettings { .. } => "Space settings",
             WikiScreen::Trash { .. } => "Trash",
             WikiScreen::PageFiles { .. } | WikiScreen::SpaceFiles { .. } => "Files",
+            WikiScreen::Templates { .. } => "Templates",
+            WikiScreen::TemplateDraft { .. } => "Template",
             WikiScreen::Manage { .. } => "Manage content",
             WikiScreen::Content { .. } => "Page",
         }
@@ -178,6 +190,15 @@ pub fn make(
         WikiScreen::SpaceFiles { space } => {
             if let Ok(space) = space.parse() {
                 return FilesPage::new(FilesOf::Space(space), shell, window, cx).into();
+            }
+        }
+        WikiScreen::Templates { space } => {
+            let space = space.as_ref().and_then(|it| it.parse().ok());
+            return Templates::new(Place::Screen, space, None, shell, window, cx).into();
+        }
+        WikiScreen::TemplateDraft { draft } => {
+            if let Ok(draft) = draft.parse() {
+                return TemplateEdit::new(draft, shell, window, cx).into();
             }
         }
         _ => {}

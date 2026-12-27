@@ -26,7 +26,7 @@ use gpui_kit::{
 use jirst_core::{
     adf,
     api::ApiError,
-    editor::{Snapshot, Spot as TextSpot},
+    editor::{Act, Snapshot, Spot as TextSpot},
     edits::Person,
     store::StoreError,
     wiki::{
@@ -42,6 +42,7 @@ use jirst_core::{
 use serde_json::Value;
 
 use super::{
+    actions::plainly,
     ask,
     comparison::{Comparison, Named},
     copy::{StoreLate, WikiCopy},
@@ -52,6 +53,8 @@ use super::{
     page::{PageView, Where},
     search_filters::FromCopy,
     side::Side,
+    template_edit::TemplateEdit,
+    templates::{self, Fill, Said, Templates},
 };
 use crate::{
     edit::comment::confirm,
@@ -177,6 +180,14 @@ pub enum Shows {
 /// With less than this, the form of a macro comes below the text instead of beside it.
 const BESIDE: Pixels = px(720.);
 
+/// Next to the text, to start from one.
+struct OpenTemplates {
+    list: Entity<Templates>,
+    /// Nobody asked for it, so it goes away when someone writes.
+    is_by_itself: bool,
+    _said: Subscription,
+}
+
 /// Someone else published the page.
 pub struct News {
     pub who: SharedString,
@@ -296,6 +307,7 @@ pub struct EditPage {
     width: adf::Width,
     /// The settings of a macro in the text.
     pub form: Option<(Entity<MacroForm>, [Subscription; 2])>,
+    templates: Option<OpenTemplates>,
     room: Rc<Cell<Pixels>>,
     /// There is little room for the buttons.
     pub is_tight: bool,
@@ -361,6 +373,11 @@ impl EditPage {
                 RichTextEvent::Changed => {
                     this.changed(cx);
                     this.check_form(window, cx);
+                    // Someone who writes doesn't start from one.
+                    let is_open = this.templates.as_ref().is_some_and(|it| it.is_by_itself);
+                    if is_open && !this.text.read(cx).is_empty() {
+                        this.close_templates(window, cx);
+                    }
                 }
                 RichTextEvent::SetUp(at, came) => this.set_up(*at, *came, window, cx),
                 RichTextEvent::Wants(wants) => this.does(wants, window, cx),
@@ -434,6 +451,7 @@ impl EditPage {
             shows: Shows::Editor,
             width: page.text_width(),
             form: None,
+            templates: None,
             room: Rc::default(),
             is_tight: false,
             is_going: false,
@@ -1523,6 +1541,7 @@ impl EditPage {
             let Some(place) = this.place_of_form(cx) else {
                 return;
             };
+            this.close_templates(window, cx);
             let text = this.text.clone();
             let form = cx.new(|cx| MacroForm::new(text, (at, came), settings, place, window, cx));
             let listening = [
@@ -1617,6 +1636,127 @@ impl EditPage {
                 .update(cx, |it, cx| it.set_up(at, Came::Before, window, cx)),
             None => self.say("Go to a macro in the text first", cx),
         }
+    }
+
+    // Templates.
+
+    /// The list next to the text, for who asks for it.
+    pub fn open_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_some() {
+            return self.after_form(window, cx, Self::open_templates);
+        }
+        self.show_editor(window, cx);
+        self.show_templates(None, false, window, cx);
+    }
+
+    /// `starts`: the template to begin with, by its id.
+    fn show_templates(
+        &mut self,
+        starts: Option<String>,
+        is_by_itself: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = &mut self.templates {
+            open.is_by_itself &= is_by_itself;
+            let list = open.list.clone();
+            list.focus_handle(cx).focus(window, cx);
+            if let Some(id) = starts {
+                list.update(cx, |it, cx| it.starts_with(id, window, cx));
+            }
+            return cx.notify();
+        }
+        let (shell, space) = (self.shell.clone(), self.of.map(|it| it.1));
+        // The main window can be what asked for this.
+        cx.defer_in(window, move |this, window, cx| {
+            let is_wanted = this.templates.is_none() && this.form.is_none() && !this.is_done;
+            if !is_wanted {
+                return;
+            }
+            let place = templates::Place::Beside;
+            let list = shell.update(cx, |shell, cx| {
+                Templates::new(place, space, starts, shell, window, cx)
+            });
+            let Ok(list) = list else { return };
+            let said = cx.subscribe_in(
+                &list,
+                window,
+                |this, _, said: &Said, window, cx| match said {
+                    Said::Close => this.close_templates(window, cx),
+                    Said::Fill(fill) => this.start_from(fill.clone(), window, cx),
+                },
+            );
+            if !is_by_itself {
+                list.focus_handle(cx).focus(window, cx);
+            }
+            this.templates = Some(OpenTemplates {
+                list,
+                is_by_itself,
+                _said: said,
+            });
+            cx.notify();
+        });
+    }
+
+    fn close_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.templates.take() {
+            // The keyboard doesn't stay on something that isn't there.
+            if window.focused(cx).is_none() || open.list.read(cx).has_keyboard(window, cx) {
+                self.focus(cx).focus(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Puts the text of a template in the page. In the place of other text only when someone says
+    /// so, and undo brings that back.
+    fn start_from(&mut self, fill: Fill, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy() {
+            return self.say("The page is being saved. Try it again", cx);
+        }
+        if fill.is_block || self.text.read(cx).is_empty() {
+            return self.take_template(&fill, window, cx);
+        }
+        let this = cx.weak_entity();
+        let title = "Put the template in the place of the whole text? Undo brings your text back.";
+        let act = move |window: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.take_template(&fill, window, cx));
+        };
+        confirm(title, ("Replace the text", "Keep my text"), act, window, cx);
+    }
+
+    fn take_template(&mut self, fill: &Fill, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_templates(window, cx);
+        let nodes = editor::templates::nodes(&fill.doc);
+        self.text.update(cx, |text, cx| {
+            text.focus_handle(cx).focus(window, cx);
+            if !fill.is_block {
+                text.run(&Command::SelectAll, window, cx);
+            }
+            text.act(Act::Paste(nodes), window, cx);
+        });
+        // A page that others read already keeps its own labels.
+        if fill.labels.is_empty() || self.first.is_none() {
+            return;
+        }
+        let (id, labels) = (self.id, fill.labels.clone());
+        self.with_shell(
+            move |shell, cx| {
+                let act = move |store: &mut Store, now| {
+                    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+                    plainly(store.set_labels(id, &labels, &[], now))
+                };
+                let changing = shell.change_around(id, act, cx);
+                cx.spawn(async move |shell, cx| {
+                    if let Err(why) = changing.await {
+                        let said = format!("The page has no labels of the template. {why}");
+                        let _ = shell.update(cx, |shell, cx| shell.say(said, cx));
+                    }
+                })
+                .detach();
+            },
+            cx,
+        );
     }
 
     // Looking at it in another way.
@@ -2040,6 +2180,20 @@ impl PageView {
         });
         let doc = editor.read(cx).known.doc.clone();
         self.macros.set_text(Some(&doc), cx);
+        if editor.read(cx).first.is_some() {
+            // Which one a button asked for is for the main window to say, which can be busy now.
+            let shell = self.shell.clone();
+            editor.update(cx, |_, cx| {
+                cx.defer_in(window, move |this, window, cx| {
+                    let starts = shell.update(cx, |shell, _| shell.wiki.templates.takes(this.id));
+                    let starts = starts.ok().flatten();
+                    if starts.is_some() || this.text.read(cx).is_empty() {
+                        let is_by_itself = starts.is_none();
+                        this.show_templates(starts, is_by_itself, window, cx);
+                    }
+                });
+            });
+        }
         match is_by_itself {
             true => {
                 editor.update(cx, |it, _| it.is_resting = true);
@@ -2233,6 +2387,9 @@ impl Shell {
     pub(crate) fn save_open_pages(&self, cx: &mut App) {
         self.wiki.copy.store_all_late();
         self.wiki.halves.update(cx, |it, _| it.store_now());
+        for template in self.screens.all::<TemplateEdit>() {
+            template.update(cx, |it, cx| _ = it.store_now(cx));
+        }
         for page in self.wiki_pages() {
             if let Some(editor) = page.read(cx).editor.clone() {
                 editor.update(cx, |it, cx| _ = it.save_now(cx));
@@ -2276,7 +2433,7 @@ impl Shell {
     }
 
     /// For a key that only does something in an open editor.
-    fn in_editor(
+    pub(super) fn in_editor(
         &mut self,
         act: impl FnOnce(&mut EditPage, &mut Window, &mut Context<EditPage>) + 'static,
         window: &mut Window,
@@ -2579,8 +2736,14 @@ impl Render for EditPage {
         };
         let (room, beside) = (self.room.clone(), self.room.get() >= BESIDE);
         let line = cx.roles().line;
-        let form = self.form.as_ref().map(|(form, _)| {
-            let form = div().flex_none().border_color(line).child(form.clone());
+        // One that nobody asked for doesn't take room from the text.
+        let templates = self.templates.as_ref();
+        let templates = templates
+            .filter(|it| matches!(self.shows, Shows::Editor) && (beside || !it.is_by_itself));
+        let form = self.form.as_ref().map(|it| it.0.clone().into_any_element());
+        let form = form.or_else(|| Some(templates?.list.clone().into_any_element()));
+        let form = form.map(|form| {
+            let form = div().flex_none().border_color(line).child(form);
             match beside {
                 true => form.w(macro_form::WIDTH).h_full().border_l_1(),
                 // The macro still shows above it.

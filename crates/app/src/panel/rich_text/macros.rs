@@ -10,7 +10,10 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use jirst_core::adf::{Inline, Macro};
+use jirst_core::{
+    adf::{Inline, Macro},
+    wiki::{edits::templates::variable_in, templates::Variable},
+};
 
 use super::{Around, Draw, Open, TextKind, reader, text_style, words::Words};
 use crate::theme::ActiveRoles;
@@ -58,8 +61,16 @@ pub enum Shown {
 
 /// What people call it. The title is in the language of whoever saved the page.
 pub fn name(one: &Macro) -> Option<String> {
+    if let Some(it) = variable_of(one) {
+        return Some(it.name);
+    }
     let key = Some(&one.key).filter(|key| !key.is_empty());
     one.title.clone().or_else(|| key.cloned())
+}
+
+/// What a template asks, when this is that.
+pub fn variable_of(one: &Macro) -> Option<Variable> {
+    variable_in(&one.app, &one.key, &one.params.raw)
 }
 
 impl Draw<'_> {

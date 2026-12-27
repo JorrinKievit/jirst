@@ -62,6 +62,9 @@ pub mod space_settings;
 mod space_shortcuts;
 pub mod spaces;
 mod status;
+mod template_edit;
+mod template_form;
+pub mod templates;
 mod title_look;
 mod trash;
 pub mod tree;
@@ -104,6 +107,8 @@ mod search_tests;
 mod space_settings_tests;
 #[cfg(test)]
 mod space_tests;
+#[cfg(test)]
+mod template_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -193,6 +198,7 @@ pub(crate) struct Wiki {
     pub dropped: Arc<Mutex<HashSet<i64>>>,
     /// Spaces that were made since the start. Their overview can come later than they do.
     pub fresh: HashSet<u64>,
+    pub templates: templates::Common,
 }
 
 pub(crate) type Places = Rc<RefCell<HashMap<u64, ListOffset>>>;
@@ -228,6 +234,7 @@ impl Wiki {
             coming: HashMap::new(),
             dropped: Arc::default(),
             fresh: HashSet::new(),
+            templates: Default::default(),
         }
     }
 }

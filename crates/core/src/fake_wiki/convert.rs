@@ -6,7 +6,8 @@ use super::{Answer, Ask, FakeWiki, State};
 
 /// A text that was sent, with what it becomes.
 pub struct Job {
-    html: String,
+    /// The whole answer.
+    done: Value,
     /// Whether someone asked for it before. The first time it isn't done.
     asked: bool,
     /// Whether someone got the result.
@@ -66,16 +67,40 @@ impl State {
                         key => key,
                     })
                 });
-                let html = html.collect();
+                let html: String = html.collect();
                 let id = format!("{}__{page}", self.jobs.len());
                 let job = Job {
-                    html,
+                    done: json!({"status": "COMPLETED", "representation": "export_view",
+                        "value": html}),
                     asked: false,
                     is_given: false,
                 };
                 self.jobs.insert(id.clone(), job);
                 let now = self.jobs.values().filter(|it| !it.is_given).count();
                 self.most_jobs = self.most_jobs.max(now);
+                (200, json!({"asyncId": id}))
+            }
+            (
+                "POST",
+                [
+                    "v1",
+                    "contentbody",
+                    "convert",
+                    "async",
+                    to @ ("storage" | "atlas_doc_format"),
+                ],
+            ) => {
+                // Nobody gets one too, that only nobody can read.
+                let from = &ask.body["representation"];
+                assert_ne!(from, to);
+                let done = self.converted(to, ask.body["value"].as_str()?);
+                let id = format!("{}__", self.jobs.len());
+                let job = Job {
+                    done,
+                    asked: false,
+                    is_given: false,
+                };
+                self.jobs.insert(id.clone(), job);
                 (200, json!({"asyncId": id}))
             }
             ("GET", ["v1", "contentbody", "convert", "async", id]) => {
@@ -97,11 +122,7 @@ impl State {
                     return Some((200, json!({"status": "WORKING"})));
                 }
                 job.is_given = true;
-                (
-                    200,
-                    json!({"status": "COMPLETED", "representation": "export_view",
-                        "value": job.html}),
-                )
+                (200, job.done.clone())
             }
             _ => return None,
         })

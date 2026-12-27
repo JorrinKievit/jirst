@@ -27,6 +27,7 @@ mod spaces;
 mod stars;
 mod status;
 mod tasks;
+pub mod templates;
 #[cfg(test)]
 pub(super) mod tests;
 mod title_extras;

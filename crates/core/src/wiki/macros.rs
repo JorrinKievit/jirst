@@ -33,6 +33,7 @@ use std::{
 
 use serde_json::Value;
 
+pub(super) use self::convert::{PATIENCE, convert};
 pub(crate) use self::preview::start_of;
 pub use self::{
     chart::{Chart, LegendAt, Series, Setup, Shape, Side, written},

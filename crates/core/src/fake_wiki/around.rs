@@ -336,6 +336,8 @@ impl State {
                 let id = number(id)?;
                 Some(self.comments.get(&id).map_or(id, |it| it.page))
             }
+            // Its number says nothing about content.
+            ["v1", "template", ..] => None,
             ["v2" | "v1", _, id, ..] => number(id),
             ["v2", _] if method == "POST" => {
                 let parent = self.page_of_reply(&ask.body);

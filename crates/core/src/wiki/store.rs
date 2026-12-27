@@ -18,6 +18,7 @@ mod progress;
 mod settings;
 mod spaces;
 mod tasks;
+mod templates;
 mod tree_edits;
 
 use std::{
@@ -36,6 +37,7 @@ pub use self::{
     drafts::{Unpublished, Unsent},
     links::LeadsTo,
     new::NewFile,
+    templates::KeptTemplates,
 };
 pub(crate) use self::{
     comments::{comment, replies},

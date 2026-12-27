@@ -15,6 +15,7 @@ pub mod space_people;
 pub mod spaces;
 pub mod states;
 pub mod tasks;
+pub mod templates;
 pub mod tree;
 pub mod versions;
 pub mod views;
