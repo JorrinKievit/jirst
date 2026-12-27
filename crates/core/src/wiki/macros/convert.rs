@@ -328,7 +328,7 @@ fn hash(node: &Value) -> String {
 /// The macro as it is in the text.
 // ponytail: of two with the same choices and without ids, as in a draft, this takes the first, also
 // when their bodies differ.
-fn node(it: &Macro, node: &Value) -> Option<Value> {
+pub(super) fn node(it: &Macro, node: &Value) -> Option<Value> {
     let attrs = &node["attrs"];
     let is_it = matches!(
         adf::kind(node),

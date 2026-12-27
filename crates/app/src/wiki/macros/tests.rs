@@ -15,14 +15,14 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::{
-    board::tests::{has_label, is_on_screen, press, type_text},
+    board::tests::{changed, has_label, is_on_screen, news, press, store, type_text},
     testing::TestApp,
     wiki::{
-        links::How,
-        page::Where,
+        links::{How, Link},
+        page::{PageView, Where},
         page_tests::{
-            at, click_id, content, go, heading, line, long, main, on_page, open, resize, says,
-            scroll_to, settle, text, top, version, wiki, with,
+            at, click_id, content, follow, go, heading, line, long, main, on_page, open, resize,
+            says, scroll_to, settle, text, top, version, wiki, with,
         },
     },
 };
@@ -1153,4 +1153,444 @@ fn every_macro_draws(cx: &mut TestAppContext) {
         wiki(&mut app, |store| store.remove(&[PAGE]).unwrap());
         says(&mut app, WikiEvent::Gone(vec![PAGE]));
     }
+}
+
+/// A table with the mark that a chart finds it by.
+fn sales() -> Value {
+    let cell = |kind: &str, words: &str| json!({"type": kind, "content": [line(words)]});
+    let row = |kind: &str, words: [&str; 3]| {
+        let cells = words.map(|it| cell(kind, it));
+        json!({"type": "tableRow", "content": cells})
+    };
+    json!({"type": "table", "content": [
+        row("tableHeader", ["Region", "Sales", "Costs"]),
+        row("tableCell", ["North", "1.200", "7,5"]),
+        row("tableCell", ["South", "900", "soon"]),
+        row("tableCell", ["West", "300", "4"]),
+    ], "marks": [{"type": "fragment", "attrs": {"localId": "data"}}]})
+}
+
+/// The same with numbers across.
+fn years() -> Value {
+    let mut table = sales();
+    for (row, year) in [(1, "2024"), (2, "2025"), (3, "2026")] {
+        table["content"][row]["content"][0]["content"][0] = line(year);
+    }
+    table
+}
+
+fn chart_of(kind: &str, style: Value, legend: Value) -> Value {
+    json!({"type": "extension",
+        "attrs": {"extensionType": "com.atlassian.chart", "extensionKey": "chart:default",
+            "parameters": {"chartType": kind, "extensionTitle": "Chart",
+                "dataConsumerFallback": ["data"],
+                "chartGroup": {"dataTab": {"xAxisIdxField": "0", "yAxisIdxField": ["1", "2"]},
+                    "customizeTab": {"styleField": style, "legendField": legend,
+                        "titlesField": {"chartTitle": "Per region"}}}}},
+        "marks": [{"type": "dataConsumer", "attrs": {"sources": ["data"]}}]})
+}
+
+/// Before that, a count would be too low.
+fn jira_is_copied(app: &mut TestApp) {
+    store(app, |store| {
+        store.set_setting("sync.first_copy_done", "true").unwrap();
+    });
+}
+
+fn list_card(jql: &str) -> Value {
+    json!({"type": "blockCard", "attrs": {
+        "url": format!("https://example.atlassian.net/issues/?jql={jql}"),
+        "datasource": {"id": "d8b75300-dfda-4519-b6cd-e49abbd50401",
+            "parameters": {"cloudId": "x", "jql": jql},
+            "views": [{"type": "table",
+                "properties": {"columns": [{"key": "status"}, {"key": "unknown"}]}}]}}})
+}
+
+#[gpui_kit::test]
+fn a_chart_as_table(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    show(
+        &mut app,
+        vec![sales(), chart_of("BAR", json!({}), json!({}))],
+    );
+    assert!(has_label(&mut app, "Bar chart, Per region"));
+    assert!(has_label(
+        &mut app,
+        "1 cell isn't a number, so it isn't in the chart."
+    ));
+    app.click("flip-chart");
+    settle(&mut app);
+    assert!(has_label(&mut app, "Bar chart, Per region, 3 items"));
+    assert!(has_label(&mut app, "Show as chart: Bar chart, Per region"));
+    app.click("flip-chart");
+    settle(&mut app);
+    assert!(!has_label(&mut app, "Bar chart, Per region, 3 items"));
+}
+
+/// The button that has the focus, also when the chart is higher than the window.
+#[gpui_kit::test]
+fn a_high_chart_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    resize(&mut app, 1100., 640.);
+    let mut blocks: Vec<_> = (0..8).map(|_| line("Before")).collect();
+    let high = json!({"height": 900});
+    blocks.extend([sales(), chart_of("BAR", high, json!({}))]);
+    show(&mut app, blocks);
+    app.click("page-in-browser");
+    tab_to(&mut app, "flip-chart");
+    settle(&mut app);
+    let at = app.window(|window, _| window.find("flip-chart").bounds());
+    assert!(at.top() > px(60.) && at.bottom() < px(640.), "{at:?}");
+}
+
+/// All numbers next to bars that lie down are on one line.
+#[gpui_kit::test]
+fn large_numbers_next_to_bars(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    resize(&mut app, 1100., 3000.);
+    let mut table = sales();
+    let amount = &mut table["content"][1]["content"][1]["content"][0];
+    *amount = line("€ 12.345.678");
+    let lying = json!({"orientation": "horizontal"});
+    show(&mut app, vec![table, chart_of("BAR", lying, json!({}))]);
+    let sizes = app.window(|window, _| {
+        let all = (0_usize..2).flat_map(|it| window.find_all(("lying-number", it)));
+        all.map(|it| it.bounds().size).collect::<Vec<_>>()
+    });
+    assert!(sizes.len() > 3);
+    assert!(sizes.iter().all(|it| *it == sizes[0]), "{sizes:?}");
+}
+
+/// The bar for more columns is in view, not below the last row.
+#[gpui_kit::test]
+fn a_wide_list_shows_that_it_scrolls(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    jira_is_copied(&mut app);
+    resize(&mut app, 560., 330.);
+    let mut card = list_card("order by Rank");
+    let columns = ["status", "assignee", "fixVersion", "created", "updated"];
+    card["attrs"]["datasource"]["views"][0]["properties"]["columns"] =
+        columns.iter().map(|it| json!({"key": it})).collect();
+    show(&mut app, vec![card]);
+    let (bar, list) = app.window(|window, _| {
+        let bar = window.find("across-place").bounds();
+        (bar, window.find("work-list").bounds())
+    });
+    assert!(list.bottom() > px(330.), "{list:?}");
+    assert!(bar.bottom() <= px(330.), "{bar:?}");
+}
+
+/// Next to the page there is no room for all work, so the page stays.
+#[gpui_kit::test]
+fn a_search_behind_the_page(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    show(&mut app, vec![line("Words")]);
+    let page = main(&mut app);
+    let url = "https://example.atlassian.net/issues/?jql=project%20%3D%20AB";
+    for how in [How::Behind, How::Side] {
+        follow(&mut app, url, how);
+        assert_eq!(main(&mut app), page);
+        assert_eq!(app.cx.opened_url().as_deref(), Some(url));
+    }
+    // Without a query it is a filter, which the browser has.
+    let filter = "https://example.atlassian.net/issues/?filter=1&jql=";
+    follow(&mut app, filter, How::Here);
+    assert_eq!(main(&mut app), page);
+    assert_eq!(app.cx.opened_url().as_deref(), Some(filter));
+    // Its menu has no place at the side either.
+    with(&mut app, |shell, window, cx| {
+        let link = Link::new(url.into(), false);
+        shell.link_beside(
+            link,
+            crate::panel::rich_text::Beside::Menu(gpui_kit::point(px(300.), px(300.))),
+            window,
+            cx,
+        );
+    });
+    settle(&mut app);
+    assert!(has_label(&mut app, "Open") && has_label(&mut app, "Open in browser"));
+    assert!(!has_label(&mut app, "Open in side panel"));
+    assert!(!has_label(&mut app, "Open behind side panel"));
+    crate::board::tests::click_in_menu(&mut app, "Open");
+    settle(&mut app);
+    assert_eq!(main(&mut app), None);
+    assert_eq!(all_work_jql(&mut app), "project = AB");
+}
+
+#[gpui_kit::test]
+fn every_chart_draws(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    resize(&mut app, 1100., 3000.);
+    let old = |params: &[(&str, &str)]| with_body(makro("chart", params), json!([sales()]));
+    let vertical = ("dataOrientation", "vertical");
+    let smooth = json!({"showPoints": true, "smooth": true});
+    // Numbers across too.
+    let scatter = makro("chart", &[("type", "scatter"), vertical]);
+    let scatter = with_body(scatter, json!([years()]));
+    for chart in [
+        chart_of("BAR", json!({}), json!({"legendPosition": "left"})),
+        chart_of("BAR", json!({"orientation": "horizontal"}), json!({})),
+        chart_of("LINE", smooth, json!({"legendPosition": "right"})),
+        chart_of("LINE", json!({}), json!({"legendPosition": "bottom"})),
+        chart_of("PIE", json!({}), json!({"showLegend": false})),
+        old(&[("type", "bar"), ("stacked", "true"), vertical]),
+        old(&[("type", "area"), ("stacked", "true"), vertical]),
+        old(&[("type", "area"), ("dataDisplay", "after")]),
+        scatter,
+        old(&[]),
+    ] {
+        show(&mut app, vec![heading("Before"), sales(), chart]);
+        assert!(is_on_screen(&mut app, "chart-tile"));
+        assert!(!has_label(&mut app, "This chart has no numbers."));
+        app.click("flip-chart");
+        settle(&mut app);
+        let flip = flip_says(&mut app);
+        assert!(flip.starts_with("Show as chart: "), "{flip}");
+        let table = flip.replace("Show as chart: ", "") + ", ";
+        let has_table = app.window(|window, _| {
+            let all = window.find_all("report");
+            all.iter()
+                .any(|it| it.label().is_some_and(|it| it.starts_with(&table)))
+        });
+        assert!(has_table, "{table}");
+        go(&mut app, 4);
+        wiki(&mut app, |store| store.remove(&[PAGE]).unwrap());
+        says(&mut app, WikiEvent::Gone(vec![PAGE]));
+    }
+}
+
+#[gpui_kit::test]
+fn work_items_in_a_page(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    jira_is_copied(&mut app);
+    resize(&mut app, 1100., 3000.);
+    let (seen, _) = confluence(&mut app, Err(Asked::Offline));
+    let count = [("jqlQuery", "order by Rank"), ("count", "true")];
+    let core = |key: &str, params: &[(&str, &str)]| {
+        let mut it = makro(key, params);
+        it["type"] = "inlineExtension".into();
+        json!({"type": "paragraph", "content": [{"type": "text", "text": "See "}, it]})
+    };
+    show(
+        &mut app,
+        vec![
+            list_card("order by Rank"),
+            makro(
+                "jira",
+                &[
+                    ("jqlQuery", "order by Rank"),
+                    ("columns", "status"),
+                    ("maximumIssues", "2"),
+                ],
+            ),
+            makro("jirachart", &[("jql", "order by Rank")]),
+            core("jira", &count),
+            makro(
+                "gadget",
+                &[("url", "x/com.atlassian.streams:activitystream-gadget/a.xml")],
+            ),
+        ],
+    );
+    let lists = app.window(|window, _| window.find_all("work-list").len());
+    assert_eq!(lists, 2);
+    assert!(has_label(&mut app, "1–2"));
+    assert!(is_on_screen(&mut app, "chart-tile"));
+    assert!(is_on_screen(&mut app, "old-gadget"));
+    assert!(has_label(&mut app, "5 work items"));
+    assert!(flip_says(&mut app).starts_with("Show as table: "));
+    app.click("flip-chart");
+    settle(&mut app);
+    assert!(flip_says(&mut app).starts_with("Show as chart: "));
+    assert!(seen.lock().unwrap().is_empty());
+    // The number opens what it counts.
+    click_first(&mut app, "5 work items");
+    settle(&mut app);
+    assert_eq!(main(&mut app), None);
+    assert_eq!(all_work_jql(&mut app), "ORDER BY Rank");
+}
+
+fn flip_says(app: &mut TestApp) -> String {
+    let label = app.window(|window, _| window.find("flip-chart").label().map(String::from));
+    label.unwrap()
+}
+
+fn all_work_jql(app: &mut TestApp) -> String {
+    with(app, |shell, _, cx| {
+        let all_work = shell.screens.all_work().unwrap();
+        all_work.read(cx).jql().to_string()
+    })
+}
+
+/// Nobody waits for work items that can't be read.
+#[gpui_kit::test]
+fn jira_that_is_unreadable(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    jira_is_copied(&mut app);
+    let (seen, _) = confluence(
+        &mut app,
+        Ok(r#"<p><a href="https://example.com/a">From Confluence</a></p>"#),
+    );
+    with(&mut app, |shell, _, cx| {
+        shell.board_area.update(cx, |area, cx| area.lose_index(cx));
+    });
+    let jira = makro("jira", &[("jqlQuery", "order by Rank")]);
+    show(&mut app, vec![jira, list_card("order by Rank")]);
+    assert!(has_label(&mut app, "From Confluence"));
+    assert!(has_label(&mut app, UNREAD_JIRA));
+    assert!(is_on_screen(&mut app, "macro-again"));
+    assert_eq!(*seen.lock().unwrap(), ["jira"]);
+}
+
+/// A read that fails says nothing about the work items, so what is there stays.
+#[gpui_kit::test]
+fn one_failed_read_of_jira(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    jira_is_copied(&mut app);
+    let (seen, _) = confluence(
+        &mut app,
+        Ok(r#"<p><a href="https://example.com/a">From Confluence</a></p>"#),
+    );
+    let jira = makro(
+        "jira",
+        &[("jqlQuery", "order by Rank"), ("columns", "status")],
+    );
+    show(&mut app, vec![jira, list_card("order by Rank")]);
+    let lists = |app: &mut TestApp| app.window(|window, _| window.find_all("work-list").len());
+    assert_eq!(lists(&mut app), 2);
+    let again = |app: &mut TestApp, forget: bool| {
+        on_page(app, |page, cx| {
+            page.macros.works.update(cx, |works, cx| {
+                // A folder can't be opened as a copy.
+                works.work.path = std::env::temp_dir();
+                for one in &mut works.all {
+                    (one.is_stale, one.is_near) = (true, false);
+                    one.ready.take_if(|_| forget);
+                }
+                cx.notify();
+            });
+        });
+        settle(app);
+        let is_done = |page: &mut PageView, cx: &mut Context<PageView>| {
+            page.macros.works.read(cx).all.iter().all(|it| !it.is_stale)
+        };
+        assert!(on_page(app, is_done));
+    };
+    again(&mut app, false);
+    assert_eq!(lists(&mut app), 2);
+    assert!(seen.lock().unwrap().is_empty());
+    // With nothing there yet, Confluence can answer one of them.
+    again(&mut app, true);
+    assert!(has_label(&mut app, "From Confluence"));
+    assert!(has_label(&mut app, UNREAD_JIRA));
+}
+
+/// The legend is where the writer put it, also of a chart that doesn't draw its own.
+#[gpui_kit::test]
+fn legend_beside_a_chart(cx: &mut TestAppContext) {
+    let lying = |side: &str| {
+        let legend = match side {
+            "none" => json!({"showLegend": false}),
+            side => json!({"legendPosition": side}),
+        };
+        chart_of("BAR", json!({"orientation": "horizontal"}), legend)
+    };
+    for side in ["left", "right", "none"] {
+        let mut app = open(cx);
+        resize(&mut app, 1100., 3000.);
+        show(&mut app, vec![sales(), lying(side)]);
+        let (bars, key) = app.window(|window, _| {
+            let key = window.try_find(("key", 0_usize)).map(|it| it.bounds());
+            (window.find("lying-bars").bounds(), key)
+        });
+        match (side, key) {
+            ("left", Some(key)) => assert!(key.right() <= bars.left(), "{key:?} {bars:?}"),
+            ("right", Some(key)) => assert!(key.left() >= bars.right(), "{key:?} {bars:?}"),
+            (side, key) => assert!(side == "none" && key.is_none(), "{side} {key:?}"),
+        }
+    }
+    // The old macro, with a scatter chart of two series.
+    for (legend, shows) in [("true", true), ("false", false)] {
+        let mut app = open(cx);
+        resize(&mut app, 1100., 3000.);
+        let params = [
+            ("type", "scatter"),
+            ("dataOrientation", "vertical"),
+            ("legend", legend),
+        ];
+        let chart = with_body(makro("chart", &params), json!([years()]));
+        show(&mut app, vec![chart]);
+        assert_eq!(is_on_screen(&mut app, ("key", 1_usize)), shows, "{legend}");
+    }
+}
+
+/// An old result can name work items that this person may not see any more.
+#[gpui_kit::test]
+fn an_old_result_about_jira(cx: &mut TestAppContext) {
+    for (hours, shows) in [(2, false), (0, true)] {
+        let mut app = open(cx);
+        let jira = makro("jira", &[("jqlQuery", "assignee in membersOf(\"admins\")")]);
+        show(&mut app, vec![line("Text")]);
+        confluence(&mut app, Err(Asked::Offline));
+        wiki(&mut app, |store| {
+            let blocks = vec![jira.clone()];
+            store
+                .put_text(PAGE, &text("With macros", blocks, 1))
+                .unwrap();
+            let doc = store.text(PAGE).unwrap().unwrap().doc;
+            let Block::Macro(it) = &adf::read(&doc)[0] else {
+                panic!("a macro");
+            };
+            let html = r#"<p><a href="https://example.com/o">Secret</a></p>"#;
+            let at = Utc::now() - TimeDelta::hours(hours);
+            keep(it, PAGE, &doc, html, store, at).unwrap();
+        });
+        tells(&mut app, WikiEvent::Changed(vec![PAGE]));
+        assert_eq!(has_label(&mut app, "Secret"), shows, "{hours}");
+    }
+}
+
+/// What the copy can't answer goes to Confluence, or stays the link that it is.
+#[gpui_kit::test]
+fn a_query_for_jira(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let (seen, _) = confluence(
+        &mut app,
+        Ok(r#"<p><a href="https://example.com/a">From Confluence</a></p>"#),
+    );
+    let jql = "assignee in membersOf(\"admins\")";
+    show(
+        &mut app,
+        vec![list_card(jql), makro("jira", &[("jqlQuery", jql)])],
+    );
+    assert!(is_on_screen(&mut app, "needs-jira"));
+    assert_eq!(*seen.lock().unwrap(), ["jira"]);
+    assert!(has_label(&mut app, "From Confluence"));
+}
+
+#[gpui_kit::test]
+fn a_lost_space_of_jira(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    jira_is_copied(&mut app);
+    let (_, answer) = confluence(
+        &mut app,
+        Ok(r#"<p><a href="https://example.com/a">12 secret things</a></p>"#),
+    );
+    let jql = "assignee in membersOf(\"admins\")";
+    show(
+        &mut app,
+        vec![
+            makro("jira", &[("jqlQuery", jql)]),
+            makro("jira", &[("jqlQuery", "order by Rank"), ("count", "true")]),
+        ],
+    );
+    assert!(has_label(&mut app, "12 secret things"));
+    assert!(has_label(&mut app, "5 work items"));
+    *answer.lock().unwrap() = Err(Asked::Offline);
+    let all = [1, 2, 3, 4, 5];
+    store(&mut app, |store| store.remove_work_items(&all).unwrap());
+    news(&mut app, changed(&all));
+    app.wait(REST * 2);
+    settle(&mut app);
+    assert!(!has_label(&mut app, "12 secret things"));
+    assert!(!has_label(&mut app, "5 work items"));
 }

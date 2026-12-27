@@ -17,11 +17,11 @@ pub use fill::{
     StarredFilter, VersionDue, VersionOn, fill, jql_of,
 };
 pub use kinds::{Asks, GadgetKind, KINDS};
-pub(crate) use setup::LONGEST_SETUP;
 pub use setup::{
     BubbleSize, MarkedVersions, Scale, Setup, SetupFrom, SetupState, SortBy, Text, WhichTime,
     setup_of, stored_setup,
 };
+pub(crate) use setup::{LONGEST_SETUP, setup_in};
 pub(crate) use visit::{DashboardSlot, Dashboards};
 
 use crate::{

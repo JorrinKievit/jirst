@@ -34,7 +34,7 @@ use gpui_kit::{
     px, quad, relative, rems, size,
 };
 
-pub use bars::BarChart;
+pub use bars::{BarChart, LegendSide, Look};
 pub use dots::{Bubble, BubbleChart, Dot, DotChart, Place};
 pub use overview::Overview;
 pub use picture::png;
@@ -67,8 +67,86 @@ pub enum ChartColour {
     Scope,
 }
 
+/// A legend for something that isn't drawn here.
+pub fn legend_of(
+    keys: impl Iterator<Item = (SharedString, ChartColour)>,
+    are_dots: bool,
+    cx: &App,
+) -> Option<gpui_kit::Div> {
+    let shape = if are_dots { Shape::Dot } else { Shape::Bar };
+    let keys = keys.map(|(name, colour)| Key::new(shape, colour.of(cx.roles()), name));
+    legend(keys.collect(), false, cx)
+}
+
+/// A chart with its legend where the writer put it.
+pub fn with_legend(
+    side: LegendSide,
+    legend: Option<gpui_kit::Div>,
+    chart: gpui_kit::Div,
+) -> gpui_kit::Div {
+    let Some(legend) = legend else {
+        return chart.w_full();
+    };
+    let beside = |legend: gpui_kit::Div| {
+        let legend = legend.flex_col().flex_nowrap().items_start();
+        legend.flex_shrink_0().max_w(relative(0.3))
+    };
+    let row = h_flex().w_full().gap_4().items_start();
+    let column = v_flex().w_full().gap_2();
+    match side {
+        LegendSide::Nowhere => chart.w_full(),
+        LegendSide::Top => column.child(legend).child(chart),
+        LegendSide::Bottom => column.child(chart).child(legend),
+        LegendSide::Left => row.child(beside(legend)).child(chart.flex_1().min_w_0()),
+        LegendSide::Right => row.child(chart.flex_1().min_w_0()).child(beside(legend)),
+    }
+}
+
+/// The first of our colours for series that look like these, each one once as long as there are
+/// enough. The writer's own would be hard to see in one of the two themes. `None` is for a series
+/// without a colour. It is the same in both themes, whose hues differ a little.
+pub fn series_colours(chosen: &[Option<[u8; 3]>]) -> Vec<ChartColour> {
+    use ChartColour::*;
+    const ALL: [ChartColour; 8] = [One, Two, Three, Four, Five, Six, Seven, Eight];
+    let roles = crate::theme::light();
+    let mut taken = Vec::new();
+    let mut found = vec![None; chosen.len()];
+    // Those that someone chose go first.
+    for (at, colour) in chosen.iter().enumerate() {
+        let Some(own) = colour.map(|it| {
+            Hsla::from(gpui_kit::Rgba {
+                r: f32::from(it[0]) / 255.,
+                g: f32::from(it[1]) / 255.,
+                b: f32::from(it[2]) / 255.,
+                a: 1.,
+            })
+        }) else {
+            continue;
+        };
+        let away = |other: &ChartColour| {
+            let turn = (other.of(roles).h - own.h).abs();
+            turn.min(1. - turn)
+        };
+        let free = ALL.iter().filter(|it| !taken.contains(*it));
+        let nearest = match own.s < 0.12 {
+            true => Some(Quiet).filter(|it| !taken.contains(it)),
+            false => None,
+        };
+        let nearest = nearest.or_else(|| {
+            free.min_by(|one, other| away(one).total_cmp(&away(other)))
+                .copied()
+        });
+        taken.extend(nearest);
+        found[at] = nearest;
+    }
+    let mut rest = ALL.into_iter().filter(|it| !taken.contains(it));
+    let found = found.into_iter().enumerate();
+    let found = found.map(|(at, own)| own.or_else(|| rest.next()).unwrap_or(ALL[at % 8]));
+    found.collect()
+}
+
 impl ChartColour {
-    fn of(self, roles: &Roles) -> Hsla {
+    pub fn of(self, roles: &Roles) -> Hsla {
         match self {
             // Not `in_progress`, which is as light as `done`, so those two would be equal in greys.
             ChartColour::One | ChartColour::Remaining => roles.chart_1,
@@ -275,6 +353,22 @@ fn ticks(low: f64, high: f64, unit: Unit, whole: bool, room: f32) -> Vec<f64> {
     let step = step.unwrap_or(high - low);
     let (first, last) = ((low / step).floor() as i64, (high / step).ceil() as i64);
     (first..=last).map(|at| at as f64 * step).collect()
+}
+
+/// Round numbers from below the lowest to above the highest, without 0 when that is far away.
+fn steps_between((low, high): (f64, f64), most: f64, whole: bool) -> Vec<f64> {
+    let (low, high) = match high > low {
+        true => (low, high),
+        false => (low - 1., low + 1.),
+    };
+    let fits = |step: &f64| {
+        let has_room = (high / step).ceil() - (low / step).floor() <= most;
+        has_room && !(whole && *step < 1.)
+    };
+    let step = Unit::Number.steps().find(fits).unwrap_or(high - low);
+    let (first, last) = ((low / step).floor(), (high / step).ceil());
+    let count = (last - first) as usize;
+    (0..=count).map(|at| (first + at as f64) * step).collect()
 }
 
 /// The same for an axis that isn't straight, where the lines are never evenly spaced. `gap` is what

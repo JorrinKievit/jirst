@@ -80,6 +80,8 @@ pub struct Around {
     pub now: DateTime<Utc>,
     /// In place of its chart.
     pub as_table: bool,
+    /// In a page, which scrolls itself.
+    pub is_in_text: bool,
     /// Someone chose the sprint here, because more than one is active.
     pub chose_sprint: bool,
 }

@@ -2,7 +2,7 @@
 
 use gpui_kit::{IntoElement, RenderOnce};
 
-use super::*;
+use super::{bars::signed, *};
 use crate::theme::chart_wash;
 
 /// One thing, or several that lie so close that they are one dot.
@@ -216,6 +216,10 @@ pub struct BubbleChart {
     /// What x, y and the size are.
     names: [SharedString; 3],
     bend: Bend,
+    /// What the size of a bubble stands for when that isn't how large it is.
+    groups: Rc<[(SharedString, ChartColour)]>,
+    /// What the numbers up are of, such as euros.
+    sign: Option<SharedString>,
     /// From left to right, with their place in what the caller gave.
     bubbles: Rc<[(usize, Bubble)]>,
 }
@@ -247,8 +251,36 @@ impl BubbleChart {
             frame: Frame::new(state, label.into(), why_empty.into()),
             names,
             bend: Bend::Straight,
+            groups: Rc::new([]),
+            sign: None,
             bubbles: bubbles.into(),
         }
+    }
+
+    /// Dots of the same size, where the size of each says which of these it belongs to. The numbers
+    /// across start close to the lowest. Whoever draws it adds the legend.
+    pub fn groups(mut self, groups: Vec<(SharedString, ChartColour)>) -> BubbleChart {
+        self.groups = groups.into();
+        self
+    }
+
+    pub fn sign(mut self, sign: Option<SharedString>) -> BubbleChart {
+        self.sign = sign;
+        self
+    }
+
+    /// A number of the axis below. Years have no thousands.
+    fn across(&self, value: f64) -> String {
+        let mut xs = self.bubbles.iter().map(|(_, it)| it.x);
+        let are_years = xs.all(|x| x.fract() == 0. && (1900. ..2200.).contains(&x));
+        match are_years && !self.groups.is_empty() {
+            true => format!("{value:.0}"),
+            false => Unit::Number.write(value),
+        }
+    }
+
+    fn group(&self, bubble: &Bubble) -> Option<&(SharedString, ChartColour)> {
+        self.groups.get(bubble.size as usize)
     }
 
     /// Of both axes.
@@ -278,6 +310,9 @@ impl BubbleChart {
 
     /// Twice as much is twice the surface.
     fn radii(&self) -> Rc<[f32]> {
+        if !self.groups.is_empty() {
+            return self.bubbles.iter().map(|_| SMALLEST).collect();
+        }
         let sizes = self.bubbles.iter().map(|(_, it)| it.size.max(0.));
         let most = sizes.clone().fold(0., f64::max).max(1.);
         let radius = |size: f64| SMALLEST + (LARGEST - SMALLEST) * (size / most).sqrt() as f32;
@@ -298,15 +333,27 @@ impl BubbleChart {
         // Numbers next to each other need more room than below each other.
         const WIDE: f32 = 56.;
         let ticks = match self.bend {
+            Bend::Straight if !self.groups.is_empty() => {
+                let xs = self.bubbles.iter().map(|(_, it)| it.x);
+                let ends = xs.fold((f64::MAX, f64::MIN), |ends, x| {
+                    (ends.0.min(x), ends.1.max(x))
+                });
+                let is_whole = self.bubbles.iter().all(|(_, it)| it.x.fract() == 0.);
+                steps_between(
+                    ends,
+                    ((right - left) / WIDE).floor().max(2.).into(),
+                    is_whole,
+                )
+            }
             Bend::Straight => ticks(0., high, Unit::Number, true, (right - left) * GRID / WIDE),
             bend => bent_ticks(high, Unit::Number, bend, right - left, WIDE),
         };
         let x = Scale {
-            ends: (0., ticks[ticks.len() - 1]),
+            ends: (ticks[0], ticks[ticks.len() - 1]),
             pixels: (left, right),
             bend: self.bend,
         };
-        let below = ticks.iter().map(|it| (x.at(*it), Unit::Number.write(*it)));
+        let below = ticks.iter().map(|it| (x.at(*it), self.across(*it)));
         let points = self.bubbles.iter();
         let points = points.map(|(_, it)| point(x.at(it.x), plan.y.at(it.y)));
         let (below, points) = (below.collect(), points.collect());
@@ -315,6 +362,23 @@ impl BubbleChart {
 
     fn readout(&self, at: usize) -> Readout {
         let (_, bubble) = &self.bubbles[at];
+        if let Some((_, colour)) = self.group(bubble) {
+            let values = [
+                self.across(bubble.x),
+                signed(Unit::Number, self.sign.as_ref(), bubble.y),
+            ];
+            let rows = self.names.iter().zip(values).map(|(name, value)| Row {
+                colour: None,
+                name: name.clone(),
+                value: value.into(),
+            });
+            let mut rows: Vec<_> = rows.collect();
+            rows[1].colour = Some(*colour);
+            return Readout {
+                title: bubble.name.clone(),
+                rows,
+            };
+        }
         let values = [(bubble.x * 10.).round() / 10., bubble.y, bubble.size];
         let rows = self.names.iter().zip(values).map(|(name, value)| Row {
             colour: None,
@@ -365,8 +429,11 @@ impl RenderOnce for BubbleChart {
             ),
             names: self.names,
             bend: self.bend,
+            groups: self.groups,
+            sign: self.sign,
             bubbles: self.bubbles,
         });
+        let is_grouped = !chart.groups.is_empty();
         let state = frame.state.clone();
         let radii = chart.radii();
         let (reader, reach) = (chart.clone(), radii.clone());
@@ -388,6 +455,8 @@ impl RenderOnce for BubbleChart {
                 let (colour, text) = (ink.roles.chart_1, ink.roles.text);
                 for at in order {
                     let place = (points[at].x, points[at].y);
+                    let group = chart.group(&chart.bubbles[at].1);
+                    let colour = group.map_or(colour, |it| it.1.of(ink.roles));
                     ink.bubble(place, radii[at], chart_wash(colour), colour, 1.5);
                 }
                 if let Some(at) = marked {
@@ -402,14 +471,15 @@ impl RenderOnce for BubbleChart {
             .w_full()
             .when(fills, |it| it.h_full())
             .gap_2()
-            .when(!is_empty, |it| {
-                let size = name(format!("Size: {size}").into());
+            .when(!is_empty && !(is_grouped && up.is_empty()), |it| {
+                let size = (!is_grouped).then_some(size);
+                let size = size.map(|size| name(format!("Size: {size}").into()));
                 it.child(
                     h_flex()
                         .justify_between()
                         .gap_2()
                         .child(name(up))
-                        .child(size),
+                        .children(size),
                 )
             })
             .child(frame)

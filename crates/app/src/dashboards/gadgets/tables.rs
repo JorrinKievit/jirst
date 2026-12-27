@@ -67,7 +67,13 @@ impl Table {
         if let Some((table, _)) = &self.table {
             return table.clone();
         }
-        let table = cx.new(|cx| ItemTable::new(around.title.clone(), window, cx));
+        let table = cx.new(|cx| {
+            let table = ItemTable::new(around.title.clone(), window, cx);
+            match around.is_in_text {
+                true => table.whole(),
+                false => table,
+            }
+        });
         let (shell, chosen) = (around.shell.clone(), self.chosen.clone());
         let listening = cx.subscribe_in(&table, window, move |_, _, event, window, cx| {
             match event {

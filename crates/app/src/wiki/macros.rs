@@ -1,8 +1,10 @@
 //! The macros of a page on the screen. [`Works`] has them worked out on another thread, or by
 //! Confluence when Jirst can't, and there is a view for each place in the text that has one.
 
+mod chart;
 mod contents;
 mod fallback;
+mod jira;
 mod lists;
 mod search;
 mod table;
@@ -13,7 +15,7 @@ mod tests;
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     sync::Arc,
@@ -47,6 +49,7 @@ use url::Url;
 
 use super::copy::{Away, WikiCopy};
 use crate::{
+    board::BoardArea,
     panel::rich_text::{Around, Macros, RichText, Seat, Shown},
     shell::{LocalCopy, Shell},
     theme::ActiveRoles,
@@ -64,8 +67,6 @@ type Convert =
 /// What the macros of all pages share.
 #[derive(Clone, Default)]
 pub struct Common {
-    /// For what opens another screen. A page fills it in.
-    pub shell: Option<WeakEntity<Shell>>,
     /// `None` until there is a way to Confluence.
     converter: Rc<RefCell<Option<Arc<Convert>>>>,
     /// How high each macro was, by its page and place, so that the text below it stays where it is
@@ -90,6 +91,13 @@ enum Ready {
     Table(Table),
     Contents(Contents),
     Search(SearchBox),
+    Chart(Box<chart::Drawn>),
+    /// Work items of Jira.
+    Work(Box<jira::Drawn>),
+    /// A list of work items as the link that it also is, and whether it needs Jira itself.
+    Card(Option<SharedString>, bool),
+    /// A gadget of before, by its name.
+    Gadget(SharedString),
     Problem(SharedString),
     /// Nothing to see, such as an anchor.
     Nothing,
@@ -105,6 +113,8 @@ impl Ready {
             Out::Table(it) => Ready::Table(it),
             Out::Contents(it) => Ready::Contents(it),
             Out::Search(it) => Ready::Search(it),
+            Out::Chart(it) => Ready::Chart(Box::new(chart::Drawn::new(it))),
+            Out::Gadget(name) => Ready::Gadget(name.into()),
             Out::Problem(why) => Ready::Problem(why.into()),
             Out::Ask => Ready::Ask,
             Out::Doc(blocks) if blocks.is_empty() => Ready::Nothing,
@@ -162,6 +172,14 @@ pub struct Works {
     round: usize,
     working: Option<Task<()>>,
     resting: Option<Task<()>>,
+    shell: WeakEntity<Shell>,
+    area: Entity<BoardArea>,
+    work: jira::Copy,
+    /// What [`BoardArea::version`] was, and the spaces of Jira that were there.
+    seen: (u64, BTreeSet<Arc<str>>),
+    /// When one of those went. What Confluence said about work items before can name it.
+    lost_at: Option<DateTime<Utc>>,
+    resting_work: Option<Task<()>>,
 }
 
 /// What another thread needs to work out macros.
@@ -171,28 +189,76 @@ struct Job {
     doc: Option<Arc<Value>>,
     now: cql::Now,
     copy: Away,
+    /// `None` until its work items are read.
+    work: Option<jira::Away>,
+    /// They can't be read, so there is nothing to wait for.
+    has_no_work: bool,
+    /// See [`Works`].
+    lost_at: Option<DateTime<Utc>>,
 }
 
-type Done = Result<(Out, Option<Kept>), StoreError>;
+/// What came out of one macro.
+struct Answer {
+    out: Out,
+    found: Option<jira::Found>,
+    kept: Option<Kept>,
+    /// The copy of Jira couldn't be read, which says nothing about what is in it.
+    is_unread: bool,
+}
+
+/// `None` waits for the work items of Jira.
+type Done = Result<Option<Answer>, StoreError>;
 /// Of several macros, with the address of the page. `None` when there is no copy.
 type AllDone = Result<Option<(Vec<Done>, Option<Url>)>, StoreError>;
 /// A place in the text: the block, and the id in it.
 type Place = (Option<u64>, ElementId);
 
 impl Job {
-    fn run(&self, macros: &[Macro]) -> AllDone {
+    fn run(mut self, macros: &[Macro]) -> AllDone {
+        let work = self.work.take();
         self.copy.read(|store| {
             let doc = self.doc.as_deref();
             let around = macros::Around::new(self.page, doc, store, &self.now, &self.site);
-            let one = |it: &Macro| -> Done {
-                let out = macros::work_out(it, &around)?;
-                let kept = match (&out, doc) {
-                    (Out::Ask, Some(doc)) => macros::kept(it, self.page, doc, store, self.now.at)?,
-                    _ => None,
-                };
-                Ok((out, kept))
+            let outs = macros.iter().map(|it| macros::work_out(it, &around));
+            let outs: Vec<_> = outs.collect();
+            let asked = outs.iter().filter_map(|it| match it {
+                Ok(Out::Work(asked)) => Some(asked),
+                _ => None,
+            });
+            let asked: Vec<_> = asked.collect();
+            let has_work = work.is_some();
+            let found = match work {
+                Some(work) if !asked.is_empty() => work.answer(&asked, &self.site),
+                _ => Ok(Vec::new()),
             };
-            let done = macros.iter().map(one).collect();
+            let is_unread = found.is_err() || self.has_no_work;
+            let mut found = found.unwrap_or_default().into_iter();
+            let one = |(it, out): (&Macro, Result<Out, StoreError>)| -> Done {
+                let out = out?;
+                let mut answer = None;
+                if matches!(out, Out::Work(_)) {
+                    if !has_work && !self.has_no_work {
+                        return Ok(None);
+                    }
+                    answer = found.next().flatten();
+                }
+                let asks = matches!(out, Out::Ask | Out::Work(_)) && answer.is_none();
+                let kept = match doc.filter(|_| asks) {
+                    Some(doc) => macros::kept(it, self.page, doc, store, self.now.at)?,
+                    None => None,
+                };
+                Ok(Some(Answer {
+                    is_unread: is_unread && matches!(out, Out::Work(_)),
+                    out,
+                    found: answer,
+                    // An old one can be about a space of Jira that this person lost since.
+                    kept: kept.filter(|kept| {
+                        let is_after = self.lost_at.is_none_or(|lost| kept.at > lost);
+                        kept.is_fresh && is_after || !macros::is_about_work(it)
+                    }),
+                }))
+            };
+            let done = macros.iter().zip(outs).map(one).collect();
             let content = store.content(self.page)?;
             let space = content.as_ref().map(|it| store.space(it.space));
             let space = space.transpose()?.flatten();
@@ -217,6 +283,12 @@ impl Job {
     }
 }
 
+/// The spaces of Jira that have work items in the copy.
+fn spaces(area: &BoardArea) -> BTreeSet<Arc<str>> {
+    let index = area.index_outside_plans().into_iter();
+    index.flat_map(|it| it.ids_in("project")).cloned().collect()
+}
+
 /// All words in these blocks, on one line.
 fn words(blocks: &[Block]) -> String {
     let mut all = String::new();
@@ -230,6 +302,12 @@ fn words(blocks: &[Block]) -> String {
 }
 
 const UNREAD: &str = "Jirst couldn't read its copy of Confluence.";
+const UNREAD_JIRA: &str = "Jirst couldn't read its copy of Jira.";
+
+/// Whether trying again can solve it.
+fn can_pass(why: &str) -> bool {
+    [UNREAD, UNREAD_JIRA].contains(&why)
+}
 
 impl Works {
     fn job(&self) -> Job {
@@ -247,6 +325,87 @@ impl Works {
                 space: None,
             },
             copy: self.copy.away(),
+            work: None,
+            has_no_work: false,
+            lost_at: self.lost_at,
+        }
+    }
+
+    /// The same for these macros, with the work items of Jira when one is about those.
+    fn job_for(&self, macros: &[Macro], cx: &App) -> Job {
+        let mut job = self.job();
+        if macros.iter().any(macros::is_about_work) {
+            // A page shows what is so, and not what a plan would make of it.
+            let area = self.area.read(cx);
+            job.has_no_work = area.has_no_index();
+            let index = area.index_outside_plans().cloned();
+            job.work = index.map(|index| jira::Away {
+                copy: self.work.clone(),
+                index,
+            });
+        }
+        job
+    }
+
+    /// Sync brought other work items, or someone changed one.
+    fn hear_work(&mut self, cx: &mut Context<Self>) {
+        let area = self.area.read(cx);
+        let version = area.version();
+        if area.has_no_index() {
+            // What waits for the index goes to Confluence.
+            let waits =
+                |it: &&mut One| macros::is_about_work(&it.it) && it.ready.is_none() && !it.is_stale;
+            let mut has_any = false;
+            for one in self.all.iter_mut().filter(waits) {
+                (one.is_stale, one.is_near) = (true, false);
+                has_any = true;
+            }
+            if has_any {
+                cx.notify();
+            }
+            return;
+        }
+        if version == self.seen.0 || area.index_outside_plans().is_none() {
+            return;
+        }
+        let spaces = spaces(area);
+        let lost = self.seen.1.difference(&spaces).next().is_some();
+        self.seen = (version, spaces);
+        let is_ours = |it: &One| macros::is_about_work(&it.it);
+        if !self.all.iter().any(is_ours) {
+            return;
+        }
+        if lost {
+            // What Confluence made of a macro can name something of it.
+            // ponytail: only an open page does this. On a closed one a result is an hour old at
+            // most when it shows, see `Job::run`.
+            self.round += 1;
+            self.lost_at = Some(Utc::now());
+            for one in self.all.iter_mut().filter(|it| is_ours(it)) {
+                (one.result, one.ready) = (None, None);
+                (one.is_stale, one.is_near) = (true, false);
+            }
+            let forget = self.copy.write(|store| store.forget_macros(), cx);
+            forget.detach();
+            return cx.notify();
+        }
+        // The first time they are there, someone waits for them.
+        let waits = self.all.iter().any(|it| is_ours(it) && it.ready.is_none());
+        if self.resting_work.is_none() {
+            self.resting_work = Some(cx.spawn(async move |this, cx| {
+                if !waits {
+                    cx.background_executor().timer(REST).await;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.resting_work = None;
+                    for one in &mut this.all {
+                        if macros::is_about_work(&one.it) {
+                            (one.is_stale, one.is_near) = (true, false);
+                        }
+                    }
+                    cx.notify();
+                });
+            }));
         }
     }
 
@@ -284,7 +443,7 @@ impl Works {
         }
         self.working = Some(cx.spawn(async move |this, cx| {
             loop {
-                let next = this.update(cx, |this, _| {
+                let next = this.update(cx, |this, cx| {
                     let stale = this.all.iter_mut().filter(|it| it.is_stale && it.is_near);
                     let macros: Vec<Macro> = stale
                         .map(|it| {
@@ -296,7 +455,8 @@ impl Works {
                         this.working = None;
                         return None;
                     }
-                    Some((macros, this.job(), this.round))
+                    let job = this.job_for(&macros, cx);
+                    Some((macros, job, this.round))
                 });
                 let Ok(Some((macros, job, round))) = next else {
                     return;
@@ -331,11 +491,38 @@ impl Works {
                 continue;
             };
             match done {
-                Ok((out, kept)) => {
-                    let has_to_ask = matches!(out, Out::Ask)
+                // It is worked out when they are read, see `hear_work`.
+                Ok(None) => {}
+                // What is there stays.
+                Ok(Some(it)) if it.is_unread && one.ready.is_some() => {}
+                Ok(Some(Answer {
+                    out,
+                    found,
+                    kept,
+                    is_unread,
+                })) => {
+                    let url = || {
+                        one.it.params.raw["url"]
+                            .as_str()
+                            .map(|it| it.to_string().into())
+                    };
+                    let ready = match (out, found) {
+                        (_, Some(found)) => jira::Drawn::of(found),
+                        (Out::Work(_), None) if is_unread && macros::is_work_list(&one.it) => {
+                            Ready::Problem(UNREAD_JIRA.into())
+                        }
+                        // Confluence has no words for it, only a link.
+                        (Out::Work(_), None) if macros::is_work_list(&one.it) => {
+                            Ready::Card(url(), true)
+                        }
+                        (Out::Ask, _) if macros::is_work_list(&one.it) => Ready::Card(url(), false),
+                        (Out::Work(_), None) => Ready::Ask,
+                        (out, _) => Ready::of(out),
+                    };
+                    let has_to_ask = matches!(ready, Ready::Ask)
                         && kept.as_ref().is_none_or(|it| !it.is_fresh)
                         && one.asking == Asking::No;
-                    one.ready = Some(Rc::new(Ready::of(out)));
+                    one.ready = Some(Rc::new(ready));
                     one.result = kept.map(FromSite::new);
                     if has_to_ask {
                         one.asking = Asking::Waits;
@@ -494,31 +681,35 @@ pub struct PageMacros {
 }
 
 impl PageMacros {
-    pub fn new(
-        page: u64,
-        site: &SiteUrl,
-        me: String,
-        copy: &WikiCopy,
-        jira: &LocalCopy,
-        common: &Common,
-        cx: &mut App,
-    ) -> PageMacros {
+    pub fn new(page: u64, shell: &Shell, weak: &WeakEntity<Shell>, cx: &mut App) -> PageMacros {
+        let session = shell.session();
+        let area = shell.board_area.clone();
         let works = Works {
             page,
-            site: site.clone(),
-            me,
-            copy: copy.clone(),
-            jira: jira.clone(),
-            common: common.clone(),
+            site: session.credentials.site.clone(),
+            me: session.account.account_id.clone(),
+            copy: shell.wiki.copy.clone(),
+            jira: shell.copy.clone(),
+            common: shell.wiki.macros.clone(),
             doc: None,
             here: None,
             all: Vec::new(),
             round: 0,
             working: None,
             resting: None,
+            shell: weak.clone(),
+            area: area.clone(),
+            work: jira::Copy::new(shell),
+            seen: (area.read(cx).version(), spaces(area.read(cx))),
+            lost_at: None,
+            resting_work: None,
         };
         PageMacros {
-            works: cx.new(|_| works),
+            works: cx.new(|cx| {
+                cx.observe(&area, |this: &mut Works, _, cx| this.hear_work(cx))
+                    .detach();
+                works
+            }),
             seats: RefCell::default(),
         }
     }
@@ -662,6 +853,8 @@ pub struct MacroView {
     tree: tree::TreePart,
     table: table::TablePart,
     search: Option<search::SearchPart>,
+    chart: chart::ChartPart,
+    work: Option<jira::WorkPart>,
     /// Where the focus goes when "Try again" isn't there any more.
     again: FocusHandle,
     browser: FocusHandle,
@@ -694,6 +887,8 @@ impl MacroView {
             tree: tree::TreePart::new(cx),
             table: table::TablePart::default(),
             search: None,
+            chart: chart::ChartPart::new(cx),
+            work: None,
             again: cx.focus_handle(),
             browser: cx.focus_handle(),
             whole: None,
@@ -711,6 +906,8 @@ impl MacroView {
         self.shown = None;
         self.last = None;
         self.search = None;
+        self.chart.as_table = false;
+        self.work = None;
         (self.list, self.table) = Default::default();
         self.tree.start_again();
     }
@@ -748,7 +945,7 @@ impl MacroView {
 
     fn problem(&self, why: &SharedString, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.roles().text_muted;
-        let again = (**why == *UNREAD).then(|| {
+        let again = can_pass(why).then(|| {
             fallback::again_button(cx)
                 .track_focus(&self.again)
                 .on_click(cx.listener(|this, _, _, cx| this.try_again(cx)))
@@ -785,6 +982,7 @@ impl Render for MacroView {
         if std::mem::replace(&mut self.round, works.round) != works.round {
             self.last.take_if(|it| !matches!(**it, Ready::Search(_)));
             self.forget_results();
+            self.work = None;
         }
         let state = works.get(&one);
         let ready = state.and_then(|it| it.ready.clone());
@@ -816,13 +1014,17 @@ impl Render for MacroView {
                 Ready::Table(table) => self.draw_table(&ready, table, cx),
                 Ready::Contents(contents) => self.draw_contents(contents, cx),
                 Ready::Search(it) => self.draw_search(it, window, cx),
+                Ready::Chart(it) => self.draw_chart(&ready, it, cx),
+                Ready::Work(it) => self.draw_work(&ready, it, window, cx),
+                Ready::Card(url, needs_jira) => self.draw_card(url.as_ref(), *needs_jira, cx),
+                Ready::Gadget(called) => self.draw_gadget(called, cx),
                 Ready::Problem(why) => self.problem(why, cx),
                 Ready::Nothing => div().into_any_element(),
                 Ready::Ask => self.draw_fallback(window, cx),
             },
         };
         let has_again = match self.last.as_deref() {
-            Some(Ready::Problem(why)) => **why == *UNREAD,
+            Some(Ready::Problem(why)) => can_pass(why),
             Some(Ready::Ask) => true,
             _ => false,
         };

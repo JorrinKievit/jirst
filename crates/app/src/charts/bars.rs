@@ -1,9 +1,27 @@
-//! Bars per sprint, week or anything else with a name.
+//! Bars per sprint, week or anything else with a name, or lines through the same places.
 
 use gpui_kit::{Corners, IntoElement, RenderOnce};
 
 use super::*;
-use crate::theme::band_wash;
+use crate::theme::{band_wash, chart_wash};
+
+/// How the numbers of a [`BarChart`] are drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Look {
+    Bars,
+    Lines { points: bool, smooth: bool },
+    Areas,
+}
+
+/// Where a [`BarChart`] says what its colours are.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LegendSide {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    Nowhere,
+}
 
 /// One or several bars per place.
 #[derive(IntoElement)]
@@ -18,6 +36,9 @@ pub struct BarChart {
     events: Vec<(usize, SharedString)>,
     chosen: Option<usize>,
     band: Option<(f64, f64, SharedString)>,
+    look: Look,
+    legend: Option<LegendSide>,
+    sign: Option<SharedString>,
 }
 /// Between two bars that touch.
 const GAP: f32 = 2.;
@@ -57,7 +78,31 @@ impl BarChart {
             events: Vec::new(),
             chosen: None,
             band: None,
+            look: Look::Bars,
+            legend: None,
+            sign: None,
         }
+    }
+
+    pub fn look(mut self, look: Look) -> BarChart {
+        self.look = look;
+        self
+    }
+
+    /// Also for one series. Otherwise it is above the chart when there are several.
+    pub fn legend(mut self, side: LegendSide) -> BarChart {
+        self.legend = Some(side);
+        self
+    }
+
+    /// What someone wrote with the numbers, such as "€" or "%".
+    pub fn sign(mut self, sign: Option<SharedString>) -> BarChart {
+        self.sign = sign;
+        self
+    }
+
+    fn write(&self, value: f64) -> String {
+        signed(self.unit, self.sign.as_ref(), value)
     }
 
     pub fn bars(mut self, series: Series) -> BarChart {
@@ -186,7 +231,7 @@ impl BarChart {
         let band = self.band.iter().flat_map(|(low, high, _)| [*low, *high]);
         let range = Range::of(ends.chain(across).chain(band), self.unit);
         // Bars next to each other have their number at their end.
-        let numbers = match self.is_stacked {
+        let numbers = match self.is_stacked || self.look != Look::Bars {
             true => (0., 0.),
             false => (NUMBER, if range.low < 0. { NUMBER } else { 0. }),
         };
@@ -199,12 +244,18 @@ impl BarChart {
             self.series.len()
         };
         let beside = beside.max(1) as f32;
-        let width = ((room * 0.8 - GAP * (beside - 1.)) / beside).clamp(1., self.widest(measure));
-        let group = width * beside + GAP * (beside - 1.);
+        // With many places the gaps go first, so that no bar gets over those of the next place.
+        let gap = match room * 0.8 - GAP * (beside - 1.) < beside {
+            true => 0.,
+            false => GAP,
+        };
+        let width = (room * 0.8 - gap * (beside - 1.)) / beside;
+        let width = width.min(self.widest(measure));
+        let group = width * beside + gap * (beside - 1.);
         let bars = parts.into_iter().map(|(place, series, value, low, high)| {
             let index = if self.is_stacked { 0. } else { series as f32 };
             let middle = plan.left + room * (place as f32 + 0.5);
-            let left = middle - group / 2. + index * (width + GAP);
+            let left = middle - group / 2. + index * (width + gap);
             let (top, mut bottom) = (plan.y.at(high), plan.y.at(low));
             // Room between two parts of a stack, except when nothing would be left.
             if self.is_stacked && low > 0. && bottom - top > GAP + 1. {
@@ -231,7 +282,7 @@ impl BarChart {
             return WIDEST;
         }
         let values = self.series.iter().flat_map(|series| &series.points);
-        let widths = values.map(|(_, value)| measure(&self.unit.write(*value)) + 2. - GAP);
+        let widths = values.map(|(_, value)| measure(&self.write(*value)) + 2. - GAP);
         widths.fold(WIDEST, f32::max).min(WIDEST_NUMBER)
     }
 
@@ -288,6 +339,13 @@ impl BarChart {
                 ink.rect((plan.left, y), (width, 1.), roles.chart_1);
             }
         }
+        if self.look != Look::Bars {
+            self.paint_lines(plan, bars, marked, ink);
+            for (value, _) in &self.across {
+                ink.across(plan, *value);
+            }
+            return;
+        }
         let round = ink.cx.theme().radius_tokens().sm * ink.scale;
         for bar in bars {
             let height = bar.bottom - bar.top;
@@ -320,12 +378,12 @@ impl BarChart {
             let colour = colour.of(roles);
             if let Some(svg) = &mut ink.svg {
                 let from = (bar.left, bar.bottom - height);
-                svg.rect(from, (bar.width, height), 0., colour);
+                svg.rect(from, (bar.width.max(1.), height), 0., colour);
                 continue;
             }
             let bounds = Bounds::new(
                 ink.at(bar.left, bar.bottom - height),
-                size(ink.long(bar.width), ink.long(height)),
+                size(ink.long(bar.width.max(1.)), ink.long(height)),
             );
             ink.window
                 .paint_quad(fill(bounds, colour).corner_radii(corners));
@@ -340,7 +398,7 @@ impl BarChart {
         let is_alone = self.series.len() == 1;
         let texts = bars.iter().map(|bar| match is_alone && bar.value == 0. {
             true => String::new(),
-            false => self.unit.write(bar.value),
+            false => self.write(bar.value),
         });
         let texts: Vec<_> = texts.collect();
         let slot = match (self.series.len(), bars.first()) {
@@ -361,16 +419,69 @@ impl BarChart {
             ink.text(&text, at, TextAlign::Center, roles.text);
         }
     }
+
+    /// The numbers of one series as lines or areas. A place without a number breaks them.
+    fn paint_lines(&self, plan: &Plan, bars: &[Bar], marked: Option<usize>, ink: &mut Ink) {
+        let roles = ink.roles;
+        let room = (plan.right - plan.left) / self.places.len() as f32;
+        let (has_points, is_smooth) = match self.look {
+            Look::Lines { points, smooth } => (points, smooth),
+            _ => (false, false),
+        };
+        // Closer together they are only a thick line.
+        let has_points = has_points && room >= 10.;
+        for (index, series) in self.series.iter().enumerate() {
+            let own: Vec<&Bar> = bars.iter().filter(|bar| bar.series == index).collect();
+            let colour = series.colour.of(roles);
+            let edge = |bar: &Bar| match bar.value < 0. {
+                true => bar.bottom,
+                false => bar.top,
+            };
+            let base = |bar: &Bar| match bar.value < 0. {
+                true => bar.top,
+                false => bar.bottom,
+            };
+            let x = |bar: &Bar| plan.left + room * (bar.place as f32 + 0.5);
+            for part in own.chunk_by(|one, other| one.place + 1 == other.place) {
+                let line: Vec<_> = part.iter().map(|bar| (x(bar), edge(bar))).collect();
+                if self.look == Look::Areas {
+                    let lower: Vec<_> = part.iter().map(|bar| (x(bar), base(bar))).collect();
+                    ink.between(
+                        &thin(line.iter().copied()),
+                        &thin(lower),
+                        chart_wash(colour),
+                    );
+                }
+                let drawn = match is_smooth {
+                    true => smooth(&line),
+                    false => line.clone(),
+                };
+                ink.line(&thin(drawn), 2., false, colour);
+                if has_points {
+                    line.iter().for_each(|at| ink.dot(*at, 3., colour));
+                }
+            }
+            if let Some(bar) = own.iter().find(|bar| Some(bar.place) == marked) {
+                ink.dot((x(bar), edge(bar)), 4., colour);
+            }
+        }
+    }
+
     fn keys(&self, roles: &Roles) -> Vec<Key> {
+        let shape = match self.look {
+            Look::Bars => Shape::Bar,
+            Look::Lines { .. } => Shape::Line,
+            Look::Areas => Shape::Area,
+        };
         let series = self.series.iter();
         let bars =
-            series.map(|series| Key::new(Shape::Bar, series.colour.of(roles), series.name.clone()));
+            series.map(|series| Key::new(shape, series.colour.of(roles), series.name.clone()));
         let across = self.across.iter().map(|(value, name)| {
-            let name = format!("{name} {}", self.unit.write(*value));
+            let name = format!("{name} {}", self.write(*value));
             Key::new(Shape::Dashes, roles.text, name)
         });
         let band = self.band.iter().map(|(low, high, name)| {
-            let (low, high) = (self.unit.write(*low), self.unit.write(*high));
+            let (low, high) = (self.write(*low), self.write(*high));
             let name = format!("{name} {low} to {high}");
             Key::new(Shape::Band, roles.chart_1, name)
         });
@@ -381,7 +492,7 @@ impl BarChart {
         let rows = self.values(place).map(|(series, value)| Row {
             colour: Some(self.series[series].colour),
             name: self.series[series].name.clone(),
-            value: self.unit.write(value).into(),
+            value: self.write(value).into(),
         });
         let chosen = (self.chosen == Some(place)).then(|| Row {
             colour: None,
@@ -400,6 +511,54 @@ impl BarChart {
             rows: rows.chain(events).collect(),
         }
     }
+}
+
+/// The number with its sign.
+pub(super) fn signed(unit: Unit, sign: Option<&SharedString>, value: f64) -> String {
+    match sign {
+        Some(sign) => jirst_core::wiki::macros::written(value, Some(sign)),
+        None => unit.write(value),
+    }
+}
+
+/// A bent line through these points, which never goes past one of them.
+pub(super) fn smooth(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    const STEPS: usize = 12;
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let slope = |at: usize| {
+        let (from, to) = (points[at], points[at + 1]);
+        (to.1 - from.1) / (to.0 - from.0).max(0.01)
+    };
+    let last = points.len() - 1;
+    // How steep it is at each point: level where it turns.
+    let steep = |at: usize| match at {
+        0 => slope(0),
+        at if at == last => slope(last - 1),
+        at => {
+            let (before, after) = (slope(at - 1), slope(at));
+            match before * after <= 0. {
+                true => 0.,
+                false => 2. * before * after / (before + after),
+            }
+        }
+    };
+    let mut all = vec![points[0]];
+    for at in 0..last {
+        let ((from, y), (to, next)) = (points[at], points[at + 1]);
+        let (long, start, end) = (to - from, steep(at), steep(at + 1));
+        all.extend((1..=STEPS).map(|step| {
+            let t = step as f32 / STEPS as f32;
+            let (two, three) = (t * t, t * t * t);
+            let height = (2. * three - 3. * two + 1.) * y
+                + (three - 2. * two + t) * long * start
+                + (3. * two - 2. * three) * next
+                + (three - two) * long * end;
+            (from + long * t, height)
+        }));
+    }
+    all
 }
 
 /// The middle of a number at `y`, or above a line across the chart that would go through it.
@@ -427,7 +586,9 @@ impl RenderOnce for BarChart {
         let is_empty = self.series.iter().all(|series| series.points.is_empty());
         let count = if is_empty { 0 } else { self.places.len() };
         let mut height = self.frame.height;
-        let mut legend = legend(self.keys(cx.roles()), true, cx);
+        let side = self.legend.unwrap_or(LegendSide::Top);
+        let mut legend = legend(self.keys(cx.roles()), self.legend.is_none(), cx);
+        legend.take_if(|_| side == LegendSide::Nowhere);
         let is_tight = self.frame.fills && height < TIGHT;
         let mut axis = self.axis.clone();
         axis.take_if(|_| is_tight && legend.is_some());
@@ -451,8 +612,13 @@ impl RenderOnce for BarChart {
         } else {
             self.series.len()
         };
-        let half =
-            (beside as f32 * (self.widest(&mut |text| text.len() as f32 * 7.) + GAP) - GAP) / 2.;
+        let half = match self.look {
+            Look::Bars => {
+                (beside as f32 * (self.widest(&mut |text| text.len() as f32 * 7.) + GAP) - GAP) / 2.
+            }
+            // The tooltip stays off the point.
+            _ => 1.,
+        };
 
         let chart = Rc::new(self);
         let reader = chart.clone();
@@ -475,13 +641,23 @@ impl RenderOnce for BarChart {
                     .collect()
             })
         });
-        v_flex()
-            .w_full()
-            .when(fills, |it| it.h_full())
-            .gap_2()
-            .children(legend)
-            .children(axis.map(|axis| div().text_xs().text_color(muted).child(axis)))
-            .child(frame)
+        let axis = axis.map(|axis| div().text_xs().text_color(muted).child(axis));
+        let is_beside = matches!(side, LegendSide::Left | LegendSide::Right);
+        let whole = match legend {
+            Some(legend) if is_beside => {
+                let chart = v_flex().gap_2().children(axis).child(frame);
+                with_legend(side, Some(legend), chart)
+            }
+            legend => {
+                let (above, below) = match side {
+                    LegendSide::Bottom => (None, legend),
+                    _ => (legend, None),
+                };
+                let whole = v_flex().w_full().gap_2().children(above).children(axis);
+                whole.child(frame).children(below)
+            }
+        };
+        whole.when(fills, |it| it.h_full())
     }
 }
 

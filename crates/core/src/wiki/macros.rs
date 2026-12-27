@@ -4,9 +4,11 @@
 //! What Confluence really does is measured, and written down in `macros/recorded.json`. The help
 //! pages are wrong about several of these.
 
+mod chart;
 mod contents;
 mod convert;
 mod formatting;
+mod jira;
 mod lists;
 mod out;
 mod params;
@@ -22,8 +24,10 @@ use serde_json::Value;
 
 use self::site::Site;
 pub use self::{
+    chart::{Chart, LegendAt, Series, Shape, Side, written},
     contents::{Bullet, Contents, Flat, Heading, Place},
     convert::{Converter, Kept, NoResult, Reach, keep, kept},
+    jira::{Work, WorkAsked, is_about_work, is_work_list, list_of},
     lists::{SearchBox, Shows, Within, of_starred_spaces, search, with_more},
     out::{Cell, Entry, Happened, Label, Listing, Out, Pages, Person, Row, Table, TableRow},
     params::Params,
@@ -32,7 +36,13 @@ use super::{Content, Store, Text, cql};
 use crate::{adf::Macro, site::SiteUrl, store::StoreError};
 
 /// The macros that Jirst works out, one line per file.
-const FILES: &[File] = &[contents::FILE, lists::FILE, formatting::FILE];
+const FILES: &[File] = &[
+    contents::FILE,
+    lists::FILE,
+    formatting::FILE,
+    chart::FILE,
+    jira::FILE,
+];
 
 struct File {
     about: &'static [About],
@@ -57,6 +67,8 @@ pub enum Group {
     /// Lists of content.
     Content,
     Formatting,
+    /// Charts, and work items of Jira.
+    Data,
 }
 
 /// Something to choose for a macro.
@@ -220,6 +232,12 @@ fn once<T>(
 /// What Confluence would show for a macro. It reads the local copy, so call it outside the thread
 /// of the screen.
 pub fn work_out(it: &Macro, around: &Around) -> Result<Out, StoreError> {
+    if it.is_chart() {
+        return chart::of_table(it, around);
+    }
+    if it.app == jira::LIST {
+        return Ok(jira::of_card(it, around.site));
+    }
     // An app can have a macro with the same name.
     if it.app != CORE {
         return Ok(Out::Ask);

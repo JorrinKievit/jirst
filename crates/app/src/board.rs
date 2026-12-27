@@ -897,6 +897,17 @@ impl BoardArea {
         self.index.as_ref()
     }
 
+    /// There is no index, and waiting doesn't bring one.
+    pub fn has_no_index(&self) -> bool {
+        self.index.is_none() && self.unreadable.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn lose_index(&mut self, cx: &mut Context<Self>) {
+        (self.index, self.unreadable) = (None, Some("Damaged".into()));
+        cx.notify();
+    }
+
     /// Lays the work items of a plan over the others, or takes them away.
     pub fn lay_over(&mut self, over: Option<Arc<Index>>) {
         if self.over.as_ref().map(Arc::as_ptr) != over.as_ref().map(Arc::as_ptr) {

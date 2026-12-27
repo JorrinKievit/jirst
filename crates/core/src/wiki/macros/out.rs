@@ -4,7 +4,7 @@ use std::{any::Any, sync::Arc};
 
 use chrono::{DateTime, Utc};
 
-use super::{Contents, SearchBox, preview::text};
+use super::{Chart, Contents, SearchBox, WorkAsked, preview::text, written};
 use crate::{
     adf::{Block, Cell as BlockCell, Inline, Look, Marks},
     wiki::{Kind, find::Filters},
@@ -22,6 +22,11 @@ pub enum Out {
     Table(Table),
     Contents(Contents),
     Search(SearchBox),
+    Chart(Chart),
+    /// About work items, which are in another copy: see [`WorkAsked::answer`].
+    Work(WorkAsked),
+    /// A gadget of before, by its name. Nothing can work these out any more.
+    Gadget(String),
     /// For a macro that brings its own view, so that nobody has to add to this list.
     Own {
         name: &'static str,
@@ -194,6 +199,11 @@ pub enum Cell {
     Person(Option<Person>),
     When(Option<DateTime<Utc>>),
     Number(u64),
+    /// Out of a table that someone wrote. `None` when that has no number there.
+    Amount {
+        value: Option<f64>,
+        unit: Option<String>,
+    },
     Text(Vec<Block>),
 }
 
@@ -284,6 +294,9 @@ impl Out {
             Out::Table(it) => it.plain(),
             Out::Contents(it) => it.plain(),
             Out::Search(it) => vec![paragraph(&it.words())],
+            Out::Chart(it) => it.table().plain(),
+            Out::Work(it) => vec![it.plain()],
+            Out::Gadget(name) => vec![paragraph(name)],
             Out::Own { plain, .. } => plain.clone(),
             Out::Problem(why) => vec![paragraph(why)],
             Out::Ask => Vec::new(),
@@ -311,6 +324,9 @@ impl Out {
             }
             Out::Contents(it) => items("Table of contents", it.headings.len()),
             Out::Search(it) => it.words(),
+            Out::Chart(it) => it.name(),
+            Out::Work(it) => it.name().into(),
+            Out::Gadget(name) => name.clone(),
             Out::Own { name, .. } => (*name).into(),
             Out::Problem(why) => why.clone(),
             Out::Doc(_) | Out::Ask => return None,
@@ -429,6 +445,10 @@ impl Table {
                     }
                     Cell::When(at) => vec![paragraph(&at.map(day).unwrap_or_default())],
                     Cell::Number(number) => vec![paragraph(&number.to_string())],
+                    Cell::Amount { value, unit } => {
+                        let text = value.map(|it| written(it, unit.as_deref()));
+                        vec![paragraph(&text.unwrap_or_default())]
+                    }
                     Cell::Text(blocks) => blocks.clone(),
                 };
                 cell(false, blocks)

@@ -2,7 +2,7 @@
 
 use gpui_kit::{IntoElement, RenderOnce, component::chart};
 
-use super::*;
+use super::{bars::signed, *};
 use crate::{ui::name, wallboard::layout::Fits};
 use legend::sign;
 
@@ -18,6 +18,8 @@ pub struct Slice {
 pub struct PieChart {
     frame: Frame,
     unit: Unit,
+    /// Such as "€", with every number.
+    sign: Option<SharedString>,
     /// What the shares are of. Otherwise all slices together.
     whole: Option<f64>,
     slices: Rc<[Slice]>,
@@ -64,6 +66,7 @@ impl PieChart {
         PieChart {
             frame,
             unit: Unit::Number,
+            sign: None,
             whole: None,
             slices: slices.into(),
             ids: ids.into(),
@@ -80,6 +83,11 @@ impl PieChart {
 
     pub fn unit(mut self, unit: Unit) -> PieChart {
         self.unit = unit;
+        self
+    }
+
+    pub fn sign(mut self, sign: Option<SharedString>) -> PieChart {
+        self.sign = sign;
         self
     }
 
@@ -143,7 +151,7 @@ impl PieChart {
                     let right = (left + 440.).min(size.0);
                     let name = ink.fit(&slice.name, right - left - 160.);
                     ink.text(&name, (left + 20., y), TextAlign::Left, roles.text);
-                    let value = self.unit.write(slice.value);
+                    let value = signed(self.unit, self.sign.as_ref(), slice.value);
                     ink.text(&value, (right - 48., y), TextAlign::Right, roles.text);
                     let share = share(slice.value, whole);
                     ink.text(&share, (right, y), TextAlign::Right, roles.text_muted);
@@ -195,6 +203,7 @@ impl RenderOnce for PieChart {
         let PieChart {
             frame,
             unit,
+            sign: mark,
             slices,
             ids,
             room,
@@ -203,6 +212,7 @@ impl RenderOnce for PieChart {
         let fitted = room.map(|room| fitted(room, slices.len()));
         let side = fitted.map_or(SIDE, |it| it.0);
         let total: f64 = slices.iter().map(|slice| slice.value).sum();
+        let marks = mark.clone();
         let (pointed, reader) = (slices.clone(), slices.clone());
         let points = Points {
             xs: ids.iter().map(|id| *id as f64).collect(),
@@ -224,7 +234,7 @@ impl RenderOnce for PieChart {
                     rows: vec![Row {
                         colour: Some(slice.colour),
                         name: share(slice.value, whole).into(),
-                        value: unit.write(slice.value).into(),
+                        value: signed(unit, mark.as_ref(), slice.value).into(),
                     }],
                 }
             }),
@@ -232,6 +242,7 @@ impl RenderOnce for PieChart {
             is_list: true,
         };
         let state = frame.state.clone();
+        let mark = marks;
         frame.render_with(points, false, window, cx, |marked, window, cx| {
             let roles = cx.roles();
             // The room between two slices is never more than half of the smallest.
@@ -258,6 +269,8 @@ impl RenderOnce for PieChart {
                 .pad_angle(gap)
                 .appear(false)
                 .interactive(false);
+            // Shares of shares would say the same twice.
+            let has_share = mark.as_deref() != Some("%");
             let rows = slices.iter().enumerate().map(|(index, slice)| {
                 h_flex()
                     .id(index)
@@ -273,15 +286,19 @@ impl RenderOnce for PieChart {
                             .min_w_0()
                             .child(name("slice", slice.name.clone())),
                     )
-                    .child(div().flex_shrink_0().child(unit.write(slice.value)))
                     .child(
+                        div()
+                            .flex_shrink_0()
+                            .child(signed(unit, mark.as_ref(), slice.value)),
+                    )
+                    .children(has_share.then(|| {
                         div()
                             .flex_shrink_0()
                             .w_10()
                             .text_right()
                             .text_color(roles.text_muted)
-                            .child(share(slice.value, whole)),
-                    )
+                            .child(share(slice.value, whole))
+                    }))
             });
             let place = plot(state.clone(), relative(1.).into(), |_, _| Rc::new([]));
             let names = canvas(

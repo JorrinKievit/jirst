@@ -235,6 +235,13 @@ pub fn setup_of(
     }
 }
 
+/// Reads what someone chose in a text of Confluence, which has Jira's names for the parts of a
+/// gadget. `None` when there is something in it that we don't know.
+pub(crate) fn setup_in(kind: &GadgetKind, chosen: &Value, names: &Names) -> Option<Setup> {
+    let read = read_jiras(kind, Some(chosen), names);
+    read.ok.then_some(read.setup)
+}
+
 /// What we understand of Jira's setup.
 struct Read {
     setup: Setup,

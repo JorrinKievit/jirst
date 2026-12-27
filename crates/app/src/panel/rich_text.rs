@@ -43,6 +43,7 @@ use gpui_kit::{
 use jirst_core::{
     adf::{self, Align, Block, Cell, Inline, Macro, Marks, Media, PanelKind, Task, Width},
     edits::mark_in,
+    wiki::macros::list_of,
 };
 use serde_json::Value;
 use url::Url;
@@ -890,7 +891,12 @@ fn with_titles(inlines: &[Inline], around: &Around, cx: &App) -> Option<Vec<Inli
         Some(all)
     };
     let instead = |inline: &Inline| match inline {
-        Inline::Macro(it) => around.macros.as_ref()?.inline(it, cx),
+        Inline::Macro(it) => {
+            let said = around.macros.as_ref()?.inline(it, cx)?.into_iter();
+            // It can be the address of a work item.
+            let said = said.flat_map(|it| title(&it).unwrap_or_else(|| vec![it]));
+            Some(said.collect())
+        }
         _ => title(inline),
     };
     let instead: Vec<_> = inlines.iter().map(instead).collect();
@@ -1128,6 +1134,16 @@ impl<'a> Draw<'a> {
             }
             Block::Synced { id, blocks } => self.synced(id, blocks.as_deref(), depth),
             Block::Layout { columns, .. } => self.columns(columns, depth),
+            Block::Card {
+                url,
+                source: Some(source),
+                ..
+            } if self.around.macros.is_some()
+                && !self.still
+                && let Some(list) = list_of(url.as_deref(), source) =>
+            {
+                self.a_macro(&list, depth)
+            }
             Block::Card { url: Some(url), .. } => self
                 .text(&[Inline::Link { url: url.clone() }])
                 .into_any_element(),

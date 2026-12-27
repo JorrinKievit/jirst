@@ -147,6 +147,11 @@ roles! {
 static LIGHT: LazyLock<Roles> = LazyLock::new(|| Roles::new(false));
 static DARK: LazyLock<Roles> = LazyLock::new(|| Roles::new(true));
 
+/// For what has to be the same in both themes.
+pub fn light() -> &'static Roles {
+    &LIGHT
+}
+
 pub trait ActiveRoles {
     fn roles(&self) -> &'static Roles;
 }

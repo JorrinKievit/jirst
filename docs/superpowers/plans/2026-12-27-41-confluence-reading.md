@@ -444,13 +444,46 @@ A page of the test site shows its pictures: tried in the Windows app with "C23 p
 **Files:** Create `crates/core/src/wiki/macros/{chart,jira}.rs`, `crates/app/src/wiki/macros/{chart,jira}.rs`.
 
 **Behaviour**
-- **Chart** of a table: bar, line and pie, with the settings that a real page has, drawn with `charts.rs`. The table is found by its `localId`. Numbers with either separator, a percent or a currency. The old `chart` macro the same way for its pie, bar, line, area and scatter kinds, and otherwise through Confluence.
-- **Jira macro:** a list with its columns, one work item, or a count, answered by the JQL engine from the local copy of Jira. It shows more than Confluence allows in one go and opens work items in Jirst. A filter, another site or a project that isn't in the copy: through Confluence. `jirachart` with the reports that exist, for pie, created and resolved, and two dimensions.
+- **Chart** of a table: bar, line and pie, with the settings that a real page has, drawn with `charts.rs`. Numbers with either separator, a percent or a currency. The old `chart` macro the same way for its pie, bar, line, area and scatter kinds, and otherwise through Confluence.
+- **Jira macro:** a list with its columns, one work item, or a count, answered by the JQL engine from the local copy of Jira. It shows more than Confluence allows in one go and opens work items in Jirst. Another site, or a query that the copy can't answer completely: through Confluence. `jirachart` with the reports that exist, for pie, created and resolved, and two dimensions.
 - The old gadgets give their name and the button.
 
-**Help** (`charts-and-connected-data`, `insert-the-chart-macro`, `insert-the-jira-issues-macro`, `insert-the-jira-chart-macro`, `insert-the-jira-timeline-macro`, `use-gadgets-to-add-dynamic-content`).
+**What Confluence really does** (measured on the test site on 2026-12-27)
+- A chart doesn't point to the `localId` of its table. The table has a mark `fragment` with an id of its own, and the chart names that one in its mark `dataConsumer` and again in `dataConsumerFallback`. The rest of its settings is in `parameters.chartGroup`. More is in the skill `atlassian-api`, `confluence.md`.
+- A chart of today draws the first series only when it is a pie, and calls the second row "North" "North (2)", unless the rows are added up. It leaves "€ 1.300" out. Jirst reads it.
+- The old macro takes the last row for a pie of rows, and the first column for a pie of columns. It reads "2.900" as 2.9 and "50%" as a half, by the language of the macro.
+- The list of today isn't a macro. It is a card with a `datasource`, and `export_view` gives only its link.
+- The `gadget` and `roadmap` macros give an error, and `junitreport` is a macro that the site doesn't know.
 
-Tests: `chart_without_its_table`, `numbers_in_two_languages`, `jql_with_current_user`, `jira_space_you_cant_see` (nothing about it, not even a count), `spoken` (a chart gives its values as a table).
+**As built**
+- How a table writes its numbers is decided for the whole chart: "1.300" next to "2,5" is a thousand and next to "2.5" it isn't. Alone it is a thousand. In the old macro its language decides then. Cells that aren't numbers are left out, and a line below the chart says how many.
+- At most 500 rows are drawn. A pie has at most eight parts, with the smallest together.
+- The colours of the writer become the nearest of Jirst's, so that they can be told apart in both themes.
+- "Show as table" gives the numbers of any chart in rows. The names of a pie always stand next to it, also when the writer hid the legend, because only they say which part is which.
+- Bars that lie down have their number next to them. More than 30 of them, or numbers below zero, stand up.
+- Lists and charts of work items are drawn by the gadgets of a dashboard, so they look and work the same. A list has 20 rows to a page, or as many as the macro says up to 50, and all work items on the next ones.
+- A column that Jirst doesn't know sends a macro to Confluence. In a list of today, which only the browser can show otherwise, it is left out.
+- Until all work items were copied once, Confluence answers, because every count would be too low.
+- When someone copies only some spaces, only a query that names copied spaces is answered here. When the copy can't answer a list of today, its link stays, with a line that says so.
+- A link to a search in Jira opens in All work. All work has no place next to a page, so "open behind" and "open at the side" give it to the browser. So does an address without a query.
+- An old chart whose table comes from another macro, or stands in an expand or a layout, goes to Confluence.
+- When the copy of Jira can't be read, what is on the page stays. With nothing there yet, Confluence answers what it can, and a list of today says so with "Try again".
+- A result of Confluence about work items only shows for an hour, and all of them go when a space of Jira is lost while the page is open. So nothing says how much is in a space that someone can't see any more.
+
+**Help** (`charts-and-connected-data`, `insert-the-chart-macro`, `insert-the-jira-issues-macro`, `insert-the-jira-chart-macro`, `insert-the-jira-timeline-macro`, `use-gadgets-to-add-dynamic-content`, and from plan 44 `add-the-activity-stream-gadget`, `insert-the-junit-report-macro`, `use-macros-to-add-development-info-on-confluence-pages`)
+
+| Page | Built | Left out, and why |
+|---|---|---|
+| `charts-and-connected-data` | the three types, axes, series, adding up, height, colours, points, smooth lines, direction, titles, legend and its place, following the table, also one in an expand | inserting, changing and removing one: C36. A line chart that lies down: nobody reads time downwards |
+| `insert-the-chart-macro` | pie, bar, line, area, scatter; direction for bars, stacked, shapes, height, data before or after, titles, labels, legend, orientation of the data, language, colours | xy, time series and gantt, chosen tables or columns: Confluence draws them. 3D, opacity, exploded parts, width, picture format, background, border, bounds, ticks, angles and the label of a part: how Confluence paints its picture, and Jirst has its own way. `country` and `forgive`: the table itself tells. Attachments: they save that picture |
+| `insert-the-jira-issues-macro` | lists of today and of before, by query or filter, columns, one work item with or without its summary, a count with a link | inserting, choosing columns and a new work item from the editor: C36. The count view of today shows as a list |
+| `insert-the-jira-chart-macro` | the three charts with their fields, period, days, adding up, open work items, versions and rows | width, border and the text below the chart: a chart is as wide as the page, and its numbers are in it |
+| `insert-the-jira-timeline-macro` | the link that it is | the timeline in the page: C55 |
+| `use-gadgets-to-add-dynamic-content`, `add-the-activity-stream-gadget` | the name of the gadget and "Open in browser" | what it showed: Confluence gives an error since 2022, and dashboards have them |
+| `insert-the-junit-report-macro` | "The app that this is from isn't on this site any more" (C20) | the report: the macro is gone |
+| `use-macros-to-add-development-info-on-confluence-pages` | a list of the pages above | Assets: C55 |
+
+Tests: `chart_without_its_table`, `charts_of_a_table`, `old_charts`, `numbers_in_two_languages`, `jql_with_current_user`, `lists_of_today`, `charts_of_work`, `goes_to_confluence`, `jira_space_you_cant_see` (nothing about it, not even a count; also in the window: `a_lost_space_of_jira`), `spoken` (a chart gives its values as a table; also in the window: `a_chart_as_table`), `queries_from_an_address`, `jira_that_is_unreadable`, `an_old_result_about_jira`, `a_search_behind_the_page`, `a_high_chart_with_the_keyboard`, `large_numbers_next_to_bars`, `a_wide_list_shows_that_it_scrolls`, `one_failed_read_of_jira`, `legend_beside_a_chart`.
 
 ### Task 10: Details, views and related pages (C25)
 

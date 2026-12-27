@@ -155,6 +155,10 @@ pub struct GadgetFrame {
     can_drag: bool,
     /// It only shows what a setup does, in the form for that.
     is_example: bool,
+    /// It is part of a text, which has room for all of it.
+    is_in_text: bool,
+    /// Where the keyboard is, until the text scrolls to it.
+    finds: Rc<Cell<Option<Bounds<Pixels>>>>,
     renaming: Option<Renaming>,
     _focused: Subscription,
     #[cfg(test)]
@@ -205,6 +209,8 @@ impl GadgetFrame {
             is_editing: false,
             can_drag: false,
             is_example: false,
+            is_in_text: false,
+            finds: Rc::default(),
             renaming: None,
             _focused: focused,
             #[cfg(test)]
@@ -229,6 +235,25 @@ impl GadgetFrame {
             is_example: true,
             ..frame
         }
+    }
+
+    /// Only what is in it, as wide as the text around it and as high as it needs.
+    pub fn in_text(
+        shell: WeakEntity<Shell>,
+        gadget: Gadget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> GadgetFrame {
+        let frame = GadgetFrame::example(shell, gadget, SharedString::default(), window, cx);
+        GadgetFrame {
+            is_in_text: true,
+            ..frame
+        }
+    }
+
+    /// Whether it can show its numbers in two ways.
+    pub fn has_chart(&self) -> bool {
+        self.view.as_ref().is_some_and(|it| it.has_chart())
     }
 
     pub fn set_editing(&mut self, is_editing: bool, can_drag: bool, cx: &mut Context<Self>) {
@@ -398,6 +423,10 @@ impl GadgetFrame {
 
     /// Scrolls to something in here, and the dashboard too.
     pub fn reveal(&mut self, at: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self.is_in_text {
+            self.finds.set(Some(at));
+            return cx.notify();
+        }
         let by = scroll_to(&self.scroll, at);
         let at = Bounds::new(point(at.left(), at.top() + by), at.size);
         if let Some(page) = self.page.upgrade() {
@@ -428,15 +457,21 @@ impl GadgetFrame {
     }
 
     /// Takes the newest content. When that looks the same, nothing is drawn.
-    pub fn show(&mut self, content: Content, known: Arc<Known>, cx: &mut Context<Self>) {
-        let is_same = self.content.as_ref().is_some_and(|old| **old == content)
+    pub fn show(
+        &mut self,
+        content: impl Into<Rc<Content>>,
+        known: Arc<Known>,
+        cx: &mut Context<Self>,
+    ) {
+        let content = content.into();
+        let is_same = self.content.as_ref().is_some_and(|old| *old == content)
             && self.known.as_ref().is_some_and(|old| {
                 let mut items = shown_items(&content.filled).into_iter();
                 items.all(|id| old.index.item(id) == known.index.item(id))
             });
         self.known = Some(known);
         if !is_same {
-            self.content = Some(Rc::new(content));
+            self.content = Some(content);
             self.version += 1;
             if self.is_guess {
                 self.measure_again();
@@ -526,7 +561,7 @@ impl GadgetFrame {
             }));
         let jql = self.content.as_ref().and_then(|it| it.jql.clone());
         let (shell, url) = (self.shell.clone(), self.url.clone());
-        let has_chart = self.view.as_ref().is_some_and(|it| it.has_chart());
+        let has_chart = self.has_chart();
         let has_content = self.trouble().is_none() && self.content.is_some();
         let (page, as_table) = (self.page.clone(), self.as_table);
         let about = match (&self.gadget.kind, self.setup(), &self.content) {
@@ -886,6 +921,7 @@ impl GadgetFrame {
             content: content.clone(),
             jql: content.jql.clone(),
             as_table: self.as_table,
+            is_in_text: self.is_in_text,
             chose_sprint: self.sprint.is_some(),
             setup,
             title: self.title(),
@@ -989,6 +1025,32 @@ impl Render for GadgetFrame {
         }
         if self.wall.is_some() {
             return self.on_wall(window, cx);
+        }
+        if self.is_in_text {
+            let body = self.body(window, cx);
+            let (frame, was) = (cx.weak_entity(), self.width);
+            let finds = self.finds.clone();
+            return div()
+                .id("gadget-in-text")
+                .test_support()
+                .track_focus(&self.focus)
+                .w_full()
+                .on_prepaint(move |bounds, window, cx| {
+                    if let Some(at) = finds.take() {
+                        // With room for the ring around it.
+                        window.request_autoscroll(at.dilate(px(4.)));
+                    }
+                    // What it leaves out depends on it, with the edges of a dashboard counted.
+                    let width = bounds.size.width + EDGE * 2.;
+                    if width != was {
+                        let frame = frame.clone();
+                        cx.defer(move |cx| {
+                            drop(frame.update(cx, |frame, cx| frame.fits(width, cx)));
+                        });
+                    }
+                })
+                .children(body)
+                .into_any_element();
         }
         let title = self.title();
         let body = match self.is_folded {

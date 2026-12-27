@@ -1029,3 +1029,75 @@ fn a_number_is_not_under_a_line() {
     assert_eq!(bars::above(100., &[95.]), 87.);
     assert_eq!(bars::above(100., &[120., 60.]), 100.);
 }
+
+#[test]
+fn a_smooth_line_stays_between_its_points() {
+    let points = [(0., 10.), (10., 90.), (20., 90.), (30., 0.), (40., 5.)];
+    let line = bars::smooth(&points);
+    for part in points.windows(2) {
+        let (low, high) = (part[0].1.min(part[1].1), part[0].1.max(part[1].1));
+        let inside = line
+            .iter()
+            .filter(|at| (part[0].0..=part[1].0).contains(&at.0));
+        assert!(inside.clone().count() > 10);
+        for (x, y) in inside {
+            assert!((low - 0.01..=high + 0.01).contains(y), "{x}: {y}");
+        }
+    }
+    assert_eq!(bars::smooth(&points[..2]), points[..2]);
+}
+
+#[test]
+fn an_axis_of_years() {
+    assert_eq!(
+        steps_between((2019., 2025.), 12., true),
+        [2019., 2020., 2021., 2022., 2023., 2024., 2025.]
+    );
+    assert_eq!(steps_between((-3., 4.), 4., false), [-4., -2., 0., 2., 4.]);
+    assert_eq!(steps_between((7., 7.), 4., true).first(), Some(&6.));
+}
+
+#[gpui_kit::test]
+fn many_bars_stay_in_their_place(cx: &mut TestAppContext) {
+    let state = cx.update(|cx| cx.new(|cx| ChartState::new(cx)));
+    let places = (0..200).map(|it| it.to_string());
+    let mut chart = BarChart::new(&state, "Long", "Empty", places);
+    for name in ["One", "Two", "Three"] {
+        let points = (0..200).map(|it| (f64::from(it), 5.));
+        chart = chart.bars(Series::new(name, ChartColour::One, points));
+    }
+    for width in [440., 1000., 3000.] {
+        let mut bars = bars::placed(&chart, (width, 224.));
+        bars.sort_by_key(|it| (it.place, it.series));
+        for pair in bars.windows(2) {
+            let end = pair[0].left + pair[0].width;
+            assert!(pair[1].left >= end - 0.01, "{width}: {pair:?}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_scatter_says_its_unit(cx: &mut TestAppContext) {
+    let groups = || vec![("Sales".into(), ChartColour::One)];
+    let mut test = Test::new(cx, 600., move |state| {
+        bubbles(state).groups(groups()).sign(Some("€".into()))
+    });
+    test.press("tab");
+    test.press("right");
+    let spoken = test.spoken().unwrap();
+    assert!(spoken.contains("Comments: €"), "{spoken}");
+    assert!(spoken.contains("Days open: 1"), "{spoken}");
+}
+
+#[test]
+fn colours_that_someone_chose() {
+    let red = Some([241, 91, 80]);
+    let found = series_colours(&[None, red, red, Some([128, 128, 128]), None]);
+    let seen: std::collections::HashSet<_> = found.iter().map(|it| format!("{it:?}")).collect();
+    assert_eq!(seen.len(), 5, "{found:?}");
+    assert_eq!(found[3], ChartColour::Quiet);
+    // More than there are start again.
+    assert_eq!(series_colours(&[None; 10]).len(), 10);
+    // This green lies between two of ours, on another side in each theme.
+    assert_eq!(series_colours(&[Some([34, 160, 107])]), [ChartColour::Five]);
+}

@@ -463,6 +463,7 @@ fn plain_of_every_macro() {
                 (ParamKind::People, _) => (it.name, ME),
                 (ParamKind::Choice(all), _) => (it.name, all[0].0),
                 (_, "") => ("", "c19-b"),
+                (_, "jql") => (it.name, "order by key"),
                 _ => (it.name, "quartz"),
             })
             .collect();
@@ -477,6 +478,11 @@ fn plain_of_every_macro() {
                 let node = with_body(node, json!([paragraph("Inside")]));
                 work_out(&read(&node), &copy.around(HOST)).unwrap()
             }
+            "chart" => {
+                let node = with_body(node, json!([regions(None)]));
+                work_out(&read(&node), &copy.around(HOST)).unwrap()
+            }
+            "jira" => copy.out(HOST, "jira", &[("key", "BELV-1")]),
             _ => work_out(&read(&node), &copy.around(HOST)).unwrap(),
         };
         assert!(!matches!(out, Out::Ask | Out::Problem(_)), "{}", about.key);
@@ -488,7 +494,194 @@ fn plain_of_every_macro() {
             about.key
         );
     }
-    assert_eq!(seen.len(), 30);
+    assert_eq!(seen.len(), 34);
+}
+
+/// A table with a mark that has this id, which is how a chart finds it.
+fn regions(id: Option<&str>) -> Value {
+    let cell = |kind: &str, words: &str| json!({"type": kind, "content": [paragraph(words)]});
+    let row = |kind: &str, words: [&str; 3]| json!({"type": "tableRow", "content": words.map(|it| cell(kind, it))});
+    let mut table = json!({"type": "table", "attrs": {"localId": "table"}, "content": [
+        row("tableHeader", ["Region", "Sales", "Share"]),
+        row("tableCell", ["North", "1.200,50", "45%"]),
+        row("tableCell", ["South", "€ 1.300", "35%"]),
+        row("tableCell", ["North", "10", "soon"]),
+        row("tableCell", ["", "", ""]),
+    ]});
+    if let Some(id) = id {
+        table["marks"] = json!([{"type": "fragment", "attrs": {"localId": id}}]);
+    }
+    table
+}
+
+/// As the editor of today writes it.
+fn chart(kind: &str, columns: &[&str], more: Value) -> Value {
+    let mut group = json!({"dataTab": {"xAxisIdxField": "0", "yAxisIdxField": columns},
+        "customizeTab": {
+            "styleField": {"height": "400", "orientation": "horizontal",
+                "colorLinear1": "var(--ds-chart-red-bold, #F15B50)", "colorLinear2": "#22A06B"},
+            "titlesField": {"chartTitle": "Per region", "yLabel": "Euros"},
+            "legendField": {"showLegend": true, "legendPosition": "bottom"}}});
+    if more["aggregateData"] == true {
+        group["dataTab"]["aggregateData"] = true.into();
+    }
+    json!({"type": "extension",
+        "attrs": {"extensionType": "com.atlassian.chart", "extensionKey": "chart:default",
+            "localId": "chart", "parameters": {"chartType": kind, "extensionTitle": "Chart",
+                "dataConsumerFallback": ["old"], "chartGroup": group}},
+        "marks": [{"type": "dataConsumer", "attrs": {"sources": ["data"]}}]})
+}
+
+/// What a page with these blocks gives for its last one.
+fn drawn(blocks: Vec<Value>) -> Out {
+    let copy = empty();
+    let it = match adf::read(&in_doc(json!(blocks))).pop() {
+        Some(Block::Macro(it) | Block::Chart(it)) => it,
+        _ => panic!("no macro"),
+    };
+    let doc = in_doc(json!(blocks));
+    let around = Around::new(HOST, Some(&doc), &copy.store, &copy.now, &copy.site);
+    work_out(&it, &around).unwrap()
+}
+
+fn as_chart(out: Out) -> Chart {
+    match out {
+        Out::Chart(chart) => chart,
+        Out::Problem(why) => panic!("{why}"),
+        _ => panic!("no chart"),
+    }
+}
+
+#[test]
+fn charts_of_a_table() {
+    // In something else, as people put them.
+    let table = json!({"type": "expand", "attrs": {"title": "Data"},
+        "content": [regions(Some("data"))]});
+    let it = as_chart(drawn(vec![
+        table.clone(),
+        chart("BAR", &["1", "2"], json!({})),
+    ]));
+    assert_eq!(it.places, ["North", "South", "North (2)"]);
+    assert_eq!(it.series[0].values, [Some(1200.5), Some(1300.), Some(10.)]);
+    assert_eq!(it.series[1].values, [Some(45.), Some(35.), None]);
+    assert_eq!(it.series[0].colour, Some([0xf1, 0x5b, 0x50]));
+    assert_eq!((it.unread, it.height), (1, 400.));
+    assert_eq!(it.unit, None);
+    assert_eq!(it.legend, Some(LegendAt::Bottom));
+    assert!(it.is_sideways && !it.is_stacked);
+    // Rows with one name together.
+    let whole = chart("LINE", &["1"], json!({"aggregateData": true}));
+    let it = as_chart(drawn(vec![table.clone(), whole]));
+    assert_eq!(it.places, ["North", "South"]);
+    assert_eq!(it.series[0].values, [Some(1210.5), Some(1300.)]);
+    // A pie has one series.
+    let it = as_chart(drawn(vec![table, chart("PIE", &["2", "1"], json!({}))]));
+    assert_eq!((it.series.len(), it.unit.as_deref()), (1, Some("%")));
+}
+
+#[test]
+fn chart_without_its_table() {
+    let chart = chart("BAR", &["1"], json!({}));
+    for table in [None, Some("other")] {
+        // Someone copied the chart to another page, or took the table away.
+        let out = drawn(vec![regions(table), chart.clone()]);
+        assert!(
+            matches!(out, Out::Problem(why) if why.contains("isn't on the page any more")),
+            "{table:?}"
+        );
+    }
+    let copy = empty();
+    let it = match adf::read(&in_doc(json!([chart]))).pop() {
+        Some(Block::Macro(it) | Block::Chart(it)) => it,
+        _ => panic!("no macro"),
+    };
+    // Its page isn't copied yet.
+    let out = work_out(&it, &copy.around(HOST)).unwrap();
+    assert!(matches!(out, Out::Problem(why) if why.contains("isn't here yet")));
+}
+
+#[test]
+fn spoken() {
+    let out = drawn(vec![regions(Some("data")), chart("BAR", &["1"], json!({}))]);
+    assert_eq!(out.spoken().unwrap(), "Bar chart, Per region");
+    assert_eq!(
+        said(&out.plain()),
+        "Region Sales North 1,200.5 South 1,300 North (2) 10"
+    );
+}
+
+#[test]
+fn old_charts() {
+    let old = |params: &[(&str, &str)]| {
+        drawn(vec![with_body(
+            node("chart", params),
+            json!([regions(None)]),
+        )])
+    };
+    // The series are rows, and a pie takes the last one.
+    let it = as_chart(old(&[("type", "bar")]));
+    assert_eq!(it.places, ["Sales", "Share"]);
+    assert_eq!(it.series.len(), 4);
+    assert_eq!(it.series[0].values, [Some(1200.5), Some(0.45)]);
+    let upright = [
+        ("type", "area"),
+        ("dataOrientation", "vertical"),
+        ("stacked", "true"),
+        ("dataDisplay", "before"),
+        ("legend", "false"),
+    ];
+    let it = as_chart(old(&upright));
+    assert_eq!(it.places[..2], ["North", "South"]);
+    assert_eq!(it.shape, Shape::Area);
+    assert!(it.is_stacked && it.legend.is_none());
+    assert_eq!(it.shown.unwrap().0, Side::Above);
+    let it = as_chart(old(&[("dataOrientation", "vertical")]));
+    assert_eq!((it.shape, it.series.len()), (Shape::Pie, 1));
+    assert_eq!(it.series[0].name, "Sales");
+    // Only the rows with a number to go across.
+    let cell = |it: &str| json!({"type": "tableCell", "content": [paragraph(it)]});
+    let rows = [
+        ["Year", "Cost"],
+        ["2024", "5"],
+        ["x", "6"],
+        ["2025", "7"],
+        ["", ""],
+    ];
+    let rows = rows.map(|row| json!({"type": "tableRow", "content": row.map(cell)}));
+    let numbers = json!([{"type": "table", "content": rows}]);
+    let scatter = [("type", "scatter"), ("dataOrientation", "vertical")];
+    let it = as_chart(drawn(vec![with_body(node("chart", &scatter), numbers)]));
+    assert_eq!(it.xs, [2024., 2025.]);
+    assert_eq!(it.series[0].values, [Some(5.), Some(7.)]);
+    assert_eq!(it.unread, 1);
+
+    assert!(matches!(old(&[("type", "gantt")]), Out::Ask));
+    assert!(matches!(old(&[("columns", "1,2")]), Out::Ask));
+    let empty = drawn(vec![with_body(
+        node("chart", &[]),
+        json!([paragraph("Later")]),
+    )]);
+    assert!(matches!(empty, Out::Problem(_)));
+    // A table that only Confluence sees.
+    let list = node("jira", &[("jqlQuery", "project = AB")]);
+    let mut in_line = list.clone();
+    in_line["type"] = "inlineExtension".into();
+    for body in [
+        json!([list]),
+        json!([regions(None), list]),
+        json!([{"type": "somethingNew"}]),
+        json!([{"type": "paragraph", "content": [in_line]}]),
+        json!([{"type": "expand", "attrs": {"title": "More"}, "content": [regions(None)]}]),
+    ] {
+        let out = drawn(vec![with_body(node("chart", &[]), body.clone())]);
+        assert!(matches!(out, Out::Ask), "{body}");
+    }
+    // A place to go to is no table.
+    let anchor = json!({"type": "inlineExtension", "attrs": {"extensionKey": "anchor",
+        "extensionType": "com.atlassian.confluence.macro.core",
+        "parameters": {"macroParams": {"": {"value": "here"}}}}});
+    let body = json!([{"type": "paragraph", "content": [anchor]}, regions(None)]);
+    as_chart(drawn(vec![with_body(node("chart", &[]), body)]));
 }
 
 #[test]

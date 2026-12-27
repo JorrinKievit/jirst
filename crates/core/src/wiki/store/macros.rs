@@ -35,6 +35,13 @@ pub(crate) struct MacroResult {
 }
 
 impl Store {
+    /// This person lost something that the results can name, and that isn't in this copy, such as a
+    /// space of Jira. An answer that is still on its way is dropped too.
+    pub fn forget_macros(&mut self) -> Result<(), StoreError> {
+        self.db.execute(FORGET, [])?;
+        Ok(())
+    }
+
     /// `hash` is a hash of the macro with everything in it.
     pub(crate) fn macro_result(
         &self,

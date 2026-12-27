@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf::{Block, Inline, Marks},
-    wiki::macros::{Cell, Table, TableRow},
+    wiki::macros::{Cell, Table, TableRow, written},
 };
 
 use super::{MacroView, Ready};
@@ -62,6 +62,12 @@ fn compare(one: &Cell, other: &Cell, is_down: bool) -> Ordering {
     };
     match (one, other) {
         (Cell::Number(one), Cell::Number(other)) => turn(one.cmp(other)),
+        (Cell::Amount { value: one, .. }, Cell::Amount { value: other, .. }) => {
+            match (one, other) {
+                (Some(one), Some(other)) => turn(one.total_cmp(other)),
+                (one, other) => one.is_none().cmp(&other.is_none()),
+            }
+        }
         (Cell::When(Some(one)), Cell::When(Some(other))) => turn(one.cmp(other)),
         (Cell::When(one), Cell::When(other)) => one.is_none().cmp(&other.is_none()),
         _ => match (words(one), words(other)) {
@@ -268,19 +274,18 @@ impl MacroView {
 
     /// The whole list, on the page "Search".
     fn find_more(&self, table: &Table, cx: &Context<Self>) -> AnyElement {
-        let shell = self.works.read(cx).common.shell.clone();
+        let shell = self.works.read(cx).shell.clone();
         let search = table.search.clone();
         let button = Button::new("report-more")
             .ghost()
             .small()
             .label("Find more results")
             .on_click(move |_, window, cx| {
-                let Some(shell) = &shell else { return };
                 let search = search.clone();
                 let act = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                     shell.open_search(Some(search), window, cx);
                 };
-                with_shell(shell, act, window, cx);
+                with_shell(&shell, act, window, cx);
             });
         h_flex().ml(px(-8.)).child(button).into_any_element()
     }
@@ -325,6 +330,11 @@ impl MacroView {
                 .font_weight(FontWeight::NORMAL)
                 .text_right()
                 .child(thousands(*number))
+                .into_any_element(),
+            Cell::Amount { value, unit } => div()
+                .font_weight(FontWeight::NORMAL)
+                .text_right()
+                .children(value.map(|it| written(it, unit.as_deref())))
                 .into_any_element(),
             Cell::Text(blocks) => self
                 .text(("cell", id), blocks.clone().into())

@@ -2,6 +2,7 @@
 
 use gpui_kit::{
     App, Div, Hsla, SharedString,
+    base::TestSupportExt,
     component::{ActiveTheme, h_flex},
     div,
     prelude::*,
@@ -9,7 +10,10 @@ use gpui_kit::{
 };
 
 use super::scaled;
-use crate::theme::{ActiveRoles, band_wash, chart_wash};
+use crate::{
+    theme::{ActiveRoles, band_wash, chart_wash},
+    ui::name,
+};
 
 /// How something looks in the chart.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,12 +71,14 @@ pub fn legend(keys: Vec<Key>, only: bool, cx: &App) -> Option<Div> {
     if keys.is_empty() || keys.len() == 1 && only {
         return None;
     }
-    let keys = keys.into_iter().map(|key| {
+    let keys = keys.into_iter().enumerate().map(|(at, key)| {
         h_flex()
+            .id(("key", at))
+            .test_support()
             .min_w_0()
             .gap_1p5()
             .child(sign(key.shape, key.colour, cx))
-            .child(div().min_w_0().truncate().child(key.name))
+            .child(name("key-name", key.name))
     });
     let row = h_flex().flex_wrap().gap_x_4().gap_y_1().text_xs();
     Some(row.text_color(cx.roles().text_muted).children(keys))

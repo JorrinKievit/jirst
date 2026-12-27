@@ -25,7 +25,7 @@ use gpui_kit::{
         ActiveTheme, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
-        scroll::ScrollbarMode,
+        scroll::{Scrollbar, ScrollbarMode},
         table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState},
         tooltip::Tooltip,
         v_flex,
@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     board::card::{is_done, shown_key, summary, work_type},
+    panel::rich_text::AtBottom,
     theme::ActiveRoles,
     ui::{Lozenge, Priority, StatusCategory, WorkType, name, person},
 };
@@ -672,6 +673,8 @@ pub struct ItemTable {
     pub state: Entity<TableState<Rows>>,
     /// The work item and column where the keyboard is, or was last.
     mark: Option<(SharedString, String)>,
+    /// With more, it scrolls.
+    most: usize,
     _listening: [Subscription; 3],
 }
 
@@ -751,7 +754,16 @@ impl ItemTable {
             name: name.into(),
             state,
             mark: None,
+            most: MOST_IN_VIEW,
             _listening: [listening, focused, left],
+        }
+    }
+
+    /// As high as all its rows, for in a text that scrolls itself.
+    pub fn whole(self) -> ItemTable {
+        ItemTable {
+            most: usize::MAX,
+            ..self
         }
     }
 
@@ -889,12 +901,13 @@ impl Render for ItemTable {
         let rows = self.state.read(cx).delegate();
         let (total, shows_all) = (rows.all.len(), rows.shows_all);
         let (count, has_page) = (rows.rows_count(cx), rows.page.is_some());
-        let shown = count.min(MOST_IN_VIEW);
+        let shown = count.min(self.most);
         let columns = rows.setup.columns.iter();
         let mut wide: Pixels = columns.fold(px(0.), |sum, it| sum + rows.width_of(it));
         if rows.has_remove {
             wide += ROW;
         }
+        let is_whole = self.most == usize::MAX;
         // The scrollbar gets a place of its own, below the last row.
         let is_wide = wide > rows.width + px(1.);
         let bar = if is_wide { px(12.) } else { px(0.) };
@@ -918,7 +931,22 @@ impl Render for ItemTable {
             .bordered(false)
             .header_row_height(HEADER)
             .scrollbar_mode(ScrollbarMode::Always)
-            .scrollbar_visible(count > MOST_IN_VIEW, is_wide);
+            .scrollbar_visible(count > self.most, is_wide && !is_whole);
+        // One that is higher than the view has it at the bottom of what is in view.
+        let across = (is_whole && is_wide).then(|| {
+            let scroll = &self.state.read(cx).horizontal_scroll_handle;
+            let bar = Scrollbar::horizontal(scroll)
+                .id("across")
+                .viewport_from_layout()
+                .mode(ScrollbarMode::Always);
+            let bar = div()
+                .id("across-place")
+                .test_support()
+                .absolute()
+                .inset_0()
+                .child(bar);
+            AtBottom(bar.into_any_element())
+        });
         let (this, name) = (cx.weak_entity(), self.name.clone());
         v_flex()
             .id(name)
@@ -943,7 +971,13 @@ impl Render for ItemTable {
                 let this = this.clone();
                 cx.defer(move |cx| drop(this.update(cx, |it, cx| it.fits(bounds.size.width, cx))));
             })
-            .child(div().h(HEADER + ROW * shown as f32 + bar).child(table))
+            .child(
+                div()
+                    .relative()
+                    .h(HEADER + ROW * shown as f32 + bar)
+                    .child(table)
+                    .children(across),
+            )
             .children(more)
     }
 }

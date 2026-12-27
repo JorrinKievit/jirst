@@ -16,9 +16,11 @@ use gpui_kit::{
 use jirst_core::{
     permalink::{self, SiteLink},
     search::{self, Part, Typed},
+    site::SiteUrl,
     store::StoreError,
     wiki::Kind,
 };
+use url::Url;
 
 use super::{
     keys::Keys,
@@ -26,6 +28,7 @@ use super::{
     side::Side,
 };
 use crate::{
+    all_work::Search,
     edit::ask,
     panel::rich_text::{Beside, Open, address},
     shell::Shell,
@@ -146,6 +149,21 @@ pub fn with_shell(
 enum Goes {
     Content(u64, Option<Goal>),
     Item(String, Option<Part>),
+    /// A search in Jira.
+    Search(String),
+}
+
+/// The search behind an address such as `/issues/?jql=project = AB`.
+fn search_in(url: &str, site: &SiteUrl) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    let is_search = matches!(url.path(), "/issues" | "/issues/");
+    if url.host_str() != Some(site.host()) || !is_search {
+        return None;
+    }
+    let mut pairs = url.query_pairs();
+    // Without one it is a filter, or the list of whoever opens it.
+    let jql = pairs.find(|it| it.0 == "jql")?.1.into_owned();
+    (!jql.trim().is_empty()).then_some(jql)
 }
 
 impl Shell {
@@ -156,6 +174,7 @@ impl Shell {
             comment.or(anchor.map(Goal::Heading))
         };
         let (id, goal) = match permalink::read(url, site) {
+            _ if let Some(jql) = search_in(url, site) => return Some(Goes::Search(jql)),
             SiteLink::Item(_) => match search::read(url, site) {
                 Typed::Key(key, part) => return Some(Goes::Item(key, part)),
                 _ => return None,
@@ -212,11 +231,6 @@ impl Shell {
         found.ok().flatten().flatten()
     }
 
-    /// Whether this address opens in this window. An old one whose page isn't in the copy doesn't.
-    pub(crate) fn opens_here(&self, url: &str) -> bool {
-        self.goes(url).is_some()
-    }
-
     pub(crate) fn follow_link(
         &mut self,
         link: &Link,
@@ -230,6 +244,11 @@ impl Shell {
                 self.open_content(id, goal, how, link.from, window, cx);
             }
             Some(Goes::Item(key, part)) => self.follow_key(key, part, link, how, window, cx),
+            // All work has no place at the side, so then this page stays and the browser has it.
+            Some(Goes::Search(_)) if how != How::Here => self.browse(link, window, cx),
+            Some(Goes::Search(jql)) => {
+                self.search_for(Search { jql, base: None }, window, cx);
+            }
             None => self.browse(link, window, cx),
         }
     }
@@ -387,8 +406,13 @@ impl Shell {
                 shell.copy_text(link.url.to_string(), "Copied the link".into(), cx);
             }),
         ];
-        let here = here.into_iter().filter(|_| self.opens_here(&link.url));
-        let all: Vec<_> = here.chain(anywhere).collect();
+        // A search has no place at the side.
+        let count = match self.goes(&link.url) {
+            None => 0,
+            Some(Goes::Search(_)) => 1,
+            Some(_) => here.len(),
+        };
+        let all: Vec<_> = here.into_iter().take(count).chain(anywhere).collect();
         let shell = cx.weak_entity();
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             let menu = menu.accessibility_label("Link");

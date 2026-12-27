@@ -335,10 +335,8 @@ impl PageView {
                 media
             })
         };
-        let mut common = shell.wiki.macros.clone();
-        common.shell = Some(weak.clone());
         if let Some(questions) = &ask {
-            common.asks(questions.clone());
+            shell.wiki.macros.asks(questions.clone());
         }
         let common_details = shell.wiki.details.clone();
         if let Some(questions) = &ask {
@@ -352,7 +350,7 @@ impl PageView {
         cx.new(|cx| {
             let reader = cx.new(|cx| Reader::new(Rc::new([]), cx));
             let (titles, files) = (Rc::default(), Rc::default());
-            let macros = PageMacros::new(id, &site, me.clone(), &copy, &jira, &common, cx);
+            let macros = PageMacros::new(id, shell, &weak, cx);
             let macros = Rc::new(macros);
             let mut around = around(
                 &weak,
