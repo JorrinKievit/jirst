@@ -10,7 +10,7 @@ use crate::{
     store::StoreError,
     wiki::{
         Content, Layer, LayerKind, Life, Store, Text, Version,
-        edits::{CREATE, NotNow, PUBLISH, Remark, WikiEdit, WikiState, send_pictures},
+        edits::{Audience, CREATE, NotNow, PUBLISH, Remark, WikiEdit, WikiState, send_pictures},
         layers::{
             Answer, Followed, Refused, arrived, change_layers, editor, follow, kept, nothing,
             question, take_out,
@@ -495,6 +495,18 @@ impl Store {
     #[doc(hidden)]
     pub fn stand_in_state(&mut self, edit: i64, state: &WikiState) -> Result<(), StoreError> {
         set_state(&self.db, edit, state)
+    }
+
+    /// The same for a change in the tree that more people would see.
+    #[doc(hidden)]
+    pub fn stand_in_asks(&mut self, id: i64, found: &[Audience]) -> Result<(), StoreError> {
+        let change = self.change()?;
+        if let Some(mut edit) = rows::edit(&change, id)? {
+            edit.data["asks"] = json!(found);
+            rows::set_data(&change, id, &edit.data)?;
+            set_state(&change, id, &WikiState::Asks)?;
+        }
+        Ok(change.commit()?)
     }
 }
 

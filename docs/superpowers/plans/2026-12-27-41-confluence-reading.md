@@ -24,7 +24,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 **Public:** `TreeView` on `Shell::wiki.tree`, with `space()`, `order()`, `set_order(Order::{Tree, Visits, Changed, Title})` and `reveal(id)`. It opens content with `Shell::go`. `tree::Tree` is the same without a screen. `ROW_ACTIONS` in `tree_view.rs` is the menu of a row, one line per feature. `hover::card(about)` with `About::read(store, id)`, used by later screens. `WikiCopy::{read, read_soon}` reads the copy, on this thread or another.
 
 **Behaviour**
-- A virtual list in the sidebar with the open space on top: name, star and menu. Pressing the star shows at once and goes to Confluence through the queue, also from the palette. `+` comes with C35. Rows have the emoji or an icon of their kind, "Draft", "Live doc" for the reader's ear, and a lock when restricted.
+- A virtual list in the sidebar with the open space on top: name, star and menu. Pressing the star shows at once and goes to Confluence through the queue, also from the palette. `+` came with C29. Rows have the emoji or an icon of their kind, "Draft", "Live doc" for the reader's ear, and a lock when restricted.
 - What is open stays open per space, also after a restart. Opening a page shows its row and opens what is above it.
 - Right opens or goes in, Left closes or goes to the parent, letters jump to a title, Home and End.
 - The orders "My visits", "Last updated" and "Title, A to Z" are flat lists. Numbers and signs come first in the last one. The choice is remembered per space.
@@ -34,7 +34,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - The menu of a row has what a later block adds through `row_actions`, a list with one line per feature. This block has "Open", "Open in side panel", "Open behind side panel", "Copy link" and "Open in browser". Alt and Ctrl with a click or Enter do the same as on a link.
 
 **Decided**
-- "Overview" and "Blog" are the first rows. What is below the page that is the overview starts at the top level, or every row of nearly every space would be one level deeper for nothing. For C35: dropping something at the top level means below that page. When this person can't see the overview itself, what is below it still starts at the top.
+- "Overview" and "Blog" are the first rows. What is below the page that is the overview starts at the top level, or every row of nearly every space would be one level deeper for nothing. Dropping something at the top level means below that page. When this person can't see the overview itself, what is below it still starts at the top.
 - What is below something that this person can't see is behind "Other content", which is open at first.
 - The tree goes along when another screen opens, and not when sync moves the open page to another space.
 - The first time the open space is the one of last time, or else the first by name with a star, or else the first by name. Only a space that someone opens is remembered, and not one that Jirst chose. Another space starts with an empty search. Choosing another one is for the screen "Spaces" (C22) and quick search (C18).
@@ -53,8 +53,8 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | The card with when it was updated and the owner, and turning it off | Built, with who updated it. "Share" and "watch" aren't on the card in Confluence either |
 | Edit and star from the card | Built |
 | "More actions" on a row: copy link | Built, with "Open" and "Open in browser" |
-| Edit, rename, star, add to shortcuts, copy, move, archive and delete there | Editing, starring and shortcuts are built. The others come with C35 |
-| Dragging, only in the order Tree | C35 |
+| Edit, rename, star, add to shortcuts, copy, move, archive and delete there | Built, the last ones with C35 |
+| Dragging, only in the order Tree | Built with C35 |
 
 | Test | Asserts |
 |---|---|
@@ -116,7 +116,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | Read time, views, classification | Built in task 10 |
 | Likes | Built in C31. Other reactions are for the browser (F290) |
 | History | Built with C33 |
-| Star, watch, copy, move, presenting | Star and watch are built. The others: C35 and C47 |
+| Star, watch, copy, move, presenting | Star, watch, copy and move are built. Presenting: C47 |
 | Who else is reading, names at the pointer | Left out, no API |
 
 | Test | Asserts |
@@ -406,7 +406,7 @@ Left out, because the text of the page has another way to show it: first line an
 | Header picture of the overview | Built, as on every page (C34) |
 | What shows in the sidebar of a space, for everyone | Left out: no API |
 | Shortcuts of a space | C21, your own |
-| Reordering what is below the overview | C35 |
+| Reordering what is below the overview | Built with C35 |
 | Macros on an overview, and the list of spaces as a macro | C19, C20, C24 and C50 |
 | Watching a space, and who watches it | Built, in "Watch settings" of anything in the space (C34) |
 | Templates and blueprints | C43 |
@@ -576,7 +576,7 @@ Tests: `chart_without_its_table`, `charts_of_a_table`, `old_charts`, `numbers_in
 | The bar at the bottom right with comments, details and reactions | "Details" is in the row above the page. So are comments (C31). Other reactions are for the browser (F290) |
 | Breadcrumbs that hide while you type | Left out: they have a row of their own here |
 | Loom, Atlassian Intelligence, buttons of apps | Left out, no API |
-| Fixed or inline toolbar, selecting blocks, "More actions" | "More actions" is built (C34), with more to come in C35. The rest: C49 |
+| Fixed or inline toolbar, selecting blocks, "More actions" | "More actions" is built (C34 and C35). The rest: C49 |
 | `view-insights-on-pages`: total views and different viewers, of people and agents together, and a chart | Built: totals, and views per week. Different viewers per week would need Confluence to give periods, and it only counts up to now |
 | Only people or only agents, who looked, engagement, mentions, clicks on links | Left out: paid, and the API has none of it |
 | `discover-relevant-content-with-related-pages`: at the end of the page and before the comments, with the reason, not on a page with only macros, only pages that you may see | Built, from what is in the pages instead of who reads what, because the API doesn't tell that. So it also works before several people read a page |

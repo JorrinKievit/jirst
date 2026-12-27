@@ -1,7 +1,7 @@
 //! The questions before a page is published for the first time: as what, where it goes, who can
 //! see it and a comment for the version. Everything is filled in, so Enter is enough.
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use gpui_kit::{
     App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Render, Role,
@@ -22,9 +22,11 @@ use gpui_kit::{
     px,
 };
 use jirst_core::{
+    edits::is_new,
     search::fold,
+    store::StoreError,
     wiki::{
-        Content, Kind, Space,
+        Content, Kind, Node, Space, Store,
         edits::{DraftPlace, MakeAs, NotNow, Spot},
         find::Known,
     },
@@ -51,30 +53,61 @@ const MOST: usize = 50;
 
 /// Something that a page can go below, or the top of a space.
 #[derive(Clone)]
-struct Spotted {
-    space: Space,
-    parent: Option<(u64, SharedString)>,
+pub(super) struct Spotted {
+    pub space: Space,
+    pub parent: Option<(u64, SharedString)>,
+    /// Next to the overview, where Confluence doesn't show it.
+    pub is_hidden: bool,
     icon: IconName,
     /// The titles above it.
     about: SharedString,
+    /// In a tree, how far it is to the right.
+    level: usize,
 }
 
+/// What someone chose in the list, or nothing.
+pub(super) type Chose = Rc<dyn Fn(Option<Spotted>, &mut Window, &mut App)>;
+
 /// The list of places.
-struct Places {
-    known: Option<Arc<Known>>,
-    has_failed: bool,
+pub(super) struct Places {
+    pub known: Option<Arc<Known>>,
+    pub has_failed: bool,
     /// The page itself and what is below it.
-    except: Vec<u64>,
-    kind: Kind,
-    space: u64,
+    pub except: Vec<u64>,
+    pub kind: Kind,
+    pub space: u64,
+    /// Without words it shows all of the space, in this order. Empty for a list of the first ones.
+    pub tree: Vec<Node>,
+    /// Whether "Other content" is a place too.
+    pub can_hide: bool,
     query: String,
     found: Vec<Spotted>,
     selected: Option<IndexPath>,
-    form: gpui_kit::WeakEntity<FirstPublish>,
+    chose: Chose,
 }
 
 impl Places {
-    fn look(&mut self) {
+    pub fn new(kind: Kind, space: u64, except: Vec<u64>, finder: &Finder, chose: Chose) -> Places {
+        Places {
+            known: finder.known().cloned(),
+            has_failed: finder.has_failed,
+            except,
+            kind,
+            space,
+            tree: Vec::new(),
+            can_hide: false,
+            query: String::new(),
+            found: Vec::new(),
+            selected: None,
+            chose,
+        }
+    }
+
+    fn is_tree(&self) -> bool {
+        self.query.trim().is_empty() && !self.tree.is_empty() && self.kind != Kind::Blog
+    }
+
+    pub fn look(&mut self) {
         self.found.clear();
         let Some(known) = &self.known else { return };
         let words = fold(&self.query);
@@ -97,14 +130,19 @@ impl Places {
         self.found.extend(tops.map(|it| Spotted {
             space: it.clone(),
             parent: None,
+            is_hidden: false,
             icon: IconName::BookOpen,
             about: match self.kind {
                 Kind::Blog => "Blog of the space".into(),
                 _ => "Below the overview".into(),
             },
+            level: 0,
         }));
         if self.kind == Kind::Blog {
             return;
+        }
+        if self.is_tree() {
+            return self.look_in_tree();
         }
         let fits = |it: &Content| {
             !self.except.contains(&it.id)
@@ -121,19 +159,113 @@ impl Places {
             self.found.push(Spotted {
                 space: space.clone(),
                 parent: Some((it.id, untitled(&it.title))),
+                is_hidden: false,
                 icon: look_of(it.kind, it.live).0,
                 about: match above.is_empty() {
                     true => space.name.clone().into(),
                     false => format!("{} / {above}", space.name).into(),
                 },
+                level: 0,
+            });
+        }
+        // "Hide" finds it too, not only its name.
+        let hide = fold("Other content, hide hidden from the tree");
+        if words.iter().all(|word| hide.contains(word))
+            && let Some(space) = known.space(self.space).cloned()
+        {
+            self.look_at_hiding(space);
+        }
+    }
+
+    /// All of the space below its name, and "Other content" at the end.
+    fn look_in_tree(&mut self) {
+        let Some(space) = self.found.first().map(|it| it.space.clone()) else {
+            return;
+        };
+        let known = self.known.as_ref();
+        for node in &self.tree {
+            let row = known.and_then(|it| it.get(node.id));
+            // What is only here can't have anything below it that Confluence has.
+            let fits = !is_new(node.id) && row.is_none_or(Content::may_make_below);
+            if self.except.contains(&node.id) || space.home == Some(node.id) || !fits {
+                continue;
+            }
+            self.found.push(Spotted {
+                space: space.clone(),
+                parent: Some((node.id, untitled(&node.title))),
+                is_hidden: false,
+                icon: look_of(node.kind, node.live).0,
+                about: "".into(),
+                level: node.level,
+            });
+        }
+        self.look_at_hiding(space);
+    }
+
+    fn look_at_hiding(&mut self, space: Space) {
+        if self.can_hide {
+            self.found.push(Spotted {
+                space,
+                parent: None,
+                is_hidden: true,
+                icon: IconName::EyeOff,
+                about: "Hidden from the tree, but people can find and open it".into(),
+                level: 0,
             });
         }
     }
 }
 
+/// These with everything below them.
+pub(super) fn with_below(store: &Store, mut all: Vec<u64>) -> Result<Vec<u64>, StoreError> {
+    let mut at = 0;
+    while let Some(id) = all.get(at) {
+        let more = store.children(*id)?.into_iter().map(|it| it.id);
+        let more: Vec<_> = more.filter(|it| !all.contains(it)).collect();
+        all.extend(more);
+        at += 1;
+    }
+    Ok(all)
+}
+
+impl Places {
+    /// The copy was read again. Gives the place of the same row, or of the best one.
+    pub fn read_again(&mut self, finder: (Option<Arc<Known>>, bool)) -> Option<IndexPath> {
+        let was = self.selected.and_then(|at| self.found.get(at.row));
+        let was = was.map(Spotted::at);
+        (self.known, self.has_failed) = finder;
+        self.look();
+        // The same one, wherever it is now. Else the best one, as after a letter.
+        let same = self.found.iter().position(|it| Some(it.at()) == was);
+        let is_asked = was.is_some() || !self.query.is_empty();
+        let first = (is_asked && !self.found.is_empty()).then_some(0);
+        same.or(first).map(|row| IndexPath::default().row(row))
+    }
+}
+
 impl Spotted {
-    fn at(&self) -> (u64, Option<u64>) {
-        (self.space.id, self.parent.as_ref().map(|it| it.0))
+    fn at(&self) -> (u64, Option<u64>, bool) {
+        let parent = self.parent.as_ref().map(|it| it.0);
+        (self.space.id, parent, self.is_hidden)
+    }
+
+    pub fn new(space: Space, parent: Option<&Content>) -> Spotted {
+        Spotted {
+            space,
+            parent: parent.map(|it| (it.id, untitled(&it.title))),
+            is_hidden: false,
+            icon: IconName::BookOpen,
+            about: "".into(),
+            level: 0,
+        }
+    }
+
+    pub fn title(&self) -> SharedString {
+        match (&self.parent, self.is_hidden) {
+            (Some((_, title)), _) => title.clone(),
+            (None, true) => "Other content".into(),
+            (None, false) => self.space.name.clone().into(),
+        }
     }
 }
 
@@ -168,24 +300,26 @@ impl ListDelegate for Places {
     ) -> Option<ListItem> {
         let it = self.found.get(at.row)?;
         let muted = cx.roles().text_muted;
-        let title = match &it.parent {
-            Some((_, title)) => title.clone(),
-            None => it.space.name.clone().into(),
+        let about = (!it.about.is_empty()).then(|| {
+            let about = div().min_w_0().text_xs().text_color(muted);
+            about.child(name("place-about", it.about.clone()))
+        });
+        // Every row is as high as the first, and those of a tree have one line.
+        let words = match self.is_tree() {
+            true => h_flex().gap_2(),
+            false => v_flex(),
         };
-        let words = v_flex()
+        let words = words
             .flex_1()
             .min_w_0()
-            .child(name("place", title))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(name("place-about", it.about.clone())),
-            );
+            .child(name("place", it.title()))
+            .children(about);
         let line = h_flex()
             .w_full()
             .relative()
             .min_w_0()
+            // As in the tree itself, a deep one keeps room for its title.
+            .pl(px(12. * it.level.min(8) as f32))
             .gap_2()
             .text_sm()
             .children((self.selected == Some(at)).then(|| enter_bar(cx)))
@@ -197,9 +331,11 @@ impl ListDelegate for Places {
 
     fn item_accessibility_label(&self, at: IndexPath, _: &App) -> Option<SharedString> {
         let it = self.found.get(at.row)?;
-        let title = it.parent.as_ref().map(|it| it.1.clone());
-        let title = title.unwrap_or(it.space.name.clone().into());
-        Some(format!("{title}, {}", it.about).into())
+        let title = it.title();
+        Some(match it.about.is_empty() {
+            true => format!("{title}, level {}", it.level + 1).into(),
+            false => format!("{title}, {}", it.about).into(),
+        })
     }
 
     fn render_empty(
@@ -210,7 +346,7 @@ impl ListDelegate for Places {
         let text = match (&self.known, self.has_failed) {
             (None, true) => CANT_READ,
             (None, false) => "Looking…",
-            _ => "Nothing found where you can make a page",
+            _ => "Nothing found where you can put a page",
         };
         let line = div().py_3().px_2().text_sm();
         line.text_color(cx.roles().text_muted).child(text)
@@ -228,17 +364,13 @@ impl ListDelegate for Places {
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
         let to = self.selected.and_then(|at| self.found.get(at.row));
         let Some(to) = to.cloned() else { return };
-        let form = self.form.clone();
-        window.defer(cx, move |window, cx| {
-            let _ = form.update(cx, |form, cx| form.goes_to(to, window, cx));
-        });
+        let chose = self.chose.clone();
+        window.defer(cx, move |window, cx| chose(Some(to), window, cx));
     }
 
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>) {
-        let form = self.form.clone();
-        window.defer(cx, move |window, cx| {
-            let _ = form.update(cx, |form, cx| form.keep_place(window, cx));
-        });
+        let chose = self.chose.clone();
+        window.defer(cx, move |window, cx| chose(None, window, cx));
     }
 }
 
@@ -308,16 +440,7 @@ pub fn open(
                 };
                 if let Some(list) = &this.places {
                     list.update(cx, |list, cx| {
-                        let places = list.delegate_mut();
-                        let was = places.selected.and_then(|at| places.found.get(at.row));
-                        let was = was.map(Spotted::at);
-                        (places.known, places.has_failed) = (known, has_failed);
-                        places.look();
-                        // The same one, wherever it is now. Else the best one, as after a letter.
-                        let same = places.found.iter().position(|it| Some(it.at()) == was);
-                        let is_asked = was.is_some() || !places.query.is_empty();
-                        let first = (is_asked && !places.found.is_empty()).then_some(0);
-                        let now = same.or(first).map(|row| IndexPath::default().row(row));
+                        let now = list.delegate_mut().read_again((known, has_failed));
                         list.set_selected_index(now, window, cx);
                         cx.notify();
                     });
@@ -430,29 +553,18 @@ impl FirstPublish {
 
     fn choose_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finder.update(cx, |finder, cx| finder.start(cx));
-        let below = self.copy.read(|store| {
-            let mut all = vec![self.id];
-            let mut at = 0;
-            while let Some(id) = all.get(at) {
-                let more = store.children(*id)?.into_iter().map(|it| it.id);
-                let more: Vec<_> = more.filter(|it| !all.contains(it)).collect();
-                all.extend(more);
-                at += 1;
-            }
-            Ok(all)
-        });
+        let below = self.copy.read(|store| with_below(store, vec![self.id]));
         let finder = self.finder.read(cx);
-        let mut places = Places {
-            known: finder.known().cloned(),
-            has_failed: finder.has_failed,
-            except: below.ok().flatten().unwrap_or(vec![self.id]),
-            kind: self.make.kind().0,
-            space: self.space.as_ref().map_or(0, |it| it.id),
-            query: String::new(),
-            found: Vec::new(),
-            selected: None,
-            form: cx.weak_entity(),
-        };
+        let form = cx.weak_entity();
+        let chose: Chose = Rc::new(move |to, window, cx| {
+            let _ = form.update(cx, |form, cx| match to {
+                Some(to) => form.goes_to(to, window, cx),
+                None => form.keep_place(window, cx),
+            });
+        });
+        let space = self.space.as_ref().map_or(0, |it| it.id);
+        let except = below.ok().flatten().unwrap_or(vec![self.id]);
+        let mut places = Places::new(self.make.kind().0, space, except, finder, chose);
         places.look();
         let list = cx.new(|cx| ListState::new(places, window, cx).searchable(true));
         list.update(cx, |list, cx| list.focus(window, cx));

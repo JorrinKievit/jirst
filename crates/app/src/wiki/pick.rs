@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use crate::{
     theme::{ActiveRoles, chosen_line},
-    ui::{enter_bar, name, person},
+    ui::{Titled, enter_bar, name, person},
 };
 
 /// How long after the last key Confluence is asked.
@@ -375,16 +375,21 @@ pub fn dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    window.open_dialog(cx, move |dialog, _, cx| {
-        look_of_dialog(dialog, title.clone(), width, cx).child(view.clone())
+    window.open_dialog(cx, move |dialog, window, cx| {
+        look_of_dialog(dialog, &title, width, window, cx).child(view.clone())
     });
 }
 
-pub fn look_of_dialog(dialog: Dialog, title: SharedString, width: f32, cx: &App) -> Dialog {
+pub fn look_of_dialog(
+    dialog: Dialog,
+    title: &str,
+    width: f32,
+    window: &Window,
+    cx: &App,
+) -> Dialog {
     dialog
         .bg(cx.roles().menu)
-        .title(title)
-        .w(px(width))
+        .titled(title, px(width), window, cx)
         .entrance(DialogEntrance::None)
         // Enter is for what is in it.
         .on_ok(|_, _, _| false)

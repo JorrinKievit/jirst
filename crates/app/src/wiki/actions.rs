@@ -30,9 +30,9 @@ use jirst_core::{
             classification::{self, Level},
             people, restrictions,
             states::{self, Choices},
-            watch,
+            tree, watch,
         },
-        edits::{NotNow, Undo, Why, WikiEdit, WikiState},
+        edits::{Audience, NotNow, Undo, Weighing, Why, WikiEdit, WikiState},
         macros::Reach,
     },
 };
@@ -43,9 +43,13 @@ use super::{
     links::{How, with_shell},
     owner,
     page::{PageView, Where, has_text},
-    page_labels, restrict, share, status, title_look, watching,
+    page_labels, restrict, share, space, status, title_look,
+    trash::{TrashView, is_of_trash},
+    tree_menu, watching,
 };
-use crate::{message::Notification, palette::Command, shell::Shell, theme::ActiveRoles, ui};
+use crate::{
+    message::Notification, palette::Command, screens::Screen, shell::Shell, theme::ActiveRoles, ui,
+};
 
 /// What only Confluence knows about what is around content. All of it runs on another thread. Tests of
 /// the screens answer it themselves.
@@ -62,6 +66,10 @@ pub trait AskAround: Send + Sync {
     /// Account ids with their names.
     fn names(&self, people: &[String]) -> Result<Vec<(String, String)>, Asked>;
     fn group(&self, id: &str) -> Result<String, Asked>;
+    /// Who can see something after a change in the tree and couldn't before.
+    fn audience(&self, of: &Weighing) -> Result<Vec<Audience>, Asked>;
+    /// The pages and blog posts in the trash of a space.
+    fn trash(&self, space: u64) -> Result<Vec<Content>, Asked>;
 }
 
 impl AskAround for WikiAsk {
@@ -108,6 +116,18 @@ impl AskAround for WikiAsk {
 
     fn group(&self, id: &str) -> Result<String, Asked> {
         self.ask(|it| people::group(it, id))
+    }
+
+    fn audience(&self, of: &Weighing) -> Result<Vec<Audience>, Asked> {
+        of.audience(self)
+    }
+
+    fn trash(&self, space: u64) -> Result<Vec<Content>, Asked> {
+        let mut all = Vec::new();
+        for kind in [Kind::Page, Kind::Blog] {
+            all.extend(self.ask(|it| tree::trash(it, kind, space))?);
+        }
+        Ok(all)
     }
 }
 
@@ -228,7 +248,47 @@ fn has_words(it: &Target) -> bool {
 }
 
 /// From top to bottom in the menu.
-pub const ACTIONS: [Action; 11] = [
+pub const ACTIONS: [Action; 16] = [
+    Action {
+        name: |it| match has_words(it) {
+            true => "Rename",
+            false => "Rename in browser",
+        },
+        icon: IconName::TextCursorInput,
+        // Only what is in the tree has a row to do it in.
+        is_there: |it| it.content.kind != Kind::Blog,
+        why_not: tree_menu::no_rename,
+        run: Shell::start_rename,
+    },
+    Action {
+        name: |_| "Move…",
+        icon: IconName::ArrowRight,
+        is_there: |it| it.content.kind != Kind::Blog,
+        why_not: tree_menu::no_move,
+        run: |shell, id, window, cx| shell.open_move(vec![id], window, cx),
+    },
+    Action {
+        name: |_| "Copy…",
+        icon: IconName::Copy,
+        is_there: |it| it.content.kind != Kind::Slides,
+        why_not: tree_menu::no_copy,
+        run: Shell::open_copy,
+    },
+    Action {
+        name: |_| "Archive…",
+        icon: IconName::Archive,
+        is_there: |it| it.content.kind == Kind::Page,
+        why_not: tree_menu::no_archive,
+        run: |shell, id, window, cx| shell.ask_archive(vec![id], window, cx),
+    },
+    Action {
+        name: |_| "Delete",
+        icon: IconName::Trash,
+        // A page that is only here has "Delete draft".
+        is_there: |it| !(is_new(it.content.id) && has_words(it)),
+        why_not: tree_menu::no_trash,
+        run: |shell, id, window, cx| shell.ask_trash(vec![id], window, cx),
+    },
     Action {
         name: |it| match it.is_starred() {
             true => "Remove star",
@@ -317,11 +377,21 @@ pub const ACTIONS: [Action; 11] = [
     },
 ];
 
+/// The menu has a line before each of these: what takes something out of the tree is apart.
+const LINES: [usize; 2] = [3, 5];
+
 /// Adds them to a menu.
 pub fn items(menu: PopupMenu, target: &Target, shell: &WeakEntity<Shell>) -> PopupMenu {
     let id = target.content.id;
-    let there = ACTIONS.iter().filter(|it| (it.is_there)(target));
-    there.fold(menu, |menu, action| {
+    let there = ACTIONS.iter().enumerate();
+    let there = there.filter(|(_, it)| (it.is_there)(target));
+    let mut last = None;
+    there.fold(menu, |menu, (at, action)| {
+        let part = LINES.partition_point(|it| at >= *it);
+        let menu = match last.replace(part).is_some_and(|it| it != part) {
+            true => menu.separator(),
+            false => menu,
+        };
         let name = (action.name)(target);
         if let Some(why) = (action.why_not)(target) {
             let item = PopupMenuItem::element(move |_, cx| {
@@ -377,6 +447,11 @@ const RUNS: [Run; ACTIONS.len()] = [
     run_at::<8>,
     run_at::<9>,
     run_at::<10>,
+    run_at::<11>,
+    run_at::<12>,
+    run_at::<13>,
+    run_at::<14>,
+    run_at::<15>,
 ];
 
 /// Those that the page someone reads allows. The palette has no grey rows.
@@ -532,12 +607,16 @@ impl Shell {
         let read = self.wiki.copy.read(|store| {
             let mut all = Vec::new();
             for it in store.edits()?.into_iter().filter(needs_someone) {
-                let title = store.content(it.content)?.map(|it| it.title);
-                let title = match title {
-                    Some(title) => Some(title),
+                let content = store.content(it.content)?;
+                // What is in the trash can only be opened there.
+                let is_there = |of: &Content| of.status == Life::Trashed && is_of_trash(&it);
+                let trash = content.as_ref().filter(|of| is_there(of));
+                let trash = trash.map(|of| space::trash(of.space));
+                let title = match content {
+                    Some(content) => Some(content.title),
                     None => store.space(it.content)?.map(|it| it.name),
                 };
-                all.push((it, title));
+                all.push((it, title, trash));
             }
             Ok(all)
         });
@@ -545,30 +624,88 @@ impl Shell {
         let told: HashSet<i64> = all.iter().map(|it| it.0.id).collect();
         // One that goes again and is refused again is said again.
         let before = std::mem::replace(&mut self.wiki.told, told);
-        for (edit, title) in all.into_iter().filter(|it| !before.contains(&it.0.id)) {
+        // What is only in the trash of Confluence has its title there.
+        let trashes = self.screens.all::<TrashView>();
+        let listed = |id| trashes.iter().find_map(|it| it.read(cx).has(id));
+        let all = all.into_iter().map(|(edit, title, trash)| {
+            let (named, there) = listed(edit.content).unzip();
+            (edit, title.or(named), trash.or(there))
+        });
+        let all: Vec<_> = all.collect();
+        let mut grouped = HashSet::new();
+        for (edit, title, trash) in &all {
+            if before.contains(&edit.id) {
+                continue;
+            }
+            let (title, trash) = (title.clone(), trash.clone());
+            // Many in one trash are one message, because that has them all. Anything else is said
+            // with its name and a way to it.
+            let is_with = |(it, _, there): &&(WikiEdit, Option<String>, Option<Screen>)| {
+                it.id == edit.id || trash.is_some() && *there == trash && is_same_trouble(it, edit)
+            };
+            let same: Vec<i64> = all.iter().filter(is_with).map(|it| it.0.id).collect();
+            // The trash itself says it, with what to do, right where this would be.
+            let view = self.screens.view();
+            let view = view.and_then(|it| it.downcast::<TrashView>().ok());
+            if view.is_some_and(|it| it.update(cx, |it, cx| it.says(edit.id, cx))) {
+                continue;
+            }
             struct Refused;
-            let said = Notification::error(words_of(&edit))
-                .title(title.unwrap_or_else(|| "Confluence".into()))
-                .id1::<Refused>(edit.id as u64);
+            // Many at once are one message, in the place of the one that was there for the first.
+            let said = match same.len() {
+                1 => Notification::error(words_of(edit))
+                    .title(title.unwrap_or_else(|| "Confluence".into())),
+                count => Notification::error(words_of(edit)).title(format!("{count} items")),
+            };
+            if !grouped.insert(same[0]) {
+                continue;
+            }
+            let said = said.id1::<Refused>(same[0] as u64);
             let shown = self.shown_pages().into_iter().flatten();
             let is_shown = shown
                 .into_iter()
                 .any(|it| it.read(cx).refused.iter().any(|it| it.id == edit.id));
-            if is_shown || is_new(edit.content) || SPACE_STEPS.contains(&&*edit.step) {
+            if edit.state == WikiState::Asks {
+                let (shell, id) = (cx.weak_entity(), edit.id);
+                let said = said.action(move |_, _, cx| {
+                    let shell = shell.clone();
+                    Button::new("answer-edit")
+                        .label("Answer…")
+                        .on_click(cx.listener(move |note, _, window, cx| {
+                            note.dismiss(window, cx);
+                            let answer =
+                                move |shell: &mut Shell,
+                                      window: &mut Window,
+                                      cx: &mut Context<Shell>| {
+                                    shell.answer_edit(id, window, cx);
+                                };
+                            with_shell(&shell, answer, window, cx);
+                        }))
+                });
+                self.notify(said, cx);
+                continue;
+            }
+            let is_nowhere = matches!(&*edit.step, "restore" | "purge") && trash.is_none();
+            let is_space = SPACE_STEPS.contains(&&*edit.step);
+            if is_shown || is_new(edit.content) || is_space || is_nowhere {
                 self.notify(said, cx);
                 continue;
             }
             let (shell, id) = (cx.weak_entity(), edit.content);
             let said = said.action(move |_, _, cx| {
-                let shell = shell.clone();
+                let (shell, trash) = (shell.clone(), trash.clone());
                 Button::new("open-refused")
                     .label("Open")
                     .on_click(cx.listener(move |note, _, window, cx| {
                         note.dismiss(window, cx);
+                        let trash = trash.clone();
                         let open =
                             move |shell: &mut Shell,
                                   window: &mut Window,
                                   cx: &mut Context<Shell>| {
+                                if let Some(trash) = trash {
+                                    return shell.go(trash, window, cx);
+                                }
                                 shell.open_content(id, None, How::Here, Where::Main, window, cx);
                             };
                         with_shell(&shell, open, window, cx);
@@ -793,7 +930,7 @@ fn what(edit: &WikiEdit) -> Option<String> {
         "file" if edit.data["cover"] == true => "The new header picture".into(),
         "restrict" => "The change of who can see and edit this".into(),
         "classification" => "The new classification".into(),
-        _ => return None,
+        _ => return tree_menu::what(edit).map(String::from),
     })
 }
 
@@ -809,14 +946,41 @@ pub fn refused(all: &[WikiEdit], content: u64, space: u64) -> Vec<WikiEdit> {
 /// Those that are about a space, and show on its pages.
 const SPACE_STEPS: [&str; 2] = ["watch space", "watcher"];
 
-fn needs_someone(it: &WikiEdit) -> bool {
-    matches!(it.state, WikiState::Refused(_) | WikiState::Unsure) && what(it).is_some()
+/// Whether one line can be about both: the same went wrong for the same reason, and there is nothing
+/// to choose for each.
+pub fn is_same_trouble(a: &WikiEdit, b: &WikiEdit) -> bool {
+    let is_alike = tree_menu::what(a).is_some() && a.step == b.step && a.state == b.state;
+    let is_single = match &a.state {
+        WikiState::Refused(why) => matches!(why, Why::TitleTaken(_)) || a.stayed().len() > 1,
+        _ => true,
+    };
+    a.id == b.id || is_alike && !is_single
 }
 
-fn words_of(edit: &WikiEdit) -> String {
+fn needs_someone(it: &WikiEdit) -> bool {
+    let is_stopped = match &it.state {
+        WikiState::Refused(_) | WikiState::Unsure => true,
+        // A publish that asks, or that is in conflict, has a place of its own.
+        WikiState::Asks | WikiState::Conflict => tree_menu::what(it).is_some(),
+        _ => false,
+    };
+    is_stopped && what(it).is_some()
+}
+
+pub fn words_of(edit: &WikiEdit) -> String {
     let what = what(edit).unwrap_or_default();
+    let stayed = edit.stayed().len();
     match &edit.state {
+        // Several can go at once, and the edit is about those that didn't.
+        WikiState::Refused(why) if edit.step == "archive" && stayed > 1 => {
+            format!("{stayed} pages weren't archived: {why}")
+        }
         WikiState::Refused(why) => format!("{what} didn't arrive: {why}"),
+        WikiState::Asks => format!("{what} waits for you, because more people could see it"),
+        WikiState::Conflict => match edit.data["theirs"].as_str() {
+            Some(title) => format!("{what} waits for you. Someone else renamed this to {title}"),
+            None => format!("{what} waits for you, because someone else changed it too"),
+        },
         _ => format!("Confluence didn't say whether it got this: {what}"),
     }
 }
@@ -834,6 +998,8 @@ pub fn refusals(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> 
         let again = match &edit.state {
             WikiState::Refused(Why::LocksYouOut) => "Do it anyway",
             WikiState::Refused(_) => "Try again",
+            WikiState::Asks => "Answer…",
+            WikiState::Conflict => "Use mine",
             _ => "Look again",
         };
         let is_lockout = edit.state == WikiState::Refused(Why::LocksYouOut);
@@ -861,11 +1027,18 @@ pub fn refusals(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> 
         let again = Button::new(("change-again", id as u64))
             .small()
             .label(again)
-            .accessibility_label(format!("{again}: {what}"))
-            .on_click(on(match is_lockout {
-                true => |it, id| plainly(it.restrict_anyway(id).map(Ok)),
-                false => |it, id| plainly(it.retry(id).map(Ok)),
-            }));
+            .accessibility_label(format!("{again}: {what}"));
+        let again = match (&edit.state, is_lockout) {
+            (WikiState::Asks, _) => again.on_click(cx.listener(move |page, _, window, cx| {
+                let answer =
+                    move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                        shell.answer_edit(id, window, cx);
+                    };
+                page.with_shell(answer, window, cx);
+            })),
+            (_, true) => again.on_click(on(|it, id| plainly(it.restrict_anyway(id).map(Ok)))),
+            (_, false) => again.on_click(on(|it, id| plainly(it.retry(id).map(Ok)))),
+        };
         let undo = Button::new(("change-back", id as u64))
             .ghost()
             .small()

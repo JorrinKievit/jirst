@@ -262,9 +262,11 @@ pub fn life(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opti
         ),
         Life::Trashed => (
             IconName::Trash,
-            format!("This {what} is in the trash. It can be restored in Confluence."),
+            format!("This {what} is in the trash. You can restore it from the trash of the space."),
         ),
     };
+    let is_trashed = content.status == Life::Trashed;
+    let trash = is_trashed.then(|| super::space::trash(content.space));
     let roles = cx.roles();
     let row = h_flex()
         .id("life")
@@ -286,7 +288,20 @@ pub fn life(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opti
                 .flex_shrink_0()
                 .text_color(roles.warning),
         )
-        .child(div().min_w_0().child(text));
+        .child(div().flex_1().min_w_0().child(text))
+        .children(trash.map(|trash| {
+            Button::new("open-trash")
+                .small()
+                .label("Open trash")
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    let trash = trash.clone();
+                    page.with_shell(
+                        move |shell, window, cx| shell.go(trash, window, cx),
+                        window,
+                        cx,
+                    );
+                }))
+        }));
     Some(row.into_any_element())
 }
 

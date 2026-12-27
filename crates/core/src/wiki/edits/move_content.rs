@@ -18,7 +18,10 @@ use crate::{
     wiki::{
         Content, Kind, Life, Store,
         calls::tree::{self, Child, above, children},
-        store::{Places, edits as rows, put_content, read_content, real_id, sorted},
+        store::{
+            Places, all_below, edits as rows, put_content, read_content, read_space, real_id,
+            sorted,
+        },
         sync::{Halt, WikiEvent, WikiSyncer},
     },
 };
@@ -363,6 +366,7 @@ impl Store {
             places.push((*id, from));
         }
         let change = self.change()?;
+        let home = read_space(&change, to.space)?.and_then(|it| it.home);
         let mut made = Vec::new();
         for (id, from) in places {
             if is_new(id) {
@@ -372,20 +376,32 @@ impl Store {
                     .iter()
                     .find(|it| [MAKE, CREATE].contains(&&*it.step));
                 let row = read_content(&change, id)?;
-                match (creating, row) {
-                    (Some(edit), Some(row)) if edit.is_here() => {
+                let is_here = creating.is_none_or(|it| it.is_here());
+                match row {
+                    Some(row) if is_here => {
                         let parent = to.parent.map(|it| real_id(&change, it)).transpose()?;
+                        let parent = match parent {
+                            None if row.status == Life::Draft => home,
+                            parent => parent,
+                        };
+                        // What is below something that is only here is only here too.
+                        for below in all_below(&change, id)? {
+                            if let Some(it) = read_content(&change, below)? {
+                                let space = to.space;
+                                put_content(&change, &Content { space, ..it })?;
+                            }
+                        }
                         let row = Content {
                             space: to.space,
                             parent,
                             ..row
                         };
                         put_content(&change, &row)?;
-                        made.push(edit.id);
+                        made.extend(creating.map(|it| it.id));
                         continue;
                     }
-                    (Some(_), Some(_)) => {}
-                    _ => return Ok(Err(NotNow::NoPlace)),
+                    Some(_) => {}
+                    None => return Ok(Err(NotNow::NoPlace)),
                 }
             }
             let data = json!({"to": to, "from": from, "agreed": agreed});

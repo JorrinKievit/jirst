@@ -161,7 +161,7 @@ pub(super) const MOVE: &str = "move";
 pub(super) const COPY: &str = "copy";
 pub(super) const TRASH: &str = "trash";
 pub(super) const RESTORE: &str = "restore";
-const PURGE: &str = "purge";
+pub(super) const PURGE: &str = "purge";
 /// Of a page that nobody published.
 const THROW: &str = "throw away";
 pub(super) const ARCHIVE: &str = "archive";
@@ -659,10 +659,7 @@ impl Store {
         to: &str,
         now: DateTime<Utc>,
     ) -> Result<Option<i64>, StoreError> {
-        let from = match self.shown(content)? {
-            Some(text) => text.title,
-            None => self.content(content)?.map_or(String::new(), |it| it.title),
-        };
+        let from = self.shown_title(content)?.unwrap_or_default();
         let change = self.change()?;
         // One that someone had to look at has its answer now, also when that is the old title.
         let (mut on_site, mut theirs) = (None, None);
@@ -725,6 +722,20 @@ impl Store {
             around::lay_text(&edits, shown);
         }
         Ok(shown)
+    }
+
+    /// The title as this person gave it, also of something whose text isn't copied.
+    pub fn shown_title(&self, content: u64) -> Result<Option<String>, StoreError> {
+        if let Some(text) = self.shown(content)? {
+            return Ok(Some(text.title));
+        }
+        let edits = rows::edits_of(&self.db, content)?.into_iter().rev();
+        let mut going = edits.filter(|it| it.step == RENAME && it.is_going());
+        let to = going.find_map(|it| it.data["to"].as_str().map(String::from));
+        Ok(match to {
+            Some(title) => Some(title),
+            None => self.content(content)?.map(|it| it.title),
+        })
     }
 
     /// "Try again". For a title in conflict that means that mine goes over theirs.

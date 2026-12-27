@@ -56,6 +56,12 @@ pub fn blog(space: u64) -> Screen {
     })
 }
 
+pub fn trash(space: u64) -> Screen {
+    Screen::Wiki(WikiScreen::Trash {
+        space: space.to_string(),
+    })
+}
+
 /// The personal space of this person. Its key is their account id without its signs.
 pub fn is_own(space: &Space, account: &str) -> bool {
     let id = account.chars().filter(char::is_ascii_alphanumeric);
@@ -144,6 +150,9 @@ pub fn menu(menu: PopupMenu, about: &About, shell: &WeakEntity<Shell>) -> PopupM
             shell.go(Screen::Wiki(WikiScreen::SpaceFiles { space }), window, cx);
         },
     ));
+    let menu = menu.item(item("Trash", IconName::Trash, |shell, id, window, cx| {
+        shell.go(trash(id), window, cx);
+    }));
     let Some(url) = about.url.clone() else {
         return menu;
     };
@@ -501,6 +510,14 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
                 icon: IconName::Newspaper,
                 keys: None,
                 run: |shell, window, cx| shell.open_part(blog, window, cx),
+            });
+        }
+        if !is_here(trash(id)) {
+            all.push(Command {
+                name: "Open the trash of this space".into(),
+                icon: IconName::Trash,
+                keys: None,
+                run: |shell, window, cx| shell.open_part(trash, window, cx),
             });
         }
     }

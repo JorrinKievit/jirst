@@ -3,7 +3,7 @@
 //! GPUI Kit's own `Notification` is silent, so screens use this one.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::rc::Rc;
 

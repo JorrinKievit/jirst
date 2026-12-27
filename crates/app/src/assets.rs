@@ -107,6 +107,7 @@ icon_assets!(
         Strikethrough,
         Table,
         Tag,
+        TextCursorInput,
         TextQuote,
         ThumbsDown,
         ThumbsUp,

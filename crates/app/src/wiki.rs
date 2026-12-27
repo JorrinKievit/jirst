@@ -31,6 +31,7 @@ pub mod labels;
 pub mod links;
 mod macros;
 mod media;
+mod move_dialog;
 mod outline;
 mod owner;
 pub mod page;
@@ -52,7 +53,10 @@ mod space_shortcuts;
 pub mod spaces;
 mod status;
 mod title_look;
+mod trash;
 pub mod tree;
+mod tree_drag;
+mod tree_menu;
 pub mod tree_view;
 mod versions;
 mod watching;
@@ -69,6 +73,8 @@ mod edit_tests;
 mod home_tests;
 #[cfg(test)]
 mod media_tests;
+#[cfg(test)]
+mod order_tests;
 #[cfg(test)]
 mod page_files_tests;
 #[cfg(test)]
@@ -144,6 +150,8 @@ pub(crate) struct Wiki {
     pub palette_page: std::cell::Cell<Option<u64>>,
     /// The edits that someone was told of because Confluence refused them.
     pub told: std::collections::HashSet<i64>,
+    /// When each message with "Undo" goes.
+    pub undos: HashMap<u64, Task<()>>,
 }
 
 pub(crate) type Places = Rc<RefCell<HashMap<u64, ListOffset>>>;
@@ -172,6 +180,7 @@ impl Wiki {
             changing: None,
             palette_page: Default::default(),
             told: Default::default(),
+            undos: HashMap::new(),
         }
     }
 }

@@ -142,6 +142,9 @@ pub const SIDEBAR: &str = "Sidebar";
 /// The key context of the content tree, next to [`LIST`]. Letters go to a title there.
 pub const CONTENT_TREE: &str = "ContentTree";
 
+/// Next to it, while several rows are selected.
+pub const SELECTED: &str = "SelectedRows";
+
 /// Where GPUI Kit puts the keyboard of a table.
 const TABLE: &str = "DataTable";
 /// Next to it, around a table with rows that open and close.
@@ -186,6 +189,8 @@ pub enum Place {
     Bars,
     /// While a page is edited, also in its text and its buttons.
     PageEditor,
+    /// On a row of the content tree.
+    ContentTree,
 }
 
 /// Shortcuts below one heading in the list on screen.
@@ -300,6 +305,9 @@ fn context(side: Option<Side>, place: Place, keys: &str) -> String {
             format!("{TIMELINE} > ({TABLE} || {BARS}) && !({typing} || {in_menu})")
         }
         Place::Bars => format!("{TIMELINE} > {BARS} && !({typing} || {in_menu})"),
+        Place::ContentTree => {
+            format!("({window}) > {CONTENT_TREE} && !({typing} || {in_menu})")
+        }
         Place::PageEditor => format!("({window}) > {PAGE_EDITOR} && !({in_menu})"),
     }
 }
@@ -342,6 +350,8 @@ pub fn init(cx: &mut App) {
     bindings.push(KeyBinding::new("escape", NoAction, Some("ChartPoint")));
     bindings.push(KeyBinding::new("escape", NoAction, Some("PageDetails")));
     bindings.push(KeyBinding::new("escape", NoAction, Some(HISTORY)));
+    // There it takes the selection away.
+    bindings.push(KeyBinding::new("escape", NoAction, Some(SELECTED)));
     // A menu doesn't know these. They would move the keyboard to the list behind it, and then
     // Escape no longer closes the menu.
     for key in ["home", "end", "pageup", "pagedown"] {
@@ -543,7 +553,8 @@ mod tests {
                     | Place::OnPlan
                     | Place::Timeline
                     | Place::Bars
-                    | Place::PageEditor => Some(group.name),
+                    | Place::PageEditor
+                    | Place::ContentTree => Some(group.name),
                     _ => None,
                 };
                 let sides = shortcut.side.map_or(Side::ALL.to_vec(), |it| vec![it]);

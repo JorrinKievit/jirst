@@ -39,6 +39,7 @@ use super::{
     page::Where,
     space::{self, COPYING, GONE, Part, SpaceView, message, top_row},
     spaces::SpacesView,
+    trash::TrashView,
     tree::{letters, lock},
 };
 use crate::{
@@ -838,6 +839,10 @@ impl Shell {
         if let Some(list) = shown.and_then(|it| it.clone().downcast::<SpacesView>().ok()) {
             list.update(cx, |it, cx| it.hear(event, cx));
         }
+        // Also behind another screen, because it asks Confluence only when something changed.
+        for trash in self.screens.all::<TrashView>() {
+            trash.update(cx, |it, cx| it.hear(event, cx));
+        }
         if let Some(space) = shown.and_then(|it| it.clone().downcast::<SpaceView>().ok()) {
             space.update(cx, |it, cx| it.hear(event, cx));
         }
@@ -852,6 +857,9 @@ impl Shell {
         if let Ok(blog) = view.clone().downcast::<BlogView>() {
             let blog = blog.read(cx);
             return blog.has_rows().then(|| blog.focus.clone());
+        }
+        if let Ok(trash) = view.clone().downcast::<TrashView>() {
+            return Some(trash.read(cx).focus());
         }
         let list = view.downcast::<SpacesView>().ok()?;
         let list = list.read(cx);

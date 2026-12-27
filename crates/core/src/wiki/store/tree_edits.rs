@@ -20,7 +20,9 @@ use crate::{
     store::StoreError,
     wiki::{
         Content, Kind, Life,
-        edits::{ARCHIVE, COPY, MOVE, Only, RESTORE, Sight, TRASH, Target, WikiEdit, WikiState},
+        edits::{
+            ARCHIVE, COPY, MOVE, Only, PURGE, RESTORE, Sight, TRASH, Target, WikiEdit, WikiState,
+        },
     },
 };
 
@@ -214,8 +216,18 @@ impl Store {
         Places::default().of(self, id)
     }
 
+    /// The same of several, which reads the tree only once.
+    pub fn places_of(&self, ids: &[u64]) -> Result<Vec<(u64, Target)>, StoreError> {
+        let mut places = Places::default();
+        let all = ids
+            .iter()
+            .map(|id| Ok(places.of(self, *id)?.map(|it| (*id, it))));
+        all.filter_map(Result::transpose).collect()
+    }
+
     /// The space that it is in once everything is sent.
-    fn space_shown(&self, id: u64) -> Result<Option<u64>, StoreError> {
+    pub fn space_shown(&self, id: u64) -> Result<Option<u64>, StoreError> {
+        let id = real_id(&self.db, id)?;
         let mut up = id;
         let moves = moves(&self.db)?;
         let mut seen = HashSet::new();
@@ -235,14 +247,38 @@ impl Store {
 
     /// Everything below it in the copy.
     pub(crate) fn below(&self, id: u64) -> Result<Vec<u64>, StoreError> {
-        let sql = "WITH RECURSIVE below (id) AS (
-                SELECT id FROM content WHERE parent = ?1
-                UNION SELECT content.id FROM content JOIN below ON content.parent = below.id)
-            SELECT id FROM below WHERE id <> ?1";
-        let mut query = self.db.prepare_cached(sql)?;
-        let all = query.query_map([id as i64], |row| Ok(row.get::<_, i64>(0)? as u64))?;
-        Ok(all.collect::<rusqlite::Result<_>>()?)
+        below(&self.db, id)
     }
+
+    /// The trash of a space, from what Confluence `listed`: with what goes there now, and without
+    /// what comes back or goes for good. What waits is first.
+    pub fn in_trash(&self, space: u64, listed: Vec<Content>) -> Result<Vec<Content>, StoreError> {
+        let (mut all, mut new) = (listed, Vec::new());
+        let edits = edits_of_steps(&self.db, &[TRASH, RESTORE, PURGE])?;
+        for edit in edits.into_iter().filter(is_going) {
+            let id = edit.content;
+            if edit.step != TRASH {
+                all.retain(|it| it.id != id);
+                new.retain(|it: &Content| it.id != id);
+            } else if let Some(it) = self.content(id)?.filter(|it| it.space == space)
+                && !all.iter().any(|it| it.id == id)
+            {
+                new.push(it);
+            }
+        }
+        new.append(&mut all);
+        Ok(new)
+    }
+}
+
+pub(crate) fn below(db: &Connection, id: u64) -> Result<Vec<u64>, StoreError> {
+    let sql = "WITH RECURSIVE below (id) AS (
+            SELECT id FROM content WHERE parent = ?1
+            UNION SELECT content.id FROM content JOIN below ON content.parent = below.id)
+        SELECT id FROM below WHERE id <> ?1";
+    let mut query = db.prepare_cached(sql)?;
+    let all = query.query_map([id as i64], |row| Ok(row.get::<_, i64>(0)? as u64))?;
+    Ok(all.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Puts a new folder or smart link in the copy.
@@ -453,6 +489,11 @@ impl Changed {
 
     /// Out of the tree. What is below it moves up, in its place.
     fn leave(&mut self, id: u64, status: Option<Life>) {
+        if status.is_none() && self.archived.contains(&id) {
+            self.archived.retain(|it| *it != id);
+            self.nodes.remove(&id);
+            return;
+        }
         let Some(at) = self.take(id) else {
             return;
         };

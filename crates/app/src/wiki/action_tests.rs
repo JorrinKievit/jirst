@@ -12,7 +12,7 @@ use jirst_core::wiki::{
     Access, Allowed, Asked, Content, Extras, Kind, Limits, PageStatus, Principal, Restrictions,
     Text, Watched, WikiEvent,
     calls::{classification::Level, states::Choices},
-    edits::{Why, WikiEdit, WikiState},
+    edits::{Audience, Weighing, Why, WikiEdit, WikiState},
 };
 
 use super::{
@@ -34,11 +34,15 @@ const ME: &str = "70121:sam";
 
 /// What Confluence would say.
 #[derive(Default)]
-struct Made {
+pub(super) struct Made {
     watchers: Vec<String>,
     restrictions: Restrictions,
     level: Option<Level>,
     asked: Mutex<Vec<String>>,
+    /// Who can see something after any change in the tree.
+    pub audience: Mutex<Vec<Audience>>,
+    /// Without it there is no connection.
+    pub trash: Mutex<Option<Vec<Content>>>,
 }
 
 fn status(name: &str) -> PageStatus {
@@ -101,6 +105,14 @@ impl AskAround for Made {
 
     fn group(&self, id: &str) -> Result<String, Asked> {
         Ok(format!("Group {id}"))
+    }
+
+    fn audience(&self, _: &Weighing) -> Result<Vec<Audience>, Asked> {
+        Ok(self.audience.lock().unwrap().clone())
+    }
+
+    fn trash(&self, _: u64) -> Result<Vec<Content>, Asked> {
+        self.trash.lock().unwrap().clone().ok_or(Asked::Offline)
     }
 }
 

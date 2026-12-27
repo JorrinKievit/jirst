@@ -48,7 +48,7 @@ pub(crate) use self::{
     },
     progress::Known,
     spaces::read_space,
-    tree_edits::{Places, WasAt, drop_new, forget_was_at, put_new, sorted},
+    tree_edits::{Places, WasAt, below as all_below, drop_new, forget_was_at, put_new, sorted},
 };
 use super::words;
 use crate::store::{DbKey, StoreError, begin, wait_for_others};

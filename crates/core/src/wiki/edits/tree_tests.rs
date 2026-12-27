@@ -1739,3 +1739,149 @@ fn text_behind_a_move_that_is_dropped() {
         }
     }
 }
+
+/// The list of Confluence is older than what this person did since.
+#[test]
+fn trash_with_what_waits() {
+    let mut s = paid();
+    let [old, lost, now, archived] =
+        ["Old", "Lost", "Now", "Gone by"].map(|it| s.page(s.space, it));
+    s.ready();
+    s.trash(&[old, lost], &OPEN);
+    s.finish();
+    let space = s.space;
+    let listed = |s: &mut Site| {
+        let all = s
+            .it
+            .syncer
+            .ask(|client| crate::wiki::calls::tree::trash(client, crate::wiki::Kind::Page, space));
+        let all = s.store().in_trash(space, all.unwrap()).unwrap();
+        all.iter().map(|it| it.id).collect::<Vec<_>>()
+    };
+    s.trash(&[now], &OPEN);
+    let mut all = listed(&mut s);
+    assert_eq!(all.remove(0), now, "what waits is first");
+    all.sort();
+    let mut wanted = [old, lost];
+    wanted.sort();
+    assert_eq!(all, wanted);
+    s.restore(old, &OPEN);
+    let at = s.now();
+    s.store().delete_for_good(&[lost], at).unwrap();
+    assert_eq!(listed(&mut s), [now]);
+    // It went too long ago to be sure who could see it, so it asks, and it is there until then.
+    s.finish();
+    assert_eq!(s.states(), [WikiState::Asks]);
+    let mut all = listed(&mut s);
+    all.sort();
+    let mut wanted = [old, now];
+    wanted.sort();
+    assert_eq!(all, wanted);
+
+    // Something in the archive goes at once too.
+    s.store().archive(&[archived], &OPEN, at).unwrap().unwrap();
+    s.finish();
+    assert_eq!(s.store().tree(space).unwrap().archived.len(), 1);
+    s.trash(&[archived], &OPEN);
+    assert!(s.store().tree(space).unwrap().archived.is_empty());
+    s.finish();
+    assert!(listed(&mut s).contains(&archived));
+}
+
+/// A page that nobody published yet has no change that could take it along.
+#[test]
+fn moving_a_draft() {
+    let mut s = paid();
+    let to = s.page(s.space, "To");
+    s.ready();
+    let (space, other, now) = (s.space, s.other, s.now());
+    let spot = Spot {
+        make: MakeAs::Page,
+        space,
+        parent: None,
+    };
+    let draft = s.store().start_draft(&spot, "New", now).unwrap().unwrap();
+    let below = Spot {
+        parent: Some(draft),
+        ..spot
+    };
+    let child = s
+        .store()
+        .start_draft(&below, "Child", now)
+        .unwrap()
+        .unwrap();
+    let parent = |s: &mut Site, id: u64| {
+        let it = s.store().content(id).unwrap().unwrap();
+        (it.space, it.parent)
+    };
+    let place = s.below(to);
+    assert!(s.move_to(&[draft], &place, &OPEN).is_empty());
+    assert_eq!(parent(&mut s, draft), (space, Some(to)));
+    // What is below it goes along to another space.
+    let home = s.home(other);
+    let top = Target {
+        space: other,
+        parent: None,
+        before: None,
+    };
+    s.move_to(&[draft], &top, &OPEN);
+    assert_eq!(parent(&mut s, draft), (other, Some(home)));
+    assert_eq!(parent(&mut s, child), (other, Some(draft)));
+    assert!(s.states().is_empty());
+}
+
+/// The tree has the title that the page itself shows, also before Confluence has it.
+#[test]
+fn new_title_in_the_tree() {
+    let mut s = paid();
+    let page = s.page(s.space, "Old");
+    s.ready();
+    let (space, now) = (s.space, s.now());
+    let title = |s: &mut Site| {
+        let tree = s.store().tree(space).unwrap();
+        let node = tree.rows.into_iter().find(|it| it.id == page);
+        node.unwrap().title
+    };
+    let edit = s.store().rename(page, "New", now).unwrap().unwrap();
+    assert_eq!(title(&mut s), "New");
+    s.store().drop_edit(edit).unwrap().unwrap();
+    assert_eq!(title(&mut s), "Old");
+
+    // The same when its text isn't copied yet, and the old title takes the new one back.
+    let id = page + 5000;
+    let content = s.store().content(page).unwrap().unwrap();
+    s.store().put_content(&[Content { id, ..content }]).unwrap();
+    let title = |s: &mut Site| s.store().shown_title(id).unwrap().unwrap();
+    s.store().rename(id, "New", now).unwrap().unwrap();
+    assert_eq!(title(&mut s), "New");
+    s.store().rename(id, "Old", now).unwrap();
+    assert_eq!(title(&mut s), "Old");
+}
+
+/// Confluence only takes words in front for anything but one page, and those end with a space.
+#[test]
+fn copy_of_an_empty_folder() {
+    let mut s = paid();
+    let folder = s.it.wiki.folder(s.space, "Folder");
+    s.ready();
+    let with = CopyWith {
+        title: "Copy of ".into(),
+        ..CopyWith::default()
+    };
+    s.copy(folder, &s.below(s.home(s.space)), &with, &OPEN);
+    s.finish();
+    let there = s.tree(s.space);
+    assert!(there.contains(&".Copy of Folder".into()), "{there:?}");
+}
+
+#[test]
+fn first_title_that_is_taken() {
+    let mut s = paid();
+    let a = s.page(s.space, "A");
+    s.ready();
+    let space = s.space;
+    let all = ["B", " a "].map(|it| (crate::wiki::Kind::Page, it.to_string()));
+    let first = |s: &mut Site, except| s.store().first_taken(space, &all, except).unwrap();
+    assert_eq!(first(&mut s, 0), Some((1, a)));
+    assert_eq!(first(&mut s, a), None);
+}

@@ -309,13 +309,14 @@ impl Shell {
         let said = with_undo(button, said, undo, cx).id1::<WithUndo>(key);
         self.notify(said.autohide(false), cx);
         let window = self.window;
-        cx.spawn(async move |_, cx| {
+        let goes = cx.spawn(async move |_, cx| {
             cx.background_executor().timer(time).await;
             let _ = window.update(cx, |_, window, cx| {
                 window.remove_notification1::<WithUndo>(key, cx);
             });
-        })
-        .detach();
+        });
+        // The timer of the one before it would take this one away too early.
+        self.wiki.undos.insert(key, goes);
     }
 
     /// Changes something that can be taken back, so without a question. `then` runs when it is

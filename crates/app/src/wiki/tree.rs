@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use jirst_core::{
+    edits::is_new,
     search::fold,
     wiki::{
         self, Life, Node,
@@ -52,7 +53,8 @@ pub enum Key {
     Overview,
     Blog,
     Content(u64),
-    /// "Other content", which is below something that this person can't see.
+    /// "Other content", which Confluence doesn't show in the tree, or which is below something that
+    /// this person can't see.
     Other,
     Archived,
 }
@@ -70,11 +72,45 @@ pub struct Row {
     pub is_on_the_way: bool,
 }
 
+/// Where something in the hand goes, and how the tree shows that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spot {
+    /// `None` is next to the overview, where Confluence doesn't show it.
+    pub parent: Option<u64>,
+    /// At the end without one.
+    pub before: Option<u64>,
+    pub shows: Shows,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shows {
+    Into(Key),
+    /// A line above this row.
+    Above(Key),
+    /// A line below this row, on this level.
+    Below(Key, usize),
+}
+
+/// One place with the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Up,
+    Down,
+    /// Into what is above it on the same level.
+    In,
+    /// Behind what it is in.
+    Out,
+}
+
+/// How much of a row is for the line above it, and for the one below it.
+const EDGE: f32 = 0.25;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
     /// The page that is the overview. It has a row of its own, and what is below it starts at the top.
     Home,
     Tree,
+    /// Next to the overview, or below something that this person can't see.
     Other,
     Archived,
 }
@@ -115,6 +151,7 @@ pub struct Tree {
     /// In the order of the tree, each part after the one before it.
     nodes: Vec<(Part, Node)>,
     at: HashMap<u64, usize>,
+    home: Option<u64>,
     visits: Vec<u64>,
     /// The places in `nodes` in an order that isn't that of the tree.
     sorted: Option<(Order, Vec<usize>)>,
@@ -125,7 +162,7 @@ impl Tree {
     pub fn new(tree: wiki::Tree, home: Option<u64>, visits: Vec<u64>) -> Tree {
         let mut nodes = Vec::with_capacity(tree.rows.len() + tree.other.len());
         let mut other = Vec::new();
-        let mut in_home = false;
+        let (mut in_home, mut is_beside) = (false, false);
         for mut node in tree.rows {
             if node.level == 0 {
                 in_home = Some(node.id) == home;
@@ -133,6 +170,12 @@ impl Tree {
                     nodes.insert(0, (Part::Home, node));
                     continue;
                 }
+                // Confluence hides what is next to the overview. A draft without a place goes below it.
+                is_beside = home.is_some() && node.parent.is_none() && !is_draft(&node);
+            }
+            if is_beside && !in_home {
+                other.push((Part::Other, node));
+                continue;
             }
             node.level -= usize::from(in_home);
             nodes.push((Part::Tree, node));
@@ -154,6 +197,7 @@ impl Tree {
         Tree {
             at: at.collect(),
             nodes,
+            home,
             visits,
             sorted: None,
         }
@@ -167,6 +211,181 @@ impl Tree {
     pub fn is_home(&self, id: u64) -> bool {
         let at = self.at.get(&id);
         at.is_some_and(|at| self.nodes[*at].0 == Part::Home)
+    }
+
+    /// Something in the tree, with its place in the list.
+    fn placed(&self, id: u64) -> Option<(usize, Part, &Node)> {
+        let at = *self.at.get(&id)?;
+        let (part, node) = &self.nodes[at];
+        matches!(part, Part::Tree | Part::Other).then_some((at, *part, node))
+    }
+
+    /// What it is in, as Confluence has it.
+    fn parent_of(&self, id: u64) -> Option<u64> {
+        let (_, part, node) = self.placed(id)?;
+        node.parent.or(self.home.filter(|_| part == Part::Tree))
+    }
+
+    /// The row that it is in.
+    fn above(&self, id: u64) -> Option<u64> {
+        let (at, part, node) = self.placed(id)?;
+        let mut before = self.nodes[..at].iter().rev().take_while(|it| it.0 == part);
+        let above = before.find(|it| it.1.level < node.level)?;
+        Some(above.1.id)
+    }
+
+    /// Whether what is directly there has no order, or isn't in one place.
+    fn is_loose(&self, id: u64) -> bool {
+        let it = self.placed(id);
+        it.is_some_and(|(_, part, node)| part == Part::Other && node.level == 0)
+    }
+
+    /// The next one in the same thing that Confluence has too, without `held`.
+    fn next(&self, id: u64, held: &[u64]) -> Option<u64> {
+        let (at, part, node) = self.placed(id)?;
+        let after = self.nodes[at + 1..].iter();
+        beside(after, (part, node.level), held)
+    }
+
+    fn previous(&self, id: u64, held: &[u64]) -> Option<u64> {
+        let (at, part, node) = self.placed(id)?;
+        let before = self.nodes[..at].iter().rev();
+        beside(before, (part, node.level), held)
+    }
+
+    fn first_in(&self, id: u64, held: &[u64]) -> Option<u64> {
+        let (at, part, node) = self.placed(id)?;
+        beside(self.nodes[at + 1..].iter(), (part, node.level + 1), held)
+    }
+
+    fn is_in(&self, id: u64, held: &[u64]) -> bool {
+        let mut up = Some(id);
+        while let Some(id) = up {
+            if held.contains(&id) {
+                return true;
+            }
+            up = self.above(id);
+        }
+        false
+    }
+
+    /// These in the order of the tree, without what is in one of the others.
+    pub fn tops(&self, ids: &[u64]) -> Vec<u64> {
+        let mut all: Vec<u64> = ids
+            .iter()
+            .copied()
+            .filter(|it| self.at.contains_key(it))
+            .collect();
+        all.sort_by_key(|it| self.at[it]);
+        let is_top = |id: &u64| !self.above(*id).is_some_and(|it| self.is_in(it, ids));
+        all.into_iter().filter(is_top).collect()
+    }
+
+    /// Where `held` goes from a height in this row, 0 at its top and 1 at its bottom. Below the last
+    /// one of a branch, `level` says out of how much of it. `None` where it can't go, or is already.
+    pub fn spot(&self, row: &Row, height: f32, level: usize, held: &[u64]) -> Option<Spot> {
+        let into = |parent, key| Spot {
+            parent,
+            before: None,
+            shows: Shows::Into(key),
+        };
+        let spot = match row.key {
+            Key::Overview => into(self.home, row.key),
+            Key::Other => into(None, row.key),
+            Key::Blog | Key::Archived => return None,
+            Key::Content(id) => {
+                let (_, _, node) = self.placed(id)?;
+                if self.is_in(id, held) {
+                    return None;
+                }
+                let is_edge = !(EDGE..=1. - EDGE).contains(&height);
+                let has_draft = held.iter().any(|it| self.is_draft(*it));
+                match is_edge && !has_draft {
+                    false => into(Some(id), row.key),
+                    true if self.is_loose(id) && node.parent.is_none() => into(None, Key::Other),
+                    true if self.is_loose(id) => into(Some(id), row.key),
+                    true if height > EDGE => self.below(id, row, level, held),
+                    true if self.is_draft(id) => return None,
+                    true => Spot {
+                        parent: self.parent_of(id),
+                        before: Some(id),
+                        shows: Shows::Above(row.key),
+                    },
+                }
+            }
+        };
+        let is_there = |id: u64| {
+            let is_same = self.parent_of(id) == spot.parent;
+            is_same && (self.is_loose(id) || self.next(id, &[]) == spot.before)
+        };
+        let stays = matches!(held, [id] if is_there(*id));
+        (!stays).then_some(spot)
+    }
+
+    fn below(&self, id: u64, row: &Row, level: usize, held: &[u64]) -> Spot {
+        if row.is_open == Some(true) {
+            return Spot {
+                parent: Some(id),
+                before: self.first_in(id, held),
+                shows: Shows::Below(row.key, row.level + 1),
+            };
+        }
+        let (mut behind, mut at) = (id, row.level);
+        while at > level
+            && self.next(behind, &[]).is_none()
+            && let Some(above) = self.above(behind).filter(|it| !self.is_loose(*it))
+        {
+            (behind, at) = (above, at - 1);
+        }
+        Spot {
+            parent: self.parent_of(behind),
+            before: self.next(behind, held),
+            shows: Shows::Below(row.key, at),
+        }
+    }
+
+    /// Where these go with a key: the parent, and what it goes in front of. Or why not.
+    pub fn step(
+        &self,
+        held: &[u64],
+        step: Step,
+    ) -> Result<(Option<u64>, Option<u64>), &'static str> {
+        let (Some(first), Some(last)) = (held.first(), held.last()) else {
+            return Err("This isn't in the tree");
+        };
+        let is_loose = self.is_loose(*first);
+        if step != Step::In && is_loose {
+            return Err("Other content has no order. Use Move… to give it a place");
+        }
+        if matches!(step, Step::Up | Step::Down) && held.iter().any(|it| self.is_draft(*it)) {
+            return Err("A draft gets its place in the order when it is published");
+        }
+        match step {
+            Step::Up => {
+                let before = self.previous(*first, held).ok_or("This is the first one")?;
+                Ok((self.parent_of(*first), Some(before)))
+            }
+            Step::Down => {
+                let after = self.next(*last, held).ok_or("This is the last one")?;
+                Ok((self.parent_of(*last), self.next(after, held)))
+            }
+            Step::In => {
+                let into = self.previous(*first, held);
+                let into = into.ok_or("There is nothing above it on this level to go into")?;
+                Ok((Some(into), None))
+            }
+            Step::Out => match self.above(*first) {
+                Some(above) if !self.is_loose(above) => {
+                    Ok((self.parent_of(above), self.next(above, held)))
+                }
+                _ => Err("This is at the top already"),
+            },
+        }
+    }
+
+    /// Something that nobody published has no place among the others yet.
+    fn is_draft(&self, id: u64) -> bool {
+        self.node(id).is_some_and(is_draft)
     }
 
     pub fn visits(&self) -> &[u64] {
@@ -337,6 +556,21 @@ impl Tree {
     }
 }
 
+fn is_draft(node: &Node) -> bool {
+    is_new(node.id) && node.status == Life::Draft
+}
+
+/// The first on this level, before the branch ends.
+fn beside<'a>(
+    nodes: impl Iterator<Item = &'a (Part, Node)>,
+    (part, level): (Part, usize),
+    held: &[u64],
+) -> Option<u64> {
+    let mut branch = nodes.take_while(|(of, it)| *of == part && it.level >= level);
+    let found = branch.find(|(_, it)| it.level == level && !held.contains(&it.id) && !is_draft(it));
+    found.map(|it| it.1.id)
+}
+
 fn rank(part: Part) -> usize {
     part as usize
 }
@@ -476,21 +710,22 @@ mod tests {
             Key::Blog,
             Key::Content(2),
             Key::Content(5),
-            Key::Content(6),
             Key::Other,
+            // Next to the overview, where Confluence doesn't show it.
+            Key::Content(6),
             Key::Content(8),
             Key::Archived,
         ];
         assert_eq!(keys(&rows), closed);
         assert_eq!((rows[2].is_open, rows[3].is_open), (Some(false), None));
-        assert_eq!((rows[2].place, rows[7].place), ((3, 7), (7, 7)));
-        assert_eq!((rows[6].level, rows[6].place), (1, (1, 1)));
+        assert_eq!((rows[2].place, rows[7].place), ((3, 6), (6, 6)));
+        assert_eq!((rows[6].level, rows[6].place), (1, (2, 2)));
 
         look.open.extend([2, 6]);
         look.hides_other = true;
         look.shows_archived = true;
         let rows = tree.rows(&look, None);
-        assert_eq!(ids(&rows), [2, 3, 4, 5, 6, 7, 10]);
+        assert_eq!(ids(&rows), [2, 3, 4, 5, 10]);
         assert_eq!((rows[4].level, rows[4].place), (1, (2, 2)));
     }
 

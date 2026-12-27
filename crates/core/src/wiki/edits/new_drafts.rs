@@ -5,7 +5,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -414,10 +414,17 @@ impl Store {
         title: &str,
         except: u64,
     ) -> Result<Option<u64>, StoreError> {
-        let title = title.trim().to_lowercase();
-        if title.is_empty() {
-            return Ok(None);
-        }
+        let all = [(kind, title.to_string())];
+        Ok(self.first_taken(space, &all, except)?.map(|it| it.1))
+    }
+
+    /// The first of these that is taken, and by what. Reads the titles once for all of them.
+    pub fn first_taken(
+        &self,
+        space: u64,
+        titles: &[(Kind, String)],
+        except: u64,
+    ) -> Result<Option<(usize, u64)>, StoreError> {
         let except = real_id(&self.db, except)?;
         let sql = format!(
             "SELECT id, title FROM content AS it WHERE space = ?1 AND kind = ?2 AND id <> ?3
@@ -426,13 +433,22 @@ impl Store {
              ORDER BY id"
         );
         let mut query = self.db.prepare_cached(&sql)?;
-        let mut rows = query.query(params![space as i64, kind.name(), except as i64])?;
-        while let Some(row) = rows.next()? {
-            if row.get::<_, String>(1)?.trim().to_lowercase() == title {
-                return Ok(Some(row.get::<_, i64>(0)? as u64));
+        let mut there: HashMap<(&str, String), u64> = HashMap::new();
+        let kinds: HashSet<&str> = titles.iter().map(|it| it.0.name()).collect();
+        for kind in kinds {
+            let mut rows = query.query(params![space as i64, kind, except as i64])?;
+            while let Some(row) = rows.next()? {
+                let title = row.get::<_, String>(1)?.trim().to_lowercase();
+                there
+                    .entry((kind, title))
+                    .or_insert(row.get::<_, i64>(0)? as u64);
             }
         }
-        Ok(None)
+        Ok(titles.iter().enumerate().find_map(|(at, (kind, title))| {
+            let title = title.trim().to_lowercase();
+            let taken = there.get(&(kind.name(), title.clone()));
+            taken.filter(|_| !title.is_empty()).map(|id| (at, *id))
+        }))
     }
 }
 

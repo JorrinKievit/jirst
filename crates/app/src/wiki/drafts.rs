@@ -168,7 +168,7 @@ impl Shell {
         });
     }
 
-    fn close_content(
+    pub(super) fn close_content(
         &mut self,
         id: u64,
         space: Option<u64>,

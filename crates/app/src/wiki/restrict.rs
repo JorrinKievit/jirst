@@ -143,9 +143,9 @@ pub fn open_for(shell: &mut Shell, target: Target, window: &mut Window, cx: &mut
         view
     });
     let shown = view.clone();
-    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
+    let dialog = window.open_dialog(cx, move |dialog, window, cx| {
         let can_close = !shown.read(cx).is_saving;
-        pick::look_of_dialog(dialog, title.clone(), 520., cx)
+        pick::look_of_dialog(dialog, &title, 520., window, cx)
             .keyboard(can_close)
             .overlay_closable(can_close)
             .close_button(can_close)

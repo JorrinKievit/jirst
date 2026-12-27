@@ -9,19 +9,19 @@ use serde_json::Value;
 
 use super::{
     Store,
-    edits::wake_below,
+    edits::{edits_of_steps, wake_below},
     from_json, from_time,
     layout::Feature,
     new::real_id,
     pack, time, to_json,
-    tree_edits::{is_in_tree, with_edits},
+    tree_edits::{is_going, is_in_tree, with_edits},
     unpack,
 };
 use crate::{
     store::StoreError,
     wiki::{
         Content, Extras, Kind, Life, Limits, Text, Version,
-        edits::{lay, lay_these, name_draft},
+        edits::{PUBLISH, RENAME, lay, lay_these, name_draft},
         words,
     },
 };
@@ -265,6 +265,16 @@ impl Store {
         let mut nodes = with_edits(&self.db, space, nodes)?;
         for it in &mut nodes {
             name_draft(&self.db, (it.id, it.status), &mut it.title)?;
+        }
+        // As the page itself shows it.
+        let titled = edits_of_steps(&self.db, &[PUBLISH, RENAME])?;
+        for edit in titled.iter().filter(|it| is_going(it)) {
+            if let Some(node) = nodes.iter_mut().find(|it| it.id == edit.content) {
+                // A text that can't be read doesn't take the others along.
+                if let Ok(Some(title)) = self.shown_title(node.id) {
+                    node.title = title;
+                }
+            }
         }
         let is_archived = |it: &Node| it.status == Life::Archived;
         let (mut archived, mut nodes): (Vec<_>, Vec<_>) = nodes.into_iter().partition(is_archived);

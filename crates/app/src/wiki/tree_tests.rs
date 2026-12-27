@@ -94,27 +94,27 @@ pub(super) fn tree(app: &mut TestApp) -> Entity<TreeView> {
     with(app, |shell, _, _| shell.wiki.tree.clone().unwrap())
 }
 
-fn read<R>(app: &mut TestApp, act: impl FnOnce(&TreeView) -> R) -> R {
+pub(super) fn read<R>(app: &mut TestApp, act: impl FnOnce(&TreeView) -> R) -> R {
     let tree = tree(app);
     app.cx.read(|cx| act(tree.read(cx)))
 }
 
-fn keys(app: &mut TestApp) -> Vec<Key> {
+pub(super) fn keys(app: &mut TestApp) -> Vec<Key> {
     read(app, |tree| tree.rows().iter().map(|it| it.key).collect())
 }
 
-fn cursor(app: &mut TestApp) -> Option<Key> {
+pub(super) fn cursor(app: &mut TestApp) -> Option<Key> {
     read(app, TreeView::cursor)
 }
 
-fn choose(app: &mut TestApp, order: Order) {
+pub(super) fn choose(app: &mut TestApp, order: Order) {
     let tree = tree(app);
     app.window(|_, cx| tree.update(cx, |tree, cx| tree.set_order(order, cx)));
     app.settle();
 }
 
 /// The label of a row, for a screen reader.
-fn label(app: &mut TestApp, id: u64) -> String {
+pub(super) fn label(app: &mut TestApp, id: u64) -> String {
     app.window(|window, _| {
         let row = window.find(format!("tree-row-{id}"));
         row.label().unwrap().to_string()
@@ -126,7 +126,7 @@ fn top(app: &mut TestApp, id: u64) -> Pixels {
 }
 
 /// Home with Quotes (with Rounding, with five levels below that) and 60 more pages.
-fn small() -> Vec<Content> {
+pub(super) fn small() -> Vec<Content> {
     let mut all = vec![
         content(HOME, 0, "Home"),
         content(1, HOME, "Quotes"),

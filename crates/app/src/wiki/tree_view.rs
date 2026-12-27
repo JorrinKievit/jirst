@@ -1,12 +1,18 @@
 //! The open space in the sidebar, with its content tree.
 
-use std::{collections::HashMap, ops::Range, rc::Rc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+    rc::Rc,
+    time::Duration,
+};
 
 use chrono::Utc;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, Context, Entity, FocusHandle, Focusable, FontWeight,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, Role,
-    ScrollStrategy, SharedString, Size, Subscription, Task, WeakEntity, Window, anchored,
+    AnyElement, AnyWindowHandle, App, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
+    FontWeight, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    Render, Role, ScrollStrategy, SharedString, Size, Subscription, Task, WeakEntity, Window,
+    anchored,
     assets::IconName,
     base::{POPUP_PRIORITY, TestSupportExt},
     component::{
@@ -45,22 +51,26 @@ use super::{
     screens::WikiScreen,
     space,
     space_shortcuts::{Shortcut, Shortcuts},
-    tree::{Filter, Key, Look, Order, Row, Tree, about, letters, lock, title},
+    tree::{Filter, Key, Look, Order, Row, Shows, Step, Tree, about, letters, lock, title},
+    tree_drag::{
+        self, DeleteRow, Drag, Held, MoveRowDown, MoveRowIn, MoveRowOut, MoveRowUp, RenameRow,
+        Renaming,
+    },
 };
 use crate::{
     message::Notification,
     palette::Command,
     screens::Screen,
     shell::{LocalCopy, Shell, thousands},
-    shortcuts::{CONTENT_TREE, LIST},
-    theme::{ActiveRoles, ring, seen, unseen},
+    shortcuts::{CONTENT_TREE, LIST, SELECTED},
+    theme::{ActiveRoles, left_behind, ring, seen, unseen},
     ui::{self, Hint, LONG_NAME, search_icon},
     wiki::side::Side,
 };
 
-const ROW: Pixels = px(28.);
+pub(super) const ROW: Pixels = px(28.);
 /// How much further to the right a row is than what it is in.
-const STEP: Pixels = px(12.);
+pub(super) const STEP: Pixels = px(12.);
 /// From here on rows don't go further to the right, or there is no room left for the title.
 const DEEPEST: usize = 8;
 /// What a row needs next to its indent: the arrow, the icon, some of the title and "…".
@@ -237,12 +247,12 @@ pub struct TreeView {
     /// Has the settings.
     local: LocalCopy,
     space: Option<Space>,
-    tree: Tree,
+    pub(super) tree: Tree,
     pub(super) look: Look,
     /// Whether that is what someone chose, as far as Jirst can read it.
     knows_look: bool,
     pub(super) shortcuts: Shortcuts,
-    rows: Vec<Row>,
+    pub(super) rows: Vec<Row>,
     sizes: Rc<Vec<Size<Pixels>>>,
     /// Whether everything is there after the first sign-in.
     is_copied: bool,
@@ -255,15 +265,15 @@ pub struct TreeView {
     /// The same for a whole space.
     waits_for_space: Option<u64>,
     /// Someone made this, so its row comes into view when it is there.
-    shows_soon: Option<u64>,
+    pub(super) shows_soon: Option<u64>,
     /// What Confluence made, with the id from before that. For as long as the rows have the old one.
     made: Vec<(u64, u64)>,
     search: Entity<InputState>,
-    filter: Option<Filter>,
+    pub(super) filter: Option<Filter>,
     /// What is wrong with the words in the search.
     wrong: Option<SharedString>,
     /// The row that the keyboard is on.
-    cursor: Option<Key>,
+    pub(super) cursor: Option<Key>,
     /// The row that the pointer is on.
     pointed: Option<Key>,
     /// The letters that someone typed to go to a title.
@@ -277,7 +287,7 @@ pub struct TreeView {
     reading: Option<Task<()>>,
     /// Something changed again while reading.
     reads_again: bool,
-    scroll: VirtualListScrollHandle,
+    pub(super) scroll: VirtualListScrollHandle,
     /// Of the rows.
     focus: FocusHandle,
     /// Stars by space, as someone wants them and the copy doesn't have them yet.
@@ -288,6 +298,16 @@ pub struct TreeView {
     whole: FocusHandle,
     /// The rows had the keyboard when someone went to another window.
     left_window: bool,
+    /// The rows that someone selected to do something with together.
+    pub(super) marked: BTreeSet<u64>,
+    /// Where that started.
+    pub(super) anchor: Option<Key>,
+    pub(super) drag: Option<Drag>,
+    pub(super) renaming: Option<Renaming>,
+    /// What takes Confluence a while.
+    busy: Vec<SharedString>,
+    /// The key went down and not up yet.
+    pub(super) holds_delete: bool,
     _heard: [Subscription; 3],
 }
 
@@ -319,6 +339,8 @@ impl TreeView {
                 this.left_window = !window.is_window_active();
             });
             let focused = cx.on_focus(&focus, window, |this: &mut Self, window, cx| {
+                // The key can have gone up in a question.
+                this.holds_delete = false;
                 if std::mem::take(&mut this.left_window) {
                     return;
                 }
@@ -368,6 +390,12 @@ impl TreeView {
                 left_window: false,
                 stars: HashMap::new(),
                 is_saving_star: false,
+                marked: BTreeSet::new(),
+                anchor: None,
+                drag: None,
+                renaming: None,
+                busy: Vec::new(),
+                holds_delete: false,
                 _heard: [typing, left, focused],
             }
         })
@@ -407,7 +435,11 @@ impl TreeView {
                 self.look.open.insert(id);
                 self.save_look();
             }
-            for key in [&mut self.cursor, &mut self.pointed].into_iter().flatten() {
+            if self.marked.remove(&was) {
+                self.marked.insert(id);
+            }
+            let keys = [&mut self.cursor, &mut self.pointed, &mut self.anchor];
+            for key in keys.into_iter().flatten() {
                 if *key == Key::Content(was) {
                     *key = Key::Content(id);
                 }
@@ -612,7 +644,7 @@ impl TreeView {
         });
     }
 
-    fn stop_searching(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn stop_searching(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.search.read(cx).value().is_empty() {
             self.search
                 .update(cx, |it, cx| it.set_value("", window, cx));
@@ -675,6 +707,8 @@ impl TreeView {
                     (self.filter, self.wrong) = (None, None);
                     self.stop_searching_soon(cx);
                     (self.cursor, self.pointed) = (None, None);
+                    (self.drag, self.renaming) = (None, None);
+                    self.unmark(cx);
                     self.rows.clear();
                     self.scroll.set_offset(point(px(0.), px(0.)));
                     let shell = self.shell.clone();
@@ -718,6 +752,7 @@ impl TreeView {
         self.space = Some(read.space);
         self.take_made();
         self.arrange(cx);
+        self.look_what_is_busy();
         if let Some(id) = self.waits_for.filter(|id| self.tree.node(*id).is_some()) {
             self.waits_for = None;
             self.reveal(id, cx);
@@ -725,8 +760,13 @@ impl TreeView {
         self.show_new(cx);
     }
 
+    /// What is being read is older than what comes.
+    pub(super) fn forget_reading(&mut self) {
+        (self.reading, self.reads_again) = (None, false);
+    }
+
     /// Reads the open space again, on another thread.
-    fn read_again(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn read_again(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.space() else {
             return self.follow(self.shown, cx);
         };
@@ -766,6 +806,13 @@ impl TreeView {
         }));
     }
 
+    fn look_what_is_busy(&mut self) {
+        // Without an answer nothing changes on the screen.
+        if let Ok(Some(all)) = self.copy.read(Store::long_tasks) {
+            self.busy = all.iter().map(tree_drag::progress).collect();
+        }
+    }
+
     /// News from sync.
     pub(super) fn hear(&mut self, event: &WikiEvent, cx: &mut Context<Self>) {
         if let WikiEvent::Made { was, id } = event {
@@ -781,6 +828,10 @@ impl TreeView {
                     *waits = *id;
                 }
             }
+        }
+        if *event == WikiEvent::Edits {
+            self.look_what_is_busy();
+            cx.notify();
         }
         // They can be about any space.
         if matches!(
@@ -812,7 +863,8 @@ impl TreeView {
                 // Such as a star that Confluence refused.
                 self.space().is_some_and(|id| all.contains(&id))
             }
-            WikiEvent::Spaces => true,
+            // One that Confluence refused is back where it was.
+            WikiEvent::Edits | WikiEvent::Spaces => true,
             // The first copy can end without a change in this space.
             WikiEvent::Progress { .. } => self.space.is_some() && !self.is_copied,
             _ => false,
@@ -842,13 +894,19 @@ impl TreeView {
     fn arrange_around(&mut self, hold: Option<Key>, cx: &mut Context<Self>) {
         let rows = self.tree.rows(&self.look, self.filter.as_ref());
         let old = std::mem::replace(&mut self.rows, rows);
+        self.keep_marks_in_view();
         let first = self.first_in_view();
         let at_pointer = self.pointed.and_then(|key| place(&old, key));
         let at_cursor = self.cursor.and_then(|key| place(&old, key));
         let in_view = first..first + self.rows_in_view();
         let at_cursor = at_cursor.filter(|at| in_view.contains(at));
         // When that one went, the next that is still there.
-        let held = hold.and_then(|key| place(&old, key));
+        let over = self.drag.as_ref().and_then(|it| it.over);
+        let over = over.map(|it| match it.shows {
+            Shows::Into(key) | Shows::Above(key) | Shows::Below(key, _) => key,
+        });
+        // Below something in the hand nothing moves away from the pointer.
+        let held = hold.or(over).and_then(|key| place(&old, key));
         let from = held
             .or(at_pointer)
             .or(at_cursor)
@@ -1003,7 +1061,7 @@ impl TreeView {
 
     // The keyboard.
 
-    fn set_open(&mut self, key: Key, is_open: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_open(&mut self, key: Key, is_open: bool, cx: &mut Context<Self>) {
         // While searching, everything that was found is open.
         if self.filter.is_some() {
             return;
@@ -1018,7 +1076,7 @@ impl TreeView {
         self.change(act, Some(key), cx);
     }
 
-    fn go_to(&mut self, at: usize, cx: &mut Context<Self>) {
+    pub(super) fn go_to(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get(at) else { return };
         self.cursor = Some(row.key);
         self.hide_card();
@@ -1027,7 +1085,7 @@ impl TreeView {
     }
 
     /// The place of the row that the keyboard is on. Without one it is what is on the screen.
-    fn at_cursor(&self) -> usize {
+    pub(super) fn at_cursor(&self) -> usize {
         let key = self.cursor.or_else(|| self.shown_row());
         key.and_then(|key| place(&self.rows, key)).unwrap_or(0)
     }
@@ -1035,6 +1093,14 @@ impl TreeView {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, held) = (&*event.keystroke.key, event.keystroke.modifiers);
         let is_plain = !(held.control || held.alt || held.platform);
+        // The field for another title has them.
+        if self.renaming.is_some() && !self.focus.is_focused(window) {
+            return;
+        }
+        if key == "space" && held.control && !held.alt && !self.rows.is_empty() {
+            self.mark(self.rows[self.at_cursor()].key, cx);
+            return cx.stop_propagation();
+        }
         if self.rows.is_empty() || !(is_plain || key == "enter") {
             return;
         }
@@ -1046,8 +1112,11 @@ impl TreeView {
         match key {
             "f10" if held.shift => return self.open_menu_with_key(row.key, window, cx),
             "menu" => self.open_menu_with_key(row.key, window, cx),
+            "up" if held.shift => self.mark_to(self.rows[at.saturating_sub(1)].key, cx),
+            "down" if held.shift => self.mark_to(self.rows[(at + 1).min(last)].key, cx),
             "up" => self.go_to(at.saturating_sub(1), cx),
             "down" => self.go_to((at + 1).min(last), cx),
+            "escape" if !self.marked.is_empty() => self.unmark(cx),
             "pageup" => self.go_to(at.saturating_sub(page), cx),
             "pagedown" => self.go_to((at + page).min(last), cx),
             "home" => self.go_to(0, cx),
@@ -1124,7 +1193,7 @@ impl TreeView {
     // What someone does with a row.
 
     /// The content that a row is about. The overview is content too, when this person can see it.
-    fn content_of(&self, key: Key) -> Option<u64> {
+    pub(super) fn content_of(&self, key: Key) -> Option<u64> {
         let id = match key {
             Key::Content(id) => id,
             Key::Overview => self.space.as_ref()?.home?,
@@ -1259,6 +1328,21 @@ impl TreeView {
         self.hide_card();
         // The menu gives the keyboard back to what had it.
         self.focus.focus(window, cx);
+        let ids = self.about(id);
+        if ids.len() > 1 {
+            let label = format!("Actions for {} items", ids.len());
+            let this = &*self;
+            let menu = PopupMenu::build(window, cx, |menu, _, _| {
+                let menu = menu.accessibility_label(label).min_w(px(180.));
+                this.menu_of(ids, menu)
+            });
+            self.in_shell(window, cx, move |shell, window, cx| {
+                shell.open_menu_at(at, menu, window, cx);
+            });
+            return cx.notify();
+        }
+        // It is about this row only.
+        self.unmark(cx);
         let Some(node) = self.tree.node(id) else {
             return;
         };
@@ -1305,6 +1389,9 @@ impl TreeView {
                 self.close_card_soon(cx);
                 cx.notify();
             }
+            return;
+        }
+        if self.drag.is_some() || self.renaming.is_some() {
             return;
         }
         self.pointed = Some(key);
@@ -1484,6 +1571,12 @@ impl TreeView {
             Some(false) => ", closed",
             None => "",
         };
+        let is_marked = node.is_some_and(|it| self.marked.contains(&it.id));
+        if is_marked {
+            label += ", selected";
+        }
+        let (is_held, is_goal) = (self.is_held(key), self.drops_into(key));
+        let field = self.name_field(key, cx);
         // The card has the whole title. Deep down even a short one can be cut off.
         let has_tooltip = !self.has_cards && node.is_some();
         // A press on a part such as "Archived" does nothing then.
@@ -1497,7 +1590,7 @@ impl TreeView {
             .pr_1()
             .rounded(cx.theme().radius)
             .text_sm()
-            .map(|line| match is_open {
+            .map(|line| match is_open || is_marked || is_goal {
                 true => line.bg(roles.selected).text_color(roles.accent_text),
                 false => line,
             })
@@ -1507,17 +1600,21 @@ impl TreeView {
                 () if is_hit => line.font_weight(FontWeight::MEDIUM),
                 () => line,
             })
-            .when(!is_open && !is_still, |line| {
+            .when(!is_open && !is_still && !is_marked, |line| {
                 line.hover(|line| line.bg(roles.hover))
             })
             .when(has_ring, |line| {
                 line.shadow(vec![ring(roles.accent_text, 2.)])
                     .when(!is_open, |line| line.bg(roles.chrome))
             })
+            .when(is_goal, |line| {
+                line.shadow(vec![ring(roles.accent_text, 2.)])
+            })
             .child(h_flex().w_5().flex_shrink_0().children(fold))
             .child(h_flex().w_5().flex_shrink_0().justify_center().child(icon))
-            .child(
-                div()
+            .child(match field {
+                Some(field) => field,
+                None => div()
                     .id("title")
                     .flex_1()
                     .min_w_0()
@@ -1528,17 +1625,26 @@ impl TreeView {
                         title.tooltip(move |window, cx| {
                             Tooltip::new(whole.clone()).build(window, cx)
                         })
-                    }),
-            )
+                    })
+                    .into_any_element(),
+            })
             .children(draft)
             .children(locked)
             .children(create)
             .children(more);
+        let this = cx.weak_entity();
+        // What is selected has more than a colour, also when it is open.
+        let bar = is_marked.then(|| {
+            let bar = div().absolute().left(px(4.)).top(px(5.)).bottom(px(5.));
+            bar.w(px(2.)).rounded_full().bg(roles.accent_text)
+        });
         div()
             .id(id_of("tree-row", key))
+            .relative()
+            .when(is_held, left_behind)
             .role(Role::TreeItem)
             .aria_label(label)
-            .aria_selected(is_open)
+            .aria_selected(is_open || is_marked)
             .when(has_ring, |line| line.aria_active_descendant())
             .test_support()
             .group("content-row")
@@ -1553,6 +1659,14 @@ impl TreeView {
             .on_click(
                 cx.listener(move |this, click: &gpui_kit::ClickEvent, window, cx| {
                     this.focus.focus(window, cx);
+                    let keys = click.modifiers();
+                    if keys.shift {
+                        return match keys.secondary(cx) {
+                            true => this.mark(key, cx),
+                            false => this.mark_to(key, cx),
+                        };
+                    }
+                    this.unmark(cx);
                     // The second click of a double-click belongs to the first.
                     if click.click_count() == 1 {
                         this.open_row(key, How::of(click.modifiers(), cx), window, cx);
@@ -1565,7 +1679,16 @@ impl TreeView {
                     this.open_menu(key, press.position, window, cx);
                 }),
             )
+            .when(node.is_some() && self.renaming.is_none(), |row| {
+                row.on_drag(Held(key), move |held, at, _, cx| {
+                    let key = held.0;
+                    let name = this.update(cx, |this, cx| this.pick_up(key, cx));
+                    TreeView::carry(at, name.unwrap_or_default(), cx)
+                })
+            })
             .child(line)
+            .children(bar)
+            .children(self.drop_line(key, cx))
             .into_any_element()
     }
 
@@ -1744,7 +1867,7 @@ impl TreeView {
 }
 
 /// How far a row is to the right. A narrow list keeps room for the title.
-fn indent(level: usize, width: Pixels) -> Pixels {
+pub(super) fn indent(level: usize, width: Pixels) -> Pixels {
     let most = STEP * DEEPEST as f32;
     let room = match width > px(0.) {
         true => (width - BESIDE).max(STEP * 2.),
@@ -1754,7 +1877,7 @@ fn indent(level: usize, width: Pixels) -> Pixels {
     (STEP * level as f32).min(room).min(most)
 }
 
-fn place(rows: &[Row], key: Key) -> Option<usize> {
+pub(super) fn place(rows: &[Row], key: Key) -> Option<usize> {
     rows.iter().position(|it| it.key == key)
 }
 
@@ -1775,6 +1898,7 @@ impl Render for TreeView {
             // Or the next thing that someone drags dims it again.
             self.shortcuts.moving = None;
         }
+        self.aim(window, cx);
         let roles = cx.roles();
         let said = |text: SharedString| {
             div()
@@ -1832,10 +1956,30 @@ impl Render for TreeView {
             .id("content-tree")
             .role(Role::Tree)
             .aria_label(format!("Content of {}", space.name))
-            .key_context(&*format!("{LIST} {CONTENT_TREE}"))
+            .key_context(&*match self.marked.is_empty() {
+                true => format!("{LIST} {CONTENT_TREE}"),
+                false => format!("{LIST} {CONTENT_TREE} {SELECTED}"),
+            })
             .test_support()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_action(cx.listener(|this, _: &RenameRow, window, cx| this.rename_row(window, cx)))
+            .on_key_up(cx.listener(|this, _: &KeyUpEvent, _, _| this.holds_delete = false))
+            .on_action(cx.listener(|this, _: &DeleteRow, window, cx| this.delete_row(window, cx)))
+            .on_action(cx.listener(|this, _: &MoveRowUp, window, cx| {
+                this.step(Step::Up, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveRowDown, window, cx| {
+                this.step(Step::Down, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveRowIn, window, cx| {
+                this.step(Step::In, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveRowOut, window, cx| {
+                this.step(Step::Out, window, cx);
+            }))
+            .on_drag_move(cx.listener(|_, _: &DragMoveEvent<Held>, _, cx| cx.notify()))
+            .on_drop(cx.listener(|this, _: &Held, window, cx| this.drop_here(window, cx)))
             .on_scroll(cx.listener(|this, _, _, cx| {
                 this.hide_card();
                 cx.notify();
@@ -1894,13 +2038,16 @@ impl Render for TreeView {
         // At the bottom, so no row moves when it goes.
         let is_partial = !self.is_copied && note.is_none() && trouble.is_none();
         let partial = is_partial.then(|| said("Still copying. More can come.".into()));
+        let busy: Vec<_> = self.busy.iter().cloned().map(&said).collect();
+        let busy = (!busy.is_empty()).then(|| div().id("long-tasks").test_support().children(busy));
         all.child(self.head(&space, cx))
             .children(self.shortcut_section(window, cx))
             .child(self.tools(cx))
-            .children(note.map(said))
+            .children(note.map(&said))
             .child(list)
             .children(trouble)
             .children(partial)
+            .children(busy)
             .children(card)
             .into_any_element()
     }

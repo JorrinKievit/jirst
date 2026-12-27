@@ -1458,7 +1458,7 @@ pub fn why_not(why: CantEdit) -> &'static str {
         }
         CantEdit::ReadOnly => "You can read this page, but not edit it",
         CantEdit::Archived => "This page is archived. Restore it in the browser to edit it",
-        CantEdit::Trashed => "This page is in the trash. Restore it in the browser to edit it",
+        CantEdit::Trashed => "This page is in the trash. Restore it from there to edit it",
         CantEdit::LiveDoc => "Jirst can't edit live docs yet. You can edit it in the browser",
     }
 }

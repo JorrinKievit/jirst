@@ -20,7 +20,7 @@ use crate::{
     wiki::{
         Asked, Content, Kind, Life, Store,
         calls::{V1, V2, id_in, tree::children},
-        store::{progress, set_progress},
+        store::{progress, read_content, set_progress},
         sync::{Halt, Part, WikiEvent, WikiSyncer},
     },
 };
@@ -370,10 +370,13 @@ impl Store {
             return Ok(Err(NotNow::OnlyHere));
         }
         let change = self.change()?;
+        // As in `send`: everything but one page gets words in front, and those can end with a space.
+        let kind = read_content(&change, id)?.map(|it| it.kind);
+        let is_prefix = with.children || kind.is_some_and(|it| it != Kind::Page);
         // Two copies are two changes, also when they are the same.
         let about = now.timestamp_micros().to_string();
         let with = CopyWith {
-            title: match with.children {
+            title: match is_prefix {
                 true => with.title.clone(),
                 false => with.title.trim().into(),
             },

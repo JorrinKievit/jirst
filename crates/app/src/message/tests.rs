@@ -7,7 +7,7 @@ use super::*;
 use crate::testing::TestApp;
 
 /// What the live regions of messages say. GPUI Kit tests that Windows and macOS hear about them.
-fn heard(app: &mut TestApp) -> Vec<String> {
+pub(crate) fn heard(app: &mut TestApp) -> Vec<String> {
     fn walk(at: &Value, found: &mut Vec<String>) {
         match at {
             Value::Object(all) => {

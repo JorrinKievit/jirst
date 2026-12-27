@@ -250,7 +250,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | Smart links and folders | Built |
 | Templates while you create | C43 |
 | An emoji and a picture above the title | Built in C34, in "More actions" of the editor |
-| Drag a page to its place | C35 |
+| Drag a page to its place | Built with C35 |
 | Typing together, avatars and inviting | Left out, no API |
 | Scheduling a publish | Left out, no API |
 | Rovo | Left out |
@@ -528,9 +528,42 @@ Tests: `status_in_another_language`, `labels`, `restricted_parent`, `locks_you_o
 - A question says what happens to what is below, and how many pages that are. It also shows what `audience` of C27 found: which pages more people will see, and "Keep it restricted".
 - A long task shows its progress in the list of waiting changes.
 
-**Help** (`move-copy-and-hide-pages`, `use-folders-to-organize-your-work`, `delete-restore-or-purge-a-page`, `archive-pages`, `restore-archived-pages-to-the-page-tree`, `take-quick-action-from-the-page-title`, `bring-all-your-work-into-confluence`). Left out: restoring from the archive, changing the note of an archived page and the address of a smart link (no API, browser).
+**Decided**
+- Dragging and the keys move at once, with "Undo". Who can see it afterwards is looked up right before the move goes to Confluence. When more people would, it waits with a message that has "Answer…". The dialogs and questions look it up first.
+- One place with a key is worked out when its turn comes. So pressing Alt+Down twice moves a row twice, also when the first is still being stored.
+- Below the last row of a branch, the pointer says out of how much of that branch something goes. Dropping on "Overview" is the end of the top level, and dropping on "Other content" hides it.
+- Several rows: Shift and a click, Ctrl+Shift and a click, or Shift+Up, Shift+Down and Ctrl+Space. Ctrl and Alt with a click already open something beside the screen. Only rows that show can be selected, so nobody deletes what they don't see.
+- Dragging in another order or while searching carries the reason below the pointer instead of the title.
+- A page that nobody published has no place among the others yet. It can go into something, and nothing that Confluence has can go into it.
+- One row without anything below it is deleted without a question, because "Undo" brings it back. A whiteboard or a database does ask, because only the browser restores those.
+- The field for a copy starts with "Copy of". With children it has the words in front of each title, because that is all that Confluence takes.
+- "Place among what is there" is only for moving. Confluence itself chooses where a copy comes: next to the original, or at the end somewhere else (tried on the test site).
+- A new title shows in the tree at once, also while it waits to be sent.
+- The trash isn't in the copy, so Jirst asks Confluence and lays what waits over the answer. Confluence lists only pages and blog posts there, and a line says so.
+- An Enter within half a second after the warning about more people doesn't count, because it was meant for what was there before.
+- "Undo" of several puts back what it can and says how many stay. An archived page has no "Undo" after deleting it, because Confluence brings it back in the tree, and the question says that.
+- Several with a draft among them can't be deleted together, because a draft goes for good. Holding Delete deletes one row.
+- Many that Confluence refused for the same reason are one line and one message.
+- What Confluence refused in the trash is a line in the trash itself. On any other screen it is a message, and its "Open" goes to the trash.
+- Of a page that has been in the trash for a while, Jirst doesn't know any more who could see it. Restoring then waits with "Answer…", as C27 decided: not knowing isn't the same as nobody.
+- When another page has the title by now, Confluence can't restore under another one. "Make a copy with another title…" does the same with a new page.
+- A title that can't be stays in its row with the reason after Enter. After a click elsewhere the old one is back and a message says why.
+- The progress of a long task is below the tree. **With C39:** also in the list of waiting changes.
+- Restrictions and archiving were tried with a fake only, because the test site has a free plan.
 
-Tests: `drop_is_what_the_line_showed`, `sync_during_a_drag`, `drag_ten_selected`, `into_itself`, `undo_where_it_was`, `sorted_by_title` (dragging is off and says why), `focus_after_delete`, `offline`, `spoken`.
+**Help** (read sentence by sentence on 2026-12-27)
+
+| Page | Built | Left out, and why |
+|---|---|---|
+| `move-copy-and-hide-pages` | Dragging, moving in and between spaces with the tree or a search, what is below it goes along, copying with files, labels, restrictions and children, hiding, finding what is hidden under "Other content" | A list of pages that nothing links to: C45. "Start over" in the dialog: nothing changes until "Move" |
+| `take-quick-action-from-the-page-title` | Edit, rename, star, copy link, add to shortcuts, copy, move, archive and delete from the row, grey with the reason | Nothing |
+| `delete-restore-or-purge-a-page` | Deleting, what moves up, restoring, deleting one or all for good, another title when it is taken | Incoming links in the question: they are in the details of the page. Deleting a version: C33. Restoring a folder, whiteboard or database after "Undo" is gone: Confluence doesn't list them |
+| `archive-pages` | Archiving one or several pages with or without what is below them, who can see what stays, "Archived" as a list | A note, and changing it: no API. Rights to archive: C44. Archiving from a list of all content: C45 |
+| `restore-archived-pages-to-the-page-tree` | Nothing | No API, so the question says that only the browser can do it |
+| `use-folders-to-organize-your-work` | Deleting a folder, what is in it moves up, moving things into it. Making one: C29 | Turning folders off for a space: C44 |
+| `bring-all-your-work-into-confluence` | Moving, copying and deleting a smart link in the tree. Making one: C29 | Another title or address: no API, so "Rename in browser" |
+
+Tests: `drop_is_what_the_line_showed`, `opens_under_the_pointer`, `sync_during_a_drag`, `drag_ten_selected`, `into_itself`, `undo_where_it_was`, `sorted_by_title` (dragging is off and says why), `with_keys`, `focus_after_delete`, `renames_in_the_row`, `refused_is_back`, `hides`, `beside_the_overview`, `more_people_would_see_it`, `offline`, `copies`, `archives`, `a_new_draft`, `trash_of_a_space`, `menu_of_several`, `spoken`, `enter_before_the_warning`, `answers_afterwards`, `many_refused_at_once`, `deleted_again_by_someone_else`, `deletes_what_is_archived`, `holding_delete`, `undo_of_several`, `undo_of_several_deleted`, `typed_title_stays`, `a_folder`, `long_tasks`, all in `crates/app/src/wiki/order_tests.rs`. In the core: `trash_with_what_waits`, `moving_a_draft`, `new_title_in_the_tree`, `copy_of_an_empty_folder`, `first_title_that_is_taken`.
 
 ### Task 11: Putting macros in a page (C36)
 
