@@ -14,6 +14,7 @@ cd "$temp/main"
 git checkout -qb main 2>/dev/null || true
 mkdir -p docs scripts
 cp -r "$from" scripts/swarm
+sed -i 's/^ROOM = [0-9]*/ROOM = 5/' scripts/swarm/queue.py # the tests below count on five
 printf '#!/usr/bin/env bash\n[[ ${1-} != after ]] || exit 0\necho check >>%q\nsleep 0.3\n! grep -rq BROKEN code\n' "$temp/checks" >scripts/check.sh
 printf '#!/usr/bin/env bash\necho clean\n' >scripts/clean.sh
 chmod +x scripts/*.sh

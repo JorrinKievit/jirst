@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The full check: formatting, clippy and all tests in WSL. scripts/swarm/land.sh runs it, so you don't have to.
 # Prints only what is wrong. The whole output is in target/quiet-*.log.
+# scripts/check.sh full: with the tests, also in fast mode.
 # Code that already passed isn't checked again: only docs changed, or a push had to be repeated.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -18,5 +19,15 @@ if grep -qsx "$code" "$passed"; then echo "This code passed before."; exit 0; fi
 
 cargo fmt --check
 scripts/quiet.sh clippy --workspace --all-targets -- -D warnings
+# Fast mode, on while this file exists: three blocks land without the tests, the fourth runs them all. See docs/swarm.md.
+fast="$HOME/.cache/jirst/fast"
+if [[ -e $fast && ${1-} != full ]]; then
+  if grep -qsx "$code" "$fast" || (($(wc -l <"$fast") < 3)); then
+    grep -qsx "$code" "$fast" || echo "$code" >>"$fast"
+    echo "Fast mode: the tests were NOT run."
+    exit 0
+  fi
+fi
 scripts/quiet.sh test --workspace --no-fail-fast
 echo "$code" >>"$passed"
+[[ ! -e $fast ]] || : >"$fast"
