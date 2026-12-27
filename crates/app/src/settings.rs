@@ -6,8 +6,8 @@ mod tests;
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    App, Context, Entity, IntoElement, Render, Role, SharedString, Subscription, WeakEntity,
-    Window,
+    AnyElement, App, Context, Entity, IntoElement, Render, Role, SharedString, Subscription,
+    WeakEntity, Window,
     base::TestSupportExt,
     component::{
         Disableable, Sizable, WindowExt,
@@ -78,8 +78,13 @@ impl InJira {
     }
 }
 
+/// The parts of the dialog, from top to bottom. A feature adds a line, and keeps its part in its own
+/// file.
+const SECTIONS: &[fn(&Settings, &mut Context<Settings>) -> AnyElement] =
+    &[Settings::of_jira, Settings::of_jirst];
+
 pub struct Settings {
-    shell: WeakEntity<Shell>,
+    pub(crate) shell: WeakEntity<Shell>,
     questions: Option<Arc<dyn Questions>>,
     in_jira: [InJira; 2],
     is_offline: bool,
@@ -312,9 +317,16 @@ pub(crate) fn group(title: &'static str, cx: &App) -> gpui_kit::Stateful<gpui_ki
 
 impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = SECTIONS.iter().map(|section| section(self, cx));
+        let sections: Vec<_> = sections.collect();
+        v_flex().pt_2().gap_6().text_sm().children(sections)
+    }
+}
+
+impl Settings {
+    fn of_jira(&self, cx: &mut Context<Self>) -> AnyElement {
         let shell = self.shell.upgrade();
         let shell = shell.as_ref().map(|shell| shell.read(cx));
-        let has_shortcuts = shell.is_some_and(|it| it.has_shortcuts);
         let site = shell.map(|it| it.session().credentials.site.to_string());
         let site = site.unwrap_or_default();
         let link = |id: &'static str, page: &str, text: &'static str| {
@@ -331,6 +343,16 @@ impl Render for Settings {
                 "Language and time zone in Jira",
             ))
             .child(link("emails", "notifications", "Other emails in Jira"));
+        group("Jira", cx)
+            .child(self.in_jira(0, cx))
+            .child(self.in_jira(1, cx))
+            .child(links)
+            .into_any_element()
+    }
+
+    fn of_jirst(&self, cx: &mut Context<Self>) -> AnyElement {
+        let shell = self.shell.upgrade();
+        let has_shortcuts = shell.is_some_and(|it| it.read(cx).has_shortcuts);
         let now = Appearance::of(cx);
         let appearance = RadioGroup::horizontal("appearance")
             .children(Appearance::ALL.map(|it| Radio::new(it.word()).label(it.name())))
@@ -392,39 +414,28 @@ impl Render for Settings {
                     });
                 });
             }));
-        v_flex()
-            .pt_2()
-            .gap_6()
-            .text_sm()
+        group("Jirst on this computer", cx)
             .child(
-                group("Jira", cx)
-                    .child(self.in_jira(0, cx))
-                    .child(self.in_jira(1, cx))
-                    .child(links),
+                v_flex()
+                    .id("appearance-group")
+                    .role(Role::Group)
+                    .aria_label("Appearance")
+                    .gap_2()
+                    .child("Appearance")
+                    .child(appearance),
             )
             .child(
-                group("Jirst on this computer", cx)
-                    .child(
-                        v_flex()
-                            .id("appearance-group")
-                            .role(Role::Group)
-                            .aria_label("Appearance")
-                            .gap_2()
-                            .child("Appearance")
-                            .child(appearance),
-                    )
-                    .child(
-                        v_flex()
-                            .id("wallboards-group")
-                            .role(Role::Group)
-                            .aria_label("Appearance of wallboards")
-                            .gap_2()
-                            .child("Appearance of wallboards")
-                            .child(wallboards),
-                    )
-                    .child(h_flex().pt_2().gap_3().child(use_shortcuts).child(see_all))
-                    .child(h_flex().child(notifications)),
+                v_flex()
+                    .id("wallboards-group")
+                    .role(Role::Group)
+                    .aria_label("Appearance of wallboards")
+                    .gap_2()
+                    .child("Appearance of wallboards")
+                    .child(wallboards),
             )
+            .child(h_flex().pt_2().gap_3().child(use_shortcuts).child(see_all))
+            .child(h_flex().child(notifications))
+            .into_any_element()
     }
 }
 

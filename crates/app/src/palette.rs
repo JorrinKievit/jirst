@@ -20,7 +20,7 @@ use gpui_kit::{
     component::{
         Icon, IndexPath, Sizable, ThemeStyled,
         button::{Button, ButtonVariants},
-        command::{Command, CommandGroup, CommandItem, CommandState},
+        command::{Command as CommandList, CommandGroup, CommandItem, CommandState},
         h_flex,
         kbd::Kbd,
         list::{ListDelegate, ListState},
@@ -57,6 +57,7 @@ use crate::{
     shortcuts::{self, Create, ShowShortcuts, ToggleSidebar},
     theme::ActiveRoles,
     ui::{Lozenge, StatusCategory, WorkType, enter_bar, name},
+    wiki::side::Side,
 };
 
 const WIDTH: Pixels = px(640.);
@@ -158,8 +159,10 @@ impl Act {
         }
     }
 
-    fn keys(self, is_on: bool) -> Option<&'static str> {
+    fn keys(self, is_on: bool, side: Side) -> Option<&'static str> {
         match self {
+            // There the key makes something else.
+            Act::Create if side == Side::Confluence => None,
             Act::Create => shortcuts::keys_of(&Create, is_on),
             Act::Shortcuts => shortcuts::keys_of(&ShowShortcuts, is_on),
             Act::Sidebar => shortcuts::keys_of(&ToggleSidebar, is_on),
@@ -168,6 +171,52 @@ impl Act {
     }
 }
 
+/// Something that a part of Jirst adds to the palette, see [`COMMANDS`].
+///
+/// [`COMMANDS`]: crate::wiki::commands::COMMANDS
+#[derive(Clone)]
+pub struct Command {
+    pub name: SharedString,
+    pub icon: IconName,
+    pub keys: Option<&'static str>,
+    pub run: fn(&mut Shell, &mut Window, &mut Context<Shell>),
+}
+
+/// The actions that fit a text.
+struct Source {
+    /// `None` when they fit both sides.
+    side: Option<Side>,
+    lines: fn(&Palette, &str, &App) -> Vec<Line>,
+}
+
+/// Where the actions come from. A new kind gets a line.
+const SOURCES: &[Source] = &[
+    Source {
+        side: Some(Side::Jira),
+        lines: Palette::about_item,
+    },
+    Source {
+        side: Some(Side::Jira),
+        lines: Palette::acts,
+    },
+    Source {
+        side: Some(Side::Jira),
+        lines: Palette::sprint_actions,
+    },
+    Source {
+        side: Some(Side::Jira),
+        lines: Palette::groupings,
+    },
+    Source {
+        side: None,
+        lines: Palette::other_screens,
+    },
+    Source {
+        side: Some(Side::Confluence),
+        lines: Palette::commands,
+    },
+];
+
 /// What a row does, which is also how it is recognised after the list changed.
 #[derive(Clone, PartialEq)]
 enum Row {
@@ -175,6 +224,8 @@ enum Row {
     /// A work item that isn't in the local copy, as far as we know.
     Key(String),
     Act(Act),
+    /// A [`Command`], by its name.
+    Command(SharedString),
     /// Something to do with the work item, by its name.
     Entry(&'static str),
     /// Another tab, or an entry of the sidebar.
@@ -339,6 +390,11 @@ impl Palette {
         };
         let (copy, board_area) = (shell.copy.clone(), shell.board_area.clone());
         let (site, places) = (shell.session().credentials.site.clone(), shell.places(cx));
+        let places = Places {
+            // The keyboard is still where someone was. In a work item, the keys are those of Jira.
+            keys_of: shell.side_of_keys(window, cx),
+            ..places
+        };
         let questions = shell.editing.questions.clone();
         let shell = cx.weak_entity();
         cx.new(|cx| {
@@ -374,7 +430,11 @@ impl Palette {
     }
 
     /// Something came in from sync.
-    pub fn news(&mut self, places: Places, cx: &mut Context<Self>) {
+    pub fn news(&mut self, mut places: Places, cx: &mut Context<Self>) {
+        // Someone can have come from a work item, which only the start knows.
+        if self.places.keys_of == Side::Jira {
+            places.keys_of = Side::Jira;
+        }
         self.places = places;
         self.refresh(cx);
     }
@@ -693,7 +753,7 @@ impl Palette {
     }
 
     /// The choices of "Group" above the open board.
-    fn groupings(&self, text: &str) -> Vec<Line> {
+    fn groupings(&self, text: &str, _: &App) -> Vec<Line> {
         let Some(now) = self.places.grouping else {
             return Vec::new();
         };
@@ -716,9 +776,23 @@ impl Palette {
     }
 
     fn actions(&self, text: &str, max: usize, cx: &App) -> Vec<Line> {
+        let here = self.places.side;
+        let mut sources: Vec<&Source> = SOURCES.iter().collect();
+        // What fits this side comes first, and otherwise their order stays.
+        sources.sort_by_key(|it| match it.side {
+            Some(side) if side == here => 0,
+            None => 1,
+            Some(_) => 2,
+        });
+        let lines = sources
+            .into_iter()
+            .flat_map(|it| (it.lines)(self, text, cx));
+        sorted(lines.collect(), max)
+    }
+
+    fn about_item(&self, text: &str, _: &App) -> Vec<Line> {
         let mut lines = Vec::new();
         let has_shortcuts = self.places.has_shortcuts;
-        // The ones about the work item come first.
         for entry in &self.entries {
             let Some(fit) = fit_any(text, &[entry.name]) else {
                 continue;
@@ -738,6 +812,11 @@ impl Palette {
             line.has_keys(key.and_then(|key| shortcuts::keys_of(&*key, has_shortcuts)));
             lines.push(line);
         }
+        lines
+    }
+
+    fn acts(&self, text: &str, _: &App) -> Vec<Line> {
+        let mut lines = Vec::new();
         for act in Act::ALL {
             let can = match act {
                 Act::Star => self.places.current.is_some(),
@@ -780,7 +859,7 @@ impl Palette {
             };
             if let Some(fit) = fit_any(text, &[label]).filter(|_| can) {
                 let mut line = plain(Row::Act(act), label, Some(act.icon()), fit);
-                line.has_keys(act.keys(has_shortcuts));
+                line.has_keys(act.keys(self.places.has_shortcuts, self.places.keys_of));
                 if matches!(act, Act::ExportThese | Act::ExportAll)
                     && let Some(selected @ 1..) = self.places.can_export
                 {
@@ -789,20 +868,34 @@ impl Palette {
                 lines.push(line);
             }
         }
-        lines.extend(self.sprint_actions(text, cx));
-        lines.extend(self.groupings(text));
+        lines
+    }
+
+    fn other_screens(&self, text: &str, _: &App) -> Vec<Line> {
+        let mut lines = Vec::new();
         for (label, screen) in &self.places.screens {
             if let Some(fit) = fit_any(text, &[label]) {
                 let icon = Some(IconName::ArrowRight);
                 let mut line = plain(Row::Go(screen.clone()), label.clone(), icon, fit);
                 // Someone can give a plan the name of a tab.
                 if !matches!(screen, Screen::Plan { .. }) {
-                    line.has_keys(shortcuts::keys_named(label, has_shortcuts));
+                    line.has_keys(shortcuts::keys_named(label, self.places.has_shortcuts));
                 }
                 lines.push(line);
             }
         }
-        sorted(lines, max)
+        lines
+    }
+
+    fn commands(&self, text: &str, _: &App) -> Vec<Line> {
+        let lines = self.places.commands.iter().filter_map(|it| {
+            let fit = fit_any(text, &[&it.name])?;
+            let row = Row::Command(it.name.clone());
+            let mut line = plain(row, it.name.clone(), Some(it.icon), fit);
+            line.has_keys(it.keys);
+            Some(line)
+        });
+        lines.collect()
     }
 
     fn items(&self, text: &str, max: usize, cx: &App) -> Vec<Line> {
@@ -1188,6 +1281,12 @@ impl Palette {
                 self.show(&query, None, window, cx);
             }
             Row::Act(act) => self.act(act, window, cx),
+            Row::Command(name) => {
+                let command = self.places.commands.iter().find(|it| it.name == name);
+                if let Some(run) = command.map(|it| it.run) {
+                    self.close_and(window, cx, run);
+                }
+            }
             Row::Entry(name) => self.enter(name, window, cx),
         }
     }
@@ -1300,7 +1399,7 @@ impl Palette {
         let (this, that, palette) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
         // The line below says that it isn't here yet.
         let is_waiting = self.is_reading(cx);
-        let mut command = Command::new(&self.command)
+        let mut command = CommandList::new(&self.command)
             .filterable(false)
             .bordered(false)
             .large()

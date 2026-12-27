@@ -92,7 +92,7 @@ fn with<R>(
 fn add(app: &mut TestApp, tabs: &'static [Tab], entries: &'static [TopEntry]) {
     with(app, |shell, _, _| {
         shell.screens.tabs = tabs;
-        shell.screens.entries = entries;
+        shell.screens.in_jira = entries;
     });
     app.sync_says(SyncEvent::ReferencesChanged);
 }

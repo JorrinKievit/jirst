@@ -1,0 +1,20 @@
+//! The keyboard shortcuts of Confluence.
+
+use gpui_kit::{Context, Div};
+
+use crate::{shell::Shell, shortcuts::Group, wiki::side};
+
+/// The shortcuts of a feature, below a heading of their own in the list.
+pub struct Keys {
+    pub group: Group,
+    /// Says with `on_action` what they do, anywhere in the window. A view can do that itself for
+    /// what only works in there.
+    pub act: fn(Div, &mut Context<Shell>) -> Div,
+}
+
+/// A feature adds a line.
+pub const KEYS: &[Keys] = &[
+    side::KEYS,
+    #[cfg(test)]
+    super::tests::MADE_UP,
+];

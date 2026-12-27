@@ -27,10 +27,13 @@ use jirst_core::{
 use crate::{
     shell::{Shell, Status},
     theme::{ActiveRoles, left_behind, lifted_shadow},
+    wiki::side::Side,
 };
 
 /// The setting with the names of the parts in order, and whether each shows.
 const PARTS: &str = "app.sidebar";
+/// The same for the side of Confluence.
+const WIKI_PARTS: &str = "app.sidebar.confluence";
 /// The setting with the ids of the spaces that are folded.
 pub const FOLDED: &str = "app.folded_spaces";
 
@@ -73,21 +76,38 @@ pub fn starred_dashboards(store: &Store) -> Result<Vec<(String, SharedString)>, 
 impl Shell {
     /// By default the screens come first.
     fn default_parts(&self) -> Vec<&'static str> {
-        let entries = self.screens.entries.iter().map(|it| it.name);
-        entries.chain([STARRED, RECENT, SPACES]).collect()
+        let entries = self.screens.entries().iter().map(|it| it.name);
+        match self.screens.side() {
+            Side::Jira => entries.chain([STARRED, RECENT, SPACES]).collect(),
+            Side::Confluence => entries.collect(),
+        }
+    }
+
+    /// Each side has a sidebar of its own.
+    fn parts_setting(&self) -> &'static str {
+        match self.screens.side() {
+            Side::Jira => PARTS,
+            Side::Confluence => WIKI_PARTS,
+        }
     }
 
     /// Every part of the sidebar, also the hidden ones.
     pub(crate) fn parts(&self) -> Vec<Part> {
         let store = self.copy.store.borrow();
-        let stored = store.as_ref().and_then(|it| it.setting(PARTS).ok()?);
+        let stored = store
+            .as_ref()
+            .and_then(|it| it.setting(self.parts_setting()).ok()?);
         // It is a convenience, so a damaged one counts as never arranged.
         let stored = stored.and_then(|json| serde_json::from_str(&json).ok());
         arrange(stored.unwrap_or_default(), &self.default_parts())
     }
 
     fn set_parts(&mut self, parts: &[Part], cx: &mut Context<Self>) {
-        self.set(PARTS, &serde_json::json!(parts).to_string(), cx);
+        self.set(
+            self.parts_setting(),
+            &serde_json::json!(parts).to_string(),
+            cx,
+        );
         self.rows = self.make_rows();
     }
 
@@ -257,9 +277,11 @@ impl Customize {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let roles = cx.roles();
+        let shell = self.shell.upgrade();
+        let is_jira = shell.is_none_or(|it| it.read(cx).screens.side() == Side::Jira);
         // Starred spaces, filters and dashboards are in other parts.
         let title = SharedString::from(match &*name {
-            STARRED => "Starred boards".into(),
+            STARRED if is_jira => "Starred boards".into(),
             _ => name.clone(),
         });
         let (this, to_hide) = (cx.weak_entity(), name.clone());

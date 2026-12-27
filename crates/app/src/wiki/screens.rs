@@ -1,0 +1,178 @@
+//! The screens of Confluence, and what shows for one that Jirst doesn't have yet.
+
+use gpui_kit::{
+    AnyView, Context, IntoElement, Render, Window,
+    assets::IconName,
+    component::{
+        empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
+        v_flex,
+    },
+    prelude::*,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    screens::{Screen, TopEntry},
+    shell::Shell,
+    ui::web_link,
+};
+
+/// Spaces, people and content go by their id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WikiScreen {
+    /// "For you".
+    Home,
+    Recent,
+    Starred,
+    Drafts,
+    Tasks,
+    /// All of them.
+    Spaces,
+    /// Without a space those of the whole site, and with a label the content that has it.
+    Labels {
+        space: Option<String>,
+        label: Option<String>,
+    },
+    People,
+    Person {
+        id: String,
+    },
+    Search,
+    /// Its overview.
+    Space {
+        space: String,
+    },
+    Blog {
+        space: String,
+    },
+    SpaceSettings {
+        space: String,
+    },
+    Trash {
+        space: String,
+    },
+    /// Everything in a space, to change several at once.
+    Manage {
+        space: String,
+    },
+    /// A page, or something else in the content tree.
+    Content {
+        id: String,
+        /// Opens at this one.
+        comment: Option<String>,
+        /// An older one.
+        version: Option<u64>,
+    },
+}
+
+impl WikiScreen {
+    pub fn name(&self) -> &'static str {
+        match self {
+            WikiScreen::Home => "For you",
+            WikiScreen::Recent => "Recent",
+            WikiScreen::Starred => "Starred",
+            WikiScreen::Drafts => "Drafts",
+            WikiScreen::Tasks => "Tasks",
+            WikiScreen::Spaces => "Spaces",
+            WikiScreen::Labels { .. } => "Labels",
+            WikiScreen::People => "People",
+            WikiScreen::Person { .. } => "Profile",
+            WikiScreen::Search => "Search",
+            WikiScreen::Space { .. } => "Space",
+            WikiScreen::Blog { .. } => "Blog",
+            WikiScreen::SpaceSettings { .. } => "Space settings",
+            WikiScreen::Trash { .. } => "Trash",
+            WikiScreen::Manage { .. } => "Manage content",
+            WikiScreen::Content { .. } => "Page",
+        }
+    }
+
+    /// Where Confluence has it, below the address of the site. `None` when that isn't documented, or
+    /// needs more than Jirst knows, such as the key of a space.
+    fn address(&self) -> Option<String> {
+        Some(match self {
+            WikiScreen::Spaces => "/wiki/spaces".into(),
+            WikiScreen::Search => "/wiki/search".into(),
+            WikiScreen::People => "/wiki/people".into(),
+            WikiScreen::Person { id } => format!("/wiki/people/{id}"),
+            WikiScreen::Content { id, .. } => {
+                format!("/wiki/pages/viewpage.action?pageId={id}")
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// At the top of the sidebar, in the order on screen.
+pub const ENTRIES: &[TopEntry] = &[
+    TopEntry {
+        name: "For you",
+        icon: IconName::User,
+        screen: || Screen::Wiki(WikiScreen::Home),
+    },
+    TopEntry {
+        name: "Recent",
+        icon: IconName::Clock,
+        screen: || Screen::Wiki(WikiScreen::Recent),
+    },
+    TopEntry {
+        name: "Starred",
+        icon: IconName::Star,
+        screen: || Screen::Wiki(WikiScreen::Starred),
+    },
+    TopEntry {
+        name: "Drafts",
+        icon: IconName::Pencil,
+        screen: || Screen::Wiki(WikiScreen::Drafts),
+    },
+    TopEntry {
+        name: "Tasks",
+        icon: IconName::SquareCheck,
+        screen: || Screen::Wiki(WikiScreen::Tasks),
+    },
+    TopEntry {
+        name: "Spaces",
+        icon: IconName::LayoutGrid,
+        screen: || Screen::Wiki(WikiScreen::Spaces),
+    },
+];
+
+/// The view of a screen. One that is built gets a line here.
+pub fn make(
+    screen: &WikiScreen,
+    shell: &Shell,
+    _: &mut Window,
+    cx: &mut Context<Shell>,
+) -> AnyView {
+    let site = &shell.session().credentials.site;
+    let (link, address) = match screen.address() {
+        Some(address) => ("Open in browser", address),
+        // Its start page, which has a way to all of them.
+        None => ("Open Confluence", "/wiki/home".into()),
+    };
+    let url = format!("{site}{address}");
+    let name = screen.name();
+    cx.new(|_| NotYet { name, link, url }).into()
+}
+
+/// A screen that only Confluence has for now.
+struct NotYet {
+    name: &'static str,
+    link: &'static str,
+    url: String,
+}
+
+impl Render for NotYet {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let text = "Jirst can't show this yet. You can find it in Confluence.";
+        let header = EmptyHeader::new()
+            .title(EmptyTitle::new().child(self.name))
+            .description(EmptyDescription::new().child(text));
+        let link = web_link("open-wiki", self.link, self.url.clone());
+        let empty = Empty::new().header(header);
+        // In the middle, as when no board is open.
+        v_flex()
+            .size_full()
+            .child(empty.content(EmptyContent::new().child(link)))
+    }
+}

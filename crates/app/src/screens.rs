@@ -48,10 +48,15 @@ use crate::{
     space::{self, list::List},
     theme::{ActiveRoles, ring},
     ui::time_until_drawn,
+    wiki::{
+        self,
+        screens::WikiScreen,
+        side::{Left, Side},
+    },
 };
 
 /// The setting with the [`Spot`] that was open last.
-const LAST: &str = "app.screen";
+pub(crate) const LAST: &str = "app.screen";
 /// The setting with the name of the tab that was open last, per space.
 const TAB: &str = "app.tab.";
 /// How many screens "Back" remembers.
@@ -120,6 +125,8 @@ pub enum Screen {
         report: Option<Report>,
         about: Option<Subject>,
     },
+    /// All of these are the work of `wiki.rs`.
+    Wiki(WikiScreen),
     #[cfg(test)]
     MadeUp(String),
 }
@@ -144,7 +151,8 @@ impl Screen {
             | Screen::Dashboards
             | Screen::Dashboard(_)
             | Screen::Plans
-            | Screen::Plan { .. } => None,
+            | Screen::Plan { .. }
+            | Screen::Wiki(_) => None,
             #[cfg(test)]
             Screen::MadeUp(_) => None,
         }
@@ -162,6 +170,9 @@ impl Screen {
 pub struct Spot {
     pub screen: Screen,
     pub board: Option<String>,
+    /// Notifications can be on both.
+    #[serde(default)]
+    pub side: Side,
 }
 
 /// A screen that belongs to a board or a space.
@@ -206,7 +217,8 @@ pub struct TopEntry {
     pub screen: fn() -> Screen,
 }
 
-/// In the order on screen. A later screen adds its line here.
+/// In the order on screen. A later screen adds its line here, and one of Confluence in
+/// `wiki/screens.rs`.
 const ENTRIES: &[TopEntry] = &[
     TopEntry {
         name: "For you",
@@ -243,7 +255,10 @@ pub struct Screens {
     /// The views of screens that aren't a board. The one that was open last is at the end.
     views: Vec<(Screen, AnyView)>,
     pub tabs: &'static [Tab],
-    pub entries: &'static [TopEntry],
+    /// Those of Jira. [`Screens::entries`] has the ones of the side that is open.
+    pub in_jira: &'static [TopEntry],
+    /// The place on the side that isn't open.
+    pub left: Option<Left>,
     /// The tabs of the open board or space. None when it has only one.
     pub shown: Vec<(&'static str, Screen)>,
     /// Of the row of tabs, which can be wider than the board.
@@ -258,9 +273,41 @@ impl Screens {
             after: Vec::new(),
             views: Vec::new(),
             tabs: TABS,
-            entries: ENTRIES,
+            in_jira: ENTRIES,
+            left: None,
             shown: Vec::new(),
             scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub fn side(&self) -> Side {
+        self.here.as_ref().map(|it| it.side).unwrap_or_default()
+    }
+
+    /// Whose shortcuts work on this screen. The notifications have those of Jira on both sides.
+    pub fn side_of_keys(&self) -> Side {
+        match self.wiki() {
+            Some(_) => Side::Confluence,
+            None => Side::Jira,
+        }
+    }
+
+    pub fn entries(&self) -> &'static [TopEntry] {
+        self.entries_of(self.side())
+    }
+
+    fn entries_of(&self, side: Side) -> &'static [TopEntry] {
+        match side {
+            Side::Jira => self.in_jira,
+            Side::Confluence => wiki::screens::ENTRIES,
+        }
+    }
+
+    /// The screen of Confluence that is open.
+    pub fn wiki(&self) -> Option<&WikiScreen> {
+        match &self.here.as_ref()?.screen {
+            Screen::Wiki(screen) => Some(screen),
+            _ => None,
         }
     }
 
@@ -392,7 +439,7 @@ impl Screens {
             Screen::Plan { .. } => &Screen::Plans,
             here => here,
         };
-        self.entries.iter().find(|it| (it.screen)() == *here)
+        self.entries().iter().find(|it| (it.screen)() == *here)
     }
 
     /// The tab that is open. Something in a tab, such as one release, is in that tab too.
@@ -402,8 +449,9 @@ impl Screens {
         shown.position(|(_, screen)| discriminant(screen) == here)
     }
 
-    /// Where the palette can go: the tabs and entries, without the one that is open.
-    pub fn others(&self) -> Vec<(SharedString, Screen)> {
+    /// Where the palette can go: the tabs and entries, without the one that is open. Those of the
+    /// other side come last.
+    pub fn others(&self, has_confluence: bool) -> Vec<(SharedString, Screen)> {
         let on = self.on();
         let tabs = self.shown.iter().enumerate();
         let tabs = tabs.filter(|(at, _)| Some(*at) != on);
@@ -412,10 +460,16 @@ impl Screens {
             (label.into(), screen.clone())
         });
         let here = self.here.as_ref().map(|it| &it.screen);
-        let entries = self.entries.iter().map(|it| (it.name, (it.screen)()));
+        let entries = self.entries().iter().map(|it| (it.name, (it.screen)()));
         let entries = entries.filter(|(_, screen)| Some(screen) != here);
         let entries = entries.map(|(name, screen)| (format!("Go to {name}").into(), screen));
-        tabs.chain(entries).collect()
+        let side = self.side().other();
+        let there = self.entries_of(side).iter().filter(|_| has_confluence);
+        let there = there.map(|it| {
+            let label = format!("Go to {} in {}", it.name, side.name());
+            (label.into(), (it.screen)())
+        });
+        tabs.chain(entries).chain(there).collect()
     }
 }
 
@@ -497,6 +551,7 @@ fn make(
             let about = about.as_ref();
             Some(reports::view(shell, board, *report, about, window, cx))
         }
+        Screen::Wiki(screen) => Some(wiki::screens::make(screen, shell, window, cx)),
         #[cfg(test)]
         Screen::MadeUp(name) => Some(cx.new(|_| tests::MadeUp::new(name)).into()),
     }
@@ -532,7 +587,24 @@ impl Shell {
     /// Opens a screen. "Back" returns to the one that is open now.
     pub fn go(&mut self, to: Screen, window: &mut Window, cx: &mut Context<Self>) {
         let board = self.board_of(&to);
-        let to = Spot { screen: to, board };
+        let side = match &to {
+            Screen::Wiki(_) => Side::Confluence,
+            // The bell is on both.
+            Screen::Notifications => self.screens.side(),
+            _ => Side::Jira,
+        };
+        let to = Spot {
+            screen: to,
+            board,
+            side,
+        };
+        self.go_to_spot(to, window, cx);
+    }
+
+    pub(crate) fn go_to_spot(&mut self, to: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        if to.side == Side::Confluence && !self.has_confluence() {
+            return self.say(wiki::side::NOT_HERE.into(), cx);
+        }
         if self.screens.here.as_ref() == Some(&to) {
             return;
         }
@@ -568,6 +640,7 @@ impl Shell {
             | Screen::Dashboard(_)
             | Screen::Plans
             | Screen::Plan { .. }
+            | Screen::Wiki(_)
             | Screen::Notifications => None,
             Screen::Summary { board, .. }
             | Screen::Timeline { board, .. }
@@ -611,6 +684,9 @@ impl Shell {
     }
 
     pub(crate) fn is_there(&self, spot: &Spot) -> bool {
+        if spot.side == Side::Confluence && !self.has_confluence() {
+            return false;
+        }
         if let Screen::Plan { id } = &spot.screen {
             return self.has_plan(id);
         }
@@ -684,6 +760,7 @@ impl Shell {
     }
 
     fn show(&mut self, mut to: Spot, window: &mut Window, cx: &mut Context<Self>) {
+        let crossing = (self.screens.side() != to.side).then(|| self.leave_side(&to, window, cx));
         let is_other = self.current_board() != to.board.as_deref();
         // It is about a card of that board, or it would hide the new screen.
         if self.panel.read(cx).item().is_some() && (is_other || self.panel_covers(window, cx)) {
@@ -729,6 +806,9 @@ impl Shell {
             to.unwrap_or_else(|| self.board_area.read(cx).focus.clone())
                 .focus(window, cx);
         }
+        if let Some(crossing) = crossing {
+            self.arrive(crossing, window, cx);
+        }
         self.remember_tab(cx);
     }
 
@@ -765,7 +845,10 @@ impl Shell {
             if let Some(view) = view {
                 let views = &mut self.screens.views;
                 if views.len() == KEPT {
-                    views.remove(0);
+                    // The one that waits on the other side stays, however many pages someone opens.
+                    let waits = self.screens.left.as_ref().map(Left::screen);
+                    let oldest = views.iter().position(|(it, _)| Some(it) != waits);
+                    views.remove(oldest.unwrap_or_default());
                 }
                 views.push((screen, view));
             }
@@ -810,15 +893,21 @@ impl Shell {
         sync.open_spaces(spaces);
     }
 
-    /// The screen that was open last, for the start. When its board is gone, that is "All work".
-    pub(crate) fn last_spot(&self) -> Option<Spot> {
+    /// The one in this setting, also when it is gone.
+    pub(crate) fn stored_spot(&self, setting: &str) -> Option<Spot> {
         let store = self.copy.store.borrow();
-        let spot = store.as_ref()?.setting(LAST).ok().flatten();
+        let spot = store.as_ref()?.setting(setting).ok().flatten()?;
         // Another version of Jirst can have screens that this one doesn't know.
-        let spot = spot.and_then(|spot| serde_json::from_str(&spot).ok());
+        serde_json::from_str(&spot).ok()
+    }
+
+    /// The screen that was open last, for the start. When its board is gone, that is "All work".
+    pub(crate) fn last_spot(&self, setting: &str) -> Option<Spot> {
+        let spot = self.stored_spot(setting);
         let of = |id: String| Spot {
             screen: Screen::Board(id.clone()),
             board: Some(id),
+            side: Side::Jira,
         };
         let spot: Spot = spot.or_else(|| self.last_board().map(of))?;
         match self.is_there(&spot) {
@@ -826,6 +915,7 @@ impl Shell {
             false => Some(Spot {
                 screen: Screen::AllWork,
                 board: None,
+                side: Side::Jira,
             }),
         }
     }

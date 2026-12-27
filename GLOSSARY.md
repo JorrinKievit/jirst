@@ -147,6 +147,10 @@ A change made in Jirst that Jira or Confluence has not confirmed yet. That inclu
 
 ## Confluence
 
+**Side**:
+Jira or Confluence, the two halves of the window. One is on the screen, and the switch at the top of the sidebar goes to the other.
+_Avoid_: Mode, product, app
+
 **Confluence space**:
 A container of content in Confluence, with a name, a key, an overview and a content tree. On the Confluence side of the screen it says "space", in code `wiki::Space`. It is unrelated to a space in Jira, unless someone chose it as the docs of one.
 

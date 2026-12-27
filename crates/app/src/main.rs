@@ -49,6 +49,7 @@ mod timeline;
 mod ui;
 mod waiting_dialog;
 mod wallboard;
+mod wiki;
 
 use std::{
     env,

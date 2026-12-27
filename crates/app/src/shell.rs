@@ -15,8 +15,8 @@ use chrono::{DateTime, Utc};
 use gpui_kit::{
     AnyElement, AnyView, AnyWindowHandle, App, ClickEvent, Context, Div, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, NavigationDirection, Pixels,
-    Render, Role, ScrollStrategy, SharedString, StyleRefinement, Subscription, Task, WeakEntity,
-    WeakFocusHandle, Window,
+    Point, Render, Role, ScrollStrategy, SharedString, StyleRefinement, Subscription, Task,
+    WeakEntity, WeakFocusHandle, Window,
     base::TestSupportExt,
     component::{
         ActiveTheme, Disableable, Icon, IconName, Sizable, VirtualListScrollHandle, WindowExt,
@@ -63,6 +63,7 @@ use crate::{
     insights::{Insights, InsightsEvent},
     new_files,
     notifications::Notices,
+    palette,
     panel::{Kept, NARROWEST, Panel, PanelEvent, SMALL_WINDOW, WIDEST, pictures},
     releases::{OFFLINE, Versions},
     reports::Source,
@@ -83,6 +84,7 @@ use crate::{
     timeline::Timeline,
     ui::{Hint, LONG_NAME, SpaceIcon, chosen, if_long, person, section, star},
     wallboard::Wallboard,
+    wiki::{self, side::Side},
 };
 
 // Settings the app keeps in the local copy, as JSON lists of board ids.
@@ -244,6 +246,12 @@ pub(crate) struct Places {
     /// The same for deleting the open one.
     pub can_delete_board: bool,
     pub has_shortcuts: bool,
+    /// What fits it comes first.
+    pub side: Side,
+    /// Whose keys work on this screen.
+    pub keys_of: Side,
+    /// Of Confluence.
+    pub commands: Vec<palette::Command>,
 }
 
 /// One line of the sidebar.
@@ -411,6 +419,8 @@ pub struct Shell {
     /// The same boards in the order on screen. Opening one of them again doesn't move it.
     shown_recent: Vec<String>,
     pub(crate) screens: Screens,
+    /// Whether this person can open the Confluence of the site. `None` when it couldn't be read.
+    pub(crate) confluence: Option<bool>,
     pub(crate) rows: Vec<Row>,
     /// Ids of the spaces the local copy is limited to, if it is.
     chosen_spaces: Option<Vec<String>>,
@@ -688,6 +698,7 @@ impl Shell {
             sending_stars: Task::ready(()),
             star_presses: 0,
             screens: Screens::new(),
+            confluence: None,
             rows: Vec::new(),
             chosen_spaces: None,
             status: Status::Starting,
@@ -720,7 +731,12 @@ impl Shell {
             // The next start tries again.
             let _ = store.empty_trash(Utc::now());
         }
-        shell.screens.here = shell.last_spot();
+        let (spot, was_in_confluence) = shell.first_spot();
+        shell.screens.here = spot;
+        shell.rows = shell.make_rows();
+        if was_in_confluence {
+            shell.forget_confluence(cx);
+        }
         shell.show_screen(window, cx);
         shell.read_edits(cx);
         shell.read_waiting(cx);
@@ -1006,7 +1022,7 @@ impl Shell {
             current: current.map(|id| (id.clone(), self.starred.contains(&id))),
             screens: self
                 .screens
-                .others()
+                .others(self.has_confluence())
                 .into_iter()
                 .chain(self.reports_here())
                 .chain(self.other_plans())
@@ -1042,6 +1058,13 @@ impl Shell {
             can_delete_board: !self.is_offline()
                 && cx.read_entity(&self.board_area, |area, _| area.can_delete()),
             has_shortcuts: self.has_shortcuts,
+            side: self.screens.side(),
+            keys_of: self.screens.side_of_keys(),
+            commands: wiki::commands::COMMANDS
+                .iter()
+                .filter(|_| self.has_confluence())
+                .flat_map(|commands| commands(self, cx))
+                .collect(),
         }
     }
 
@@ -1158,6 +1181,7 @@ impl Shell {
     }
 
     pub(crate) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (side, has_confluence) = (self.side_of_keys(window, cx), self.has_confluence());
         let this = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let is_on = this.upgrade().is_some_and(|it| it.read(cx).has_shortcuts);
@@ -1171,7 +1195,7 @@ impl Shell {
                 .title("Keyboard shortcuts")
                 .entrance(DialogEntrance::None)
                 .w(px(440.))
-                .child(shortcuts::list(is_on, set, cx))
+                .child(shortcuts::list(is_on, side, has_confluence, set, cx))
         });
     }
 
@@ -1678,7 +1702,7 @@ impl Shell {
     /// entry.
     fn board_in(&self, row: usize) -> Option<(&'static str, String)> {
         match self.rows.get(row)? {
-            Row::Entry(at) => Some((ENTRY, self.screens.entries[*at].name.into())),
+            Row::Entry(at) => Some((ENTRY, self.screens.entries()[*at].name.into())),
             Row::Board { section, index } => Some((section, self.boards[*index].id.clone())),
             Row::Filter(index) => Some((FILTER, self.filters[*index].id.clone())),
             Row::Dashboard(at) => Some((DASHBOARD, self.starred_dashboards[*at].0.clone())),
@@ -1739,6 +1763,17 @@ impl Shell {
         cursor.or_else(open).or_else(|| boards.first().copied())
     }
 
+    pub(crate) fn sidebar_offset(&self) -> Point<Pixels> {
+        self.scroll.offset()
+    }
+
+    /// After going to the other side.
+    pub(crate) fn show_other_sidebar(&mut self, offset: Point<Pixels>) {
+        self.rows = self.make_rows();
+        self.cursor = None;
+        self.scroll.set_offset(offset);
+    }
+
     fn scroll_to_cursor(&mut self, cx: &mut Context<Self>) {
         let Some(row) = self.cursor_row(cx) else {
             return;
@@ -1791,7 +1826,9 @@ impl Shell {
     fn open_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let row = self.cursor_row(cx).and_then(|row| self.rows.get(row));
         match row {
-            Some(Row::Entry(at)) => self.go(self.screen_of(&self.screens.entries[*at]), window, cx),
+            Some(Row::Entry(at)) => {
+                self.go(self.screen_of(&self.screens.entries()[*at]), window, cx)
+            }
             Some(Row::Filter(at)) => self.open_filter(&self.filters[*at].id.clone(), window, cx),
             Some(Row::Dashboard(at)) => {
                 let id = self.starred_dashboards[*at].0.clone();
@@ -1881,7 +1918,11 @@ impl Shell {
     /// Reads the lists again, for everything that shows them.
     pub(crate) fn lists_changed(&mut self, cx: &mut Context<Self>) {
         let had_screen = self.screens.here.is_some();
+        let side = self.screens.side();
         self.load();
+        if side == Side::Confluence && !self.has_confluence() {
+            self.leave_confluence(cx);
+        }
         if had_screen && self.screens.here.is_none() {
             // It is deleted. Nothing is left to fill the window, or to show a card of.
             self.is_full = false;
@@ -1914,6 +1955,7 @@ impl Shell {
         let Some(store) = store.as_ref() else {
             return Ok(());
         };
+        self.read_has_confluence(store)?;
         self.chosen_spaces = chosen_spaces(store)?;
         self.spaces = store.references(RefKind::Space)?;
         let boards = store.references(RefKind::Board)?;
@@ -1955,8 +1997,14 @@ impl Shell {
 
     pub(crate) fn make_rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
+        let is_jira = self.screens.side() == Side::Jira;
         for (name, _) in self.parts().into_iter().filter(|(_, is_shown)| *is_shown) {
             match &*name {
+                // Confluence has screens with these names.
+                _ if !is_jira => {
+                    let mut entries = self.screens.entries().iter();
+                    rows.extend(entries.position(|it| it.name == name).map(Row::Entry));
+                }
                 sidebar::STARRED => {
                     let mut starred = self.places_of(&self.starred);
                     starred.sort();
@@ -1968,7 +2016,7 @@ impl Shell {
                 }
                 sidebar::SPACES => self.add_spaces(&mut rows),
                 _ => {
-                    let mut entries = self.screens.entries.iter();
+                    let mut entries = self.screens.entries().iter();
                     if let Some(at) = entries.position(|it| it.name == name) {
                         self.add_entry(&mut rows, at);
                     }
@@ -1995,7 +2043,7 @@ impl Shell {
             rows.push(Row::Gap);
         }
         rows.push(Row::Entry(at));
-        match (self.screens.entries[at].screen)() {
+        match (self.screens.entries()[at].screen)() {
             Screen::Filters => {
                 let filters = self.filters.iter().enumerate();
                 let starred = filters.filter(|(_, it)| it.json["favourite"] == true);
@@ -2169,7 +2217,7 @@ impl Shell {
         let line = h_flex().w_full().h(row.height()).px_2();
         match row {
             Row::Entry(at) => {
-                let entry = &self.screens.entries[at];
+                let entry = &self.screens.entries()[at];
                 let is_open = self.screens.entry().is_some_and(|it| it.name == entry.name);
                 let is_open = is_open && !self.has_open_below(cx);
                 let open = Button::new(SharedString::from(format!("entry-{}", entry.name)))
@@ -2187,7 +2235,7 @@ impl Shell {
                             .child(entry.name),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let entry = &this.screens.entries[at];
+                        let entry = &this.screens.entries()[at];
                         this.point_at(ENTRY, entry.name, window, cx);
                         this.go(this.screen_of(entry), window, cx);
                     }));
@@ -2614,16 +2662,24 @@ impl Shell {
                     .collect::<Vec<_>>()
             },
         );
+        let is_jira = self.screens.side() == Side::Jira;
+        let below = (!is_jira).then(|| self.wiki_sidebar(cx)).flatten();
+        let height: Pixels = self.rows.iter().map(Row::height).sum();
         v_flex()
             .size_full()
             .bg(roles.chrome)
+            .children(self.side_switch(cx))
             // Not a flex box: in one, the menu button would grow with a long name.
             .child(div().py_2().px_2().child(account))
             .child(
                 div()
                     .id("boards")
                     .role(Role::ListBox)
-                    .aria_label("Screens and boards")
+                    .aria_label(if is_jira {
+                        "Screens and boards"
+                    } else {
+                        "Screens"
+                    })
                     .key_context(SIDEBAR)
                     .test_support()
                     .track_focus(&self.list_focus)
@@ -2652,11 +2708,15 @@ impl Shell {
                     }))
                     .on_action(cx.listener(|this, _: &FoldRow, _, cx| this.fold_row(true, cx)))
                     .on_action(cx.listener(|this, _: &UnfoldRow, _, cx| this.fold_row(false, cx)))
-                    .flex_1()
                     .min_h_0()
+                    .map(|rows| match below.is_some() {
+                        true => rows.h(height),
+                        false => rows.flex_1(),
+                    })
                     .child(list.size_full().track_scroll(&self.scroll))
                     .vertical_scrollbar(&self.scroll),
             )
+            .children(below.map(|below| div().flex_1().min_h_0().child(below)))
     }
 
     /// The top of the area next to the sidebar, with the name of the board or screen.
@@ -2697,18 +2757,24 @@ impl Shell {
             .label("Search")
             .tooltip_with_action("Search and commands", &ShowPalette, None)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)));
-        let create = Button::new("create")
-            .primary()
-            .small()
-            .icon(IconName::Plus)
-            .label("Create")
-            .map(|create| match self.has_shortcuts {
-                true => create.tooltip_with_action("Create work item", &Create, None),
-                false => create.tooltip("Create work item"),
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.create_here(window, cx);
-            }));
+        let create = || {
+            Button::new("create")
+                .primary()
+                .small()
+                .icon(IconName::Plus)
+                .label("Create")
+                .map(|create| match self.has_shortcuts {
+                    true => create.tooltip_with_action("Create work item", &Create, None),
+                    false => create.tooltip("Create work item"),
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.create_here(window, cx);
+                }))
+        };
+        let last = match self.screens.wiki() {
+            Some(_) => self.wiki_buttons(cx),
+            None => vec![create().into_any_element()],
+        };
         h_flex()
             .flex_shrink_0()
             .h(px(48.))
@@ -2720,7 +2786,7 @@ impl Shell {
             .child(div().flex_1().min_w_0().children(title))
             .child(self.bell(cx))
             .child(search)
-            .child(create)
+            .children(last)
     }
 
     fn main_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -2730,7 +2796,8 @@ impl Shell {
         let entry = self.screens.entry().map(|it| it.name.into());
         let space = self.current_space().and_then(|id| self.space(id));
         let space = space.map(|it| it.name.clone().into());
-        let title = self.plan_title(cx).or(board.map(|it| it.name.clone()));
+        let title = self.wiki_title().or_else(|| self.plan_title(cx));
+        let title = title.or(board.map(|it| it.name.clone()));
         let title = title.or_else(|| self.dashboard_name(cx));
         let bell = self.screens.notifications().map(|_| "Notifications".into());
         let title = title.or(entry).or(space).or(bell);
@@ -2957,14 +3024,17 @@ impl Render for Shell {
             .child(resizable_panel().child(main))
             // One that is only hidden would come back at its narrowest.
             .when(is_beside, |panels| panels.child(panel));
-        v_flex()
+        let context = {
+            let side = self.side_of_keys(window, cx);
+            let is_backlog = self.board_area.read(cx).page().is_some();
+            let on_timeline = self.chart(cx).is_some();
+            let on_plan = self.screens.plan().is_some();
+            let is_on = self.has_shortcuts;
+            shortcuts::main_context(side, is_on, is_backlog, on_timeline, on_plan)
+        };
+        let root = v_flex()
             .size_full()
-            .key_context({
-                let is_backlog = self.board_area.read(cx).page().is_some();
-                let on_timeline = self.chart(cx).is_some();
-                let on_plan = self.screens.plan().is_some();
-                shortcuts::main_context(self.has_shortcuts, is_backlog, on_timeline, on_plan)
-            })
+            .key_context(&*context)
             .track_focus(&self.focus)
             .on_action(
                 cx.listener(|this, _: &NextCard, window, cx| this.step(Step::Next, window, cx)),
@@ -3154,7 +3224,9 @@ impl Render for Shell {
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, window, cx| this.forward(window, cx)),
-            )
+            );
+        let wiki = wiki::keys::KEYS.iter();
+        wiki.fold(root, |root, keys| (keys.act)(root, cx))
             .child(div().flex_1().min_h_0().child(panels))
             .child(self.status_bar(cx))
             .children(self.dock(cx))

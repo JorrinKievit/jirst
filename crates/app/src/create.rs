@@ -855,7 +855,7 @@ impl CreateForm {
     }
 
     /// What is in the field now.
-    fn summary(&self, cx: &App) -> String {
+    pub(crate) fn summary(&self, cx: &App) -> String {
         let row = self.rows.iter().find(|row| row.field.id == "summary");
         let value = match row {
             Some(row) => row.editor.read(cx).value(cx).unwrap_or_default(),

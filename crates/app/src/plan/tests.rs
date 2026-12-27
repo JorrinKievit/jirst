@@ -1512,3 +1512,28 @@ fn late_answers_stay_outside(cx: &mut TestAppContext) {
     assert_eq!(changed(&mut app), Vec::<String>::new());
     assert!(with(&mut app, |shell, _, _| shell.in_plan()));
 }
+
+/// The panel over a plan is about Jira, also after a look at Confluence.
+#[gpui_kit::test]
+fn outside_a_plan_and_back(cx: &mut TestAppContext) {
+    let mut app = begin(cx);
+    store(&mut app, |store| {
+        store.set_setting("site.confluence", "true").unwrap()
+    });
+    app.sync_says(jirst_core::sync::SyncEvent::ReferencesChanged);
+    with(&mut app, |shell, window, cx| {
+        shell.open_outside(2, window, cx)
+    });
+    frames(&mut app);
+    for _ in 0..2 {
+        press(&mut app, "secondary-alt-j");
+    }
+    frames(&mut app);
+    let (open, in_plan) = with(&mut app, |shell, _, cx| {
+        (shell.panel.read(cx).item(), shell.in_plan())
+    });
+    assert_eq!((open, in_plan), (Some(2), false));
+    change(&mut app, 2, due(3));
+    assert_eq!(changed(&mut app), Vec::<String>::new());
+    assert_eq!(edits(&mut app).len(), 1);
+}

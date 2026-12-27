@@ -52,7 +52,7 @@ fn rows(app: &mut TestApp) -> Vec<String> {
     app.cx.read(|cx| {
         let shell = shell.read(cx);
         let text = |row: &Row| match row {
-            Row::Entry(at) => shell.screens.entries[*at].name.into(),
+            Row::Entry(at) => shell.screens.entries()[*at].name.into(),
             Row::Filter(at) => shell.filters[*at].name.clone(),
             Row::Dashboard(at) => shell.starred_dashboards[*at].1.to_string(),
             Row::Gap => "-".into(),

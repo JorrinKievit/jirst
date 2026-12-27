@@ -416,7 +416,7 @@ fn palette_knows_them(cx: &mut TestAppContext) {
     assert_eq!(key("Assign to me", false), None);
     assert_eq!(key("Edit labels", true), Some("l"));
     assert_eq!(key("Comment", true), Some("m"));
-    assert_eq!(Act::Shortcuts.keys(true), Some("?"));
+    assert_eq!(Act::Shortcuts.keys(true, Side::Jira), Some("?"));
     press(&mut app, "secondary-k");
     type_text(&mut app, "keyboard");
     press(&mut app, "enter");
@@ -655,4 +655,50 @@ fn says_when_there_are_more(cx: &mut TestAppContext) {
     assert!(has_label(&mut app, text));
     look_for(&mut app, "AB-7");
     assert!(!has_label(&mut app, text));
+}
+
+/// The palette shows `C` with "Create work item" only where that key does it.
+#[gpui_kit::test]
+fn keys_beside_confluence(cx: &mut TestAppContext) {
+    let mut app = start(cx, settings("10"), vec![item(3, TO_DO, json!({}))]);
+    store(&mut app, |store| {
+        store.set_setting("site.confluence", "true").unwrap()
+    });
+    app.sync_says(SyncEvent::ReferencesChanged);
+    app.click("side-confluence");
+    let has_key = |app: &mut TestApp| {
+        press(app, "secondary-k");
+        type_text(app, "Create work item");
+        // Also after sync said something.
+        app.sync_says(SyncEvent::ReferencesChanged);
+        let palette = palette(app).unwrap();
+        let has_key = app.cx.read(|cx| {
+            let mut lines = palette.read(cx).groups.iter().flat_map(|it| &it.lines);
+            let line = lines.find(|it| it.row == Row::Act(Act::Create)).unwrap();
+            matches!(line.look, Look::Plain { keys: Some(_), .. })
+        });
+        while is_on_screen(app, "palette") {
+            press(app, "escape");
+        }
+        has_key
+    };
+    assert!(!has_key(&mut app));
+    let shell = app.shell();
+    let focus_panel = |window: &mut Window, cx: &mut App| {
+        shell.update(cx, |shell, cx| {
+            shell.open_item(3, window, cx);
+            shell.panel.read(cx).focus.clone().focus(window, cx);
+        })
+    };
+    app.window(focus_panel);
+    app.settle();
+    assert!(has_key(&mut app));
+    app.window(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.panel.update(cx, |panel, cx| panel.close(cx));
+            shell.go(Screen::Notifications, window, cx);
+        })
+    });
+    app.settle();
+    assert!(has_key(&mut app));
 }

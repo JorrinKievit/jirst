@@ -39,18 +39,24 @@ The list in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md)
 
 **Files:** Create `crates/app/src/wiki.rs`, `crates/app/src/wiki/{screens,side,keys,commands}.rs`, `crates/app/src/shortcuts/` with one file per group. Modify `crates/app/src/{shell,screens,sidebar,shortcuts,palette,settings}.rs`.
 
-**Public:** `Screen::Wiki(WikiScreen)` with `WikiScreen::{Home, Recent, Starred, Drafts, Tasks, Spaces, Labels { space, label }, People, Person { id }, Search, Space { space }, Blog { space }, SpaceSettings { space }, Trash { space }, Manage { space }, Content { id, comment, version }}`; `Side::{Jira, Confluence}`; `Shell::go(Screen)` as it is; `wiki::commands::COMMANDS` and `wiki::keys::KEYS`, lists of functions, one line per feature.
+**Public:** `Screen::Wiki(WikiScreen)` with `WikiScreen::{Home, Recent, Starred, Drafts, Tasks, Spaces, Labels { space, label }, People, Person { id }, Search, Space { space }, Blog { space }, SpaceSettings { space }, Trash { space }, Manage { space }, Content { id, comment, version }}`; `Side::{Jira, Confluence}`; `Shell::go(Screen)` as it is; `wiki::commands::COMMANDS`, a list of functions that give `palette::Command`s, and `wiki::keys::KEYS`, a list of `Keys { group, act }` with the shortcuts of a feature and what they do. Both have one line per feature.
+
+**Where a later block adds something:** a screen in `wiki::screens::make`, a key in `KEYS`, a command in `COMMANDS`, a part of the settings in `settings::SECTIONS`. `wiki.rs` has a function each for the name above a screen, the buttons beside it (`wiki_buttons`, for "Create") and what is below the entries in the sidebar (`wiki_sidebar`, for the tree). `MADE_UP` in `wiki/tests.rs` has the key `C` only in tests: the block that builds "Create" (C29) takes it out.
 
 **First: split what everyone adds to.** `shortcuts()` becomes a joined list of one `const` per group, each in its file. The palette takes its commands from a list of sources. `settings.rs` takes its sections from a list. `shell.rs` hands everything about a `WikiScreen` to `wiki.rs`, so that no later block has to change `shell.rs`.
 
 **Behaviour**
 - The switch at the top of the sidebar shows when `Store::has_confluence`. Ctrl+Alt+J and the palette switch too.
 - Each side remembers its screen and its focus. "Back" and "Forward" follow one shared list of steps.
+- "Its focus" is also the work item that was open beside the screen. It closes when someone goes to the other side, and is there again when they come back to that same screen.
+- Someone with the keyboard on the switch itself stays there. A click on it doesn't take the keyboard. The key also works while typing, because looking something up in between is what the switch is for.
+- Notifications are on both sides and don't change the side. That list, and a work item with the keyboard in it, have the keys of Jira on either side.
+- Each side has its own "Customize sidebar", because both have parts called "Recent", "Starred" and "Spaces".
 - After a restart the side and screen of last time open. When Confluence is gone from the site, the Jira side opens with a message.
 - `Shortcut` gets a side: Jira, Confluence or both. The same letter can be on both sides. The list of shortcuts shows the current side first.
 - A screen that isn't built yet shows its name and "Open in browser". This block makes that placeholder, and later blocks replace it.
 
-**Help** (`improved-confluence-navigation`, `navigate-around-confluence`): the top bar and the sidebar are built. Left out: chat (Rovo), Company Hub, apps, the colours an administrator chose.
+**Help** (`improved-confluence-navigation`, `navigate-around-confluence`): the top bar and the sidebar are built, with search, notifications, the account menu, hiding the sidebar and changing its order. "Create" is for C29, what is in "For you", "Recent", "Starred" and the shortcuts of a space for C21, the tree for C16 and the settings of a space for C44. Left out: chat (Rovo), Company Hub, apps, Teams, a start page that an administrator chose, the colours an administrator chose. The other two pages of the row, `what-is-confluence-cloud` and `learn-how-confluence-cloud-works`, name features that have rows of their own, and plans that people pay for.
 
 | Test | Asserts |
 |---|---|
