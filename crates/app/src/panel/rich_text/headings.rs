@@ -166,7 +166,8 @@ pub(super) fn task_words(task: &Task, around: &Around, cx: &App) -> (Words, bool
     (words, task.text.iter().any(is_late))
 }
 
-fn aligned(text: gpui_kit::Div, look: &Look) -> gpui_kit::Div {
+/// Where the writer put a paragraph or heading.
+pub(crate) fn aligned(text: gpui_kit::Div, look: &Look) -> gpui_kit::Div {
     let text = text.when(look.indent > 0, |text| {
         text.pl(px(f32::from(look.indent.min(6)) * INDENT))
     });

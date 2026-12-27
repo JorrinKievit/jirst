@@ -511,6 +511,21 @@ fn a_new_chart() {
     assert_eq!(show(&it), SALES);
 }
 
+/// Deleting blocks with a table in them tells which charts it leaves.
+#[test]
+fn charts_of_deleted_blocks() {
+    let (mut it, chart) = with_chart();
+    let all: Vec<_> = it.nodes.iter().map(Node::key).collect();
+    assert_eq!(it.charts_left_by(&all[..1]), [chart]);
+    assert_eq!(it.charts_left_by(&all[1..]), [0_u64; 0]);
+    assert_eq!(it.charts_left_by(&all), [0_u64; 0], "it goes too");
+    let before = show(&it);
+    assert_eq!(it.delete_blocks(&all[..1], &[chart]), Ok(()));
+    assert!(it.charts().is_empty());
+    assert!(it.undo());
+    assert_eq!(show(&it), before);
+}
+
 #[test]
 fn settings_of_a_chart() {
     let (mut it, chart) = with_chart();

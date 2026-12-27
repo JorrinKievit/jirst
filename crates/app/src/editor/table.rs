@@ -4,9 +4,9 @@
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use gpui_kit::{
-    Anchor, AnyElement, Context, DefiniteLength, Div, DragMoveEvent, IntoElement, KeystrokeEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, Role, SharedString,
-    Stateful, Window,
+    Anchor, AnyElement, App, Context, DefiniteLength, Div, DragMoveEvent, IntoElement,
+    KeystrokeEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, Role,
+    SharedString, Stateful, Window,
     assets::IconName,
     base::TestSupportExt,
     canvas,
@@ -77,17 +77,22 @@ struct Moving {
 
 impl Render for Moving {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let roles = cx.roles();
-        div()
-            .px_3()
-            .py_1p5()
-            .rounded(cx.theme().radius)
-            .bg(roles.raised)
-            .shadow(lifted_shadow(cx))
-            .text_sm()
-            .text_color(roles.text)
-            .child(self.name.clone())
+        chip(self.name.clone(), cx)
     }
+}
+
+/// What is dragged, at the mouse.
+pub(super) fn chip(name: SharedString, cx: &App) -> Div {
+    let roles = cx.roles();
+    div()
+        .px_3()
+        .py_1p5()
+        .rounded(cx.theme().radius)
+        .bg(roles.raised)
+        .shadow(lifted_shadow(cx))
+        .text_sm()
+        .text_color(roles.text)
+        .child(name)
 }
 
 /// Where the rows or columns would go when they were dropped now.
@@ -924,7 +929,7 @@ impl RichText {
         }
     }
 
-    fn pick_up_lines(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn pick_up_lines(&mut self, cx: &mut Context<Self>) {
         self.landing = None;
         self._drag_keys = Some(
             cx.intercept_keystrokes(|event: &KeystrokeEvent, window, cx| {

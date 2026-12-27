@@ -27,6 +27,7 @@ use serde_json::Value;
 
 use super::{
     RichText,
+    block_menu::group,
     element::{Leaf, LeafText, Marked, Places},
     look::{self, gap, marker_top, text_style},
     macros,
@@ -50,6 +51,8 @@ pub struct Inside {
     pub lists: usize,
     /// Of the block, when it is one of a page itself.
     pub width: Option<Pixels>,
+    /// These are the blocks of a column, so each has a handle.
+    pub is_column: bool,
 }
 
 impl RichText {
@@ -82,11 +85,16 @@ impl RichText {
                 .text_color(cx.roles().text_muted)
                 .child(self.about.hint.clone())
         });
+        let beside = match self.is_on_page() {
+            true => self.beside(&node, gap, true, cx),
+            false => Vec::new(),
+        };
         div()
             .id(("block", node.key()))
             .relative()
             .w_full()
             .pt(gap)
+            .children(beside)
             .child(block)
             .children(hint)
             .into_any_element()
@@ -99,15 +107,26 @@ impl RichText {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let has_handles = inside.is_column && self.is_on_page();
         let inside = Inside {
             width: None,
+            is_column: false,
             ..inside
         };
         let mut all = v_flex().w_full().min_w_0();
         let mut above = None;
         for node in nodes {
             let block = self.block(node, inside, window, cx);
-            all = all.child(div().w_full().pt(gap(above, node)).child(block));
+            let gap = gap(above, node);
+            let row = div().w_full().pt(gap);
+            let row = match has_handles {
+                true => row
+                    .relative()
+                    .group(group(node.key()))
+                    .children(self.beside(node, gap, false, cx)),
+                false => row,
+            };
+            all = all.child(row.child(block));
             above = Some(node);
         }
         all
@@ -146,6 +165,14 @@ impl RichText {
         let text = text_style(&node.kind, div(), cx);
         // As the summary in the panel.
         let text = text.when(self.about.plain, title);
+        let text = match self.is_on_page() {
+            true => {
+                let look = node.look();
+                let text = rich_text::aligned(text, &look);
+                text.when(look.small, |text| text.text_xs())
+            }
+            false => text,
+        };
         match &node.kind {
             TextKind::Paragraph if self.about.page && !self.about.plain => {
                 // Confluence keeps some macros in a line of their own. What it shows is below its
@@ -364,11 +391,16 @@ impl RichText {
                     .test_support()
                     .into_any_element()
             }
-            Holder::Item
-            | Holder::Decisions
-            | Holder::Row
-            | Holder::Cell { .. }
-            | Holder::Column { .. } => self.blocks(nodes, inside, window, cx).into_any_element(),
+            Holder::Item | Holder::Decisions | Holder::Row | Holder::Cell { .. } => {
+                self.blocks(nodes, inside, window, cx).into_any_element()
+            }
+            Holder::Column { .. } => {
+                let inside = Inside {
+                    is_column: true,
+                    ..inside
+                };
+                self.blocks(nodes, inside, window, cx).into_any_element()
+            }
         }
     }
 
@@ -396,6 +428,7 @@ impl RichText {
             let key = column.key();
             let inside = Inside {
                 cell: Some(key),
+                is_column: true,
                 ..inside
             };
             let blocks = self.blocks(column.children(), inside, window, cx);

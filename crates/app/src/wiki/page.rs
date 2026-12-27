@@ -705,7 +705,7 @@ impl PageView {
         Url::parse(&format!("{site}/wiki/pages/viewpage.action?pageId={id}")).ok()
     }
 
-    fn link(&self, anchor: Option<&str>) -> Option<Url> {
+    pub(super) fn link(&self, anchor: Option<&str>) -> Option<Url> {
         let about = self.about.as_ref()?;
         let space = about.space.as_ref()?;
         link_to(&self.site, &space.key, &about.content, anchor, None)
@@ -1689,11 +1689,11 @@ impl Render for PageView {
                     .is_some_and(|it| it.read(cx).form.is_some());
                 let room = !compares && !sets_up && !self.slots(SIDE, window, cx).is_empty();
                 // The line below the buttons for the text goes on over it.
-                let has_tools = self
-                    .editor
-                    .as_ref()
-                    .is_some_and(|it| matches!(it.read(cx).shows, Shows::Editor));
-                let below = has_tools.then(|| div().h(edit::TOOLS).border_b_1().border_color(line));
+                let editor = self.editor.as_ref().map(|it| it.read(cx));
+                let tools = editor.filter(|it| matches!(it.shows, Shows::Editor));
+                let tools = tools.map(|it| it.text.read(cx).tools_height());
+                let below = tools.filter(|it| *it > px(0.));
+                let below = below.map(|it| div().h(it).border_b_1().border_color(line));
                 let room = room.then(|| div().w(outline::WIDTH).flex_none().children(below));
                 let room = room.map(IntoElement::into_any_element);
                 room.into_iter().collect()

@@ -1,10 +1,13 @@
 //! The rich text editor on screen. What typing does to the document is up to
 //! [`jirst_core::editor`], this draws it and says where the caret is.
 
+pub mod block_menu;
 mod blocks;
 mod chart_form;
 pub(crate) mod clipboard;
+mod columns;
 mod element;
+mod find_bar;
 pub mod insert;
 mod look;
 pub mod macros;
@@ -44,16 +47,19 @@ use gpui_kit::{
 use jirst_core::{
     adf::{self, Align, Width},
     editor::{
-        Act, By, Editor, Holder, Mark, NewBlock, Node, Selection, Snapshot, Spot, TableAct,
-        TextKind, TextNode, web_address, with_new_pictures, without_sources,
+        Act, By, Copied, Editor, Holder, Mark, NewBlock, Node, Selection, Snapshot, Spot, TableAct,
+        TextKind, TextNode, To, web_address, with_new_pictures, without_sources,
     },
 };
 use serde_json::Value;
 
 pub use self::insert::Mentionable;
 use self::{
+    block_menu::PageAct,
     chart_form::{ChartForm, ChartShown},
+    columns::MovingBlocks,
     element::{Geometry, Marked, Places},
+    find_bar::FindBar,
     insert::{Asked, Suggest},
     macros::Came,
     media::Resizing,
@@ -146,6 +152,8 @@ pub enum Command {
     TableWidth(Option<Width>),
     TableAlign(Align),
     MakeChart,
+    /// What only the text of a page can do. Elsewhere the key is for what is around it.
+    Page(PageAct),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -229,10 +237,100 @@ pub const SHORTCUTS: [(&str, &str, Command); 26] = [
     ),
 ];
 
+/// The ones that a page has on top, from Confluence's list. Ctrl+Alt+C, N, P and J, Ctrl+Shift+E
+/// and Ctrl+Shift+Enter are shortcuts of the page itself.
+pub const PAGE_SHORTCUTS: [(&str, &str, Command); 26] = {
+    use Command::{Heading, Page, Table};
+    const fn key(command: &'static Command) -> Command {
+        Page(PageAct::Key(command))
+    }
+    [
+        ("Normal text", "secondary-alt-0", key(&Command::Text)),
+        ("Heading 1", "secondary-alt-1", key(&Heading(1))),
+        ("Heading 2", "secondary-alt-2", key(&Heading(2))),
+        ("Heading 3", "secondary-alt-3", key(&Heading(3))),
+        ("Heading 4", "secondary-alt-4", key(&Heading(4))),
+        ("Heading 5", "secondary-alt-5", key(&Heading(5))),
+        ("Heading 6", "secondary-alt-6", key(&Heading(6))),
+        ("Subscript", "secondary-shift-,", key(&Command::Sub)),
+        ("Superscript", "secondary-shift-.", key(&Command::Sup)),
+        (
+            "Highlight in yellow",
+            "secondary-alt-y",
+            key(&Command::Background(Some(toolbar::HIGHLIGHT))),
+        ),
+        (
+            "Align left",
+            "secondary-shift-l",
+            Page(PageAct::Align(Align::Start)),
+        ),
+        (
+            "Align in the middle",
+            "secondary-alt-e",
+            Page(PageAct::Align(Align::Center)),
+        ),
+        (
+            "Align right",
+            "secondary-alt-t",
+            Page(PageAct::Align(Align::End)),
+        ),
+        ("Menu of a block", "secondary-shift-h", Page(PageAct::Menu)),
+        (
+            "Move block up",
+            "ctrl-shift-up",
+            Page(PageAct::Move { down: false }),
+        ),
+        (
+            "Move block down",
+            "ctrl-shift-down",
+            Page(PageAct::Move { down: true }),
+        ),
+        (
+            "Insert a picture, film or file",
+            "secondary-m",
+            Page(PageAct::Files),
+        ),
+        ("Insert a macro", "secondary-shift-a", Page(PageAct::Macros)),
+        (
+            "Insert a table",
+            "secondary-shift-i",
+            key(&Command::InsertTable),
+        ),
+        (
+            "Insert row above the caret",
+            "secondary-alt--",
+            key(&Table(TableAct::RowAbove)),
+        ),
+        (
+            "Insert row below the caret",
+            "secondary-alt-=",
+            key(&Table(TableAct::RowBelow)),
+        ),
+        (
+            "Insert column left of the caret",
+            "secondary-alt-[",
+            key(&Table(TableAct::ColumnLeft)),
+        ),
+        (
+            "Insert column right of the caret",
+            "secondary-alt-]",
+            key(&Table(TableAct::ColumnRight)),
+        ),
+        ("Find and replace", "secondary-f", Page(PageAct::Find)),
+        (
+            "Keyboard shortcuts",
+            "secondary-/",
+            Page(PageAct::Shortcuts),
+        ),
+        ("Link", "secondary-k", Command::LinkOnPage),
+    ]
+};
+
 /// Call it once, when the app starts.
 pub fn init(cx: &mut App) {
     let mut all: Vec<(String, Command)> = SHORTCUTS
         .iter()
+        .chain(&PAGE_SHORTCUTS)
         .map(|(_, keys, command)| (keys.to_string(), command.clone()))
         .collect();
     all.push(("menu".into(), Command::CellMenu));
@@ -288,8 +386,6 @@ pub fn init(cx: &mut App) {
         // As in Jira, which leaves it out of its help page.
         ("secondary-alt-enter", Command::Check),
         ("escape", Command::Escape),
-        // As in Confluence.
-        ("secondary-k", Command::LinkOnPage),
         ("secondary-c", Command::Copy),
         ("secondary-x", Command::Cut),
         ("secondary-v", Command::Paste),
@@ -376,6 +472,12 @@ pub enum Wants {
     Pasted(String),
     /// What was copied in another text has pictures or files.
     PasteWithFiles,
+    /// Copies a link to this heading, counted from the top, or to the page itself.
+    CopyLink {
+        heading: Option<usize>,
+    },
+    /// The buttons went from above the text to the selected words, or back.
+    ToolsMoved,
 }
 
 /// How much a drag selects at a time: once, double or triple clicked.
@@ -503,7 +605,17 @@ pub struct RichText {
     sizing: Option<Sizing>,
     /// Where the rows or columns that are being dragged would go.
     landing: Option<Landing>,
-    /// Escape during that.
+    /// Someone drags blocks of a page, and this is where they would go.
+    is_moving: bool,
+    drop_to: Option<To>,
+    /// The blocks that the selection is in, on a page.
+    chosen_blocks: Vec<u64>,
+    /// The one that its handle selected, and that selection.
+    picked: Option<(Selection, u64)>,
+    find_bar: Option<FindBar>,
+    /// The buttons are at the selected words, and not above the text.
+    is_unpinned: bool,
+    /// Escape while something is dragged.
     _drag_keys: Option<Subscription>,
     /// The menu of a row, a column or the table.
     menu: Option<LinesMenu>,
@@ -555,6 +667,7 @@ impl RichText {
             }),
         ];
         let listed = editor.nodes().to_vec();
+        let is_unpinned = about.page && !about.plain && toolbar::is_unpinned(cx);
         RichText {
             list: ListState::new(listed.len(), ListAlignment::Top, AROUND),
             editor,
@@ -600,6 +713,12 @@ impl RichText {
             rooms: Rc::default(),
             sizing: None,
             landing: None,
+            is_moving: false,
+            drop_to: None,
+            chosen_blocks: Vec::new(),
+            picked: None,
+            find_bar: None,
+            is_unpinned,
             _drag_keys: None,
             menu: None,
             charts: HashMap::new(),
@@ -727,6 +846,7 @@ impl RichText {
             || self.is_set_up
             || self.sizing.is_some()
             || self.landing.is_some()
+            || self.is_moving
             || self.menu.is_some()
             || self.chart_form.is_some()
             || self.resizing.is_some()
@@ -848,6 +968,7 @@ impl RichText {
         }
         self.listed = new.to_vec();
         self.charts_changed();
+        self.find_again();
         true
     }
 
@@ -883,6 +1004,7 @@ impl RichText {
             Command::Escape if self.sizing.is_some() => return self.stop_sizing(cx),
             Command::Escape if self.resizing.take().is_some() => return cx.notify(),
             Command::Escape if self.popup.is_some() => return self.close_popup(window, cx),
+            Command::Escape if self.find_bar.is_some() => return self.close_find(window, cx),
             Command::Escape => return cx.emit(RichTextEvent::Leave),
             Command::Save => return cx.emit(RichTextEvent::Save),
             Command::Undo => return self.change(window, cx, |editor| _ = editor.undo()),
@@ -894,6 +1016,9 @@ impl RichText {
                     return;
                 }
                 self.copy(cx);
+                if self.picked_block().is_some() {
+                    return self.run_on_page(PageAct::Delete, window, cx);
+                }
                 Act::Back(By::Letter)
             }
             Command::Paste => return self.paste(window, cx),
@@ -961,6 +1086,10 @@ impl RichText {
                 columns: 3,
             }),
             Command::TableSize => return self.open_table_size(window, cx),
+            // The same key for the block, where there is no cell.
+            Command::CellMenu if self.is_on_page() && !self.is_in_table() => {
+                return self.run_on_page(PageAct::Menu, window, cx);
+            }
             Command::CellMenu => return self.open_cell_menu(window, cx),
             Command::CellColour => return self.open_cell_colours(window, cx),
             Command::ColumnWidth => return self.ask_column_width(window, cx),
@@ -968,6 +1097,7 @@ impl RichText {
             Command::TableWidth(to) => return self.widen_table(*to, window, cx),
             Command::TableAlign(to) => return self.align_table(*to, window, cx),
             Command::MakeChart => return self.make_chart(window, cx),
+            Command::Page(act) => return self.run_on_page(*act, window, cx),
         };
         self.act(act, window, cx);
     }
@@ -1046,6 +1176,11 @@ impl RichText {
             _ if is_code => {}
             Some(true) => return self.next_cell(back, window, cx),
             Some(false) => {}
+            None if self.tab_indents(back)
+                && self.change_page(window, cx, |it| it.indent(!back)).is_ok() =>
+            {
+                return;
+            }
             // To the next field. Otherwise nobody could leave with the keyboard.
             None if self.drawn_macros.is_empty() => return cx.propagate(),
             None => return self.leave_text(back, window, cx),
@@ -1108,7 +1243,10 @@ impl RichText {
         if anchor == head {
             return;
         }
-        let copied = self.editor.copy();
+        self.put_on_clipboard(self.copied(), cx);
+    }
+
+    fn put_on_clipboard(&self, copied: Copied, cx: &mut Context<Self>) {
         clipboard::write(&copied.plain, &copied.html, cx);
         cx.set_global(clipboard::LastCopied {
             editor: cx.entity_id(),
@@ -1233,6 +1371,7 @@ impl RichText {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.picked = None;
         self.editor.select(Selection { anchor, head });
         self.clicked = None;
         self.upstream = upstream;
@@ -1725,6 +1864,7 @@ impl RichText {
             marked.selected = Some(range.clone());
             marked.goes_on = *goes_on;
         }
+        marked.found = self.found_in(key);
         marked
     }
 }
@@ -1732,6 +1872,9 @@ impl RichText {
 impl RichText {
     fn find_selected(&mut self) {
         self.selected.clear();
+        if self.is_on_page() {
+            self.chosen_blocks = self.blocks_here();
+        }
         self.cells = self.editor.selected_lines();
         if self.editor.has_cells() {
             // Those are filled as a whole.
@@ -1864,8 +2007,13 @@ impl Render for RichText {
         let menu = self.draw_lines_menu();
         if !cx.has_active_drag() {
             self.landing = None;
+            self.is_moving = false;
+            self.drop_to = None;
         }
+        let landing = self.draw_landing(cx);
+        let find = self.draw_find(cx);
         let suggest = self.draw_suggestions(window, cx);
+        let floating = self.floating_toolbar(window, cx);
         let old = self.places.replace(Geometry::default());
         // The end of the selection can be in the block after it.
         let (from, to) = self.in_order(self.editor.selection().anchor, head);
@@ -1936,7 +2084,8 @@ impl Render for RichText {
             () if self.is_small => LINE + px(8.),
             () => LINE * 3. + px(24.),
         };
-        let toolbar = (!plain && !self.is_small).then(|| self.toolbar(window, cx));
+        let has_toolbar = !plain && !self.is_small;
+        let toolbar = (has_toolbar && !self.is_unpinned).then(|| self.toolbar(window, cx));
         let blocks = |this: &Self, cx: &mut Context<Self>| {
             let item =
                 cx.processor(|this: &mut Self, row, window, cx| this.draw_row(row, window, cx));
@@ -1975,6 +2124,11 @@ impl Render for RichText {
                 }),
             )
             .on_drop(cx.listener(Self::drop))
+            .on_drag_move(
+                cx.listener(|this, drag: &DragMoveEvent<MovingBlocks>, _, cx| {
+                    this.drag_blocks(drag, cx);
+                }),
+            )
             .relative()
             .w_full()
             .cursor(CursorStyle::IBeam)
@@ -2006,6 +2160,20 @@ impl Render for RichText {
             .child(after.absolute().inset_0())
             .children(menu)
             .children(suggest)
+            .when(self.is_moving, |text| {
+                // Over pictures too, which take the mouse from what is below them.
+                let area = div()
+                    .id("block-drop-area")
+                    .absolute()
+                    .inset_0()
+                    .block_mouse_except_scroll()
+                    .on_drop(cx.listener(|this, moving: &MovingBlocks, window, cx| {
+                        this.drop_blocks(moving, window, cx);
+                    }));
+                text.child(area)
+            })
+            .children(landing)
+            .children(find)
             .when(!plain, |text| text.vertical_scrollbar(&self.list));
         v_flex()
             .relative()
@@ -2022,6 +2190,7 @@ impl Render for RichText {
             .children(toolbar)
             .child(text)
             .children(popup)
+            .children(floating)
             // The caret is enough on a page, which nothing stands next to.
             .when(focused && !page, |editor| {
                 editor.child(focus_ring(roles.focus, cx))

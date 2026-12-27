@@ -430,7 +430,12 @@ pub fn list(
     // The editor binds its own.
     let editor = crate::editor::SHORTCUTS.map(|(name, keys, _)| (name, vec![keys]));
     let editor = (SharedString::from("While you write"), editor.to_vec());
-    let groups = ours.chain([editor]).chain(others);
+    let of_page = crate::editor::PAGE_SHORTCUTS.map(|(name, keys, _)| (name, vec![keys]));
+    let of_page = (
+        SharedString::from("While you write a page"),
+        of_page.to_vec(),
+    );
+    let groups = ours.chain([editor, of_page]).chain(others);
     let groups = groups.filter_map(|(group, lines)| {
         let lines = lines.into_iter().filter_map(|(name, mut keys)| {
             keys.retain(|keys| is_on || !is_typed(keys));

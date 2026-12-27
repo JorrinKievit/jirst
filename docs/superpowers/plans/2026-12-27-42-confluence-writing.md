@@ -815,7 +815,7 @@ Also left out:
 
 ### Task 15: Everything in the editor (C49)
 
-**Files:** Create `crates/app/src/wiki/{block_menu,find_bar,columns}.rs`. Modify `crates/app/src/editor/{toolbar,insert}.rs`.
+**Files:** Create `crates/app/src/editor/{block_menu,find_bar,columns}.rs`. Modify `crates/app/src/editor/{toolbar,insert,blocks,element}.rs` and `crates/core/src/editor/{blocks,layouts}.rs`.
 
 **Behaviour**
 - **Toolbar:** kind of text, bold, italic and more, small text, colours, alignment, lists, indent, link, picture, table, layout, insert, undo, redo. All shortcuts of the help page that Windows and the editor leave free. Where the page names one key twice, the first meaning that fits the place.
@@ -825,16 +825,87 @@ Also left out:
 - Layouts have 2 to 5 columns, and with 2 or 3 also a narrow one on the left, on the right or on both sides.
 - The editor for descriptions in Jira gets what Jira knows (`allowed` for that place) and nothing else.
 
-**Help** (`format-text`, `add-formatting-to-your-page`, `transform-content-with-the-block-menu`, `how-to-use-the-new-toolbar-and-insert-elements`, `available-markdown-commands`, `keyboard-shortcuts-markdown-and-autocomplete`, `create-and-manage-layouts`, `use-symbols-emojis-and-special-characters`). Left out: Rovo.
+**Decided while building**
+- A block is what stands on the page itself or in a column. All of a list, table or panel is one. A selection over two columns is about the layout.
+- What the menu and the drag offer is tried first on the document in memory (`can_move`, `can_turn`, `can_have_layout`). So a line only shows where a drop does something, and "Turn into" only has what works.
+- Everything that only a page has is `Command::Page`. Outside a page it passes the key on, so a description in Jira doesn't change.
+- Dragging: the outer 15% of a block, between 24 and 80 pixels, makes a column. The room left of a block is for up and down, because the handle is there. Columns can't be in columns, so those land above or below the others.
+- "Copy" goes to the clipboard, and "Duplicate" puts a copy below. Both take whole blocks, and "Save as template" does too, so a panel or expand comes along with its text. After a press on the handle, Ctrl+C and Ctrl+X take the whole block as well.
+- The handle of a layout with one column is about the layout. The same text selected by hand is about the blocks in it.
+- Deleting blocks with a table in them asks about the charts elsewhere on the page that draw it.
+- "Copy link" goes to the heading of the block, or the nearest one above it. A page that Jirst shows has an address for headings only. Headings in tabs and synced blocks count for the number of a name that is there twice.
+- Ctrl+Shift+H opens the menu of the block, as in Confluence. Shift+F10 and the menu key do too, outside a table.
+- Ctrl+Alt+C, N, P and J and Ctrl+Shift+E and Enter already belong to the page. Ctrl+Shift+I, "Table" and also "Open details panel", is a table while you write. Ctrl+Alt+E, "Align center" and also "Select comment", aligns.
+- For Ctrl+Alt with `=`, `-`, `]` and `[` the help page says which are rows and which are columns, but not which goes where. Here `-` and `[` are before, and `=` and `]` after.
+- Tab at the start of a text, or with several selected, is a step from the edge. Elsewhere it goes to the next field, or nobody could leave the text with the keyboard. Shift+Tab takes a step back as long as there is one.
+- The toolbar stays above the text for pages and live docs. In Confluence it is at the selected words for live docs, but one place for the buttons is easier to learn. The pin changes it for both, and Jirst remembers it. At the words they hide while the words are out of view or someone types in another field.
+- `{` offers macros after the first letter, because a brace alone is a brace. `!` for pictures is left out: a sentence with a "!" and Enter would open a window with files. Ctrl+M and `/` do the same.
+- The "+" of the toolbar opens the list of `/`. With something selected it stays a menu, so that what you insert can go around it.
+- Find looks in the text, not in titles of expands, in macros and in blocks that Jirst can't edit.
+
+**Help** (`format-text`, `add-formatting-to-your-page`, `transform-content-with-the-block-menu`, `how-to-use-the-new-toolbar-and-insert-elements`, `available-markdown-commands`, `keyboard-shortcuts-markdown-and-autocomplete`, `create-and-manage-layouts`, `use-symbols-emojis-and-special-characters`), read on 2026-12-28.
+
+| In Confluence | Here |
+|---|---|
+| Kind of text, bold, italic, underline, strikethrough, code, sub and superscript, with their keys | Built |
+| Small text | Built, in the menu for the kind of text |
+| Lists, indent and outdent with buttons and Tab | Built. Tab as above |
+| Align left, center and right | Built |
+| Colour of the text and behind it, and yellow with Ctrl+Alt+Y | Built |
+| Drag a block next to another for a layout, with a line where it lands | Built |
+| `/layout`, and the layouts in the insert menu | Built, one entry for each |
+| Two to five columns, with a narrow one on a side or on both | Built, in "Columns" in the toolbar and in the menu of a block |
+| Move, copy, delete a layout, and make it wide or full width | Built, with its handle and "Columns" |
+| Copy a layout from another page | Built in C27 |
+| Pin the toolbar, or have it at the selected words | Built |
+| Undo, redo, and find and replace next to "Share" | Built in the toolbar, with keys, and find in the palette |
+| `+` beside a block, and `/` anywhere, with groups and search | Built |
+| See what an element looks like by pointing at it | Left out: inserting it and Ctrl+Z is as quick |
+| "View more" with all elements and macros | Built as "Macro" |
+| Shortcuts with Ctrl+/ | Built, it opens the list that Jirst has |
+| Block menu from the handle, with Shift for more | Built |
+| Change format, with suggestions at the top | Built as "Turn into" |
+| Turn blocks into a layout, two columns with the selection at the left | Built |
+| Sync block | In the browser, no API |
+| Save as template, and use it with `/` | Built, on this computer |
+| Share a template, favourites, "Browse all templates" | Left out: the API has no block templates. "Templates" has your own and those of Jirst |
+| Copy link to selection | Built as a link to the heading |
+| Move up, move down and delete, also for several | Built |
+| Emoji with `:`, people with `@` | Built in C27 |
+| Dates with `//` | Built |
+| Image or media with `!`, macro with `{` | `{` is built, `!` is left out, see above |
+| Markdown while typing and pasting | Built in C27 |
+| "Insert markup" with Ctrl+Shift+D | Left out: pasted Markdown is read, and wiki markup is of the old editor |
+| Select a row or column of a table with keys, and focus its resize handle | C37 decided about the keys of tables |
+| Symbols by number or Character Map | Windows does that |
+| Your own emoji | Left out, no API |
+| Turn shortcuts off | Built in the list of shortcuts, for the keys that you also type |
+| Keys for whiteboards | Whiteboards open in the browser |
+| Typing together | Left out, no API |
+| Rovo | Left out |
 
 | Test | Asserts |
 |---|---|
 | `drag_to_columns` | the preview shows the columns, and the drop makes them |
-| `keys` | each key of the list, also with a Dutch keyboard where AltGr types letters |
+| `keys` | each key of the list |
 | `jira_stays_the_same` | the insert menu of a description has no layouts |
 | `several_blocks` | five selected blocks become a list and come back with one undo |
 | `find_in_a_closed_expand` | opens it and shows the words |
 | `menu_by_keyboard` | everything in the block menu without a mouse |
+| `columns_go_around_columns` | a layout dragged over a column lands below all of them |
+| `letters_with_alt_gr` | the letter goes before the shortcut |
+| `insert_list` | groups, layouts, `//` and `{` |
+| `aligned_text` | a click in text at the right or in the middle finds the letter |
+| `tab_on_a_page` | Tab at the start of a text, and elsewhere |
+| `unpinned`, `unpinned_and_scrolled_away` | the buttons at the selected words, and gone when those are out of view |
+| `copy_keeps_the_expand`, `template_of_a_panel` | copying and a template keep what is around the text |
+| `link_to_a_heading_below_a_synced_block` | the address is of the right heading |
+| `layout_with_one_column` | its handle deletes all of it |
+| `charts_of_a_deleted_block` | it asks first |
+| `escape_closes_find_first` | and only then leaves the page |
+| `columns_and_small_text`, `narrow_toolbar` | the commands of "Columns", and what moves to "More formatting" |
+
+None of these has run yet, see [docs/later/C49.md](../../later/C49.md).
 
 ### Task 16: Changes to a space, without a screen (C52)
 

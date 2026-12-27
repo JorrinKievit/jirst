@@ -149,6 +149,23 @@ impl Editor {
         all
     }
 
+    /// The charts elsewhere that draw a table in one of these blocks.
+    pub fn charts_left_by(&self, blocks: &[u64]) -> Vec<u64> {
+        let blocks = blocks.iter().filter_map(|key| self.node(&self.path(*key)?));
+        let (mut tables, mut inside) = (Vec::new(), Vec::new());
+        for block in blocks {
+            each(std::slice::from_ref(block), &mut |node| match node {
+                Node::Holder(it) => tables.push(it.key),
+                node => inside.push(node.key()),
+            });
+        }
+        let charts = tables.into_iter().flat_map(|table| self.charts_of(table));
+        let mut left: Vec<_> = charts.filter(|chart| !inside.contains(chart)).collect();
+        left.sort();
+        left.dedup();
+        left
+    }
+
     /// The charts of the page.
     pub fn charts(&self) -> Vec<u64> {
         let mut all = Vec::new();
@@ -236,13 +253,23 @@ impl Editor {
             let table = it.node(&path).map(Node::key).ok_or(Refused::Nothing)?;
             let charts = it.charts_of(table);
             it.change_table(act)?;
-            for chart in charts {
-                if let Some(path) = it.path(chart) {
-                    it.take(&path);
-                }
-            }
+            it.take_charts(&charts);
             Ok(())
         })
+    }
+
+    pub(super) fn take_charts(&mut self, charts: &[u64]) {
+        for chart in charts {
+            let Some(path) = self.path(*chart) else {
+                continue;
+            };
+            self.take(&path);
+            // What it was in, such as a column, stays.
+            let children = self.children_mut(&path[..path.len() - 1]);
+            if let Some(children) = children.filter(|it| it.is_empty()) {
+                children.push(Node::blank());
+            }
+        }
     }
 
     /// Columns of a table got another place, or went away.

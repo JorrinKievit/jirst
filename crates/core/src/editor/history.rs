@@ -50,7 +50,7 @@ pub(super) fn equal_ends(a: &[Node], b: &[Node]) -> (usize, usize) {
 }
 
 /// Whether nobody would see a difference.
-fn same_text(a: &[Node], b: &[Node]) -> bool {
+pub(super) fn same_text(a: &[Node], b: &[Node]) -> bool {
     let same = |(a, b): (&Node, &Node)| match (a, b) {
         (Node::Text(a), Node::Text(b)) => a.is_same(b),
         (Node::Holder(a), Node::Holder(b)) => a.is_same(b) && same_text(&a.children, &b.children),
@@ -117,6 +117,14 @@ impl Editor {
         }
         self.history.redo.clear();
         self.history.open = true;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.history.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.history.redo.is_empty()
     }
 
     /// `false` when there was nothing to undo.

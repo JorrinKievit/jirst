@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     A11ySubtreeBuilder, App, Bounds, CursorStyle, Element, ElementId, GlobalElementId, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, Role, StyledText,
+    HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, Role, StyledText, TextAlign,
     TextLayout, Window, WrappedLineLayout, accesskit, component::ActiveTheme, fill, point, px,
     size,
 };
@@ -27,6 +27,8 @@ pub struct Geometry {
     pub leaves: HashMap<u64, Leaf>,
     /// The cells of tables.
     pub cells: HashMap<u64, Bounds<Pixels>>,
+    /// The blocks of a page that have a handle.
+    pub blocks: HashMap<u64, Bounds<Pixels>>,
     /// For screen readers: the parts of each text.
     runs: HashMap<u64, Vec<A11yRun>>,
 }
@@ -61,20 +63,23 @@ struct Row {
     line_start: usize,
     /// The same line goes on in the next row.
     wraps: bool,
+    /// How far it is from the left, in a text that is in the middle or at the end.
+    shift: Pixels,
 }
 
 impl Row {
     fn x(&self, left: Pixels, at: usize) -> Pixels {
         let layout = &self.line.unwrapped_layout;
         let x = |at: usize| layout.x_for_index(at - self.line_start);
-        left + x(at.clamp(self.letters.start, self.letters.end)) - x(self.letters.start)
+        left + self.shift + x(at.clamp(self.letters.start, self.letters.end))
+            - x(self.letters.start)
     }
 
     /// The nearest place between two letters.
     fn at(&self, left: Pixels, x: Pixels) -> usize {
         let layout = &self.line.unwrapped_layout;
         let start = layout.x_for_index(self.letters.start - self.line_start);
-        let x = x - left + start;
+        let x = x - left - self.shift + start;
         let glyphs = layout.runs.iter().flat_map(|run| run.glyphs.iter());
         let mut near = (Pixels::MAX, self.letters.end);
         let places = glyphs.map(|glyph| (glyph.index, glyph.position.x));
@@ -89,7 +94,8 @@ impl Row {
     }
 }
 
-fn rows(layout: &TextLayout) -> Vec<Row> {
+fn rows(layout: &TextLayout, align: TextAlign) -> Vec<Row> {
+    let room = layout.bounds().size.width;
     let height = layout.line_height();
     let (mut top, mut line_start) = (layout.bounds().top(), 0);
     let mut rows = Vec::new();
@@ -99,7 +105,13 @@ fn rows(layout: &TextLayout) -> Vec<Row> {
         let ends = ends.map(|end| text.runs[end.run_ix].glyphs[end.glyph_ix].index);
         let mut start = 0;
         for (end, wraps) in ends.map(|end| (end, true)).chain([(line.len(), false)]) {
+            let width = text.x_for_index(end) - text.x_for_index(start);
             rows.push(Row {
+                shift: match align {
+                    TextAlign::Left => px(0.),
+                    TextAlign::Center => (room - width) / 2.,
+                    TextAlign::Right => room - width,
+                },
                 letters: line_start + start..line_start + end,
                 top,
                 line: line.clone(),
@@ -317,6 +329,8 @@ pub struct Marked {
     /// The selection goes on in the next text.
     pub goes_on: bool,
     pub composing: Option<Range<usize>>,
+    /// The words that someone looks for.
+    pub found: Vec<Range<usize>>,
     /// And whether it's at the end of a row that wraps.
     pub caret: Option<(usize, bool)>,
     /// Scroll to the caret. It can be there without being drawn.
@@ -472,7 +486,10 @@ impl Element for LeafText {
             bounds,
             cell: self.cell,
             line_height: layout.line_height(),
-            text: Some((self.shown.clone(), rows(layout))),
+            text: Some((
+                self.shown.clone(),
+                rows(layout, window.text_style().text_align),
+            )),
         };
         if let Some((at, upstream)) = self.marked.reveal {
             // In a table with room for the handles above its first row.
@@ -520,6 +537,11 @@ impl Element for LeafText {
         }
         let shown =
             |range: &Range<usize>| self.shown.shown_at(range.start)..self.shown.shown_at(range.end);
+        for found in &self.marked.found {
+            for row in boxes(leaf, &shown(found), false) {
+                window.paint_quad(fill(row, cx.roles().format_yellow).corner_radii(corner));
+            }
+        }
         if let Some(selected) = &self.marked.selected {
             for row in boxes(leaf, &shown(selected), self.marked.goes_on) {
                 window.paint_quad(fill(row, selection(cx)));

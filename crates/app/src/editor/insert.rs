@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use chrono::NaiveDate;
 use emojis::Emoji;
 use gpui_kit::{
     App, Context, DispatchPhase, Global, IntoElement, MouseButton, MouseMoveEvent, Role,
@@ -29,9 +30,12 @@ use jirst_core::{
     wiki::macros::forms::Offer,
 };
 
-use super::{Command, RichText, RichTextEvent, Step, Wants, is_table, templates};
+use super::{
+    Command, RichText, RichTextEvent, Step, Wants, block_menu::PageAct, columns::LAYOUTS, is_table,
+    templates,
+};
 use crate::{
-    panel::rich_text::Open,
+    panel::{day_text, rich_text::Open},
     theme::ActiveRoles,
     ui::{LONG_NAME, enter_bar, person},
 };
@@ -50,6 +54,8 @@ pub enum Adds {
     Link,
     Mention,
     Emoji,
+    /// Everything in here, with a search.
+    Any,
     Templates,
     /// All macros, with a search.
     Macros,
@@ -68,6 +74,17 @@ pub struct Insert {
     /// The Markdown that does the same.
     hint: &'static str,
     pub adds: Adds,
+}
+
+impl Insert {
+    pub const fn new(
+        name: &'static str,
+        icon: IconName,
+        words: &'static str,
+        adds: Adds,
+    ) -> Insert {
+        insert(name, icon, words, "", adds)
+    }
 }
 
 const fn insert(
@@ -439,6 +456,14 @@ pub const SOURCES: &[Source] = &[
     },
     Source {
         at_once: true,
+        choices: |text, _| {
+            let all = LAYOUTS.iter().map(|it| &it.insert);
+            let all = all.filter(|it| text.can_add(it));
+            all.map(Choice::Insert).collect()
+        },
+    },
+    Source {
+        at_once: true,
         choices: |text, _| match text.around().iter().any(|node| is_table(node)) {
             true => {
                 let all = IN_A_TABLE.iter().filter(|it| text.can_add(it));
@@ -463,6 +488,67 @@ pub const SOURCES: &[Source] = &[
         },
     },
 ];
+
+/// On a page the list has these headings, as long as nothing is typed to search in it.
+const GROUPS: [(&str, &[&str]); 5] = [
+    (
+        "Text",
+        &[
+            "Normal text",
+            "Heading 1",
+            "Heading 2",
+            "Heading 3",
+            "Heading 4",
+            "Heading 5",
+            "Heading 6",
+            "Bullet list",
+            "Numbered list",
+            "Action item",
+            "Decision",
+            "Quote",
+            "Code block",
+            "Divider",
+        ],
+    ),
+    (
+        "Pictures, files and links",
+        &["Picture, film or file", "File of this page", "Link"],
+    ),
+    ("In the line", &["Date", "Status", "Mention", "Emoji"]),
+    (
+        "Boxes, tables and columns",
+        &[
+            "Table",
+            "Table of another size",
+            "Info panel",
+            "Note panel",
+            "Success panel",
+            "Warning panel",
+            "Error panel",
+            "Expand",
+        ],
+    ),
+    (
+        "More",
+        &["Macro", "Templates", "Create synced block in browser"],
+    ),
+];
+
+/// Its group, its place in there, and the heading above it.
+pub(super) fn group_of(insert: &Insert) -> (usize, usize, &'static str) {
+    if let Adds::Run(Command::Page(PageAct::Layout(_))) = insert.adds {
+        return (3, usize::MAX, GROUPS[3].0);
+    }
+    let found = GROUPS
+        .iter()
+        .enumerate()
+        .find_map(|(group, (heading, names))| {
+            let place = names.iter().position(|it| *it == insert.name)?;
+            Some((group, place, *heading))
+        });
+    // The caret is in a table.
+    found.unwrap_or((GROUPS.len(), 0, "This table"))
+}
 
 type Find = dyn Fn(&str) -> Result<Vec<Person>, ApiError> + Send + Sync;
 
@@ -494,6 +580,7 @@ pub enum Choice {
     Person(Person),
     Template(Template),
     Macro(Offer),
+    Day(&'static str, NaiveDate),
 }
 
 /// The list under the caret.
@@ -518,8 +605,45 @@ pub fn only_known(error: &ApiError) -> &'static str {
     }
 }
 
-/// What fits what was typed. Names that start with it come first.
+/// What fits what was typed after `/`.
 fn inserts(typed: &str, text: &RichText, cx: &App) -> Vec<Choice> {
+    let is_all = typed.trim().is_empty();
+    let sources = SOURCES.iter().filter(|it| it.at_once || !is_all);
+    let all = sources.flat_map(|it| (it.choices)(text, cx));
+    let mut found = that_fit(typed, all);
+    if is_all && text.is_on_page() {
+        found.sort_by_key(|it| match it {
+            Choice::Insert(it) => {
+                let (group, place, _) = group_of(it);
+                (group, place)
+            }
+            _ => (usize::MAX, 0),
+        });
+    }
+    found
+}
+
+/// What fits what was typed after `//`. All of it is in one list, so there is no search.
+fn days(typed: &str) -> Vec<Choice> {
+    let today = chrono::Local::now().date_naive();
+    let day = |name, days| Choice::Day(name, today + chrono::Days::new(days));
+    let another = INSERTS.iter().find(|it| matches!(it.adds, Adds::Date));
+    let all = [
+        day("Today", 0),
+        day("Tomorrow", 1),
+        day("In a week", 7),
+        day("In two weeks", 14),
+    ];
+    let mut found = that_fit(typed, all.into_iter());
+    // It opens the calendar.
+    if typed.trim().is_empty() {
+        found.extend(another.map(Choice::Insert));
+    }
+    found
+}
+
+/// Names that start with it come first.
+fn that_fit(typed: &str, all: impl Iterator<Item = Choice>) -> Vec<Choice> {
     let typed = typed.trim().to_lowercase();
     let rank = |name: &str, words: &str| {
         let name = name.to_lowercase();
@@ -532,14 +656,13 @@ fn inserts(typed: &str, text: &RichText, cx: &App) -> Vec<Choice> {
             () => None,
         }
     };
-    let sources = SOURCES.iter().filter(|it| it.at_once || !typed.is_empty());
-    let all = sources.flat_map(|it| (it.choices)(text, cx));
     let mut found: Vec<_> = all
         .filter_map(|it| {
             let rank = match &it {
                 Choice::Insert(it) => rank(it.name, it.words),
                 Choice::Template(it) => rank(&it.name, ""),
                 Choice::Macro(it) => rank(it.about.name, &it.does.to_lowercase()),
+                Choice::Day(name, _) => rank(name, ""),
                 Choice::Emoji(_) | Choice::Person(_) => None,
             };
             Some((rank?, it))
@@ -614,6 +737,12 @@ impl RichText {
                 _ => true,
             },
             Adds::Run(Command::TableSize) => self.can_have_table(),
+            Adds::Run(Command::Page(PageAct::Layout(at))) => {
+                let widths = LAYOUTS[at].widths.to_vec();
+                self.is_on_page()
+                    && (self.editor.layout_here().is_some()
+                        || self.editor.can_insert(NewBlock::Layout(widths)))
+            }
             // Only Confluence has these.
             Adds::Run(
                 Command::MakeChart
@@ -627,7 +756,7 @@ impl RichText {
         }
     }
 
-    fn has_selection(&self) -> bool {
+    pub(super) fn has_selection(&self) -> bool {
         let selection = self.editor.selection();
         selection.anchor != selection.head
     }
@@ -644,6 +773,14 @@ impl RichText {
         let asked = self.asked.take();
         // An input method shows a list of its own.
         if self.about.plain || self.editor.composing().is_some() {
+            return;
+        }
+        if self.is_on_page()
+            && let Some((from, choices)) = self.after_other_signs()
+        {
+            if self.dismissed != Some(from) {
+                self.offer(from, choices, None);
+            }
             return;
         }
         let slash = self.editor.typed_before('/');
@@ -683,6 +820,24 @@ impl RichText {
         if choices.is_empty() && note.is_none() {
             return;
         }
+        self.offer(from, choices, note);
+    }
+
+    /// The signs of Confluence that Jira doesn't have: `//` for a date and `{` for a macro. A brace
+    /// alone is only a brace.
+    fn after_other_signs(&self) -> Option<(Spot, Vec<Choice>)> {
+        let has_any = |found: &(Spot, Vec<Choice>)| !found.1.is_empty();
+        let day = self.editor.typed_after("//");
+        let day = day.map(|(from, typed)| (from, days(&typed)));
+        day.filter(has_any).or_else(|| {
+            let (from, typed) = self.editor.typed_after("{")?;
+            let typed = Some(typed).filter(|it| !it.trim().is_empty())?;
+            let all = self.macro_offers().into_iter().map(Choice::Macro);
+            Some((from, that_fit(&typed, all))).filter(has_any)
+        })
+    }
+
+    fn offer(&mut self, from: Spot, choices: Vec<Choice>, note: Option<&'static str>) {
         self.suggest = Some(Suggest {
             from,
             choices,
@@ -887,6 +1042,10 @@ impl RichText {
                 let act = Act::Insert(Inline::Emoji(emoji.as_str().into()));
                 self.change(window, cx, |editor| editor.act_over(suggest.from, act));
             }
+            Some(Choice::Day(_, day)) => {
+                let act = Act::Insert(Inline::Date(*day));
+                self.change(window, cx, |editor| editor.act_over(suggest.from, act));
+            }
             Some(Choice::Template(it)) => {
                 let act = Act::Paste(templates::nodes(&it.document));
                 self.change(window, cx, |editor| editor.act_over(suggest.from, act));
@@ -927,6 +1086,7 @@ impl RichText {
                 Adds::Link
                     | Adds::Mention
                     | Adds::Emoji
+                    | Adds::Any
                     | Adds::Templates
                     | Adds::Macros
                     | Adds::Synced
@@ -948,7 +1108,7 @@ impl RichText {
                 let open = self.about.pictures.open.clone();
                 window.defer(cx, move |window, cx| open(&Open::Browser(None), window, cx));
             }
-            Adds::Mention | Adds::Emoji => {
+            Adds::Mention | Adds::Emoji | Adds::Any => {
                 // What is selected stays: the sign comes after it.
                 let selection = self.editor.selection();
                 if selection.anchor != selection.head {
@@ -972,6 +1132,10 @@ impl RichText {
                         ..self.editor.selection().head
                     });
                     ":"
+                } else if matches!(adds, Adds::Any) {
+                    // Where a list was closed before, too.
+                    self.dismissed = None;
+                    "/"
                 } else {
                     "@"
                 };
@@ -994,6 +1158,19 @@ impl RichText {
         let suggest = self.suggest.as_ref()?;
         let roles = cx.roles();
         let caret = self.last_caret?;
+        let is_grouped = self.is_on_page()
+            && self
+                .editor
+                .typed_before('/')
+                .is_some_and(|it| it.1.trim().is_empty());
+        let group = |index: usize| match suggest.choices.get(index) {
+            Some(Choice::Insert(it)) if is_grouped => Some(group_of(it).2),
+            _ => None,
+        };
+        let heading = |index: usize| {
+            let above = index.checked_sub(1).and_then(group);
+            group(index).filter(|it| above != Some(*it))
+        };
         let rows = suggest.choices.iter().enumerate().map(|(index, choice)| {
             let is_chosen = index == suggest.chosen;
             let (sign, name, hint) = match choice {
@@ -1015,6 +1192,11 @@ impl RichText {
                     let icon = Icon::new(IconName::Puzzle).size_4();
                     let icon = icon.text_color(roles.text_muted).into_any_element();
                     (icon, it.about.name.into(), it.does.into())
+                }
+                Choice::Day(name, day) => {
+                    let icon = Icon::new(IconName::Calendar).size_4();
+                    let icon = icon.text_color(roles.text_muted).into_any_element();
+                    (icon, (*name).into(), day_text(*day).into())
                 }
                 Choice::Emoji(it) => {
                     let name = it.shortcode().unwrap_or(it.name());
@@ -1043,7 +1225,7 @@ impl RichText {
             };
             let has_two_lines = matches!(choice, Choice::Person(_) | Choice::Macro(_));
             let full = label.clone();
-            h_flex()
+            let row = h_flex()
                 .id(("suggestion", index))
                 .role(Role::ListBoxOption)
                 .aria_label(label)
@@ -1088,7 +1270,18 @@ impl RichText {
                     row.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)))
-                .test_support()
+                .test_support();
+            let heading = heading(index).map(|heading| {
+                div()
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(roles.text_muted)
+                    .child(heading)
+            });
+            // Together, so that the list scrolls to a row by its number.
+            v_flex().flex_shrink_0().children(heading).child(row)
         });
         let rows: Vec<_> = rows.collect();
         let list = v_flex()

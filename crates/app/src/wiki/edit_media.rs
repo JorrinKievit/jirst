@@ -125,6 +125,9 @@ impl EditPage {
             Wants::Link { over, url } => self.ask_link(over, url, window, cx),
             Wants::Open(url) => self.open_link(url, window, cx),
             Wants::Pasted(url) => self.name_pasted(&url, window, cx),
+            Wants::CopyLink { heading } => self.copy_link(heading, window, cx),
+            // What stands next to them moves along.
+            Wants::ToolsMoved => self.in_page(|_, _, cx| cx.notify(), window, cx),
         }
     }
 

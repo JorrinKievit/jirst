@@ -453,7 +453,7 @@ fn dialog_lists_them(cx: &mut TestAppContext) {
         "Add a column to a plan: A",
         "Review the changes of a plan: R",
     ];
-    let editor = crate::editor::SHORTCUTS.len();
+    let editor = crate::editor::SHORTCUTS.len() + crate::editor::PAGE_SHORTCUTS.len();
     let listed = labels(&mut app);
     let (ours, of_editor) = listed.split_at(all.len());
     assert_eq!(ours, all);

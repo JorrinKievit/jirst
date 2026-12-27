@@ -576,7 +576,7 @@ Tests: `chart_without_its_table`, `charts_of_a_table`, `old_charts`, `numbers_in
 | The bar at the bottom right with comments, details and reactions | "Details" is in the row above the page. So are comments (C31). Other reactions are for the browser (F290) |
 | Breadcrumbs that hide while you type | Left out: they have a row of their own here |
 | Loom, Atlassian Intelligence, buttons of apps | Left out, no API |
-| Fixed or inline toolbar, selecting blocks, "More actions" | "More actions" is built (C34 and C35). The rest: C49 |
+| Fixed or inline toolbar, selecting blocks, "More actions" | "More actions" is built (C34 and C35), and the rest in C49 |
 | `view-insights-on-pages`: total views and different viewers, of people and agents together, and a chart | Built: totals, and views per week. Different viewers per week would need Confluence to give periods, and it only counts up to now |
 | Only people or only agents, who looked, engagement, mentions, clicks on links | Left out: paid, and the API has none of it |
 | `discover-relevant-content-with-related-pages`: at the end of the page and before the comments, with the reason, not on a page with only macros, only pages that you may see | Built, from what is in the pages instead of who reads what, because the API doesn't tell that. So it also works before several people read a page |

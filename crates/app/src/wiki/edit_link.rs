@@ -107,6 +107,34 @@ impl EditPage {
         self.with_shell(move |shell, cx| shell.set(REMEMBERED, &json, cx), cx);
     }
 
+    /// Copies the address of a heading in the text, or of the page.
+    pub(super) fn copy_link(
+        &self,
+        heading: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let anchors = adf::anchors(&adf::read(&self.doc(cx))).into_iter();
+        let mut headings = anchors.filter(|it| it.level.is_some());
+        let heading = heading.and_then(|at| headings.nth(at));
+        let shell = self.shell.clone();
+        self.in_page(
+            move |page, _, cx| {
+                let name = heading.as_ref().map(|it| it.name.as_str());
+                let Some(url) = page.link(name).filter(|_| !is_new(page.id)) else {
+                    return page.say("This page gets a link when it is published", cx);
+                };
+                let said = match &heading {
+                    Some(it) => format!("Copied a link to \"{}\"", it.words),
+                    None => "Copied a link to this page, because no heading is above it".into(),
+                };
+                let _ = shell.update(cx, |shell, cx| shell.copy_text(url.into(), said, cx));
+            },
+            window,
+            cx,
+        );
+    }
+
     /// The address that was just pasted gets the look that links to its site have. One step back
     /// makes it plain again.
     pub(super) fn name_pasted(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {

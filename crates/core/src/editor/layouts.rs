@@ -40,44 +40,67 @@ impl Editor {
     /// are fewer than before, the last ones go into the one before them. Without a layout, the
     /// selected blocks become the first column of a new one.
     pub fn set_layout(&mut self, widths: &[f32]) -> Result<(), Refused> {
+        self.once(|it| it.lay_out(widths))
+    }
+
+    pub fn can_have_layout(&mut self, widths: &[f32]) -> bool {
+        self.would_change(|it| it.lay_out(widths))
+    }
+
+    /// The widths of the columns that the caret is in.
+    pub fn columns_here(&self) -> Option<Vec<f32>> {
+        let (path, _) = self.column_around().ok()?;
+        let width = |node: &Node| match node.kind() {
+            Some(Holder::Column { width }) => *width,
+            _ => 0.,
+        };
+        Some(self.children(&path).iter().map(width).collect())
+    }
+
+    /// The layout that the caret is in.
+    pub fn layout_here(&self) -> Option<u64> {
+        let (path, _) = self.column_around().ok()?;
+        self.node(&path).map(Node::key)
+    }
+
+    fn lay_out(&mut self, widths: &[f32]) -> Result<(), Refused> {
         if !is_layout(widths) {
             return Err(Refused::Columns);
         }
-        self.once(|it| {
-            let [(from, _), (to, _)] = it.ends().ok_or(Refused::Nothing)?;
-            if let Some(path) = it.layout_around(&from)
-                && to.starts_with(&path)
-            {
-                let layout = it.holder_mut(&path).ok_or(Refused::Nothing)?;
-                while layout.children.len() > widths.len() {
-                    let last = layout.children.pop();
-                    let last = last.map_or(Vec::new(), |it| it.children().to_vec());
-                    if let Some(Node::Holder(column)) = layout.children.last_mut() {
-                        join(&mut Arc::make_mut(column).children, last);
-                    }
+        let it = self;
+        let [(from, _), (to, _)] = it.ends().ok_or(Refused::Nothing)?;
+        if let Some(path) = it.layout_around(&from)
+            && to.starts_with(&path)
+        {
+            let layout = it.holder_mut(&path).ok_or(Refused::Nothing)?;
+            while layout.children.len() > widths.len() {
+                let last = layout.children.pop();
+                let last = last.map_or(Vec::new(), |it| it.children().to_vec());
+                if let Some(Node::Holder(column)) = layout.children.last_mut() {
+                    join(&mut Arc::make_mut(column).children, last);
                 }
-                while layout.children.len() < widths.len() {
-                    layout.children.push(column(0., vec![Node::blank()]));
-                }
-                it.set_columns(&path, widths);
-                let last = [&path[..], &[widths.len() - 1]].concat();
-                it.keep_caret_in(&last, true);
-                return Ok(());
             }
-            let range = from[0]..to[0] + 1;
-            let nodes = it.nodes[range.clone()].to_vec();
-            if !nodes.iter().all(|node| fits_in(node, Place::Column)) {
-                return Err(Refused::NotAllowed);
+            while layout.children.len() < widths.len() {
+                layout.children.push(column(0., vec![Node::blank()]));
             }
-            let mut columns = vec![column(widths[0], nodes)];
-            let others = widths[1..].iter();
-            columns.extend(others.map(|width| column(*width, vec![Node::blank()])));
-            let layout = fit_whole(Node::holder(Holder::Layout, columns), Place::Document);
-            let layout = layout.ok_or(Refused::NotAllowed)?;
-            check_depth(0, &layout)?;
-            it.nodes.splice(range, [layout]);
-            Ok(())
-        })
+            it.set_columns(&path, widths);
+            let last = [&path[..], &[widths.len() - 1]].concat();
+            it.keep_caret_in(&last, true);
+            return Ok(());
+        }
+        let range = from[0]..to[0] + 1;
+        let nodes = it.nodes[range.clone()].to_vec();
+        if !nodes.iter().all(|node| fits_in(node, Place::Column)) {
+            return Err(Refused::NotAllowed);
+        }
+        let mut columns = vec![column(widths[0], nodes)];
+        let others = widths[1..].iter();
+        columns.extend(others.map(|width| column(*width, vec![Node::blank()])));
+        let layout = fit_whole(Node::holder(Holder::Layout, columns), Place::Document);
+        let layout = layout.ok_or(Refused::NotAllowed)?;
+        check_depth(0, &layout)?;
+        it.nodes.splice(range, [layout]);
+        Ok(())
     }
 
     /// An empty column next to the one with the caret. All of them get the same width.

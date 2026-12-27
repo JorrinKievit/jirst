@@ -28,6 +28,14 @@ pub struct Copied {
 }
 
 impl Copied {
+    pub(super) fn of(nodes: Vec<Node>) -> Self {
+        Self {
+            plain: plain(&nodes),
+            html: html::write(&nodes),
+            nodes,
+        }
+    }
+
     /// As a text of its own. Pictures belong to their work item, so their names take their place.
     /// Comments belong to their page.
     pub fn document(&self) -> serde_json::Value {
@@ -121,12 +129,7 @@ fn is_formatted(node: &Node) -> bool {
 
 impl Editor {
     pub fn copy(&self) -> Copied {
-        let nodes = self.selected();
-        Copied {
-            plain: plain(&nodes),
-            html: html::write(&nodes),
-            nodes,
-        }
+        Copied::of(self.selected())
     }
 
     /// The selected part of the document, with whole tables.

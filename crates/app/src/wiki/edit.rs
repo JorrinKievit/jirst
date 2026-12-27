@@ -2003,7 +2003,8 @@ impl PageView {
             || !self.remarks.is_empty()
             || !self.refused.is_empty()
             || has_cover;
-        let least = head.map_or(px(0.), |it| (it - TOOLS).max(px(0.)));
+        let tools = editor.read(cx).text.read(cx).tools_height();
+        let least = head.map_or(px(0.), |it| (it - tools).max(px(0.)));
         let (text, title) = {
             let it = editor.read(cx);
             (it.text.clone(), it.title.clone())
@@ -2411,6 +2412,47 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<palette::Command> {
             },
             Some(ONLY_READ),
             Shell::turn_only_read,
+        ));
+    }
+    if is_edited {
+        all.push((
+            "Find and replace in this page",
+            IconName::Search,
+            None,
+            |shell, window, cx| {
+                shell.in_editor(
+                    |it, window, cx| {
+                        it.show_editor(window, cx);
+                        it.text.update(cx, |it, cx| it.open_find(window, cx));
+                    },
+                    window,
+                    cx,
+                );
+            },
+        ));
+        // Of the page that the command is about.
+        let read = shell.wiki.palette_page.get();
+        let edited = |it: &&Entity<PageView>| it.read(cx).editor.is_some();
+        let mut edited = pages.iter().filter(edited);
+        let page = edited.clone().find(|it| Some(it.read(cx).id) == read);
+        let editor = page
+            .or_else(|| edited.next())
+            .and_then(|it| it.read(cx).editor.as_ref());
+        let is_unpinned = editor.is_some_and(|it| it.read(cx).text.read(cx).is_unpinned());
+        all.push((
+            match is_unpinned {
+                true => "Keep the buttons above the text of a page",
+                false => "Show the buttons of a page only at selected words",
+            },
+            IconName::Pin,
+            None,
+            |shell, window, cx| {
+                shell.in_editor(
+                    |it, window, cx| it.text.update(cx, |it, cx| it.turn_pin(window, cx)),
+                    window,
+                    cx,
+                );
+            },
         ));
     }
     if is_edited && pages.iter().any(is_live) {

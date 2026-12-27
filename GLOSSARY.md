@@ -198,6 +198,14 @@ In Confluence, one published state of a page, with a number and perhaps a commen
 A block in a page that Confluence or an app works out, such as a list of the pages below it. A macro with a **body** has text inside.
 _Avoid_: Extension, which is its name in ADF. A gadget is on a dashboard
 
+**Layout**:
+Two to five columns next to each other in a page. On the screen it is called "Columns".
+_Avoid_: Section, which is its name in ADF. A column of a board or a table is something else
+
+**Block**:
+What stands on a page by itself or in a column, such as a paragraph, a whole list or a table. It has one handle, and is moved, copied and turned into another kind as one.
+_Avoid_: Element. A block of the plan for building Jirst is something else
+
 **Excerpt**:
 A part of a page that has a macro around it so that other pages can show it.
 

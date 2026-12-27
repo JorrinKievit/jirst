@@ -402,6 +402,22 @@ impl Editor {
         done
     }
 
+    /// Whether a change works and leaves something different. Nothing happens.
+    fn would_change(&mut self, change: impl FnOnce(&mut Editor) -> Result<(), Refused>) -> bool {
+        if self.plain {
+            return false;
+        }
+        let nodes = self.nodes.clone();
+        let (selection, typing) = (self.selection, self.next_marks.clone());
+        let composing = self.composing.clone();
+        let is_done = change(self).is_ok();
+        let new = std::mem::replace(&mut self.nodes, nodes);
+        (self.selection, self.next_marks, self.composing) = (selection, typing, composing);
+        let (start, end) = history::equal_ends(&self.nodes, &new);
+        let middle = |nodes: &[Node]| nodes[start..nodes.len() - end].to_vec();
+        is_done && !history::same_text(&middle(&self.nodes), &middle(&new))
+    }
+
     pub fn selection(&self) -> Selection {
         self.selection
     }
@@ -469,6 +485,11 @@ impl Editor {
     /// The `/ta`, `@ki` or `:smi` right before the caret, for a menu: where the sign is, and what
     /// comes after it.
     pub fn typed_before(&self, sign: char) -> Option<(Spot, String)> {
+        self.typed_after(sign.encode_utf8(&mut [0; 4]))
+    }
+
+    /// The same for a sign of several letters, such as `//`.
+    pub fn typed_after(&self, sign: &str) -> Option<(Spot, String)> {
         let head = self.selection.head;
         let text = self.text_with(head.text)?;
         if self.selection.anchor != head || text.is_code() {
@@ -476,12 +497,12 @@ impl Editor {
         }
         let before = &text.line.text[..head.at];
         let at = before.rfind(sign)?;
-        let word = &before[at + sign.len_utf8()..];
+        let word = &before[at + sign.len()..];
         let previous = before[..at].chars().next_back();
         let starts = previous.is_none_or(|c| c.is_whitespace() || c == ATOM || "([{".contains(c));
         // A name can have spaces in it.
         let fits = |c: char| match sign {
-            ':' => c.is_alphanumeric() || "_+-".contains(c),
+            ":" => c.is_alphanumeric() || "_+-".contains(c),
             _ => c != ATOM && c != '\n',
         };
         let one_name = !word.starts_with(' ') && !word.contains("  ") && word.len() <= 60;

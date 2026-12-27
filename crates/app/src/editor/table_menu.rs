@@ -26,7 +26,7 @@ use gpui_kit::{
 };
 use jirst_core::{
     adf::{Align, Width},
-    editor::{Act, Grid, Holder, HolderNode, NewBlock, Node, Refused, TableAct},
+    editor::{Act, Editor, Grid, Holder, HolderNode, NewBlock, Node, Refused, TableAct},
 };
 
 use super::{
@@ -579,7 +579,12 @@ impl RichText {
         {
             let charts = self.editor.charts_of(table.key).len();
             if charts > 0 {
-                return self.ask_about_charts(act, charts, window, cx);
+                let delete = move |it: &mut Editor, with_charts| match with_charts {
+                    true => it.remove_table_and_charts(act),
+                    false => it.table_act(act),
+                };
+                let (title, button) = ("Delete the table?", "Delete table");
+                return self.ask_about_charts(title, button, charts, delete, window, cx);
             }
         }
         self.is_typing = false;
@@ -600,23 +605,27 @@ impl RichText {
     }
 
     /// The charts of a table have nothing to draw without it.
-    fn ask_about_charts(
+    /// `delete` gets whether they go too.
+    pub(super) fn ask_about_charts(
         &mut self,
-        act: TableAct,
+        title: &'static str,
+        button: &'static str,
         charts: usize,
+        delete: impl Fn(&mut Editor, bool) -> Result<(), Refused> + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let view = cx.weak_entity();
         let too = Rc::new(Cell::new(true));
+        let delete = Rc::new(delete);
         let words = match charts {
             1 => "Delete its chart too".into(),
             count => format!("Delete its {count} charts too"),
         };
         window.open_alert_dialog(cx, move |dialog, _, cx| {
-            let (view, with_charts) = (view.clone(), too.clone());
+            let (view, with_charts, delete) = (view.clone(), too.clone(), delete.clone());
             let buttons = DialogButtonProps::default()
-                .ok_text("Delete table")
+                .ok_text(button)
                 .ok_variant(ButtonVariant::Danger);
             let check = Checkbox::new("charts-too")
                 .label(words.clone())
@@ -631,7 +640,7 @@ impl RichText {
             dialog
                 .bg(cx.roles().menu)
                 .entrance(DialogEntrance::None)
-                .title("Delete the table?")
+                .title(title)
                 .description(
                     v_flex()
                         .gap_3()
@@ -642,16 +651,15 @@ impl RichText {
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     let (view, with_charts) = (view.clone(), with_charts.get());
+                    let delete = delete.clone();
                     // After the dialog gave the keyboard back.
                     window.defer(cx, move |window, cx| {
                         let _ = view.update(cx, |this, cx| {
                             this.focus.focus(window, cx);
-                            this.change(window, cx, |editor| {
-                                _ = match with_charts {
-                                    true => editor.remove_table_and_charts(act),
-                                    false => editor.table_act(act),
-                                };
-                            });
+                            let done = this.change_page(window, cx, |it| delete(it, with_charts));
+                            if let Err(why) = done {
+                                this.say_why(why, window, cx);
+                            }
                         });
                     });
                     true

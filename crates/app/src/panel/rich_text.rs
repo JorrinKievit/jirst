@@ -49,6 +49,7 @@ use jirst_core::{
 use serde_json::Value;
 use url::Url;
 
+pub(crate) use self::headings::aligned;
 #[allow(unused_imports, reason = "for the editor")]
 pub use self::words::{AROUND, Commented, Look, link, marks, missing, raised_or_lowered, special};
 pub(crate) use self::{

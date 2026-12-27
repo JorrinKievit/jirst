@@ -541,9 +541,15 @@ impl RichText {
         cx.has_global::<Kept>() && !self.editor.is_empty()
     }
 
-    /// Asks for the name of a template with what is selected, or with the whole text.
-    pub fn name_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut copied = self.editor.copy();
+    /// Asks for the name of a template with these blocks, with what is selected, or with the whole
+    /// text.
+    pub fn name_template(
+        &mut self,
+        blocks: Option<Copied>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut copied = blocks.unwrap_or_else(|| self.copied());
         let is_whole = copied.nodes.is_empty();
         if is_whole {
             copied = Copied {

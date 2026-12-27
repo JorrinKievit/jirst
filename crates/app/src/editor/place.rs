@@ -12,7 +12,7 @@ use jirst_core::{
     editor::{Node, Selection, Spot},
 };
 
-use super::{RichText, add_leaves, look};
+use super::{RichText, add_leaves, block_menu::group, look};
 use crate::panel::rich_text::{EdgeFn, Widths};
 
 /// A row of a list on its way to a place in the window. What is above it may be drawn for the first
@@ -254,8 +254,14 @@ impl RichText {
             None => widths.text,
         });
         let block = self.item(index, width, window, cx);
+        let key = self.listed.get(index).map(Node::key);
         match width {
-            Some(width) => centred(width, block),
+            // Also with the mouse beside the text.
+            Some(width) => div()
+                .w_full()
+                .when_some(key, |row, key| row.group(group(key)))
+                .child(centred(width, block))
+                .into_any_element(),
             None => block,
         }
     }

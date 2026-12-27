@@ -923,6 +923,194 @@ fn moving() {
     refused(full, beside, Refused::Columns);
 }
 
+/// Which blocks a selection is in, and selecting them as a whole.
+#[test]
+fn selected_blocks() {
+    let names = |short: &str| {
+        let mut editor = editor(short);
+        let blocks = editor.selected_blocks();
+        let shown = blocks.iter().map(|key| {
+            let path = editor.path(*key).unwrap();
+            show_node(editor.node(&path).unwrap(), None)
+        });
+        let shown = shown.collect::<Vec<_>>().join(" ");
+        editor.select_blocks(&blocks);
+        (shown, show(&editor))
+    };
+    let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(names("p(a) p(b|c) p(d)"), two("p(bc)", "p(a) p(^bc|) p(d)"));
+    // All of a list is one block, also with a part of it selected.
+    assert_eq!(
+        names("p(a^b) ul(li(p(c|)) li(p(d))) p(e)"),
+        two(
+            "p(ab) ul(li(p(c)) li(p(d)))",
+            "p(^ab) ul(li(p(c)) li(p(d|))) p(e)"
+        ),
+    );
+    // In one column they are the blocks of that column. With two it is the layout.
+    assert_eq!(
+        names("cols(col(p(a) p(^b) h1(c|)) col(p(d)))"),
+        two("p(b) h1(c)", "cols(col(p(a) p(^b) h1(c|)) col(p(d)))"),
+    );
+    assert_eq!(
+        names("p(x) cols(col(p(a) p(^b)) col(p(c|)))").0,
+        "cols(col(p(a) p(b)) col(p(c)))",
+    );
+    assert_eq!(
+        names("p(^x) cols(col(p(a|)) col(p(c)))").0,
+        "p(x) cols(col(p(a)) col(p(c)))"
+    );
+    let editor = editor("cols(col(ul(li(p(a|)))) col(p(b)))");
+    assert_eq!(editor.block_of(key(&editor, "p")), Some(key(&editor, "ul")));
+    assert_eq!(
+        editor.block_of(key(&editor, "cols")),
+        Some(key(&editor, "cols"))
+    );
+}
+
+#[test]
+fn deleting_blocks() {
+    let delete: Change = |it| {
+        let blocks = it.selected_blocks();
+        it.delete_blocks(&blocks, &[])
+    };
+    change("p(a) p(^b) rule() p(c|) p(d)", delete, "p(a) p(|d)");
+    change("p(a) h1(b|)", delete, "p(a|)");
+    change("ul(li(p(^a)) li(p(b|)))", delete, "p(|)");
+    change(
+        "cols(col(p(a|)) col(p(b)))",
+        delete,
+        "cols(col(p(|)) col(p(b)))",
+    );
+}
+
+#[test]
+fn line_below() {
+    let below: Change = |it| {
+        let last = *it.selected_blocks().last().unwrap();
+        it.add_line_below(last)
+    };
+    change("p(a|) p(b)", below, "p(a) p(|) p(b)");
+    change("ul(li(p(a|)))", below, "ul(li(p(a))) p(|)");
+    change(
+        "cols(col(p(a|)) col(p(b)))",
+        below,
+        "cols(col(p(a) p(|)) col(p(b)))",
+    );
+    let mut blank = editor("p(a) p(|)");
+    let last = blank.selected_blocks()[0];
+    assert_eq!(blank.add_line_below(last), Ok(()));
+    assert_eq!(show(&blank), "p(a) p(|)");
+}
+
+/// What holds the text together goes along.
+#[test]
+fn copying_whole_blocks() {
+    let copied = |short: &str| {
+        let editor = editor(short);
+        editor.copy_blocks(&editor.selected_blocks())
+    };
+    for block in [
+        "info(p(a|))",
+        "quote(p(a|) p(b))",
+        "ul(li(p(a|)))",
+        "cols(col(p(a)) col(p(b)))",
+        "h2(a|)",
+    ] {
+        let whole = editor(&format!("p(x) {block} p(y)"));
+        let nodes = whole.copy_blocks(&keys(&whole, 1..2)).nodes;
+        assert_eq!(show_nodes(&nodes, None), block.replace('|', ""));
+    }
+    let both = copied("p(^a) info(p(b|)) p(c)");
+    assert_eq!(show_nodes(&both.nodes, None), "p(a) info(p(b))");
+    assert_eq!(both.plain, "a\nb");
+    assert!(both.html.contains('a'));
+    // An empty line is a block too.
+    assert_eq!(show_nodes(&copied("p(a) p(|)").nodes, None), "p()");
+}
+
+/// Headings in blocks that can't be edited here have an address as well.
+#[test]
+fn addresses_of_headings() {
+    let heading = |words: &str| {
+        json!({"type": "heading", "attrs": {"level": 2},
+            "content": [{"type": "text", "text": words}]})
+    };
+    let synced = json!({"type": "bodiedSyncBlock", "attrs": {"localId": "a", "resourceId": "b"},
+        "content": [heading("Inside"), heading("Plan")]});
+    let document = doc(json!([
+        heading("First"),
+        synced,
+        heading(" "),
+        heading("Plan"),
+    ]));
+    let editor = Editor::new(Some(&document));
+    let anchors = crate::adf::anchors(&crate::adf::read(&document)).into_iter();
+    let anchors: Vec<_> = anchors.filter(|it| it.level.is_some()).collect();
+    let found = editor.headings();
+    assert_eq!(found.len(), 2);
+    for heading in &found {
+        assert_eq!(anchors[heading.nth].words, heading.words);
+    }
+    assert_eq!(anchors[found[1].nth].name, "Plan.1");
+}
+
+/// Asking whether something works changes nothing, and is no step to undo.
+#[test]
+fn trying() {
+    let mut it = editor("p(a|) h1(b) cols(col(p(c)) col(p(d)))");
+    let start = show(&it);
+    let all = keys(&it, 0..3);
+    let (a, b, layout) = (all[0], all[1], all[2]);
+    assert!(it.can_move(&[a], To::Down));
+    assert!(!it.can_move(&[a], To::Up), "at the top");
+    assert!(!it.can_move(&[a], To::Before(b)), "it is there already");
+    assert!(it.can_move(&[a], To::RightOf(b)));
+    assert!(
+        !it.can_move(&[layout], To::LeftOf(a)),
+        "no layout in a layout"
+    );
+    assert!(it.can_turn(&[a, b], &Turn::Into(Holder::Bullets)));
+    assert!(
+        !it.can_turn(&[a], &Turn::Text(TextKind::Paragraph)),
+        "it is one"
+    );
+    assert!(!it.can_turn(&[layout], &Turn::Into(Holder::Quote)));
+    assert!(it.can_have_layout(&[50., 50.]));
+    assert_eq!(
+        (show(&it), it.columns_here(), it.layout_here()),
+        (start, None, None)
+    );
+    assert!(!it.can_undo() && !it.can_redo() && !it.undo());
+    go_to(&mut it, "c");
+    assert_eq!(it.layout_here(), Some(layout));
+    assert_eq!(it.columns_here().map(|it| it.len()), Some(2));
+    let c = it.selected_blocks();
+    assert_eq!(it.move_block(&c, To::Before(a)), Ok(()));
+    assert!(it.can_undo() && it.undo() && it.can_redo());
+}
+
+/// `//` for a date.
+#[test]
+fn two_signs() {
+    let after = |short: &str| editor(short).typed_after("//").map(|it| (it.0.at, it.1));
+    // The notation has `//` for a new line, so it is typed.
+    let typed_in = |before: &str| {
+        let mut editor = editor(before);
+        editor.act(typed("/"), Instant::now());
+        editor.act(typed("/"), Instant::now());
+        editor.act(typed("to"), Instant::now());
+        (
+            editor.typed_after("//").map(|it| (it.0.at, it.1)),
+            editor.typed_before('/'),
+        )
+    };
+    assert_eq!(typed_in("p(at |)").0, Some((3, "to".into())));
+    assert_eq!(typed_in("p(at |)").1, None);
+    assert_eq!(typed_in("p(http:|)").0, None);
+    assert_eq!(after("p(/to|)"), None);
+}
+
 #[test]
 fn copying() {
     let copy: Change = |it| {

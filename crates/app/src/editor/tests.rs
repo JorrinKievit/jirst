@@ -1,3 +1,4 @@
+mod pages;
 mod tables;
 
 use std::sync::{Arc, Mutex};
@@ -274,6 +275,7 @@ impl<'a> Page<'a> {
                 insert::Choice::Person(it) => it.name.clone(),
                 insert::Choice::Macro(it) => it.about.name.to_string(),
                 insert::Choice::Template(it) => it.name.clone(),
+                insert::Choice::Day(name, _) => name.to_string(),
             };
             all.map(name).collect()
         })

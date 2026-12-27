@@ -28,7 +28,7 @@ fn fruit() -> Value {
     ])
 }
 
-fn on_page<'a>(cx: &'a mut TestAppContext, content: Value) -> Page<'a> {
+pub(super) fn on_page<'a>(cx: &'a mut TestAppContext, content: Value) -> Page<'a> {
     let mut page = Page::everything(cx);
     page.page = true;
     page.show(content);
@@ -80,12 +80,12 @@ impl Page<'_> {
         })
     }
 
-    fn middle(&mut self, id: impl Into<gpui_kit::ElementId>) -> Point<Pixels> {
+    pub(super) fn middle(&mut self, id: impl Into<gpui_kit::ElementId>) -> Point<Pixels> {
         self.window(|window, _| window.find(id).bounds().center())
     }
 
     /// Presses here, and goes there without letting go.
-    fn hold(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+    pub(super) fn hold(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
         let button = MouseButton::Left;
         self.window(|window, cx| window.pointer_down(from, button, cx));
         let first = from + point(px(5.), px(5.));
@@ -94,7 +94,7 @@ impl Page<'_> {
         self.window(|window, cx| window.pointer_move(to, Some(button), cx));
     }
 
-    fn let_go(&mut self, at: Point<Pixels>) {
+    pub(super) fn let_go(&mut self, at: Point<Pixels>) {
         self.window(|window, cx| window.pointer_up(at, MouseButton::Left, cx));
         self.window(|_, _| ());
     }
@@ -121,7 +121,7 @@ impl Page<'_> {
     }
 
     /// In the input that has the keyboard.
-    fn type_in(&mut self, text: &str) {
+    pub(super) fn type_in(&mut self, text: &str) {
         for letter in text.chars() {
             self.window(|window, cx| window.input(&letter.to_string(), cx));
         }
@@ -141,7 +141,7 @@ impl Page<'_> {
         })
     }
 
-    fn is_said(&mut self, words: &str) -> bool {
+    pub(super) fn is_said(&mut self, words: &str) -> bool {
         self.window(|window, _| window.try_find_by_label(words).is_some())
     }
 }
@@ -699,4 +699,29 @@ fn in_jira(cx: &mut TestAppContext) {
     }
     page.write("/cell col");
     assert_eq!(page.offered(), ["Cell colour"]);
+}
+
+/// Deleting the block asks about its charts as well.
+#[gpui_kit::test]
+fn charts_of_a_deleted_block(cx: &mut TestAppContext) {
+    let mut page = on_page(cx, fruit());
+    page.put((4, 0), (4, 0));
+    page.press_slowly("make-chart");
+    page.press("escape");
+    let table = page.read(|it| it.editor.nodes()[0].key());
+    let editor = page.editor();
+    page.window(|window, cx| {
+        editor.update(cx, |it, cx| {
+            it.choose_blocks(&[table], window, cx);
+            it.press(&Command::Page(PageAct::Delete), window, cx);
+        });
+    });
+    assert_eq!(page.rows().len(), 3, "it asks first");
+    assert!(page.has("charts-too"));
+    page.choose("Delete table");
+    assert!(page.rows().is_empty());
+    assert!(page.read(|it| it.editor.charts().is_empty()));
+    page.press("secondary-z");
+    assert_eq!(page.rows().len(), 3);
+    assert_eq!(page.read(|it| it.editor.charts().len()), 1);
 }

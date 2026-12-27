@@ -583,6 +583,8 @@ fn tab_passes_the_macros(cx: &mut TestAppContext) {
     // Only a window in front is told where the focus goes.
     app.window(|window, _| window.activate_window());
     settle(&mut app);
+    // At the start of a text Tab is a step from the edge.
+    presses(&mut app, "end");
     for (key, shift) in [("tab", false), ("shift-tab", true)] {
         // A keyboard tells of Shift apart from the key.
         let held = Modifiers {
@@ -913,4 +915,36 @@ fn widths(cx: &mut TestAppContext) {
         settle(&mut app);
         assert_eq!(doc(&mut app)["content"][1]["attrs"]["layout"], layout);
     }
+}
+
+/// Headings in a block that can't be edited here count for the address too.
+#[gpui_kit::test]
+fn link_to_a_heading_below_a_synced_block(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let synced = json!({"type": "bodiedSyncBlock", "attrs": {"localId": "a", "resourceId": "b"},
+        "content": [heading("Inside")]});
+    let blocks = vec![synced, heading("Plan"), line("one")];
+    edit(&mut app, blocks, 2);
+    // Turn into, Insert below, Copy, Duplicate, Copy link.
+    presses(&mut app, "secondary-shift-h down down down down down enter");
+    let copied = app.cx.read_from_clipboard().and_then(|it| it.text());
+    let copied = copied.unwrap_or_default();
+    assert!(copied.ends_with("#Plan"), "{copied}");
+}
+
+/// A template of a block has the panel around the words.
+#[gpui_kit::test]
+fn template_of_a_panel(cx: &mut TestAppContext) {
+    let mut app = open(cx);
+    let panel = json!({"type": "panel", "attrs": {"panelType": "info"}, "content": [line("a")]});
+    edit(&mut app, vec![line("Above"), panel], 1);
+    presses(
+        &mut app,
+        "secondary-shift-h down down down down down down enter",
+    );
+    types(&mut app, "Mine");
+    presses(&mut app, "enter");
+    let own = app.window(|_, cx| crate::editor::templates::own(cx).unwrap());
+    let mine = own.iter().find(|it| it.name == "Mine").expect("it is kept");
+    assert_eq!(mine.document["content"][0]["type"], "panel");
 }

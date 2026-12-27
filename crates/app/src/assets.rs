@@ -123,6 +123,15 @@ icon_assets!(
         X,
         Zap,
         ZoomOut,
+        Columns3,
+        GripHorizontal,
+        ListIndentDecrease,
+        ListIndentIncrease,
+        PinOff,
+        Redo2,
+        TextAlignCenter,
+        TextAlignEnd,
+        TextAlignStart,
         Upload,
     ]
 );

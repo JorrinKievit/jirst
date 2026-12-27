@@ -323,7 +323,7 @@ impl Line {
     }
 
     /// What it says, with atoms as words.
-    pub(super) fn words(&self) -> String {
+    pub fn words(&self) -> String {
         let mut out = String::new();
         let mut from = 0;
         for atom in &self.atoms {
