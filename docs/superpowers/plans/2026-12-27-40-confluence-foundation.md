@@ -94,16 +94,21 @@ The list in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md)
 
 ### Task 3: Texts with everything Confluence has (C04)
 
-**Files:** Modify `crates/core/src/adf.rs`, `crates/core/src/adf/{markdown,synced}.rs`. Create `crates/core/src/adf/{same,macros}.rs`, `crates/core/src/adf/confluence.json` (every node, taken from page 262340 of the test site without ids of people).
+**Files:** Modify `crates/core/src/adf.rs`, `crates/core/src/adf/{markdown,synced}.rs`. Create `crates/core/src/adf/{same,macros}.rs`, `crates/core/src/adf/confluence.json` and `confluence_sent.json` (every node, as it came back from the page "C04 everything" on the test site and as it was sent, without ids of people).
 
-**Public:** `Block::{Layout { columns: Vec<Column { width, blocks }>, look }, Macro(Macro), Card { url, look }, Chart(Macro)}`; `Macro { key, params, body: Option<Vec<Block>>, plain, id, place }`; `Inline::{Macro, Card, Placeholder, Annotation marks}`; `Look { align, indent, width, small }`; `Table` with `layout`, `widths`, `numbered`, cell `colspan`, `rowspan`, `colour`; `adf::same(a, b)`; `adf::anchors(doc)`; `adf::plain(doc)`.
+**Public:** `Block::{Layout { columns: Vec<Column { width, blocks }>, look }, Macro(Macro), Card { url, embed, source, look }, Chart(Macro)}`; `Macro { app, key, title, params, bodies: Vec<Vec<Block>>, plain, id, look }`; `Inline::{Macro, Placeholder}`, and a card in a line stays `Inline::Link`; `Marks::comments`; `Look { align, indent, width, size, small }` on paragraphs, headings, code, expands, tables, layouts, cards, macros and pictures; `Table` with `widths`, `numbered`, `id`, cell `columns`, `rows`, `colour`; `Media` with `border` and `comments`; `adf::same(a, b)`; `adf::difference(a, b)`; `adf::anchors(doc)`; `adf::plain(doc)`.
 
 **Behaviour**
 - `layoutSection` with 1 to 5 columns and their widths. `breakout` for wide and full width. `alignment`, `indentation`, `fontSize` on paragraphs.
 - `extension`, `inlineExtension`, `bodiedExtension` and `multiBodiedExtension` become `Macro`, with the parameters as text and as they are (`params.raw`). The name of a parameter without a name is the empty text.
 - `annotation` marks with their ids, also when several lie over the same words. Marks on `media`.
-- `same` knows each change in the table "What changes in a text" of confluence.md, and nothing else. It says where the first real difference is.
-- `plain` gives the words for search: also those in macros with a body, table cells, expands and captions. No parameters, no hidden excerpt markers.
+- `same` knows each change in the table "What changes in a text" of confluence.md, and nothing else. `difference` says where the first real difference is, as a path such as `/content/3/attrs/width`.
+- `plain` gives the words for search: also those in macros with a body, table cells, expands and captions. No parameters, so also not that an excerpt is hidden. Its words are found.
+- `anchors` gives the headings and the `anchor` macros, with what stands behind the `#` of an address.
+- The body of a macro with tabs has one part per tab. The text of `html` and the like, which has no blocks, is `plain`.
+- What the panel shows for a work item stays as it is until C05: columns below each other, and a box for a macro.
+- `media_in` leaves out pictures in macros. Jira does that too when it tells which pictures a text has, and the panel pairs the two lists by number. A view that shows the body of a macro asks `media_in` for that body itself.
+- `serde_json` reads 128 levels. That is 30 nested lists, but not 30 in a layout: such a page can't be read from its text.
 - `adf::read` never fails: an unknown node is `Unknown` with its JSON.
 
 | Test | Asserts |
@@ -113,6 +118,9 @@ The list in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md)
 | `not_the_same` | one other letter, one lost comment mark, one lost column width above 0, a macro parameter: each differs |
 | `two_comments_on_one_word` | both ids are on it |
 | `deep` | 30 nested lists give a text and no crash |
+| `macros` | parameters with and without a name, a body, tabs, a plain text, a chart, and a damaged one |
+| `where_it_differs` | the path of a changed word, another kind of block and a missing block |
+| `anchors_of_a_page` | headings with the same words, an anchor, and one in a column |
 
 ### Task 4: The reading view (C05)
 

@@ -276,7 +276,12 @@ impl Line {
 
     /// As text without formatting, such as for code. `None` when something would get lost.
     pub(super) fn to_code(&self) -> Option<Line> {
-        let lost = |atom: &Atom| matches!(atom.inline, Inline::Unknown { .. } | Inline::Media(_));
+        let lost = |atom: &Atom| {
+            matches!(
+                atom.inline,
+                Inline::Unknown { .. } | Inline::Macro(_) | Inline::Media(_)
+            )
+        };
         (!self.atoms.iter().any(lost)).then(|| Line::plain(self.words()))
     }
 
@@ -288,15 +293,16 @@ impl Line {
             out.push_str(&self.text[from..atom.at]);
             from = self.after(atom);
             match &atom.inline {
-                Inline::Text { text, .. } | Inline::Emoji(text) | Inline::Status { text, .. } => {
-                    out.push_str(text);
-                }
+                Inline::Text { text, .. }
+                | Inline::Emoji(text)
+                | Inline::Status { text, .. }
+                | Inline::Placeholder(text) => out.push_str(text),
                 Inline::Mention { name, .. } => out.push_str(name),
                 Inline::Date(date) => out.push_str(&date.to_string()),
                 Inline::Link { url } => out.push_str(url),
                 Inline::Media(media) => out.push_str(media.name.as_deref().unwrap_or_default()),
                 Inline::Break => out.push('\n'),
-                Inline::Unknown { .. } => {}
+                Inline::Macro(_) | Inline::Unknown { .. } => {}
             }
         }
         out.push_str(&self.text[from..]);

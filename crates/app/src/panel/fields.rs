@@ -280,7 +280,7 @@ fn plain(value: String) -> Value {
 }
 
 fn text(inline: Inline) -> Value {
-    Value::Text([Block::Paragraph(vec![inline])].into())
+    Value::Text([Block::paragraph(vec![inline])].into())
 }
 
 impl Field {
@@ -597,7 +597,8 @@ impl Panel {
             }
             Some(Value::Unknown) => {
                 let kind = "field".into();
-                let blocks = [Block::Paragraph(vec![Inline::Unknown { kind }])].into();
+                let raw = serde_json::Value::Null;
+                let blocks = [Block::paragraph(vec![Inline::Unknown { kind, raw }])].into();
                 let text = self.text(format!("value-{}", field.id), &blocks);
                 div().children(text).into_any_element()
             }

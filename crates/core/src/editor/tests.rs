@@ -1172,7 +1172,7 @@ fn inline_things() {
         marks: Marks::default(),
     };
     expected.insert(1, space);
-    let adf::Block::Paragraph(line) = &adf::read(&document)[0] else {
+    let adf::Block::Paragraph { text: line, .. } = &adf::read(&document)[0] else {
         panic!()
     };
     assert_eq!(line[1..line.len() - 1], expected);

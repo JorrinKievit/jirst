@@ -342,6 +342,7 @@ fn places_of_cells() {
             header: false,
             columns,
             rows,
+            colour: None,
             blocks: vec![],
         };
         cells.iter().map(cell).collect()
@@ -736,4 +737,40 @@ fn title_for_an_address(cx: &mut TestAppContext) {
     });
     // Words that someone chose stay.
     assert_eq!(labels, ["AB-7 Rules", "AB-7 Rules", "our rules"]);
+}
+
+/// Columns are drawn below each other, with the room that their blocks have without them.
+#[test]
+fn room_around_columns() {
+    let blocks = |content: Value| adf::read(&json!({"type": "doc", "content": content}));
+    let text = json!({"type": "paragraph"});
+    let heading = json!({"type": "heading", "attrs": {"level": 2}});
+    let columns = |all: Value| json!({"type": "layoutSection", "content": all});
+    let column = |content: Value| json!({"type": "layoutColumn", "content": content});
+    let two = columns(json!([
+        column(json!([heading, text])),
+        column(json!([heading]))
+    ]));
+    let blocks = blocks(json!([text, two, text, columns(json!([]))]));
+    assert_eq!(gap(Some(&blocks[0]), &blocks[1]), px(20.));
+    assert_eq!(gap(Some(&blocks[1]), &blocks[2]), px(4.));
+    assert_eq!(gap(Some(&blocks[2]), &blocks[3]), px(8.));
+}
+
+#[gpui_kit::test]
+fn columns_take_no_more_room(cx: &mut TestAppContext) {
+    let heading = json!({"type": "heading", "attrs": {"level": 2}, "content": [
+        {"type": "text", "text": "Plan"}]});
+    let column = |content: Value| json!({"type": "layoutColumn", "content": content});
+    let columns = [
+        column(json!([line("a"), line("b")])),
+        column(json!([])),
+        column(json!([heading, line("c")])),
+    ];
+    let flat = json!([line("a"), line("b"), heading, line("c")]);
+    let mut page = Page::new(cx, flat);
+    let height = page.whole().size.height;
+    let layout = json!([{"type": "layoutSection", "content": columns}]);
+    *page.blocks.borrow_mut() = blocks(layout);
+    assert_eq!(page.whole().size.height, height);
 }

@@ -577,6 +577,11 @@ fn in_both(a: Marks, b: Marks) -> Marks {
         colour: both(a.colour, b.colour),
         background: both(a.background, b.background),
         link: both(a.link, b.link),
+        comments: a
+            .comments
+            .into_iter()
+            .filter(|it| b.comments.contains(it))
+            .collect(),
     }
 }
 

@@ -479,12 +479,7 @@ pub fn many_acts(seed: u64, acts: usize) {
             done += 1;
             let after = editor.as_document(&editor.nodes);
             schema::check(&after);
-            let is_known = |block: &adf::Block| match block {
-                adf::Block::Unknown { kind } => {
-                    matches!(&**kind, "extension" | "bodiedExtension")
-                }
-                _ => true,
-            };
+            let is_known = |block: &adf::Block| !matches!(block, adf::Block::Unknown { .. });
             assert!(adf::read(&after).iter().all(is_known), "{after:#}");
             for spot in [editor.selection.anchor, editor.selection.head] {
                 let path = editor.path(spot.text).expect("the caret is somewhere");

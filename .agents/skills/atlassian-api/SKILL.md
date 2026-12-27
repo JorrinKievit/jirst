@@ -30,6 +30,7 @@ Official APIs only ([ADR 0002](../../../docs/adr/0002-official-jira-apis-only.md
 - Errors come as `errorMessages`, as `errors` in an object or a list, or as `{"code","message"}`.
 - Fetch files with `?redirect=false`, so that the login never goes to another host. A picture in a text needs the media id of a file on the same work item: first the file, then the text.
 - Compare documents with `adf::same`, never `==`: Jira adds ids and changes capitals. Unknown nodes keep their JSON.
+- `renderedFields` leaves out everything inside a macro (`bodiedExtension`), also its pictures.
 - `POST /rest/api/3/issue/{id}/comment` on a service request is **visible to the customer**. An internal note goes only through `POST /rest/servicedeskapi/request/{key}/comment` with `public: false`.
 - GraphQL (`/gateway/api/graphql`) gives its errors with 200, as `errors` or as `success: false` in the data. Name every query. Ask one `__type` per request.
 - Limits per second, paid / free: `GET` and `POST` 100 / 25, `PUT` and `DELETE` 50 / 12, and 20 writes in 2 seconds per work item. Atlassian forbids testing them. `Retry-After` is seconds in REST and a moment in GraphQL.

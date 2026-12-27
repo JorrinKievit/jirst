@@ -923,6 +923,19 @@ fn whole_blocks(cx: &mut TestAppContext) {
     assert!(page.shown().contains("somethingNew()"));
 }
 
+/// Columns with nothing to show in them would have no height, so nobody could see or press them.
+#[gpui_kit::test]
+fn columns_without_blocks(cx: &mut TestAppContext) {
+    let columns = |inside: Value| {
+        json!({"type": "layoutSection", "content": [
+            {"type": "layoutColumn", "attrs": {"width": 100}, "content": inside}]})
+    };
+    for inside in [json!([]), json!([{"type": "extension"}])] {
+        let mut page = Page::new(cx, json!([paragraph("above"), columns(inside)]));
+        page.window(|window, _| drop(window.find_by_label("Columns")));
+    }
+}
+
 /// A picture, a card and columns look as in the panel, but the editor has the mouse and the keys.
 #[gpui_kit::test]
 fn nothing_in_a_whole_block_opens(cx: &mut TestAppContext) {

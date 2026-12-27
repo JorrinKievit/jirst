@@ -124,10 +124,14 @@ pub fn special(inline: &Inline, cx: &App) -> Option<(String, Look)> {
             let name = media.name.clone();
             name.unwrap_or_else(|| "Attachment".into())
         }
-        Inline::Unknown { kind } => {
+        Inline::Placeholder(text) => text.clone(),
+        Inline::Macro(_) | Inline::Unknown { .. } => {
             link(&mut look, cx);
             look.style.color = Some(roles.text_muted);
-            super::cannot_show(kind)
+            super::cannot_show(match inline {
+                Inline::Unknown { kind, .. } => kind,
+                _ => "inlineExtension",
+            })
         }
     };
     Some((words, look))
@@ -193,7 +197,7 @@ impl Words {
                             ..
                         }) => Open::link(url),
                         Inline::Media(media) => Some(Open::Media(media.clone())),
-                        Inline::Unknown { .. } => Some(Open::Browser(None)),
+                        Inline::Macro(_) | Inline::Unknown { .. } => Some(Open::Browser(None)),
                         _ => None,
                     };
                     (text, look, open)

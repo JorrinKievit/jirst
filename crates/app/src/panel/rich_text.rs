@@ -360,16 +360,30 @@ pub fn text_style<E: Styled>(text: E, kind: TextKind, cx: &App) -> E {
     }
 }
 
+/// The first or last block that is drawn for this one. That is another one for columns.
+fn edge(block: &Block, last: bool) -> &Block {
+    let Block::Layout { columns, .. } = block else {
+        return block;
+    };
+    let mut blocks = columns.iter().flat_map(|column| &column.blocks);
+    let found = if last {
+        blocks.next_back()
+    } else {
+        blocks.next()
+    };
+    found.map_or(block, |found| edge(found, last))
+}
+
 /// The room between two blocks. A heading belongs to what is below it.
 pub fn gap(above: Option<&Block>, below: &Block) -> Pixels {
-    match (above, below) {
+    match (above.map(|it| edge(it, true)), edge(below, false)) {
         (None, _) => px(0.),
         (Some(Block::Heading { .. }), Block::Heading { .. }) => px(8.),
         (_, Block::Heading { level: 0..=2, .. }) => px(20.),
         (_, Block::Heading { .. }) => px(16.),
         (Some(Block::Heading { .. }), _) => px(4.),
         // What a list says is often announced by the line above it.
-        (Some(Block::Paragraph(_)), Block::List { .. }) => ITEM_GAP,
+        (Some(Block::Paragraph { .. }), Block::List { .. }) => ITEM_GAP,
         _ => px(8.),
     }
 }
@@ -405,7 +419,12 @@ pub fn marker(first: Option<u64>, index: usize, depth: usize) -> String {
 pub fn marker_top(first: Option<&Block>) -> Pixels {
     match first {
         Some(
-            Block::Code { .. } | Block::Panel { .. } | Block::Decisions(_) | Block::Unknown { .. },
+            Block::Code { .. }
+            | Block::Panel { .. }
+            | Block::Decisions(_)
+            | Block::Unknown { .. }
+            | Block::Macro(_)
+            | Block::Chart(_),
         ) => px(8.),
         _ => px(0.),
     }
@@ -783,8 +802,8 @@ impl Draw<'_> {
 
     fn block(&mut self, block: &Block, depth: usize) -> AnyElement {
         match block {
-            Block::Paragraph(text) => self.text(text).into_any_element(),
-            Block::Heading { level, text } => {
+            Block::Paragraph { text, .. } => self.text(text).into_any_element(),
+            Block::Heading { level, text, .. } => {
                 let id = ("heading", self.next());
                 let text = self.text(text);
                 text_style(div(), TextKind::Heading(*level), self.cx)
@@ -817,15 +836,45 @@ impl Draw<'_> {
                     .child(blocks.flex_1())
                     .into_any_element()
             }
-            Block::Expand { title, blocks } => self.expand(title, blocks, depth),
-            Block::Table { rows, numbered } => self.table(rows, *numbered, depth),
+            Block::Expand { title, blocks, .. } => self.expand(title, blocks, depth),
+            Block::Table { rows, numbered, .. } => self.table(rows, *numbered, depth),
             Block::Media(all) => self.media(all).into_any_element(),
             Block::Rule => {
                 let line = div().h_px().w_full().bg(self.cx.roles().line);
                 div().py_2().child(line).into_any_element()
             }
             Block::Synced { id, blocks } => self.synced(id, blocks.as_deref(), depth),
-            Block::Unknown { kind } => self.unknown(kind).into_any_element(),
+            Block::Layout { columns, .. } => {
+                // Below each other.
+                let mut all = v_flex();
+                let mut above: Option<&Block> = None;
+                for column in columns {
+                    let Some(first) = column.blocks.first() else {
+                        continue;
+                    };
+                    let room = gap(above, first);
+                    all = all.child(self.blocks(&column.blocks, depth).pt(room));
+                    above = column.blocks.last();
+                }
+                all.into_any_element()
+            }
+            Block::Card { url: Some(url), .. } => self
+                .text(&[Inline::Link { url: url.clone() }])
+                .into_any_element(),
+            Block::Card {
+                url: None, embed, ..
+            } => {
+                let kind = if *embed { "embedCard" } else { "blockCard" };
+                self.unknown(kind).into_any_element()
+            }
+            Block::Macro(it) | Block::Chart(it) => {
+                let kind = match it.bodies.is_empty() {
+                    true => "extension",
+                    false => "bodiedExtension",
+                };
+                self.unknown(kind).into_any_element()
+            }
+            Block::Unknown { kind, .. } => self.unknown(kind).into_any_element(),
         }
     }
 

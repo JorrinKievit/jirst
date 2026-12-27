@@ -30,8 +30,22 @@ pub fn text_style<E: Styled>(kind: &TextKind, text: E, cx: &App) -> E {
 /// for it either: then the editor only says what it is.
 pub fn whole(node: &WholeNode) -> Option<Vec<Block>> {
     let blocks = adf::read(&json!({"type": "doc", "content": [node.raw]}));
-    let is_known = |block: &Block| !matches!(block, Block::Unknown { .. });
-    (!blocks.is_empty() && blocks.iter().all(is_known)).then_some(blocks)
+    can_show(&blocks).then_some(blocks)
+}
+
+fn can_show(blocks: &[Block]) -> bool {
+    let mut each = blocks.iter().map(|block| match block {
+        Block::Unknown { .. }
+        | Block::Macro(_)
+        | Block::Chart(_)
+        | Block::Card { url: None, .. } => false,
+        Block::Layout { columns, .. } => {
+            let mut filled = columns.iter().filter(|it| !it.blocks.is_empty()).peekable();
+            filled.peek().is_some() && filled.all(|it| can_show(&it.blocks))
+        }
+        _ => true,
+    });
+    !blocks.is_empty() && each.all(|it| it)
 }
 
 /// The same block for the panel, as far as it matters for the room around it. The panel can have
@@ -42,12 +56,17 @@ fn block(node: &Node, last: bool) -> Block {
             TextKind::Heading(level) => Block::Heading {
                 level,
                 text: Vec::new(),
+                look: adf::Look::default(),
             },
             TextKind::Code { .. } => Block::Code {
                 language: None,
                 text: String::new(),
+                look: adf::Look::default(),
             },
-            _ => Block::Paragraph(Vec::new()),
+            _ => Block::Paragraph {
+                text: Vec::new(),
+                look: adf::Look::default(),
+            },
         },
         Node::Holder(it) => match &it.kind {
             Holder::Bullets | Holder::Numbers { .. } => Block::List {
@@ -66,6 +85,7 @@ fn block(node: &Node, last: bool) -> Block {
             let block = if last { blocks.last() } else { blocks.next() };
             block.unwrap_or_else(|| Block::Unknown {
                 kind: it.name.clone(),
+                raw: it.raw.clone(),
             })
         }
     }

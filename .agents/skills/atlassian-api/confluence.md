@@ -37,19 +37,27 @@ Measured on the test site on 2026-12-26 (blocks B37 and C01) through `scripts/te
 
 ## What changes in a text
 
-Layouts of 2 to 5 columns, panels, expands, the `breakout` mark, placeholders, `bodiedSyncBlock`, the chart extension, cards, decisions and code come back as they were sent. Confluence changes this on saving, and `adf::same` has to know it:
+Layouts of 1 to 5 columns, panels, expands, the `breakout` mark, placeholders, `bodiedSyncBlock`, the chart extension, cards, decisions and code come back as they were sent. Confluence changes this on saving, and `adf::same` has to know it:
 
 | Part | What it does |
 |---|---|
-| Macros | `parameters.macroMetadata.macroId` and a translated `title` come in. Inline ones also get `legacyAnchorId` and `_parentId` |
-| Status | gets `style` and `localId` |
+| Macros | `parameters.macroMetadata` comes in or changes: `macroId`, `schemaVersion` and a translated `title`, and its `placeholder` goes. An anchor gets the parameter `legacyAnchorId`. A macro sent without `macroMetadata` gets `_parentId`. Empty parameters can become `""` |
+| Status | gets a `localId`, and `style: "bold"` when it had none |
 | Mention | its text becomes the person's real name |
-| Table cells | get `colspan: 1`, `rowspan: 1` and `colwidth: [0.0]`, and whole numbers become fractions |
-| Pictures | `mediaSingle` gets `width` and `widthType: "pixel"`, `media` gets `__fileSize` and `__fileMimeType` |
-| Links to the site itself | get `__confluenceMetadata`, and the address can become shorter |
+| Tables | get `layout: "default"`, and `isNumberColumnEnabled: false` goes. Cells get `colspan: 1` and `rowspan: 1`. **Only the first row says how wide the columns are:** every other row gets those widths. Widths that are only in another row are lost |
+| Numbers | whole numbers become fractions |
+| Pictures | `mediaSingle` gets `widthType: "pixel"`. A percentage becomes pixels, 6.8 for each percent and rounded down. Without a width it gets 680 for `wide`, 960 for `full-width`, and otherwise that of the `media`. Without a `layout` it gets `align-start`. A `media` of a file gets `__fileName`, `__fileSize` and `__fileMimeType`, and 224 by 320 when it had no size. `mediaInline` loses `type: "file"` |
+| Links to the site itself | get `__confluenceMetadata`. The title behind the id of a page goes, or comes in when there is a `#` behind it. `/overview` behind a space goes |
+| Marks | come back in another order and once each. `textColor` and `backgroundColor` become lower case, `panelColor` upper case |
+| Texts next to each other | become one when their marks are the same |
+| Dates | go to midnight UTC |
 | `localId` | stays on paragraphs |
 
-Dropped without a word: unknown marks, unknown attributes, and `fontSize` as a mark on text (on a paragraph it stays). An unknown node gives 400 "Error converting ADF to storage format".
+**These become something else, and `adf::same` calls that different:** a panel of the kind `tip` becomes `info`. The macros `noformat`, `panel` and `expand` become a heading with a code block, a panel, and an expand. The old `chart` macro with a plain text gets an empty body instead.
+
+An alignment and an indentation on one paragraph give 500, and nothing is saved. In the parameters of a macro only text stays: numbers and booleans are dropped.
+
+Dropped without a word: unknown marks, unknown attributes, the `title` of a link, and `fontSize` as a mark on text (on a paragraph it stays). An unknown node gives 400 "Error converting ADF to storage format".
 
 ## Drafts, live docs and versions
 
@@ -111,6 +119,7 @@ A synced block can be sent, and the page keeps it, but a copy of it says in the 
 - What only paid plans have. Its shapes come from the documentation.
 - Pages from before the present editor: whether every one comes as ADF.
 - Writing entries in a database.
+- The name of a second heading with the same words, `My-plan.1`. It comes from the code of Atlassian's own viewer.
 
 ## Reuse
 

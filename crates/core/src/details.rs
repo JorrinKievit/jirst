@@ -236,7 +236,7 @@ pub(crate) fn is_empty(id: &str, value: &Value) -> bool {
         Value::Array(list) => list.is_empty(),
         Value::Object(_) if is_rich(value) => adf::read(value)
             .iter()
-            .all(|block| matches!(block, Block::Paragraph(text) if text.is_empty())),
+            .all(|block| matches!(block, Block::Paragraph { text, .. } if text.is_empty())),
         // It is always there, and only has something in it for a restricted work item.
         Value::Object(fields) if id == "issuerestriction" => {
             let restrictions = fields.get("issuerestrictions").and_then(Value::as_object);
