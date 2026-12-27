@@ -40,7 +40,7 @@ use rusqlite::Transaction;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use self::comments::{COMMENT, COMMENT_FILE, DELETE_COMMENT, EDIT_COMMENT, RESOLVE};
+use self::comments::{COMMENT, COMMENT_FILE, DELETE_COMMENT, EDIT_COMMENT, LIKE_COMMENT, RESOLVE};
 pub use self::{
     around::Undo,
     audience::{Agreed, Audience, Only, Sight, TreeChange, Weighing},
@@ -110,6 +110,7 @@ const STEPS: &[(&str, &dyn Step)] = &[
     (COMMENT, &comments::NewComment),
     (EDIT_COMMENT, &comments::EditComment),
     (RESOLVE, &comments::Resolve),
+    (LIKE_COMMENT, &comments::LikeComment),
     (DELETE_COMMENT, &comments::DeleteComment),
     (COMMENT_FILE, &files::File),
     (PAGE_FILE, &files::File),

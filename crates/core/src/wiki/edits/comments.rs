@@ -15,7 +15,7 @@ use ureq::http::Method;
 
 use super::{
     Arrived, FILE, Next, NotNow, PAGE_FILE, Place, Step, Why, WikiEdit, WikiState, files,
-    is_made_of, page_files, refuse, send_pictures, step,
+    is_made_of, page_files, refuse, send_pictures, stars, step,
 };
 use crate::{
     adf::same::same,
@@ -27,6 +27,7 @@ use crate::{
         comments::{Words, is_empty},
         publish::is_refusal,
         store::{
+            drafts::forget_half,
             edits::{self as rows, about_comment, beside, progress},
             layers, new_file, read_content, read_space, read_text, real_id,
         },
@@ -37,6 +38,7 @@ use crate::{
 pub(in crate::wiki) const COMMENT: &str = "comment";
 pub(in crate::wiki) const EDIT_COMMENT: &str = "edit comment";
 pub(in crate::wiki) const RESOLVE: &str = "resolve";
+pub(in crate::wiki) const LIKE_COMMENT: &str = "like comment";
 pub(in crate::wiki) const DELETE_COMMENT: &str = "delete comment";
 /// A picture in a comment. The same as a file of the page, but without a part in its order.
 pub(in crate::wiki) const COMMENT_FILE: &str = "comment file";
@@ -88,7 +90,7 @@ pub(in crate::wiki) fn turn(db: &Connection, edit: &WikiEdit) -> Result<Turn, St
         return page_files::turn(db, edit);
     }
     // Nobody reads more after these.
-    if ![RESOLVE, DELETE_COMMENT].contains(&&*edit.step) {
+    if ![RESOLVE, LIKE_COMMENT, DELETE_COMMENT].contains(&&*edit.step) {
         let page = read_content(db, edit.content)?;
         if page.is_some_and(|it| it.status == Life::Draft) {
             return Ok(Turn::Waits);
@@ -269,9 +271,14 @@ impl Step for NewComment {
             return Ok(Next::Done);
         };
         // Someone can have deleted it already.
-        let Some(comment) = to.comment_now(made)? else {
+        let Some(mut comment) = to.comment_now(made)? else {
             return Ok(Next::Done);
         };
+        // Nobody can like one that wasn't there. Later news about it stays.
+        let known = to.store.comments(comment.page)?;
+        if !known.iter().any(|it| it.id == made && it.likes.is_some()) {
+            (comment.likes, comment.liked) = (Some(0), Some(false));
+        }
         to.put_comments(std::slice::from_ref(&comment))?;
         if let Some(about) = &comment.about {
             // With its mark.
@@ -375,6 +382,31 @@ impl Step for Resolve {
 
     fn after(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Next, Halt> {
         to.take_changed(edit, |it| is_resolved(it) != edit.data["to"])
+    }
+
+    fn holds_comments(&self) -> bool {
+        false
+    }
+}
+
+pub(super) struct LikeComment;
+
+impl Step for LikeComment {
+    fn send(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Next, Halt> {
+        let id = about_comment(&to.store.db, edit)?;
+        let next = stars::relate(to, edit, "like", &format!("content/{id}"))?;
+        if let Next::Stop(WikiState::Refused(Why::NotAllowed)) = next
+            && to.comment_now(id)?.is_none()
+        {
+            return Ok(refuse(Why::CommentGone));
+        }
+        Ok(next)
+    }
+
+    fn after(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Next, Halt> {
+        let id = about_comment(&to.store.db, edit)?;
+        to.store.comment_is_liked(id, edit.is_on())?;
+        Ok(Next::Done)
     }
 
     fn holds_comments(&self) -> bool {
@@ -678,6 +710,7 @@ struct Target {
     doc: Value,
     /// For one on words: whether it is resolved.
     resolved: Option<bool>,
+    liked: Option<bool>,
     /// The edit that makes it.
     making: Option<WikiEdit>,
 }
@@ -691,6 +724,7 @@ fn target(db: &Connection, id: u64, me: Option<&str>) -> Result<Option<(u64, Tar
             by_me: it.by.is_some() && it.by.as_deref() == me,
             resolved: it.about.as_ref().map(|it| it.resolved),
             doc: it.doc,
+            liked: it.liked,
             making: None,
         };
         return Ok(Some((id, it)));
@@ -712,6 +746,7 @@ fn target(db: &Connection, id: u64, me: Option<&str>) -> Result<Option<(u64, Tar
         by_me: true,
         resolved: new.on.is_some().then_some(false),
         doc: new.doc,
+        liked: None,
         making: Some(edit),
     };
     Ok(Some((id, it)))
@@ -750,6 +785,11 @@ fn may_comment(db: &Connection, page: u64) -> Result<bool, StoreError> {
 }
 
 impl Store {
+    /// Whether this person may comment on a page or blog post, as far as the copy knows.
+    pub fn may_comment(&self, page: u64) -> Result<bool, StoreError> {
+        may_comment(&self.db, real_id(&self.db, page)?)
+    }
+
     /// A new comment. `on` is for one on words: the text that this person sees, and what they
     /// selected in it, counted in [`letters`](crate::wiki::comments::letters). Gives its temporary
     /// id.
@@ -796,6 +836,7 @@ impl Store {
         new: New,
         now: DateTime<Utc>,
     ) -> Result<Result<u64, NotNow>, StoreError> {
+        let half = self.sends.take();
         if is_empty(&new.doc) {
             return Ok(Err(NotNow::NoText));
         }
@@ -808,6 +849,9 @@ impl Store {
         let data = serde_json::to_value(&new).map_err(|_| StoreError::Damaged)?;
         rows::insert(&change, page, (COMMENT, &id.to_string()), &data, now)?;
         send_pictures(&change, page, now)?;
+        if let Some(half) = half {
+            forget_half(&change, page, &half)?;
+        }
         change.commit()?;
         Ok(Ok(id))
     }
@@ -821,6 +865,7 @@ impl Store {
         me: &str,
         now: DateTime<Utc>,
     ) -> Result<Result<(), NotNow>, StoreError> {
+        let half = self.sends.take();
         if is_empty(doc) {
             return Ok(Err(NotNow::NoText));
         }
@@ -880,6 +925,9 @@ impl Store {
             }
         }
         send_pictures(&change, it.page, now)?;
+        if let Some(half) = half {
+            forget_half(&change, it.page, &half)?;
+        }
         change.commit()?;
         Ok(Ok(()))
     }
@@ -911,6 +959,40 @@ impl Store {
         if is != to {
             let data = json!({"to": to});
             rows::insert(&change, it.page, (RESOLVE, &id.to_string()), &data, now)?;
+        }
+        change.commit()?;
+        Ok(Ok(()))
+    }
+
+    /// Likes a comment, or takes that back.
+    pub fn like_comment(
+        &mut self,
+        comment: u64,
+        to: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Result<(), NotNow>, StoreError> {
+        let change = self.change()?;
+        let Some((id, it)) = target(&change, comment, None)? else {
+            return Ok(Err(NotNow::CommentGone));
+        };
+        // Nobody else can have liked one that waits.
+        let mut is = it.liked.or(it.making.is_some().then_some(false));
+        for old in edits_about(&change, it.page, id)? {
+            match old.step == LIKE_COMMENT {
+                true if old.is_here() => rows::remove(&change, old.id)?,
+                true => is = Some(old.is_on()),
+                false => {}
+            }
+        }
+        if is != Some(to) {
+            let data = json!({"to": to});
+            rows::insert(
+                &change,
+                it.page,
+                (LIKE_COMMENT, &id.to_string()),
+                &data,
+                now,
+            )?;
         }
         change.commit()?;
         Ok(Ok(()))

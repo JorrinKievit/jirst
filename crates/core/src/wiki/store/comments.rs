@@ -9,6 +9,7 @@ use super::{
     Store, content::is_here, from_json, from_time, layout::Feature, new::real_id, time, to_json,
 };
 use crate::{
+    edits::is_new,
     store::StoreError,
     wiki::{Comment, Version},
 };
@@ -26,8 +27,19 @@ pub(super) const FEATURE: Feature = Feature {
             "comments by time",
             "CREATE INDEX comment_time ON comment (version_at, id, page, person);",
         ),
+        (
+            "liked comments",
+            "ALTER TABLE comment ADD COLUMN liked INTEGER;",
+        ),
+        (
+            "pages with their comments",
+            "CREATE TABLE comments_read (page INTEGER PRIMARY KEY);",
+        ),
     ],
-    forget: &["DELETE FROM comment WHERE page IN (SELECT value FROM json_each(?1))"],
+    forget: &[
+        "DELETE FROM comment WHERE page IN (SELECT value FROM json_each(?1))",
+        "DELETE FROM comments_read WHERE page IN (SELECT value FROM json_each(?1))",
+    ],
     forget_spaces: &[],
     mine: &[],
 };
@@ -53,6 +65,22 @@ impl Store {
         Ok(all)
     }
 
+    /// Whether the comments of this page were ever read, so that none means none.
+    pub fn knows_comments(&self, page: u64) -> Result<bool, StoreError> {
+        let page = real_id(&self.db, page)?;
+        if is_new(page) {
+            return Ok(true);
+        }
+        let sql = "SELECT 1 FROM comments_read WHERE page = ?1";
+        Ok(self.db.prepare_cached(sql)?.exists([page as i64])?)
+    }
+
+    pub fn comments_are_read(&mut self, page: u64) -> Result<(), StoreError> {
+        let sql = "INSERT OR IGNORE INTO comments_read VALUES (?1)";
+        self.db.execute(sql, [page as i64])?;
+        Ok(())
+    }
+
     /// Adds or changes comments. One of a page that isn't in the copy is left out, because this
     /// person may have lost the page while Confluence answered. So is a version that is older than
     /// the stored one.
@@ -71,9 +99,10 @@ impl Store {
                 continue;
             }
             let sql = "INSERT OR REPLACE INTO comment
-                       (id, page, parent, person, at, version, version_at, doc, likes, about)
+                       (id, page, parent, person, at, version, version_at, doc, likes, liked, about)
                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-                           ifnull(?9, (SELECT likes FROM comment WHERE id = ?1)), ?10)";
+                           ifnull(?9, (SELECT likes FROM comment WHERE id = ?1)),
+                           ifnull(?10, (SELECT liked FROM comment WHERE id = ?1)), ?11)";
             change.prepare_cached(sql)?.execute(params![
                 it.id as i64,
                 it.page as i64,
@@ -84,6 +113,7 @@ impl Store {
                 time(it.version.at),
                 to_json(&it.doc)?,
                 it.likes.map(|likes| likes as i64),
+                it.liked,
                 it.about.as_ref().map(to_json).transpose()?,
             ])?;
             let has_text = "SELECT 1 FROM text WHERE content = ?1";
@@ -161,6 +191,29 @@ impl Store {
         Ok(all)
     }
 
+    /// How many like each comment, and whether this person does. That isn't a part of a version.
+    pub(crate) fn put_comment_likes(
+        &mut self,
+        likes: &[crate::wiki::calls::comments::Likes],
+    ) -> Result<(), StoreError> {
+        let change = self.change()?;
+        for (id, count, liked) in likes {
+            let sql = "UPDATE comment SET likes = ?2, liked = ?3 WHERE id = ?1";
+            let row = params![*id as i64, count.map(|it| it as i64), liked];
+            change.prepare_cached(sql)?.execute(row)?;
+        }
+        Ok(change.commit()?)
+    }
+
+    /// Confluence has a like of this person, or has it no longer.
+    pub(crate) fn comment_is_liked(&mut self, id: u64, to: bool) -> Result<(), StoreError> {
+        let Some(mut it) = comment(&self.db, id)? else {
+            return Ok(());
+        };
+        crate::wiki::comments::like(&mut it, to);
+        self.put_comment_likes(&[(id, it.likes, it.liked)])
+    }
+
     pub fn remove_comments(&mut self, ids: &[u64]) -> Result<(), StoreError> {
         let sql = "DELETE FROM comment WHERE id IN (SELECT value FROM json_each(?1))";
         self.db.execute(sql, [to_json(&ids)?])?;
@@ -199,6 +252,7 @@ fn read(row: &Row) -> Result<Comment, StoreError> {
         },
         doc: from_json(&row.get::<_, String>("doc")?)?,
         likes: row.get::<_, Option<i64>>("likes")?.map(|it| it as u64),
+        liked: row.get("liked")?,
         about: about.map(|it| from_json(&it)).transpose()?,
     })
 }

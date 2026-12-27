@@ -169,10 +169,8 @@ impl Around {
                             "minorEdit": false}, "_links": {}});
                 }
             }
-            ["metadata", "likes"] => {
-                let own = self.likes.iter().any(|it| it == who);
-                answer["metadata"]["likes"] =
-                    json!({"count": self.likes.len(), "summary": "", "currentUser": own});
+            ["metadata", "likes", rest @ ..] => {
+                answer["metadata"]["likes"] = old_likes(&self.likes, who, rest == ["users"]);
             }
             ["metadata", "currentuser", "favourited"] => {
                 if let Some((_, at)) = self.stars.iter().find(|(it, _)| it == who) {
@@ -216,6 +214,16 @@ impl Around {
 
 fn old_label((id, prefix, name): &(u64, String, String)) -> Value {
     json!({"prefix": prefix, "name": name, "id": id.to_string(), "label": name})
+}
+
+/// Likes as the old API gives them.
+pub(super) fn old_likes(all: &[String], who: &str, with_users: bool) -> Value {
+    let own = all.iter().any(|it| it == who);
+    let mut likes = json!({"count": all.len(), "summary": "", "currentUser": own});
+    if with_users {
+        likes["users"] = all.iter().map(|it| user(it)).collect();
+    }
+    likes
 }
 
 /// Someone as the old API gives them.

@@ -72,6 +72,7 @@ Values are OKLCH: lightness, chroma, hue. To repair contrast, change only the li
 | `success_tint` | 0.945 0.035 152 | 0.285 0.045 155 | Behind it |
 | `comment` | 0.58 0.12 90 | 0.84 0.15 95 | The line below words in a page that have a comment |
 | `comment_tint` | 0.925 0.1 95 | 0.35 0.072 92 | Behind those words |
+| `comment_open` | 0.87 0.14 92 | 0.39 0.095 90 | The same for the comment that is open, with a line of 3 pixels |
 
 ### Statuses. Jira gives every status one of these three
 
@@ -342,6 +343,9 @@ Shared ones are in [ui.rs](crates/app/src/ui.rs). For the rest, use GPUI Kit.
 - **Two texts to choose from**: "Yours" and the other one next to each other, each on `sunken` with its owner above it in `text_muted`, and the choices below. The button that uses the answers waits until every place has one. A text that is too long for its box is a tab stop, and the arrow keys scroll it.
 - **On this page**: in [wiki/outline.rs](crates/app/src/wiki/outline.rs), 220 pixels right of the text. The heading you are at is `accent_text` with a line of 2 pixels in front. The list is one tab stop.
 - **Details of a page**: in [wiki/details.rs](crates/app/src/wiki/details.rs), 300 pixels at the right, in the place of "On this page". When the page has less than 1,090 pixels it lies over the text on `raised` with `lifted_shadow`, so the text doesn't move. Small headings as in the sidebar, 16 pixels between the parts. A list shows five rows and "Show all 34". What only Confluence knows is at the bottom, except the views, which have their line from the start, so nothing moves when it answers. Why there are none stands in that line, with "Try again" when they can still come. In "People", what someone did is small below their name. The button in the row above the page is `accent_text` while it is open.
+- **Comments of a page**: in [wiki/comments.rs](crates/app/src/wiki/comments.rs), below the text after a line, and the same component in the card and the panel. A picture of the person, the name, the time, then the text and small muted buttons that are always in view. A reply is 32 pixels to the right. "New" is on `info_tint`, "Author" on `sunken`. The field is one line until someone goes there.
+- **Comments on words**: in [wiki/inline.rs](crates/app/src/wiki/inline.rs). The open thread is a card of 288 pixels beside its words, on `raised` with `line` around it, and stays in view when they scroll away. "Comment" floats above what someone selected, or below it at the top of the window. The panel has the place and width of the details. A row has the words with a line of 2 pixels in `comment`, who and when, two lines of the comment, and "Resolved · New · 3 replies". The open one lies on `sunken` with its comments below it.
+- **Like**: a thumb with "Like" or "Liked", and the number as a button of its own that opens the names.
 - **Related pages**: in [wiki/related.rs](crates/app/src/wiki/related.rs), below the labels. A row has the icon, the title, and the reason below it, small and muted, and all of it is the button.
 - **Side panel of Confluence**: the place, width and surface of the work item panel. "Next (2)" says how many wait behind it. Below 480 pixels, why a page may be old is only an icon with a tooltip.
 - **A link that isn't honest**: a question with the real address on `sunken`, and "Open in browser". It only comes when the words are another address.

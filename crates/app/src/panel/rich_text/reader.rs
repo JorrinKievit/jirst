@@ -28,7 +28,9 @@ use jirst_core::adf::{self, Align, Anchor, Block, Part, Width};
 use super::{
     Around, Draw, OnPage, TextKind, TickFn,
     copying::{Copying, expands_in, lines_in},
-    gap, layouts, text_style,
+    gap, layouts,
+    letters::{self, Selected},
+    text_style,
     words::letter_at,
 };
 use crate::{editor::clipboard, shortcuts, theme::ActiveRoles};
@@ -141,6 +143,10 @@ pub struct Reader {
     /// Where each heading was drawn: its block, and the how manieth of that block it is.
     tops: RefCell<HashMap<(u64, usize), Pixels>>,
     in_view: Cell<Option<usize>>,
+    /// Where the words of each comment were drawn first, in the window.
+    comments: RefCell<HashMap<String, Pixels>>,
+    /// The first row in view of what is selected.
+    selected_at: Cell<Option<Bounds<Pixels>>>,
     handle: TextSelectionHandle,
     drawn: RefCell<Vec<Drawn>>,
     /// Where the text starts in the window, above what is in view.
@@ -206,6 +212,8 @@ impl Reader {
             covered: Cell::default(),
             tops: RefCell::default(),
             in_view: Cell::default(),
+            comments: RefCell::default(),
+            selected_at: Cell::default(),
             handle,
             drawn: RefCell::default(),
             origin: Cell::default(),
@@ -409,6 +417,38 @@ impl Reader {
         }
         let (plain, html) = copying.done();
         (!plain.trim().is_empty()).then_some(Selection { plain, html })
+    }
+
+    /// The letters that are selected, as Confluence counts them. `None` when nothing is.
+    pub fn selected_letters(&self, cx: &App) -> Option<Selected> {
+        let range = self.selected(cx)?;
+        let around = self.around.borrow().clone()?;
+        Some(letters::selected(&self.blocks, range, &around, cx))
+    }
+
+    /// Where the words of this comment are in the window, when they were drawn in this frame. That
+    /// can be a bit above or below what is in view.
+    pub fn top_of_comment(&self, id: &str) -> Option<Pixels> {
+        self.comments.borrow().get(id).copied()
+    }
+
+    /// Where the first row in view of what is selected is in the window, once someone chose it.
+    pub fn selected_at(&self, cx: &App) -> Option<Bounds<Pixels>> {
+        let is_busy = self.handle.snapshot(cx)?.is_selecting();
+        self.selected_at.get().filter(|_| !is_busy)
+    }
+
+    pub(super) fn selection_is_at(&self, row: Bounds<Pixels>, view: Bounds<Pixels>) {
+        if self.selected_at.get().is_none() && row.bottom() > view.top() {
+            self.selected_at.set(Some(row));
+        }
+    }
+
+    pub(super) fn comments_are_at(&self, ids: &[String], top: Pixels) {
+        let mut all = self.comments.borrow_mut();
+        for id in ids {
+            all.entry(id.clone()).or_insert(top);
+        }
     }
 
     /// The first and last letter that are selected.
@@ -811,6 +851,8 @@ impl Page {
             it.selected.set(from.zip(to));
             *it.around.borrow_mut() = Some(self.around.clone());
             it.tops.borrow_mut().clear();
+            it.comments.borrow_mut().clear();
+            it.selected_at.set(None);
             it.height.set(view.size.height);
             (it.list.clone(), it.blocks.len() + 2)
         };
@@ -929,6 +971,18 @@ pub(super) fn finds(reader: &Entity<Reader>) -> impl IntoElement + use<> {
     let reader = reader.clone();
     let tell = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
         reader.read(cx).found(bounds.top());
+    };
+    canvas(tell, |_, _, _, _| ()).absolute().size_0()
+}
+
+/// The same for a picture with comments.
+pub(super) fn tells_comments(
+    reader: &Entity<Reader>,
+    ids: Vec<String>,
+) -> impl IntoElement + use<> {
+    let reader = reader.clone();
+    let tell = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+        reader.read(cx).comments_are_at(&ids, bounds.top());
     };
     canvas(tell, |_, _, _, _| ()).absolute().size_0()
 }

@@ -116,6 +116,19 @@ impl Store {
         doc.optional()?.map(|doc| from_json(&doc)).transpose()
     }
 
+    /// Every comment that someone is still writing on a page, with its place.
+    pub fn half_comments(&self, page: u64) -> Result<Vec<(String, Value)>, StoreError> {
+        let page = real_id(&self.db, page)?;
+        let sql = "SELECT place, doc FROM half_comment WHERE page = ?1 ORDER BY place";
+        let mut query = self.db.prepare_cached(sql)?;
+        let all = query.query_map([page as i64], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        all.map(|it| {
+            let (place, doc): (String, String) = it?;
+            Ok((place, from_json(&doc)?))
+        })
+        .collect()
+    }
+
     /// `None` when it was sent or thrown away.
     pub fn set_half_comment(
         &mut self,
@@ -133,11 +146,17 @@ impl Store {
                     .execute(sql, params![page as i64, place, to_json(doc)?])?
             }
             None => {
-                let sql = "DELETE FROM half_comment WHERE page = ?1 AND place = ?2";
-                self.db.execute(sql, params![page as i64, place])?
+                forget_half(&self.db, page, &place)?;
+                0
             }
         };
         Ok(())
+    }
+
+    /// The next comment or change that is made is the one that someone was writing there. Then it
+    /// isn't half-written any more, together with that.
+    pub fn sending(&mut self, place: &str) {
+        self.sends = Some(place.into());
     }
 
     /// Everything that signing out loses: each layer, half-written comment and pending edit. A
@@ -231,4 +250,12 @@ fn read_layer(row: &Row) -> Result<Layer, StoreError> {
         text: unpack(&row.get::<_, Vec<u8>>("text")?)?,
         changed,
     })
+}
+
+/// What someone was writing there was sent or thrown away.
+pub(crate) fn forget_half(db: &Connection, page: u64, place: &str) -> Result<(), StoreError> {
+    let place = real_place(db, place)?;
+    let sql = "DELETE FROM half_comment WHERE page = ?1 AND place = ?2";
+    db.execute(sql, params![page as i64, place])?;
+    Ok(())
 }

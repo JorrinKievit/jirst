@@ -45,7 +45,12 @@ impl Store {
     }
 }
 
-fn relate(to: &mut WikiSyncer, edit: &WikiEdit, name: &str, what: &str) -> Result<Next, Halt> {
+pub(super) fn relate(
+    to: &mut WikiSyncer,
+    edit: &WikiEdit,
+    name: &str,
+    what: &str,
+) -> Result<Next, Halt> {
     let path = format!("{V1}/relation/{name}/from/user/current/to/{what}");
     match edit.is_on() {
         true => to.change(edit, Method::PUT, &path, &json!({})),

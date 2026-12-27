@@ -220,6 +220,7 @@ Tests: `chosen_space_disappears`, `no_confluence`, `two_spaces_one_name`, `back_
 Follow the skill `swarm-final-check`.
 
 - Every sentence of every page in [the list of help pages](2026-12-27-44-confluence-help-pages.md) against the app, first. Every row of the feature map.
+- Selecting words of a page with only the keyboard, for a comment on them. C31 left it out.
 - **Keyboard shortcuts of Confluence** (F217): each key on the help page `keyboard-shortcuts-markdown-and-autocomplete` works, or the list says what is used here and why.
 - The lines `**With Cxx:**` in the four plans: each is built.
 - The five cases of each plan, in the Windows app and on the test site.

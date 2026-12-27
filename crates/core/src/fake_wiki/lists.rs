@@ -177,6 +177,10 @@ impl State {
             {
                 return None;
             }
+            ["v1", "content", "search"] if self.asks_comments(ask).is_some() => {
+                let all = self.asks_comments(ask)?;
+                self.old_list(ask, all, 25)
+            }
             ["v1", "content", "search"] => {
                 let found = self.find(ask);
                 let all = found.iter().map(|(id, it)| self.old_json(*id, it, ask));
@@ -281,6 +285,28 @@ impl State {
         });
         let all = all.map(|(id, it)| (it.created, it.last().at, *id));
         self.listed_by(ask, all, |id| self.page_json(id, ask))
+    }
+
+    /// The comments that a query finds, when it is about those: of a page, or one by its id.
+    fn asks_comments(&self, ask: &Ask) -> Option<Vec<Value>> {
+        let cql = ask.get("cql")?;
+        let page = cql.strip_prefix("type = comment and container = ");
+        let one = cql.strip_prefix("id = ").and_then(|it| it.parse().ok());
+        let one = one.filter(|it| self.comments.contains_key(it));
+        if page.is_none() && one.is_none() {
+            return None;
+        }
+        let page: Option<u64> = page.and_then(|it| it.parse().ok());
+        let all = self.comments.iter().filter(|(id, it)| {
+            (one == Some(**id) || page == Some(it.page)) && self.can_see(it.page, ask.who())
+        });
+        let with_users = ask.get("expand") == Some("metadata.likes.users");
+        let all = all.map(|(id, it)| {
+            let likes = super::around::old_likes(&it.likes, ask.who(), with_users);
+            json!({"id": id.to_string(), "type": "comment", "status": "current",
+                "metadata": {"likes": likes}, "_links": {}})
+        });
+        Some(all.collect())
     }
 
     /// What a query finds, which is what it saw a while ago.

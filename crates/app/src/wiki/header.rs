@@ -626,6 +626,10 @@ pub fn copy_link(
     _: &mut Window,
     cx: &mut Context<PageView>,
 ) -> Option<AnyElement> {
+    // The palette has it too.
+    if page.is_tight() {
+        return None;
+    }
     let url = page.url()?;
     let button = Button::new("copy-page-link")
         .ghost()

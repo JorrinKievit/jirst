@@ -153,8 +153,18 @@ impl WikiSyncer {
             self.check_sign_in()?;
             self.store.remove_comments(&gone)?;
         }
-        if self.store.comments(page)? != old {
+        let is_first = !self.store.knows_comments(page)?;
+        self.store.comments_are_read(page)?;
+        let now = self.store.comments(page)?;
+        if now != old || is_first {
             self.way.tell(WikiEvent::Changed(vec![page]));
+        }
+        if !found.is_empty() {
+            let likes = self.ask(|client| comments::likes(client, page))?;
+            self.store.put_comment_likes(&likes)?;
+            if self.store.comments(page)? != now {
+                self.way.tell(WikiEvent::Changed(vec![page]));
+            }
         }
         Ok(())
     }

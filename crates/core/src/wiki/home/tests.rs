@@ -90,6 +90,7 @@ fn comment(id: u64, page: u64, by: &str, hours: i64) -> Comment {
         version: Version { number: 1, at },
         doc: json!({"type": "doc", "version": 1, "content": []}),
         likes: None,
+        liked: None,
         about: None,
     }
 }

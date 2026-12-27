@@ -383,6 +383,7 @@ fn marks_come_in_quietly(cx: &mut TestAppContext) {
             version: version(1),
             doc: json!({"type": "doc", "version": 1, "content": []}),
             likes: None,
+            liked: None,
             about,
         };
         store

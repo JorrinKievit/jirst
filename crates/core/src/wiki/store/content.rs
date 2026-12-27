@@ -365,6 +365,16 @@ impl Store {
         Ok(())
     }
 
+    /// When this person looked at it last. `None` when they never did.
+    pub fn visited_at(&self, id: u64) -> Result<Option<DateTime<Utc>>, StoreError> {
+        let id = real_id(&self.db, id)?;
+        let mut query = self
+            .db
+            .prepare_cached("SELECT at FROM visit WHERE content = ?1")?;
+        let at = query.query_row([id as i64], |row| row.get::<_, i64>(0));
+        at.optional()?.map(from_time).transpose()
+    }
+
     /// What this person opened, the last one first.
     pub fn visits(&self) -> Result<Vec<(u64, DateTime<Utc>)>, StoreError> {
         let sql = "SELECT content, at FROM visit ORDER BY at DESC, content";

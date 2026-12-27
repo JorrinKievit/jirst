@@ -39,14 +39,15 @@ pub(super) const FEATURE: Feature = Feature {
 /// The steps that go beside the others of their page.
 macro_rules! beside {
     () => {
-        "('comment', 'edit comment', 'resolve', 'delete comment', 'comment file', 'page file',
-        'change file', 'delete file', 'file label')"
+        "('comment', 'edit comment', 'resolve', 'like comment', 'delete comment', 'comment file',
+        'page file', 'change file', 'delete file', 'file label')"
     };
 }
-const BESIDE: [&str; 9] = [
+const BESIDE: [&str; 10] = [
     "comment",
     "edit comment",
     "resolve",
+    "like comment",
     "delete comment",
     "comment file",
     "page file",

@@ -357,6 +357,8 @@ pub struct Comment {
     pub doc: Value,
     /// `None` when Jirst doesn't know yet. Storing that keeps what the copy has.
     pub likes: Option<u64>,
+    /// Whether this person likes it. The same goes for that.
+    pub liked: Option<bool>,
     /// For an inline comment. Its replies don't have it.
     pub about: Option<About>,
 }

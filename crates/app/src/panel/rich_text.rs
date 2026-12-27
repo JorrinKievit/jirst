@@ -8,6 +8,7 @@ mod code;
 mod copying;
 mod headings;
 mod layouts;
+mod letters;
 mod macros;
 mod reader;
 mod wide;
@@ -49,7 +50,7 @@ use serde_json::Value;
 use url::Url;
 
 #[allow(unused_imports, reason = "for the editor")]
-pub use self::words::{AROUND, Look, marks, raised_or_lowered, special};
+pub use self::words::{AROUND, Commented, Look, marks, raised_or_lowered, special};
 pub(crate) use self::{
     layouts::{BETWEEN, COLUMNS_FROM, Widths, shares},
     reader::EdgeFn,
@@ -163,9 +164,9 @@ pub struct Around {
     pub macros: Option<Rc<dyn Macros>>,
     /// Copies the link to a heading. Only on a page.
     pub on_heading: Option<Rc<HeadingFn>>,
-    /// Whether to show that words have the comment with this id: not when it is solved. Called for
+    /// How to show that words have the comment with this id: not when it is solved. Called for
     /// every frame.
-    pub comments: Box<dyn Fn(&str) -> bool>,
+    pub comments: Box<dyn Fn(&str) -> Commented>,
     /// The day it is, for tasks that are late. Without it none is.
     pub today: Box<dyn Fn() -> Option<NaiveDate>>,
 }
@@ -184,7 +185,7 @@ impl Default for Around {
             has_page: cell::Cell::new(false),
             macros: None,
             on_heading: None,
-            comments: Box::new(|_| false),
+            comments: Box::new(|_| Commented::Not),
             today: Box::new(|| None),
         }
     }
@@ -865,6 +866,17 @@ fn said(inlines: &[Inline], around: &Around, cx: &App) -> Words {
 /// A line with a title in the place of an address, and what a macro says in its place. `None` when
 /// there are none. Words that someone gave a link stay.
 fn with_titles(inlines: &[Inline], around: &Around, cx: &App) -> Option<Vec<Inline>> {
+    let instead = instead(inlines, around, cx);
+    if instead.iter().all(Option::is_none) {
+        return None;
+    }
+    let all = inlines.iter().zip(instead);
+    let all = all.flat_map(|(inline, instead)| instead.unwrap_or_else(|| vec![inline.clone()]));
+    Some(all.collect())
+}
+
+/// What shows in the place of each part of a line, if that is something else.
+fn instead(inlines: &[Inline], around: &Around, cx: &App) -> Vec<Option<Vec<Inline>>> {
     let title = |inline: &Inline| {
         let url = match inline {
             Inline::Link { url } => url,
@@ -899,13 +911,7 @@ fn with_titles(inlines: &[Inline], around: &Around, cx: &App) -> Option<Vec<Inli
         }
         _ => title(inline),
     };
-    let instead: Vec<_> = inlines.iter().map(instead).collect();
-    if instead.iter().all(Option::is_none) {
-        return None;
-    }
-    let all = inlines.iter().zip(instead);
-    let all = all.flat_map(|(inline, instead)| instead.unwrap_or_else(|| vec![inline.clone()]));
-    Some(all.collect())
+    inlines.iter().map(instead).collect()
 }
 
 impl<'a> Draw<'a> {
@@ -1691,16 +1697,20 @@ impl<'a> Draw<'a> {
         let ids = media
             .comments
             .iter()
-            .filter(|id| (self.around.comments)(id));
+            .filter(|id| (self.around.comments)(id) != Commented::Not);
         let ids: Vec<_> = ids.cloned().collect();
         let goal = self.goal().filter(|_| !media.comments.is_empty());
         let is_goal = matches!(goal, Some(Goal::Comment(id)) if media.comments.contains(&id));
         let page = self.page.as_ref().filter(|_| is_goal);
         let finds = page.map(|page| reader::finds(&page.reader));
+        let page = self.page.as_ref().filter(|_| !ids.is_empty());
+        let tells = page.map(|page| reader::tells_comments(&page.reader, ids.clone()));
         let index = self.next();
+        let how = ids.iter().map(|id| (self.around.comments)(id)).max();
         let comments = (!ids.is_empty()).then(|| {
             let open = self.around.open.clone();
-            let button = Button::new(("comments", index))
+            let is_open = how == Some(Commented::Open);
+            let button = crate::ui::chosen(Button::new(("comments", index)), is_open, self.cx)
                 .xsmall()
                 .icon(Icon::new(IconName::MessageSquare))
                 .tooltip("Show comment")
@@ -1734,6 +1744,7 @@ impl<'a> Draw<'a> {
                     .child(line.border_color(colour).rounded(radius))
             })
             .children(finds)
+            .children(tells)
             .child(picture)
             .children(comments)
             .into_any_element()

@@ -2,7 +2,7 @@
 //!
 //! The parts of it are in files of their own. This one has the layout, and knows what is open.
 
-mod activity;
+pub(crate) mod activity;
 mod add;
 pub(crate) mod attachments;
 mod children;

@@ -494,6 +494,12 @@ impl Store {
         set_state(&change, edit.id, state)?;
         Ok(change.commit()?)
     }
+
+    /// What became of one edit, for tests of the app.
+    #[doc(hidden)]
+    pub fn stand_in_state(&mut self, edit: i64, state: &WikiState) -> Result<(), StoreError> {
+        set_state(&self.db, edit, state)
+    }
 }
 
 fn browser_changes(db: &Connection, edit: &WikiEdit) -> Result<Option<BrowserChanges>, StoreError> {

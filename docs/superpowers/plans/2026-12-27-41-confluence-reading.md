@@ -87,7 +87,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - The side panel shows pages, work items and databases, one at a time, keeps its width, and can become the main screen.
 - States: gone or not allowed, in the trash, archived (with the bar of Confluence), draft, offline with the time of the copy, a restricted parent.
 - Folder, whiteboard, slides and smart link each have a page: title, who, when, what is below it, and the button to open them. A smart link shows its address.
-- **With C31:** comments. **With C54 and C55:** the card on a name, smart links and embeds. Whoever lands last joins them.
+- Comments are in plan 42, task 6 (C31). **With C54 and C55:** the card on a name, smart links and embeds. Whoever lands last joins them.
 
 **Decided**
 - "Behind" is a queue: what someone opened first comes first when the side panel closes. A page that a work item takes the place of comes back too. "Next (2)" says how many wait: in the side panel, in the panel of a work item, and on the page itself when nothing is at the side. "Open as main screen" shows the next one.
@@ -112,9 +112,9 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | Live docs | Built for reading. The byline says "Live doc" |
 | Links to a heading, comment or anchor, and copying the link of a heading | Built. Names of anchors are case sensitive |
 | The side panel: one at a time, width remembered, closes with Escape, as main screen | Built for content and work items. Projects, teams and goals open in the browser |
-| Commenting and editing in the side panel | Editing is built. Comments come with C31, which joins the same `PageView` |
+| Commenting and editing in the side panel | Built, with C31 for comments |
 | Read time, views, classification | Built in task 10 |
-| Likes | C31. Other reactions are for the browser (F290) |
+| Likes | Built in C31. Other reactions are for the browser (F290) |
 | Star, watch, copy, move, history, presenting | C34, C35, C33 and C47 |
 | Who else is reading, names at the pointer | Left out, no API |
 
@@ -466,7 +466,7 @@ Left out, because the text of the page has another way to show it: first line an
 | Preview of a picture | Built: the viewer |
 | Files in a line or as a tile, preview and download | Built. A document opens in its own program. The viewer downloads pictures, the list of files (C32) the rest |
 | "Failed to load" for a deleted file | Built: "This file is gone", with its name |
-| Comment on a picture | C31. Its mark shows |
+| Comment on a picture | Existing ones open (C31). A new one is for the browser, because the API asks for selected words |
 | Adding, resizing, changing between line and tile, copying, removing, deleting | C38 and C32 |
 
 | Test | Asserts |
@@ -572,7 +572,7 @@ Tests: `chart_without_its_table`, `charts_of_a_table`, `old_charts`, `numbers_in
 | `get-to-know-the-new-and-simplified-content-layout`: Details with owner, views, length and read time, contributors, who made it and when, status, classification, labels, files and links | Built. Changing them comes with C34 |
 | Read time and views in the byline, the year in a date of an earlier year | Built. Every date of more than a week ago has its year |
 | Who changed it last, at the date | In the byline itself |
-| The bar at the bottom right with comments, details and reactions | "Details" is in the row above the page. Comments come with C31. Other reactions are for the browser (F290) |
+| The bar at the bottom right with comments, details and reactions | "Details" is in the row above the page. So are comments (C31). Other reactions are for the browser (F290) |
 | Breadcrumbs that hide while you type | Left out: they have a row of their own here |
 | Loom, Atlassian Intelligence, buttons of apps | Left out, no API |
 | Fixed or inline toolbar, selecting blocks, "More actions" | C49, C34 and C35 |

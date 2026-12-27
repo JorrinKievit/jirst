@@ -15,8 +15,8 @@ use crate::{
         edits::{
             WikiEdit, WikiState,
             comments::{
-                COMMENT, COMMENT_FILE, DELETE_COMMENT, EDIT_COMMENT, RESOLVE, came_in, marks_of,
-                new_comment,
+                COMMENT, COMMENT_FILE, DELETE_COMMENT, EDIT_COMMENT, LIKE_COMMENT, RESOLVE,
+                came_in, marks_of, new_comment,
             },
         },
         store::{
@@ -109,6 +109,7 @@ impl Store {
                     version,
                     doc: new.doc,
                     likes: Some(0),
+                    liked: Some(false),
                     about,
                 },
                 edits: Vec::new(),
@@ -193,6 +194,7 @@ fn lay(
             match (&*edit.step, &mut it.comment.about) {
                 (EDIT_COMMENT, _) => it.comment.doc = edit.data["doc"].clone(),
                 (RESOLVE, Some(about)) => about.resolved = edit.data["to"] == true,
+                (LIKE_COMMENT, _) => like(&mut it.comment, edit.is_on()),
                 (DELETE_COMMENT, _) => drop(deleted.insert(id)),
                 _ => {}
             }
@@ -227,6 +229,16 @@ fn lay(
         }
     }
     Ok(())
+}
+
+/// Only a like that changes something counts, and one of whom that isn't known may be counted already.
+pub(in crate::wiki) fn like(on: &mut Comment, to: bool) {
+    let was = on.liked.replace(to);
+    on.likes = on.likes.map(|all| match (was, to) {
+        (Some(false), true) => all + 1,
+        (Some(true), false) => all.saturating_sub(1),
+        _ => all,
+    });
 }
 
 /// With which comment the thread of each one starts. One whose parent isn't here starts its own.

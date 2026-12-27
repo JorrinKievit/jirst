@@ -7,6 +7,8 @@
 mod ask;
 pub mod blog;
 pub mod commands;
+mod comment_field;
+mod comments;
 pub mod copy;
 mod details;
 pub mod edit;
@@ -14,9 +16,11 @@ mod edit_bar;
 mod entries;
 mod file_forms;
 pub mod finder;
+mod halves;
 mod header;
 pub mod home;
 pub mod hover;
+mod inline;
 pub mod keys;
 pub mod labels;
 pub mod links;
@@ -39,6 +43,8 @@ pub mod spaces;
 pub mod tree;
 pub mod tree_view;
 
+#[cfg(test)]
+mod comments_tests;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
@@ -102,6 +108,8 @@ pub(crate) struct Wiki {
     pub going: Option<Task<()>>,
     /// What the macros of all pages share.
     pub macros: macros::Common,
+    /// What someone is still writing in comments.
+    pub halves: Entity<halves::Halves>,
     /// What Confluence said about pages.
     pub details: details::Common,
 }
@@ -113,8 +121,10 @@ impl Wiki {
         let copy = WikiCopy::new(session, jira.reader());
         let finder = Finder::new(session, copy.clone(), jira.clone(), sync);
         media::tidy_files(&copy, session, &[], cx);
+        let halves = cx.new(|_| halves::Halves::new(copy.clone()));
         Wiki {
             copy,
+            halves,
             tree: None,
             finder: cx.new(|_| finder),
             side: side_panel::SidePanel::default(),

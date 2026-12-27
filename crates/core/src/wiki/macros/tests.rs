@@ -205,6 +205,7 @@ fn recorded() -> (Copy, Recorded) {
         version: version("2026-12-27T03:53:42Z"),
         doc: doc(&["A comment"]),
         likes: None,
+        liked: None,
         about: None,
     };
     store.put_comments(&[comment]).unwrap();

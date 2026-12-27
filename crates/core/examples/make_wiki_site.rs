@@ -329,6 +329,7 @@ fn comment(at: u64, page: &Content, dice: &mut Dice) -> Comment {
         doc: json!({"type": "doc", "version": 1, "content": [{"type": "paragraph",
             "content": [{"type": "text", "text": words}]}]}),
         likes: Some(at % 4),
+        liked: None,
         about: is_inline.then(|| About {
             mark: format!("made-up-{at}"),
             words: dice.word(),

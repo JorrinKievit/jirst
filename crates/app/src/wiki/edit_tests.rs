@@ -525,6 +525,7 @@ fn comment_loses_its_place(cx: &mut TestAppContext) {
             version: version(1),
             doc: json!({"type": "doc", "version": 1, "content": []}),
             likes: None,
+            liked: None,
             about: Some(jirst_core::wiki::About {
                 mark: "m1".into(),
                 words: "Remarkable".into(),

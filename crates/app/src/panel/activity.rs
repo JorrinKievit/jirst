@@ -197,7 +197,7 @@ pub(super) fn rows(
 }
 
 /// When something happened, with the exact time in a tooltip.
-pub(super) fn time(at: DateTime<Utc>, now: DateTime<Utc>) -> impl IntoElement {
+pub(crate) fn time(at: DateTime<Utc>, now: DateTime<Utc>) -> impl IntoElement {
     let whole = time_text(at);
     div()
         .id("time")

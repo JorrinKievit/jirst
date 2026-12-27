@@ -91,6 +91,11 @@ impl Rows {
         }
     }
 
+    /// The row that Tab goes to.
+    pub fn at(&self) -> usize {
+        self.at
+    }
+
     pub fn focus(&self, at: usize) -> Option<&FocusHandle> {
         self.all.get(at).map(|it| &it.1)
     }

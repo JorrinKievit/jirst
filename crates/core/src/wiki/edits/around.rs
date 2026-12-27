@@ -85,7 +85,7 @@ impl WikiEdit {
         &self.data["to"]
     }
 
-    pub(super) fn is_on(&self) -> bool {
+    pub fn is_on(&self) -> bool {
         *self.to() == true
     }
 

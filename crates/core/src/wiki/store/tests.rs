@@ -111,6 +111,7 @@ fn comment(id: u64, page: u64, words: &str) -> Comment {
         version: version(1, 1),
         doc: doc(words),
         likes: Some(2),
+        liked: None,
         about: Some(About {
             mark: "m1".into(),
             words: "quartz".into(),
@@ -1073,6 +1074,7 @@ fn new_content_is_everywhere() {
     // Only of what Confluence has. The layers go together, because their places would clash.
     let others = [
         "comment",
+        "comments_read",
         // A database is made in the browser.
         "database_copy",
         "made_entry",

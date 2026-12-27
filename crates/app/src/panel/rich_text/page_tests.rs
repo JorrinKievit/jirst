@@ -93,7 +93,10 @@ fn around(pressed: &Pressed) -> Around {
         on_heading: Some(Rc::new(move |name, _, _| {
             copied.borrow_mut().push(name.into());
         })),
-        comments: Box::new(|id| id != "solved"),
+        comments: Box::new(|id| match id {
+            "solved" => Commented::Not,
+            _ => Commented::Shown,
+        }),
         today: Box::new(|| NaiveDate::from_ymd_opt(2026, 12, 27)),
         ..Around::default()
     }
@@ -1035,4 +1038,50 @@ fn late_tasks_and_spoken(cx: &mut TestAppContext) {
         assert!(!late(27, false));
         assert!(!late(26, true));
     });
+}
+
+/// A comment on words says which letters they are, so those are counted as Confluence does.
+#[gpui_kit::test]
+fn selected_letters(cx: &mut TestAppContext) {
+    let raised = json!({"type": "text", "text": "12", "marks": [
+        {"type": "subsup", "attrs": {"type": "sup"}}]});
+    let named = json!({"type": "mention", "attrs": {"id": "1", "text": "@Kim"}});
+    let url = "https://example.atlassian.net/browse/AB-1";
+    let titled = json!({"type": "text", "text": url,
+        "marks": [{"type": "link", "attrs": {"href": url}}]});
+    let content = json!([
+        line("First"),
+        {"type": "paragraph", "content": [text("a\tb"), raised, text(" with "), named,
+            text(" after")]},
+        {"type": "expand", "attrs": {"title": "More"}, "content": [line("Closed")]},
+        {"type": "codeBlock", "content": [text("let a;\nlet b;")]},
+        {"type": "paragraph", "content": [titled]},
+        line("Last"),
+    ]);
+    let doc = json!({"type": "doc", "version": 1, "content": content});
+    let all = jirst_core::wiki::comments::letters(&doc);
+    let pressed = Pressed::default();
+    let mut around = around(&pressed);
+    around.title = Box::new(|_| {
+        Some(Title {
+            text: "A work item".into(),
+            status: None,
+        })
+    });
+    let mut page = Page::with(cx, 900., content, around, pressed);
+    let mut chosen = |from: &str, to: &str| {
+        let (from, to) = (page.line(from), page.line(to));
+        let y = point(px(0.), px(6.));
+        page.select(from.origin + y, to.top_right() + y + point(px(-1.), px(0.)));
+        let reader = page.reader.clone();
+        let it = page
+            .window(|_, cx| reader.read(cx).selected_letters(cx))
+            .unwrap();
+        assert_eq!(it.all, all);
+        it.all[it.range.unwrap()].iter().collect::<String>()
+    };
+    assert_eq!(chosen("First", "First"), "First");
+    assert_eq!(chosen("Last", "Last"), "Last");
+    let whole: String = all.iter().collect();
+    assert_eq!(chosen("First", "Last"), whole);
 }

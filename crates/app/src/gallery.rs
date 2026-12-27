@@ -53,7 +53,7 @@ use crate::{
     jql_editor::{JqlEditor, sample},
     message::Notification,
     new_files,
-    panel::rich_text::{Around, Open, Picture, Reader, RichText},
+    panel::rich_text::{Around, Commented, Open, Picture, Reader, RichText},
     sample::{PEOPLE, SampleBoard},
     sample_charts::SampleCharts,
     sample_fields::SampleFields,
@@ -1132,7 +1132,7 @@ fn around(opened: Entity<SharedString>) -> Around {
                 cx.notify();
             });
         })),
-        comments: Box::new(|_| true),
+        comments: Box::new(|_| Commented::Shown),
         today: Box::new(|| Some(Utc::now().date_naive())),
         ..Around::default()
     }

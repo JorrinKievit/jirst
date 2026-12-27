@@ -3,6 +3,7 @@
 
 use gpui_kit::App;
 use jirst_core::adf::{Block, Cell, Inline};
+use serde_json::Value;
 
 use super::{
     Around, places,
@@ -15,50 +16,77 @@ use super::{
 /// and not those that Jirst puts there.
 pub(super) fn lines_in(blocks: &[Block]) -> usize {
     let mut lines = 0;
-    count(blocks, &mut lines, &mut |_, _| ());
+    each_line(blocks, &mut lines, &mut |_, _| ());
     lines
 }
 
 /// The expands in this block: the line that stands for each, and its title.
 pub(super) fn expands_in(block: &Block) -> Vec<(usize, &str)> {
     let mut all = Vec::new();
-    let mut expand = |line, title| all.push((line, title));
-    count(std::slice::from_ref(block), &mut 0, &mut expand);
+    let mut expand = |line, passed| {
+        if let Passed::Expand(title) = passed {
+            all.push((line, title));
+        }
+    };
+    each_line(std::slice::from_ref(block), &mut 0, &mut expand);
     all
 }
 
-fn count<'a>(blocks: &'a [Block], lines: &mut usize, expand: &mut dyn FnMut(usize, &'a str)) {
+/// What [`each_line`] comes by.
+pub(super) enum Passed<'a> {
+    /// A line of the text.
+    Text(&'a [Inline]),
+    /// The title of an expand.
+    Expand(&'a str),
+    /// Something that isn't shown and has no line.
+    Unknown(&'a Value),
+}
+
+/// Counts the lines of these blocks, and gives those with their number.
+pub(super) fn each_line<'a>(
+    blocks: &'a [Block],
+    lines: &mut usize,
+    act: &mut dyn FnMut(usize, Passed<'a>),
+) {
+    let text = |lines: &mut usize, text, act: &mut dyn FnMut(usize, Passed<'a>)| {
+        act(*lines, Passed::Text(text));
+        *lines += 1;
+    };
     for block in blocks {
         match block {
-            Block::Paragraph { .. } | Block::Heading { .. } | Block::Code { .. } => *lines += 1,
+            Block::Paragraph { text: it, .. } | Block::Heading { text: it, .. } => {
+                text(lines, it, act);
+            }
+            Block::Code { .. } => *lines += 1,
             Block::Card { url, .. } => *lines += usize::from(url.is_some()),
-            Block::List { items, .. } => items.iter().for_each(|it| count(it, lines, expand)),
-            Block::Tasks(all) => *lines += all.len(),
-            Block::Decisions(all) => *lines += all.len(),
-            Block::Quote(blocks) | Block::Panel { blocks, .. } => count(blocks, lines, expand),
+            Block::List { items, .. } => items.iter().for_each(|it| each_line(it, lines, act)),
+            Block::Tasks(all) => all.iter().for_each(|it| text(lines, &it.text, act)),
+            Block::Decisions(all) => all.iter().for_each(|it| text(lines, it, act)),
+            Block::Quote(blocks) | Block::Panel { blocks, .. } => each_line(blocks, lines, act),
             // Its title is one, although it can't be selected.
             Block::Expand { blocks, title, .. } => {
-                expand(*lines, title);
+                act(*lines, Passed::Expand(title));
                 *lines += 1;
-                count(blocks, lines, expand);
+                each_line(blocks, lines, act);
             }
             Block::Table { rows, .. } => {
                 let cells = rows.iter().flatten();
-                cells.for_each(|cell| count(&cell.blocks, lines, expand));
+                cells.for_each(|cell| each_line(&cell.blocks, lines, act));
             }
             Block::Layout { columns, .. } => {
                 columns
                     .iter()
-                    .for_each(|it| count(&it.blocks, lines, expand));
+                    .for_each(|it| each_line(&it.blocks, lines, act));
             }
             Block::Macro(it) | Block::Chart(it) => {
                 *lines += usize::from(it.plain.is_some());
-                it.bodies.iter().for_each(|it| count(it, lines, expand));
+                it.bodies.iter().for_each(|it| each_line(it, lines, act));
             }
             Block::Synced { blocks, .. } => {
-                count(blocks.as_deref().unwrap_or(&[]), lines, expand);
+                each_line(blocks.as_deref().unwrap_or(&[]), lines, act);
             }
-            Block::Media(_) | Block::Rule | Block::Unknown { .. } => {}
+            Block::Unknown { raw, .. } => act(*lines, Passed::Unknown(raw)),
+            Block::Media(_) | Block::Rule => {}
         }
     }
 }

@@ -30,7 +30,7 @@ use jirst_core::{
     store::StoreError,
     wiki::{
         Asked, Content, FileOf, Kind, LayerKind, Space, Store, Text, Version, WikiEvent,
-        calls::content::link_address,
+        calls::{comments::who_likes, content::link_address},
         edits::{Remark, WikiEdit, WikiState},
         links::{link_to, make_whole},
         reading_time,
@@ -40,10 +40,13 @@ use serde_json::Value;
 use url::Url;
 
 use super::{
+    comments::{self, Talks},
     copy::WikiCopy,
     details::{self, Details},
     edit::{self, EditPage, Shows},
-    edit_bar, header,
+    edit_bar,
+    halves::Halves,
+    header, inline,
     links::{Link, look_of, with_shell},
     macros::PageMacros,
     media::PageMedia,
@@ -83,6 +86,7 @@ const ACTIONS: &[Slot] = &[
     header::trouble,
     edit_bar::waiting,
     outline::button,
+    inline::button,
     details::button,
     header::copy_link,
     header::in_browser,
@@ -94,10 +98,17 @@ const BELOW: &[Slot] = &[
     header::opens,
     header::children,
     header::labels,
+    comments::like,
     related::list,
+    comments::below,
 ];
 /// Right of the text, when there is room for both.
-const SIDE: &[Slot] = &[details_column, outline::column];
+const SIDE: &[Slot] = &[
+    details_column,
+    inline::column,
+    inline::card,
+    outline::column,
+];
 
 /// With this much, the text keeps its whole width next to what is at the side.
 const ROOM_FOR_SIDE: Pixels = px(1010.);
@@ -150,8 +161,6 @@ pub struct About {
     pub changed_by: Option<SharedString>,
     pub owner: Option<SharedString>,
     pub made_by: Option<SharedString>,
-    /// The marks of the inline comments, by their ids. `None` for a footer comment.
-    comments: HashMap<u64, Option<String>>,
     /// The names of the files, by what the text calls them.
     files: HashMap<String, SharedString>,
 }
@@ -206,8 +215,6 @@ impl About {
             let name = id.as_deref().map(|id| store.person(id)).transpose()?;
             Ok(name.flatten().map(SharedString::from))
         };
-        let comments = store.comments(id)?.into_iter();
-        let comments = comments.map(|it| (it.id, it.about.map(|it| it.mark)));
         let files = store.files(id)?.into_iter();
         let files = files.map(|it| (it.media, it.name.into()));
         Ok(Some(About {
@@ -220,7 +227,6 @@ impl About {
             changed_by: name(&content.changed_by)?,
             owner: name(&content.owner)?,
             made_by: name(&content.made_by)?,
-            comments: comments.collect(),
             files: files.collect(),
             content,
         }))
@@ -306,6 +312,10 @@ pub struct PageView {
     pub details: Option<Details>,
     pub details_button: FocusHandle,
     pub(super) common_details: details::Common,
+    pub(super) talks: Talks,
+    pub(super) halves: Entity<Halves>,
+    /// What the text on the screen has besides its own marks of comments.
+    pub(super) shown_marks: Vec<(String, std::ops::Range<usize>)>,
     pub related: related::Shown,
     /// The keyboard goes through what is below a folder with these.
     pub rows: Vec<(u64, FocusHandle)>,
@@ -322,7 +332,7 @@ pub struct PageView {
     _asking: Option<Task<()>>,
     _visit: Option<Task<()>>,
     _waiting: Option<Task<()>>,
-    _following: [Subscription; 2],
+    _following: [Subscription; 3],
 }
 
 impl PageView {
@@ -352,7 +362,13 @@ impl PageView {
         if let Some(questions) = &ask {
             common_details.asks(questions);
         }
+        let halves = shell.wiki.halves.clone();
         let me = shell.session().account.account_id.clone();
+        let my_name = shell.session().account.display_name.clone().into();
+        let likers = ask.clone().map(|questions| {
+            let ask = move |id| questions.ask(|it| who_likes(it, id));
+            Arc::new(ask) as comments::AskLikers
+        });
         let questions = ask.map(|questions| {
             let ask = move |id| questions.ask(|it| link_address(it, id)).ok();
             Arc::new(ask) as AskAddress
@@ -362,6 +378,7 @@ impl PageView {
             let (titles, files) = (Rc::default(), Rc::default());
             let macros = PageMacros::new(id, shell, &weak, cx);
             let macros = Rc::new(macros);
+            let talks = Talks::new(my_name, likers, cx);
             let mut around = around(
                 &weak,
                 place,
@@ -374,6 +391,9 @@ impl PageView {
                 cx,
             );
             around.macros = Some(macros.clone());
+            let marks = talks.marks.clone();
+            around.comments =
+                Box::new(move |id| marks.borrow().get(id).copied().unwrap_or_default());
             let this = cx.weak_entity();
             reader.read(cx).list().set_scroll_handler(move |_, _, cx| {
                 // The list is still busy with it.
@@ -387,6 +407,7 @@ impl PageView {
                 cx.notify();
             });
             let loading = cx.observe(&media, |_, _, cx| cx.notify());
+            let writing = cx.observe(&halves, |_, _, cx| cx.notify());
             cx.on_release(move |page: &mut PageView, cx| {
                 page.macros.close();
                 let place = page.place(cx);
@@ -432,6 +453,9 @@ impl PageView {
                 details: None,
                 details_button: cx.focus_handle(),
                 common_details,
+                talks,
+                halves,
+                shown_marks: Vec::new(),
                 related: related::Shown::default(),
                 rows: Vec::new(),
                 row: 0,
@@ -442,7 +466,7 @@ impl PageView {
                 _asking: None,
                 _visit: None,
                 _waiting: None,
-                _following: [following, loading],
+                _following: [following, loading, writing],
             };
             page.show(cx);
             if let (Where::Main, Some(place)) = (place, was) {
@@ -458,6 +482,7 @@ impl PageView {
         // It heard nothing while it wasn't on the screen.
         self.media.update(cx, |media, _| media.forget_lists(None));
         self.views = self.common_details.views(self.id);
+        self.talks_since();
         self.read(cx);
         self.refresh_details(cx);
         self._visit = Some(cx.spawn(async move |this, cx| {
@@ -576,7 +601,7 @@ impl PageView {
     }
 
     /// Whether they are beside the text and not over it.
-    fn has_room_for_details(&self) -> bool {
+    pub(super) fn has_room_for_details(&self) -> bool {
         self.place == Where::Main && self.width.get() >= details::ROOM
     }
 
@@ -616,7 +641,7 @@ impl PageView {
     }
 
     fn read_some(&mut self, with_text: bool, cx: &mut Context<Self>) {
-        let (id, site) = (self.id, self.site.clone());
+        let (id, site, asks) = (self.id, self.site.clone(), self.asks_talks(cx));
         let read = self.copy.read(|store| {
             let about = About::read(store, &site, id)?;
             let text = match &about {
@@ -634,7 +659,13 @@ impl PageView {
                 None => edits.pop(),
             };
             let own = (store.draft_of(id)?, publish, store.remarks(id)?);
-            Ok((about, text, own))
+            let talks = match &about {
+                Some(it) if has_text(it.content.kind) => {
+                    Some(comments::Known::read(store, id, &asks)?)
+                }
+                _ => None,
+            };
+            Ok((about, text, own, talks))
         });
         cx.notify();
         let Ok(read) = read else {
@@ -647,7 +678,7 @@ impl PageView {
             // It waits for someone to agree with a new copy.
             None if self.copy.is_shut() => self.trouble = Some(Trouble::Unread),
             None => {}
-            Some((about, text, own)) => {
+            Some((about, text, own, talks)) => {
                 (self.draft, self.publish, self.remarks) = own;
                 if self.trouble == Some(Trouble::Unread) {
                     self.trouble = None;
@@ -660,6 +691,9 @@ impl PageView {
                         self.take_rows(&about.below, cx);
                         self.about = Some(about);
                         self.take_text(text, cx);
+                        if let Some(talks) = talks {
+                            self.take_talks(talks, cx);
+                        }
                     }
                     None => self.clear(cx),
                 }
@@ -697,6 +731,7 @@ impl PageView {
         // The keyboard can be on one of them.
         self.set_related(Vec::new(), cx);
         self.newer = None;
+        self.clear_talks(cx);
         self.files.borrow_mut().clear();
         self.macros.set_text(None, cx);
         self.media.update(cx, |media, cx| media.clear(cx));
@@ -737,7 +772,9 @@ impl PageView {
 
     fn show_text(&mut self, text: Text, cx: &mut Context<Self>) {
         self.macros.set_text(Some(&text.doc), cx);
-        let blocks = self.blocks_of(&text.doc).into();
+        self.newer = None;
+        let marked = self.with_marks(&text.doc, cx);
+        let blocks = self.blocks_of(&marked).into();
         self.reader.update(cx, |reader, cx| reader.show(blocks, cx));
         self.media.update(cx, |media, cx| {
             media.forget_lists(None);
@@ -745,7 +782,6 @@ impl PageView {
         });
         self.words = reading_time::words(&text.doc);
         self.text = Some(text);
-        self.newer = None;
         self.follow_heading(cx);
     }
 
@@ -973,18 +1009,10 @@ impl PageView {
                 }
             }
             Goal::Comment(id) => {
-                let comments = self.about.as_ref().map(|it| &it.comments);
-                let Some(mark) = comments.and_then(|it| it.get(&id)).cloned() else {
+                if !self.go_to_comment(id, cx) {
                     return self.wait_for_goal(cx);
-                };
-                self.goal = None;
-                let is_there = mark.is_some_and(|mark| {
-                    reader.update(cx, |reader, cx| reader.scroll_to_comment(&mark, cx))
-                });
-                if !is_there {
-                    // Those about the whole page are below it.
-                    reader.read(cx).list().scroll_to_end();
                 }
+                self.goal = None;
             }
             Goal::File(id) => {
                 let page = self.id;
@@ -1150,7 +1178,11 @@ fn around(
         if let Open::Media(pressed) = open {
             return open_file(&page, pressed, window, cx);
         }
-        // What Jirst can't show. Its comments aren't marked, so nobody presses those.
+        if let Open::Comments(marks) = open {
+            let _ = page.update(cx, |page, cx| page.open_marks(marks, cx));
+            return;
+        }
+        // What Jirst can't show.
         let address = match open {
             Open::Browser(Some(url)) => Some(url.to_string()),
             _ => page
@@ -1264,8 +1296,15 @@ impl Render for PageView {
             let row = self.rows.get(self.row).map(|it| it.1.clone());
             row.unwrap_or_else(|| self.focus(cx)).focus(window, cx);
         }
-        if self.has_lost_details(window, cx) {
-            self.focus(cx).focus(window, cx);
+        self.make_fields(window, cx);
+        self.make_room_for_comments(window, cx);
+        let lost = std::mem::take(&mut self.talks.lost);
+        let has_lost = lost.iter().any(|it| it.is_focused(window));
+        if self.has_lost_details(window, cx) || has_lost || self.has_lost_comments(window, cx) {
+            let panel = self.talks.panel.as_ref();
+            let panel = panel.filter(|_| self.can_have_comments());
+            let focus = panel.map(|it| it.focus.clone());
+            focus.unwrap_or_else(|| self.focus(cx)).focus(window, cx);
         }
         if let Some(details) = &mut self.details {
             let lost = std::mem::take(&mut details.lost);
@@ -1325,7 +1364,10 @@ impl Render for PageView {
             false => Vec::new(),
         };
         let over = (!self.has_room_for_details())
-            .then(|| details::panel(self, true, window, cx))
+            .then(|| {
+                let details = details::panel(self, true, window, cx);
+                details.or_else(|| inline::panel(self, true, window, cx))
+            })
             .flatten();
         let part = |slots: &'static [Slot]| {
             let page = cx.entity();
@@ -1401,6 +1443,12 @@ impl Render for PageView {
                     },
                 ))
             })
+            .child(
+                LiveRegion::new("comments-heard", self.talks.heard.clone())
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden(),
+            )
             .child(top)
             .child(
                 h_flex()
@@ -1415,6 +1463,7 @@ impl Render for PageView {
                             .min_w_0()
                             .h_full()
                             .child(text)
+                            .children(inline::on_selection(self, cx))
                             .children(self.news(cx).filter(|_| self.editor.is_none()))
                             .children(drop_hint),
                     )

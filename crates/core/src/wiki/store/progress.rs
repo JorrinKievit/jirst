@@ -103,6 +103,9 @@ impl Store {
     }
 
     pub(crate) fn set_comments_complete(&mut self) -> Result<(), StoreError> {
+        // A page that comes later can have older ones.
+        let sql = "INSERT OR IGNORE INTO comments_read SELECT id FROM content";
+        self.db.execute(sql, [])?;
         self.set_setting(COMMENTS_DONE, "yes")
     }
 

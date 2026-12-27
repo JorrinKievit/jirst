@@ -982,8 +982,11 @@ struct Answer<T> {
 
 /// As Markdown, or without its looks when it has something that Markdown doesn't.
 pub fn as_words(text: &Text) -> String {
-    let words = adf::to_markdown(&text.doc).unwrap_or_else(|| adf::plain(&text.doc));
-    format!("# {}\n\n{words}", text.title)
+    format!("# {}\n\n{}", text.title, as_plain(&text.doc))
+}
+
+pub fn as_plain(doc: &Value) -> String {
+    adf::to_markdown(doc).unwrap_or_else(|| adf::plain(doc))
 }
 
 fn words_for_lost(copy: &WikiCopy, page: u64, marks: &[String]) -> SharedString {
@@ -1224,7 +1227,7 @@ impl PageView {
     }
 
     /// Who can be mentioned. First those of the page.
-    fn people(&self, cx: &App) -> Option<Mentionable> {
+    pub(super) fn people(&self, cx: &App) -> Option<Mentionable> {
         let content = &self.about.as_ref()?.content;
         let ids = [&content.owner, &content.made_by, &content.changed_by];
         let about = self.about.as_ref()?;
@@ -1288,6 +1291,7 @@ impl Shell {
     /// What someone was still typing in Confluence.
     pub(crate) fn save_open_pages(&self, cx: &mut App) {
         self.wiki.copy.store_all_late();
+        self.wiki.halves.update(cx, |it, _| it.store_now());
         for page in self.wiki_pages() {
             if let Some(editor) = page.read(cx).editor.clone() {
                 editor.update(cx, |it, cx| _ = it.save_now(cx));

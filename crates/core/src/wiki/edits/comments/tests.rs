@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     fake_wiki::{ACCOUNT_ID, FakeWiki, OTHER_ID, Trouble, doc},
     wiki::{
-        Access, Restrictions, Undo,
+        Access, Restrictions, Undo, WikiEvent,
         comments::{Stand, Thread, letters, with_waiting},
         edits::tests::{Page, page},
         sync::Part,
@@ -417,6 +417,129 @@ fn resolve_and_reopen() {
     let now = p.now();
     let done = p.store().resolve(below, true, now).unwrap();
     assert_eq!(done, Err(NotNow::NoWords));
+}
+
+#[test]
+fn likes_a_comment() {
+    let mut p = page(&["one two"]);
+    let theirs = p.it.wiki.comment(p.id, "Hello");
+    let like = format!("/wiki/rest/api/relation/like/from/user/current/to/content/{theirs}");
+    let other = p.it.wiki.other_person();
+    assert_eq!(other.send(&format!("PUT {like}"), json!({})).0, 200);
+    p.it.syncer.open = Some(p.id);
+    p.it.only(Part::Open);
+    let likes = |p: &mut Page, at: usize| {
+        let it = &p.threads()[at].first.comment;
+        (it.likes, it.liked)
+    };
+    assert_eq!(likes(&mut p, 0), (Some(1), Some(false)));
+    let set = |p: &mut Page, id: u64, to: bool| {
+        let now = p.now();
+        p.store().like_comment(id, to, now).unwrap().unwrap();
+    };
+    // The last one counts, and nothing goes when nothing changes.
+    set(&mut p, theirs, true);
+    assert_eq!(likes(&mut p, 0), (Some(2), Some(true)));
+    set(&mut p, theirs, false);
+    assert_eq!((p.states(), likes(&mut p, 0).0), (vec![], Some(1)));
+    set(&mut p, theirs, true);
+    p.it.wiki
+        .trouble_at("PUT /wiki/rest/api/relation", Trouble::LoseAfter);
+    p.finish();
+    assert_eq!(
+        (p.states(), likes(&mut p, 0)),
+        (vec![], (Some(2), Some(true)))
+    );
+    p.it.only(Part::Open);
+    assert_eq!(likes(&mut p, 0), (Some(2), Some(true)));
+    let names =
+        p.it.syncer
+            .ask(|client| calls::who_likes(client, theirs))
+            .unwrap();
+    assert_eq!(names.len(), 2);
+
+    // One that Confluence doesn't have yet.
+    let own = p.below("Mine");
+    set(&mut p, own, true);
+    p.send();
+    assert_eq!(
+        (p.states(), likes(&mut p, 1)),
+        (vec![], (Some(1), Some(true)))
+    );
+    let own = p.real(own);
+
+    // And one that is gone meanwhile.
+    let line = format!("DELETE /wiki/api/v2/footer-comments/{own}");
+    p.it.wiki.send(&line, Value::Null);
+    set(&mut p, own, false);
+    p.send();
+    assert_eq!(p.refused(), [Why::CommentGone]);
+}
+
+/// Sending it and forgetting what was half-written happen together, or not at all.
+#[test]
+fn sends_what_was_half_written() {
+    let mut p = page(&["one two"]);
+    let theirs = p.it.wiki.comment(p.id, "Hello");
+    p.it.syncer.open = Some(p.id);
+    p.it.only(Part::Open);
+    let (id, now, key) = (p.id, p.now(), format!("answer {theirs}"));
+    let store = p.store();
+    let half = json!({"doc": doc(&["Mine"])});
+    for place in ["new", &key] {
+        store.set_half_comment(id, place, Some(&half)).unwrap();
+    }
+    store.sending(&key);
+    let refused = store.reply(theirs, &doc(&[""]), now).unwrap();
+    assert_eq!(refused, Err(NotNow::NoText));
+    assert_eq!(store.half_comments(id).unwrap().len(), 2);
+    store.sending(&key);
+    store.reply(theirs, &doc(&["Mine"]), now).unwrap().unwrap();
+    let left = store.half_comments(id).unwrap();
+    assert_eq!(left, [("new".to_string(), half)]);
+}
+
+/// The likes come after the comments, and those don't wait for them.
+#[test]
+fn comments_without_their_likes() {
+    let mut p = page(&["one two"]);
+    p.it.syncer.open = Some(p.id);
+    p.it.only(Part::Open);
+    p.it.wiki.comment(p.id, "Hello");
+    p.it.wiki.trouble_at(
+        "content/search?cql=type%20%3D%20comment",
+        Trouble::Refuse(500, "Oops"),
+    );
+    p.it.events();
+    p.it.only(Part::Open);
+    assert_eq!(p.threads().len(), 1);
+    assert!(p.it.events().contains(&WikiEvent::Changed(vec![p.id])));
+}
+
+/// What a screen keeps of a comment on words until it is sent: its words, wherever they went.
+#[test]
+fn half_written_on_words() {
+    let mut p = page(&["one two", "three"]);
+    let id = p.id;
+    let text = p.store().shown(id).unwrap().unwrap().doc;
+    let words = crate::wiki::comments::Words::select(&text, nth(&text, "three", 0)).unwrap();
+    let half = json!({"on": words, "doc": doc(&["Why"])});
+    p.store()
+        .set_half_comment(id, "words", Some(&half))
+        .unwrap();
+    let all = p.store().half_comments(id).unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].0, "words");
+    let words: crate::wiki::comments::Words =
+        serde_json::from_value(all[0].1["on"].clone()).unwrap();
+    let longer = doc(&["zero", "one two", "three"]);
+    assert_eq!(words.letters(&longer), Some(nth(&longer, "three", 0)));
+    assert_eq!(words.letters(&doc(&["one two"])), None);
+    assert!(p.store().may_comment(id).unwrap());
+    assert_eq!(p.store().visited_at(id).unwrap(), None);
+    let now = p.now();
+    p.store().visit(id, now).unwrap();
+    assert!(p.store().visited_at(id).unwrap().is_some());
 }
 
 #[test]

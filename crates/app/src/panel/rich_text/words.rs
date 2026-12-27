@@ -75,12 +75,34 @@ pub fn marks(marks: &Marks, cx: &App) -> Look {
     look
 }
 
+/// How words with a comment look.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Commented {
+    /// As the others: it is solved, or someone doesn't want to see them.
+    #[default]
+    Not,
+    Shown,
+    /// Someone reads this one.
+    Open,
+}
+
+fn tint(how: Commented, cx: &App) -> Hsla {
+    match how {
+        Commented::Open => cx.roles().comment_open,
+        _ => cx.roles().comment_tint,
+    }
+}
+
 /// Marks words that have a comment. The line says so too, because the colour is pale.
-fn commented(look: &mut Look, cx: &App) {
+fn commented(look: &mut Look, how: Commented, cx: &App) {
     let roles = cx.roles();
-    look.background = Some(roles.comment_tint);
+    look.background = Some(tint(how, cx));
     look.style.underline = Some(UnderlineStyle {
-        thickness: px(2.),
+        thickness: match how {
+            // The two backgrounds are close in dark.
+            Commented::Open => px(3.),
+            _ => px(2.),
+        },
         color: Some(roles.comment),
         wavy: false,
     });
@@ -195,10 +217,12 @@ pub struct Words {
     tabs: Vec<usize>,
     /// The first letter of each part of the line that it was made from.
     starts: Vec<usize>,
+    /// Which of them have a comment that shows, with the ids of those.
+    commented: Vec<(Range<usize>, Vec<String>)>,
     about: Option<String>,
 }
 
-const TAB: &str = "    ";
+pub(super) const TAB: &str = "    ";
 
 /// These letters as they are in Jira.
 fn with_tabs(text: &str, tabs: &[usize], letters: &Range<usize>) -> String {
@@ -221,8 +245,8 @@ fn escaped(text: &str) -> String {
 
 /// What only a page shows about its words.
 pub struct Extra<'a> {
-    /// Whether someone still talks about these words, by the id of the comment.
-    pub comments: &'a dyn Fn(&str) -> bool,
+    /// How words with this comment look, by its id.
+    pub comments: &'a dyn Fn(&str) -> Commented,
     /// Dates before this day are red.
     pub late_before: Option<NaiveDate>,
 }
@@ -234,6 +258,7 @@ impl Words {
         let inlines = inlines.strip_suffix(&[Inline::Break]).unwrap_or(inlines);
         for inline in inlines {
             words.starts.push(words.text.len());
+            let mut marked = Vec::new();
             let (text, look, open) = match inline {
                 Inline::Break => {
                     words.text.push('\n');
@@ -243,12 +268,15 @@ impl Words {
                     let small = raised_or_lowered(text, set);
                     let link = set.link.as_deref().and_then(Open::link);
                     let mut look = marks(set, cx);
-                    let ids = set.comments.iter().filter(|id| (extra.comments)(id));
-                    let ids: Vec<_> = ids.cloned().collect();
-                    let comments = (!ids.is_empty()).then(|| {
-                        commented(&mut look, cx);
+                    let looks = set.comments.iter().map(|id| (id, (extra.comments)(id)));
+                    let shown: Vec<_> = looks.filter(|it| it.1 != Commented::Not).collect();
+                    let how = shown.iter().map(|it| it.1).max();
+                    let comments = how.map(|how| {
+                        let ids: Vec<_> = shown.iter().map(|it| it.0.clone()).collect();
+                        commented(&mut look, how, cx);
+                        marked = ids.clone();
                         // It has to be read on this background, whatever was chosen.
-                        let tint = Some(cx.roles().comment_tint);
+                        let tint = Some(tint(how, cx));
                         let colour = set.colour.as_deref().filter(|_| link.is_none());
                         if let Some(colour) = colour.and_then(|it| chosen_text(it, tint, cx)) {
                             look.style.color = Some(colour);
@@ -292,7 +320,11 @@ impl Words {
             if touches && !matches!(inline, Inline::Text { .. }) && look.background.is_some() {
                 words.text.push_str("  ");
             }
+            let start = words.text.len();
             words.push(&text, look, open);
+            if !marked.is_empty() {
+                words.commented.push((start..words.text.len(), marked));
+            }
         }
         words
     }
@@ -330,7 +362,7 @@ impl Words {
 
     /// The first letter of this part of the line.
     pub fn start_of(&self, part: usize) -> usize {
-        self.starts.get(part).copied().unwrap_or(0)
+        self.starts.get(part).copied().unwrap_or(self.text.len())
     }
 
     /// These letters to copy, as text and as HTML.
@@ -420,6 +452,7 @@ pub struct Line {
     styled: StyledText,
     backgrounds: Vec<(Range<usize>, Hsla)>,
     links: Vec<LinkTo>,
+    commented: Vec<(Range<usize>, Vec<String>)>,
     about: Option<String>,
     tabs: Vec<usize>,
     open: Rc<OpenFn>,
@@ -473,6 +506,7 @@ impl Line {
                 .with_font_family_overrides(mono_words),
             backgrounds: backgrounds.collect(),
             links: words.links,
+            commented: words.commented,
             about: words.about,
             tabs: words.tabs,
             text,
@@ -851,6 +885,19 @@ impl Element for Line {
             let row = self.rows(&(letter..self.text.len()));
             let top = row.first().map_or(bounds.top(), |row| row.top());
             page.reader.read(cx).found(top);
+        }
+        for (words, ids) in self.page.iter().flat_map(|_| &self.commented) {
+            if let (Some(page), Some(row)) = (&self.page, self.rows(words).first()) {
+                page.reader.read(cx).comments_are_at(ids, row.top());
+            }
+        }
+        if let Some(page) = &self.page {
+            let reader = page.reader.read(cx);
+            let view = window.content_mask().bounds;
+            let selected = reader.selected_in(page.at, &self.text);
+            for row in selected.iter().flat_map(|letters| self.rows(letters)) {
+                reader.selection_is_at(row, view);
+            }
         }
         (hitbox, self.link_targets(window, cx))
     }

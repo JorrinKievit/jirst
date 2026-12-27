@@ -1116,6 +1116,7 @@ fn every_macro_draws(cx: &mut TestAppContext) {
             version: version(1),
             doc: json!({"type": "doc", "version": 1, "content": []}),
             likes: None,
+            liked: None,
             about: None,
         };
         store.put_comments(&[comment]).unwrap();

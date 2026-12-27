@@ -16,6 +16,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub(super) use self::threads::like;
 pub use self::threads::{Shown, Stand, Thread, with_waiting};
 use super::merge::marks::marks;
 use crate::adf::{content, kind, same::is_text};
@@ -75,7 +76,7 @@ pub fn letters(doc: &Value) -> Vec<char> {
 /// What someone selected for a comment, with enough around it to find it back in a later version.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(Debug))]
-pub(super) struct Words {
+pub struct Words {
     pub words: String,
     before: String,
     after: String,
@@ -146,7 +147,12 @@ impl Words {
 
     /// Where these words are now. `None` when they are gone, or when nobody can tell which of
     /// several it was: a comment may never land on another place.
-    pub fn find(&self, doc: &Value) -> Option<Found> {
+    pub fn letters(&self, doc: &Value) -> Option<Range<usize>> {
+        self.find(doc).map(|it| it.letters)
+    }
+
+    /// The same, with what Confluence wants to hear.
+    pub(super) fn find(&self, doc: &Value) -> Option<Found> {
         let all = letters(doc);
         let words: Vec<char> = self.words.chars().collect();
         let places = places(&all, &words);
@@ -185,6 +191,13 @@ fn places(all: &[char], words: &[char]) -> Vec<usize> {
         .filter(|(_, it)| *it == words)
         .map(|(at, _)| at)
         .collect()
+}
+
+/// The text with the mark of a comment that someone is writing. Only to look at.
+pub fn with_mark(doc: &Value, letters: &Range<usize>, mark: &str) -> Value {
+    let mut out = doc.clone();
+    mark_letters(&mut out, letters, mark);
+    out
 }
 
 /// The text with the mark of a comment on these letters.

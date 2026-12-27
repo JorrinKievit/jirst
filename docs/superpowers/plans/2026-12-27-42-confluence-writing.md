@@ -288,9 +288,33 @@ Tests: `empty_draft_disappears`, `title_taken`, `parent_in_the_trash`, `offline_
 - "Watch this page" is ticked for a first comment.
 - The word "Author" behind the name on a blog post.
 
-**Help** (`comment-on-pages-and-blog-posts`, `add-a-reaction-to-any-content`, `collaborate-on-content`). Left out: other emoji, comments on whiteboards, comments on a picture or video (the API asks for selected words; existing ones show), summaries, comments of agents while they write.
+**Decided while building:**
+- The field for a new comment stands above the footer comments, which are newest first. Twenty threads show, with "Show 20 older comments" below them.
+- "New" needs an earlier visit. On a first visit nothing is new. What someone wrote themselves never is.
+- A comment has no files or pictures of its own yet. Existing ones show.
+- A comment can only go on a page that is published and not archived or in the trash.
+- The number of likes is what Confluence counts. The names come when someone presses the number, because one request per comment would be too much for every visit.
+- Words are counted as Confluence counts them, from what is drawn. When that count differs from the text itself, Jirst refuses and sends people to the browser, because a comment on the wrong words is worse than none.
+- One unfinished comment on words per page. Selecting other words goes back to the first one and says so.
+- When the words of an unfinished comment go away, "Put it below the page" makes it a footer comment with those words as a quote. When the comment that someone answers is deleted, their text stays with "Copy text".
+- The open thread stands beside its words from 1,090 pixels of page. With less, it is in the panel over the text, like the details. There is one panel at a time.
+- "Resolve" can be taken back for ten seconds.
+- What someone writes is kept in one place for the whole app (`wiki/halves.rs`), so a page that is open twice has one text. The comment and the end of its half-written text are one change of the copy. What someone types while a comment goes out stays, and says so, also when Jirst closes meanwhile. A page or comment that gets its real id keeps its one text.
+- The text of a page comes before its comments. Until those were read once, the page and the panel say that they aren't here, and "Watch this page" isn't offered. `Store::knows_comments` tells it.
+- In a window without room beside the text, a comment about the whole page closes the panel, because the panel would lie over it.
+- With the colours off, only the open comment has its colour. The order and this switch are kept for all pages.
 
-Tests: `overlapping`, `select_while_sync_comes`, `narrow`, `hundred_threads`, `unread_since_my_visit`, `half_written` (survives a restart), `no_right_to_comment`, `focus_after_resolve`, `spoken`.
+**Help** (`comment-on-pages-and-blog-posts`, `add-a-reaction-to-any-content`, `disable-reactions`, `collaborate-on-content`). Left out:
+- Other emoji, and turning reactions off for a site or space: no request gives or sets them.
+- Comments on whiteboards, which have no text here, and new ones on a picture or video, because the API asks for selected words.
+- New comments while editing. The marks stay in the text, and publishing says which comments lose their place.
+- Changing the comment of someone else as an administrator. With one account it can't be tried here.
+- Turning commenting off, which is a setting of the space in Confluence. Jirst follows it.
+- Selecting words with only the keyboard. The page has no caret, so a comment on words needs the mouse, and one about the whole page doesn't. Open for the final check (C59).
+- Summaries, and comments of agents while they write.
+- Messages about new comments come from Confluence itself, and in Jirst with the notifications.
+
+Tests: `overlapping`, `select_while_sync_comes`, `narrow`, `hundred_threads`, `unread_since_my_visit`, `half_written` (survives a restart), `open_twice`, `typed_while_it_goes`, `closes_while_it_goes`, `real_ids_of_half_written`, `not_here_yet`, `refused`, `no_right_to_comment`, `focus_after_resolve`, `spoken`.
 
 ### Task 7: Files of a page (C32)
 

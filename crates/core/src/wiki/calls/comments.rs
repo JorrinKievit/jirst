@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{V2, address, doc_in, id_in, lists::plural, text_in, time_in, version_in, whole};
+use super::{V1, V2, address, doc_in, id_in, lists::plural, text_in, time_in, version_in, whole};
 use crate::{
     api::{ApiError, Client},
     wiki::{About, Comment, Kind},
@@ -78,6 +78,40 @@ pub(crate) fn one(client: &Client, list: &str, id: u64) -> Result<Option<Comment
     }
 }
 
+/// A comment, how many like it, and whether this person does.
+pub(crate) type Likes = (u64, Option<u64>, Option<bool>);
+
+/// The likes of all comments of a page, also of answers: how many, and whether this person does.
+/// Search doesn't know a new comment for a while, but what it has of the others is new.
+pub(crate) fn likes(client: &Client, page: u64) -> Result<Vec<Likes>, ApiError> {
+    let cql = format!("type = comment and container = {page}");
+    let query = [
+        ("cql", &*cql),
+        ("expand", "metadata.likes"),
+        ("limit", "200"),
+    ];
+    let all = whole(client, address(&format!("{V1}/content/search"), &query))?;
+    let read = |it: &Value| {
+        let likes = &it["metadata"]["likes"];
+        let liked = likes["currentUser"].as_bool();
+        Some((id_in(&it["id"])?, Some(likes["count"].as_u64()?), liked))
+    };
+    Ok(all.iter().filter_map(read).collect())
+}
+
+/// The accounts and names of those who like a page, blog post or comment.
+pub fn who_likes(client: &Client, id: u64) -> Result<Vec<(String, String)>, ApiError> {
+    let cql = format!("id = {id}");
+    let query = [("cql", &*cql), ("expand", "metadata.likes.users")];
+    let answer = client.get(&address(&format!("{V1}/content/search"), &query), &[])?;
+    let all = answer["results"][0]["metadata"]["likes"]["users"].as_array();
+    let name = |it: &Value| {
+        let name = text_in(&it["displayName"]).or_else(|| text_in(&it["publicName"]));
+        Some((text_in(&it["accountId"])?, name?))
+    };
+    Ok(all.into_iter().flatten().filter_map(name).collect())
+}
+
 fn texts(client: &Client, path: &str) -> Result<Vec<Comment>, ApiError> {
     let query = [("body-format", "atlas_doc_format"), ("limit", "250")];
     let all = whole(client, address(path, &query))?;
@@ -98,6 +132,7 @@ pub(crate) fn read(it: &Value) -> Option<Comment> {
         version,
         doc: doc_in(it).unwrap_or_else(|| json!({"type": "doc", "version": 1, "content": []})),
         likes: None,
+        liked: None,
         about: has_words.then(|| About {
             mark: text_in(&about["inlineMarkerRef"]).unwrap_or_default(),
             words: text_in(&about["inlineOriginalSelection"]).unwrap_or_default(),

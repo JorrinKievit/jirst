@@ -310,9 +310,9 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 
 | ID | Feature | Part | Source | Status | Confluence help |
 |---|---|---|---|---|---|
-| F257 | Footer comments | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/comment-on-pages-and-blog-posts/) |
-| F258 | Inline comments | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/comment-on-pages-and-blog-posts/) |
-| F259 | Likes | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/add-a-reaction-to-any-content/) |
+| F257 | Footer comments | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/comment-on-pages-and-blog-posts/) |
+| F258 | Inline comments | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/comment-on-pages-and-blog-posts/) |
+| F259 | Likes | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/add-a-reaction-to-any-content/) |
 | F260 | Watch and star | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/watch-pages-spaces-and-blogs/) |
 | F261 | Restrictions | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/add-or-remove-page-restrictions/) |
 | F262 | Owner and classification | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/transfer-ownership-of-your-content-item/) |

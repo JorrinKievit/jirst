@@ -5,7 +5,7 @@ mod blog;
 mod comments;
 mod content;
 pub(crate) mod databases;
-mod drafts;
+pub(crate) mod drafts;
 pub(crate) mod edits;
 mod files;
 mod layout;
@@ -59,6 +59,8 @@ const CACHE: &str = "PRAGMA cache_size = -32000";
 
 pub struct Store {
     pub(crate) db: Connection,
+    /// The half-written comment that the next comment or change is.
+    pub(crate) sends: Option<String>,
 }
 
 impl Store {
@@ -69,7 +71,7 @@ impl Store {
         db.execute_batch(CACHE)?;
         layout::update(&mut db, layout::FEATURES)?;
         db.execute_batch(words::VOCABULARY)?;
-        Ok(Store { db })
+        Ok(Store { db, sends: None })
     }
 
     /// For a screen: it can't change anything, and never makes a file that isn't there.
@@ -82,7 +84,7 @@ impl Store {
         layout::update(&mut db, layout::FEATURES)?;
         db.execute_batch(words::VOCABULARY)?;
         db.execute_batch("PRAGMA query_only = ON")?;
-        Ok(Store { db })
+        Ok(Store { db, sends: None })
     }
 
     pub(crate) fn change(&mut self) -> rusqlite::Result<Transaction<'_>> {

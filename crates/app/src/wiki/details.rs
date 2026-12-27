@@ -408,6 +408,10 @@ impl PageView {
                 let details = Details::new(cx);
                 details.focus.focus(window, cx);
                 self.details = Some(details);
+                // They share one place.
+                self.talks.panel = None;
+                self.talks.open = None;
+                self.talks_changed(cx);
                 self.read_details(cx);
                 self.ask_details(cx);
             }

@@ -84,6 +84,7 @@ roles! {
     success_tint: (0.945, 0.035, 152.), (0.285, 0.045, 155.);
     comment: (0.58, 0.12, 90.), (0.84, 0.15, 95.);
     comment_tint: (0.925, 0.1, 95.), (0.35, 0.072, 92.);
+    comment_open: (0.87, 0.14, 92.), (0.39, 0.095, 90.);
 
     todo: (0.42, 0.02, 215.), (0.86, 0.01, 215.);
     todo_tint: (0.91, 0.008, 215.), (0.35, 0.012, 215.);
@@ -640,7 +641,11 @@ mod tests {
                 let name = tint.trim_end_matches("_tint");
                 at_least(4.5, &["text", "text_muted", "accent_text", name], &[&tint]);
             }
-            at_least(4.5, &["text", "accent_text"], &["comment_tint"]);
+            at_least(
+                4.5,
+                &["text", "accent_text"],
+                &["comment_tint", "comment_open"],
+            );
             at_least(3., &["comment"], &["comment_tint", "page", "raised"]);
             let epics = crate::ui::EPIC_COLOURS.map(|it| format!("epic_{it}"));
             let epics: Vec<&str> = epics.iter().map(String::as_str).collect();
