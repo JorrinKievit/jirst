@@ -14,7 +14,7 @@ The queue of the Confluence orchestrator in [the swarm](swarm.md). Status: `todo
 | C08 | 6 | CQL and the syntax of the search box, answered from the copy. [Plan 40](superpowers/plans/2026-12-27-40-confluence-foundation.md), task 7. Skills: `atlassian-api`, `jirst-checks` | F208 | none | busy |  |
 | C09 | 6 | A fake Confluence that answers as measured. [Plan 40](superpowers/plans/2026-12-27-40-confluence-foundation.md), task 8. Skills: `atlassian-api`, `jirst-checks` | none | none | busy |  |
 | C10 | 8 | Write pages as HTML, Word, Markdown and PDF, without a screen. [Plan 40](superpowers/plans/2026-12-27-40-confluence-foundation.md), task 9. Skills: `jirst-checks` | none | C04 | todo |  |
-| C11 | 8 | Read Word, HTML and Markdown files, without a screen. [Plan 40](superpowers/plans/2026-12-27-40-confluence-foundation.md), task 10. Skills: `jirst-checks` | none | none | busy |  |
+| C11 | 8 | Read Word, HTML and Markdown files, without a screen. [Plan 40](superpowers/plans/2026-12-27-40-confluence-foundation.md), task 10. Skills: `jirst-checks` | none | none | review |  |
 | C12 | 8 | Databases without a screen: values, filters, sorts, sums, CSV. [Plan 40](superpowers/plans/2026-12-27-40-confluence-foundation.md), task 11. Skills: `atlassian-api`, `jirst-checks` | none | none | review |  |
 | C13 | 8 | Templates without a screen: variables, instructions, titles. [Plan 40](superpowers/plans/2026-12-27-40-confluence-foundation.md), task 12. Skills: `atlassian-api`, `jirst-checks` | none | none | review |  |
 | C14 | 6 | Sync of Confluence: first copy, changes, comparison, removing. [Plan 40](superpowers/plans/2026-12-27-40-confluence-foundation.md), task 13. Skills: `atlassian-api`, `jirst-checks` | F207 | C03, C09 | todo |  |
