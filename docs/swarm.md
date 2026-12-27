@@ -45,7 +45,7 @@ The owner wants Confluence finished before 09:00 on 2026-12-28 and chose this fo
 
 - **Seven blocks** are open at most, instead of five.
 - **Landing** checks formatting and clippy. Every fourth block also runs all tests (`~/.cache/jirst/fast` counts). If those fail, the thread that lands fixes it, also when another block broke it. Never say that the full check passed when `check.sh` said that the tests were not run.
-- **Workers** still write tests and run those of what they changed, once before the offer and once after the fixes.
+- **Workers** write tests but don't run them. Run `scripts/quiet.sh clippy --workspace --all-targets -- -D warnings` once before the offer and once after the fixes: it also compiles the tests. The one exception is code that stores or sends someone's edits: run only its own tests, with a narrow filter. In your report, say which tests you didn't run.
 - **Not now:** trying the app on Windows, screenshots, the design review and measuring speed. Write what someone should try in `docs/later/<block>.md`, a few lines: what to do and what should happen. A row may be `done` with tests only, if that file names it.
 - **Reviews:** one code review. A second one only after a fix for lost or wrong data.
 - **Limits:** new blocks go on `claudeAgent`, whatever number `usage.sh` allows. The orchestrator starts nothing new when that account is at 60% of its week or 85% of its five hours, and tells the owner. `claudeAgent_work2` gets nothing new.
