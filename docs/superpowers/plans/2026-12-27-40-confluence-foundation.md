@@ -445,51 +445,76 @@ Tests: `every_test` has one line per operator and type; `null_is_not_empty`; `fi
 
 ### Task 13: Keeping the copy right (C14)
 
-**Files:** Create `crates/core/src/wiki/{sync,calls}.rs`, `crates/core/src/wiki/calls/{lists,content,comments,files,spaces,tasks}.rs`, `crates/core/src/wiki/sync/{first,changes,compare,extras,comments}.rs`, `crates/core/examples/copy_wiki.rs`. Modify `crates/core/src/sync.rs` only to start and stop it and to pass on `focused`.
+**Files:** Create `crates/core/src/wiki/{sync,calls}.rs`, `crates/core/src/wiki/calls/{lists,content,comments,files,spaces,tasks,people}.rs`, `crates/core/src/wiki/sync/{first,changes,compare,extras,comments}.rs`, `crates/core/src/wiki/store/{progress,tasks}.rs`, `crates/core/examples/copy_wiki.rs`, `crates/app/src/wiki/copy.rs`. Modify `crates/core/src/sync.rs` only to start and stop it, to pass on `focused` and to pass its events along.
 
-**Public:** `WikiSync::{start, look, stop}`; `WikiCommand::{Focus, Open(id), Watch(space), Now}`; `WikiEvent::{Tree(space), Changed(Vec<id>), Gone(Vec<id>), Progress { texts, of }, Problem, SignIn}`; `calls/` with one file per feature, where later blocks add theirs; `ask(call) -> Result<T, Asked>`, the one way for a screen to ask something. It does the login check of 401, 403 and 404 for everyone, so no other block writes its own.
+**Public:** `WikiSync::{start, look, ask, stop}`, which `SyncHandle::wiki()` gives; `WikiCommand::{Focus, Open(id), Watch(space), Now, Tasks, CopyAgain { loses_drafts }}`; `WikiEvent::{Tree(space), Changed(Vec<id>), Gone(Vec<id>), CantOpen(id, Asked), Spaces, Tasks, People, Progress { texts, of }, ExtrasComplete, Problem(Option<String>), Unreadable { loses_drafts }, NeedsUpdate, SignIn}`, which come as `SyncEvent::Wiki`; `Store::{is_copied, texts_complete, extras_complete, tasks, find_files}`; `calls/` with one file per feature, where later blocks add theirs; `WikiAsk::ask(call) -> Result<T, Asked>`, the one way for a screen to ask something. It does the login check of 401, 403 and 404 for everyone, so no other block writes its own.
+
+**How it is built:** sync is a list of parts (`Part`), each with the moment it is due. The first one in the list that is due goes. A part that fails waits by itself, 5 to 60 seconds without a connection and otherwise 5 minutes, and the others go on. Between two requests of a long list the open page and the changes go first. After a 429 the same request goes again, so a long list doesn't start from the beginning. A new part is a line in `Part` and in `work`.
 
 **Behaviour**
-- **First copy:** spaces, then all pages (`status` current and archived, 250 per request, no text), blog posts, and by CQL folders, whiteboards, databases and smart links. The lists are read with `sort=id`, so nothing slips from one page to another. The tree shows after the first space is whole. Then texts by `sort=-modified-date`, 100 per request, up to 20,000, and after that labels and the other extras. It goes on where it stopped after a restart.
-- **Changes:** every 15 s focused and 60 s in the background: the first 50 of pages, blog posts, footer and inline comments by `-modified-date`, further back until one that is known with the same version. For these the text and everything around it are fetched.
-- **Files:** name, page and version of all files, by `-modified-date` as the rest, so that search finds them. The whole list is compared every hour, so a file deleted elsewhere goes. Their bytes come when someone looks at them.
-- **Comparison of comments:** the lists of inline and footer comments without their texts, every 10 minutes, as for pages. It finds what was resolved, reopened or deleted, because none of those moves a comment in the list.
-- **Comparison:** every 10 minutes, the lists without texts for all spaces. It finds moves, renames, new and missing content, and changes that a round missed. For a page with another version the text is fetched.
-- **Removing:** only when all requests of a list came, the last one had no `next`, and `check_sign_in` afterwards says that the login is alive. What is on the list for removal is then asked for once by id: pages and blog posts 250 in a request, and each folder, smart link, whiteboard and database at the address of its kind, because their only list is CQL, which lags. More than a quarter of the copy at once waits for a second comparison that agrees.
-- **Extras:** labels, emoji, likes, stars, who last contributed and page status and restrictions (people and groups, seeing and editing, for the lock in the tree) don't show up as changes. One request of 200 per minute goes round over everything (the measured search with `expand`, for pages, blog posts and folders). The open page and what you change are asked at once. Labels of the texts that came last go first. For 20,000 pages the first round takes 100 minutes. Until it is done, CQL about a label, a like or a star answers `Ask`, and `Store::extras_complete()` is false. Every list, count and filter on labels, status, stars or restrictions asks that and says "Still reading labels" next to its result.
-- **Open(id):** at once, with `include-…` and the comments. A page that isn't in the copy (new, or without a stored text) works the same. A 404 asks `check_sign_in`, then says "Gone, or you can't see it".
+- **First copy:** spaces, then all pages (`status` current and archived, 250 per request, no text), blog posts, and by CQL folders, whiteboards, databases, smart links and slides. This is the comparison below, on an empty copy. The lists are read with `sort=id`, so nothing slips from one page to another. Pages of all spaces come mixed, so the trees grow together, and `Store::is_copied` says when all of them are whole. A space that someone opens meanwhile goes in between, whole. Then the texts, the last changed first, 100 ids per request.
+- **Which texts are missing follows from the copy:** each page whose stored text has another version than the page. So a restart goes on where it was, and a change that a round missed heals by itself. It gets the newest 20,000, and everything that this person opened, starred, or has in a space that they starred. When Confluence can't give 100 at once, it asks for a quarter of them, down to one, which is then left out until that page changes, or for an hour.
+- **Changes:** every 15 s focused and 60 s in the background: the first 50 of pages, blog posts, footer and inline comments and files by `-modified-date`, further back until the last one of a request is known with the same version. The last one, because someone can have opened the first already. The text and everything around it follow. A new comment on words brings the text of its page too, because its mark comes without a new version. The table `text_again` remembers that until the text came, also over a restart.
+- **Files:** name, page and version of all files, by `-modified-date` as the rest, so that search finds them (`find_files`). The whole list is compared every hour, so a file deleted elsewhere goes. Their bytes come when someone looks at them.
+- **Comparison of comments:** the lists of inline and footer comments without their texts, every 10 minutes, as for pages. It finds what was resolved, reopened or deleted, because none of those moves a comment in the list. The first time the texts come along. Those on a page in the archive or the trash are left as they are, because nobody could measure whether the lists have them. The same holds for files.
+- **Comparison:** every 10 minutes, the lists without texts for all spaces. It finds moves, renames, new and missing content, and changes that a round missed. Search lags, so something in the tree that it gives another place or title is asked for by its id, at most 50 of them. `Watch(space)` compares one space at once.
+- **Removing:** only when all requests of a list came, the last one had no `next`, and `check_sign_in` afterwards says that the login is alive. What is on the list for removal is then asked for once by id: pages and blog posts 200 in a request, and each folder, smart link, whiteboard and database at the address of its kind, because their only list is CQL, which lags. A slide has no address, so it goes when two comparisons in a row miss it. In an archived space it stays, because search never finds anything there. What is in the trash stays, with that status, until it is gone there too. When more than a quarter of the copy goes at once, and more than 50, only what the next comparison also misses goes. The same rule holds for comments and files.
+- **Extras:** labels, emoji, likes, stars, who last contributed and page status and restrictions (people and groups, seeing and editing, for the lock in the tree) don't show up as changes. One request per minute goes round over everything in the copy, 200 ids at a time in the order of their ids (the measured search with `expand`). When search can't give 200, it asks for a quarter, down to one, which it then steps over until the next round. A round in which search never answered doesn't count. The open page and what just changed are asked first, three times when search doesn't know them yet. Search never overwrites what Confluence said about the page itself in the last minute. For 20,000 pages the first round takes 100 minutes, and it goes on there after a restart. Until it is done, CQL about a label, a like or a star answers `Ask`, and `Store::extras_complete()` is false. Every list, count and filter on labels, status, stars or restrictions asks that and says "Still reading labels" next to its result.
+- **Open(id):** at once, with `include-…` and the comments. A page that isn't in the copy (new, or without a stored text) works the same, whatever its kind. `Changed` follows when it worked, `Gone` after a 404 with a live login, and `CantOpen` with the reason for everything else, after which it tries again by itself. The words for a 404 are "This is gone, or you can't see it".
 - A time is the one that Confluence gives, never the clock of the computer. Overlapping by 50 is why no marker is needed.
 - **Tasks:** what is assigned to you, and what you made, every 5 minutes and when a screen asks. `calls/tasks.rs` and the table `task` are the one place for them. Its `tasks(Of::{Me, Space, Page, Person})` asks Confluence for what isn't yours, for C42 and the reports of C56.
-- 429: the shared wait of `Client`. Jira's own round goes first when both wait.
+- **Names of people** come as soon as something has an account id without one, once per start.
+- **Categories and rights of a space** come one space per request, last of all, and again every hour. At once for a space that someone looks at.
+- 429: the shared wait of `Client`. Confluence waits a second longer, so Jira's own round goes first.
 - Someone's rights change: their view shows after the next comparison. Pages that come back are fetched again.
-- A space that this person leaves disappears with everything in it, by the same rules as removing.
-- An own change is written by task 14. Sync doesn't replace a content that has a pending edit with something older.
+- A space that this person leaves disappears with everything in it, by the same rules as removing. When Confluence as a whole refuses them twice in a row, 10 minutes apart, the copy is emptied. Drafts stay.
+- Someone without Confluence has a thread that sleeps and asks again every hour, and no file.
+- An own change is written by task 14. Sync doesn't replace a content that has a pending edit with something older: the store skips each older version.
+- **A copy that can't be read:** the window says so, with "Copy again". That keeps drafts when the copy can still be emptied. When the file is too broken for that, or doesn't open, they are lost with it, and the question says that. The command carries what the person agreed to, so a yes to the first question never deletes drafts. A screen that holds a `Store::read_only` closes it at `Unreadable { loses_drafts: true }`, because Windows doesn't delete an open file. A file in use or a full disk is no reason to delete anything: sync tries again by itself. A copy from a newer Jirst stays as it is, and the window says to update.
+- **Open:** no screen shows `Problem` yet. The sidebar of Confluence (C21) is the place, as the status of Jira is in that of Jira.
 
 **Help** (`view-a-page`, `delete-restore-or-purge-a-page`, `archive-pages`): what counts as gone, archived or in the trash.
 
 | Test | Asserts |
 |---|---|
-| `dead_login_in_the_middle` | page 3 of 5 of a list gives 404: nothing is removed, `SignIn` comes once |
-| `dead_login_everywhere` | every list gives 404: the same |
-| `missed_change` | more than 50 pages change while the computer sleeps: all of them come |
-| `moved_page` | shows at its new place within one comparison, without fetching its text again |
+| `dead_login_in_the_middle` | page 3 of 3 of a list gives 404: nothing is removed, and sync stops |
+| `dead_login_everywhere` | every list and every question about one thing gives 404 or 403: the same |
+| `dead_login_with_empty_lists` | the lists are empty instead, as for what everyone can see: the same, also for comments, files, tasks and the open page |
+| `signs_out_once` | `SignIn` comes once |
+| `missed_change` | more than 50 pages change while the computer sleeps: all of them come, also when someone opened the newest first |
+| `moved_page` | shows at its new place within one comparison, also in another space, without fetching its text again |
 | `trashed_parent` | its children move up |
 | `archived_isnt_gone` | stays, with that status |
-| `restricted_from_now_on` | leaves with its words, comments and files |
-| `list_changes_while_reading` | a page is changed between request 2 and 3 and slips to the front: it isn't removed |
-| `restart_in_the_first_copy` | goes on at the text where it was, 20 requests are not done twice |
+| `restricted_from_now_on` | leaves with its words, comments and files, and comes back with its text |
+| `list_changes_while_reading` | a page is changed and one is made between request 1 and 2: nothing is removed |
+| `restart_in_the_first_copy` | goes on at the text where it was, and no text is asked twice |
 | `restricted_to_a_group` | a lock in the tree for a page that was never opened. Limited for editing only: another sign |
 | `status_by_someone_else` | on a page that was never opened, after one round |
-| `label_by_someone_else` | shows after one round of extras, and at once on the open page |
-| `resolved_by_someone` | a known comment on a page that isn't open is resolved: the copy has it after one comparison, and C41 can tell it. Deleted: gone |
+| `label_by_someone_else` | shows after one round of extras, and at once on the open page, also when search is behind |
+| `extras_of_something_new` | they come although search didn't know the page at first |
+| `resolved_by_someone` | a known comment on a page that isn't open is resolved: the copy has it after one comparison, and C41 can tell it. Deleted: gone, and its answers stay |
+| `new_comment_on_words` | the text gets its mark without a new version |
 | `file_deleted_elsewhere` | gone from search within an hour |
 | `file_never_opened` | a file on a page that was never opened is found by name, offline |
-| `folder_made_just_now` | a folder that CQL doesn't have yet isn't removed |
-| `label_before_the_first_round` | `label = x` gives `Ask` |
-| `slow_down` | a 429 for Confluence makes the round of Jira wait too |
-| `without_confluence` | 403 on the first request and a live login: no thread, asks again after an hour |
+| `folder_made_just_now` | a folder that CQL doesn't have yet isn't removed, and one that just moved stays at its new place |
+| `label_before_the_first_round` | `extras_complete` is false until the round is done, also after a restart |
+| `slow_down` | a 429 for Confluence makes the round of Jira wait too, and the list goes on where it was |
+| `without_confluence` | 403 on the first request and a live login: no file and no other request |
+| `loses_confluence` | refused once: the copy stays. Twice: only drafts stay |
+| `most_of_it_gone` | 80 of 82 pages disappear at once: the second comparison removes them |
+| `text_that_fails` | one text that Confluence can't give doesn't keep the others away, and is asked again after an hour |
+| `folder_that_fails` | the same for one folder during a comparison |
+| `moves_out_of_a_space_that_goes` | a page that moved away before its old space went stays |
+| `damaged_file` | "Copy again" first tries to keep the drafts, then says that it can't, and ends in a whole copy |
+| `made_by_a_newer_jirst`, `file_in_use` | nothing is deleted. The second goes on by itself |
+| `stops_before_the_text_of_a_comment` | a restart between a comment on words and its text |
+| `extras_that_fail`, `comment_that_fails` | the same as `text_that_fails` |
+| `answer_in_two_parts` | an answer about what is missing that has a `next` removes nothing |
+| `opens_something_shared_just_now` | its comments come with their answers |
+| `part_that_fails` | says so once, and the rest goes on |
+| `older_list_loses` | a list from before an own change doesn't take it back |
 
-`copy_wiki` prints the times for the test site. The targets with 20,000 pages are measured against the fake with 100 ms per request.
+`copy_wiki` prints the times for the test site. The targets with 20,000 pages are measured against the fake with 100 ms per request, by the ignored test `twenty_thousand_pages`. On a busy computer, 2026-12-27: the tree after 14 to 20 s, 4,000 to 7,000 texts in 30 s, which is at most 160 s for all of them, and a comparison in 12 to 18 s. The test site, with 131 pages, is whole after 5 s.
 
 ### Task 14: The queue and publishing (C15)
 

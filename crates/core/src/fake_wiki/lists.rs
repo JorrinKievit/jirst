@@ -129,10 +129,11 @@ impl State {
                         ask.get(name).is_none() || ask.all(name).any(|it| it == value)
                     };
                     let who = ask.get("favorited-by");
-                    fits("keys", &space.key)
+                    !self.has_left(**id, ask.who())
+                        && fits("keys", &space.key)
                         && fits("ids", &id.to_string())
                         && fits("type", "global")
-                        && fits("status", "current")
+                        && fits("status", space.status())
                         && who.is_none_or(|who| space.stars.iter().any(|it| it == who))
                 });
                 let all: Vec<_> = all.map(|id| self.space_json(*id, ask)).collect();
@@ -140,6 +141,7 @@ impl State {
             }
             ["v2", "spaces", id, rest @ ..] => {
                 let id = id.parse().ok().filter(|it| self.spaces.contains_key(it));
+                let id = id.filter(|it| !self.has_left(*it, ask.who()));
                 let Some(id) = id else {
                     return Some(ask.not_found());
                 };
@@ -189,7 +191,7 @@ impl State {
         let it = &self.spaces[&id];
         let mut space = json!({
             "id": id.to_string(), "key": it.key, "name": it.name, "type": "global",
-            "status": "current", "homepageId": it.home.to_string(), "authorId": it.owner,
+            "status": it.status(), "homepageId": it.home.to_string(), "authorId": it.owner,
             "spaceOwnerId": it.owner, "createdAt": time(it.created), "icon": null,
             "description": null, "currentActiveAlias": it.key,
             "_links": {"webui": format!("/spaces/{}", it.key)},
@@ -197,21 +199,34 @@ impl State {
         if ask.is("include-operations") && ask.path != "v2/spaces" {
             space["operations"] = super::pages::included(self.may(it.home, ask.who()));
         }
+        if ask.get("description-format").is_some() {
+            space["description"] = json!({"plain": {"representation": "plain", "value": ""}});
+        }
+        if ask.is("include-labels") {
+            let all = it.categories.iter();
+            let all = all.map(|it| json!({"prefix": "team", "name": it, "id": "1"}));
+            space["labels"] = super::pages::included(all.collect());
+        }
         space
     }
 
     fn list_of(&self, ask: &Ask, kind: &str, space: Option<u64>) -> Answer {
         let known = ["archived", "current", "deleted", "trashed"];
+        // Only pages can be archived.
+        let (known, name) = match kind {
+            "blogpost" => (&known[1..], "BlogPost"),
+            _ => (&known[..], "Page"),
+        };
         if let Some(other) = ask.all("status").find(|it| !known.contains(it)) {
             let why = format!(
                 "Provided value {{{other}}} for 'status' is not the correct type. Expected type is \
-                 BulkFetchAllowedPageStatus"
+                 BulkFetchAllowed{name}Status"
             );
             let (status, mut answer) = ask.refusal(400, &why);
             answer["errors"][0]["code"] = json!("INVALID_REQUEST_PARAMETER");
-            answer["errors"][0]["detail"] = json!(
-                "BulkFetchAllowedPageStatus is one of [ARCHIVED, CURRENT, DELETED, TRASHED]."
-            );
+            let known = known.join(", ").to_uppercase();
+            answer["errors"][0]["detail"] =
+                json!(format!("BulkFetchAllowed{name}Status is one of [{known}]."));
             return (status, answer);
         }
         let ids: Vec<u64> = ask.all("id").filter_map(|it| it.parse().ok()).collect();
@@ -254,7 +269,7 @@ impl State {
         };
         let mut found = Vec::new();
         for (id, it) in contents {
-            let mut fits = it.status == "current";
+            let mut fits = it.status == "current" && !self.spaces[&it.space].archived;
             for one in split_and(cql) {
                 fits &= self
                     .matches(one, *id, it, contents, ask.who())
@@ -341,6 +356,18 @@ impl State {
                         .collect();
                     up.reverse();
                     answer["ancestors"] = json!(up);
+                }
+                "space" => {
+                    answer["space"] = json!({"id": it.space, "key": space.key, "name": space.name,
+                        "type": "global", "status": "current", "_links": {}});
+                }
+                "extensions" => answer["extensions"] = json!({"position": it.position}),
+                "history" => answer["history"]["createdDate"] = time(it.created),
+                "history.createdBy" => {
+                    answer["history"]["createdBy"] = json!({"accountId": it.author});
+                }
+                "history.ownedBy" => {
+                    answer["history"]["ownedBy"] = json!({"accountId": it.owner});
                 }
                 part => it.around.expand(id, it, part, ask.who(), &mut answer),
             }

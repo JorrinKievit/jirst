@@ -37,15 +37,17 @@ impl Store {
     /// Adds or changes comments. One of a page that isn't in the copy is left out, because this
     /// person may have lost the page while Confluence answered. So is a version that is older than
     /// the stored one.
-    pub fn put_comments(&mut self, comments: &[Comment]) -> Result<(), StoreError> {
+    /// Gives the pages whose text has to come again: with a comment on words the text gets a mark,
+    /// without a new version.
+    pub fn put_comments(&mut self, comments: &[Comment]) -> Result<Vec<u64>, StoreError> {
         let change = self.change()?;
+        let mut marked = Vec::new();
         for it in comments {
             let sql = "SELECT version_at FROM comment WHERE id = ?1";
             let mut stored = change.prepare_cached(sql)?;
             let stored = stored.query_row([it.id as i64], |row| row.get::<_, i64>(0));
-            let is_older = stored
-                .optional()?
-                .is_some_and(|at| time(it.version.at) < at);
+            let stored = stored.optional()?;
+            let is_older = stored.is_some_and(|at| time(it.version.at) < at);
             if is_older || !is_here(&change, it.page)? {
                 continue;
             }
@@ -65,8 +67,17 @@ impl Store {
                 it.likes.map(|likes| likes as i64),
                 it.about.as_ref().map(to_json).transpose()?,
             ])?;
+            let has_text = "SELECT 1 FROM text WHERE content = ?1";
+            if stored.is_none()
+                && it.about.is_some()
+                && change.prepare_cached(has_text)?.exists([it.page as i64])?
+            {
+                let sql = "INSERT OR IGNORE INTO text_again VALUES (?1)";
+                change.prepare_cached(sql)?.execute([it.page as i64])?;
+                marked.push(it.page);
+            }
         }
-        Ok(change.commit()?)
+        Ok(change.commit().map(|()| marked)?)
     }
 
     pub fn remove_comments(&mut self, ids: &[u64]) -> Result<(), StoreError> {

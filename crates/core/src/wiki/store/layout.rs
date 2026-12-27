@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, Transaction};
 
-use super::{comments, content, drafts, files, people, settings, spaces};
+use super::{comments, content, drafts, files, people, progress, settings, spaces, tasks};
 use crate::store::{EVERY_COMMIT, StoreError, begin, keep_a_log};
 
 /// The tables of one feature, and what happens to them.
@@ -34,6 +34,8 @@ pub(super) const FEATURES: &[Feature] = &[
     comments::FEATURE,
     files::FEATURE,
     drafts::FEATURE,
+    progress::FEATURE,
+    tasks::FEATURE,
 ];
 
 /// Runs the steps that this file doesn't have yet.

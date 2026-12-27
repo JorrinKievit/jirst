@@ -235,7 +235,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | ID | Feature | Part | Source | Status | Confluence help |
 |---|---|---|---|---|---|
 | F206 | Confluence next to Jira in the same window | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/improved-confluence-navigation/) |
-| F207 | Local copy of Confluence, changes and removals | 6 | API | todo |  |
+| F207 | Local copy of Confluence, changes and removals | 6 | API | done |  |
 | F208 | CQL engine | 6 | Local | done |  |
 | F209 | Pending edits, writing offline and conflicts of pages | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/edit-content-offline/) |
 | F210 | Open an address of Confluence in Jirst | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/insert-links-and-anchors/) |

@@ -8,7 +8,7 @@ use std::{
 };
 
 use chrono::DateTime;
-use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::{
     avatars::Kept,
@@ -285,7 +285,7 @@ impl Files {
     pub fn open(session: &Session) -> Result<Files, StoreError> {
         let (path, key) = (session.files_path(), session.db_key.clone());
         let db = match connect(&path, &key) {
-            Err(error) if is_damage(&error) => start_again(&path, &key)?,
+            Err(error) if error.is_broken_file() => start_again(&path, &key)?,
             db => db?,
         };
         Ok(Files {
@@ -302,7 +302,7 @@ impl Files {
         thumbnail: bool,
     ) -> Result<Option<Vec<u8>>, StoreError> {
         match self.read(attachment, thumbnail) {
-            Err(error) if is_damage(&error) => {
+            Err(error) if error.is_broken_file() => {
                 self.start_again()?;
                 Ok(None)
             }
@@ -318,7 +318,7 @@ impl Files {
         bytes: &[u8],
     ) -> Result<(), StoreError> {
         match self.write(attachment, thumbnail, bytes) {
-            Err(error) if is_damage(&error) => {
+            Err(error) if error.is_broken_file() => {
                 self.start_again()?;
                 self.write(attachment, thumbnail, bytes)
             }
@@ -330,7 +330,7 @@ impl Files {
     /// Nothing makes room for others here.
     pub fn keep(&mut self, bytes: &[u8]) -> Result<i64, StoreError> {
         match self.keep_once(bytes) {
-            Err(error) if is_damage(&error) => {
+            Err(error) if error.is_broken_file() => {
                 self.start_again()?;
                 self.keep_once(bytes)
             }
@@ -355,7 +355,7 @@ impl Files {
         let sql = "SELECT bytes FROM outgoing WHERE id = ?1";
         let bytes = self.db.query_row(sql, [id], |row| row.get(0)).optional();
         match bytes.map_err(StoreError::from) {
-            Err(error) if is_damage(&error) => {
+            Err(error) if error.is_broken_file() => {
                 self.start_again()?;
                 Ok(None)
             }
@@ -379,7 +379,7 @@ impl Files {
     /// What is known about the profile picture at an address.
     pub fn avatar(&mut self, address: &str) -> Result<Option<Kept>, StoreError> {
         match self.read_avatar(address) {
-            Err(error) if is_damage(&error) => {
+            Err(error) if error.is_broken_file() => {
                 self.start_again()?;
                 Ok(None)
             }
@@ -484,15 +484,6 @@ impl Files {
         let sql = "INSERT INTO content (id, bytes) VALUES (?1, ?2)";
         change.execute(sql, params![change.last_insert_rowid(), bytes])?;
         Ok(change.commit()?)
-    }
-}
-
-/// Whether the file itself is wrong. A full disk or a file in use isn't.
-fn is_damage(error: &StoreError) -> bool {
-    match error {
-        StoreError::WrongKey => true,
-        StoreError::Sqlite(error) => error.sqlite_error_code() == Some(ErrorCode::DatabaseCorrupt),
-        _ => false,
     }
 }
 

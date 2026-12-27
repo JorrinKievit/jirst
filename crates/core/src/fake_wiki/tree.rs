@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::{
     Answer, Ask, FakeWiki, Plan, State,
-    pages::{doc, id_in, version},
+    pages::{doc, id_in, included, version},
     time,
 };
 
@@ -59,7 +59,9 @@ impl State {
         let mut answer = json!({
             "id": id.to_string(), "type": it.kind, "title": it.title(), "status": it.status,
             "parentId": parent.map(|it| it.to_string()), "position": it.position,
-            "authorId": it.author, "ownerId": it.owner, "createdAt": time(it.created),
+            "authorId": it.author, "ownerId": it.owner,
+            // Unlike a page.
+            "createdAt": it.created.timestamp_millis(),
             "version": version(it.versions.len(), it.last()), "spaceId": it.space.to_string(),
             "_links": {"webui": it.address(id, &self.spaces[&it.space]), "base": self.base()},
         });
@@ -108,7 +110,13 @@ impl State {
                     return Some(ask.not_found());
                 };
                 match method {
-                    "GET" => (200, self.other_json(id)),
+                    "GET" => {
+                        let mut answer = self.other_json(id);
+                        if ask.is("include-operations") {
+                            answer["operations"] = included(self.may(id, ask.who()));
+                        }
+                        (200, answer)
+                    }
                     "DELETE" => {
                         self.trash(id);
                         (204, Value::Null)

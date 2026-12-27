@@ -48,6 +48,7 @@ use jirst_core::{
     store::{Store, StoreError, Viewed},
     sync::{Command, SyncEvent, SyncHandle, chosen_spaces},
     timeline::Zoom,
+    wiki::WikiCommand,
 };
 
 use crate::{
@@ -1079,6 +1080,9 @@ impl Shell {
         }
         if let Some(sync) = &self.sync {
             sync.send(Command::Now);
+            if let Some(wiki) = sync.wiki() {
+                wiki.look(WikiCommand::Now);
+            }
         }
         self.status = Status::Syncing;
         self.refresh_status(cx);
@@ -2106,6 +2110,9 @@ impl Shell {
     }
 
     fn on_sync(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
+        if let SyncEvent::Wiki(event) = event {
+            return self.on_wiki(event, cx);
+        }
         let is_news = !matches!(event, SyncEvent::Progress { .. });
         self.take_in(event, cx);
         if is_news {
@@ -2158,8 +2165,8 @@ impl Shell {
             SyncEvent::NoteShows { key } => return self.say_note_shows(&key, cx),
             // It says when this person worked on something.
             SyncEvent::HistoryChanged { .. } => return self.tell_for_you(cx),
-            // The board area shows these.
-            SyncEvent::BoardFailed { .. } => return,
+            // The board area shows the first, and `on_wiki` gets the other.
+            SyncEvent::BoardFailed { .. } | SyncEvent::Wiki(_) => return,
             // A dialog can have made a waiting change old.
             SyncEvent::DashboardChanged { id } => {
                 // One dashboard with an id has other gadgets, and the same name and star.

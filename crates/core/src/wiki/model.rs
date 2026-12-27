@@ -101,7 +101,8 @@ pub struct Content {
     pub limits: Option<Limits>,
     /// When this person last changed it.
     pub contributed: Option<DateTime<Utc>>,
-    /// What this person may do with it, in Confluence's words.
+    /// What this person may do with it, in Confluence's words: `update`, and `create comment` when it
+    /// is about something else than itself.
     pub operations: Option<Vec<String>>,
 }
 
@@ -263,4 +264,25 @@ pub struct FileOf {
     /// The `fileId`, which is what a text has.
     pub media: String,
     pub version: Version,
+}
+
+/// An action item. Its page is the one that has it in its text.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(Debug))]
+pub struct Task {
+    pub id: u64,
+    pub page: u64,
+    /// The `localId` in the text.
+    pub local: String,
+    /// ADF.
+    pub doc: Value,
+    pub done: bool,
+    /// People are account ids.
+    pub assigned: Option<String>,
+    /// The start of that day where the account is.
+    pub due: Option<DateTime<Utc>>,
+    pub by: Option<String>,
+    pub at: DateTime<Utc>,
+    pub done_by: Option<String>,
+    pub done_at: Option<DateTime<Utc>>,
 }

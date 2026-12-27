@@ -13,6 +13,8 @@ mod saving;
 mod tests;
 mod tree;
 
+pub use self::pages::doc;
+
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     io::Write,
@@ -137,6 +139,8 @@ struct State {
     /// By account, what it can't do, such as `update` or `create comment`.
     forbidden: Vec<(String, String)>,
     signed_out: Vec<String>,
+    /// By account, the spaces that it can't see.
+    left: Vec<(String, u64)>,
     /// For the next requests that change something.
     troubles: VecDeque<Trouble>,
     /// For the next request with this in it.
@@ -204,6 +208,7 @@ impl FakeWiki {
             long_tasks: HashMap::new(),
             forbidden: Vec::new(),
             signed_out: Vec::new(),
+            left: Vec::new(),
             troubles: VecDeque::new(),
             troubles_at: Vec::new(),
             arounds: Vec::new(),
@@ -280,6 +285,11 @@ impl FakeWiki {
     pub fn forbid(&self, operation: &str) {
         let one = (self.account.into(), operation.into());
         self.state().forbidden.push(one);
+    }
+
+    /// This person can't see this space any more.
+    pub fn leave(&self, space: u64) {
+        self.state().left.push((self.account.into(), space));
     }
 
     pub fn plan(&self, plan: Plan) {
@@ -658,10 +668,22 @@ fn worked_out(ask: &Ask) -> Vec<&'static str> {
         ],
         ("GET", ["v2", "spaces"]) => [
             &list[..],
-            &["keys", "ids", "type", "status", "favorited-by"],
+            &[
+                "keys",
+                "ids",
+                "type",
+                "status",
+                "favorited-by",
+                "description-format",
+            ],
         ]
         .concat(),
-        ("GET", ["v2", "spaces", _]) => vec!["include-operations"],
+        ("GET", ["v2", "spaces", _]) => {
+            vec!["include-operations", "include-labels", "description-format"]
+        }
+        ("GET", ["v2", "folders" | "whiteboards" | "databases" | "embeds", _]) => {
+            vec!["include-operations"]
+        }
         ("GET", ["v2", "tasks"]) => [&list[..], &["body-format"], &around::TASK_FILTERS].concat(),
         (_, ["v2", "tasks", _]) => vec!["body-format"],
         ("GET", ["v2", .., "attachments"]) => {

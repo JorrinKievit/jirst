@@ -167,6 +167,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - **Starred:** spaces, then content.
 - Entries of the sidebar can be hidden and moved, by dragging and with the keyboard, on this computer.
 - Shortcuts of a space: a page, a space or an address, in your own order. The menu says that they are only yours.
+- When sync has a problem, the sidebar says so, as it does for Jira. The words are in `WikiEvent::Problem`, and `None` takes them away. Until this is built, nothing shows them.
 - Drafts and tasks have their entry here. **With C29:** the list of drafts. **With C42:** tasks.
 
 **Help** (`use-home-to-jump-into-work-and-see-whats-happening`, `what-is-the-new-navigation-in-confluence`, `save-a-page-for-later`). Left out: announcements of administrators and following people (no API), calendars.

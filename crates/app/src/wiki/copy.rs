@@ -1,0 +1,145 @@
+//! What the main window does itself with news about the copy of Confluence.
+
+use gpui_kit::{
+    Context, SharedString, Window,
+    component::{
+        WindowExt,
+        button::{Button, ButtonVariant},
+    },
+    prelude::*,
+};
+use jirst_core::wiki::{WikiCommand, WikiEvent};
+
+use crate::{message::Notification, shell::Shell, theme::ActiveRoles};
+
+/// There is at most one message about a copy that Jirst can't open.
+struct Unreadable;
+
+impl Shell {
+    pub(crate) fn on_wiki(&mut self, event: WikiEvent, cx: &mut Context<Self>) {
+        match event {
+            WikiEvent::Unreadable { loses_drafts } => self.offer_copy_again(loses_drafts, cx),
+            WikiEvent::NeedsUpdate => {
+                let said = Notification::error(
+                    "A newer Jirst made this copy of Confluence. Update Jirst to open it.",
+                )
+                .id1::<Unreadable>("unreadable");
+                self.notify(said.stays(), cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn offer_copy_again(&mut self, loses_drafts: bool, cx: &mut Context<Self>) {
+        let shell = cx.weak_entity();
+        let said = Notification::error("Jirst can't read its copy of Confluence.")
+            .id1::<Unreadable>("unreadable")
+            .action(move |_, _, cx| {
+                let shell = shell.clone();
+                Button::new("copy-confluence-again")
+                    .label("Copy again")
+                    .on_click(cx.listener(move |note, _, window, cx| {
+                        note.dismiss(window, cx);
+                        let shell = shell.clone();
+                        window.defer(cx, move |window, cx| {
+                            let _ = shell.update(cx, |shell, cx| {
+                                shell.ask_copy_again(loses_drafts, window, cx);
+                            });
+                        });
+                    }))
+            });
+        self.notify(said.stays(), cx);
+    }
+
+    fn ask_copy_again(&mut self, loses_drafts: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let shell = cx.weak_entity();
+        let description: SharedString = match loses_drafts {
+            true => {
+                "This deletes the copy and gets everything from Confluence again. What you wrote \
+                 there and didn't publish will be lost."
+            }
+            false => {
+                "This gets everything from Confluence again. What you wrote there and didn't \
+                 publish stays. Settings of the Confluence side go."
+            }
+        }
+        .into();
+        let variant = match loses_drafts {
+            true => ButtonVariant::Danger,
+            false => ButtonVariant::Primary,
+        };
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let shell = shell.clone();
+            dialog
+                .bg(cx.roles().menu)
+                .title("Copy Confluence again?")
+                .description(description.clone())
+                .ok_text("Copy again")
+                .ok_variant(variant)
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    let _ = shell.update(cx, |shell, _| {
+                        if let Some(sync) = shell.sync.as_ref().and_then(|it| it.wiki()) {
+                            sync.look(WikiCommand::CopyAgain { loses_drafts });
+                        }
+                    });
+                    true
+                })
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use gpui_kit::TestAppContext;
+    use jirst_core::{
+        sync::{Command, SyncEvent, SyncHandle},
+        wiki::{WikiCommand, WikiEvent, WikiSync},
+    };
+
+    use crate::{StartSync, testing::TestApp};
+
+    #[gpui_kit::test]
+    fn offers_to_copy_again(cx: &mut TestAppContext) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (sender, says) = std::sync::mpsc::channel();
+        let start_sync: StartSync = {
+            let seen = seen.clone();
+            Arc::new(move |_, events| {
+                sender.send(events).unwrap();
+                let seen = seen.clone();
+                let wiki = WikiSync::stand_in(move |commands| {
+                    commands.iter().for_each(|it| seen.lock().unwrap().push(it));
+                });
+                let jira = SyncHandle::stand_in(|commands| {
+                    while commands.recv().is_ok_and(|it| it != Command::Stop) {}
+                });
+                Ok(Some(jira.and_wiki(wiki)))
+            })
+        };
+        let mut app = TestApp::with_sync(cx, start_sync);
+        let events = says.try_recv().unwrap();
+        for loses_drafts in [true, false] {
+            let event = SyncEvent::Wiki(WikiEvent::Unreadable { loses_drafts });
+            events.try_send(event).unwrap();
+            app.settle();
+            app.click("copy-confluence-again");
+            app.click("ok");
+            app.settle();
+        }
+        // They arrive on another thread.
+        let start = std::time::Instant::now();
+        let again = || -> Vec<WikiCommand> {
+            let seen = seen.lock().unwrap();
+            let again = |it: &&WikiCommand| matches!(it, WikiCommand::CopyAgain { .. });
+            seen.iter().filter(again).copied().collect()
+        };
+        while again().len() < 2 && start.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let wanted = [true, false].map(|loses_drafts| WikiCommand::CopyAgain { loses_drafts });
+        assert_eq!(again(), wanted);
+    }
+}

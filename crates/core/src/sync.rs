@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashSet,
+    path::PathBuf,
     sync::{
         Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
@@ -25,11 +26,13 @@ use crate::{
     log::{Histories, HistorySlot, HistoryState},
     model::{Account, RefKind, Reference, WorkItem},
     notices::start_notices,
+    session::Session,
     site_changes::{FeaturesLater, Home},
     store::{
-        CONFLUENCE, JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, TRACKS_TIME, VOTES,
-        WATCHES, WEEK_START, WORK_TIME,
+        CONFLUENCE, DbKey, JQL_WORDS, MY_ID, MY_NAME, Store, StoreError, TIME_ZONE, TRACKS_TIME,
+        VOTES, WATCHES, WEEK_START, WORK_TIME,
     },
+    wiki::{WikiCommand, WikiEvent, WikiSync},
 };
 
 /// Work items per page. Jira gives no more than 100 when asked for all fields.
@@ -129,6 +132,8 @@ pub enum SyncEvent {
     SignInNeeded,
     /// The site is large. Sync goes on after `choose_spaces`, with a new syncer.
     ChooseSpaces,
+    /// Something about the copy of Confluence.
+    Wiki(WikiEvent),
     /// Something else went wrong. Sync tries again later.
     Failed {
         reason: String,
@@ -208,6 +213,8 @@ pub struct Syncer {
     pub(crate) forms: Forms,
     pub(crate) features_later: FeaturesLater,
     pub(crate) files: Option<Files>,
+    /// Where the copy of Confluence goes, and its key.
+    wiki: Option<(PathBuf, DbKey)>,
     pub(crate) upload: Option<Upload>,
     /// Wakes sync when an upload is over. Weak, because sync ends when nobody else has it.
     pub(crate) wake: Weak<mpsc::Sender<Command>>,
@@ -319,6 +326,7 @@ impl Syncer {
             forms: Forms::default(),
             features_later: FeaturesLater::default(),
             files: None,
+            wiki: None,
             upload: None,
             wake: Weak::new(),
             histories: Histories::default(),
@@ -330,6 +338,12 @@ impl Syncer {
             more_to_send: false,
             alone: HashSet::new(),
         }
+    }
+
+    /// Keeps the copy of Confluence fresh too, on a thread of its own.
+    pub fn with_confluence(mut self, session: &Session) -> Syncer {
+        self.wiki = Some((session.wiki_path(), session.db_key.clone()));
+        self
     }
 
     /// Does whatever is due.
@@ -1101,6 +1115,7 @@ pub struct SyncHandle {
     cards: CardsSlot,
     histories: HistorySlot,
     ask: Ask,
+    wiki: Option<WikiSync>,
     thread: JoinHandle<()>,
 }
 
@@ -1123,6 +1138,11 @@ impl SyncHandle {
             ask.changing.home = Some(Home::new(store, &syncer.events, &commands, &new_edit));
         }
         syncer.changes = Some(ask.for_sync(&stop));
+        let wiki = syncer.wiki.take().map(|(path, key)| {
+            // The same client, so when Atlassian asks one to wait, both do.
+            let (client, events) = (syncer.client.clone(), syncer.events.clone());
+            WikiSync::start(client, &syncer.account, path, key, events)
+        });
         let thread = std::thread::spawn(move || run(syncer, receiver));
         SyncHandle {
             commands,
@@ -1134,6 +1154,7 @@ impl SyncHandle {
             cards,
             histories,
             ask,
+            wiki,
             thread,
         }
     }
@@ -1153,11 +1174,29 @@ impl SyncHandle {
             cards: CardsSlot::default(),
             histories: HistorySlot::default(),
             ask: Ask::nobody(),
+            wiki: None,
             thread: std::thread::spawn(move || run(receiver)),
         }
     }
 
+    /// With this for Confluence, for tests of the app.
+    #[doc(hidden)]
+    pub fn and_wiki(mut self, wiki: WikiSync) -> SyncHandle {
+        self.wiki = Some(wiki);
+        self
+    }
+
+    /// `None` when nobody asked for a copy of Confluence.
+    pub fn wiki(&self) -> Option<&WikiSync> {
+        self.wiki.as_ref()
+    }
+
     pub fn send(&self, command: Command) {
+        match (command, &self.wiki) {
+            (Command::Stop, Some(wiki)) => wiki.end(),
+            (Command::Focused(focused), Some(wiki)) => wiki.look(WikiCommand::Focus(focused)),
+            _ => {}
+        }
         match command {
             Command::Stop => self.stop.store(true, Ordering::Relaxed),
             Command::Send => self.new_edit.store(true, Ordering::Relaxed),
@@ -1218,6 +1257,9 @@ impl SyncHandle {
     pub fn stop(self) {
         self.send(Command::Stop);
         let _ = self.thread.join();
+        if let Some(wiki) = self.wiki {
+            wiki.stop();
+        }
         if let Some(home) = &self.ask.changing.home {
             home.close();
         }
@@ -1340,7 +1382,6 @@ mod tests {
     use crate::{
         fake_jira::{ACCOUNT_ID, FakeJira, item, item_in},
         query::JqlWords,
-        store::DbKey,
     };
 
     struct Setup {

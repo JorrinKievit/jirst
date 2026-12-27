@@ -14,6 +14,8 @@
 
 `wiki/store/` is a file of its own (`…-wiki.db`) with the same key. Its layout goes by name: a feature has a `Feature` in its own file with its steps, what it forgets when content or a space goes, and which rows only this computer has. `layout.rs` lists them. `None` in a `Content` means "not known yet", and storing it keeps what is there. `make_wiki_site` fills one.
 
+`wiki/sync.rs` keeps it fresh on a thread of its own, in parts that are each due at a moment. Everything goes through `WikiAsk::ask`, which finds out whether a 401, 403 or 404 is a dead login, and only there. Whose text is missing follows from the versions in the copy, so nothing has to be remembered for it. A screen says what it shows with `WikiSync::look`, and hears about changes as `SyncEvent::Wiki`.
+
 ## Facts that surprised
 
 - `INSERT OR REPLACE` doesn't fire a delete trigger. A rebuilt database starts `AUTOINCREMENT` at 1 again.

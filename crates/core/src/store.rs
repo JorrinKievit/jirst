@@ -349,6 +349,19 @@ impl fmt::Debug for Draft {
     }
 }
 
+impl StoreError {
+    /// Whether the file itself is wrong. A full disk or a file in use isn't.
+    pub(crate) fn is_broken_file(&self) -> bool {
+        match self {
+            StoreError::WrongKey => true,
+            StoreError::Sqlite(error) => {
+                error.sqlite_error_code() == Some(ErrorCode::DatabaseCorrupt)
+            }
+            _ => false,
+        }
+    }
+}
+
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> StoreError {
         match error.sqlite_error_code() {

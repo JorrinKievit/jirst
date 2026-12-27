@@ -168,6 +168,10 @@ fn same(wanted: &Value, made: &Value, names: &HashMap<String, String>, place: &s
             let is_whole = rest.is_empty() || wanted.ends_with('*');
             assert!(fits && is_whole, "{place}: {wanted} and {made}");
         }
+        // The old API has some ids as numbers.
+        (Value::String(wanted), Value::Number(made)) => {
+            assert_eq!(fill(wanted, names), made.to_string(), "{place}");
+        }
         _ => assert_eq!(wanted, made, "{place}"),
     }
 }
@@ -184,7 +188,7 @@ macro_rules! recorded {
 // 409, 200 without a new version, 400 for a title: `versions`. An unknown node, what gets dropped,
 // tables: `saving`. A label and a move leave the order alone, a dead login: `lists`. Resolving
 // leaves the place, and the marks of new comments: `comments`.
-recorded!(versions saving edges parents trash drafts blogs comments files tree copies around lists);
+recorded!(versions saving edges parents trash drafts blogs comments files tree copies around lists sync);
 
 /// Someone's own site with a page. Gives both ids.
 fn site() -> (FakeWiki, u64, u64) {

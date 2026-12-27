@@ -13,7 +13,8 @@ You write the steps, this fills in `status` and `answer`:
   "login"   "dead" for one that doesn't work
   "wait"    ask again for at most this many seconds, until there are results or the task is done
 What differs each time becomes "*", and the storage format that comes along unasked is left out.
-Everything made here has a title that starts with "C09 ", and what has that is removed afterwards.
+Everything made here has a title that starts with the block that wrote the steps, such as "C09 ". What
+starts with that is removed afterwards.
 """
 import base64, json, os, pathlib, re, subprocess, sys, tempfile, time
 
@@ -23,7 +24,7 @@ BORING = {"_expandable", "ncsStepVersion", "editui", "edituiv2", "tinyui", "self
           "base64EncodedAri", "macroRenderedOutput", "friendlyWhen", "by", "elapsedTime", "history", "extensions",
           "friendlyLastModified", "_parentId",
           "contentTypeModified", "ncsStepVersionSource", "confRev", "webuiLink", "mediaTypeDescription"}
-VARIES = {"createdAt", "when", "position", "childPosition", "inlineMarkerRef", "inline-marker-ref",
+VARIES = {"createdAt", "createdDate", "when", "position", "childPosition", "inlineMarkerRef", "inline-marker-ref",
           "fileId", "resolutionLastModifiedAt", "macroId", "cursor", "updatedAt", "completedAt",
           "legacyAnchorId", "cqlQuery", "searchDuration", "lastUpdated", "lastModified", "favouritedDate"}
 
@@ -110,6 +111,7 @@ def main(file):
     _, space = call({"send": "GET /wiki/api/v2/spaces?keys=C01"}, {})
     names.update(space=space["results"][0]["id"], home=space["results"][0]["homepageId"])
     made = []
+    label = re.search(r'"title": "(C\d+ )', json.dumps(steps))[1]
     try:
         for step in steps:
             time.sleep(step.get("pause", 0))
@@ -130,7 +132,7 @@ def main(file):
                 step["answer"] = clean(answer, names)
     finally:
         _, pages = call({"send": f"GET /wiki/api/v2/spaces/{names['space']}/pages?limit=250"}, {})
-        made += [("pages", it["id"]) for it in pages["results"] if it["title"].startswith("C09 ")]
+        made += [("pages", it["id"]) for it in pages["results"] if it["title"].startswith(label)]
         for kind, one in reversed(list(dict.fromkeys(made))):
             for end in ("", "?purge=true", "?draft=true"):
                 call({"send": f"DELETE /wiki/api/v2/{kind}/{one}{end}"}, {})

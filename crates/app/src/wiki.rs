@@ -5,6 +5,7 @@
 //! asks the functions below for everything else, so it doesn't change with a new feature.
 
 pub mod commands;
+mod copy;
 pub mod keys;
 pub mod screens;
 pub mod side;

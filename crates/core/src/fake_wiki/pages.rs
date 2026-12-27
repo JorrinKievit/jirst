@@ -20,6 +20,18 @@ pub(super) struct Space {
     /// Who starred it, and who watches it.
     pub stars: Vec<String>,
     pub watchers: Vec<String>,
+    pub archived: bool,
+    /// Its labels with the prefix `team`.
+    pub categories: Vec<String>,
+}
+
+impl Space {
+    pub fn status(&self) -> &'static str {
+        match self.archived {
+            true => "archived",
+            false => "current",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -139,12 +151,24 @@ impl FakeWiki {
             owner: self.account.into(),
             stars: Vec::new(),
             watchers: Vec::new(),
+            archived: false,
+            categories: Vec::new(),
         };
         state.spaces.insert(id, space);
         let title = format!("{name} Home");
         let content = state.content("page", id, None, self.account, &title, doc(&[]));
         state.contents.insert(home, Arc::new(content));
         id
+    }
+
+    pub fn archive(&self, space: u64) {
+        self.state().spaces.get_mut(&space).unwrap().archived = true;
+    }
+
+    pub fn categorize(&self, space: u64, name: &str) {
+        let mut state = self.state();
+        let space = state.spaces.get_mut(&space).unwrap();
+        space.categories.push(name.into());
     }
 
     /// A page below the home page of a space, or below what has this id. Two can have one title,

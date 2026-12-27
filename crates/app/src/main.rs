@@ -113,7 +113,8 @@ impl Services {
                 let store = Store::open(&session.db_path, &session.db_key)?;
                 let client = Client::new(session.credentials.clone());
                 let syncer = Syncer::new(client, store, session.account.clone(), events)
-                    .with_files(Files::open(session)?)?;
+                    .with_files(Files::open(session)?)?
+                    .with_confluence(session);
                 Ok(Some(SyncHandle::start(syncer)))
             }),
         }

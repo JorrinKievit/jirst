@@ -252,7 +252,14 @@ impl State {
             it.state == "VIEW_RESTRICTED" && !it.permissions.iter().any(|it| it.who.1 == who)
         };
         let mut up = up.filter_map(|id| self.contents.get(&id));
-        !up.any(|it| hides(&it.around)) && self.is_allowed(id, who, "read")
+        let space = self.contents.get(&id).map(|it| it.space);
+        !space.is_some_and(|it| self.has_left(it, who))
+            && !up.any(|it| hides(&it.around))
+            && self.is_allowed(id, who, "read")
+    }
+
+    pub(super) fn has_left(&self, space: u64, who: &str) -> bool {
+        self.left.iter().any(|it| it.0 == who && it.1 == space)
     }
 
     pub(super) fn is_allowed(&self, id: u64, who: &str, operation: &str) -> bool {

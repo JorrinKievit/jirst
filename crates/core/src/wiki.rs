@@ -1,15 +1,19 @@
 //! Everything of Confluence that has no screen. Its local copy is a file of its own, see ADR 0005.
 
+pub mod calls;
 pub mod cql;
 pub mod databases;
 pub mod import;
 pub mod model;
 pub mod store;
+pub mod sync;
 pub mod templates;
 mod words;
 
 pub use self::{
+    calls::{Asked, WikiAsk, tasks::Of},
     model::*,
     store::{Lock, Node, Store, Tree, Unpublished, Unsent},
+    sync::{WikiCommand, WikiEvent, WikiSync},
     words::Fit,
 };

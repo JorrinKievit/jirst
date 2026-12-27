@@ -1,9 +1,10 @@
 //! Which files the pages have. Their bytes are in [`Files`](crate::files::Files).
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Store, content::is_here, from_time, layout::Feature, time, to_json};
 use crate::{
+    search::fold,
     store::StoreError,
     wiki::{FileOf, Version},
 };
@@ -30,19 +31,33 @@ impl Store {
         let mut rows = query.query([page as i64])?;
         let mut all = Vec::new();
         while let Some(row) = rows.next()? {
-            all.push(FileOf {
-                id: row.get(0)?,
-                page: row.get::<_, i64>(1)? as u64,
-                name: row.get(2)?,
-                kind: row.get(3)?,
-                media: row.get(4)?,
-                version: Version {
-                    number: row.get::<_, i64>(5)? as u64,
-                    at: from_time(row.get(6)?)?,
-                },
-            });
+            all.push(read(row)?);
         }
         Ok(all)
+    }
+
+    /// The files with all these words somewhere in their names, by name.
+    // ponytail: reads every name, so with 100,000 files it takes some 100 ms. An index of words
+    // when a search box needs it faster.
+    pub fn find_files(&self, typed: &str) -> Result<Vec<FileOf>, StoreError> {
+        let typed = fold(typed);
+        let words: Vec<&str> = typed.split_whitespace().collect();
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = "SELECT id, page, name, kind, media, version, version_at FROM file
+                   ORDER BY name, id";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut rows = query.query([])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(2)?;
+            let name = fold(&name);
+            if words.iter().all(|it| name.contains(it)) {
+                found.push(read(row)?);
+            }
+        }
+        Ok(found)
     }
 
     /// Adds or changes files. Leaves out the same ones as [`Store::put_comments`].
@@ -78,4 +93,18 @@ impl Store {
         self.db.execute(sql, [to_json(&ids)?])?;
         Ok(())
     }
+}
+
+fn read(row: &Row) -> Result<FileOf, StoreError> {
+    Ok(FileOf {
+        id: row.get(0)?,
+        page: row.get::<_, i64>(1)? as u64,
+        name: row.get(2)?,
+        kind: row.get(3)?,
+        media: row.get(4)?,
+        version: Version {
+            number: row.get::<_, i64>(5)? as u64,
+            at: from_time(row.get(6)?)?,
+        },
+    })
 }

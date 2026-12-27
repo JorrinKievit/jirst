@@ -7,8 +7,10 @@ mod drafts;
 mod files;
 mod layout;
 mod people;
+mod progress;
 mod settings;
 mod spaces;
+mod tasks;
 
 use std::{
     io::{Read, Write},
@@ -20,7 +22,7 @@ use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use serde::{Serialize, de::DeserializeOwned};
 
-pub(crate) use self::content::read_doc;
+pub(crate) use self::{content::read_doc, progress::Known};
 pub use self::{
     content::{Lock, Node, Tree},
     drafts::{Unpublished, Unsent},
