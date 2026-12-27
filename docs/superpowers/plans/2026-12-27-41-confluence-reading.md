@@ -269,16 +269,18 @@ Tests: `links_to_this_page` (by id, by address, by include), `related_without_la
 
 **Files:** Modify `crates/core/src/permalink.rs`, and `crates/app/src/panel.rs` and `crates/app/src/panel/web_links.rs`, which use `SiteLink::Page` now. Create `crates/core/src/wiki/links.rs`.
 
-**Public:** `SiteLink::{Content { id, kind, anchor, comment, version }, ByTitle { space, title, anchor }, WikiSpace, WikiShort}`; `link_to(content, anchor, comment) -> Url`; `short_link(answer) -> Result<Url>`; `is_honest(words, address) -> bool`.
+**Public:** `SiteLink::{Content { id, kind, anchor, comment, version }, ByTitle { space, title, posted, anchor, comment }, WikiSpace { key, anchor, comment }}`; `SiteLink::page()`; `wiki::links::link_to(site, space key, content, anchor, comment) -> Option<Url>`; `wiki::links::is_honest(words, address) -> bool`.
 
 **Behaviour**
-- Reads the addresses `/spaces/KEY/pages/ID/Title`, `/spaces/KEY/blog/…`, `/folder/`, `/database/`, `/whiteboard/`, `/overview`, `/pages/viewpage.action?pageId=`, `/display/KEY/Title`, `/display/KEY/2026/12/27/Title`, `?focusedCommentId=` and `#heading`, on the own site only.
-- A short link `/wiki/x/…` is asked with redirects off, and the address that comes back must be on the same site.
-- Words that look like an address and go somewhere else aren't honest, also with letters that look alike.
+- Reads the addresses `/spaces/KEY/pages/ID/Title`, `/spaces/KEY/blog/…`, both also with `edit-v2/ID`, `/folder/`, `/database/`, `/whiteboard/`, `/embed/`, `/overview`, `/pages/viewpage.action?pageId=` or `?spaceKey=&title=`, `/pages/resumedraft.action?draftId=`, `/display/KEY/Title`, `/display/KEY/2026/12/27/Title`, `?focusedCommentId=`, `?pageVersion=` and `#heading`, on the own site only.
+- `kind` is `None` when the address doesn't say it: `viewpage.action?pageId=` and a short link go to blog posts too. Who opens it looks in the copy.
+- A short link `/wiki/x/…` has the id in it: eight bytes in base64, lowest first, `-` for `/` and `_` for `+`, without the `A`s at the end. So Jirst reads it itself, also offline. The plan was to ask for it, but that address isn't in Atlassian's documentation ([ADR 0004](../../adr/0004-official-confluence-apis-only.md)), and it takes two redirects.
+- `link_to` gives `None` for a new page that Confluence doesn't know yet, and for slides. A blog post gets `viewpage.action?pageId=`, because its own address has a day in the time zone of its writer. A draft gets `resumedraft.action`.
+- Words that look like an address and go to another host aren't honest, also with letters that look alike, invisible ones, or another host before an `@`. In a sentence only words with `https://`, `www.` or a mail address count, and `report.pdf` is a file. What is stuck to the front, such as in `Login:bank.example` or `请看https://…`, doesn't hide the address. `README.md` alone is asked about, because `.md` is a country too.
 
-**Help** (`insert-links-and-anchors`, the part about addresses).
+**Help** (`insert-links-and-anchors`, the part about addresses). Built: links to headings, comments and anchors, whose names are case sensitive. Left out: `/wiki/Project+notes#anchor` without a space, which gives 404 on the test site; addresses of files (C32); links to pages that don't exist yet (C38).
 
-Tests: `old_addresses`, `short_link_elsewhere`, `plus_and_percent`, `chinese_title`, `false_link` (words "https://bank.example" with another address), `there_and_back` (every address that `link_to` makes is read again).
+Tests: `addresses`, `old_addresses`, `a_place_in_a_page`, `short_links`, `short_link_elsewhere` (another host with the same code), `plus_and_percent`, `chinese_title`, `false_link`, `honest_links`, `there_and_back` (every address that `link_to` makes is read again), `address_of_a_draft`, `no_address_yet`.
 
 ### Task 13: People, groups and profiles (C54)
 

@@ -1,20 +1,62 @@
 //! What a link into the site goes to.
 
+use chrono::NaiveDate;
 use url::Url;
 
 use crate::{
     search::{self, Typed},
     site::SiteUrl,
+    wiki::{self, Kind},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// No `Debug` outside tests, because an address can have the title of a page in it.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub enum SiteLink {
     /// The key of a work item.
     Item(String),
-    /// A page in the Confluence of this site.
-    Page { id: String },
+    /// Anything in the Confluence of this site that has an id.
+    Content {
+        id: u64,
+        /// `None` when the address doesn't say it. It is a page or a blog post then, and a short
+        /// link can also go to something else.
+        kind: Option<Kind>,
+        /// What stands behind the `#`, see [`anchors`](crate::adf::anchors).
+        anchor: Option<String>,
+        comment: Option<u64>,
+        version: Option<u64>,
+    },
+    /// An old address, with the title that the page had then.
+    ByTitle {
+        space: String,
+        title: String,
+        /// The day of a blog post. `None` for a page.
+        posted: Option<NaiveDate>,
+        anchor: Option<String>,
+        comment: Option<u64>,
+    },
+    /// The overview of a space, so the anchor and the comment are those of its page.
+    WikiSpace {
+        key: String,
+        anchor: Option<String>,
+        comment: Option<u64>,
+    },
     /// Another place on the site, or another site. Jirst asks nothing about it.
     Other,
+}
+
+impl SiteLink {
+    /// The id, when it can be a page.
+    pub fn page(&self) -> Option<u64> {
+        match self {
+            SiteLink::Content {
+                id,
+                kind: None | Some(Kind::Page),
+                ..
+            } => Some(*id),
+            _ => None,
+        }
+    }
 }
 
 /// `site` is the one we are signed in to.
@@ -26,31 +68,14 @@ pub fn read(url: &str, site: &SiteUrl) -> SiteLink {
     if !is_web || link.host_str() != Some(site.host()) || link.port().is_some() {
         return SiteLink::Other;
     }
-    let path: Vec<&str> = link.path().split('/').filter(|it| !it.is_empty()).collect();
-    if path.first() != Some(&"wiki") {
-        return match search::read(url, site) {
-            Typed::Key(key, _) => SiteLink::Item(key),
-            _ => SiteLink::Other,
-        };
+    let mut path = link.path().split('/').filter(|it| !it.is_empty());
+    if path.next() == Some("wiki") {
+        return wiki::links::read(&link);
     }
-    let id = match path[..] {
-        // Such as `/wiki/spaces/HR/pages/123/Title`, and `/wiki/spaces/HR/pages/edit-v2/123`.
-        ["wiki", "spaces", _, "pages", id, ..] if is_number(id) => Some(id.to_string()),
-        ["wiki", "spaces", _, "pages", _, id, ..] if is_number(id) => Some(id.to_string()),
-        ["wiki", "pages", "viewpage.action"] => {
-            let mut pairs = link.query_pairs().filter(|(name, _)| name == "pageId");
-            pairs.next().map(|(_, id)| id.into_owned())
-        }
-        _ => None,
-    };
-    match id.filter(|id| is_number(id)) {
-        Some(id) => SiteLink::Page { id },
-        None => SiteLink::Other,
+    match search::read(url, site) {
+        Typed::Key(key, _) => SiteLink::Item(key),
+        _ => SiteLink::Other,
     }
-}
-
-fn is_number(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -61,7 +86,6 @@ mod tests {
     fn links() {
         let site = SiteUrl::parse("example").unwrap();
         let item = || SiteLink::Item("AB-12".into());
-        let page = || SiteLink::Page { id: "123".into() };
         for (path, to) in [
             ("/browse/AB-12", item()),
             ("/browse/ab-12?focusedCommentId=5#x", item()),
@@ -70,13 +94,6 @@ mod tests {
                 item(),
             ),
             ("/jira/software/c/projects/AB/boards/7", SiteLink::Other),
-            ("/wiki/spaces/HR/pages/123/AB-12+rules", page()),
-            ("/wiki/spaces/~702/pages/123", page()),
-            ("/wiki/spaces/HR/pages/edit-v2/123", page()),
-            ("/wiki/pages/viewpage.action?pageId=123", page()),
-            ("/wiki/pages/viewpage.action?pageId=1/../2", SiteLink::Other),
-            ("/wiki/spaces/HR/overview", SiteLink::Other),
-            ("/wiki/x/4AAB", SiteLink::Other),
             ("", SiteLink::Other),
         ] {
             assert_eq!(
@@ -85,6 +102,16 @@ mod tests {
                 "{path}"
             );
         }
+        let page = read(
+            "https://example.atlassian.net/wiki/spaces/HR/pages/123/AB-12+rules",
+            &site,
+        );
+        assert_eq!(page.page(), Some(123));
+        let folder = read(
+            "https://example.atlassian.net/wiki/spaces/HR/folder/123",
+            &site,
+        );
+        assert_eq!(folder.page(), None);
         for url in [
             "https://other.atlassian.net/browse/AB-12",
             "https://other.atlassian.net/wiki/spaces/HR/pages/123",

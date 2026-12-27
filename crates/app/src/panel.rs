@@ -221,9 +221,10 @@ impl Sources {
         let find = || {
             let store = self.copy.store.borrow();
             let store = store.as_ref()?;
-            match permalink::read(url, &self.site) {
+            let link = permalink::read(url, &self.site);
+            match &link {
                 SiteLink::Item(key) => {
-                    let item = store.work_item(&key).ok()??;
+                    let item = store.work_item(key).ok()??;
                     let status = &item.fields["status"];
                     let colour = match status["statusCategory"]["key"].as_str() {
                         Some("done") => "green",
@@ -237,12 +238,12 @@ impl Sources {
                         status: name.map(|name| (name.into(), colour)),
                     })
                 }
-                SiteLink::Page { id } => {
+                _ => {
+                    let id = link.page()?.to_string();
                     let heard = self.pages.borrow().get(&id).cloned();
                     let text = heard.unwrap_or_else(|| store.page_title(&id).ok()?)?;
                     Some(Title { text, status: None })
                 }
-                SiteLink::Other => None,
             }
         };
         let found = find();

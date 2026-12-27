@@ -14,11 +14,7 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use jirst_core::{
-    adf::is_safe_link,
-    edits::WebLink,
-    permalink::{self, SiteLink},
-};
+use jirst_core::{adf::is_safe_link, edits::WebLink, permalink};
 use serde_json::Value;
 
 use super::{Open, Panel, REST, part, related::pressable};
@@ -132,9 +128,10 @@ impl Panel {
         content.comments.iter().for_each(|it| it.links(&mut links));
         links.extend(content.web_links.iter().map(|it| it.url.clone()));
         for url in links {
-            let SiteLink::Page { id } = permalink::read(&url, &self.sources.site) else {
+            let Some(id) = permalink::read(&url, &self.sources.site).page() else {
                 continue;
             };
+            let id = id.to_string();
             if !open.asked_pages.insert(id.clone()) {
                 continue;
             }

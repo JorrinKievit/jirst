@@ -844,10 +844,17 @@ fn change_more_than_was_left(cx: &mut TestAppContext) {
 fn titles(cx: &mut TestAppContext) {
     let site = crate::testing::session().credentials.site.to_string();
     let page = format!("{site}/wiki/spaces/HR/pages/7");
+    // The short link of the same page.
+    let short = format!("{site}/wiki/x/Bw");
+    let folder = format!("{site}/wiki/spaces/HR/folder/9");
     let other = "https://other.atlassian.net/wiki/spaces/HR/pages/8";
     let item_url = format!("{site}/browse/AB-1");
     let about = |url: &str| comment(1, json!({"body": adf::from_markdown(url)}));
-    let fields = comments(vec![about(&page), about(other), about(&item_url)]);
+    let fields = comments(
+        [&page, &short, &folder, other, &item_url]
+            .map(about)
+            .to_vec(),
+    );
     let mut app = start(cx, settings("10"), vec![item(1, TO_DO, fields)]);
     let fake = jira(&mut app);
     let known = ("7".to_string(), "Rules & prices".to_string());
@@ -864,6 +871,8 @@ fn titles(cx: &mut TestAppContext) {
     assert_eq!(title(&mut app, &page), None);
     app.wait(REST);
     assert_eq!(title(&mut app, &page).unwrap().text, "Rules & prices");
+    assert_eq!(title(&mut app, &short).unwrap().text, "Rules & prices");
+    assert_eq!(title(&mut app, &folder), None);
     assert_eq!(title(&mut app, other), None);
     let own = title(&mut app, &item_url).unwrap();
     assert!(

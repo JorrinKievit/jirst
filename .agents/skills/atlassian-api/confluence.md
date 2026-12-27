@@ -148,7 +148,8 @@ Measured on 2026-12-27 (block C08) with some 400 queries. `crates/core/src/wiki/
 - The conversion translates `at:i18n` into the language of the account, 500 keys in one request. A key without words comes back as the key, which is so for the 97 descriptions and the one name that are keys. Markup in words comes back as readable text, also with `at:rawxhtml`. A variable without a declaration disappears.
 - A character that XML doesn't allow gives 200 with "Corrupted content - please contact Atlassian Support" in the text.
 - `POST ~/contentbody/convert/async/{to}`, then `GET ~/contentbody/convert/async/{id}`, takes 1 to 2 seconds. Storage to `atlas_doc_format` works. A template with its `at:declarations` keeps its variables as an `inlineExtension` with key `variable`, and all three kinds come back the same in the other direction. Without the declarations they are lost. ADF to `export_view` with `contentIdContext` gives HTML with **every macro worked out by Confluence**. Only `pagetree` came back empty, and an unknown macro gives a placeholder picture.
-- `_links.webui` starts at `/spaces/..`: put the site and `/wiki` before it. `crates/core/src/permalink.rs` reads page addresses. `/wiki/x/..` answers with a redirect.
+- `_links.webui` starts at `/spaces/..`: put the site and `/wiki` before it. `wiki::links` reads and makes addresses.
+- **Addresses** (C53, 2026-12-27): `/display/KEY/Title`, `/display/KEY/2026/12/27/Title` and `viewpage.action?spaceKey=&title=` find a page by its title, whatever the capitals, and redirect. A blog post needs its day, and 404 without. `viewpage.action?pageId=` redirects to pages and blog posts, keeps the rest of the query, and gives 403 for a folder or smart link. `/wiki/x/{code}` redirects to `tinyurl.action`, and that to the content. The code is the id: eight bytes in base64, lowest first, without the `A`s at the end, which was right for 100 of 100 pages.
 
 ## No API
 
@@ -162,6 +163,7 @@ A synced block can be sent, and the page keeps it, but a copy of it says in the 
 - What only paid plans have. Its shapes come from the documentation.
 - Pages from before the present editor: whether every one comes as ADF.
 - Writing entries in a database.
+- That `?pageVersion=` in an address shows that version. A redirect keeps it.
 - The name of a second heading with the same words, `My-plan.1`. It comes from the code of Atlassian's own viewer.
 - What "unique" counts below a tag field of a database, and what "contains" does with several tags.
 
