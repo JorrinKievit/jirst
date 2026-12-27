@@ -247,6 +247,30 @@ fn news() {
     assert_eq!(home.spaces.len(), 1);
 }
 
+/// The same for what this person watches: a page, or everything in a space.
+#[test]
+fn news_of_what_you_watch() {
+    let all = [
+        changed(1, OTHER, "kim", 5),
+        changed(2, OTHER, "kim", 1),
+        changed(3, OTHER, ME, 2),
+        changed(4, 9, "kim", 3),
+    ];
+    let (_dir, mut store) = store(&all, &[comment(50, 1, "kim", 4)]);
+    let news = |store: &Store| {
+        let home = store.home(ME, &HashSet::new(), now()).unwrap();
+        let news = home.news.iter().map(|it| (it.item.id, it.did));
+        news.collect::<Vec<_>>()
+    };
+    assert_eq!(news(&store), []);
+    store.put_spaces(&[space(9, "Watched")]).unwrap();
+    store.set_watched(&[1, 3], &["S9".into()], now()).unwrap();
+    let both = [(4, Did::Changed), (1, Did::Commented)];
+    assert_eq!(news(&store), both);
+    store.watches(1, false, false, now()).unwrap();
+    assert_eq!(news(&store), both[..1]);
+}
+
 /// A like has no date, so those of an old page don't make it popular this week.
 #[test]
 fn popular() {

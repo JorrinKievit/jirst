@@ -11,7 +11,7 @@ use super::{
 use crate::{
     edits::is_new,
     store::StoreError,
-    wiki::{Comment, Version},
+    wiki::{Comment, Version, notices::on_comments},
 };
 
 pub(super) const FEATURE: Feature = Feature {
@@ -88,7 +88,7 @@ impl Store {
     /// without a new version.
     pub fn put_comments(&mut self, comments: &[Comment]) -> Result<Vec<u64>, StoreError> {
         let change = self.change()?;
-        let mut marked = Vec::new();
+        let (mut marked, mut new) = (Vec::new(), Vec::new());
         for it in comments {
             let sql = "SELECT version_at FROM comment WHERE id = ?1";
             let mut stored = change.prepare_cached(sql)?;
@@ -98,6 +98,11 @@ impl Store {
             if is_older || !is_here(&change, it.page)? {
                 continue;
             }
+            let old = match stored {
+                Some(_) => comment(&change, it.id).or_else(damaged)?,
+                None => None,
+            };
+            new.push((old, it.clone()));
             let sql = "INSERT OR REPLACE INTO comment
                        (id, page, parent, person, at, version, version_at, doc, likes, liked, about)
                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
@@ -126,6 +131,8 @@ impl Store {
                 marked.push(it.page);
             }
         }
+        // An answer can come before what it answers.
+        on_comments(&change, &new, |it| thread(&change, it))?;
         Ok(change.commit().map(|()| marked)?)
     }
 
@@ -216,9 +223,29 @@ impl Store {
 
     pub fn remove_comments(&mut self, ids: &[u64]) -> Result<(), StoreError> {
         let sql = "DELETE FROM comment WHERE id IN (SELECT value FROM json_each(?1))";
-        self.db.execute(sql, [to_json(&ids)?])?;
-        Ok(())
+        let change = self.change()?;
+        change.execute(sql, [to_json(&ids)?])?;
+        super::notices::drop_comments(&change, ids)?;
+        Ok(change.commit()?)
     }
+}
+
+/// What can't be read is written again.
+pub(super) fn damaged(error: StoreError) -> Result<Option<Comment>, StoreError> {
+    match error {
+        StoreError::Damaged => Ok(None),
+        error => Err(error),
+    }
+}
+
+/// The comment that this one answers, with all its answers.
+pub(super) fn thread(db: &Connection, of: &Comment) -> Result<Vec<Comment>, StoreError> {
+    let Some(parent) = of.parent else {
+        return Ok(Vec::new());
+    };
+    let ids = replies(db, of.page, parent)?.into_iter().chain([parent]);
+    let all = ids.map(|id| comment(db, id).or_else(damaged));
+    all.filter_map(Result::transpose).collect()
 }
 
 pub(crate) fn comment(db: &Connection, id: u64) -> Result<Option<Comment>, StoreError> {

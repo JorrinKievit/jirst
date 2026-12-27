@@ -25,7 +25,7 @@ use crate::{
     forms::Forms,
     log::{Histories, HistorySlot, HistoryState},
     model::{Account, RefKind, Reference, WorkItem},
-    notices::start_notices,
+    notices::{NoticeStore, start_notices},
     session::Session,
     site_changes::{FeaturesLater, Home},
     store::{

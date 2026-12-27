@@ -82,6 +82,8 @@ mod macro_form_tests;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]
+mod notices_tests;
+#[cfg(test)]
 mod order_tests;
 #[cfg(test)]
 mod page_files_tests;

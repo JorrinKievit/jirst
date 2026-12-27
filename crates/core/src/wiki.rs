@@ -18,6 +18,7 @@ pub mod live;
 pub mod macros;
 pub mod merge;
 pub mod model;
+pub mod notices;
 mod publish;
 pub mod reading_time;
 pub mod related;

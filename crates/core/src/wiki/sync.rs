@@ -39,6 +39,7 @@ use crate::{
     api::{ApiError, Client},
     edits::is_new,
     model::Account,
+    notices::NoticeStore,
     session::delete_copy,
     store::{DbKey, StoreError},
     sync::SyncEvent,
@@ -52,6 +53,8 @@ const TASKS_EVERY: Duration = Duration::from_secs(5 * 60);
 /// How long a part waits after Confluence can't be reached, and after anything else.
 const RETRY_OFFLINE: [u64; 4] = [5, 10, 20, 60];
 pub(super) const RETRY_PART: Duration = Duration::from_secs(5 * 60);
+/// How long a new notice waits for others.
+const NOTICES_WAIT: Duration = Duration::from_secs(10);
 /// When Atlassian asked both to wait, Jira goes first.
 pub(super) const AFTER_JIRA: Duration = Duration::from_secs(1);
 /// How many can go from the copy without a second look.
@@ -115,6 +118,8 @@ pub enum WikiEvent {
     Uploading { edit: i64, percent: u8 },
     /// Names of people.
     People,
+    /// Others did something that this person wants to know, as in [`SyncEvent::Notices`].
+    Notices { new: Vec<String>, is_first: bool },
     /// How many texts of the first copy are here.
     Progress { texts: u64, of: u64 },
     /// See [`Store::extras_complete`].
@@ -223,6 +228,7 @@ pub(crate) enum Part {
     Open,
     Databases,
     Space,
+    Watched,
     Changes,
     Compare,
     Names,
@@ -235,11 +241,12 @@ pub(crate) enum Part {
 }
 
 impl Part {
-    const ALL: [Part; 13] = [
+    const ALL: [Part; 14] = [
         Part::Edits,
         Part::Open,
         Part::Databases,
         Part::Space,
+        Part::Watched,
         Part::Changes,
         Part::Compare,
         Part::Names,
@@ -531,6 +538,12 @@ pub(crate) struct WikiSyncer {
     /// Spaces whose categories and rights are due, and when all of them are again.
     details: VecDeque<u64>,
     details_round: Instant,
+    /// The notices that nobody called `told` for and that an event had.
+    announced: HashSet<String>,
+    /// Since when there are new ones.
+    notices_wait: Option<Instant>,
+    /// What happened while Jirst was closed is told.
+    is_caught_up: bool,
 }
 
 impl WikiSyncer {
@@ -570,6 +583,9 @@ impl WikiSyncer {
             named: HashSet::new(),
             details: VecDeque::new(),
             details_round: now,
+            announced: HashSet::new(),
+            notices_wait: None,
+            is_caught_up: false,
         };
         if syncer.edits_due().is_some() {
             syncer.wake(Part::Edits);
@@ -622,6 +638,7 @@ impl WikiSyncer {
     /// Everything that needs the lists to be there.
     fn wake_the_rest(&mut self) {
         for part in [
+            Part::Watched,
             Part::Changes,
             Part::Tasks,
             Part::Extras,
@@ -682,10 +699,37 @@ impl WikiSyncer {
             .find(|it| due(it).is_some_and(|it| it <= now))
         {
             self.work(part)?;
+            self.tell_notices(false)?;
             return Ok(Some(Duration::ZERO));
         }
         let next = Part::ALL.iter().filter_map(due).min();
+        self.tell_notices(true)?;
         Ok(next.map(|it| it.saturating_duration_since(now)))
+    }
+
+    /// Sends the event for the new notices. While something else is due it waits a moment, so a page
+    /// with its text and comments, and everything from while Jirst was closed, is one event.
+    fn tell_notices(&mut self, is_idle: bool) -> Result<(), Halt> {
+        let untold = match self.store.untold_notices() {
+            Ok(untold) => untold,
+            // The part that reads the copy says so.
+            Err(_) => return Ok(()),
+        };
+        let is_new = |it: &&String| !self.announced.contains(*it);
+        let new: Vec<String> = untold.iter().filter(is_new).cloned().collect();
+        if !new.is_empty() {
+            let since = *self.notices_wait.get_or_insert_with(Instant::now);
+            if !is_idle && since.elapsed() < NOTICES_WAIT {
+                return Ok(());
+            }
+            let is_first = !self.is_caught_up;
+            self.way.tell(WikiEvent::Notices { new, is_first });
+        }
+        self.notices_wait = None;
+        self.announced = untold.into_iter().collect();
+        let is_fresh = self.plans[Part::Changes as usize].failures == 0;
+        self.is_caught_up |= is_idle && is_fresh && self.store.is_copied().unwrap_or(false);
+        Ok(())
     }
 
     fn wait(&mut self, wait: Option<Duration>) -> Result<(), Halt> {
@@ -775,6 +819,7 @@ impl WikiSyncer {
             Part::Open => self.fetch_open(),
             Part::Databases => self.fetch_databases(),
             Part::Space => self.compare_watched(),
+            Part::Watched => self.fetch_watched(),
             Part::Changes => self.fetch_changes(),
             Part::Compare => self.compare(None),
             Part::Names => self.fetch_names(),
@@ -842,7 +887,7 @@ impl WikiSyncer {
             }
             Part::Compare | Part::Comments => Some(COMPARE_EVERY),
             Part::Tasks => Some(TASKS_EVERY),
-            Part::Files => Some(HOUR),
+            Part::Files | Part::Watched => Some(HOUR),
             Part::Texts => (self.texts_changed || !self.texts.is_empty()).then_some(Duration::ZERO),
             Part::Details => (!self.details.is_empty()).then_some(Duration::ZERO),
         }

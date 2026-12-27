@@ -2,8 +2,8 @@
 
 use chrono::{DateTime, Days, Local, NaiveTime, TimeDelta, Utc};
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role, SharedString,
-    Subscription, SystemNotification, WeakEntity, Window,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Role,
+    SharedString, Subscription, SystemNotification, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -14,6 +14,7 @@ use gpui_kit::{
         list::List,
         menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
+        radio::{Radio, RadioGroup},
         switch::Switch,
         v_flex,
     },
@@ -24,6 +25,7 @@ use gpui_kit::{
 use jirst_core::{
     notices::{Wish, Wishes},
     store::Store,
+    wiki::notices::Wishes as PageWishes,
 };
 use serde_json::Value;
 
@@ -35,6 +37,7 @@ use crate::{
     shell::Shell,
     theme::ActiveRoles,
     ui::{Hint, if_long, name, web_link},
+    wiki::{copy::WikiCopy, side::Side},
 };
 
 /// The setting with the time until which the desktop stays quiet.
@@ -47,14 +50,57 @@ pub fn paused_until(store: &Store, now: DateTime<Utc>) -> Option<DateTime<Utc>> 
     Some(until).filter(|until| *until > now)
 }
 
-struct Kind {
+struct Kind<W: 'static> {
     name: &'static str,
     /// These can go to the desktop.
     is_direct: bool,
-    of: fn(&mut Wishes) -> &mut Wish,
+    of: fn(&mut W) -> &mut Wish,
 }
 
-const KINDS: [Kind; 7] = [
+const PAGE_KINDS: [Kind<PageWishes>; 8] = [
+    Kind {
+        name: "Mentions of you",
+        is_direct: true,
+        of: |wishes| &mut wishes.mentioned,
+    },
+    Kind {
+        name: "Replies to you",
+        is_direct: true,
+        of: |wishes| &mut wishes.replied,
+    },
+    Kind {
+        name: "Comments",
+        is_direct: true,
+        of: |wishes| &mut wishes.commented,
+    },
+    Kind {
+        name: "Action items for you",
+        is_direct: true,
+        of: |wishes| &mut wishes.task,
+    },
+    Kind {
+        name: "Your comments resolved",
+        is_direct: true,
+        of: |wishes| &mut wishes.resolved,
+    },
+    Kind {
+        name: "Changes to pages",
+        is_direct: false,
+        of: |wishes| &mut wishes.changed,
+    },
+    Kind {
+        name: "New pages in spaces you watch",
+        is_direct: false,
+        of: |wishes| &mut wishes.posted,
+    },
+    Kind {
+        name: "Likes",
+        is_direct: false,
+        of: |wishes| &mut wishes.liked,
+    },
+];
+
+const KINDS: [Kind<Wishes>; 7] = [
     Kind {
         name: "Work assigned to you",
         is_direct: true,
@@ -105,6 +151,14 @@ const EVERY: &str = "All spaces";
 
 pub struct NotificationSettings {
     shell: WeakEntity<Shell>,
+    /// Whose choices these are.
+    side: Side,
+    has_confluence: bool,
+    pages: WikiCopy,
+    /// What someone chose for pages. `None` while there is no copy that can be read.
+    page_wishes: Option<PageWishes>,
+    /// The copy is taking them. Those that change meanwhile go after that.
+    is_saving: bool,
     /// The space that the choices are for, by its id. `None` for all that have none of their own.
     space: Option<String>,
     /// The list of spaces, while it is open.
@@ -129,8 +183,69 @@ impl NotificationSettings {
         cx.notify();
     }
 
+    fn set_page_wishes(&mut self, change: impl FnOnce(&mut PageWishes), cx: &mut Context<Self>) {
+        if let Some(wishes) = &mut self.page_wishes {
+            change(wishes);
+            self.save_page_wishes(cx);
+        }
+        cx.notify();
+    }
+
+    /// Sync can be writing the copy, so this waits for it. It goes on when the dialog closes.
+    fn save_page_wishes(&mut self, cx: &mut Context<Self>) {
+        let Some(wishes) = self.page_wishes.clone().filter(|_| !self.is_saving) else {
+            return;
+        };
+        self.is_saving = true;
+        let going = wishes.clone();
+        let saving = self.pages.write(move |store| store.set_wishes(&going), cx);
+        // It holds this, so what someone changes last is saved too.
+        let this = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let saved = saving.await;
+            this.update(cx, |this, cx| {
+                this.is_saving = false;
+                let why = match saved {
+                    Some(Ok(())) if this.page_wishes.as_ref() == Some(&wishes) => return,
+                    Some(Ok(())) => return this.save_page_wishes(cx),
+                    Some(Err(error)) => error.to_string(),
+                    None => "there is no copy of Confluence now".into(),
+                };
+                // The choices that are on the screen have to be those that count.
+                this.read_page_wishes();
+                cx.notify();
+                let text = format!("Jirst couldn't save this: {why}");
+                let _ = this.shell.update(cx, |shell, cx| shell.say(text, cx));
+            });
+        })
+        .detach();
+    }
+
+    fn read_page_wishes(&mut self) {
+        self.page_wishes = self.pages.read(|store| store.wishes()).ok().flatten();
+    }
+
+    fn show_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        (self.side, self.space, self.choosing) = (side, None, None);
+        cx.notify();
+    }
+
+    /// The id of the chosen space of Confluence.
+    fn page_space(&self) -> Option<u64> {
+        self.space.as_ref()?.parse().ok()
+    }
+
     /// The space that is chosen, with its name.
     fn chosen(&self, cx: &App) -> Option<(String, SharedString)> {
+        if self.side == Side::Confluence {
+            let id = self.page_space()?;
+            let space = self.pages.read(|store| store.space(id)).ok().flatten();
+            // `leave_gone_space` is for one that is gone. This one couldn't be read.
+            let name = space
+                .flatten()
+                .map_or("One space".into(), |it| it.name.into());
+            return Some((id.to_string(), name));
+        }
         let shell = self.shell.upgrade()?;
         let id = self.space.as_ref()?;
         let mut all = shell.read(cx).copied_spaces();
@@ -138,14 +253,59 @@ impl NotificationSettings {
         Some((id.clone(), space.name.clone().into()))
     }
 
+    /// Goes back to all spaces when the chosen one is gone.
+    fn leave_gone_space(&mut self, cx: &App) {
+        let Some(id) = self.space.clone() else { return };
+        let is_gone = match self.side {
+            Side::Confluence => {
+                let space = self.page_space();
+                let read = space.map(|id| self.pages.read(|store| store.space(id)));
+                // A failure doesn't say that.
+                matches!(read, Some(Ok(Some(None))))
+            }
+            Side::Jira => {
+                let shell = self.shell.upgrade();
+                shell.is_some_and(|it| !it.read(cx).copied_spaces().any(|it| it.id == id))
+            }
+        };
+        if is_gone {
+            self.space = None;
+        }
+    }
+
     fn list_spaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut all = match self.side {
+            Side::Jira => self.jira_spaces(cx),
+            Side::Confluence => self.wiki_spaces(),
+        };
+        all.sort_by_key(|it| (it.detail.is_none(), it.name.to_lowercase()));
+        all.insert(0, Pick::new("", EVERY, Value::Null));
+        let now = self.space.clone().unwrap_or_default();
+        self.choosing = Some(Choosing::new(all, &[], &now, Self::chose, window, cx));
+        cx.notify();
+    }
+
+    fn wiki_spaces(&self) -> Vec<Pick> {
+        let all = self.pages.read(|store| store.spaces()).ok().flatten();
+        let own = self.page_wishes.as_ref().map(|it| &it.spaces);
+        let all = all.unwrap_or_default().into_iter();
+        all.map(|it| {
+            let has_own = own.is_some_and(|own| own.contains_key(&it.id));
+            let mut space = Pick::new(it.id.to_string(), it.name, Value::Null);
+            space.detail = has_own.then(|| "Own choices".into());
+            space
+        })
+        .collect()
+    }
+
+    fn jira_spaces(&self, cx: &App) -> Vec<Pick> {
         let Some(shell) = self.shell.upgrade() else {
-            return;
+            return Vec::new();
         };
         let shell = shell.read(cx);
         let own = shell.with_store(|store| store.wishes().unwrap_or_default().spaces);
         let own = own.unwrap_or_default();
-        let mut all: Vec<Pick> = shell
+        shell
             .copied_spaces()
             .map(|it| {
                 let mut space = Pick::new(it.id.clone(), it.name.clone(), it.json.clone());
@@ -153,12 +313,7 @@ impl NotificationSettings {
                 space.detail = own.contains_key(&it.id).then(|| "Own choices".into());
                 space
             })
-            .collect();
-        all.sort_by_key(|it| (it.detail.is_none(), it.name.to_lowercase()));
-        all.insert(0, Pick::new("", EVERY, Value::Null));
-        let now = self.space.clone().unwrap_or_default();
-        self.choosing = Some(Choosing::new(all, &[], &now, Self::chose, window, cx));
-        cx.notify();
+            .collect()
     }
 
     fn chose(&mut self, space: Option<Pick>, window: &mut Window, cx: &mut Context<Self>) {
@@ -179,20 +334,20 @@ impl NotificationSettings {
         cx.notify();
     }
 
-    fn kind(
+    /// A row with what someone chose for one kind. `set` changes it.
+    fn kind<W>(
         &self,
-        kind: &'static Kind,
-        wishes: &Wishes,
+        kind: &'static Kind<W>,
+        now: Wish,
+        space: Option<&SharedString>,
+        set: fn(&mut Self, &'static Kind<W>, Wish, &mut Context<Self>),
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let space = self.chosen(cx);
-        let id = space.as_ref().map(|it| it.0.clone());
-        let now = *(kind.of)(&mut wishes.in_space(id.as_deref()).clone());
-        let about = match &space {
-            Some((_, space)) => format!("{} in {space}", kind.name),
+    ) -> AnyElement {
+        let about = match space {
+            Some(space) => format!("{} in {space}", kind.name),
             None => kind.name.into(),
         };
-        let this = cx.weak_entity();
+        let (this, drawn_for) = (cx.weak_entity(), self.space.clone());
         let choice = Button::new(kind.name)
             .ghost()
             .small()
@@ -203,17 +358,16 @@ impl NotificationSettings {
                 let all = [Wish::ListAndDesktop, Wish::List, Wish::Nothing];
                 let all = all.into_iter().skip(usize::from(!kind.is_direct));
                 all.fold(menu, |menu, wish| {
-                    let (this, id) = (this.clone(), id.clone());
+                    let (this, drawn_for) = (this.clone(), drawn_for.clone());
                     let item = PopupMenuItem::new(words(wish)).checked(wish == now);
                     menu.item(item.on_click(move |_, _, cx| {
                         let _ = this.update(cx, |this, cx| {
-                            this.set_wishes(
-                                |wishes| match &id {
-                                    None => *(kind.of)(wishes) = wish,
-                                    Some(id) => *(kind.of)(wishes.own(id)) = wish,
-                                },
-                                cx,
-                            );
+                            this.leave_gone_space(cx);
+                            // Its space went while the menu was open.
+                            if this.space == drawn_for {
+                                set(this, kind, wish, cx);
+                            }
+                            cx.notify();
                         });
                     }))
                 })
@@ -225,11 +379,95 @@ impl NotificationSettings {
             .child(kind.name)
             // Its text lines up with the edge.
             .child(div().mr(px(-8.)).flex_shrink_0().child(choice))
+            .into_any_element()
+    }
+
+    fn set_kind(&mut self, kind: &'static Kind<Wishes>, wish: Wish, cx: &mut Context<Self>) {
+        let id = self.space.clone();
+        self.set_wishes(
+            |wishes| match &id {
+                None => *(kind.of)(wishes) = wish,
+                Some(id) => *(kind.of)(wishes.own(id)) = wish,
+            },
+            cx,
+        );
+    }
+
+    fn set_page_kind(
+        &mut self,
+        kind: &'static Kind<PageWishes>,
+        wish: Wish,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.page_space();
+        self.set_page_wishes(
+            |wishes| match id {
+                None => *(kind.of)(wishes) = wish,
+                Some(id) => *(kind.of)(wishes.own(id)) = wish,
+            },
+            cx,
+        );
+    }
+
+    /// Whether a space has choices of its own.
+    fn has_own(&self, space: &str, wishes: &Wishes) -> bool {
+        match self.side {
+            Side::Jira => wishes.spaces.contains_key(space),
+            Side::Confluence => {
+                let own = self.page_wishes.as_ref().map(|it| &it.spaces);
+                own.zip(self.page_space())
+                    .is_some_and(|(own, id)| own.contains_key(&id))
+            }
+        }
+    }
+
+    fn forget_own(&mut self, space: &str, cx: &mut Context<Self>) {
+        match (self.side, self.page_space()) {
+            (Side::Jira, _) => {
+                self.set_wishes(|wishes| drop(wishes.spaces.remove(space)), cx);
+            }
+            (Side::Confluence, Some(id)) => {
+                self.set_page_wishes(|wishes| drop(wishes.spaces.remove(&id)), cx);
+            }
+            (Side::Confluence, None) => {}
+        }
+    }
+
+    /// The choices per kind, for Jira or for Confluence.
+    fn kinds(
+        &self,
+        wishes: &Wishes,
+        space: Option<&SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if self.side == Side::Jira {
+            let mut wishes = wishes.in_space(self.space.as_deref()).clone();
+            let rows = KINDS.iter().map(|kind| {
+                let now = *(kind.of)(&mut wishes);
+                self.kind(kind, now, space, Self::set_kind, cx)
+            });
+            return rows.collect();
+        }
+        let Some(wishes) = &self.page_wishes else {
+            let text = "Jirst has no copy of Confluence that it can read now. Your choices show up here when it does.";
+            let muted = cx.roles().text_muted;
+            return vec![div().text_color(muted).child(text).into_any_element()];
+        };
+        let mut wishes = wishes.in_space(self.page_space()).clone();
+        let rows = PAGE_KINDS.iter().map(|kind| {
+            let now = *(kind.of)(&mut wishes);
+            self.kind(kind, now, space, Self::set_page_kind, cx)
+        });
+        rows.collect()
     }
 
     /// Which spaces the choices below it are for.
-    fn space(&self, wishes: &Wishes, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let space = self.chosen(cx);
+    fn space(
+        &self,
+        wishes: &Wishes,
+        space: Option<(String, SharedString)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let text = space.as_ref().map_or(EVERY.into(), |it| it.1.clone());
         let button = Button::new("wishes-space")
             .small()
@@ -261,13 +499,13 @@ impl NotificationSettings {
             let line = div().text_xs().text_color(muted).child(text);
             line.into_any_element()
         };
-        let state = space.map(|(id, _)| match wishes.spaces.contains_key(&id) {
+        let state = space.map(|(id, _)| match self.has_own(&id, wishes) {
             true => Button::new("wishes-reset")
                 .link()
                 .small()
                 .label("Use the choices of all spaces")
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_wishes(|wishes| drop(wishes.spaces.remove(&id)), cx);
+                    this.forget_own(&id, cx);
                     // The link goes.
                     this.space_button.focus(window, cx);
                 }))
@@ -446,18 +684,34 @@ impl Render for NotificationSettings {
                 .with_store(|store| store.wishes().unwrap_or_default())
         });
         let wishes = wishes.unwrap_or_default();
-        let kinds: Vec<_> = KINDS
-            .iter()
-            .map(|kind| self.kind(kind, &wishes, cx).into_any_element())
-            .collect();
-        let rows = v_flex().gap_1().children(kinds);
+        let space = self.chosen(cx);
+        let kinds = self.kinds(&wishes, space.as_ref().map(|it| &it.1), cx);
+        // As high for both, so nothing below it moves.
+        let most = if self.has_confluence {
+            PAGE_KINDS.len()
+        } else {
+            KINDS.len()
+        };
+        let rows = v_flex()
+            .gap_1()
+            .min_h(px(most as f32 * 32. - 4.))
+            .children(kinds);
+        let sides = self.has_confluence.then(|| {
+            RadioGroup::horizontal("wishes-side")
+                .children(Side::ALL.map(|it| Radio::new(it.name()).label(it.name())))
+                .selected_index(Side::ALL.iter().position(|it| *it == self.side))
+                .on_change(cx.listener(|this, at: &usize, _, cx| {
+                    this.show_side(Side::ALL[*at], cx);
+                }))
+        });
         v_flex()
             .pt_2()
             .gap_6()
             .text_sm()
             .child(
                 group("What you hear about", cx)
-                    .child(self.space(&wishes, cx))
+                    .children(sides)
+                    .child(self.space(&wishes, space, cx))
                     .child(rows),
             )
             .child(self.desktop(&wishes, cx))
@@ -473,12 +727,27 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let shell = cx.entity();
+        let (side, has_confluence) = (self.screens.side(), self.has_confluence());
+        let pages = self.wiki.copy.clone();
+        let page_wishes = pages.read(|store| store.wishes()).ok().flatten();
         let settings: Entity<NotificationSettings> = cx.new(|cx| NotificationSettings {
             shell: shell.downgrade(),
+            side: if has_confluence { side } else { Side::Jira },
+            has_confluence,
+            pages,
+            page_wishes,
+            is_saving: false,
             space: None,
             choosing: None,
             space_button: cx.focus_handle(),
-            _following: cx.observe(&shell, |_, _, cx| cx.notify()),
+            _following: cx.observe(&shell, |this: &mut NotificationSettings, _, cx| {
+                // The copy can come while this is open.
+                if this.page_wishes.is_none() {
+                    this.read_page_wishes();
+                }
+                this.leave_gone_space(cx);
+                cx.notify();
+            }),
         });
         window.open_dialog(cx, move |dialog, _, cx| {
             dialog

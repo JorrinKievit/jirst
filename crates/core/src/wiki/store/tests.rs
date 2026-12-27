@@ -459,7 +459,8 @@ fn removing_takes_everything() {
 
     it.store.remove(&[551000]).unwrap();
     let left = tables_with(&it.store, &WORDS_OF_IT);
-    assert_eq!(left, ["edit", "half_comment", "layer"]);
+    // Only the id, so that nothing old is news when it comes back.
+    assert_eq!(left, ["edit", "half_comment", "layer", "notice_gone"]);
     for word in WORDS_OF_IT {
         assert_eq!(found(&it.store, word), [0; 0], "{word}");
     }

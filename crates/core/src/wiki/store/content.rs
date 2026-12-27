@@ -22,6 +22,7 @@ use crate::{
     wiki::{
         Content, Extras, Kind, Life, Limits, Text, Version,
         edits::{PUBLISH, RENAME, lay, lay_these, name_draft},
+        notices::{on_content, on_text},
         words,
     },
 };
@@ -377,7 +378,7 @@ impl Store {
         let sql = "INSERT INTO visit (content, at) SELECT id, ?2 FROM content WHERE id = ?1
                    ON CONFLICT (content) DO UPDATE SET at = max(at, excluded.at)";
         self.db.execute(sql, params![id as i64, time(now)])?;
-        Ok(())
+        super::notices::opened(&self.db, id)
     }
 
     /// When this person looked at it last. `None` when they never did.
@@ -482,6 +483,7 @@ pub(crate) fn put_content(change: &Transaction, new: &Content) -> Result<bool, S
             return Ok(false);
         }
     }
+    on_content(change, old.as_ref(), &new, Utc::now())?;
     let labels = |it: &Content| it.extras.as_ref().map(|it| it.labels.clone());
     let same_words = old
         .as_ref()
@@ -559,6 +561,7 @@ pub(crate) fn put_text(change: &Transaction, id: u64, text: &Text) -> Result<boo
     if is_older || !is_here(change, id)? {
         return Ok(false);
     }
+    on_text(change, id, text)?;
     let sql = "INSERT OR REPLACE INTO text (content, title, version, version_at, doc)
                VALUES (?1, ?2, ?3, ?4, ?5)";
     change.prepare_cached(sql)?.execute(params![

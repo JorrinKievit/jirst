@@ -132,13 +132,12 @@ impl WikiCopy {
     }
 
     /// Remembers that someone opened this content. It never waits for sync, which can be writing.
-    pub fn visited(&self, id: u64, cx: &App) {
+    pub fn visited(&self, id: u64, cx: &App) -> Task<()> {
         let mut away = self.away();
         cx.background_spawn(async move {
             // Without it, only the lists of what was open last miss one.
             let _ = away.with(|store| store.visit(id, Utc::now()));
         })
-        .detach();
     }
 
     /// [`WikiCopy::read`] on another thread, with a connection of its own.
@@ -261,6 +260,11 @@ impl Shell {
             page.update(cx, |page, cx| page.hear(&event, cx));
         }
         match event {
+            WikiEvent::Notices { new, is_first } => self.take_page_notices(new, is_first, cx),
+            // One that is gone or in the trash takes them along, and a title can be another.
+            WikiEvent::Gone(_) | WikiEvent::Changed(_) | WikiEvent::People => {
+                self.page_notices_changed(cx);
+            }
             WikiEvent::Edits => self.tell_stopped_files(cx),
             WikiEvent::Problem(why) => {
                 self.wiki.problem = why.map(Into::into);

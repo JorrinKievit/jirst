@@ -60,11 +60,18 @@ pub(super) enum Goal {
     Heading(usize),
     Anchor(String),
     Comment(String),
+    /// The first mention of this account.
+    Mention(String),
+    /// By its [`adf::Task::at`].
+    Task(usize),
 }
 
 impl Goal {
     /// Whether it is in these blocks. `headings` are in front of them in the same block.
     pub fn is_in(&self, blocks: &[Block], headings: usize) -> bool {
+        if let Goal::Task(at) = self {
+            return find_task(blocks, &|it| it.at == *at).is_some();
+        }
         let mut found = false;
         let mut at = headings;
         adf::each_part(blocks, &mut |part| match (self, part) {
@@ -75,7 +82,7 @@ impl Goal {
                 }
             }
             (_, Part::Macro(it)) => found |= self.is_macro(it),
-            (Goal::Anchor(_) | Goal::Comment(_), Part::Text(_, text)) => {
+            (Goal::Anchor(_) | Goal::Comment(_) | Goal::Mention(_), Part::Text(_, text)) => {
                 found |= text.iter().any(|it| self.is(it));
             }
             (Goal::Comment(id), Part::Media(it)) => found |= it.comments.contains(id),
@@ -93,9 +100,39 @@ impl Goal {
             (_, adf::Inline::Macro(it)) => self.is_macro(it),
             (Goal::Comment(id), adf::Inline::Text { marks, .. }) => marks.comments.contains(id),
             (Goal::Comment(id), adf::Inline::Media(it)) => it.comments.contains(id),
+            (Goal::Mention(me), adf::Inline::Mention { id, .. }) => id == me,
             _ => false,
         }
     }
+}
+
+/// The first task for which `is_it` says so, by its [`adf::Task::at`].
+fn find_task(blocks: &[Block], is_it: &impl Fn(&adf::Task) -> bool) -> Option<usize> {
+    let within = |all: &[Vec<Block>]| all.iter().find_map(|it| find_task(it, is_it));
+    blocks.iter().find_map(|block| match block {
+        Block::Tasks(all) => all.iter().find(|it| is_it(it)).map(|it| it.at),
+        Block::List { items, .. } => within(items),
+        Block::Quote(blocks) | Block::Panel { blocks, .. } | Block::Expand { blocks, .. } => {
+            find_task(blocks, is_it)
+        }
+        Block::Table { rows, .. } => {
+            let mut cells = rows.iter().flatten();
+            cells.find_map(|it| find_task(&it.blocks, is_it))
+        }
+        Block::Layout { columns, .. } => columns.iter().find_map(|it| find_task(&it.blocks, is_it)),
+        Block::Macro(it) => it.bodies.iter().find_map(|it| find_task(it, is_it)),
+        Block::Synced { blocks, .. } => find_task(blocks.as_deref().unwrap_or(&[]), is_it),
+        _ => None,
+    })
+}
+
+/// Confluence gives an action item to the first one that it mentions.
+fn is_open_for(task: &adf::Task, account: &str) -> bool {
+    let first = task.text.iter().find_map(|it| match it {
+        adf::Inline::Mention { id, .. } => Some(id),
+        _ => None,
+    });
+    !task.done && first.is_some_and(|id| id == account)
 }
 
 struct Aim {
@@ -378,7 +415,24 @@ impl Reader {
 
     /// Goes to the words with this comment. Not when the text has none.
     pub fn scroll_to_comment(&self, id: &str, cx: &mut Context<Reader>) -> bool {
-        let goal = Goal::Comment(id.into());
+        self.scroll_to_first(Goal::Comment(id.into()), cx)
+    }
+
+    /// Goes to the first place that mentions this account. Not when there is none.
+    pub fn scroll_to_mention(&self, account: &str, cx: &mut Context<Reader>) -> bool {
+        self.scroll_to_first(Goal::Mention(account.into()), cx)
+    }
+
+    /// Goes to the first action item that this account still has to do, or else to what mentions it.
+    pub fn scroll_to_task(&self, account: &str, cx: &mut Context<Reader>) -> bool {
+        let goal = match find_task(&self.blocks, &|it| is_open_for(it, account)) {
+            Some(at) => Goal::Task(at),
+            None => Goal::Mention(account.into()),
+        };
+        self.scroll_to_first(goal, cx)
+    }
+
+    fn scroll_to_first(&self, goal: Goal, cx: &mut Context<Reader>) -> bool {
         let mut blocks = self.blocks.iter();
         let block = blocks.position(|it| goal.is_in(std::slice::from_ref(it), 0));
         let Some(block) = block else {

@@ -419,9 +419,9 @@ impl HomePage {
                 let nothing = match () {
                     () if !home.knows_extras || !home.knows_comments => COPYING,
                     () if !has_star => {
-                        "Star a space or a page, and what others do there shows up here."
+                        "Star or watch a space or a page, and what others do there shows up here."
                     }
-                    () => "Nobody else changed what you starred in the last 30 days.",
+                    () => "Nobody else changed what you starred or watch in the last 30 days.",
                 };
                 let news = home.news.iter().map(|it| Line::news(NEWS, it));
                 part(NEWS, news.collect(), nothing);
@@ -727,23 +727,8 @@ impl HomePage {
             }
             _ => return,
         };
-        let copy = self.copy.clone();
         let open = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
-            let site = &shell.session().credentials.site;
-            let url = copy.read(|store| {
-                let Some(content) = store.content(id)? else {
-                    return Ok(None);
-                };
-                let space = store.space(content.space)?;
-                Ok(space.and_then(|it| link_to(site, &it.key, &content, None, None)))
-            });
-            match url.ok().flatten().flatten() {
-                Some(url) => {
-                    let link = Link::new(String::from(url).into(), false);
-                    shell.link_beside(link, Beside::Menu(at), window, cx);
-                }
-                None => shell.inform("Confluence has no link to this".into(), cx),
-            }
+            shell.content_menu(id, at, window, cx);
         };
         with_shell(&self.shell, open, window, cx);
     }
@@ -1164,5 +1149,32 @@ impl Shell {
     /// The start screen of Confluence that is open.
     pub(crate) fn home_page(&self) -> Option<Entity<HomePage>> {
         self.screens.view()?.downcast().ok()
+    }
+}
+
+impl Shell {
+    /// What can be done with a link to this content.
+    pub(crate) fn content_menu(
+        &mut self,
+        id: u64,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let site = &self.session().credentials.site;
+        let url = self.wiki.copy.read(|store| {
+            let Some(content) = store.content(id)? else {
+                return Ok(None);
+            };
+            let space = store.space(content.space)?;
+            Ok(space.and_then(|it| link_to(site, &it.key, &content, None, None)))
+        });
+        match url.ok().flatten().flatten() {
+            Some(url) => {
+                let link = Link::new(String::from(url).into(), false);
+                self.link_beside(link, Beside::Menu(at), window, cx);
+            }
+            None => self.inform("Confluence has no link to this".into(), cx),
+        }
     }
 }

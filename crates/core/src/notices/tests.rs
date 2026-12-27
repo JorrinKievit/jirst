@@ -1154,7 +1154,8 @@ fn one_change_in_words() {
 fn counting_starts_at_the_notices() {
     let mut s = setup();
     let store = s.store();
-    let sql = format!("EXPLAIN QUERY PLAN SELECT * FROM notice WHERE NOT read AND {IS_HERE}");
+    let is_here = <Store as NoticeStore>::IS_HERE;
+    let sql = format!("EXPLAIN QUERY PLAN SELECT * FROM notice WHERE NOT read AND {is_here}");
     let mut query = store.db.prepare(&sql).unwrap();
     let steps = query.query_map([], |row| row.get::<_, String>("detail"));
     let steps: Vec<String> = steps.unwrap().map(Result::unwrap).collect();

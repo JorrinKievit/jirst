@@ -102,12 +102,12 @@ fn come_in(app: &mut TestApp, notices: &[Notice], is_first: bool) {
     news(app, SyncEvent::Notices { new, is_first });
 }
 
-fn bell(app: &mut TestApp) -> String {
+pub(crate) fn bell(app: &mut TestApp) -> String {
     app.window(|window, _| window.find("notifications").label().unwrap().to_string())
 }
 
 /// What a screen reader hears of the rows on screen.
-fn rows(app: &mut TestApp) -> Vec<String> {
+pub(crate) fn rows(app: &mut TestApp) -> Vec<String> {
     let mut all: Vec<_> = app.window(|window, _| {
         let all = window.find_all_by_role(Role::ListBoxOption).into_iter();
         let all = all.filter(|it| it.label().is_some_and(|it| it.contains("Kim")));
@@ -128,7 +128,7 @@ fn panel_item(app: &mut TestApp) -> Option<u64> {
 }
 
 /// The messages on the desktop now: title and text.
-fn desktop(app: &mut TestApp) -> Vec<(String, String)> {
+pub(crate) fn desktop(app: &mut TestApp) -> Vec<(String, String)> {
     let all = app.cx.delivered_system_notifications().into_iter();
     all.map(|it| (it.title.to_string(), it.body.to_string()))
         .collect()
@@ -139,13 +139,13 @@ fn click(app: &mut TestApp, id: (&'static str, u64)) {
     app.settle();
 }
 
-fn leave_window(app: &mut TestApp) {
+pub(crate) fn leave_window(app: &mut TestApp) {
     let window = app.handle;
     VisualTestContext::from_window(window, app.cx).deactivate_window();
     app.settle();
 }
 
-fn answer(app: &mut TestApp, message: &SystemNotification, action: Option<&str>) {
+pub(crate) fn answer(app: &mut TestApp, message: &SystemNotification, action: Option<&str>) {
     let tag = message.tag.clone();
     let action_id = action.map(|it| it.to_string().into());
     app.cx
@@ -544,7 +544,7 @@ fn cleaned_up(cx: &mut TestAppContext) {
         false,
     );
     with(&mut app, |shell, window, cx| {
-        shell.open_notice(1, None, window, cx);
+        shell.open_notice(Subject::Item(1), Spot::Top, window, cx);
     });
     assert_eq!(desktop(&mut app).len(), 2);
     // Closing leaves them, and signing out after that takes them away, also for work that is gone.

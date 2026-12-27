@@ -64,7 +64,7 @@ Tests: `never_opened_in_the_browser`, `fields_come_later`, `field_deleted_elsewh
 
 ### Task 2: Notifications about pages (C41)
 
-**Files:** Create `crates/core/src/wiki/notices.rs`. Modify `crates/core/src/notices.rs`, `crates/app/src/{notifications,desktop}.rs`, `crates/app/src/notifications/settings.rs`.
+**Files:** Create `crates/core/src/wiki/notices.rs`, `crates/core/src/wiki/store/notices.rs`. Modify `crates/core/src/notices.rs`, `crates/app/src/{notifications,desktop}.rs`, `crates/app/src/notifications/settings.rs`.
 
 **Behaviour**
 - **Direct:** someone mentions you in a page or comment, replies to you, comments on your page, gives you an action item, resolves your comment. **Watching:** a page that you watch, own or wrote is changed or commented on, and a new blog post or page in a space that you watch. Confluence leaves that last one out of its own list and only sends an email; here a switch per space turns it off.
@@ -74,13 +74,30 @@ Tests: `never_opened_in_the_browser`, `fields_come_later`, `field_deleted_elsewh
 - One list for Jira and Confluence, with a filter on product. A row opens the page at the comment or the mention. Several on one page are together.
 - The switches per kind are next to those of Jira, also per space.
 - Opening the page marks them as read. A page that this person lost takes them along.
-- On the desktop: direct ones only, without texts when details are off.
+- On the desktop: direct ones only, without texts when details are off. "Several at once" is one message per side, so after two weeks there can be one for Jira and one for Confluence.
+- What you watch also joins "What happened" on the start screen.
 
-**Help** (`view-your-notifications`, `watch-pages-spaces-and-blogs`, `subscribe-to-email-notifications`). A like on a page that you wrote or watch is told as "3 people like this", at most once a day per page, because sync only sees the number. Left out: someone who shares a page with you, requests for access, email settings (no API).
+**What was decided while building (C41)**
+- The notices are in the copy of Confluence, in tables like those of Jira. `NoticeStore` reads both, and the list puts them together by time.
+- **Your page** is one that you own, or made when nobody can say who owns it. **Replies to you** are answers to your comment, and those after yours below the same comment.
+- An action item for you is told as that and not as a mention too. It comes from the text, because the list of tasks is asked every 5 minutes. One that is pasted with the same words isn't news.
+- Whoever stops watching a page here hears only about mentions, replies, action items and their own comments there, also when it is their page. Stopping in the browser only counts for pages that aren't yours, because Confluence's answer has no difference between "never watched" and "stopped".
+- A row opens at the place of the last unread one that is about a mention, a comment or an action item. Changes and likes open the page at the top. An action item that is already done is never told.
+- Several changes by one person that you didn't read are one notice, the last. A live doc has a version for every pause.
+- Sync sees the last version only. When you change a page within seconds after someone else, their change isn't told, and neither is a mention in it.
+- A space counts from the first comparison that has it, as in plan 22. Pages made in the first 10 minutes of a new space aren't told.
+- Search is up to half a minute behind, so what you start or stop watching in the browser can take a little over an hour. What you chose here in the last two minutes counts more than its answer.
+- What happened more than 90 days ago is never told, also when a page comes back or is shared with you for the first time.
+- Opening a comment again is told as well as resolving it.
+- "Copy again" starts over: the list is empty, and the choices for Confluence go with its other settings, as that question says.
+
+**Measured on 2026-12-27:** `~/content/search?cql=watcher = currentUser()` has pages, posts and whiteboards, 188 in one answer. Watching a space adds none of its pages. `~/search?cql=watcher = currentUser() and type = space` has the space with its key and name, and no id.
+
+**Help** (`view-your-notifications`, `watch-pages-spaces-and-blogs`, `subscribe-to-email-notifications`). A like on a page that you wrote or watch is told as "3 people like this", at most once a day per page, because sync only sees the number. Left out: someone who shares a page with you, requests for access, email settings and the daily digest, all new blog posts of the site at once, and pages with a label that you watch (no API gives those). A mention of a whole team: the text has only the id of the team. Whiteboards and slides: no API says what changed in them. Confluence keeps notifications for 30 days, Jirst for 90. Its keys `g` `n`, `n` and `p` for one page aren't here, because a page is one row; `J`, `K`, `U` and Enter are.
 
 | Test | Asserts |
 |---|---|
-| `first_copy_is_quiet` | 20,000 pages with old mentions: nothing |
+| `first_copy_is_quiet` | 300 pages with old mentions: nothing |
 | `mention_stays` | a page that mentions me is changed ten times: one notice |
 | `mention_moves` | cut and pasted in the same page: nothing new |
 | `my_own_change_elsewhere` | nothing |

@@ -107,7 +107,7 @@ fn first_day(cx: &mut TestAppContext) {
     });
     complete(&mut app);
     assert!(label(&mut app, last).starts_with("Pages that you open"));
-    assert!(label(&mut app, news).starts_with("Star a space"));
+    assert!(label(&mut app, news).starts_with("Star or watch a space"));
     assert!(is_on_screen(&mut app, "said-Popular this week"));
     to(&mut app, WikiScreen::Starred);
     assert_eq!(label(&mut app, "nothing"), "Nothing has a star yet");

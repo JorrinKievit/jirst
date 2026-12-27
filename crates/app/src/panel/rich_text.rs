@@ -1291,8 +1291,11 @@ impl<'a> Draw<'a> {
                     .into_any_element(),
             };
             let depth = usize::from(task.depth).min(DEEPEST);
+            let is_goal = self.goal() == Some(reader::Goal::Task(task.at));
+            let page = self.page.as_ref().filter(|_| is_goal);
+            let goal = page.map(|page| reader::finds(&page.reader));
             let text = self.task(task);
-            let text = div().flex_1().min_w_0().child(text);
+            let text = div().flex_1().min_w_0().children(goal).child(text);
             h_flex()
                 .items_start()
                 .gap_2()

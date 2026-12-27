@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     Store,
+    comments::{comment, damaged, thread},
     content::{put_content, read_content},
     from_time,
     layout::Feature,
@@ -14,7 +15,7 @@ use super::{
 };
 use crate::{
     store::StoreError,
-    wiki::{About, Kind, Life, Version, calls::content::Around},
+    wiki::{About, Comment, Kind, Life, Version, calls::content::Around, notices::on_comments},
 };
 
 pub(super) const FEATURE: Feature = Feature {
@@ -288,7 +289,19 @@ impl Store {
         all: &[(u64, Option<u64>, Option<About>)],
     ) -> Result<(), StoreError> {
         let change = self.change()?;
+        let mut new = Vec::new();
         for (id, parent, about) in all {
+            if let Some(old) = comment(&change, *id).or_else(damaged)? {
+                let (parent, about) = (*parent, about.clone());
+                new.push((
+                    Some(old.clone()),
+                    Comment {
+                        parent,
+                        about,
+                        ..old
+                    },
+                ));
+            }
             let sql = "UPDATE comment SET parent = ?2, about = ?3 WHERE id = ?1";
             let about = about.as_ref().map(to_json).transpose()?;
             change.prepare_cached(sql)?.execute(params![
@@ -297,6 +310,7 @@ impl Store {
                 about
             ])?;
         }
+        on_comments(&change, &new, |it| thread(&change, it))?;
         Ok(change.commit()?)
     }
 

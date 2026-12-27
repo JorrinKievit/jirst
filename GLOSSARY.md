@@ -99,7 +99,7 @@ One block on a dashboard. Its **setup** is what it shows, such as a filter and a
 _Avoid_: Widget
 
 **Notification**:
-Something that happened to work you are involved in, done by someone else. **Direct** ones ask for your attention, the others are about work you **watch**.
+Something that happened to work or a page you are involved in, done by someone else. **Direct** ones ask for your attention, the others are about what you **watch** or what is yours.
 _Avoid_: Alert
 
 **Dependency**:

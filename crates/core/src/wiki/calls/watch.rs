@@ -1,6 +1,8 @@
 //! Who watches what.
 
-use super::{V1, address, text_in, whole};
+use serde_json::Value;
+
+use super::{V1, address, id_in, text_in, whole};
 use crate::api::{ApiError, Client};
 
 /// Something whose changes one can hear about.
@@ -53,6 +55,22 @@ pub fn watchers(client: &Client, id: u64) -> Result<Vec<String>, ApiError> {
 
 pub fn watchers_of_space(client: &Client, key: &str) -> Result<Vec<String>, ApiError> {
     people(client, &format!("{V1}/space/{key}/watch"))
+}
+
+/// Everything that this person watches: content by its id, and spaces by their key. Search doesn't
+/// name the pages of such a space, or those with a label that they watch.
+pub(crate) fn mine(client: &Client) -> Result<(Vec<u64>, Vec<String>), ApiError> {
+    let cql = "watcher = currentUser()";
+    let query = [("cql", cql), ("limit", "200")];
+    let content = whole(client, address(&format!("{V1}/content/search"), &query))?;
+    let cql = format!("{cql} and type = space");
+    let query = [("cql", &*cql), ("limit", "200")];
+    let spaces = whole(client, address(&format!("{V1}/search"), &query))?;
+    let key = |it: &Value| text_in(&it["space"]["key"]);
+    Ok((
+        content.iter().filter_map(|it| id_in(&it["id"])).collect(),
+        spaces.iter().filter_map(key).collect(),
+    ))
 }
 
 fn people(client: &Client, path: &str) -> Result<Vec<String>, ApiError> {

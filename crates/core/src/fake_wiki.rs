@@ -383,6 +383,14 @@ impl FakeWiki {
         self.state().delay = delay;
     }
 
+    pub fn now(&self) -> DateTime<Utc> {
+        self.state().now
+    }
+
+    pub fn set_now(&self, now: DateTime<Utc>) {
+        self.state().now = now;
+    }
+
     /// Time goes by on the site.
     pub fn wait(&self, time: Duration) {
         self.state().now += chrono::Duration::from_std(time).unwrap();

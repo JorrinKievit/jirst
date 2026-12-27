@@ -7,6 +7,7 @@ use std::{
 };
 
 use super::{HOUR, Halt, Part, WikiEvent, WikiSyncer, agreed};
+use crate::notices::NoticeStore;
 use crate::wiki::{
     Asked, Content, Kind,
     calls::{
@@ -109,6 +110,9 @@ impl WikiSyncer {
             self.way.tell(WikiEvent::Spaces);
         }
         if only.is_none() {
+            let me = self.way.site.account_id().to_string();
+            self.store.start_notices(&me, self.now())?;
+            self.store.drop_old_notices(self.now())?;
             if !self.store.is_copied()? {
                 self.store.set_copied()?;
                 self.wake_the_rest();

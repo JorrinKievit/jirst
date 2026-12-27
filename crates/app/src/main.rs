@@ -77,6 +77,7 @@ use jirst_core::{
     edits::EditState,
     files::{self, Files},
     model::Credentials,
+    notices::NoticeStore,
     session::{self, Keychain, Secrets, Session, SessionError},
     store::{Store, StoreError},
     sync::{SyncEvent, SyncHandle, Syncer, choose_spaces},
@@ -552,8 +553,16 @@ const LOST_HERE: &str = "So will the plans, saved views and templates on this co
 fn desktop_tags(session: &Session) -> Vec<String> {
     let store = Store::open(&session.db_path, &session.db_key);
     let tags = store.and_then(|store| store.desktop_tags());
+    // Opening it would make the file.
+    let path = session.wiki_path();
+    let pages = path.exists().then(|| {
+        let store = jirst_core::wiki::Store::open(&path, &session.db_key)?;
+        store.desktop_tags()
+    });
+    let pages = pages.and_then(Result::ok).unwrap_or_default();
     tags.unwrap_or_default()
         .into_iter()
+        .chain(pages)
         .map(|it| it.0)
         .collect()
 }

@@ -113,7 +113,7 @@ pub struct Home {
     pub known: HashSet<u64>,
     /// The same for content, by title.
     pub starred: Vec<Item>,
-    /// In what has a star.
+    /// In what has a star, or what this person watches.
     pub news: Vec<News>,
     /// By the comments of the last week, and the likes of what was made in it. Confluence doesn't
     /// say when someone liked something, so older likes don't count.
@@ -335,15 +335,22 @@ impl Store {
                 .collect(),
         )?;
 
+        let watched: HashSet<u64> = self.watched(false)?.into_iter().collect();
+        let watched_spaces: HashSet<u64> = self.watched(true)?.into_iter().collect();
+        let is_followed = |it: &Content| {
+            it.extras.as_ref().is_some_and(|it| it.starred)
+                || starred_spaces.contains(&it.space)
+                || watched.contains(&it.id)
+                || watched_spaces.contains(&it.space)
+        };
         let comments = self.comments_since(now - NEWS)?;
         let mut news: HashMap<u64, (Did, DateTime<Utc>, Option<String>)> = HashMap::new();
         for content in current.values() {
-            let is_starred = content.extras.as_ref().is_some_and(|it| it.starred);
             let is_mine = content.changed_by.as_deref() == Some(me);
             let Some(at) = content.changed().filter(|at| *at >= now - NEWS) else {
                 continue;
             };
-            if is_mine || !(is_starred || starred_spaces.contains(&content.space)) {
+            if is_mine || !is_followed(content) {
                 continue;
             }
             let did = match content.version.is_none_or(|it| it.number == 1) {
@@ -360,10 +367,8 @@ impl Store {
             if comment.at >= now - WEEK {
                 *talked.entry(comment.page).or_default() += 1;
             }
-            let is_starred = content.extras.as_ref().is_some_and(|it| it.starred);
-            let is_starred = is_starred || starred_spaces.contains(&content.space);
             let is_last = news.get(&comment.page).is_none_or(|it| it.1 < comment.at);
-            if is_starred && is_last && comment.by.as_deref() != Some(me) {
+            if is_followed(content) && is_last && comment.by.as_deref() != Some(me) {
                 news.insert(comment.page, (Did::Commented, comment.at, comment.by));
             }
         }

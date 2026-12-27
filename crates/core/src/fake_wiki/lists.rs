@@ -186,6 +186,19 @@ impl State {
                 let all = found.iter().map(|(id, it)| self.old_json(*id, it, ask));
                 self.old_list(ask, all.collect(), 25)
             }
+            ["v1", "search"]
+                if ask.get("cql") == Some("watcher = currentUser() and type = space") =>
+            {
+                let all = self.spaces.values();
+                let all = all.filter(|it| it.watchers.iter().any(|it| it == ask.who()));
+                let all = all.map(|it| {
+                    json!({"space": {"key": it.key, "name": it.name, "type": "global",
+                            "status": it.status(), "_links": {}},
+                        "title": html(&it.name), "excerpt": "", "entityType": "space",
+                        "url": format!("/spaces/{}", it.key), "breadcrumbs": [], "score": 0.0})
+                });
+                self.old_list(ask, all.collect(), 25)
+            }
             ["v1", "search"] => {
                 let found = self.find(ask);
                 let all = found.iter().map(|(id, it)| {

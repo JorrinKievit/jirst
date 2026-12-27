@@ -25,11 +25,12 @@ use crate::{
     model::{RefKind, WorkItem},
     store::{MY_ID, Store, StoreError, read_setting, read_work_time, work_item_in_jira},
     sync::{FIRST_COPY_DONE, SPACES},
+    wiki::notices::News,
 };
 
 /// The setting with the [`Wishes`], as JSON.
 const WISHES: &str = "app.notifications";
-const KEPT_FOR: TimeDelta = TimeDelta::days(90);
+pub(crate) const KEPT_FOR: TimeDelta = TimeDelta::days(90);
 const MOST: i64 = 5_000;
 /// How much of a comment a notice has. The list shows two lines.
 const WORDS: usize = 300;
@@ -53,12 +54,23 @@ pub enum NoticeKind {
     Changed,
     Attached,
     Unassigned,
+    /// On a page or blog post of Confluence.
+    Page(News),
+}
+
+/// What a notice is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Subject {
+    Item(u64),
+    /// Or a blog post.
+    Page(u64),
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Notice {
     /// The same for the same change, however often sync sees it.
     pub id: String,
+    /// The id of the work item or page, see [`Notice::subject`].
     pub item: u64,
     pub kind: NoticeKind,
     /// `None` when Jira doesn't say who it was.
@@ -72,6 +84,15 @@ pub struct Notice {
     pub read: bool,
 }
 
+impl Notice {
+    pub fn subject(&self) -> Subject {
+        match self.kind {
+            NoticeKind::Page(_) => Subject::Page(self.item),
+            _ => Subject::Item(self.item),
+        }
+    }
+}
+
 /// Without names and words, so Jira content can't end up in a log.
 impl fmt::Debug for Notice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -79,12 +100,20 @@ impl fmt::Debug for Notice {
     }
 }
 
-/// The notices about one work item, the newest first.
+/// The notices about one work item or page, the newest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
     pub item: u64,
     pub notices: Vec<Notice>,
     pub unread: usize,
+}
+
+impl Group {
+    pub fn subject(&self) -> Subject {
+        self.notices
+            .first()
+            .map_or(Subject::Item(self.item), Notice::subject)
+    }
 }
 
 /// Which notices to list. The default is all of them.
@@ -159,6 +188,8 @@ impl Wishes {
             NoticeKind::Changed => self.changed,
             NoticeKind::Attached => self.attached,
             NoticeKind::Unassigned => self.unassigned,
+            // Those have wishes of their own, see `wiki::notices::Wishes`.
+            NoticeKind::Page(_) => Wish::Nothing,
         }
     }
 
@@ -835,10 +866,6 @@ pub(crate) fn start_notices(db: &Connection, now: DateTime<Utc>) -> Result<(), S
     Ok(())
 }
 
-/// Not archived or waiting to be deleted. With `IN`, SQLite goes through all work items, for a few
-/// notices.
-const IS_HERE: &str = "EXISTS (SELECT 1 FROM facts WHERE facts.id = notice.item)";
-
 const COLUMNS: &str = "notice.id, notice.item, kind, person, at, words, direct, read";
 
 fn read_notice(row: &Row) -> Result<Notice, StoreError> {
@@ -862,39 +889,42 @@ fn read_notice(row: &Row) -> Result<Notice, StoreError> {
     })
 }
 
-impl Store {
-    /// What someone did in one change of a work item, such as "changed the status to Done", with
-    /// the names of today.
-    pub fn words_of(&self, item: u64, change: &[Entry]) -> Result<String, StoreError> {
-        let sql = "SELECT 1 FROM work_item WHERE id = ?1";
-        if !self.db.prepare_cached(sql)?.exists([item as i64])? {
-            return Ok(String::new());
-        }
-        // Few changes need it, and one with many comments takes long to read.
-        let whole = LazyCell::new(|| work_item_in_jira(&self.db, item).ok().flatten());
-        let fields = || whole.as_ref().map(|it| &it.fields);
-        let name = |field: &Logged, id: &str| name_of(&self.db, fields, field, id);
-        let change: Vec<&Entry> = change.iter().collect();
-        Ok(all_words(&change, &name))
+/// The notices of one side. Jira and Confluence each keep theirs in their own copy, in tables that
+/// are the same.
+pub trait NoticeStore {
+    #[doc(hidden)]
+    fn db(&self) -> &Connection;
+    #[doc(hidden)]
+    fn begin(&mut self) -> Result<Transaction<'_>, StoreError>;
+    /// The condition for a notice about something that is still there.
+    #[doc(hidden)]
+    const IS_HERE: &str;
+
+    /// Fills in what is known by now.
+    #[doc(hidden)]
+    fn complete(&self, _: &mut Notice) -> Result<(), StoreError> {
+        Ok(())
     }
 
     /// The notices per work item, with the last thing that happened first. Without those about work
     /// that is archived or waits to be deleted.
-    pub fn notice_groups(&self, which: Which, max: usize) -> Result<Vec<Group>, StoreError> {
+    fn notice_groups(&self, which: Which, max: usize) -> Result<Vec<Group>, StoreError> {
+        let is_here = Self::IS_HERE;
         let sql = format!(
             "WITH shown AS (SELECT * FROM notice WHERE (?1 IS NULL OR direct = ?1)
-                 AND NOT (?2 AND read) AND {IS_HERE}),
+                 AND NOT (?2 AND read) AND {is_here}),
              groups AS (SELECT item, max(at) AS last FROM shown
                  GROUP BY item ORDER BY last DESC, item DESC LIMIT ?3)
              SELECT {COLUMNS} FROM shown AS notice JOIN groups ON groups.item = notice.item
              ORDER BY last DESC, notice.item DESC, at DESC, notice.id DESC"
         );
-        let mut query = self.db.prepare_cached(&sql)?;
+        let mut query = self.db().prepare_cached(&sql)?;
         let values = params![which.direct, which.unread_only, max as i64];
         let mut rows = query.query(values)?;
         let mut all: Vec<Group> = Vec::new();
         while let Some(row) = rows.next()? {
-            let notice = read_notice(row)?;
+            let mut notice = read_notice(row)?;
+            self.complete(&mut notice)?;
             if all.last().is_none_or(|it| it.item != notice.item) {
                 all.push(Group {
                     item: notice.item,
@@ -911,23 +941,31 @@ impl Store {
     }
 
     /// Those of these that are still here, the newest first.
-    pub fn notices(&self, ids: &[String]) -> Result<Vec<Notice>, StoreError> {
+    fn notices(&self, ids: &[String]) -> Result<Vec<Notice>, StoreError> {
+        let is_here = Self::IS_HERE;
         let sql = format!(
             "SELECT {COLUMNS} FROM notice WHERE id IN (SELECT value FROM json_each(?1))
-                 AND {IS_HERE} ORDER BY at DESC, id DESC"
+                 AND {is_here} ORDER BY at DESC, id DESC"
         );
-        let mut query = self.db.prepare_cached(&sql)?;
+        let mut query = self.db().prepare_cached(&sql)?;
         let rows = query.query_map([json!(ids).to_string()], |row| Ok(read_notice(row)))?;
-        rows.map(|row| row?).collect()
+        let mut all = Vec::new();
+        for row in rows {
+            let mut notice = row??;
+            self.complete(&mut notice)?;
+            all.push(notice);
+        }
+        Ok(all)
     }
 
     /// How many direct ones and how many others aren't read.
-    pub fn unread(&self) -> Result<(usize, usize), StoreError> {
+    fn unread(&self) -> Result<(usize, usize), StoreError> {
+        let is_here = Self::IS_HERE;
         let sql = format!(
             "SELECT ifnull(sum(direct), 0), ifnull(sum(NOT direct), 0) FROM notice
-             WHERE NOT read AND {IS_HERE}"
+             WHERE NOT read AND {is_here}"
         );
-        let mut query = self.db.prepare_cached(&sql)?;
+        let mut query = self.db().prepare_cached(&sql)?;
         Ok(query.query_row([], |row| {
             Ok((
                 row.get::<_, i64>(0)? as usize,
@@ -937,33 +975,139 @@ impl Store {
     }
 
     /// For the notices about these work items: the direct ones, the others, or both.
-    pub fn mark_read(&mut self, items: &[u64], direct: Option<bool>) -> Result<(), StoreError> {
+    fn mark_read(&mut self, items: &[u64], direct: Option<bool>) -> Result<(), StoreError> {
         let sql = "UPDATE notice SET read = 1 WHERE (?2 IS NULL OR direct = ?2)
                    AND item IN (SELECT value FROM json_each(?1))";
-        self.db
+        self.db()
             .execute(sql, params![json!(items).to_string(), direct])?;
         Ok(())
     }
 
     /// Marks all direct ones as read, or all others, without `except`. Gives the ids of those that
     /// weren't yet.
-    pub fn mark_all_read(
+    fn mark_all_read(
         &mut self,
         direct: bool,
         except: &[String],
     ) -> Result<Vec<String>, StoreError> {
         let sql = "UPDATE notice SET read = 1 WHERE NOT read AND direct = ?1
                    AND id NOT IN (SELECT value FROM json_each(?2)) RETURNING id";
-        let mut query = self.db.prepare_cached(sql)?;
+        let mut query = self.db().prepare_cached(sql)?;
         let ids = query.query_map(params![direct, json!(except).to_string()], |row| row.get(0))?;
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Takes back that these were read.
-    pub fn mark_unread(&mut self, notices: &[String]) -> Result<(), StoreError> {
+    fn mark_unread(&mut self, notices: &[String]) -> Result<(), StoreError> {
         let sql = "UPDATE notice SET read = 0 WHERE id IN (SELECT value FROM json_each(?1))";
-        self.db.execute(sql, [json!(notices).to_string()])?;
+        self.db().execute(sql, [json!(notices).to_string()])?;
         Ok(())
+    }
+
+    /// These don't come in an event any more. Call it for all of them, before showing a message for
+    /// those that get one. `tag` is of that message.
+    fn told(&mut self, notices: &[String], tag: Option<&str>) -> Result<(), StoreError> {
+        let change = self.begin()?;
+        let ids = json!(notices).to_string();
+        let these = "id IN (SELECT value FROM json_each(?1))";
+        let sql = format!("UPDATE notice SET told = 1 WHERE {these}");
+        change.execute(&sql, [&ids])?;
+        if let Some(tag) = tag {
+            let sql = format!(
+                "INSERT OR IGNORE INTO desktop (tag, item) SELECT ?2, item FROM notice WHERE {these}"
+            );
+            change.execute(&sql, [&*ids, tag])?;
+        }
+        Ok(change.commit()?)
+    }
+
+    /// The messages that can still be on the desktop, with the work items each is about.
+    fn desktop_tags(&self) -> Result<Vec<(String, Vec<u64>)>, StoreError> {
+        let sql = "SELECT tag, item FROM desktop ORDER BY tag, item";
+        let mut query = self.db().prepare_cached(sql)?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?;
+        let mut all: Vec<(String, Vec<u64>)> = Vec::new();
+        for row in rows {
+            let (tag, item): (String, u64) = row?;
+            match all.last_mut().filter(|it| it.0 == tag) {
+                Some((_, items)) => items.push(item),
+                None => all.push((tag, vec![item])),
+            }
+        }
+        Ok(all)
+    }
+
+    /// Those of them that are about nothing unread any more.
+    fn finished_tags(&self) -> Result<Vec<String>, StoreError> {
+        let sql = format!(
+            "SELECT DISTINCT tag FROM desktop WHERE tag NOT IN
+                 (SELECT tag FROM desktop JOIN notice ON notice.item = desktop.item
+                  WHERE direct AND NOT read AND {})",
+            Self::IS_HERE
+        );
+        let mut query = self.db().prepare_cached(&sql)?;
+        let tags = query.query_map([], |row| row.get(0))?;
+        Ok(tags.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// After that message was dismissed.
+    fn forget_tag(&mut self, tag: &str) -> Result<(), StoreError> {
+        self.db()
+            .execute("DELETE FROM desktop WHERE tag = ?1", [tag])?;
+        Ok(())
+    }
+
+    /// The ids of those that nobody called [`Store::told`] for, the oldest first.
+    fn untold_notices(&self) -> Result<Vec<String>, StoreError> {
+        let mut query = self
+            .db()
+            .prepare_cached("SELECT id FROM notice WHERE NOT told ORDER BY at, id")?;
+        let ids = query.query_map([], |row| row.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Those that are too old, and what is more than it keeps.
+    #[doc(hidden)]
+    fn drop_old_notices(&mut self, now: DateTime<Utc>) -> Result<(), StoreError> {
+        let sql = "DELETE FROM notice WHERE at < ?1 OR id NOT IN
+                   (SELECT id FROM notice ORDER BY at DESC, id DESC LIMIT ?2)";
+        let oldest = (now - KEPT_FOR).timestamp_millis();
+        self.db().execute(sql, params![oldest, MOST])?;
+        // Whatever comes back after that is too old to keep.
+        self.db()
+            .execute("DELETE FROM notice_gone WHERE at < ?1", [oldest])?;
+        Ok(())
+    }
+}
+
+impl NoticeStore for Store {
+    /// Not archived or waiting to be deleted. With `IN`, SQLite goes through all work items, for a
+    /// few notices.
+    const IS_HERE: &str = "EXISTS (SELECT 1 FROM facts WHERE facts.id = notice.item)";
+
+    fn db(&self) -> &Connection {
+        &self.db
+    }
+
+    fn begin(&mut self) -> Result<Transaction<'_>, StoreError> {
+        Ok(self.change()?)
+    }
+}
+
+impl Store {
+    /// What someone did in one change of a work item, such as "changed the status to Done", with
+    /// the names of today.
+    pub fn words_of(&self, item: u64, change: &[Entry]) -> Result<String, StoreError> {
+        let sql = "SELECT 1 FROM work_item WHERE id = ?1";
+        if !self.db.prepare_cached(sql)?.exists([item as i64])? {
+            return Ok(String::new());
+        }
+        // Few changes need it, and one with many comments takes long to read.
+        let whole = LazyCell::new(|| work_item_in_jira(&self.db, item).ok().flatten());
+        let fields = || whole.as_ref().map(|it| &it.fields);
+        let name = |field: &Logged, id: &str| name_of(&self.db, fields, field, id);
+        let change: Vec<&Entry> = change.iter().collect();
+        Ok(all_words(&change, &name))
     }
 
     /// From now on, only mentions on this work item are told.
@@ -995,56 +1139,6 @@ impl Store {
         self.set_setting(WISHES, &json)
     }
 
-    /// These don't come in an event any more. Call it for all of them, before showing a message for
-    /// those that get one. `tag` is of that message.
-    pub fn told(&mut self, notices: &[String], tag: Option<&str>) -> Result<(), StoreError> {
-        let change = self.change()?;
-        let ids = json!(notices).to_string();
-        let these = "id IN (SELECT value FROM json_each(?1))";
-        let sql = format!("UPDATE notice SET told = 1 WHERE {these}");
-        change.execute(&sql, [&ids])?;
-        if let Some(tag) = tag {
-            let sql = format!(
-                "INSERT OR IGNORE INTO desktop (tag, item) SELECT ?2, item FROM notice WHERE {these}"
-            );
-            change.execute(&sql, [&*ids, tag])?;
-        }
-        Ok(change.commit()?)
-    }
-
-    /// The messages that can still be on the desktop, with the work items each is about.
-    pub fn desktop_tags(&self) -> Result<Vec<(String, Vec<u64>)>, StoreError> {
-        let sql = "SELECT tag, item FROM desktop ORDER BY tag, item";
-        let mut query = self.db.prepare_cached(sql)?;
-        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?;
-        let mut all: Vec<(String, Vec<u64>)> = Vec::new();
-        for row in rows {
-            let (tag, item): (String, u64) = row?;
-            match all.last_mut().filter(|it| it.0 == tag) {
-                Some((_, items)) => items.push(item),
-                None => all.push((tag, vec![item])),
-            }
-        }
-        Ok(all)
-    }
-
-    /// Those of them that are about nothing unread any more.
-    pub fn finished_tags(&self) -> Result<Vec<String>, StoreError> {
-        let sql = "SELECT DISTINCT tag FROM desktop WHERE tag NOT IN
-                       (SELECT tag FROM desktop JOIN notice ON notice.item = desktop.item
-                        WHERE direct AND NOT read)";
-        let mut query = self.db.prepare_cached(sql)?;
-        let tags = query.query_map([], |row| row.get(0))?;
-        Ok(tags.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// After that message was dismissed.
-    pub fn forget_tag(&mut self, tag: &str) -> Result<(), StoreError> {
-        self.db
-            .execute("DELETE FROM desktop WHERE tag = ?1", [tag])?;
-        Ok(())
-    }
-
     /// Stores these as if sync worked them out, for a made-up site.
     #[doc(hidden)]
     pub fn add_notices(&mut self, all: &[Notice]) -> Result<(), StoreError> {
@@ -1057,15 +1151,6 @@ impl Store {
         Ok(change.commit()?)
     }
 
-    /// The ids of those that nobody called [`Store::told`] for, the oldest first.
-    pub(crate) fn untold_notices(&self) -> Result<Vec<String>, StoreError> {
-        let mut query = self
-            .db
-            .prepare_cached("SELECT id FROM notice WHERE NOT told ORDER BY at, id")?;
-        let ids = query.query_map([], |row| row.get(0))?;
-        Ok(ids.collect::<rusqlite::Result<_>>()?)
-    }
-
     /// The work items that wait for history before their notices are made.
     pub(crate) fn notices_waiting(&self) -> Result<Vec<u64>, StoreError> {
         let sql = "SELECT item FROM notice_state JOIN work_item ON id = item
@@ -1073,16 +1158,5 @@ impl Store {
         let mut query = self.db.prepare_cached(sql)?;
         let ids = query.query_map([], |row| Ok(row.get::<_, i64>(0)? as u64))?;
         Ok(ids.collect::<rusqlite::Result<_>>()?)
-    }
-
-    pub(crate) fn drop_old_notices(&mut self, now: DateTime<Utc>) -> Result<(), StoreError> {
-        let sql = "DELETE FROM notice WHERE at < ?1 OR id NOT IN
-                   (SELECT id FROM notice ORDER BY at DESC, id DESC LIMIT ?2)";
-        let oldest = (now - KEPT_FOR).timestamp_millis();
-        self.db.execute(sql, params![oldest, MOST])?;
-        // Whatever comes back after that is too old to keep.
-        self.db
-            .execute("DELETE FROM notice_gone WHERE at < ?1", [oldest])?;
-        Ok(())
     }
 }

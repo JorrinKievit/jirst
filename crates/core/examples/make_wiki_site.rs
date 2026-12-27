@@ -21,7 +21,10 @@ use std::{
 
 use chrono::{DateTime, TimeDelta, Utc};
 use jirst_core::{
+    adf,
+    edits::Person,
     model::{Account, Credentials, Token},
+    notices::{Notice, NoticeKind, NoticeStore, Which},
     session::{self, Keychain, Session},
     site::SiteUrl,
     store::Store as JiraStore,
@@ -30,6 +33,7 @@ use jirst_core::{
         Space, Store, Text, Version, Who,
         cql::Now,
         find::{self, Filters, Known, Search},
+        notices::News,
     },
 };
 use serde_json::{Value, json};
@@ -500,6 +504,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     }
     store.put_text(page, &text)?;
+    store.add_notices(&notices(&all, &comments))?;
     drop(store);
 
     println!(
@@ -513,6 +518,48 @@ fn main() -> Result<(), Box<dyn Error>> {
         path.metadata()?.len() / 1_000_000
     );
     measure(&Store::read_only(&path, &session.db_key)?)
+}
+
+/// What others did, one of each kind for every few hundred pages.
+fn notices(all: &[Content], comments: &[Comment]) -> Vec<Notice> {
+    let mut notices = Vec::new();
+    for (at, comment) in comments.iter().step_by(40).enumerate() {
+        let id = comment.id;
+        let (news, words) = match at % 7 {
+            0 => (News::Mentioned { comment: Some(id) }, None),
+            1 => (News::Commented { comment: id }, None),
+            2 => (News::Changed, Some("changed this page")),
+            3 => (News::Replied { comment: id }, None),
+            4 => (
+                News::Resolved { comment: id },
+                Some("resolved your comment"),
+            ),
+            5 => (News::Liked, Some("3 people like this page")),
+            _ => (News::Task, Some("Check the numbers with the supplier")),
+        };
+        let said = || adf::plain(&comment.doc).trim().to_string();
+        let who = PEOPLE[1 + at % (PEOPLE.len() - 1)];
+        notices.push(Notice {
+            id: format!("made-up:{at}"),
+            item: comment.page,
+            kind: NoticeKind::Page(news),
+            by: Some(Person {
+                id: who.0.into(),
+                name: who.1.into(),
+                email: None,
+            }),
+            at: Utc::now() - TimeDelta::minutes(7 * (at * at) as i64),
+            words: words.map_or_else(said, String::from),
+            direct: !matches!(news, News::Changed | News::Liked),
+            read: at % 5 == 4,
+        });
+    }
+    // In the order of the pages that they are about, there would be only one space at the top.
+    let count = all.len();
+    for (at, notice) in notices.iter_mut().enumerate().filter(|it| it.0 % 3 == 1) {
+        notice.item = all[(at * 1_237) % count].id;
+    }
+    notices
 }
 
 fn measure(store: &Store) -> Result<(), Box<dyn Error>> {
@@ -565,5 +612,11 @@ fn measure(store: &Store) -> Result<(), Box<dyn Error>> {
     }
     let page = time_of(|| Ok(store.text(first_page(1) + 1)?.map_or(0, |_| 1)))?;
     println!("one text: {page}");
+    let which = Which {
+        direct: Some(true),
+        unread_only: false,
+    };
+    let notices = time_of(|| Ok(store.notice_groups(which, 50)?.len()))?;
+    println!("notifications: {notices}");
     Ok(())
 }

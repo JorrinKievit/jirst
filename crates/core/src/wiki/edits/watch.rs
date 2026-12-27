@@ -133,7 +133,14 @@ impl Step for Watch {
         })
     }
 
-    fn after(&self, _: &mut WikiSyncer, _: &WikiEdit) -> Result<Next, Halt> {
+    fn after(&self, to: &mut WikiSyncer, edit: &WikiEdit) -> Result<Next, Halt> {
+        // Search only knows it later.
+        if matches!(&*edit.step, WATCH | WATCH_SPACE) {
+            let is_space = edit.step == WATCH_SPACE;
+            let now = to.now();
+            to.store
+                .watches(edit.content, is_space, edit.is_on(), now)?;
+        }
         Ok(Next::Done)
     }
 

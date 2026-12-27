@@ -10,7 +10,7 @@ use chrono::Utc;
 use jirst_core::{
     api::Client,
     model::{Credentials, Token},
-    notices::Which,
+    notices::{NoticeStore, Which},
     site::SiteUrl,
     store::{DbKey, Store},
     sync::Syncer,

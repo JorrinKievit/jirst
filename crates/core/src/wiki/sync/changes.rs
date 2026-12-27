@@ -10,6 +10,7 @@ use crate::wiki::{
         comments, files,
         lists::{newest, plural, read},
         tasks::tasks,
+        watch::mine,
     },
 };
 
@@ -84,6 +85,15 @@ impl WikiSyncer {
             self.breathe()?;
         }
         Ok(())
+    }
+
+    /// What this person watches.
+    pub(super) fn fetch_watched(&mut self) -> Result<(), Halt> {
+        // ponytail: search is up to half a minute behind, so what someone changes in the browser just
+        // before this comes an hour later.
+        let (content, spaces) = self.ask(mine)?;
+        self.check_sign_in()?;
+        Ok(self.store.set_watched(&content, &spaces, self.now())?)
     }
 
     /// What this person has to do, and what they gave others.

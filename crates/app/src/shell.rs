@@ -759,6 +759,7 @@ impl Shell {
         shell.read_releasing(cx);
         shell.restore_create(cx);
         shell.notices_changed(cx);
+        shell.page_notices_changed(cx);
         let (this, window) = (cx.weak_entity(), shell.window);
         cx.on_system_notification_response(move |answer, cx| {
             let action = answer.action_id.as_deref();
@@ -3218,6 +3219,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CardMenu, window, cx| {
                 if let Some(item) = this.selected_item(window, cx) {
                     this.open_card_menu(item, window, cx);
+                } else if let Some(list) = this.screens.notifications() {
+                    list.update(cx, |list, cx| list.open_menu_of_page(window, cx));
                 } else if let Some(calendar) = this.calendar(cx) {
                     calendar.update(cx, |it, cx| it.open_about(window, cx));
                 }

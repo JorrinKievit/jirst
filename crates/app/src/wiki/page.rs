@@ -152,6 +152,10 @@ pub enum Goal {
     /// What stands behind the `#`.
     Heading(String),
     Comment(u64),
+    /// Where the text mentions this account first.
+    Mention(String),
+    /// The first action item that this account still has to do.
+    Task(String),
     /// By its id, such as `att123`. It opens over the page, as when someone presses it there.
     File(String),
     /// An older version, by its number.
@@ -575,7 +579,13 @@ impl PageView {
                 let shell = this.shell();
                 // Someone can have gone on by then.
                 if shell.is_some_and(|it| it.read(cx).shown_pages().contains(&me)) {
-                    this.copy.visited(this.id, cx);
+                    let visiting = this.copy.visited(this.id, cx);
+                    let shell = this.shell.clone();
+                    cx.spawn(async move |_, cx| {
+                        visiting.await;
+                        let _ = shell.update(cx, |shell, cx| shell.page_notices_changed(cx));
+                    })
+                    .detach();
                     this.find_related(cx);
                 }
             });
@@ -1236,6 +1246,15 @@ impl PageView {
                         cx,
                     );
                 }
+            }
+            // It can be gone by now, and then this is still the page.
+            Goal::Mention(account) => {
+                self.goal = None;
+                reader.update(cx, |reader, cx| reader.scroll_to_mention(&account, cx));
+            }
+            Goal::Task(account) => {
+                self.goal = None;
+                reader.update(cx, |reader, cx| reader.scroll_to_task(&account, cx));
             }
             Goal::Comment(id) => {
                 if !self.go_to_comment(id, cx) {

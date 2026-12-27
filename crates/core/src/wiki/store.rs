@@ -12,6 +12,7 @@ mod layout;
 mod links;
 mod macros;
 mod new;
+pub(crate) mod notices;
 mod people;
 mod progress;
 mod settings;

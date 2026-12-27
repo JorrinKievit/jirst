@@ -2,11 +2,11 @@
 
 pub mod settings;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     env,
     hash::{BuildHasher, Hasher, RandomState},
     ops::Range,
@@ -17,8 +17,8 @@ use std::{
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
-    MouseButton, Pixels, Render, Role, ScrollHandle, ScrollStrategy, SharedString,
-    SystemNotification, SystemNotificationAction, WeakEntity, Window,
+    MouseButton, MouseDownEvent, Pixels, Render, Role, ScrollHandle, ScrollStrategy, SharedString,
+    SystemNotification, SystemNotificationAction, Task, WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{
@@ -26,19 +26,21 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
         h_flex,
+        menu::{DropdownMenu, PopupMenuItem},
         scroll::ScrollableElement,
         switch::Switch,
         tooltip::Tooltip,
         v_flex, v_virtual_list,
     },
-    div,
+    div, point,
     prelude::*,
     px, size,
 };
 use jirst_core::{
-    notices::{Group, Notice, NoticeKind, Which, Wishes},
+    notices::{Group, Notice, NoticeKind, NoticeStore, Subject, Which, Wishes},
     search::Part,
     store::{Store, StoreError},
+    wiki::{self, notices::News},
 };
 
 use crate::{
@@ -53,6 +55,13 @@ use crate::{
     shortcuts::CARDS,
     theme::{ActiveRoles, lifted_shadow, ring, seen, unseen},
     ui::{chosen, clamped, name, person, section},
+    wiki::{
+        copy::WikiCopy,
+        links::{How, look_of},
+        page::{Goal, Where},
+        side::Side,
+        tree::letters,
+    },
 };
 
 /// How many work items the list reads at once.
@@ -61,6 +70,8 @@ const PAGE: usize = 50;
 const MANY: usize = 5;
 const WIDEST: Pixels = px(720.);
 const NARROW: Pixels = px(400.);
+/// Under this, the tools with the menu of the sides don't fit on one line.
+const TOOLS: Pixels = px(460.);
 const HEADING: Pixels = px(36.);
 /// A row without the text of a comment.
 const ROW: Pixels = px(60.);
@@ -78,6 +89,21 @@ fn parts(notice: &Notice) -> (Option<SharedString>, SharedString, Option<&str>) 
         NoticeKind::Mentioned { comment: None } => (None, notice.words.clone().into(), None),
         NoticeKind::Mentioned { .. } => (someone, "mentioned you".into(), Some(&notice.words)),
         NoticeKind::Commented { .. } => (someone, "commented".into(), Some(&notice.words)),
+        NoticeKind::Page(news) => {
+            let what = match news {
+                News::Mentioned { comment: Some(_) } => "mentioned you",
+                News::Replied { .. } => "replied to you",
+                News::Commented { .. } => "commented",
+                News::Task => "gave you an action item",
+                // Confluence only says how many.
+                News::Liked => return (None, notice.words.clone().into(), None),
+                News::Mentioned { comment: None }
+                | News::Resolved { .. }
+                | News::Changed
+                | News::Posted => return (someone, notice.words.clone().into(), None),
+            };
+            (someone, what.into(), Some(&notice.words))
+        }
         _ => (someone, notice.words.clone().into(), None),
     }
 }
@@ -89,18 +115,36 @@ fn sentence(notice: &Notice) -> String {
     }
 }
 
-fn comment_of(notice: &Notice) -> Option<&String> {
+/// Where in its work item or page a notice goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Spot {
+    Top,
+    Comment(String),
+    /// The first mention in the text of a page.
+    Mention,
+    Task,
+}
+
+fn spot_of(notice: &Notice) -> Spot {
     match &notice.kind {
-        NoticeKind::Mentioned { comment } => comment.as_ref(),
-        NoticeKind::Commented { comment } => Some(comment),
-        _ => None,
+        NoticeKind::Mentioned { comment: Some(id) } => Spot::Comment(id.clone()),
+        NoticeKind::Commented { comment } => Spot::Comment(comment.clone()),
+        NoticeKind::Page(News::Mentioned { comment: None }) => Spot::Mention,
+        NoticeKind::Page(News::Task) => Spot::Task,
+        NoticeKind::Page(news) => match news.comment() {
+            Some(id) => Spot::Comment(id.to_string()),
+            None => Spot::Top,
+        },
+        _ => Spot::Top,
     }
 }
 
-/// The comment to go to: one that nobody read comes first.
-fn comment_in(notices: &[Notice]) -> Option<String> {
-    let unread = notices.iter().filter(|it| !it.read).find_map(comment_of);
-    unread.or_else(|| comment_of(notices.first()?)).cloned()
+/// Of several about one thing: the last one that nobody read and that is about a place.
+pub(crate) fn spot_in(notices: &[Notice]) -> Spot {
+    let mut unread = notices.iter().filter(|it| !it.read).map(spot_of);
+    let last = notices.first().map(spot_of);
+    let unread = unread.find(|it| *it != Spot::Top);
+    unread.or(last).unwrap_or(Spot::Top)
 }
 
 /// What the main window knows of notifications.
@@ -108,10 +152,14 @@ fn comment_in(notices: &[Notice]) -> Option<String> {
 pub struct Notices {
     /// Direct ones, and others.
     unread: (usize, usize),
+    /// The same for pages.
+    unread_pages: (usize, usize),
     /// The messages of this run, by their tag. A click on one comes only while Jirst runs.
     shown: HashMap<SharedString, Shown>,
     /// The person can see this window now.
     is_active: bool,
+    /// Counts those of pages. A newer one takes the place of an older one.
+    counting: Option<Task<()>>,
 }
 
 impl Notices {
@@ -123,10 +171,44 @@ impl Notices {
     }
 }
 
+/// What a message on the desktop says.
+struct Message {
+    tag: String,
+    ids: Vec<String>,
+    shown: Shown,
+    title: String,
+    body: String,
+}
+
 struct Shown {
-    items: Vec<u64>,
-    /// The comment, for a message about one thing. The others open the list.
-    about: Option<Option<String>>,
+    subjects: Vec<Subject>,
+    /// For a message about one thing. The others open the list.
+    about: Option<Spot>,
+}
+
+/// Puts these, the newest first, in messages: many at once in one, which `true` says.
+fn bundled(all: Vec<Notice>, is_first: bool) -> Vec<(Vec<Notice>, bool)> {
+    match all.len() {
+        0 => Vec::new(),
+        count if count >= MANY || (is_first && count > 1) => vec![(all, true)],
+        // The newest comes last, so it is on top.
+        _ => all.into_iter().rev().map(|it| (vec![it], false)).collect(),
+    }
+}
+
+impl Message {
+    fn new(about: &[Notice], is_many: bool, (title, body): (String, String)) -> Message {
+        Message {
+            tag: random_tag(),
+            ids: about.iter().map(|it| it.id.clone()).collect(),
+            shown: Shown {
+                subjects: about.iter().map(Notice::subject).collect(),
+                about: (!is_many).then(|| spot_of(&about[0])),
+            },
+            title,
+            body,
+        }
+    }
 }
 
 /// Says nothing about the work, because the system keeps it.
@@ -152,6 +234,10 @@ impl Shell {
         let item = self.panel.read(cx).item();
         if let Some(item) = item.filter(|item| self.is_looking_at(*item, cx)) {
             self.mark_notices(&[item], cx);
+        }
+        let pages = self.pages_in_view(cx);
+        if !pages.is_empty() && self.notices.unread_pages != (0, 0) {
+            self.mark_pages(&pages, cx);
         }
     }
 
@@ -187,38 +273,18 @@ impl Shell {
                 .and_then(|it| it.fields["project"]["id"].as_str());
             !is_quiet && !seen.contains(&it.item) && wishes.on_desktop(it, space)
         });
-        let messages: Vec<(Vec<Notice>, bool)> = match all.len() {
-            0 => Vec::new(),
-            count if count >= MANY || (is_first && count > 1) => vec![(all, true)],
-            // The newest comes last, so it is on top.
-            _ => all.into_iter().rev().map(|it| (vec![it], false)).collect(),
-        };
-        for (about, is_many) in messages {
-            let (title, body) = match is_many {
+        for (about, is_many) in bundled(all, is_first) {
+            let text = match is_many {
                 true => (format!("{} new notifications", about.len()), String::new()),
                 false => self.message(&about[0], &wishes),
             };
-            let tag = random_tag();
-            let ids: Vec<String> = about.iter().map(|it| it.id.clone()).collect();
+            let message = Message::new(&about, is_many, text);
             // First, because one that comes twice is worse than one that is missing.
-            let told = self.with_store(|store| store.told(&ids, Some(&tag)).is_ok());
-            if told != Some(true) {
+            let told = |store: &mut Store| store.told(&message.ids, Some(&message.tag)).is_ok();
+            if self.with_store(told) != Some(true) {
                 continue;
             }
-            let shown = Shown {
-                items: about.iter().map(|it| it.item).collect(),
-                about: (!is_many).then(|| comment_of(&about[0]).cloned()),
-            };
-            self.notices.shown.insert(tag.clone().into(), shown);
-            cx.show_system_notification(SystemNotification {
-                tag: tag.into(),
-                title: title.into(),
-                body: body.into(),
-                actions: vec![SystemNotificationAction {
-                    id: desktop::READ.into(),
-                    label: "Mark as read".into(),
-                }],
-            });
+            self.show_message(message, cx);
             if let Some(started) = started {
                 println!("message after {} ms", started.elapsed().as_millis());
             }
@@ -231,16 +297,176 @@ impl Shell {
         self.notices_changed(cx);
     }
 
+    fn show_message(&mut self, message: Message, cx: &mut Context<Self>) {
+        let tag = SharedString::from(message.tag);
+        self.notices.shown.insert(tag.clone(), message.shown);
+        cx.show_system_notification(SystemNotification {
+            tag,
+            title: message.title.into(),
+            body: message.body.into(),
+            actions: vec![SystemNotificationAction {
+                id: desktop::READ.into(),
+                label: "Mark as read".into(),
+            }],
+        });
+    }
+
+    /// The pages in front of the person.
+    fn pages_in_view(&self, cx: &App) -> Vec<u64> {
+        if !self.notices.is_active || self.wallboard.is_some() {
+            return Vec::new();
+        }
+        let shown = self.shown_pages().into_iter().flatten();
+        shown.map(|it| it.read(cx).id).collect()
+    }
+
+    /// The sync of Confluence has new ones. Its copy is written in the background, because it can be
+    /// writing itself.
+    pub(crate) fn take_page_notices(
+        &mut self,
+        new: Vec<String>,
+        is_first: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let about = self.with_store(|store| {
+            // Who turned the details off must not see them after an error.
+            let details = store.wishes().is_ok_and(|it| it.details);
+            (details, settings::paused_until(store, Utc::now()).is_some())
+        });
+        let Some((details, is_paused)) = about else {
+            return;
+        };
+        let read = self.wiki.copy.read(|store| {
+            let mut all = Vec::new();
+            for notice in store.notices(&new)? {
+                match store.content(notice.item) {
+                    Ok(Some(page)) => all.push((notice, page.space, page.title)),
+                    // One that can't be read doesn't hold up the others.
+                    Ok(None) | Err(StoreError::Damaged) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok((store.wishes()?, all))
+        });
+        // The next start tells them.
+        let Ok(Some((wishes, mut all))) = read else {
+            return;
+        };
+        let mut seen = self.pages_in_view(cx);
+        seen.retain(|page| all.iter().any(|it| it.0.item == *page));
+        let is_quiet = is_paused || self.wallboard.is_some();
+        all.retain(|(it, space, _)| {
+            !is_quiet && !seen.contains(&it.item) && wishes.on_desktop(it, Some(*space))
+        });
+        let titles: HashMap<u64, String> = all.iter().map(|it| (it.0.item, it.2.clone())).collect();
+        let all = all.into_iter().map(|it| it.0).collect();
+        let messages: Vec<Message> = bundled(all, is_first)
+            .into_iter()
+            .map(|(about, is_many)| {
+                let count = about.len();
+                let text = match is_many {
+                    true => (
+                        format!("{count} new notifications in Confluence"),
+                        String::new(),
+                    ),
+                    false if !details => (without_details(&about[0]).into(), String::new()),
+                    false => page_message(&about[0], &titles),
+                };
+                Message::new(&about, is_many, text)
+            })
+            .collect();
+        let tags: Vec<_> = messages
+            .iter()
+            .map(|it| (it.tag.clone(), it.ids.clone()))
+            .collect();
+        let ids = new.clone();
+        let act = move |store: &mut wiki::Store| {
+            store.mark_read(&seen, None)?;
+            for (tag, ids) in &tags {
+                store.told(ids, Some(tag))?;
+            }
+            store.told(&ids, None)
+        };
+        let telling = self.wiki.copy.write(act, cx);
+        cx.spawn(async move |this, cx| {
+            let is_told = matches!(telling.await, Some(Ok(())));
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                // As with those of Jira: one that comes twice is worse.
+                for message in messages.into_iter().filter(|_| is_told) {
+                    shell.show_message(message, cx);
+                }
+                if let Some(list) = shell.screens.notifications() {
+                    list.update(cx, |list, cx| list.news(&new, cx));
+                }
+                shell.page_notices_changed(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Those of pages were read, or came or went. Shows that everywhere.
+    pub(crate) fn page_notices_changed(&mut self, cx: &mut Context<Self>) {
+        let reading = self
+            .wiki
+            .copy
+            .read_soon(|store| Ok((store.unread()?, store.finished_tags()?)), cx);
+        let counting = cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                // After a failure the last numbers stay. Without a copy there are none.
+                let Ok(read) = read else { return };
+                let (unread, finished) = read.unwrap_or_default();
+                shell.notices.unread_pages = unread;
+                for tag in &finished {
+                    shell.notices.shown.remove(&**tag);
+                    cx.dismiss_system_notification(tag).detach();
+                }
+                if !finished.is_empty() {
+                    shell.forget_tags(finished, cx);
+                }
+                if let Some(list) = shell.screens.notifications() {
+                    list.update(cx, |list, cx| list.refresh(cx));
+                }
+                cx.notify();
+            });
+        });
+        self.notices.counting = Some(counting);
+    }
+
+    /// These messages about pages are gone.
+    fn forget_tags(&self, tags: Vec<String>, cx: &mut Context<Self>) {
+        let act = move |store: &mut wiki::Store| {
+            tags.iter().try_for_each(|tag| store.forget_tag(tag))?;
+            Ok(store.desktop_tags()?.is_empty())
+        };
+        let forgetting = self.wiki.copy.write(act, cx);
+        cx.spawn(async move |this, cx| {
+            let is_empty = matches!(forgetting.await, Some(Ok(true)));
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                if is_empty {
+                    shell.clear_desktop(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// When nothing is on it any more, also not from before a restart.
+    fn clear_desktop(&self, cx: &mut Context<Self>) {
+        let of_jira = self.with_store(|store| store.desktop_tags().is_ok_and(|it| it.is_empty()));
+        let of_pages = self
+            .wiki
+            .copy
+            .read(|store| Ok(store.desktop_tags()?.is_empty()));
+        if of_jira == Some(true) && of_pages.is_ok_and(|it| it != Some(false)) {
+            desktop::clear(cx).detach();
+        }
+    }
+
     /// Title and text of the message about one notice.
     fn message(&self, notice: &Notice, wishes: &Wishes) -> (String, String) {
         if !wishes.details {
-            let kind = match notice.kind {
-                NoticeKind::Assigned => "New assignment",
-                NoticeKind::Mentioned { .. } => "New mention",
-                NoticeKind::Commented { .. } => "New comment",
-                _ => "New notification",
-            };
-            return (kind.into(), String::new());
+            return (without_details(notice).into(), String::new());
         }
         let item = self.item(notice.item);
         let mut body = item.map_or(String::new(), |item| {
@@ -267,16 +493,15 @@ impl Shell {
             return;
         }
         let shown = self.notices.shown.remove(tag);
-        let is_last = self.with_store(|store| {
-            let _ = store.forget_tag(tag);
-            store.desktop_tags().is_ok_and(|tags| tags.is_empty())
-        });
-        if is_last == Some(true) {
-            desktop::clear(cx).detach();
+        // After a restart, nobody knows on which side it was.
+        self.with_store(|store| drop(store.forget_tag(tag)));
+        match self.has_confluence() {
+            true => self.forget_tags(vec![tag.to_string()], cx),
+            false => self.clear_desktop(cx),
         }
         if action == Some(desktop::READ) {
             if let Some(shown) = shown {
-                self.mark_notices(&shown.items, cx);
+                self.mark_subjects(&shown.subjects, cx);
             }
             return;
         }
@@ -286,9 +511,9 @@ impl Shell {
         self.end_wallboard(window, cx);
         match shown {
             Some(Shown {
-                items,
-                about: Some(comment),
-            }) => self.open_notice(items[0], comment, window, cx),
+                subjects,
+                about: Some(spot),
+            }) => self.open_notice(subjects[0], spot, window, cx),
             Some(_) => self.open_notifications(window, cx),
             None => {}
         }
@@ -301,27 +526,95 @@ impl Shell {
         }
     }
 
-    /// Opens the work item of a notice, at the comment it is about.
+    /// Opens the work item or page of a notice, at the place it is about.
     pub(crate) fn open_notice(
         &mut self,
-        item: u64,
-        comment: Option<String>,
+        subject: Subject,
+        spot: Spot,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // From the desktop, the list can still be on another one.
+        if let Some(list) = self.screens.notifications() {
+            list.update(cx, |list, _| list.cursor = Some(subject));
+        }
+        let item = match subject {
+            Subject::Item(item) => item,
+            Subject::Page(page) => return self.open_page_notice(page, spot, window, cx),
+        };
         let Some(key) = self.item(item).map(|item| item.key) else {
             return self.say("That work item isn't here any more".into(), cx);
         };
         self.open_edited(item, &key, window, cx);
-        // From the desktop, the list can still be on another one.
-        if let Some(list) = self.screens.notifications() {
-            list.update(cx, |list, _| list.cursor = Some(item));
-        }
-        if let Some(comment) = comment {
+        if let Spot::Comment(comment) = spot {
             let panel = self.panel.clone();
             panel.update(cx, |panel, cx| panel.go_to_part(Part::Comment(comment), cx));
         }
         self.mark_notices(&[item], cx);
+    }
+
+    fn open_page_notice(
+        &mut self,
+        page: u64,
+        spot: Spot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.wiki.copy.read(|store| store.content(page)) {
+            Ok(Some(Some(_))) => {}
+            Ok(_) => return self.say("That page isn't here any more".into(), cx),
+            Err(error) => return self.say(format!("Jirst can't open that page: {error}"), cx),
+        }
+        let me = || self.session().account.account_id.clone();
+        let goal = match spot {
+            Spot::Top => None,
+            Spot::Comment(id) => id.parse().ok().map(Goal::Comment),
+            Spot::Mention => Some(Goal::Mention(me())),
+            Spot::Task => Some(Goal::Task(me())),
+        };
+        self.open_content(page, goal, How::Here, Where::Main, window, cx);
+        self.mark_pages(&[page], cx);
+    }
+
+    fn mark_subjects(&mut self, all: &[Subject], cx: &mut Context<Self>) {
+        let (mut items, mut pages) = (Vec::new(), Vec::new());
+        for subject in all {
+            match subject {
+                Subject::Item(item) => items.push(*item),
+                Subject::Page(page) => pages.push(*page),
+            }
+        }
+        if !items.is_empty() {
+            self.mark_notices(&items, cx);
+        }
+        if !pages.is_empty() {
+            self.mark_pages(&pages, cx);
+        }
+    }
+
+    pub(crate) fn mark_pages(&mut self, pages: &[u64], cx: &mut Context<Self>) {
+        let pages = pages.to_vec();
+        self.change_pages(move |store| store.mark_read(&pages, None), |_, _, _| {}, cx);
+    }
+
+    /// Changes the notices about pages, and shows that.
+    fn change_pages<T: Send + 'static>(
+        &self,
+        act: impl FnOnce(&mut wiki::Store) -> Result<T, StoreError> + Send + 'static,
+        // `None` when it didn't work, which was said.
+        then: impl FnOnce(&mut Shell, Option<T>, &mut Context<Shell>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let changing = self.wiki.copy.write(act, cx);
+        cx.spawn(async move |this, cx| {
+            let changed = changing.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                let changed = shell.say_unsaved(changed, cx);
+                shell.page_notices_changed(cx);
+                then(shell, changed, cx);
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn mark_notices(&mut self, items: &[u64], cx: &mut Context<Self>) {
@@ -331,17 +624,66 @@ impl Shell {
     }
 
     /// Those of one tab, without the ones that nobody has seen yet.
-    fn mark_all_read(&mut self, is_direct: bool, unseen: &[String], cx: &mut Context<Self>) {
-        let read = self.with_store(|store| store.mark_all_read(is_direct, unseen));
-        self.notices_changed(cx);
-        let Some(read) = self.say_unsaved(read, cx) else {
-            return;
-        };
+    fn mark_all_read(
+        &mut self,
+        is_direct: bool,
+        only: Option<Side>,
+        unseen: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut read = Vec::new();
+        if only != Some(Side::Confluence) {
+            let marked = self.with_store(|store| store.mark_all_read(is_direct, &unseen));
+            self.notices_changed(cx);
+            match self.say_unsaved(marked, cx) {
+                Some(marked) => read = marked,
+                None => return,
+            }
+        }
+        if only == Some(Side::Jira) || !self.has_confluence() {
+            return self.say_all_read("Marked all as read", read, Vec::new(), cx);
+        }
+        let marking = self
+            .wiki
+            .copy
+            .write(move |store| store.mark_all_read(is_direct, &unseen), cx);
+        cx.spawn(async move |this, cx| {
+            let marked = marking.await;
+            let _ = this.update(cx, |shell: &mut Shell, cx| {
+                let has_failed = matches!(marked, Some(Err(_)));
+                let pages = shell.say_unsaved(marked, cx).unwrap_or_default();
+                shell.page_notices_changed(cx);
+                match has_failed {
+                    false => shell.say_all_read("Marked all as read", read, pages, cx),
+                    true if read.is_empty() => {}
+                    // Those can still go back.
+                    true => {
+                        shell.say_all_read("Only marked those of Jira as read", read, pages, cx)
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn say_all_read(
+        &mut self,
+        said: &str,
+        items: Vec<String>,
+        pages: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         let undo = move |shell: &mut Shell, cx: &mut Context<Shell>| {
-            shell.with_store(|store| drop(store.mark_unread(&read)));
-            shell.notices_changed(cx);
+            if !items.is_empty() {
+                shell.with_store(|store| drop(store.mark_unread(&items)));
+                shell.notices_changed(cx);
+            }
+            if !pages.is_empty() {
+                let pages = pages.clone();
+                shell.change_pages(move |store| store.mark_unread(&pages), |_, _, _| {}, cx);
+            }
         };
-        self.say_with_undo("undo-read", "Marked all as read".into(), undo, cx);
+        self.say_with_undo("undo-read", said.into(), undo, cx);
     }
 
     fn say_unsaved<T>(
@@ -365,18 +707,17 @@ impl Shell {
             for tag in &finished {
                 let _ = store.forget_tag(tag);
             }
-            let is_empty = store.desktop_tags().is_ok_and(|tags| tags.is_empty());
-            (store.unread().unwrap_or_default(), finished, is_empty)
+            (store.unread().unwrap_or_default(), finished)
         });
-        let Some((unread, finished, is_empty)) = read else {
+        let Some((unread, finished)) = read else {
             return;
         };
         for tag in &finished {
             self.notices.shown.remove(&**tag);
             cx.dismiss_system_notification(tag).detach();
         }
-        if is_empty && !finished.is_empty() {
-            desktop::clear(cx).detach();
+        if !finished.is_empty() {
+            self.clear_desktop(cx);
         }
         self.notices.unread = unread;
         if let Some(list) = self.screens.notifications() {
@@ -419,7 +760,8 @@ impl Shell {
     /// a number comes in.
     pub(crate) fn bell(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let roles = cx.roles();
-        let (direct, watching) = self.notices.unread;
+        let (items, pages) = (self.notices.unread, self.notices.unread_pages);
+        let (direct, watching) = (items.0 + pages.0, items.1 + pages.1);
         let label = match (direct, watching) {
             (0, 0) => "Notifications".to_string(),
             (0, count) => format!("Notifications, {count} unread in Watching"),
@@ -458,6 +800,44 @@ impl Shell {
     }
 }
 
+fn without_details(notice: &Notice) -> &'static str {
+    match notice.kind {
+        NoticeKind::Assigned => "New assignment",
+        NoticeKind::Mentioned { .. } | NoticeKind::Page(News::Mentioned { .. }) => "New mention",
+        NoticeKind::Commented { .. } | NoticeKind::Page(News::Commented { .. }) => "New comment",
+        NoticeKind::Page(News::Replied { .. }) => "New reply",
+        NoticeKind::Page(News::Task) => "New action item",
+        _ => "New notification",
+    }
+}
+
+/// Title and text of the message about one page.
+fn page_message(notice: &Notice, titles: &HashMap<u64, String>) -> (String, String) {
+    let title = titles.get(&notice.item).map_or("", |it| it.as_str());
+    let mut body = titled(title).to_string();
+    if let (_, _, Some(text)) = parts(notice) {
+        body += "\n";
+        body += text;
+    }
+    (sentence(notice), body)
+}
+
+fn titled(title: &str) -> &str {
+    match title.trim() {
+        "" => "Untitled",
+        _ => title,
+    }
+}
+
+/// What a row says about its page.
+struct PageLook {
+    title: SharedString,
+    space: Option<SharedString>,
+    icon: IconName,
+    kind: &'static str,
+    emoji: Option<SharedString>,
+}
+
 /// The number on the bell.
 fn short(count: usize) -> Option<String> {
     match count {
@@ -465,6 +845,27 @@ fn short(count: usize) -> Option<String> {
         1..=9 => Some(count.to_string()),
         _ => Some("9+".into()),
     }
+}
+
+fn side_name(side: Option<Side>) -> &'static str {
+    side.map_or("Jira and Confluence", Side::name)
+}
+
+/// Has the notices about one thing be read, or the newest one unread again. Those that nobody has
+/// seen yet stay unread.
+fn toggle_read(
+    store: &mut impl NoticeStore,
+    id: u64,
+    is_unread: bool,
+    is_direct: bool,
+    newest: &str,
+    unseen: &[String],
+) -> Result<(), StoreError> {
+    if !is_unread {
+        return store.mark_unread(&[newest.into()]);
+    }
+    store.mark_read(&[id], Some(is_direct))?;
+    store.mark_unread(unseen)
 }
 
 enum Row {
@@ -477,6 +878,12 @@ enum Row {
 pub struct Notifications {
     shell: WeakEntity<Shell>,
     copy: LocalCopy,
+    pages: WikiCopy,
+    has_confluence: bool,
+    /// Shows those of one side.
+    only: Option<Side>,
+    /// About the pages in `groups`.
+    looks: HashMap<u64, PageLook>,
     /// It has the facts of all work items.
     board_area: Entity<BoardArea>,
     panel: Entity<Panel>,
@@ -484,20 +891,27 @@ pub struct Notifications {
     is_direct: bool,
     only_unread: bool,
     /// What was read stays until the list is read again, so nothing moves under the pointer.
-    groups: Vec<Group>,
+    pub(crate) groups: Vec<Group>,
     rows: Vec<Row>,
     /// There are more in the local copy than in `groups`.
     has_more: bool,
     /// Why the local copy couldn't be read.
     failed: Option<SharedString>,
+    /// Why there is nothing about pages yet.
+    without_pages: Option<&'static str>,
     /// How many read ones "Only unread" leaves out. Only counted for an empty list.
     left_out: usize,
     unread: (usize, usize),
+    unread_pages: (usize, usize),
+    /// Dots of pages that someone pressed and that the copy doesn't have yet: read or not, and
+    /// which press it was.
+    pub(crate) pressed: HashMap<String, (bool, usize)>,
+    presses: usize,
     /// These came in while someone was somewhere in the list.
     new: HashSet<String>,
     is_pointed_at: bool,
-    /// The work item that the keyboard is on.
-    cursor: Option<u64>,
+    /// What the keyboard is on.
+    pub(crate) cursor: Option<Subject>,
     cursor_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     focus: FocusHandle,
     width: Rc<Cell<Pixels>>,
@@ -523,6 +937,10 @@ impl Notifications {
             let mut list = Notifications {
                 shell: this,
                 copy,
+                pages: shell.wiki.copy.clone(),
+                has_confluence: shell.has_confluence(),
+                only: None,
+                looks: HashMap::new(),
                 board_area,
                 panel,
                 is_direct: true,
@@ -531,8 +949,12 @@ impl Notifications {
                 rows: Vec::new(),
                 has_more: false,
                 failed: None,
+                without_pages: None,
                 left_out: 0,
                 unread: (0, 0),
+                unread_pages: (0, 0),
+                pressed: HashMap::new(),
+                presses: 0,
                 new: HashSet::new(),
                 is_pointed_at: false,
                 cursor: None,
@@ -557,10 +979,110 @@ impl Notifications {
             direct: Some(self.is_direct),
             unread_only: self.only_unread,
         };
-        let page = self.with_store(|store| store.notice_groups(which, most));
-        let page = page.unwrap_or_else(|| Ok(Vec::new()));
-        self.failed = page.as_ref().err().map(|error| error.to_string().into());
-        page.unwrap_or_default()
+        let read = self.groups_of(which, most);
+        self.failed = read.1.map(|error| error.to_string().into());
+        read.0
+    }
+
+    /// Those of the sides that it shows, the last one first, and why one of them can't be read.
+    fn groups_of(&self, which: Which, most: usize) -> (Vec<Group>, Option<StoreError>) {
+        let mut both = [Ok(Vec::new()), Ok(Vec::new())];
+        if self.shows(Side::Jira) {
+            let items = self.with_store(|store| store.notice_groups(which, most));
+            both[0] = items.unwrap_or_else(|| Ok(Vec::new()));
+        }
+        if self.shows(Side::Confluence) {
+            let pages = self.pages.read(|store| store.notice_groups(which, most));
+            both[1] = pages.map(Option::unwrap_or_default);
+        }
+        let (mut all, mut failed) = (Vec::new(), None);
+        for one in both {
+            match one {
+                Ok(groups) => all.extend(groups),
+                Err(error) => failed = Some(error),
+            }
+        }
+        all.sort_by_key(|it| std::cmp::Reverse(it.notices[0].at));
+        all.truncate(most);
+        (all, failed)
+    }
+
+    fn shows(&self, side: Side) -> bool {
+        self.only.is_none_or(|only| only == side)
+    }
+
+    /// Unread ones on the sides that it shows: direct, and others.
+    fn count(&self) -> (usize, usize) {
+        let of = |side, count| if self.shows(side) { count } else { (0, 0) };
+        let items = of(Side::Jira, self.unread);
+        let pages = of(Side::Confluence, self.unread_pages);
+        (items.0 + pages.0, items.1 + pages.1)
+    }
+
+    fn read_counts(&mut self) {
+        let items = self.with_store(|store| store.unread().unwrap_or_default());
+        self.unread = items.unwrap_or_default();
+        let copied = self.pages.read(|store| store.is_copied());
+        self.without_pages = match copied {
+            _ if !self.has_confluence => None,
+            Ok(Some(false)) => {
+                Some("Jirst is still copying Confluence. What others do there shows up after that.")
+            }
+            Ok(None) => {
+                Some("Jirst has no copy of Confluence now, so nothing about pages is here.")
+            }
+            Ok(Some(true)) | Err(_) => None,
+        };
+        // After a failure the last number stays.
+        if let Ok(pages) = self.pages.read(|store| store.unread()) {
+            self.unread_pages = pages.unwrap_or_default();
+        }
+    }
+
+    fn show_only(&mut self, only: Option<Side>, cx: &mut Context<Self>) {
+        self.only = only;
+        self.cursor = None;
+        self.show_new(cx);
+    }
+
+    /// Reads what the rows say about their pages.
+    fn look_up(&mut self) {
+        let subjects = self.groups.iter().map(Group::subject);
+        let pages: Vec<u64> = subjects
+            .filter_map(|it| match it {
+                Subject::Page(page) => Some(page),
+                Subject::Item(_) => None,
+            })
+            .collect();
+        let read = self.pages.read(|store| {
+            let (mut looks, mut spaces) = (HashMap::new(), HashMap::new());
+            for id in pages {
+                let page = match store.content(id) {
+                    Ok(Some(page)) => page,
+                    Ok(None) | Err(StoreError::Damaged) => continue,
+                    Err(error) => return Err(error),
+                };
+                if let Entry::Vacant(place) = spaces.entry(page.space) {
+                    let space = store.space(page.space)?;
+                    place.insert(space.map(|it| SharedString::from(it.name)));
+                }
+                let (icon, kind) = look_of(page.kind, page.live);
+                let emoji = page.extras.and_then(|it| it.emoji);
+                let look = PageLook {
+                    title: titled(&page.title).to_string().into(),
+                    space: spaces[&page.space].clone(),
+                    icon,
+                    kind,
+                    emoji: emoji.as_deref().and_then(letters).map(Into::into),
+                };
+                looks.insert(id, look);
+            }
+            Ok(looks)
+        });
+        // After a failure the last ones stay.
+        if let Ok(looks) = read {
+            self.looks = looks.unwrap_or_default();
+        }
     }
 
     /// Reads the list again, from the top.
@@ -568,9 +1090,7 @@ impl Notifications {
         self.groups = self.page(PAGE);
         self.has_more = self.groups.len() == PAGE;
         self.new.clear();
-        self.unread = self
-            .with_store(|store| store.unread().unwrap_or_default())
-            .unwrap_or_default();
+        self.read_counts();
         self.arrange(cx);
     }
 
@@ -582,7 +1102,7 @@ impl Notifications {
         // Newer ones wait at the top.
         more.retain(|it| {
             last.is_none_or(|last| it.notices[0].at <= last)
-                && !self.groups.iter().any(|old| old.item == it.item)
+                && !self.groups.iter().any(|old| old.subject() == it.subject())
         });
         self.has_more &= !more.is_empty();
         self.groups.extend(more);
@@ -597,6 +1117,7 @@ impl Notifications {
                 1 => "Yesterday",
                 _ => "Older",
             };
+        self.look_up();
         self.rows.clear();
         let mut before = None;
         for (at, group) in self.groups.iter().enumerate() {
@@ -612,24 +1133,24 @@ impl Notifications {
                 direct: Some(self.is_direct),
                 unread_only: false,
             };
-            let all = self.with_store(|store| store.notice_groups(which, usize::MAX >> 1));
-            let all = all.and_then(Result::ok).unwrap_or_default();
+            let (all, _) = self.groups_of(which, usize::MAX >> 1);
             self.left_out = all.iter().map(|it| it.notices.len() - it.unread).sum();
         }
         cx.notify();
     }
 
     /// Shows what was read since, and takes away what is gone. Nothing else moves.
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         let notices = self.groups.iter().flat_map(|it| &it.notices);
         let shown = notices.map(|it| &it.id);
         let ids: Vec<String> = shown.chain(&self.new).cloned().collect();
-        let found = self.with_store(|store| {
-            let found = store.notices(&ids).unwrap_or_default();
-            (found, store.unread().unwrap_or_default())
-        });
-        let Some((found, unread)) = found else { return };
-        let read: HashMap<String, bool> = found.into_iter().map(|it| (it.id, it.read)).collect();
+        // After a failure nobody knows what is gone, so it all stays.
+        let Some(found) = self.find(&ids) else { return };
+        let mut read: HashMap<String, bool> =
+            found.into_iter().map(|it| (it.id, it.read)).collect();
+        for (id, (is_read, _)) in &self.pressed {
+            read.entry(id.clone()).and_modify(|it| *it = *is_read);
+        }
         for group in &mut self.groups {
             group.notices.retain_mut(|it| match read.get(&it.id) {
                 Some(read) => {
@@ -642,8 +1163,16 @@ impl Notifications {
         }
         self.groups.retain(|it| !it.notices.is_empty());
         self.new.retain(|id| read.get(id) == Some(&false));
-        self.unread = unread;
+        self.read_counts();
         self.arrange(cx);
+    }
+
+    /// Those of these that are still there, of both sides. `None` when one can't be read.
+    fn find(&self, ids: &[String]) -> Option<Vec<Notice>> {
+        let mut found = self.with_store(|store| store.notices(ids))?.ok()?;
+        let pages = self.pages.read(|store| store.notices(ids)).ok()?;
+        found.extend(pages.unwrap_or_default());
+        Some(found)
     }
 
     fn is_at_top(&self) -> bool {
@@ -656,10 +1185,16 @@ impl Notifications {
         if self.groups.is_empty() || (self.is_at_top() && !self.is_pointed_at) {
             return self.read(cx);
         }
-        let new = self.with_store(|store| store.notices(ids).unwrap_or_default());
-        let new = new.unwrap_or_default().into_iter();
-        let new = new.filter(|it| it.direct == self.is_direct && !(self.only_unread && it.read));
-        self.new.extend(new.map(|it| it.id));
+        let new = self.find(ids).unwrap_or_default().into_iter();
+        let new = new.filter(|it| {
+            let side = match it.subject() {
+                Subject::Item(_) => Side::Jira,
+                Subject::Page(_) => Side::Confluence,
+            };
+            self.shows(side) && it.direct == self.is_direct && !(self.only_unread && it.read)
+        });
+        let new: Vec<String> = new.map(|it| it.id).collect();
+        self.new.extend(new);
         cx.notify();
     }
 
@@ -676,17 +1211,31 @@ impl Notifications {
 
     fn at_cursor(&self) -> Option<usize> {
         let cursor = self.cursor?;
-        self.groups.iter().position(|it| it.item == cursor)
+        self.groups.iter().position(|it| it.subject() == cursor)
     }
 
-    /// The work item that the keyboard is on.
+    /// The work item that the keyboard is on. `None` on a page.
     pub fn current(&self) -> Option<u64> {
-        self.at_cursor().map(|at| self.groups[at].item)
+        match self.groups[self.at_cursor()?].subject() {
+            Subject::Item(item) => Some(item),
+            Subject::Page(_) => None,
+        }
+    }
+
+    /// Opens the menu of the page that the keyboard is on, if it is on one.
+    pub fn open_menu_of_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.at_cursor().map(|at| self.groups[at].subject());
+        if let (Some(Subject::Page(page)), Some(row)) = (current, self.spot()) {
+            let at = row.origin + point(px(40.), px(32.));
+            self.in_shell(window, cx, move |shell, window, cx| {
+                shell.content_menu(page, at, window, cx);
+            });
+        }
     }
 
     /// Where the row of the keyboard is.
     pub fn spot(&self) -> Option<Bounds<Pixels>> {
-        self.cursor_at.get().filter(|_| self.current().is_some())
+        self.cursor_at.get().filter(|_| self.at_cursor().is_some())
     }
 
     pub fn step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
@@ -699,7 +1248,7 @@ impl Notifications {
             (Some(at), Step::Previous) => at.saturating_sub(1),
             _ => return,
         };
-        self.cursor = Some(self.groups[to].item);
+        self.cursor = Some(self.groups[to].subject());
         self.focus.focus(window, cx);
         let row = self
             .rows
@@ -721,9 +1270,9 @@ impl Notifications {
 
     fn open(&self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let group = &self.groups[at];
-        let (item, comment) = (group.item, comment_in(&group.notices));
+        let (subject, spot) = (group.subject(), spot_in(&group.notices));
         self.in_shell(window, cx, move |shell, window, cx| {
-            shell.open_notice(item, comment, window, cx);
+            shell.open_notice(subject, spot, window, cx);
         });
     }
 
@@ -741,27 +1290,61 @@ impl Notifications {
     }
 
     /// Marks the one that the keyboard is on as read, or as unread again.
-    pub fn toggle_read(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(at) = self.at_cursor() {
             self.toggle(at, window, cx);
         }
     }
 
-    fn toggle(&self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let (group, is_direct) = (&self.groups[at], self.is_direct);
-        let (item, is_unread) = (group.item, group.unread > 0);
+        let (subject, is_unread) = (group.subject(), group.unread > 0);
         // The older ones stay read.
         let newest = group.notices[0].id.clone();
         let unseen: Vec<String> = self.new.iter().cloned().collect();
-        self.in_shell(window, cx, move |shell, _, cx| {
-            let saved = shell.with_store(|store| match is_unread {
-                true => store
-                    .mark_read(&[item], Some(is_direct))
-                    .and_then(|()| store.mark_unread(&unseen)),
-                false => store.mark_unread(&[newest]),
-            });
-            shell.say_unsaved(saved, cx);
-            shell.notices_changed(cx);
+        // The copy of Confluence can be busy, so the row doesn't wait for it. `refresh` shows what
+        // came of it, also after a failure.
+        let group = &mut self.groups[at];
+        match is_unread {
+            true => group.notices.iter_mut().for_each(|it| it.read = true),
+            false => group.notices[0].read = false,
+        }
+        group.unread = usize::from(!is_unread);
+        self.presses += 1;
+        let press = self.presses;
+        if let Subject::Page(_) = subject {
+            let changed = match is_unread {
+                true => &group.notices[..],
+                false => &group.notices[..1],
+            };
+            let changed = changed.iter().map(|it| (it.id.clone(), (is_unread, press)));
+            self.pressed.extend(changed);
+        }
+        cx.notify();
+        self.in_shell(window, cx, move |shell, _, cx| match subject {
+            Subject::Item(item) => {
+                let act = |store: &mut Store| {
+                    toggle_read(store, item, is_unread, is_direct, &newest, &unseen)
+                };
+                let saved = shell.with_store(act);
+                shell.say_unsaved(saved, cx);
+                shell.notices_changed(cx);
+            }
+            Subject::Page(page) => {
+                let act = move |store: &mut wiki::Store| {
+                    toggle_read(store, page, is_unread, is_direct, &newest, &unseen)
+                };
+                let done = move |shell: &mut Shell, _, cx: &mut Context<Shell>| {
+                    if let Some(list) = shell.screens.notifications() {
+                        list.update(cx, |list, cx| {
+                            // From here on the copy says it, also when it couldn't be saved.
+                            list.pressed.retain(|_, it| it.1 != press);
+                            list.refresh(cx);
+                        });
+                    }
+                };
+                shell.change_pages(act, done, cx);
+            }
         });
     }
 
@@ -806,15 +1389,31 @@ impl Notifications {
             Row::Group(at) => *at,
         };
         let group = &self.groups[at];
-        let (item, notice, is_unread) = (group.item, &group.notices[0], group.unread > 0);
+        let (subject, notice) = (group.subject(), &group.notices[0]);
+        let is_unread = group.unread > 0;
+        let row_id = match subject {
+            Subject::Item(item) => ("notice", item),
+            Subject::Page(page) => ("page-notice", page),
+        };
         let (who, what, text) = parts(notice);
         let area = self.board_area.read(cx);
-        let facts = area.index().and_then(|index| index.item(item));
+        let look = match subject {
+            Subject::Item(_) => None,
+            Subject::Page(page) => self.looks.get(&page),
+        };
+        let facts = match subject {
+            Subject::Item(item) => area.index().and_then(|index| index.item(item)),
+            Subject::Page(_) => None,
+        };
         let kind = facts
             .zip(area.names())
             .map(|(facts, names)| work_type(facts, names));
         let key = facts.map(|it| SharedString::from(it.key.clone()));
-        let title = facts.map(summary);
+        let title = facts.map(summary).or(look.map(|it| it.title.clone()));
+        let named = match look {
+            Some(it) => Some(it.title.clone()),
+            None => key.clone(),
+        };
         let when = when(notice.at, Utc::now());
         let exact = SharedString::from(time_text(notice.at));
         let more = match group.notices.len() - 1 {
@@ -824,11 +1423,17 @@ impl Notifications {
         let label = [
             is_unread.then(|| "Unread".to_string()),
             Some(sentence(notice)),
-            Some(format!(
-                "{} {}",
-                key.clone().unwrap_or_default(),
-                title.clone().unwrap_or_default()
-            )),
+            Some(match look {
+                Some(it) => match &it.space {
+                    Some(space) => format!("{} {}, {space}", it.kind, it.title),
+                    None => format!("{} {}", it.kind, it.title),
+                },
+                None => format!(
+                    "{} {}",
+                    key.clone().unwrap_or_default(),
+                    title.clone().unwrap_or_default()
+                ),
+            }),
             text.map(String::from),
             Some(when.clone()),
             more.as_ref().map(|it| it.to_string()),
@@ -842,31 +1447,34 @@ impl Notifications {
             true => dot.bg(roles.accent_text),
             false => dot.border_1().border_color(roles.text_muted),
         });
-        let dot = Button::new(("mark", item))
-            .ghost()
-            .small()
-            .w_6()
-            .tab_stop(false)
-            .tooltip(mark)
-            .accessibility_label(format!("{mark}: {}", key.clone().unwrap_or_default()))
-            .child(dot)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                // The keys go on from there.
-                this.cursor = Some(item);
-                this.focus.focus(window, cx);
-                this.toggle(at, window, cx);
-            }));
+        let dot = Button::new(match subject {
+            Subject::Item(item) => ("mark", item),
+            Subject::Page(page) => ("mark-page", page),
+        })
+        .ghost()
+        .small()
+        .w_6()
+        .tab_stop(false)
+        .tooltip(mark)
+        .accessibility_label(format!("{mark}: {}", named.unwrap_or_default()))
+        .child(dot)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            // The keys go on from there.
+            this.cursor = Some(subject);
+            this.focus.focus(window, cx);
+            this.toggle(at, window, cx);
+        }));
         let dot = div().flex_shrink_0().child(dot);
         let dot = match is_unread {
             true => dot,
             // It comes with the pointer. The keyboard has a key for it.
             false => unseen(dot).group_hover("notice", seen),
         };
-        let is_current = self.cursor == Some(item);
+        let is_current = self.cursor == Some(subject);
         let has_ring = has_keyboard && is_current;
         let is_open = match self.panel.read(cx).item() {
-            Some(open) => open == item,
+            Some(open) => Subject::Item(open) == subject,
             None => is_current,
         };
         let lines = self.lines(notice);
@@ -910,12 +1518,36 @@ impl Notifications {
             .h(LINE)
             .gap_1p5()
             .children(kind.map(|kind| kind.icon(cx).flex_shrink_0()))
+            .children(look.map(|it| {
+                let icon = match &it.emoji {
+                    Some(emoji) => div().text_xs().child(emoji.clone()).into_any_element(),
+                    None => Icon::new(it.icon)
+                        .xsmall()
+                        .text_color(roles.text_muted)
+                        .into_any_element(),
+                };
+                // As wide for both, so the titles line up.
+                h_flex().w_4().flex_shrink_0().justify_center().child(icon)
+            }))
             .children(key.map(muted))
             .child(
                 div()
-                    .flex_1()
+                    .flex_auto()
                     .min_w_0()
                     .children(title.map(|title| name("summary", title))),
+            )
+            .children(
+                look.and_then(|it| it.space.clone())
+                    .filter(|_| !is_narrow)
+                    .map(|space| {
+                        let mut space_name = div().min_w(px(48.)).max_w(px(160.));
+                        // It gives its room to the title.
+                        space_name.style().flex_shrink = Some(1000.);
+                        space_name
+                            .text_xs()
+                            .text_color(roles.text_muted)
+                            .child(name("space", space))
+                    }),
             )
             .children(more.filter(|_| !is_narrow).map(muted));
         let text = text.filter(|_| lines > 0).map(|text| {
@@ -925,7 +1557,7 @@ impl Notifications {
                 .text_color(roles.text_muted)
         });
         let place = self.cursor_at.clone();
-        line.id(("notice", item))
+        line.id(row_id)
             .role(Role::ListBoxOption)
             .aria_label(label.join(", "))
             .aria_selected(is_open)
@@ -936,18 +1568,20 @@ impl Notifications {
                 line.on_prepaint(move |bounds, _, _| place.set(Some(bounds)))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.cursor = Some(item);
+                this.cursor = Some(subject);
                 this.focus.focus(window, cx);
                 this.open(at, window, cx);
                 cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, window, cx| {
-                    this.cursor = Some(item);
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.cursor = Some(subject);
                     cx.notify();
-                    this.in_shell(window, cx, move |shell, window, cx| {
-                        shell.open_card_menu(item, window, cx);
+                    let at = event.position;
+                    this.in_shell(window, cx, move |shell, window, cx| match subject {
+                        Subject::Item(item) => shell.open_card_menu(item, window, cx),
+                        Subject::Page(page) => shell.content_menu(page, at, window, cx),
                     });
                 }),
             )
@@ -996,12 +1630,35 @@ impl Notifications {
                 .content(EmptyContent::new().child(again))
                 .into_any_element();
         }
+        let why = self.without_pages.filter(|_| self.shows(Side::Confluence));
+        // Those that "Only unread" leaves out come first, because they can be shown.
+        if let Some(text) = why.filter(|_| self.left_out == 0) {
+            let line = div().id("nothing").role(Role::Status).aria_label(text);
+            let about = EmptyDescription::new().child(line.child(text).test_support());
+            let title = EmptyTitle::new().child("Nothing here yet");
+            return Empty::new()
+                .header(EmptyHeader::new().title(title).description(about))
+                .into_any_element();
+        }
         let read = self.left_out;
         let text: SharedString = match (read, self.is_direct) {
-            (0, true) => "Mentions, comments and work assigned to you show up here.".into(),
-            (0, false) => {
-                "Other changes to work you watch, reported or are assigned to show up here.".into()
+            (0, is_direct) => match (is_direct, self.has_confluence, self.only) {
+                (true, true, Some(Side::Confluence)) => {
+                    "Mentions, replies, action items and comments on your pages show up here."
+                }
+                (true, ..) => "Mentions, comments and work assigned to you show up here.",
+                (false, true, Some(Side::Confluence)) => {
+                    "Changes to pages you watch, own or wrote show up here, and new pages in spaces \
+                     you watch."
+                }
+                (false, true, None) => {
+                    "Other changes to the work and pages you watch or that are yours show up here."
+                }
+                (false, ..) => {
+                    "Other changes to work you watch, reported or are assigned to show up here."
+                }
             }
+            .into(),
             (1, _) => "There is 1 notification that you read.".into(),
             (count, _) => format!("There are {count} notifications that you read.").into(),
         };
@@ -1038,17 +1695,11 @@ impl Notifications {
         let open = move |at: usize, _: &mut Window, cx: &mut App| {
             let _ = list.update(cx, |list, cx| list.show_tab(at == 0, cx));
         };
+        let count = self.count();
         let shown = |unread| Some(unread).filter(|it| *it > 0);
-        let names = [
-            ("Direct", shown(self.unread.0)),
-            ("Watching", shown(self.unread.1)),
-        ];
+        let names = [("Direct", shown(count.0)), ("Watching", shown(count.1))];
         let is_direct = self.is_direct;
-        let unread = if is_direct {
-            self.unread.0
-        } else {
-            self.unread.1
-        };
+        let unread = if is_direct { count.0 } else { count.1 };
         let tabs = counted_tabs(
             "Notifications",
             names.into_iter(),
@@ -1065,6 +1716,28 @@ impl Notifications {
                 this.only_unread = *is_on;
                 this.show_new(cx);
             }));
+        let only = self.only;
+        let sides = self.has_confluence.then(|| {
+            let list = cx.weak_entity();
+            Button::new("notices-of")
+                .ghost()
+                .small()
+                // Its text lines up with the tabs when it is below them.
+                .ml(px(-8.))
+                .accessibility_label(format!("Show: {}", side_name(only)))
+                .child(side_name(only))
+                .child(Icon::new(IconName::ChevronDown).xsmall())
+                .dropdown_menu(move |menu, _, _| {
+                    let all = [None, Some(Side::Jira), Some(Side::Confluence)];
+                    all.into_iter().fold(menu, |menu, side| {
+                        let list = list.clone();
+                        let item = PopupMenuItem::new(side_name(side)).checked(side == only);
+                        menu.item(item.on_click(move |_, _, cx| {
+                            let _ = list.update(cx, |list, cx| list.show_only(side, cx));
+                        }))
+                    })
+                })
+        });
         let all = Button::new("mark-all")
             .ghost()
             .small()
@@ -1073,7 +1746,7 @@ impl Notifications {
             .on_click(cx.listener(move |this, _, window, cx| {
                 let unseen: Vec<String> = this.new.iter().cloned().collect();
                 this.in_shell(window, cx, move |shell, _, cx| {
-                    shell.mark_all_read(is_direct, &unseen, cx);
+                    shell.mark_all_read(is_direct, only, unseen, cx);
                 });
             }));
         let settings = Button::new("notification-settings")
@@ -1085,7 +1758,8 @@ impl Notifications {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.in_shell(window, cx, Shell::open_notification_settings);
             }));
-        let (is_narrow, mut settings) = (self.is_narrow(), Some(settings));
+        let is_narrow = self.row_width() < if self.has_confluence { TOOLS } else { NARROW };
+        let mut settings = Some(settings);
         h_flex()
             .flex_shrink_0()
             .w_full()
@@ -1108,10 +1782,13 @@ impl Notifications {
                 h_flex()
                     // As much as the tabs keep free above them.
                     .mt_0p5()
-                    .h_8()
+                    .min_h_8()
+                    .max_w_full()
+                    .flex_wrap()
                     .px_4()
                     .gap_2()
                     .text_sm()
+                    .children(sides)
                     .child(only_unread)
                     .child(all)
                     .children(settings),
@@ -1151,7 +1828,7 @@ impl Render for Notifications {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.show_new(cx);
                             // The button is gone now.
-                            this.cursor = this.groups.first().map(|it| it.item);
+                            this.cursor = this.groups.first().map(Group::subject);
                             this.focus.focus(window, cx);
                         }));
                     h_flex()
@@ -1199,19 +1876,22 @@ impl Render for Notifications {
             && self.focus.is_focused(window)
             && window.last_input_was_keyboard()
         {
-            self.cursor = self.groups.first().map(|it| it.item);
+            self.cursor = self.groups.first().map(Group::subject);
         }
-        let in_jira = Button::new("jiras-own")
-            .link()
-            .xsmall()
-            .icon(IconName::ExternalLink)
-            .label("Open Jira")
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(shell) = this.shell.upgrade() {
-                    let site = &shell.read(cx).session().credentials.site;
-                    cx.open_url(&format!("{site}/jira"));
-                }
-            }));
+        let link = |id, label: &'static str, path: &'static str| {
+            Button::new(id)
+                .link()
+                .xsmall()
+                .icon(IconName::ExternalLink)
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(shell) = this.shell.upgrade() {
+                        let site = &shell.read(cx).session().credentials.site;
+                        cx.open_url(&format!("{site}/{path}"));
+                    }
+                }))
+        };
+        let in_jira = link("jiras-own", "Open Jira", "jira");
         let foot = h_flex()
             .flex_shrink_0()
             .max_w(WIDEST)
@@ -1221,12 +1901,41 @@ impl Render for Notifications {
             .gap_2()
             .text_xs()
             .text_color(roles.text_muted)
-            .child(
-                div()
-                    .max_w_full()
-                    .child("What you read here stays unread in Jira, behind the bell there."),
-            )
-            .child(in_jira);
+            .child(div().max_w_full().child(match self.has_confluence {
+                true => "What you read here stays unread in Jira and Confluence.",
+                false => "What you read here stays unread in Jira, behind the bell there.",
+            }))
+            .when(self.shows(Side::Jira), |foot| foot.child(in_jira))
+            .when(
+                self.has_confluence && self.shows(Side::Confluence),
+                |foot| foot.child(link("confluences-own", "Open Confluence", "wiki")),
+            );
+        // The rows that are there are of the other side then.
+        let partial = self.failed.as_ref().filter(|_| !self.rows.is_empty());
+        let partial = partial.map(|why| {
+            let text = SharedString::from(format!("Some notifications are missing: {why}"));
+            let line = div()
+                .id("notices-missing")
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .test_support()
+                .child(text);
+            let again = Button::new("try-again")
+                .link()
+                .xsmall()
+                .label("Try again")
+                .on_click(cx.listener(|this, _, _, cx| this.read(cx)));
+            h_flex()
+                .flex_shrink_0()
+                .flex_wrap()
+                .gap_2()
+                .px_4()
+                .pt_2()
+                .text_xs()
+                .text_color(roles.text_muted)
+                .child(line)
+                .child(again)
+        });
         let (width, this) = (self.width.clone(), cx.weak_entity());
         v_flex()
             .size_full()
@@ -1238,6 +1947,8 @@ impl Render for Notifications {
             })
             .child(self.tools(cx))
             .child(div().flex_1().min_h_0().child(content))
+            // Below the list, so the rows stay where they are.
+            .children(partial)
             .child(foot)
     }
 }
