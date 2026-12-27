@@ -195,6 +195,19 @@ pub struct Media {
     /// The ids of the comments on it.
     pub comments: Vec<String>,
     pub look: Look,
+    /// What Confluence says about the file behind it. Jira says nothing.
+    pub file: Option<MediaFile>,
+}
+
+#[derive(Clone, Default, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct MediaFile {
+    pub name: Option<String>,
+    pub size: Option<u64>,
+    /// Such as `image/png`.
+    pub kind: Option<String>,
+    /// The page that has the file, which can be another one than the text is on.
+    pub page: Option<u64>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -613,7 +626,19 @@ fn media(node: &Value) -> Media {
         }),
         comments: own.comments,
         look: Look::default(),
+        file: media_file(attrs),
     }
+}
+
+fn media_file(attrs: &Value) -> Option<MediaFile> {
+    let page = attrs["collection"].as_str();
+    let file = MediaFile {
+        name: string(&attrs["__fileName"]),
+        size: attrs["__fileSize"].as_f64().map(|size| size as u64),
+        kind: string(&attrs["__fileMimeType"]),
+        page: page.and_then(|it| it.strip_prefix("contentId-")?.parse().ok()),
+    };
+    (file != MediaFile::default()).then_some(file)
 }
 
 fn inlines(node: &Value) -> Vec<Inline> {

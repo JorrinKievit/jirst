@@ -145,7 +145,9 @@ pub fn special(inline: &Inline, cx: &App) -> Option<(String, Look)> {
         }) => return special(&Inline::Link { url: url.clone() }, cx),
         Inline::Media(media) => {
             link(&mut look, cx);
-            let name = media.name.clone();
+            // The name of the file says more than what someone wrote for who can't see it.
+            let file = media.file.as_ref().and_then(|it| it.name.clone());
+            let name = file.or_else(|| media.name.clone());
             name.unwrap_or_else(|| "Attachment".into())
         }
         Inline::Placeholder(text) => text.clone(),
@@ -275,7 +277,7 @@ impl Words {
                             url: Some(url),
                             ..
                         }) => Open::link(url),
-                        Inline::Media(media) => Some(Open::Media(media.clone())),
+                        Inline::Media(media) => Some(Open::Media(Box::new(media.clone()))),
                         Inline::Macro(_) | Inline::Unknown { .. } => Some(Open::Browser(None)),
                         _ => None,
                     };

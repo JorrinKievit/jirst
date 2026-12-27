@@ -7,6 +7,7 @@ pub mod databases;
 pub mod editing;
 pub mod edits;
 pub mod export;
+pub mod files;
 pub mod find;
 pub mod import;
 pub mod layers;

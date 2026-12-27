@@ -727,7 +727,8 @@ fn worked_out(ask: &Ask) -> Vec<&'static str> {
         ("GET", ["v2", .., "attachments"]) => {
             [&list[..], &["sort", "status", "mediaType", "filename"]].concat()
         }
-        ("GET", [.., "download"]) => vec!["version"],
+        // The width changes nothing about a picture. A film and a document come as large as that.
+        ("GET", [.., "download"]) => vec!["version", "status", "width"],
         ("GET", ["v2", .., "inline-comments"]) => [&texts[..], &["resolution-status"]].concat(),
         ("GET", ["v2", .., "footer-comments"]) => texts.into(),
         ("GET", ["v2", "inline-comments" | "footer-comments", _, "children"]) => texts.into(),

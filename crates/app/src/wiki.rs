@@ -16,6 +16,7 @@ pub mod keys;
 pub mod labels;
 pub mod links;
 mod macros;
+mod media;
 mod outline;
 pub mod page;
 pub mod results;
@@ -29,6 +30,8 @@ pub mod tree_view;
 
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod media_tests;
 #[cfg(test)]
 mod page_tests;
 #[cfg(test)]
@@ -75,6 +78,7 @@ impl Wiki {
     pub fn new(session: &Session, jira: &LocalCopy, sync: Option<&WikiSync>, cx: &mut App) -> Wiki {
         let copy = WikiCopy::new(session, jira.reader());
         let finder = Finder::new(session, copy.clone(), jira.clone(), sync);
+        media::tidy_files(&copy, session, &[], cx);
         Wiki {
             copy,
             tree: None,

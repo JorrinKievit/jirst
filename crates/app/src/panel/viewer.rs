@@ -1,4 +1,4 @@
-//! One picture of a work item, as large as the window allows.
+//! One picture of a work item or a page, as large as the window allows.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -30,10 +30,80 @@ use crate::{
     ui::{Titled, title_lines},
 };
 
-pub(super) struct Viewer {
-    panel: Entity<Panel>,
-    pictures: Rc<RefCell<Pictures>>,
-    /// Id and name of the attachments.
+/// What has the pictures: a work item, or a page of Confluence. It knows them by an id.
+pub(crate) trait Shows: 'static {
+    fn follow(&self, cx: &mut Context<Viewer>) -> Subscription;
+    /// Gets these, also when that failed before.
+    fn get(&self, ids: Vec<String>, cx: &mut App);
+    fn picture(&self, id: &str, cx: &mut App) -> Picture;
+    /// What someone wrote for who can't see it.
+    fn says(&self, _id: &str, _cx: &App) -> Option<SharedString> {
+        None
+    }
+    /// What to say when nothing gets them any more.
+    fn gone(&self, cx: &App) -> Option<&'static str>;
+    fn transfer(&self, id: &str, wish: Wish, cx: &mut App);
+    /// How far that is, and what someone can do after it.
+    fn state(&self, id: &str, name: &SharedString, cx: &mut App) -> State;
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub is_busy: bool,
+    pub line: Option<AnyElement>,
+    pub next: Option<Button>,
+}
+
+pub(super) struct OfItem {
+    pub panel: Entity<Panel>,
+    pub pictures: Rc<RefCell<Pictures>>,
+}
+
+impl Shows for OfItem {
+    fn follow(&self, cx: &mut Context<Viewer>) -> Subscription {
+        cx.observe(&self.panel, |_, _, cx| cx.notify())
+    }
+
+    fn get(&self, ids: Vec<String>, cx: &mut App) {
+        let files = ids.into_iter().map(|id| (id, false)).collect();
+        self.panel
+            .update(cx, |panel, cx| panel.get(files, true, cx));
+    }
+
+    fn picture(&self, id: &str, cx: &mut App) -> Picture {
+        match new_files::is_waiting(id) {
+            true => new_files::picture(id, cx),
+            false => self.pictures.borrow().file(id, false),
+        }
+    }
+
+    fn gone(&self, cx: &App) -> Option<&'static str> {
+        let is_here = self.panel.read(cx).still_has(&self.pictures);
+        (!is_here).then_some("This work item is gone")
+    }
+
+    fn transfer(&self, id: &str, wish: Wish, cx: &mut App) {
+        self.panel
+            .update(cx, |panel, cx| panel.transfer(id, wish, cx));
+    }
+
+    fn state(&self, id: &str, name: &SharedString, cx: &mut App) -> State {
+        self.panel.update(cx, |panel, cx| {
+            let Some(transfer) = panel.transfers.get(id) else {
+                return State::default();
+            };
+            State {
+                is_busy: matches!(transfer, Transfer::Busy),
+                line: Some(transfer.line("large-state", name, false, cx)),
+                next: panel.next_step(transfer, id, name, cx),
+            }
+        })
+    }
+}
+
+pub(crate) struct Viewer {
+    from: Rc<dyn Shows>,
+    /// Id and name of each.
     all: Vec<(String, SharedString)>,
     at: usize,
     focus: FocusHandle,
@@ -41,9 +111,8 @@ pub(super) struct Viewer {
 }
 
 impl Viewer {
-    pub(super) fn open(
-        panel: Entity<Panel>,
-        pictures: Rc<RefCell<Pictures>>,
+    pub(crate) fn open(
+        from: Rc<dyn Shows>,
         all: Vec<(String, SharedString)>,
         at: usize,
         window: &mut Window,
@@ -52,12 +121,11 @@ impl Viewer {
         if all.is_empty() {
             return;
         }
-        // The panel is what opens this, and it can't be asked anything until it is done.
+        // What has them is what opens this, and it can't be asked anything until it is done.
         window.defer(cx, move |window, cx| {
             let viewer = cx.new(|cx| Viewer {
-                _following: cx.observe(&panel, |_, _, cx| cx.notify()),
-                panel,
-                pictures,
+                _following: from.follow(cx),
+                from,
                 all,
                 at,
                 focus: cx.focus_handle(),
@@ -90,9 +158,8 @@ impl Viewer {
         self.at = at;
         // The next one too, so it's there when someone goes on.
         let files = self.all[at..].iter().take(2);
-        let files = files.map(|(id, _)| (id.clone(), false)).collect();
-        self.panel
-            .update(cx, |panel, cx| panel.get(files, true, cx));
+        let files = files.map(|(id, _)| id.clone()).collect();
+        self.from.clone().get(files, cx);
         cx.notify();
     }
 
@@ -128,12 +195,11 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let roles = cx.roles();
         let (id, name) = self.all[self.at].clone();
-        let (state, next, is_busy) = self.panel.update(cx, |panel, cx| {
-            let transfer = panel.transfers.get(&id);
-            let state = transfer.map(|it| panel.state("large-state", it, &name, false, cx));
-            let is_busy = matches!(transfer, Some(Transfer::Busy));
-            (state, panel.next_step(&id, &name, cx), is_busy)
-        });
+        let State {
+            is_busy,
+            line: state,
+            next,
+        } = self.from.state(&id, &name, cx);
         let button =
             |key: &'static str, label: &'static str, wish: Wish, cx: &mut Context<Self>| {
                 let id = id.clone();
@@ -141,36 +207,34 @@ impl Render for Viewer {
                     .label(label)
                     .disabled(is_busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let id = id.clone();
-                        this.panel
-                            .update(cx, |panel, cx| panel.transfer(&id, wish, cx));
+                        this.from.clone().transfer(&id, wish, cx);
                     }))
             };
-        let shown = match new_files::is_waiting(&id) {
-            true => new_files::picture(&id, cx),
-            false => self.pictures.borrow().file(&id, false),
-        };
+        let gone = self.from.gone(cx);
+        let shown = self.from.picture(&id, cx);
+        let says = self.from.says(&id, cx);
         let shown = match shown {
             Picture::Ready(image) => div()
                 .id("large-picture")
                 .role(Role::Image)
-                .aria_label(name)
+                .aria_label(match says {
+                    Some(says) => format!("{name}: {says}").into(),
+                    None => name,
+                })
                 .size_full()
                 .child(picture(&image, ObjectFit::ScaleDown, cx))
                 .test_support()
                 .into_any_element(),
             // Nothing gets it any more.
-            Picture::Loading | Picture::Missing(_)
-                if !self.panel.read(cx).still_has(&self.pictures) =>
-            {
-                self.message("This work item is gone".into(), None)
+            Picture::Loading | Picture::Missing(_) if gone.is_some() => {
+                self.message(gone.unwrap_or_default().into(), None)
             }
             Picture::Loading => self.message("Getting this picture…".into(), None),
             Picture::TooLarge => {
                 let open = button("open-large", "Open", Wish::Open, cx);
                 self.message("This picture is too large to show here".into(), Some(open))
             }
-            Picture::File(_) => {
+            Picture::File(_) | Picture::Film(_) => {
                 let open = button("open-large", "Open", Wish::Open, cx);
                 self.message("Jirst can't show this kind of picture".into(), Some(open))
             }

@@ -39,7 +39,7 @@ const MAX_ANSWER: u64 = 512 * 1024 * 1024;
 /// An answer that sends us to another address has almost nothing in it.
 const MAX_ADDRESS: u64 = 1024 * 1024;
 /// The largest attachment that Jirst fetches.
-const MAX_FILE: u64 = 100 * 1024 * 1024;
+pub const MAX_FILE: u64 = 100 * 1024 * 1024;
 /// How long a file can take. The usual minute is too short for a large one on a slow line.
 const FILE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// How long an upload goes on while no bytes go out.
@@ -677,6 +677,45 @@ impl Client {
             .build();
         self.ask_up_to(MAX_FILE, || request.call())
             .map_err(reading_error)
+    }
+
+    /// The bytes behind a path that sends us to another server for them, as Confluence does. The
+    /// login doesn't go along to that one.
+    pub(crate) fn file_elsewhere(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        let request = self
+            .agent
+            .get(format!("{}{path}", self.base))
+            .header("Authorization", &self.authorization);
+        let mut there = None;
+        let answer = self.ask_up_to(MAX_ADDRESS, || {
+            let answer = request.call();
+            if let Ok(answer) = &answer
+                && answer.status().is_redirection()
+            {
+                let address = answer.headers().get("Location");
+                there = address.and_then(|it| it.to_str().ok()).map(String::from);
+            }
+            answer
+        });
+        let Some(there) = there else {
+            return match answer {
+                Ok(_) => Err(ApiError::Unexpected("a file without its address".into())),
+                Err(failed) => Err(reading_error(failed)),
+            };
+        };
+        let is_safe = there.starts_with("https://") || !self.agent.config().https_only();
+        if !is_safe {
+            return Err(ApiError::Unexpected("a file at an unsafe address".into()));
+        }
+        let request = self
+            .agent
+            .get(&there)
+            .config()
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_global(Some(FILE_TIMEOUT))
+            .build();
+        // Another server, so when it is busy, that says nothing about the site.
+        read(request.call(), MAX_FILE).map_err(reading_error)
     }
 
     /// A profile picture. Follows no redirect, because that can go to another company.

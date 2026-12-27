@@ -1120,10 +1120,11 @@ impl Shell {
     ) {
         let (id, goal) = match of {
             Of::Content { id, .. } => (*id, None),
-            // The page that it is on, until files have a screen.
+            // Over the page that it is on.
             Of::File {
-                page: Some(page), ..
-            } => (*page, None),
+                id,
+                page: Some(page),
+            } => (*page, Some(Goal::File(id.clone()))),
             Of::Comment {
                 id,
                 page: Some(page),

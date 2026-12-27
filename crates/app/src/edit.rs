@@ -698,7 +698,11 @@ impl Shell {
     }
 
     /// For what has no window at hand, such as news from sync.
-    fn in_window(&self, act: impl FnOnce(&mut Window, &mut App) + 'static, cx: &mut Context<Self>) {
+    pub(crate) fn in_window(
+        &self,
+        act: impl FnOnce(&mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let window = self.window;
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, cx| act(window, cx));

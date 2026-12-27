@@ -43,12 +43,13 @@ use super::{
     edit_bar, header,
     links::{Link, look_of, with_shell},
     macros::PageMacros,
+    media::PageMedia,
     outline, side_panel,
 };
 use crate::{
     palette::Command,
     panel::{
-        rich_text::{Around, Open, Picture, Reader, RichText, Title},
+        rich_text::{Around, Open, Reader, RichText, Title},
         title_of_item,
     },
     shell::{LocalCopy, Shell},
@@ -103,6 +104,8 @@ pub enum Goal {
     /// What stands behind the `#`.
     Heading(String),
     Comment(u64),
+    /// By its id, such as `att123`. It opens over the page, as when someone presses it there.
+    File(String),
 }
 
 /// Everything around the text, read at once.
@@ -243,6 +246,8 @@ pub struct PageView {
     pub editor: Option<Entity<EditPage>>,
     /// Someone chose "Edit" elsewhere, and the text may not be here yet.
     pub edits_soon: bool,
+    /// A file to open when it is on the screen again, because that takes a window.
+    opens_soon: Option<adf::Media>,
     /// When this person changed it last without publishing that.
     pub draft: Option<DateTime<Utc>>,
     /// What isn't in Confluence yet of what they published.
@@ -255,6 +260,7 @@ pub struct PageView {
     pub(super) macros: Rc<PageMacros>,
     titles: Rc<RefCell<HashMap<String, Option<Title>>>>,
     files: Rc<RefCell<HashMap<String, SharedString>>>,
+    pub(super) media: Entity<PageMedia>,
     /// Still on the way there.
     goal: Option<Goal>,
     /// The heading that someone is at, by its place in [`Reader::headings`].
@@ -277,7 +283,7 @@ pub struct PageView {
     _asking: Option<Task<()>>,
     _visit: Option<Task<()>>,
     _waiting: Option<Task<()>>,
-    _following: Subscription,
+    _following: [Subscription; 2],
 }
 
 impl PageView {
@@ -290,14 +296,23 @@ impl PageView {
         let was = places.borrow().get(&id).copied();
         let is_signed_out = shell.wiki.is_signed_out;
         let sync = shell.sync.as_ref().and_then(|it| it.wiki());
-        let questions = sync.map(|it| it.ask());
+        let ask = sync.map(|it| it.ask());
+        let media = {
+            let (session, reader) = (shell.session(), shell.copy.reader());
+            let media = PageMedia::new(id, &copy, session, reader, weak.clone(), ask.clone());
+            cx.new(|cx: &mut Context<PageMedia>| {
+                let gone = |media: &mut PageMedia, cx: &mut App| media.take_back_all(cx);
+                cx.on_release(gone).detach();
+                media
+            })
+        };
         let mut common = shell.wiki.macros.clone();
         common.shell = Some(weak.clone());
-        if let Some(questions) = &questions {
+        if let Some(questions) = &ask {
             common.asks(questions.clone());
         }
         let me = shell.session().account.account_id.clone();
-        let questions = questions.map(|questions| {
+        let questions = ask.map(|questions| {
             let ask = move |id| questions.ask(|it| link_address(it, id)).ok();
             Arc::new(ask) as AskAddress
         });
@@ -306,7 +321,9 @@ impl PageView {
             let (titles, files) = (Rc::default(), Rc::default());
             let macros = PageMacros::new(id, &site, me.clone(), &copy, &jira, &common, cx);
             let macros = Rc::new(macros);
-            let mut around = around(&weak, place, &site, &copy, jira, &titles, &files, cx);
+            let mut around = around(
+                &weak, place, &site, &copy, jira, &titles, &files, &media, cx,
+            );
             around.macros = Some(macros.clone());
             let this = cx.weak_entity();
             reader.read(cx).list().set_scroll_handler(move |_, _, cx| {
@@ -320,6 +337,7 @@ impl PageView {
                 this.follow_heading(cx);
                 cx.notify();
             });
+            let loading = cx.observe(&media, |_, _, cx| cx.notify());
             cx.on_release(move |page: &mut PageView, cx| {
                 page.macros.close();
                 let place = page.place(cx);
@@ -343,6 +361,7 @@ impl PageView {
                 is_own: false,
                 editor: None,
                 edits_soon: false,
+                opens_soon: None,
                 draft: None,
                 publish: None,
                 remarks: Vec::new(),
@@ -352,6 +371,7 @@ impl PageView {
                 macros,
                 titles,
                 files,
+                media,
                 goal: None,
                 heading: None,
                 root: cx.focus_handle(),
@@ -365,7 +385,7 @@ impl PageView {
                 _asking: None,
                 _visit: None,
                 _waiting: None,
-                _following: following,
+                _following: [following, loading],
             };
             page.show(cx);
             if let (Where::Main, Some(place)) = (place, was) {
@@ -378,6 +398,8 @@ impl PageView {
     /// It comes on the screen, for the first time or again.
     pub fn show(&mut self, cx: &mut Context<Self>) {
         self.edits_soon = false;
+        // It heard nothing while it wasn't on the screen.
+        self.media.update(cx, |media, _| media.forget_lists(None));
         self.read(cx);
         self._visit = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(VISITED).await;
@@ -549,6 +571,7 @@ impl PageView {
                     Some(about) => {
                         self.is_gone = false;
                         *self.files.borrow_mut() = about.files.clone();
+                        self.media.update(cx, |media, cx| media.refresh(cx));
                         self.take_rows(&about.below, cx);
                         self.about = Some(about);
                         self.take_text(text, cx);
@@ -588,6 +611,7 @@ impl PageView {
         self.newer = None;
         self.files.borrow_mut().clear();
         self.macros.set_text(None, cx);
+        self.media.update(cx, |media, cx| media.clear(cx));
         self.reader
             .update(cx, |reader, cx| reader.show(Rc::new([]), cx));
     }
@@ -627,6 +651,10 @@ impl PageView {
         self.macros.set_text(Some(&text.doc), cx);
         let blocks = self.blocks_of(&text.doc).into();
         self.reader.update(cx, |reader, cx| reader.show(blocks, cx));
+        self.media.update(cx, |media, cx| {
+            media.forget_lists(None);
+            media.refresh(cx)
+        });
         self.text = Some(text);
         self.newer = None;
         self.follow_heading(cx);
@@ -714,6 +742,23 @@ impl PageView {
         self.macros.hear(event, cx);
         let is_own = |ids: &[u64]| ids.contains(&self.id);
         let is_near = |ids: &[u64]| self.about.as_ref().is_some_and(|it| it.has_any(ids));
+        // A text can show a file of another page.
+        match event {
+            WikiEvent::Gone(ids) if !is_own(ids) => {
+                self.media
+                    .update(cx, |media, cx| media.others_gone(ids, cx));
+            }
+            WikiEvent::Changed(ids) if !is_own(ids) => {
+                self.media
+                    .update(cx, |media, cx| media.others_changed(ids, cx));
+            }
+            // Reading the page looks at every file again, also those of others.
+            WikiEvent::Changed(ids) => {
+                self.media
+                    .update(cx, |media, _| media.forget_lists(Some(ids)));
+            }
+            _ => {}
+        }
         match event {
             WikiEvent::Changed(ids) if is_own(ids) => {
                 self.trouble = None;
@@ -791,21 +836,22 @@ impl PageView {
         self.go_to_goal(cx);
     }
 
-    /// A comment can come a moment after the text.
-    fn wait_for_comment(&mut self, cx: &mut Context<Self>) {
+    /// A comment or file can come a moment after the text.
+    fn wait_for_goal(&mut self, cx: &mut Context<Self>) {
         if self._waiting.is_some() {
             return;
         }
         self._waiting = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COMMENT_COMES).await;
             let _ = this.update(cx, |this: &mut PageView, cx| {
-                if this.goal.take().is_some() {
-                    let text = match this.trouble {
-                        Some(_) => "Jirst can't get that comment now",
-                        None => "That comment isn't on this page",
-                    };
-                    this.say(text, cx);
-                }
+                let text = match (this.goal.take(), &this.trouble) {
+                    (None, _) => return,
+                    (Some(Goal::File(_)), Some(_)) => "Jirst can't get that file now",
+                    (Some(Goal::File(_)), None) => "That file isn't on this page",
+                    (_, Some(_)) => "Jirst can't get that comment now",
+                    (_, None) => "That comment isn't on this page",
+                };
+                this.say(text, cx);
             });
         }));
     }
@@ -833,7 +879,7 @@ impl PageView {
             Goal::Comment(id) => {
                 let comments = self.about.as_ref().map(|it| &it.comments);
                 let Some(mark) = comments.and_then(|it| it.get(&id)).cloned() else {
-                    return self.wait_for_comment(cx);
+                    return self.wait_for_goal(cx);
                 };
                 self.goal = None;
                 let is_there = mark.is_some_and(|mark| {
@@ -843,6 +889,27 @@ impl PageView {
                     // Those about the whole page are below it.
                     reader.read(cx).list().scroll_to_end();
                 }
+            }
+            Goal::File(id) => {
+                let page = self.id;
+                let files = self.copy.read(|store| store.files(page));
+                let files = files.ok().flatten().unwrap_or_default();
+                let Some(file) = files.into_iter().find(|it| it.id == id) else {
+                    return self.wait_for_goal(cx);
+                };
+                self.goal = None;
+                self.opens_soon = Some(adf::Media {
+                    media_id: Some(file.media),
+                    name: Some(file.name.clone()),
+                    file: Some(adf::MediaFile {
+                        name: Some(file.name),
+                        size: None,
+                        kind: Some(file.kind),
+                        page: Some(page),
+                    }),
+                    ..adf::Media::default()
+                });
+                cx.notify();
             }
         }
     }
@@ -925,6 +992,7 @@ fn around(
     jira: LocalCopy,
     titles: &Rc<RefCell<HashMap<String, Option<Title>>>>,
     files: &Rc<RefCell<HashMap<String, SharedString>>>,
+    media: &Entity<PageMedia>,
     cx: &Context<PageView>,
 ) -> Around {
     let (page, opening) = (cx.weak_entity(), shell.clone());
@@ -939,7 +1007,10 @@ fn around(
                 cx,
             );
         }
-        // A file and what Jirst can't show. Its comments aren't marked, so nobody presses those.
+        if let Open::Media(pressed) = open {
+            return open_file(&page, pressed, window, cx);
+        }
+        // What Jirst can't show. Its comments aren't marked, so nobody presses those.
         let address = match open {
             Open::Browser(Some(url)) => Some(url.to_string()),
             _ => page
@@ -953,7 +1024,9 @@ fn around(
     };
     let beside = shell.clone();
     let heading = cx.weak_entity();
-    let (names, more_names) = (files.clone(), files.clone());
+    let names = files.clone();
+    let known = media.read(cx).known.clone();
+    let about = known.clone();
     let (titles, site, copy) = (titles.clone(), site.clone(), copy.clone());
     Around {
         open: Rc::new(open),
@@ -967,11 +1040,9 @@ fn around(
                 );
             }
         })),
-        picture: Box::new(move |media, _| {
-            let name = media.media_id.as_ref();
-            Picture::File(name.and_then(|id| names.borrow().get(id).cloned()))
-        }),
-        attachment: Box::new(move |id| more_names.borrow().get(id).map(|it| it.to_string())),
+        picture: Box::new(move |media, _| known.borrow_mut().look(media)),
+        about_file: Box::new(move |media| about.borrow().about(media)),
+        attachment: Box::new(move |id| names.borrow().get(id).map(|it| it.to_string())),
         title: Box::new(move |url| {
             if let Some(known) = titles.borrow().get(url) {
                 return known.clone();
@@ -1018,6 +1089,16 @@ fn around(
     }
 }
 
+/// Opens a picture or file, with the others of the page around it.
+fn open_file(page: &WeakEntity<PageView>, file: &adf::Media, window: &mut Window, cx: &mut App) {
+    let Some(page) = page.upgrade() else { return };
+    let page = page.read(cx);
+    let around = adf::media_in(page.reader.read(cx).blocks());
+    let around = around.into_iter().cloned().collect();
+    let media = page.media.clone();
+    media.update(cx, |media, cx| media.open(file, around, window, cx));
+}
+
 impl Render for PageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The text knows it once it is drawn, and draws again when it changed.
@@ -1029,6 +1110,15 @@ impl Render for PageView {
                 this.update(cx, |this, cx| this.start_edit(window, cx));
             });
         }
+        if let Some(file) = self.opens_soon.take() {
+            let this = cx.weak_entity();
+            window.defer(cx, move |window, cx| open_file(&this, &file, window, cx));
+        }
+        // Drawing the text says which pictures it needs, and that is after this.
+        let media = self.media.downgrade();
+        cx.defer(move |cx| {
+            let _ = media.update(cx, |media, cx| media.load_drawn(cx));
+        });
         let lost = std::mem::take(&mut self.lost);
         if lost.iter().any(|it| it.is_focused(window)) {
             let row = self.rows.get(self.row).map(|it| it.1.clone());

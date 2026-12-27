@@ -87,7 +87,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - The side panel shows pages, work items and databases, one at a time, keeps its width, and can become the main screen.
 - States: gone or not allowed, in the trash, archived (with the bar of Confluence), draft, offline with the time of the copy, a restricted parent.
 - Folder, whiteboard, slides and smart link each have a page: title, who, when, what is below it, and the button to open them. A smart link shows its address.
-- **With C31:** comments. **With C25:** details. **With C23, C54 and C55:** pictures and files, the card on a name, smart links and embeds. Whoever lands last joins them.
+- **With C31:** comments. **With C25:** details. **With C54 and C55:** the card on a name, smart links and embeds. Whoever lands last joins them.
 
 **Decided**
 - "Behind" is a queue: what someone opened first comes first when the side panel closes. A page that a work item takes the place of comes back too. "Next (2)" says how many wait: in the side panel, in the panel of a work item, and on the page itself when nothing is at the side. "Open as main screen" shows the next one.
@@ -102,7 +102,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - Sync keeps one page fresh, the one at the side. A main page without anything to read goes first, and one that didn't come gets its turn when the other works again.
 - The menu of a breadcrumb or a row in a folder copies the address of its own kind. `viewpage.action` gives 403 for a folder and a smart link.
 - A link to Confluence in a work item, on a dashboard or pasted in the palette opens here too, when the site has Confluence. The web links in the list of a work item still open the browser.
-- Until C23 a picture shows as a file with its name. The header picture comes with C34.
+- The header picture comes with C34.
 
 **Help** (`view-a-page`, `get-to-know-the-new-and-simplified-content-layout`, `view-content-in-a-side-panel`, `insert-links-and-anchors`). Read as summaries on 2026-12-27.
 
@@ -148,7 +148,8 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 - A search can be saved under a name, on this computer.
 - Alt+Enter, Alt with a click and the menu of a result open it in the side panel, which is the preview.
 - **Labels:** all labels of a space or of the site with how often they are used, as a list or by size, and content with one or several of them.
-- **With C22:** the overview of a space, which quick search opens, gets something to show. **With C23:** a file opens in the viewer. **With C54:** a person has a profile. Until then: the page that has the file, and the screen that says Jirst can't show it yet.
+- **With C22:** the overview of a space, which quick search opens, gets something to show. **With C54:** a person has a profile. Until then: the screen that says Jirst can't show it yet.
+- **A file** opens its page, and over that the file, as when someone presses it there: a picture in the viewer, a document in its own program.
 
 **Decided**
 - The palette answers in the thread of the screen, from memory and the index of words, so an older answer can't come after a newer one. The page asks on another thread, and a new question ends the one before it.
@@ -342,26 +343,66 @@ Tests: `three_hundred_spaces`, `archived_only_when_asked`, `no_overview` (a spac
 
 ### Task 8: Pictures and files in a page (C23)
 
-**Files:** Create `crates/app/src/wiki/{media,viewer}.rs`, `crates/core/src/wiki/files.rs`. Modify `crates/core/src/files.rs` to take ids that start with `wiki:`.
+**Files:** Create `crates/app/src/wiki/media.rs`, `crates/core/src/wiki/files.rs`. `panel/viewer.rs` shows the pictures of anything that implements `Shows`, so Confluence has no viewer of its own.
+
+**Public:** `wiki::files::{name_of, fetch, keep, tidy}`; `Client::file_elsewhere`; `Media::file` with what Confluence says about a file; `PageMedia`, one per `PageView`, which a text asks through `Around::picture` and `Around::about_file`.
 
 **Behaviour**
-- Pictures by `fileId` with width, border, alignment, caption, link and alt text. Their room is there before they load. A small one first, then the size that fits, sharp on a screen with 150%.
-- A click opens the viewer of Jira's attachments with all pictures of the page. Files as a tile or in the text, with name, size and "Open". The rules of `may_open` hold.
-- Video and sound open in the program of the computer, from a stored file.
-- The redirect to another host is followed by hand, without the login, only to `https` and only for a file. `file_url` of a page that this person lost is forgotten with the page.
-- **With C17:** the page shows them. Whoever lands last joins the two: no page may keep grey boxes.
+- Pictures by `fileId` with width, border, alignment, caption, link and alt text. Their room is there before they load, and it is the same in every state. Only one smaller than 160 by 120 grows when it can't be shown, to have room for the words.
+- Only what is drawn is fetched, four at a time, and once. Of a page with many pictures, those that nobody looks at make room above 100 MB.
+- A click opens the viewer of Jira's attachments with all pictures of the page. Files as a tile or in the text, with name, size and "Open". The rules of `may_open` hold: a program is only saved.
+- A film shows a frame of itself. Films and sound open in the program of the computer, from a stored file.
+- The redirect to another host is followed by hand, without the login, and only to `https`.
+- The bytes are kept under page, file and version, so an old picture never shows for a new one. When a page leaves the copy, its files leave this computer, also when one was still on its way. That is also so for a file that another page shows, and for what someone opened, unless a program still has it. What was missed goes at the next start.
+- A file that the copy doesn't know isn't gone yet: Confluence is asked for the list of the page first. Without a connection it says that it needs one.
+- Whatever failed for want of a connection or a login is tried again when sync has the page. After "slow down", when that time is over.
 
-**Help** (`display-files-and-images`).
+**Decided**
+- **The original, never a small one first.** Confluence gives the whole file whatever width someone asks for (measured, see `confluence.md`). So pictures are sharp at 150%, and one of more than 50 million pixels isn't decoded: "This picture is too large to show here", with "Open".
+- A new version of a file gives the text another id without a new version of the page. So a file is found by its id, and otherwise by its name.
+- SVG shows as a file, as in Jira.
+- The viewer knows a picture by its id in the text, not by its version, so it goes on when a file changes.
+- A file of a page that the copy doesn't have shows, but isn't kept: nothing would take it away again.
+- A press on a file in a line says how it went in a message, because there is no room for it in the line. A tile says "Getting this file…" itself.
+- A file of more than 100 MB is for the browser.
+- **For C38:** a new file that Confluence doesn't have yet isn't drawn here.
+
+**Help** (`display-files-and-images`). Read as a summary on 2026-12-27.
+
+| In Confluence | Here |
+|---|---|
+| Size, caption, border, alignment, alt text, link on a picture | Built for reading |
+| Preview of a picture | Built: the viewer |
+| Files in a line or as a tile, preview and download | Built. A document opens in its own program. The viewer downloads pictures, the list of files (C32) the rest |
+| "Failed to load" for a deleted file | Built: "This file is gone", with its name |
+| Comment on a picture | C31. Its mark shows |
+| Adding, resizing, changing between line and tile, copying, removing, deleting | C38 and C32 |
 
 | Test | Asserts |
 |---|---|
 | `login_stays_home` | the fake's file host refuses when an `Authorization` comes along |
-| `in_a_real_page` | with C17: a page of the test site shows its pictures |
-| `picture_of_a_restricted_page` | leaves with its page |
-| `huge_picture` | 12,000 by 9,000 pixels doesn't take 400 MB |
+| `shows_and_opens_large` | each picture is fetched once, the viewer has all of them, and the next time they come from this computer |
+| `picture_of_a_restricted_page` | leaves the screen, the viewer and this computer with its page |
+| `huge_picture` | 12,000 by 9,000 pixels isn't decoded, which would take 400 MB, and opens elsewhere |
 | `false_type` | an `.exe` that says it is a picture isn't opened |
 | `no_jump` | 30 pictures load above the view: what you read stays |
-| `not_there` | "This file is gone", with its name |
+| `not_there` | "This file is gone", with its name, once Confluence said so |
+| `new_version_of_a_file`, `each_version_is_its_own` | the new one shows |
+| `without_a_connection`, `slow_down_comes_back` | each says why, and comes by itself |
+| `file_of_another_page` | shows before that page is in the copy, and leaves the text and the viewer with it |
+| `viewer_goes_on` | after a connection comes back, and after a new version, also for a picture that is out of view |
+| `room_for_two_large_ones` | what is on the screen doesn't push each other out |
+| `film` | a frame, and the program of the computer plays it |
+| `list_from_before` | a new version and a deleted file show, also when Confluence told about the files before that |
+| `page_leaves_before_the_answer` | Confluence is asked again |
+| `file_of_an_unknown_blog_post` | asked as a page first, then as a blog post. The viewer says its alt text once |
+| `opened_file_of_a_restricted_page` | a page that leaves while its file is on its way leaves nothing behind |
+| `more_than_jirst_fetches` | says so, and fetches nothing |
+| `file_from_search`, `file_that_comes_later` | a file that a search found opens over its page, also when the copy gets it a moment later |
+| `pictures_while_editing` | the editor and its preview (C28) show them too |
+| `message_about_a_slow_file` | "Getting" stays while it is on its way, and goes with the page |
+
+A page of the test site shows its pictures: tried in the Windows app with "C23 pictures and files" (363689).
 
 ### Task 9: Charts and Jira in a page (C24)
 

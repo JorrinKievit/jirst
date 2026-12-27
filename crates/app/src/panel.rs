@@ -24,7 +24,7 @@ mod tables;
 #[cfg(test)]
 pub(crate) mod tests;
 mod top;
-mod viewer;
+pub(crate) mod viewer;
 mod web_links;
 mod worklog;
 

@@ -91,7 +91,7 @@ pub enum Open {
     /// The same, with words that look like the address of somewhere else.
     FalseLink(SharedString),
     /// A picture or file.
-    Media(Media),
+    Media(Box<Media>),
     /// Something Jirst can't show or change, in the browser: this address, or the work item itself.
     Browser(Option<SharedString>),
     /// Words or a picture with comments, by the ids of those.
@@ -114,6 +114,7 @@ pub type BesideFn = dyn Fn(&Open, Beside, &mut Window, &mut App);
 /// Gets which task of the document was pressed, for [`jirst_core::adf::tick`].
 pub type TickFn = dyn Fn(usize, &mut Window, &mut App);
 type PictureFn = dyn Fn(&Media, &App) -> Picture;
+type AboutFileFn = dyn Fn(&Media) -> Option<SharedString>;
 type AttachmentFn = dyn Fn(&str) -> Option<String>;
 type SyncedFn = dyn Fn(&str) -> Option<Rc<Source>>;
 type TitleFn = dyn Fn(&str) -> Option<Title>;
@@ -143,6 +144,9 @@ pub struct Around {
     /// on other sites.
     pub picture: Box<PictureFn>,
     pub open: Rc<OpenFn>,
+    /// What to say below the name of a file: its size, or how far getting it is. Called for every
+    /// frame.
+    pub about_file: Box<AboutFileFn>,
     /// Opens a link in another way. Without it, every press is a plain one.
     pub beside: Option<Rc<BesideFn>>,
     /// The attachment behind the id of a picture, as far as Jira has it.
@@ -171,6 +175,7 @@ impl Default for Around {
         Around {
             picture: Box::new(|_, _| Picture::File(None)),
             open: Rc::new(|_, _, _| ()),
+            about_file: Box::new(|_| None),
             beside: None,
             attachment: Box::new(|_| None),
             synced: Box::new(|_| None),
@@ -204,6 +209,8 @@ pub enum Picture {
     TooLarge,
     /// It is another kind of file, with its name if that isn't in the text.
     File(Option<SharedString>),
+    /// A frame of a film. Another program plays it.
+    Film(Arc<Image>),
     /// Why it isn't there.
     Missing(SharedString),
 }
@@ -1727,9 +1734,12 @@ impl<'a> Draw<'a> {
             Some(id) => new_files::picture(id, self.cx),
             None => (self.around.picture)(media, self.cx),
         };
+        let border = media.border.as_ref().filter(|_| self.page.is_some());
+        let border = border.map_or(0., |it| it.size.clamp(1., 4.));
+        let of_file = media.file.as_ref().and_then(|it| it.name.clone());
         let name = match &picture {
             Picture::File(Some(name)) => Some(name.clone()),
-            _ => media.name.clone().map(SharedString::from),
+            _ => media.name.clone().or(of_file).map(SharedString::from),
         };
         let usable = |size: Option<f32>| size.filter(|size| size.is_finite() && *size >= 1.);
         let size = usable(media.width).zip(usable(media.height));
@@ -1757,8 +1767,15 @@ impl<'a> Draw<'a> {
                     let is_safe = jirst_core::adf::is_safe_link(link);
                     is_safe.then(|| Open::Link(link.to_string().into()))
                 });
-                let open = open.unwrap_or_else(|| Open::Media(media.clone()));
-                return self.shown(room, (image, fit), name, open);
+                let open = open.unwrap_or_else(|| Open::Media(Box::new(media.clone())));
+                return self.shown(room, (image, fit), name, open, None, border);
+            }
+            Picture::Film(image) => {
+                let label = name.unwrap_or_else(|| "Film".into());
+                let says = (self.around.about_file)(media);
+                let open = Open::Media(Box::new(media.clone()));
+                let name = Some(format!("Play {label}").into());
+                return self.shown(room, (image, fit), name, open, Some(says), border);
             }
             Picture::Loading => {
                 let label = name.unwrap_or_else(|| "Picture".into());
@@ -1797,10 +1814,14 @@ impl<'a> Draw<'a> {
                 div().invisible().child(self.line(words)).into_any_element()
             }
             true => {
-                let (open, to) = (self.around.open.clone(), Open::Media(media.clone()));
+                let (open, to) = (
+                    self.around.open.clone(),
+                    Open::Media(Box::new(media.clone())),
+                );
                 Button::new(("open", index))
                     .small()
                     .label("Open")
+                    .accessibility_label(format!("Open: {}", name.as_deref().unwrap_or("picture")))
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         open(&to, window, cx)
@@ -1814,11 +1835,15 @@ impl<'a> Draw<'a> {
             }
         };
         let is_file = matches!(picture, Picture::File(_));
+        let about = is_file.then(|| (self.around.about_file)(media)).flatten();
         room
             // Room for the words, also when the picture itself is tiny.
             .when(size.is_some(), |room| room.min_w(px(160.)).min_h(px(120.)))
-            // A file has no size of its own, whatever the text says.
-            .when(is_file && size.is_some(), |room| room.max_w(px(320.)))
+            // A file has no size of its own, whatever the text says. In Confluence it had that room
+            // while it was loading, so it keeps it.
+            .when(is_file && size.is_some() && media.file.is_none(), |room| {
+                room.max_w(px(320.))
+            })
             .bg(roles.sunken)
             .flex()
             .flex_col()
@@ -1838,6 +1863,7 @@ impl<'a> Draw<'a> {
             } else {
                 div().id("words").max_w_full().text_center().child(words)
             })
+            .children(about.map(|about| div().text_color(roles.text_muted).child(about)))
             .child(open)
             .test_support()
             .into_any_element()
@@ -1849,6 +1875,10 @@ impl<'a> Draw<'a> {
         (image, fit): (&Arc<Image>, ObjectFit),
         name: Option<SharedString>,
         to: Open,
+        // For a film, with what there is to say about it.
+        film: Option<Option<SharedString>>,
+        // How wide its border is, which the focus ring goes around.
+        border: f32,
     ) -> AnyElement {
         let radius = self.cx.theme().radius;
         let roles = self.cx.roles();
@@ -1862,6 +1892,20 @@ impl<'a> Draw<'a> {
             .border_color(picture_edge(self.cx))
             .group_hover("picture", |edge| edge.border_color(roles.line_input));
         let picture = picture(image, fit, self.cx);
+        let play = film.map(|says| {
+            let label = h_flex()
+                .gap_1p5()
+                .px_2()
+                .py_1()
+                .rounded(radius)
+                .bg(roles.menu)
+                .text_xs()
+                .text_color(roles.text)
+                .child(Icon::new(IconName::Play).size_4())
+                .children(says);
+            let middle = h_flex().absolute().inset_0().justify_center();
+            middle.child(label)
+        });
         let still = self.still;
         room.role(if still { Role::Image } else { Role::Button })
             .aria_label(name.unwrap_or_else(|| "Picture".into()))
@@ -1872,7 +1916,7 @@ impl<'a> Draw<'a> {
                     // A picture can be see-through, and the ring lies behind it.
                     .focus_visible(|room| {
                         room.bg(roles.sunken)
-                            .shadow(vec![ring(roles.accent_text, 2.)])
+                            .shadow(vec![ring(roles.accent_text, 2. + border)])
                     })
                     .when_some(hint, |room, hint| {
                         room.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
@@ -1885,6 +1929,7 @@ impl<'a> Draw<'a> {
             // Jira can be wrong about the shape of a picture. The room stays as it is.
             .child(div().absolute().inset_0().child(picture))
             .child(edge)
+            .children(play)
             .test_support()
             .a11y_disabled(false)
             .into_any_element()

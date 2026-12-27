@@ -3,6 +3,7 @@
 use std::{
     fmt::Display,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use chrono::{DateTime, Utc};
@@ -36,13 +37,14 @@ use super::{
     pictures::{self, Source},
     rich_text::{Picture, picture},
     time_of,
-    viewer::Viewer,
+    viewer::{OfItem, Viewer},
 };
 use crate::{
     board::card::shown_key,
     edit::note,
     message::Notification,
     new_files::{self, is_waiting},
+    shell::Reader,
     theme::{ActiveRoles, picture_edge, ring},
     ui::{Hint, chosen, clamped, name},
 };
@@ -193,7 +195,7 @@ pub(crate) fn read(all: &Value) -> Vec<Attachment> {
 
 /// What someone wants with a file.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Wish {
+pub(crate) enum Wish {
     /// Only saves and shows a file that could be a program.
     Open,
     /// Saves it in Downloads.
@@ -202,9 +204,19 @@ pub(super) enum Wish {
     SaveAndShow,
 }
 
+impl Wish {
+    /// Whatever asks for it: the word of the site that a file is a picture doesn't make it one.
+    pub(crate) fn for_file(self, name: &str) -> Wish {
+        match self {
+            Wish::Open if !files::may_open(name) => Wish::SaveAndShow,
+            wish => wish,
+        }
+    }
+}
+
 /// How far that is.
 #[derive(Clone)]
-pub(super) enum Transfer {
+pub(crate) enum Transfer {
     Busy,
     Failed {
         why: SharedString,
@@ -217,7 +229,7 @@ pub(super) enum Transfer {
 
 impl Transfer {
     /// `file` is the name in Jira.
-    fn text(&self, file: &str) -> SharedString {
+    pub(crate) fn text(&self, file: &str) -> SharedString {
         match self {
             Transfer::Busy => "Getting this file…".into(),
             Transfer::Failed { why, .. } => why.clone(),
@@ -226,6 +238,130 @@ impl Transfer {
                 name => format!("Saved in Downloads as {name}").into(),
             },
         }
+    }
+
+    /// What is left to say when it ended. `None` when another program has it now.
+    pub(crate) fn end(
+        done: Result<PathBuf, (String, bool)>,
+        wish: Wish,
+        cx: &App,
+    ) -> Option<Transfer> {
+        match done {
+            Ok(path) if wish == Wish::Open => {
+                cx.open_with_system(&path);
+                None
+            }
+            Ok(path) => {
+                if wish == Wish::SaveAndShow {
+                    show_in_folder(&path, cx);
+                }
+                Some(Transfer::Saved(path))
+            }
+            Err((why, can_pass)) => Some(Transfer::Failed {
+                why: why.into(),
+                wish,
+                can_pass,
+            }),
+        }
+    }
+
+    /// How far getting a file is.
+    pub(crate) fn line(
+        &self,
+        id: &'static str,
+        file: &SharedString,
+        can_wrap: bool,
+        cx: &App,
+    ) -> AnyElement {
+        let text = self.text(file);
+        let has_failed = matches!(self, Transfer::Failed { .. });
+        let icon = Icon::new(IconName::CircleX).size_3().flex_shrink_0();
+        h_flex()
+            .id(id)
+            .role(Role::Status)
+            .aria_label(format!("{file}: {text}"))
+            .test_support()
+            .min_w_0()
+            .gap_1()
+            .when(has_failed, |state| {
+                state.text_color(cx.roles().danger).child(icon)
+            })
+            .child(match can_wrap {
+                true => clamped("text", text.to_string(), 2).into_any_element(),
+                false => name("text", text),
+            })
+            .into_any_element()
+    }
+
+    /// The button for what someone can do after getting a file, or after that failed. `page` is
+    /// where the browser has it.
+    pub(crate) fn next_step(
+        &self,
+        id: &str,
+        file: &SharedString,
+        again: impl Fn(Wish, &mut App) + 'static,
+        page: String,
+    ) -> Option<Button> {
+        // Next to the button of the file and not in it, because that can't have another one inside.
+        let button = |name: &str, label: &'static str| {
+            Button::new(SharedString::from(format!("{name}-{id}")))
+                .link()
+                .xsmall()
+                .label(label)
+                .accessibility_label(format!("{label}: {file}"))
+        };
+        Some(match self {
+            Transfer::Busy => return None,
+            Transfer::Failed {
+                wish,
+                can_pass: true,
+                ..
+            } => {
+                let wish = *wish;
+                button("again", "Try again").on_click(move |_, _, cx| again(wish, cx))
+            }
+            Transfer::Failed { .. } => {
+                button("browser", "Open in browser").on_click(move |_, _, cx| cx.open_url(&page))
+            }
+            Transfer::Saved(path) => {
+                let path = path.clone();
+                button("folder", "Show in folder")
+                    .on_click(move |_, _, cx| show_in_folder(&path, cx))
+            }
+        })
+    }
+}
+
+/// Where a file goes on this computer.
+pub(crate) struct To {
+    pub downloads: Option<PathBuf>,
+    /// What another program opens is in here.
+    pub opened: PathBuf,
+    pub reader: Reader,
+}
+
+impl To {
+    /// Away from the screen. `id` keeps files with the same name apart. Otherwise why it didn't go,
+    /// and whether trying again can help.
+    pub(crate) fn write(
+        self,
+        wish: Wish,
+        id: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<PathBuf, (String, bool)> {
+        let failed = |what: &str, error: &dyn Display| (format!("{what}: {error}"), true);
+        if wish != Wish::Open {
+            let folder = self.downloads;
+            let folder = folder.ok_or(("Jirst can't find Downloads".to_string(), false))?;
+            let saved = files::save(&folder, name, bytes);
+            return saved.map_err(|error| failed("Can't save this file", &error));
+        }
+        // Not after signing out has emptied that folder.
+        let write = || files::write_opened(&self.opened, id, name, bytes);
+        let written = self.reader.read(write);
+        let written = written.ok_or(("Jirst is closing".to_string(), false))?;
+        written.map_err(|error| failed("Can't open this file", &error))
     }
 }
 
@@ -242,7 +378,7 @@ pub(crate) fn size_text(bytes: u64) -> String {
     }
 }
 
-fn show_in_folder(path: &Path, cx: &App) {
+pub(crate) fn show_in_folder(path: &Path, cx: &App) {
     // The screen of a test can't do it.
     if !cfg!(test) {
         cx.reveal_path(path);
@@ -260,58 +396,31 @@ impl Panel {
         if matches!(self.transfers.get(id), Some(Transfer::Busy)) {
             return;
         }
-        // Whatever asks for it: Jira's word that a file is a picture doesn't make it one.
-        let wish = match wish {
-            Wish::Open if !files::may_open(&name) => Wish::SaveAndShow,
-            wish => wish,
-        };
+        let wish = wish.for_file(&name);
         self.transfers.insert(id.into(), Transfer::Busy);
         cx.notify();
         let (source, downloads) = (self.source(), self.downloads.clone());
         let getting = Getting::new(id, cx);
         let attachment = id.to_string();
+        let folder = source.session.db_path.parent().unwrap_or(".".as_ref());
+        let to = To {
+            downloads,
+            opened: folder.into(),
+            reader: source.reader.clone(),
+        };
         let working = cx.background_spawn(async move {
             let bytes = getting.bytes(&source)?;
-            let failed = |what: &str, error: &dyn Display| (format!("{what}: {error}"), true);
-            if wish != Wish::Open {
-                let folder = downloads.ok_or(("Jirst can't find Downloads".to_string(), false))?;
-                let saved = files::save(&folder, &name, &bytes);
-                return saved.map_err(|error| failed("Can't save this file", &error));
-            }
-            let folder = source.session.db_path.parent().unwrap_or(".".as_ref());
-            // Not after signing out has emptied that folder.
-            let written = source
-                .reader
-                .read(|| files::write_opened(folder, &attachment, &name, &bytes));
-            let written = written.ok_or(("Jirst is closing".to_string(), false))?;
-            written.map_err(|error| failed("Can't open this file", &error))
+            to.write(wish, &attachment, &name, &bytes)
         });
         let id = id.to_string();
         // This goes on when someone looks at another work item.
         cx.spawn(async move |this, cx| {
             let done = working.await;
             let _ = this.update(cx, |this, cx| {
-                match done {
-                    Ok(path) if wish == Wish::Open => {
-                        cx.open_with_system(&path);
-                        this.transfers.remove(&id);
-                    }
-                    Ok(path) => {
-                        if wish == Wish::SaveAndShow {
-                            show_in_folder(&path, cx);
-                        }
-                        this.transfers.insert(id, Transfer::Saved(path));
-                    }
-                    Err((why, can_pass)) => {
-                        let why = why.into();
-                        let failed = Transfer::Failed {
-                            why,
-                            wish,
-                            can_pass,
-                        };
-                        this.transfers.insert(id, failed);
-                    }
-                }
+                match Transfer::end(done, wish, cx) {
+                    Some(end) => this.transfers.insert(id, end),
+                    None => this.transfers.remove(&id),
+                };
                 cx.notify();
             });
         })
@@ -340,7 +449,11 @@ impl Panel {
         let all = content.attachments.iter().filter(|file| file.is_picture);
         let all: Vec<_> = all.map(|it| (it.id.clone(), it.name.clone())).collect();
         let at = all.iter().position(|(it, _)| it == id).unwrap_or(0);
-        Viewer::open(cx.entity(), open.pictures.clone(), all, at, window, cx);
+        let from = OfItem {
+            panel: cx.entity(),
+            pictures: open.pictures.clone(),
+        };
+        Viewer::open(Rc::new(from), all, at, window, cx);
     }
 
     /// Opens what is behind a picture or file in a text.
@@ -831,73 +944,19 @@ impl Panel {
         Some(all.into_any_element())
     }
 
-    /// How far getting a file is.
-    pub(super) fn state(
-        &self,
-        id: &'static str,
-        transfer: &Transfer,
-        file: &SharedString,
-        can_wrap: bool,
-        cx: &App,
-    ) -> AnyElement {
-        let text = transfer.text(file);
-        let has_failed = matches!(transfer, Transfer::Failed { .. });
-        let icon = Icon::new(IconName::CircleX).size_3().flex_shrink_0();
-        h_flex()
-            .id(id)
-            .role(Role::Status)
-            .aria_label(format!("{file}: {text}"))
-            .test_support()
-            .min_w_0()
-            .gap_1()
-            .when(has_failed, |state| {
-                state.text_color(cx.roles().danger).child(icon)
-            })
-            .child(match can_wrap {
-                true => clamped("text", text.to_string(), 2).into_any_element(),
-                false => name("text", text),
-            })
-            .into_any_element()
-    }
-
-    /// The button for what someone can do after getting a file, or after that failed.
+    /// What someone can do after getting a file, or after that failed.
     pub(super) fn next_step(
         &self,
+        transfer: &Transfer,
         id: &str,
         file: &SharedString,
         cx: &mut Context<Self>,
     ) -> Option<Button> {
-        // Next to the button of the file and not in it, because that can't have another one inside.
-        let button = |name: &str, label: &'static str| {
-            Button::new(SharedString::from(format!("{name}-{id}")))
-                .link()
-                .xsmall()
-                .label(label)
-                .accessibility_label(format!("{label}: {file}"))
+        let (this, again) = (cx.weak_entity(), id.to_string());
+        let again = move |wish, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.transfer(&again, wish, cx));
         };
-        match self.transfers.get(id)? {
-            Transfer::Busy => None,
-            Transfer::Failed {
-                wish,
-                can_pass: true,
-                ..
-            } => {
-                let (id, wish) = (id.to_string(), *wish);
-                let again = button("again", "Try again");
-                Some(again.on_click(cx.listener(move |this, _, _, cx| {
-                    this.transfer(&id, wish, cx);
-                })))
-            }
-            Transfer::Failed { .. } => {
-                let open = button("browser", "Open in browser");
-                Some(open.on_click(cx.listener(|this, _, _, cx| cx.open_url(&this.url()))))
-            }
-            Transfer::Saved(path) => {
-                let path = path.clone();
-                let show = button("folder", "Show in folder");
-                Some(show.on_click(move |_, _, cx| show_in_folder(&path, cx)))
-            }
-        }
+        transfer.next_step(id, file, again, self.url().into())
     }
 
     fn attachment(
@@ -932,7 +991,7 @@ impl Panel {
             .chain(file.created.filter(|_| is_here).map(date_text));
         let about = about.collect::<Vec<_>>().join(" · ");
         let transfer = self.transfers.get(&file.id);
-        let state = transfer.map(|it| self.state("state", it, &file.name, is_grid, cx));
+        let state = transfer.map(|it| it.line("state", &file.name, is_grid, cx));
         let said = transfer.map_or(about.clone().into(), |it| it.text(&file.name));
         let id = file.id.clone();
         let open_it = h_flex()
@@ -991,7 +1050,7 @@ impl Panel {
                 .child(more)
                 .into_any_element();
         }
-        let act = self.next_step(&file.id, &file.name, cx);
+        let act = transfer.and_then(|it| self.next_step(it, &file.id, &file.name, cx));
         let id = file.id.clone();
         let save = Button::new(SharedString::from(format!("download-{}", file.id)))
             .ghost()

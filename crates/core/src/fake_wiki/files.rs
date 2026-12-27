@@ -195,8 +195,14 @@ impl State {
             ("GET", ["v2", "attachments", id, "thumbnail", "download"]) => {
                 self.download(ask, file_id(id))
             }
-            ("GET", ["v1", "content", _, "child", "attachment", id, "download"]) => {
-                self.download(ask, file_id(id))
+            ("GET", ["v1", "content", page, "child", "attachment", id, "download"]) => {
+                // Only on its own page, and one of a draft has to say so.
+                let id = file_id(id).filter(|it| {
+                    let page_of = self.files.get(it).map(|it| it.page);
+                    let status = page_of.map(|it| self.contents[&it].status);
+                    page_of == page.parse().ok() && status == ask.get("status").or(Some("current"))
+                });
+                self.download(ask, id)
             }
             ("POST" | "PUT", ["v1", "content", page, "child", "attachment"]) => {
                 let page = page.parse().unwrap();
@@ -255,7 +261,8 @@ impl State {
     }
 
     fn download(&self, ask: &Ask, id: Option<u64>) -> Answer {
-        let id = id.filter(|it| self.files.get(it).is_some_and(|it| !it.is_trashed));
+        let is_here = |it: &File| !it.is_trashed && self.can_see(it.page, ask.who());
+        let id = id.filter(|it| self.files.get(it).is_some_and(is_here));
         match id {
             Some(id) => {
                 let last = self.files[&id].versions.len();

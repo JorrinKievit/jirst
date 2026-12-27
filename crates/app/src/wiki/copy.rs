@@ -26,6 +26,7 @@ use jirst_core::{
     },
 };
 
+use super::media::tidy_files;
 use crate::{
     message::Notification,
     shell::{Reader, Shell},
@@ -243,6 +244,9 @@ impl Shell {
         self.wiki
             .finder
             .update(cx, |finder, cx| finder.hear(&event, cx));
+        if let WikiEvent::Gone(gone) = &event {
+            tidy_files(&self.wiki.copy, self.session(), gone, cx);
+        }
         match event {
             WikiEvent::Unreadable { loses_drafts } => self.offer_copy_again(loses_drafts, cx),
             WikiEvent::NeedsUpdate => {

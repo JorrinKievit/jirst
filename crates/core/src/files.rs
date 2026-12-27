@@ -156,6 +156,21 @@ pub fn empty_opened(dir: &Path) -> io::Result<Vec<String>> {
     Ok(in_use)
 }
 
+/// Deletes the opened files with an id that starts like this, as far as no program has them open.
+pub fn remove_opened(dir: &Path, start: &str) {
+    // The rest of a name can't change what the start becomes.
+    let start = safe_name(&format!("{start}x"));
+    let start = start.trim_end_matches('x');
+    for folder in fs::read_dir(dir.join("opened")).into_iter().flatten() {
+        if let Ok(folder) = folder
+            && folder.file_name().to_string_lossy().starts_with(start)
+            && folder.path().is_dir()
+        {
+            let _ = empty(&folder.path(), &mut Vec::new());
+        }
+    }
+}
+
 fn empty(folder: &Path, in_use: &mut Vec<String>) -> io::Result<()> {
     let entries = match fs::read_dir(folder) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -324,6 +339,27 @@ impl Files {
             }
             done => done,
         }
+    }
+
+    /// Removes the files with a name that starts like this and that this says yes to.
+    pub(crate) fn forget(
+        &mut self,
+        start: &str,
+        is_gone: impl Fn(&str) -> bool,
+    ) -> Result<(), StoreError> {
+        let mut query = self.db.prepare("SELECT id, attachment FROM file")?;
+        let all = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let all: Vec<(i64, String)> = all.collect::<rusqlite::Result<_>>()?;
+        drop(query);
+        for (id, name) in all {
+            if name.starts_with(start) && is_gone(&name) {
+                let change = self.db.unchecked_transaction()?;
+                change.execute("DELETE FROM file WHERE id = ?1", [id])?;
+                change.execute("DELETE FROM content WHERE id = ?1", [id])?;
+                change.commit()?;
+            }
+        }
+        Ok(())
     }
 
     /// Keeps the bytes of a file until Jira has it, for [`FileFrom::Kept`](crate::edits::FileFrom).
@@ -732,6 +768,16 @@ mod tests {
         files.start_again().unwrap();
         assert_ne!(files.keep(&[9]).unwrap(), old);
         assert_eq!(files.kept(old).unwrap(), None);
+    }
+
+    #[test]
+    fn opened_files_of_one_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |id: &str| write_opened(dir.path(), id, "a.txt", b"x").unwrap();
+        let [one, other, jira] = ["wiki:1:att1:1", "wiki:12:att1:1", "1"].map(open);
+        remove_opened(dir.path(), "wiki:1:");
+        assert!(!one.exists());
+        assert!(other.exists() && jira.exists());
     }
 
     #[test]

@@ -262,7 +262,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 |---|---|---|---|---|---|
 | F222 | Read a page, live doc or blog post | 6 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/view-a-page/) |
 | F223 | Layouts, panels, tables and other elements | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/insert-elements-into-a-page/) |
-| F224 | Pictures, video and files in a page | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/display-files-and-images/) |
+| F224 | Pictures, video and files in a page | 6 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/display-files-and-images/) |
 | F225 | Smart links as text, card or embed | 6 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/get-started-with-smart-link-embeds/) |
 | F226 | Open a link in a side panel | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/view-content-in-a-side-panel/) |
 | F227 | Details of a page | 6 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/get-to-know-the-new-and-simplified-content-layout/) |

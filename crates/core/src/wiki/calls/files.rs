@@ -48,6 +48,38 @@ pub(crate) fn of_page(client: &Client, kind: Kind, id: u64) -> Result<Vec<Found>
     found.ok_or_else(|| ApiError::Unexpected("a file without what it needs".into()))
 }
 
+/// The files that a page has now, for a text that names one the copy doesn't know.
+pub fn on_page(client: &Client, kind: Kind, id: u64) -> Result<Vec<FileOf>, ApiError> {
+    let found = of_page(client, kind, id)?;
+    Ok(found.into_iter().map(|it| it.file).collect())
+}
+
+/// The bytes of this version of a file.
+pub(crate) fn bytes(client: &Client, file: &FileOf, is_draft: bool) -> Result<Vec<u8>, ApiError> {
+    let (page, id, version) = (file.page, id(file)?, file.version.number.to_string());
+    let mut query = vec![("version", &*version)];
+    // Without it, one of a draft isn't there.
+    query.extend(is_draft.then_some(("status", "draft")));
+    let path = format!("{V1}/content/{page}/child/attachment/{id}/download");
+    client.file_elsewhere(&address(&path, &query))
+}
+
+/// A picture of what is in it, for a film or a document. For a picture Confluence gives the whole
+/// file, whatever size someone asks for.
+pub(crate) fn preview(client: &Client, file: &FileOf) -> Result<Vec<u8>, ApiError> {
+    let version = file.version.number.to_string();
+    let path = format!("{V2}/attachments/{}/thumbnail/download", id(file)?);
+    let query = [("version", &*version), ("width", "1200")];
+    client.file_elsewhere(&address(&path, &query))
+}
+
+/// It goes in an address.
+fn id(file: &FileOf) -> Result<&str, ApiError> {
+    let number = file.id.strip_prefix("att").unwrap_or(&file.id);
+    let is_id = !number.is_empty() && number.bytes().all(|it| it.is_ascii_digit());
+    is_id.then_some(&*file.id).ok_or(ApiError::NotFound)
+}
+
 /// Where a new file goes. Only the old API takes them.
 pub(crate) fn place(page: u64, query: &str) -> String {
     format!("{V1}/content/{page}/child/attachment{query}")

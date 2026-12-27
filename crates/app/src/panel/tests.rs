@@ -641,7 +641,7 @@ fn huge_picture(cx: &mut TestAppContext) {
     fake.files.lock().unwrap().insert("7".into(), huge.clone());
     app.click("card-AB-1");
     app.wait(REST);
-    click_label(&mut app, "Open");
+    click_label(&mut app, "Open: a.png");
     let path = app.cx.opened_path().unwrap();
     assert_eq!(std::fs::read(path).unwrap(), huge);
 }
