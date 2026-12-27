@@ -156,10 +156,13 @@ impl Shown {
         let shown = match screen {
             Some(WikiScreen::Space { space }) => id(space).map(Shown::Overview),
             Some(WikiScreen::Blog { space }) => id(space).map(Shown::Blog),
-            Some(WikiScreen::Content { id: content, .. }) => id(content).map(Shown::Content),
+            Some(
+                WikiScreen::Content { id: content, .. } | WikiScreen::PageFiles { id: content },
+            ) => id(content).map(Shown::Content),
             Some(
                 WikiScreen::SpaceSettings { space }
                 | WikiScreen::Trash { space }
+                | WikiScreen::SpaceFiles { space }
                 | WikiScreen::Manage { space }
                 | WikiScreen::Labels {
                     space: Some(space), ..

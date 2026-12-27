@@ -53,6 +53,7 @@ use crate::{
         blog::BlogView,
         home::HomePage,
         page::PageView,
+        page_files::FilesPage,
         screens::WikiScreen,
         side::{Left, Side},
         space::SpaceView,
@@ -891,6 +892,9 @@ impl Shell {
                     }
                     if let Ok(space) = view.clone().downcast::<SpaceView>() {
                         space.update(cx, |space, cx| space.read(cx));
+                    }
+                    if let Ok(page) = view.clone().downcast::<FilesPage>() {
+                        page.update(cx, |page, cx| page.show(cx));
                     }
                     if let Ok(list) = view.clone().downcast::<Notifications>() {
                         list.update(cx, |list, cx| list.read(cx));

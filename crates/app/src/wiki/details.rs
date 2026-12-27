@@ -26,12 +26,13 @@ use jirst_core::{
     edits::is_new,
     store::StoreError,
     wiki::{
-        Asked, Content, FileOf, Kind, LeadsTo, Life, WikiAsk, WikiEvent,
+        Asked, Content, FilesOf, Kind, LeadsTo, Life, WikiAsk, WikiEvent,
         calls::{
             classification::{self, Level},
             versions::{self, Versions},
             views::{self, Views},
         },
+        edits::FileRow,
         links::is_honest,
     },
 };
@@ -40,6 +41,7 @@ use super::{
     header,
     links::{Link, look_of},
     page::{PageView, has_text},
+    page_files::is_stopped,
     rows::{EDGE, Rows, row},
 };
 use crate::{
@@ -249,7 +251,7 @@ struct Known {
     /// Some pages aren't read, so there can be more.
     is_whole: bool,
     links_out: Vec<LeadsTo>,
-    files: Vec<FileOf>,
+    files: Vec<FileRow>,
 }
 
 /// The lists that can be made longer.
@@ -350,7 +352,7 @@ impl Details {
                     LeadsTo::Content(it) => id(it),
                     LeadsTo::Address { url, .. } => url.clone().into(),
                 };
-                let files = known.files.iter().map(|it| it.id.clone().into());
+                let files = known.files.iter().map(|it| it.file.id.clone().into());
                 [
                     known.links_here.iter().map(id).collect(),
                     known.links_out.iter().map(to).collect(),
@@ -426,11 +428,14 @@ impl PageView {
         details.resting = None;
         let (id, site) = (self.id, self.site.clone());
         let read = move |store: &jirst_core::wiki::Store| {
+            let mut files = store.file_rows(FilesOf::Page(id))?;
+            // What waits first, or a long list hides it.
+            files.sort_by_cached_key(|it| (it.edits.is_empty(), it.file.name.to_lowercase()));
             Ok(Known {
                 links_here: store.links_to(&site, id)?,
                 is_whole: store.knows_all_links()?,
                 links_out: store.leads_to(&site, id)?,
-                files: store.files(id)?,
+                files,
             })
         };
         let reading = self.copy.read_soon(read, cx);
@@ -570,6 +575,8 @@ impl PageView {
                 details.fit(cx);
                 self.read_details(cx);
             }
+            // Its files show what waits.
+            WikiEvent::Edits => self.read_details(cx),
             WikiEvent::Changed(ids) if ids.contains(&self.id) => {
                 self.read_details(cx);
                 self.ask_details(cx);
@@ -1162,32 +1169,56 @@ fn links_out(page: &PageView, details: &Details, cx: &mut Context<PageView>) -> 
     Some(list_of("links-out", rows, more, true).into_any_element())
 }
 
-fn files(_: &PageView, details: &Details, cx: &mut Context<PageView>) -> Option<AnyElement> {
+fn files(page: &PageView, details: &Details, cx: &mut Context<PageView>) -> Option<AnyElement> {
     let (all, list) = (&details.known()?.files, details.list(Which::Files));
-    if all.is_empty() {
+    let may_add = page.may_add_files();
+    if all.is_empty() && !may_add {
         return None;
     }
     let now = Utc::now();
     let rows = all.iter().take(list.shown(all.len())).enumerate();
     let rows: Vec<_> = rows
         .map(|(at, it)| {
-            let ago = when(it.version.at, now);
+            // The list of files says more about one that waits.
+            let ago = match it.edits.is_empty() {
+                true => when(it.file.version.at, now),
+                false if it.edits.iter().any(is_stopped) => "not saved".into(),
+                false => "waiting".into(),
+            };
             let button = row(
                 Button::new(("details-file", at)),
                 IconName::Paperclip,
-                it.name.clone().into(),
-                &format!("changed {ago}"),
+                it.file.name.clone().into(),
+                &match it.edits.is_empty() {
+                    true => format!("changed {ago}"),
+                    false => ago.clone(),
+                },
             );
-            let file = it.clone();
+            let (file, opens) = (it.file.clone(), it.edits.is_empty());
             list.rows
                 .button(at, button)
                 .child(muted(ago, cx).flex_shrink_0())
-                .on_click(cx.listener(move |page, _, _, cx| page.open_soon(file.clone(), cx)))
+                .on_click(cx.listener(move |page, _, window, cx| match opens {
+                    true => page.open_soon(file.clone(), cx),
+                    false => page.show_files(window, cx),
+                }))
                 .into_any_element()
         })
         .collect();
     let more = more(Which::Files, all.len(), details, cx);
-    Some(list_of("details-files", rows, more, true).into_any_element())
+    let button = |id: &'static str, label: &'static str| Button::new(id).small().label(label);
+    let every = (!all.is_empty()).then(|| {
+        button("details-all-files", "Show as a list")
+            .on_click(cx.listener(|page, _, window, cx| page.show_files(window, cx)))
+    });
+    let add = may_add.then(|| {
+        button("details-add-files", "Add files")
+            .icon(IconName::Plus)
+            .on_click(cx.listener(|page, _, window, cx| page.choose_files(window, cx)))
+    });
+    let buttons = h_flex().flex_wrap().gap_1p5().children(add).children(every);
+    let list = list_of("details-files", rows, more, true).gap_1p5();
+    Some(list.child(buttons).into_any_element())
 }
 
 fn level(_: &PageView, details: &Details, cx: &mut Context<PageView>) -> Option<AnyElement> {

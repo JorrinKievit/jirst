@@ -180,6 +180,45 @@ fn table(one: &mut Value) {
     }
 }
 
+impl State {
+    /// How the files in a text are now.
+    pub(super) fn files_now(&self, value: &mut Value) {
+        match value {
+            Value::Array(all) => all.iter_mut().for_each(|it| self.files_now(it)),
+            Value::Object(all) => all.values_mut().for_each(|it| self.files_now(it)),
+            _ => return,
+        }
+        if value["type"] != "media" {
+            return;
+        }
+        let Some(name) = value["attrs"]["__fileName"].as_str().map(String::from) else {
+            return;
+        };
+        let id = value["attrs"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let mut all = self.files.values();
+        let Some(file) = all.find(|it| it.is(&id)) else {
+            return;
+        };
+        let attrs = value["attrs"].as_object_mut().unwrap();
+        if !file.shows_as(&name) {
+            attrs.remove("__fileName");
+            attrs.remove("__fileSize");
+            attrs.insert("id".into(), json!("UNKNOWN_MEDIA_ID"));
+            attrs.insert("collection".into(), json!(""));
+            return;
+        }
+        attrs.insert("id".into(), json!(file.last().media));
+        attrs.insert("__fileSize".into(), json!(file.last().bytes.len()));
+        attrs.insert(
+            "collection".into(),
+            json!(format!("contentId-{}", file.page)),
+        );
+    }
+}
+
 /// A picture gets its size. Another file becomes a link to it.
 fn media(state: &State, one: &mut Value) {
     let media = &mut one["content"][0];

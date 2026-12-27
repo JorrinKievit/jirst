@@ -746,6 +746,7 @@ fn worked_out(ask: &Ask) -> Vec<&'static str> {
         ("GET", ["v2", .., "footer-comments"]) => texts.into(),
         ("GET", ["v2", "inline-comments" | "footer-comments", _, "children"]) => texts.into(),
         ("GET", ["v2", "inline-comments" | "footer-comments", _]) => vec!["body-format"],
+        ("GET", ["v2", "attachments", _, "labels"]) => [&list[..], &["prefix"]].concat(),
         ("GET", [.., "versions"]) => [&list[..], &["body-format"]].concat(),
         ("GET", [.., "descendants"]) => [&list[..], &["depth"]].concat(),
         (_, [.., "properties"]) => [&list[..], &["key"]].concat(),

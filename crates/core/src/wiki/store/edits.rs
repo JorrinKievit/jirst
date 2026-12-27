@@ -12,7 +12,7 @@ use crate::{
     edits::is_new,
     store::StoreError,
     wiki::edits::{
-        CREATE, MAKE, MAKE_SPACE, Remark, Why, WikiEdit, WikiState,
+        CHANGE_FILE, CREATE, MAKE, MAKE_SPACE, Remark, Why, WikiEdit, WikiState,
         comments::{Turn, turn},
     },
 };
@@ -39,15 +39,20 @@ pub(super) const FEATURE: Feature = Feature {
 /// The steps that go beside the others of their page.
 macro_rules! beside {
     () => {
-        "('comment', 'edit comment', 'resolve', 'delete comment', 'comment file')"
+        "('comment', 'edit comment', 'resolve', 'delete comment', 'comment file', 'page file',
+        'change file', 'delete file', 'file label')"
     };
 }
-const BESIDE: [&str; 5] = [
+const BESIDE: [&str; 9] = [
     "comment",
     "edit comment",
     "resolve",
     "delete comment",
     "comment file",
+    "page file",
+    "change file",
+    "delete file",
+    "file label",
 ];
 
 /// How long an edit waits after Confluence gave an error on it, each time longer.
@@ -345,10 +350,14 @@ pub(crate) fn beside(db: &Connection, content: u64) -> Result<Vec<WikiEdit>, Sto
     Ok(all)
 }
 
-/// Both, in the order in which they were made.
+/// Both, and the files that move here from another page, in the order in which they were made.
 pub(crate) fn all_of(db: &Connection, content: u64) -> Result<Vec<WikiEdit>, StoreError> {
+    let content = real_id(db, content)?;
     let mut all = edits_of(db, content)?;
     all.extend(beside(db, content)?);
+    let mut moves = edits_of_steps(db, &[CHANGE_FILE])?;
+    moves.retain(|it| it.content != content && it.data["page"] == content);
+    all.extend(moves);
     all.sort_by_key(|it| (![CREATE, MAKE].contains(&&*it.step), it.id));
     Ok(all)
 }

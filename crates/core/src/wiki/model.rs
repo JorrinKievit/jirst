@@ -386,6 +386,25 @@ pub struct FileOf {
     /// The `fileId`, which is what a text has.
     pub media: String,
     pub version: Version,
+    pub about: AboutFile,
+}
+
+/// What only a list of files shows.
+#[derive(Clone, Default, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct AboutFile {
+    /// `None` when the copy doesn't have it yet.
+    pub size: Option<u64>,
+    /// Who made this version.
+    pub by: Option<String>,
+    pub comment: String,
+}
+
+/// Whose files a list has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FilesOf {
+    Page(u64),
+    Space(u64),
 }
 
 /// An action item. Its page is the one that has it in its text.

@@ -11,7 +11,7 @@ use crate::{
     api::{ApiError, Client, Failed},
     store::StoreError,
     wiki::{
-        Asked, Content, Life, Text,
+        Asked, Content, Life, Text, WikiAsk,
         layers::Followed,
         sync::{AFTER_JIRA, Halt, Part, WikiEvent, WikiSyncer},
     },
@@ -31,10 +31,30 @@ fn some(body: &Value) -> Option<&Value> {
     Some(body).filter(|it| !it.is_null())
 }
 
+/// Sends a request that changes something, and tells whether it may have arrived when it failed.
+pub(super) fn write_once(
+    site: &WikiAsk,
+    send: impl FnOnce(&Client) -> Result<Value, Failed>,
+) -> (Result<Value, Asked>, bool) {
+    let may_have_arrived = Cell::new(false);
+    let answer = site.ask(|client| {
+        send(client).map_err(|failed| {
+            may_have_arrived.set(failed.may_have_arrived);
+            match failed.error {
+                ApiError::Refused { status: 403, .. } => ApiError::NotAllowed,
+                ApiError::Refused { status: 404, .. } => ApiError::NotFound,
+                error => error,
+            }
+        })
+    });
+    (answer, may_have_arrived.get())
+}
+
 impl WikiSyncer {
     /// Sends every edit that can go. One that fails by itself waits, and the others go on.
     pub(in crate::wiki) fn send_edits(&mut self) -> Result<(), Halt> {
-        let mut tried = Vec::new();
+        self.finish_upload()?;
+        let mut tried = self.files_in_line()?;
         while let (Some(edit), _) = self.store.next_edit(self.now(), &tried)? {
             if !self.is_mine {
                 self.check_sign_in()?;
@@ -47,6 +67,10 @@ impl WikiSyncer {
             self.way.tell(WikiEvent::Changed(vec![edit.content]));
             done?;
             self.breathe()?;
+            // One file at a time.
+            if self.upload.is_some() {
+                tried.extend(self.files_in_line()?);
+            }
         }
         Ok(())
     }
@@ -54,7 +78,10 @@ impl WikiSyncer {
     /// How long until an edit can go. `None` when none waits for a time.
     pub(in crate::wiki) fn edits_due(&self) -> Option<Duration> {
         let now = self.now();
-        let (edit, soonest) = self.store.next_edit(now, &[]).ok()?;
+        let (edit, soonest) = self
+            .store
+            .next_edit(now, &self.files_in_line().ok()?)
+            .ok()?;
         match edit {
             Some(_) => Some(Duration::ZERO),
             None => Some((soonest? - now).to_std().unwrap_or_default()),
@@ -102,12 +129,19 @@ impl WikiSyncer {
     }
 
     /// Saves what came of an edit. An error here is one that stops all of them.
-    fn came_of(&mut self, edit: &WikiEdit, next: Result<Next, Halt>) -> Result<(), Halt> {
+    pub(super) fn came_of(
+        &mut self,
+        edit: &WikiEdit,
+        next: Result<Next, Halt>,
+    ) -> Result<(), Halt> {
         let id = edit.id;
         let why = match next {
             Ok(Next::Done) => return Ok(self.store.remove_edit(id)?),
-            Ok(Next::Dropped) => return Ok(()),
-            Ok(Next::Stop(state)) => return Ok(self.store.stop_edit(id, &state)?),
+            Ok(Next::Dropped | Next::OnItsWay) => return Ok(()),
+            Ok(Next::Stop(state)) => {
+                self.store.stop_edit(id, &state)?;
+                return Ok(self.store.leave_to_later(edit)?);
+            }
             Ok(Next::Later(wait)) => {
                 let at = self.now() + TimeDelta::from_std(wait).unwrap_or(CAN_ARRIVE);
                 return Ok(self.store.wait_until(id, at)?);
@@ -136,7 +170,8 @@ impl WikiSyncer {
                 return Ok(self.store.failed_edit(id, self.now())?);
             }
         };
-        Ok(self.store.stop_edit(id, &WikiState::Refused(refused))?)
+        self.store.stop_edit(id, &WikiState::Refused(refused))?;
+        Ok(self.store.leave_to_later(edit)?)
     }
 
     /// Sends the request that changes something. `None` when the person took the edit back.
@@ -190,19 +225,7 @@ impl WikiSyncer {
         send: impl Fn(&Client) -> Result<Value, Failed>,
     ) -> Result<Value, (Halt, bool)> {
         loop {
-            let may_have_arrived = Cell::new(false);
-            let call = |client: &Client| {
-                send(client).map_err(|failed| {
-                    may_have_arrived.set(failed.may_have_arrived);
-                    match failed.error {
-                        ApiError::Refused { status: 403, .. } => ApiError::NotAllowed,
-                        ApiError::Refused { status: 404, .. } => ApiError::NotFound,
-                        error => error,
-                    }
-                })
-            };
-            let answer = self.way.site.ask(call);
-            let may_have_arrived = may_have_arrived.get();
+            let (answer, may_have_arrived) = write_once(&self.way.site, &send);
             match answer {
                 Ok(answer) => return Ok(answer),
                 Err(Asked::SlowDown { wait }) if !may_have_arrived => {

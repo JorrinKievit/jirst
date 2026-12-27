@@ -19,7 +19,7 @@ use std::{
     hash::Hash,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError},
     },
@@ -33,6 +33,7 @@ use super::{
     Asked, Comment, Content, Kind, Store, Text, Version, WikiAsk,
     calls::{Part as Answer, content::one, part, spaces},
     databases::fetch::Turn,
+    edits::Upload,
 };
 use crate::{
     api::{ApiError, Client},
@@ -110,6 +111,8 @@ pub enum WikiEvent {
     /// These comments of a page lost their place, by the id of their mark, because their words
     /// went.
     CommentsLost(u64, Vec<String>),
+    /// How much of a new file is on its way, by the id of its edit.
+    Uploading { edit: i64, percent: u8 },
     /// Names of people.
     People,
     /// How many texts of the first copy are here.
@@ -131,7 +134,7 @@ pub enum WikiEvent {
 
 /// The thread, and the way to it.
 pub struct WikiSync {
-    commands: mpsc::Sender<WikiCommand>,
+    commands: Arc<mpsc::Sender<WikiCommand>>,
     stop: Arc<AtomicBool>,
     ask: WikiAsk,
     thread: JoinHandle<()>,
@@ -149,7 +152,9 @@ impl WikiSync {
         let (commands, receiver) = mpsc::channel();
         let ask = WikiAsk::new(client, account);
         let stop = Arc::<AtomicBool>::default();
-        let way = Way::new(ask.clone(), events, receiver, stop.clone());
+        let commands = Arc::new(commands);
+        let mut way = Way::new(ask.clone(), events, receiver, stop.clone());
+        way.wake = Arc::downgrade(&commands);
         let thread = std::thread::spawn(move || run(way, &path, &key));
         WikiSync {
             commands,
@@ -165,7 +170,7 @@ impl WikiSync {
     pub fn stand_in(run: impl FnOnce(Receiver<WikiCommand>) + Send + 'static) -> WikiSync {
         let (commands, receiver) = mpsc::channel();
         WikiSync {
-            commands,
+            commands: Arc::new(commands),
             stop: Arc::default(),
             ask: WikiAsk::nobody(),
             thread: std::thread::spawn(move || run(receiver)),
@@ -259,6 +264,9 @@ pub(crate) struct Way {
     pub(super) site: WikiAsk,
     events: async_channel::Sender<SyncEvent>,
     commands: Receiver<WikiCommand>,
+    /// The other end of those, for a thread that has to wake this one. Not the sender itself,
+    /// because sync ends when nobody has that any more.
+    pub(super) wake: Weak<mpsc::Sender<WikiCommand>>,
     stop: Arc<AtomicBool>,
     /// What someone looks at. They can open something before there is a copy.
     looks: Cell<Looks>,
@@ -284,6 +292,7 @@ impl Way {
             site,
             events,
             commands,
+            wake: Weak::new(),
             stop,
             looks: Cell::new(Looks {
                 focused: true,
@@ -304,6 +313,15 @@ impl Way {
     pub(super) fn tell(&self, event: WikiEvent) {
         // Nobody listening is fine: the store is what counts.
         let _ = self.events.try_send(SyncEvent::Wiki(event));
+    }
+
+    /// Tells from another thread how far a file is.
+    pub(super) fn tell_upload(&self, edit: i64) -> impl Fn(u8) + Send + 'static {
+        let events = self.events.clone();
+        move |percent| {
+            let event = WikiEvent::Uploading { edit, percent };
+            let _ = events.try_send(SyncEvent::Wiki(event));
+        }
     }
 
     pub(super) fn stop_sign(&self) -> Arc<AtomicBool> {
@@ -468,6 +486,8 @@ pub(crate) struct WikiSyncer {
     pub(super) ahead: TimeDelta,
     /// The token is that of the account that made the edits.
     pub(super) is_mine: bool,
+    /// The file that is on its way.
+    pub(super) upload: Option<Upload>,
     pub(super) focused: bool,
     plans: [Plan; Part::ALL.len()],
     /// The content that someone looks at.
@@ -522,6 +542,7 @@ impl WikiSyncer {
             store,
             ahead: TimeDelta::zero(),
             is_mine: false,
+            upload: None,
             focused: looks.focused,
             plans: Default::default(),
             open: looks.open,

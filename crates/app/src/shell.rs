@@ -744,6 +744,7 @@ impl Shell {
         }
         shell.show_screen(window, cx);
         shell.read_edits(cx);
+        shell.tell_stopped_files(cx);
         shell.read_waiting(cx);
         shell.send_waiting(cx);
         shell.read_releasing(cx);

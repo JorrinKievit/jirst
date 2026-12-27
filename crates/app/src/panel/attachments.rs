@@ -8,8 +8,8 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, IntoElement,
-    ObjectFit, Role, SharedString, Task, Window,
+    AnyElement, App, ClickEvent, Context, Div, DragMoveEvent, Entity, ExternalPaths, IntoElement,
+    ObjectFit, Role, SharedString, Window,
     assets::IconName,
     base::{A11yDisabledExt, TestSupportExt},
     component::{
@@ -32,6 +32,7 @@ use jirst_core::{
 use serde_json::Value;
 use url::Url;
 
+use super::saving_all::{Get, SavingAll};
 use super::{
     Content, Open, Panel, ROWS, date_text, more, part,
     pictures::{self, Source},
@@ -64,7 +65,7 @@ pub(crate) struct Attachment {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Image,
     Video,
     /// Anything else.
@@ -73,7 +74,7 @@ enum Kind {
 
 impl Kind {
     /// Jira says nothing about a file that it doesn't have yet.
-    fn of(mime: Option<&str>, name: &str) -> Kind {
+    pub(crate) fn of(mime: Option<&str>, name: &str) -> Kind {
         const VIDEOS: [&str; 6] = ["mp4", "mov", "webm", "avi", "mkv", "m4v"];
         match mime {
             Some(mime) if mime.starts_with("image/") => Kind::Image,
@@ -98,69 +99,22 @@ pub(super) struct Looks {
     only: Option<Kind>,
 }
 
-impl Looks {
-    const CHOICES: [(&str, Option<Kind>); 4] = [
-        ("All", None),
-        ("Documents", Some(Kind::Document)),
-        ("Images", Some(Kind::Image)),
-        ("Videos", Some(Kind::Video)),
-    ];
+/// What a list of files can show, `None` for all of them.
+pub(crate) const KINDS: [(&str, Option<Kind>); 4] = [
+    ("All", None),
+    ("Documents", Some(Kind::Document)),
+    ("Images", Some(Kind::Image)),
+    ("Videos", Some(Kind::Video)),
+];
 
+impl Looks {
     pub(super) fn read(setting: impl Fn(&str) -> Option<String>) -> Looks {
         let shown = setting(SHOWN);
-        let mut all = Looks::CHOICES.into_iter();
+        let mut all = KINDS.into_iter();
         let only = all.find(|(name, _)| Some(*name) == shown.as_deref());
         Looks {
             is_grid: setting(GRID).as_deref() == Some("true"),
             only: only.and_then(|(_, kind)| kind),
-        }
-    }
-}
-
-/// Every file of a work item on its way to a folder.
-pub(super) struct SavingAll {
-    /// The id of the work item.
-    item: u64,
-    folder: Option<PathBuf>,
-    done: usize,
-    total: usize,
-    /// The names of those that aren't there, and why the last one isn't.
-    failed: Vec<SharedString>,
-    why: SharedString,
-    state: Saving,
-    _task: Task<()>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Saving {
-    Busy,
-    Stopped,
-    Ended,
-}
-
-impl SavingAll {
-    fn text(&self) -> String {
-        let folder = self.folder.as_ref().and_then(|it| it.file_name());
-        let folder = folder.unwrap_or_default().to_string_lossy();
-        let (saved, total) = (self.done - self.failed.len(), self.total);
-        match self.state {
-            Saving::Busy => format!("Downloading {} of {total}", (self.done + 1).min(total)),
-            Saving::Stopped => match saved {
-                0 => "Stopped".into(),
-                _ => format!("Stopped. {saved} of {total} are in {folder}"),
-            },
-            Saving::Ended if self.failed.is_empty() => match &*self.why {
-                "" => format!("Saved in {folder}"),
-                why => why.into(),
-            },
-            Saving::Ended => {
-                let names = self.failed.join(", ");
-                let rest = match saved {
-                    0 => String::new(),
-                    _ => format!(". The rest is in {folder}"),
-                };
-                format!("Can't download {names}: {}{rest}", self.why)
-            }
         }
     }
 }
@@ -528,7 +482,7 @@ impl Panel {
             })))
         });
         let nothing = rows.is_empty().then(|| {
-            let text = Looks::CHOICES.iter().find(|(_, kind)| *kind == only);
+            let text = KINDS.iter().find(|(_, kind)| *kind == only);
             let text = text.map_or("", |(name, _)| *name).to_lowercase();
             note(format!("No {text}"), cx)
         });
@@ -545,7 +499,7 @@ impl Panel {
             None => total.to_string(),
         };
         let attachments = part("Attachments", Some(self.tools(count, cx)), cx)
-            .children(self.saving_all(open, cx))
+            .children(self.saving_all(open))
             .children(filter)
             .children(nothing)
             .child(rows)
@@ -591,7 +545,7 @@ impl Panel {
     }
 
     fn filter(&self, cx: &mut Context<Self>) -> AnyElement {
-        let buttons = Looks::CHOICES.map(|(name, only)| {
+        let buttons = KINDS.map(|(name, only)| {
             let button = Button::new(SharedString::from(format!("attachments-{name}")))
                 .ghost()
                 .small()
@@ -733,133 +687,38 @@ impl Panel {
     /// Saves every file in a new folder in Downloads. It goes on when someone looks at another
     /// work item.
     pub(super) fn download_all(&mut self, cx: &mut Context<Self>) {
-        let is_busy = |it: &SavingAll| it.state == Saving::Busy;
         let (Some(item), Some(content)) = (self.item(), self.content()) else {
             return;
         };
-        if self.saving.as_ref().is_some_and(is_busy) {
-            let text = "Jirst is still downloading the files of another work item";
-            if self.saving.as_ref().is_some_and(|it| it.item != item) {
+        if let Some((of, saving)) = &self.saving
+            && saving.read(cx).is_busy()
+        {
+            if *of != item {
+                let text = "Jirst is still downloading the files of another work item";
                 let note = Notification::info(text);
                 let _ = self.shell.update(cx, |shell, cx| shell.notify(note, cx));
             }
             return;
         }
-        let name = shown_key(&content.item.key).to_string();
-        let all = content.attachments.iter();
-        let all: Vec<_> = all.map(|it| (it.id.clone(), it.name.clone())).collect();
-        let (source, downloads) = (self.source(), self.downloads.clone());
-        let total = all.len();
-        let made = downloads.ok_or("Jirst can't find Downloads".to_string());
-        let made = made.and_then(|downloads| {
-            files::new_folder(&downloads, &name)
-                .map_err(|error| format!("Can't make a folder in Downloads: {error}"))
-        });
-        let mut saving = SavingAll {
-            item,
-            folder: None,
-            done: 0,
-            total,
-            failed: Vec::new(),
-            why: SharedString::default(),
-            state: Saving::Busy,
-            _task: Task::ready(()),
-        };
-        let folder = match made {
-            Ok(folder) => folder,
-            Err(why) => {
-                (saving.state, saving.why) = (Saving::Ended, why.into());
-                self.saving = Some(saving);
-                return cx.notify();
-            }
-        };
-        saving.folder = Some(folder.clone());
-        saving._task = cx.spawn(async move |this, cx| {
-            for (id, name) in all {
-                let Ok(getting) = this.update(cx, |_, cx| Getting::new(&id, cx)) else {
-                    return;
-                };
-                let (source, folder, file) = (source.clone(), folder.clone(), name.clone());
-                let saved = cx.background_spawn(async move {
-                    let bytes = getting.bytes(&source).map_err(|(why, _)| why)?;
-                    files::save(&folder, &file, &bytes).map_err(|error| error.to_string())
-                });
-                let saved = saved.await;
-                let told = this.update(cx, |this, cx| {
-                    let Some(saving) = &mut this.saving else {
-                        return;
-                    };
-                    saving.done += 1;
-                    if let Err(why) = saved {
-                        saving.failed.push(name);
-                        saving.why = why.into();
-                    }
-                    cx.notify();
-                });
-                if told.is_err() {
-                    return;
-                }
-            }
-            let _ = this.update(cx, |this, cx| {
-                let Some(saving) = &mut this.saving else {
-                    return;
-                };
-                saving.state = Saving::Ended;
-                match saving.failed.len() < saving.total {
-                    true => cx.open_with_system(&folder),
-                    // It is empty, or it wouldn't go.
-                    false => drop(std::fs::remove_dir(&folder)),
-                }
-                cx.notify();
+        let source = self.source();
+        let all = content.attachments.iter().map(|it| {
+            let (id, source) = (it.id.clone(), source.clone());
+            let get: Get = Box::new(move |cx| {
+                let getting = Getting::new(&id, cx);
+                Box::new(move || getting.bytes(&source).map_err(|(why, _)| why))
             });
+            (it.name.clone(), get)
         });
-        self.saving = Some(saving);
+        let (name, all) = (shown_key(&content.item.key).to_string(), all.collect());
+        let saving = SavingAll::start(&name, self.downloads.clone(), all, cx);
+        self.saving = Some((item, saving));
         cx.notify();
     }
 
     /// How far that is.
-    fn saving_all(&self, open: &Open, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let saving = self.saving.as_ref().filter(|it| it.item == open.view.id)?;
-        let text = SharedString::from(saving.text());
-        let is_wrong = saving.state == Saving::Ended && !saving.why.is_empty();
-        let button = |id: &'static str, label: &'static str| {
-            Button::new(id).link().xsmall().flex_shrink_0().label(label)
-        };
-        let act = match saving.state {
-            Saving::Busy => button("stop-all", "Stop").on_click(cx.listener(|this, _, _, cx| {
-                if let Some(saving) = &mut this.saving {
-                    saving.state = Saving::Stopped;
-                    saving._task = Task::ready(());
-                    if let Some(folder) = saving.folder.as_ref().filter(|_| saving.done == 0) {
-                        let _ = std::fs::remove_dir(folder);
-                    }
-                }
-                cx.notify();
-            })),
-            _ => button("close-all", "Close").on_click(cx.listener(|this, _, _, cx| {
-                this.saving = None;
-                cx.notify();
-            })),
-        };
-        let icon = Icon::new(IconName::CircleX).size_3().flex_shrink_0();
-        let line = h_flex()
-            .gap_2()
-            .text_xs()
-            .text_color(cx.roles().text_muted)
-            .when(is_wrong, |line| {
-                line.text_color(cx.roles().danger).child(icon)
-            })
-            .child(
-                div()
-                    .id("saving-all")
-                    .role(Role::Status)
-                    .aria_label(text.clone())
-                    .test_support()
-                    .min_w_0()
-                    .child(text),
-            )
-            .child(act);
-        Some(line.into_any_element())
+    fn saving_all(&self, open: &Open) -> Option<Entity<SavingAll>> {
+        let (item, saving) = self.saving.as_ref()?;
+        (*item == open.view.id).then(|| saving.clone())
     }
 
     /// Whether files can go to the open work item.

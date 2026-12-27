@@ -71,6 +71,13 @@ impl Setup {
         self.syncer.plans = Default::default();
     }
 
+    /// Files go on a thread of their own from here on, for as long as someone has this.
+    pub fn in_background(&mut self) -> Arc<Sender<WikiCommand>> {
+        let commands = Arc::new(self.commands.clone());
+        self.syncer.way.wake = Arc::downgrade(&commands);
+        commands
+    }
+
     /// The copy as another part of the app has it open.
     pub fn again(&self) -> Store {
         Store::open(&self.path, &self.key).unwrap()

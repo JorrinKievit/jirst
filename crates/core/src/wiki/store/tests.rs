@@ -129,6 +129,7 @@ fn file(id: &str, page: u64, name: &str) -> FileOf {
         kind: "image/png".into(),
         media: "0a-1b".into(),
         version: version(1, 1),
+        about: Default::default(),
     }
 }
 

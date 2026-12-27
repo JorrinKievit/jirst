@@ -14,13 +14,15 @@ use gpui_kit::{
 };
 use jirst_core::{
     files::Files,
-    wiki::{Asked, FileOf, Kind, Life, WikiEvent, files::name_of, find::Of},
+    wiki::{
+        Asked, FileOf, Kind, Life, WikiEvent, calls::files::FileVersion, files::name_of, find::Of,
+    },
 };
 use serde_json::{Value, json};
 
 use super::{
     links::How,
-    media::AskFiles,
+    media::{AskFiles, FileLabels},
     page_tests::{
         click_id, content, go, line, long, on_page, open, says, scroll_to, settle, text, top,
         version, wiki, with,
@@ -32,7 +34,7 @@ use crate::{
 };
 
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     /// By the id of the file.
     bytes: Mutex<HashMap<String, Vec<u8>>>,
     list: Mutex<Option<Vec<FileOf>>>,
@@ -42,20 +44,23 @@ struct Fake {
     blogs: Mutex<Vec<u64>>,
     /// Happens while a file is on its way.
     meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// By the id of the file.
+    pub versions: Mutex<HashMap<String, Vec<FileVersion>>>,
+    pub labels: Mutex<FileLabels>,
 }
 
 impl Fake {
-    fn asked(&self) -> Vec<String> {
+    pub fn asked(&self) -> Vec<String> {
         let mut asked = std::mem::take(&mut *self.asked.lock().unwrap());
         asked.sort();
         asked
     }
 
-    fn fails(&self, why: Option<Asked>) {
+    pub fn fails(&self, why: Option<Asked>) {
         *self.trouble.lock().unwrap() = why;
     }
 
-    fn has(&self, id: &str, bytes: Vec<u8>) {
+    pub fn has(&self, id: &str, bytes: Vec<u8>) {
         self.bytes.lock().unwrap().insert(id.into(), bytes);
     }
 }
@@ -86,9 +91,21 @@ impl AskFiles for Fake {
         let bytes = self.bytes.lock().unwrap().get(id).cloned();
         bytes.ok_or(Asked::Gone)
     }
+
+    fn versions(&self, file: &str) -> Result<Vec<FileVersion>, Asked> {
+        let all = self.versions.lock().unwrap().get(file).cloned();
+        all.ok_or(Asked::Offline)
+    }
+
+    fn labels(&self, _: Result<u64, &str>) -> Result<FileLabels, Asked> {
+        match self.trouble.lock().unwrap().clone() {
+            Some(why) => Err(why),
+            None => Ok(self.labels.lock().unwrap().clone()),
+        }
+    }
 }
 
-fn png() -> Vec<u8> {
+pub(super) fn png() -> Vec<u8> {
     include_bytes!("../../assets/sample.png").to_vec()
 }
 
@@ -100,7 +117,7 @@ fn png_of(width: u32, height: u32) -> Vec<u8> {
     png
 }
 
-fn file(number: u64, name: &str, kind: &str) -> FileOf {
+pub(super) fn file(number: u64, name: &str, kind: &str) -> FileOf {
     FileOf {
         id: format!("att{number}"),
         page: 5,
@@ -108,17 +125,18 @@ fn file(number: u64, name: &str, kind: &str) -> FileOf {
         kind: kind.into(),
         media: format!("m{number}"),
         version: version(1),
+        about: Default::default(),
     }
 }
 
 /// As Confluence gives it back.
-fn media(number: u64, name: &str) -> Value {
+pub(super) fn media(number: u64, name: &str) -> Value {
     json!({"type": "media", "attrs": {"type": "file", "id": format!("m{number}"),
         "collection": "contentId-5", "width": 400, "height": 300, "__fileName": name,
         "__fileSize": 48_000}})
 }
 
-fn single(media: Value) -> Value {
+pub(super) fn single(media: Value) -> Value {
     json!({"type": "mediaSingle", "attrs": {"layout": "center", "width": 200, "widthType": "pixel"},
         "content": [media]})
 }
@@ -167,7 +185,7 @@ fn with_downloads(app: &mut TestApp) -> PathBuf {
     folder
 }
 
-fn names_in(folder: &PathBuf) -> Vec<String> {
+pub(super) fn names_in(folder: &PathBuf) -> Vec<String> {
     let files = std::fs::read_dir(folder).unwrap();
     let names = files.map(|it| it.unwrap().file_name().into_string().unwrap());
     names.collect()

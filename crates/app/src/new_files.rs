@@ -162,8 +162,8 @@ fn as_numbers(size: imagesize::ImageSize) -> Option<(u32, u32)> {
     Some((size.width.try_into().ok()?, size.height.try_into().ok()?))
 }
 
-/// The same for a picture on the clipboard, which has no name and is nowhere else.
-fn read_picture(image: &Image, cx: &App) -> Result<Fresh, String> {
+/// A name for a picture on the clipboard, which has none.
+pub fn name_for(image: &Image) -> Result<String, String> {
     let ending = match image.format {
         ImageFormat::Png => "png",
         ImageFormat::Jpeg => "jpg",
@@ -176,6 +176,12 @@ fn read_picture(image: &Image, cx: &App) -> Result<Fresh, String> {
         _ => return Err("Jirst can't read this picture".into()),
     };
     let name = Local::now().format("image-%Y%m%d-%H%M%S");
+    Ok(format!("{name}.{ending}"))
+}
+
+/// The same as [`read`] for a picture on the clipboard, which is nowhere else.
+fn read_picture(image: &Image, cx: &App) -> Result<Fresh, String> {
+    let name = name_for(image)?;
     let source = &cx.global::<NewFiles>().source;
     let kept = source
         .reader
@@ -184,7 +190,7 @@ fn read_picture(image: &Image, cx: &App) -> Result<Fresh, String> {
     let kept = kept.map_err(|error| error.to_string())?;
     Ok(Fresh {
         file: NewFile {
-            name: format!("{name}.{ending}"),
+            name,
             size: image.bytes.len() as u64,
             from: FileFrom::Kept(kept),
         },

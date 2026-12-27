@@ -219,6 +219,13 @@ impl FakeWiki {
 }
 
 impl State {
+    /// A text has a file by its name, so it loses one that gets another name.
+    fn body(&self, ask: &Ask, doc: &Value) -> Value {
+        let mut doc = doc.clone();
+        self.files_now(&mut doc);
+        body(ask, &doc)
+    }
+
     pub(super) fn content(
         &self,
         kind: &'static str,
@@ -306,7 +313,7 @@ impl State {
         let mut page = json!({
             "id": id.to_string(), "status": it.status, "title": it.title(),
             "spaceId": it.space.to_string(), "authorId": it.author, "createdAt": time(it.created),
-            "version": version(it.versions.len(), it.last()), "body": body(ask, &it.last().doc),
+            "version": version(it.versions.len(), it.last()), "body": self.body(ask, &it.last().doc),
             "_links": {"webui": it.address(id, &self.spaces[&it.space])},
         });
         if it.kind == "page" {
@@ -500,7 +507,7 @@ impl State {
     fn draft_json(&self, ask: &Ask, id: u64, mut page: Value, title: &str, doc: &Value) -> Value {
         page["status"] = json!("draft");
         page["title"] = json!(title);
-        page["body"] = body(ask, doc);
+        page["body"] = self.body(ask, doc);
         page["version"]["number"] = json!(1);
         page["version"]["message"] = json!("");
         page["_links"]["webui"] = json!(format!("/pages/resumedraft.action?draftId={id}"));

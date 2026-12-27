@@ -317,7 +317,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F261 | Restrictions | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/add-or-remove-page-restrictions/) |
 | F262 | Owner and classification | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/transfer-ownership-of-your-content-item/) |
 | F263 | Copy a link, or share it by email | 7 | Local | todo | [page](https://support.atlassian.com/confluence-cloud/docs/share-confluence-content/) |
-| F264 | Files of a page, with their versions | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/manage-uploaded-files/) |
+| F264 | Files of a page, with their versions | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/manage-uploaded-files/) |
 | F265 | Labels | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/use-labels-to-organize-your-content/) |
 
 ## Confluence: organising

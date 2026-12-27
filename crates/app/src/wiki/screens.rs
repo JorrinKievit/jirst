@@ -9,6 +9,7 @@ use gpui_kit::{
     },
     prelude::*,
 };
+use jirst_core::wiki::FilesOf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -20,6 +21,7 @@ use crate::{
         home::{HomePage, Which},
         labels::Labels,
         page::{PageView, Where},
+        page_files::FilesPage,
         search::SearchPage,
         space::SpaceView,
         spaces::SpacesView,
@@ -60,6 +62,13 @@ pub enum WikiScreen {
     Trash {
         space: String,
     },
+    /// The files of a page, or of something else that has them.
+    PageFiles {
+        id: String,
+    },
+    SpaceFiles {
+        space: String,
+    },
     /// Everything in a space, to change several at once.
     Manage {
         space: String,
@@ -91,6 +100,7 @@ impl WikiScreen {
             WikiScreen::Blog { .. } => "Blog",
             WikiScreen::SpaceSettings { .. } => "Space settings",
             WikiScreen::Trash { .. } => "Trash",
+            WikiScreen::PageFiles { .. } | WikiScreen::SpaceFiles { .. } => "Files",
             WikiScreen::Manage { .. } => "Manage content",
             WikiScreen::Content { .. } => "Page",
         }
@@ -157,6 +167,16 @@ pub fn make(
         WikiScreen::Search => return SearchPage::new(shell, window, cx).into(),
         WikiScreen::Labels { space, label } => {
             return Labels::new(space.as_deref(), label.as_deref(), shell, window, cx).into();
+        }
+        WikiScreen::PageFiles { id } => {
+            if let Ok(id) = id.parse() {
+                return FilesPage::new(FilesOf::Page(id), shell, window, cx).into();
+            }
+        }
+        WikiScreen::SpaceFiles { space } => {
+            if let Ok(space) = space.parse() {
+                return FilesPage::new(FilesOf::Space(space), shell, window, cx).into();
+            }
         }
         _ => {}
     }

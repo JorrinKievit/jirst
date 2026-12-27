@@ -169,6 +169,14 @@ impl State {
                     _ => return None,
                 }
             }
+            // For `files.rs`.
+            ["v1", "content", "search"]
+                if ask
+                    .get("cql")
+                    .is_some_and(|it| it.starts_with("type=attachment")) =>
+            {
+                return None;
+            }
             ["v1", "content", "search"] => {
                 let found = self.find(ask);
                 let all = found.iter().map(|(id, it)| self.old_json(*id, it, ask));

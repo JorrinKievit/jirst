@@ -176,7 +176,7 @@ impl Store {
     }
 
     pub(crate) fn version_of_file(&self, id: &str) -> Result<Option<Version>, StoreError> {
-        let sql = "SELECT version, version_at FROM file WHERE id = ?1";
+        let sql = "SELECT iif(size IS NULL, 0, version), version_at FROM file WHERE id = ?1";
         Ok(version_with(&self.db, sql, id)?.flatten())
     }
 
@@ -301,7 +301,9 @@ impl Store {
     pub(crate) fn known_files(
         &self,
     ) -> Result<HashMap<String, (u64, String, Version)>, StoreError> {
-        let sql = "SELECT file.id, page, file.version, file.version_at, name FROM file
+        // One without a size is from before Jirst kept that, so it has to come again.
+        let sql = "SELECT file.id, page, iif(file.size IS NULL, 0, file.version),
+                       file.version_at, name FROM file
                    JOIN content ON content.id = page WHERE status = 'current'";
         let mut query = self.db.prepare_cached(sql)?;
         let mut rows = query.query([])?;

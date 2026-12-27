@@ -26,7 +26,7 @@ use jirst_core::{
     },
 };
 
-use super::media::tidy_files;
+use super::{media::tidy_files, page_files::FilesPage};
 use crate::{
     message::Notification,
     shell::{Reader, Shell},
@@ -250,7 +250,11 @@ impl Shell {
         self.tell_home(&event, cx);
         self.tell_lists(&event, cx);
         self.overview_came(cx);
+        for page in self.screens.all::<FilesPage>() {
+            page.update(cx, |page, cx| page.hear(&event, cx));
+        }
         match event {
+            WikiEvent::Edits => self.tell_stopped_files(cx),
             WikiEvent::Problem(why) => {
                 self.wiki.problem = why.map(Into::into);
                 cx.notify();

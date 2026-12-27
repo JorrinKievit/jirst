@@ -155,6 +155,7 @@ impl Site {
                 number: 1,
                 at: at(0),
             },
+            about: Default::default(),
         };
         store.put_files(&[file]).unwrap();
         for done in ["sync.lists_done", "sync.extras_done", "sync.files_done"] {

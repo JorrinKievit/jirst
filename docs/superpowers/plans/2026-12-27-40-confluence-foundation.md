@@ -724,7 +724,8 @@ Tests: `every_test` has one line per operator and type; `null_is_not_empty`; `fi
 - A page below one that nobody published is refused with `AboveIsNew`, also when the one above is a draft in Confluence. It goes by itself once the one above is published, here or in the browser.
 - "Copy again", and a space that goes from the copy, keep the row of a draft in Confluence that this person writes on, because no list has it. While the copy doesn't know the home page of a space, `create` without a page above gives `NotNow::NoPlace` for such a draft.
 - `TitleTaken` also comes after another title for a page that exists.
-- **Left for others:** sending on a thread of its own with progress (C32): until then sync of Confluence stands still while a file goes out, and stops at once when Jirst does. A file that isn't a picture has to be in a `mediaGroup` (C38), because Confluence makes that of it, and a `mediaSingle` would count as changed by Confluence. Pictures in a comment (C30) can use `store::fill_in` for their text. Folders and smart links are for C35.
+- **Sending goes on a thread of its own with progress** (C32, plan 42 task 7), so sync of Confluence goes on meanwhile.
+- **Left for others:** a file that isn't a picture has to be in a `mediaGroup` (C38), because Confluence makes that of it, and a `mediaSingle` would count as changed by Confluence. Pictures in a comment (C30) can use `store::fill_in` for their text. Folders and smart links are for C35.
 
 | Test | Asserts |
 |---|---|

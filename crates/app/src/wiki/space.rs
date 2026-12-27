@@ -135,6 +135,14 @@ pub fn menu(menu: PopupMenu, about: &About, shell: &WeakEntity<Shell>) -> PopupM
         let labels = WikiScreen::Labels { space, label: None };
         shell.go(Screen::Wiki(labels), window, cx);
     }));
+    let menu = menu.item(item(
+        "Files",
+        IconName::Paperclip,
+        |shell, id, window, cx| {
+            let space = id.to_string();
+            shell.go(Screen::Wiki(WikiScreen::SpaceFiles { space }), window, cx);
+        },
+    ));
     let Some(url) = about.url.clone() else {
         return menu;
     };

@@ -16,13 +16,13 @@ use gpui_kit::{
     component::{WindowExt, button::Button},
 };
 use jirst_core::{
-    adf::Media,
+    adf::{Media, MediaFile},
     api::MAX_FILE,
     files::{self, Files},
     session::Session,
     wiki::{
         Asked, FileOf, Kind, Life, WikiAsk,
-        calls::files::on_page,
+        calls::files::{FileVersion, labels_of, on_page, versions},
         files::{fetch, keep, name_of, names_of_page, tidy},
     },
 };
@@ -34,6 +34,7 @@ use crate::{
     panel::{
         attachments::{To, Transfer, Wish, size_text},
         rich_text::Picture,
+        saving_all::Reading,
         viewer::{Shows, State, Viewer},
     },
     shell::{Reader, Shell},
@@ -45,6 +46,7 @@ const LANES: usize = 4;
 const MOST_BYTES: usize = 100 * 1024 * 1024;
 /// What Confluence puts in a text for a file that someone deleted.
 const DELETED: &str = "UNKNOWN_MEDIA_ID";
+const TOO_LARGE: &str = "This file is too large for Jirst. The browser can get it";
 /// After this long, someone who opens a file hears that it is on its way.
 const SLOW: Duration = Duration::from_secs(1);
 
@@ -53,7 +55,18 @@ const SLOW: Duration = Duration::from_secs(1);
 pub trait AskFiles: Send + Sync {
     fn list(&self, kind: Kind, page: u64) -> Result<Vec<FileOf>, Asked>;
     fn bytes(&self, file: &FileOf, status: Life, is_preview: bool) -> Result<Vec<u8>, Asked>;
+    /// All versions of a file, the newest first.
+    fn versions(&self, _file: &str) -> Result<Vec<FileVersion>, Asked> {
+        Err(Asked::Offline)
+    }
+    /// The labels of the files of a page, or of the space with this key.
+    fn labels(&self, _of: Result<u64, &str>) -> Result<FileLabels, Asked> {
+        Err(Asked::Offline)
+    }
 }
+
+/// By the id of the file.
+pub type FileLabels = Vec<(String, Vec<String>)>;
 
 impl AskFiles for WikiAsk {
     fn list(&self, kind: Kind, page: u64) -> Result<Vec<FileOf>, Asked> {
@@ -62,6 +75,14 @@ impl AskFiles for WikiAsk {
 
     fn bytes(&self, file: &FileOf, status: Life, is_preview: bool) -> Result<Vec<u8>, Asked> {
         fetch(self, file, status, is_preview)
+    }
+
+    fn versions(&self, file: &str) -> Result<Vec<FileVersion>, Asked> {
+        self.ask(|client| versions(client, file))
+    }
+
+    fn labels(&self, of: Result<u64, &str>) -> Result<FileLabels, Asked> {
+        self.ask(|client| labels_of(client, of))
     }
 }
 
@@ -274,6 +295,51 @@ impl PageMedia {
         }
     }
 
+    /// Has these, by names of their own, for a list that isn't a text.
+    pub(super) fn show(&mut self, files: impl IntoIterator<Item = (String, FileOf)>) {
+        let files = files.into_iter();
+        let files = files.map(|(id, file)| (id.clone(), (media_of(id, &file), Found::File(file))));
+        self.known.borrow_mut().files = files.collect();
+    }
+
+    /// A picture of one of those, which comes when it isn't here.
+    pub(super) fn look(&self, id: &str) -> Picture {
+        let mut known = self.known.borrow_mut();
+        let media = known.files.get(id).map(|it| it.0.clone());
+        media.map_or(Picture::File(None), |it| known.look(&it))
+    }
+
+    /// Opens one of those, with the other pictures around it.
+    pub(super) fn open_shown(
+        &mut self,
+        id: &str,
+        around: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (media, around) = {
+            let known = self.known.borrow();
+            let media = |id: &String| known.files.get(id).map(|it| it.0.clone());
+            let around: Vec<Media> = around.iter().filter_map(media).collect();
+            (media(&id.to_string()), around)
+        };
+        if let Some(media) = media {
+            self.open(&media, around, window, cx);
+        }
+    }
+
+    /// Gets all of a file, away from the screen.
+    pub(super) fn reading(&self, file: FileOf) -> Reading {
+        let from = self.from();
+        Box::new(move || {
+            if file.about.size.is_some_and(|size| size > MAX_FILE) {
+                return Err(TOO_LARGE.into());
+            }
+            let bytes = from.bytes(&file, false);
+            bytes.map_err(|error| why_not_file(&error, &file.name, "file").to_string())
+        })
+    }
+
     /// Nothing of a page that someone may not see stays.
     pub(super) fn clear(&mut self, cx: &mut Context<Self>) {
         self.is_gone = true;
@@ -366,7 +432,7 @@ impl PageMedia {
     }
 
     /// Gets what failed for a reason that can have passed. Pictures once something looks at them.
-    fn try_again(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn try_again(&mut self, cx: &mut Context<Self>) {
         let failed = {
             let mut known = self.known.borrow_mut();
             known.pictures.retain(|_, it| !it.can_pass);
@@ -744,7 +810,7 @@ impl PageMedia {
 
     /// Opens or saves a file, after getting it. `says` tells how it went in a message, for a place
     /// that doesn't show it.
-    fn transfer(&mut self, id: &str, wish: Wish, says: bool, cx: &mut Context<Self>) {
+    pub(super) fn transfer(&mut self, id: &str, wish: Wish, says: bool, cx: &mut Context<Self>) {
         let found = self.known.borrow().files.get(id).cloned();
         let (size, file) = match found {
             Some((media, Found::File(file))) => (media.file.and_then(|it| it.size), file),
@@ -775,8 +841,7 @@ impl PageMedia {
         let (id, title) = (id.to_string(), SharedString::from(file.name.clone()));
         let working = cx.background_spawn(async move {
             if size.is_some_and(|size| size > MAX_FILE) {
-                let why = "This file is too large for Jirst. The browser can get it";
-                return Err((why.to_string(), false));
+                return Err((TOO_LARGE.to_string(), false));
             }
             let was_here = !from.has_left(file.page);
             let has_left = || was_here && from.has_left(file.page);
@@ -885,11 +950,15 @@ impl PageMedia {
             _ => Notification::info(said),
         };
         let note = note.id1::<PageMedia>(SharedString::from(key.to_string()));
+        let page = {
+            let known = self.known.borrow();
+            known.files.get(key).and_then(|it| page_of(&it.0))
+        };
         let (this, end, key, page) = (
             cx.weak_entity(),
             end.clone(),
             key.to_string(),
-            self.address(),
+            self.address(page.unwrap_or(self.page)),
         );
         if let Transfer::Saved(_) = &end {
             // Its folder is open already.
@@ -921,9 +990,9 @@ impl PageMedia {
     }
 
     /// The page in the browser.
-    fn address(&self) -> String {
+    fn address(&self, page: u64) -> String {
         let site = &self.session.credentials.site;
-        format!("{site}/wiki/pages/viewpage.action?pageId={}", self.page)
+        format!("{site}/wiki/pages/viewpage.action?pageId={page}")
     }
 }
 
@@ -977,6 +1046,21 @@ fn which<'a>(media: &Media, files: impl Iterator<Item = &'a FileOf> + Clone) -> 
         let mut named = files;
         named.find(|it| it.name == *name)
     })
+}
+
+/// As if a text had it, under this id.
+fn media_of(id: String, file: &FileOf) -> Media {
+    Media {
+        media_id: Some(id),
+        name: Some(file.name.clone()),
+        file: Some(MediaFile {
+            name: Some(file.name.clone()),
+            size: file.about.size,
+            kind: Some(file.kind.clone()),
+            page: Some(file.page),
+        }),
+        ..Media::default()
+    }
 }
 
 /// The page that has the file, when the text says so.
@@ -1115,13 +1199,17 @@ impl Shows for OfPage {
                 ..State::default()
             };
         };
+        let page = {
+            let known = media.known.borrow();
+            known.file(id).map_or(media.page, |it| it.1.page)
+        };
         let (this, key) = (self.0.downgrade(), id.to_string());
         let again = move |wish, cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.transfer(&key, wish, false, cx));
         };
         State {
             is_busy: matches!(transfer, Transfer::Busy),
-            next: transfer.next_step(id, name, again, media.address()),
+            next: transfer.next_step(id, name, again, media.address(page)),
             line: Some(transfer.line("large-state", name, false, cx)),
         }
     }

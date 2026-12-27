@@ -13,8 +13,9 @@ use std::{
 
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, ListOffset, Pixels,
-    Render, Role, SharedString, Subscription, Task, WeakEntity, Window,
+    AnyElement, App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable,
+    IntoElement, ListOffset, Pixels, Render, Role, SharedString, Subscription, Task, WeakEntity,
+    Window,
     assets::IconName,
     base::TestSupportExt,
     component::{ElementExt, h_flex, live_region::LiveRegion, v_flex},
@@ -46,14 +47,21 @@ use super::{
     links::{Link, look_of, with_shell},
     macros::PageMacros,
     media::PageMedia,
-    outline, related, side_panel,
+    outline,
+    page_files::{DROP, NOT_ALLOWED, may_add},
+    related,
+    screens::WikiScreen,
+    side_panel,
 };
 use crate::{
+    editor::RichTextEvent,
+    new_files,
     palette::Command,
     panel::{
         rich_text::{Around, Open, Reader, RichText, Title},
         title_of_item,
     },
+    screens::Screen,
     shell::{LocalCopy, Shell},
     theme::{ActiveRoles, lifted_shadow},
 };
@@ -251,6 +259,8 @@ pub struct PageView {
     pub(super) site: SiteUrl,
     /// The account of this person.
     pub me: String,
+    /// Files that someone drags are over it.
+    files_over: bool,
     /// `None` until the copy has it, and after it is gone.
     pub about: Option<About>,
     pub is_gone: bool,
@@ -402,6 +412,7 @@ impl PageView {
                 editor: None,
                 edits_soon: false,
                 opens_soon: None,
+                files_over: false,
                 draft: None,
                 publish: None,
                 remarks: Vec::new(),
@@ -1004,6 +1015,45 @@ impl PageView {
         cx.notify();
     }
 
+    /// Whether it is something with files, for its list.
+    pub(super) fn can_have_files(&self) -> bool {
+        let content = self.about.as_ref().map(|it| &it.content);
+        content.is_some_and(|it| has_text(it.kind))
+    }
+
+    /// Not while someone writes: then files go in the text.
+    pub(super) fn may_add_files(&self) -> bool {
+        let content = self.about.as_ref().map(|it| &it.content);
+        self.can_have_files() && self.editor.is_none() && content.is_some_and(may_add)
+    }
+
+    pub(super) fn show_files(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.id.to_string();
+        let go = |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+            shell.go(Screen::Wiki(WikiScreen::PageFiles { id }), window, cx);
+        };
+        with_shell(&self.shell, go, window, cx);
+    }
+
+    pub(super) fn choose_files(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.id;
+        let act = move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+            shell.choose_wiki_files(id, window, cx);
+        };
+        with_shell(&self.shell, act, window, cx);
+    }
+
+    fn add_files(&self, files: RichTextEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.id;
+        let may_add = self.may_add_files();
+        let act =
+            move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| match may_add {
+                true => shell.add_wiki_files(id, files, window, cx),
+                false => shell.inform(NOT_ALLOWED.into(), cx),
+            };
+        with_shell(&self.shell, act, window, cx);
+    }
+
     fn follow_heading(&mut self, cx: &mut Context<Self>) {
         let now = self.reader.read(cx).heading_in_view();
         if now != self.heading {
@@ -1293,6 +1343,14 @@ impl Render for PageView {
             Some(editor) => editor.clone().into_any_element(),
             None => text.into_any_element(),
         };
+        let is_over = self.files_over && cx.has_active_drag();
+        let drop_hint = is_over.then(|| {
+            let text = match self.may_add_files() {
+                true => DROP,
+                false => NOT_ALLOWED,
+            };
+            new_files::drop_hint("drop-on-page", text, cx)
+        });
         let (width, this) = (self.width.clone(), cx.weak_entity());
         let title = self.shown_title();
         let label = match (self.place, title) {
@@ -1324,6 +1382,25 @@ impl Render for PageView {
                     });
                 }
             })
+            // While someone writes, files go in the text.
+            .when(self.can_have_files() && self.editor.is_none(), |it| {
+                it.on_drag_move(cx.listener(
+                    |this, drag: &DragMoveEvent<ExternalPaths>, window, cx| {
+                        let is_over = new_files::follow(drag, window, cx);
+                        if this.files_over != is_over {
+                            this.files_over = is_over;
+                            cx.notify();
+                        }
+                    },
+                ))
+                .on_drop(cx.listener(
+                    |this, files: &ExternalPaths, window, cx| {
+                        this.files_over = false;
+                        let files = RichTextEvent::Files(files.paths().to_vec());
+                        this.add_files(files, window, cx);
+                    },
+                ))
+            })
             .child(top)
             .child(
                 h_flex()
@@ -1338,7 +1415,8 @@ impl Render for PageView {
                             .min_w_0()
                             .h_full()
                             .child(text)
-                            .children(self.news(cx).filter(|_| self.editor.is_none())),
+                            .children(self.news(cx).filter(|_| self.editor.is_none()))
+                            .children(drop_hint),
                     )
                     .children(side)
                     .children(over),

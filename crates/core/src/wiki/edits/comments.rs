@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use ureq::http::Method;
 
 use super::{
-    Arrived, FILE, Next, NotNow, Place, Step, Why, WikiEdit, WikiState, files, is_made_of, refuse,
-    send_pictures, step,
+    Arrived, FILE, Next, NotNow, PAGE_FILE, Place, Step, Why, WikiEdit, WikiState, files,
+    is_made_of, page_files, refuse, send_pictures, step,
 };
 use crate::{
     adf::same::same,
@@ -84,6 +84,9 @@ pub(in crate::wiki) enum Turn {
 /// its own pictures, or before the comment that it is about. It never waits for one that someone
 /// has to look at, unless there is no comment without that.
 pub(in crate::wiki) fn turn(db: &Connection, edit: &WikiEdit) -> Result<Turn, StoreError> {
+    if page_files::is_about_file(edit) {
+        return page_files::turn(db, edit);
+    }
     // Nobody reads more after these.
     if ![RESOLVE, DELETE_COMMENT].contains(&&*edit.step) {
         let page = read_content(db, edit.content)?;
@@ -1223,7 +1226,7 @@ pub(super) fn take_back(
     change: &Transaction,
     edit: &WikiEdit,
 ) -> Result<Result<(), NotNow>, StoreError> {
-    if edit.step == COMMENT_FILE {
+    if [COMMENT_FILE, PAGE_FILE].contains(&&*edit.step) {
         files::take_back(change, edit)?;
     }
     if edit.step == EDIT_COMMENT {

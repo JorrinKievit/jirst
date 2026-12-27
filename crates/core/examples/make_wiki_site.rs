@@ -412,6 +412,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             number: 1,
             at: now(),
         },
+        about: Default::default(),
     });
     let files: Vec<FileOf> = files.collect();
     store.put_files(&files)?;

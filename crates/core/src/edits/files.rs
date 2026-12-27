@@ -991,6 +991,14 @@ impl Outgoing {
         out.is_same().then_some(out)
     }
 
+    /// `tell` hears how much of it went, in percent.
+    pub fn telling(self, tell: impl Fn(u8) + Send + 'static) -> Outgoing {
+        Outgoing {
+            tell: Box::new(tell),
+            ..self
+        }
+    }
+
     fn is_same(&self) -> bool {
         let same = |(path, size, modified): &(PathBuf, u64, DateTime<Utc>)| {
             look_at(path).is_ok_and(|now| now == (*size, *modified))

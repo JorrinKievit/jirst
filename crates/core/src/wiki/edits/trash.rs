@@ -679,7 +679,11 @@ impl Store {
         let change = self.change()?;
         put_layers(&change, id, &[])?;
         for edit in rows::all_of(&change, id)? {
-            rows::remove(&change, edit.id)?;
+            // A file of another page that moves here stays there, and its change says why.
+            let is_of_other = edit.content != id && edit.data["page"] == id;
+            if !is_of_other {
+                rows::remove(&change, edit.id)?;
+            }
         }
         Ok(change.commit()?)
     }

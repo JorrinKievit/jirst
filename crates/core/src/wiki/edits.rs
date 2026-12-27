@@ -15,6 +15,7 @@ mod long_task;
 mod lost;
 mod move_content;
 mod owner;
+mod page_files;
 mod rename;
 mod restrictions;
 mod send;
@@ -45,15 +46,16 @@ pub use self::{
     audience::{Agreed, Audience, Only, Sight, TreeChange, Weighing},
     copy::CopyWith,
     create::{MakeAs, Spot},
-    files::{FileBytes, FileError},
+    files::{FileBytes, FileError, LARGEST},
     labels::label,
     long_task::{Doing, LongTask},
     move_content::Target,
+    page_files::{FileChange, FileRow, StoppedAbout, StoppedFile},
     spaces::{NewSpace, SpaceChange},
 };
 pub(super) use self::{
     around::{lay, lay_space, lay_these},
-    files::send_pictures,
+    files::{Upload, send_pictures},
     lost::is_made_of,
     send::Place,
 };
@@ -110,6 +112,10 @@ const STEPS: &[(&str, &dyn Step)] = &[
     (RESOLVE, &comments::Resolve),
     (DELETE_COMMENT, &comments::DeleteComment),
     (COMMENT_FILE, &files::File),
+    (PAGE_FILE, &files::File),
+    (CHANGE_FILE, &page_files::ChangeFile),
+    (DELETE_FILE, &page_files::DeleteFile),
+    (FILE_LABEL, &page_files::FileLabel),
     #[cfg(test)]
     ("untold", &tests::Untold),
 ];
@@ -119,6 +125,14 @@ pub(super) const RENAME: &str = "rename";
 /// Of a page that Confluence doesn't have. It goes before everything else about that page.
 pub(super) const CREATE: &str = "create";
 const FILE: &str = "file";
+/// A file that is in no text, or a new version of one. Like the three below it goes beside the
+/// other edits of its page, so nothing waits for a large one.
+pub(super) const PAGE_FILE: &str = "page file";
+/// Its name, comment or page. `about` has the id of the file.
+pub(super) const CHANGE_FILE: &str = "change file";
+pub(super) const DELETE_FILE: &str = "delete file";
+/// `about` has the id of the file and the label.
+pub(super) const FILE_LABEL: &str = "file label";
 const LABEL: &str = "label";
 const STAR: &str = "star";
 const STAR_SPACE: &str = "star space";
@@ -230,6 +244,8 @@ pub(crate) enum Next {
     Later(Duration),
     /// The person took it back in the meantime.
     Dropped,
+    /// Another thread sends it, and wakes this one after that.
+    OnItsWay,
 }
 
 pub(crate) fn refuse(why: Why) -> Next {
@@ -343,6 +359,13 @@ pub enum Why {
     NotHere,
     /// A new file on the disk of this computer.
     FileChanged,
+    /// A file on the page that is gone or in the trash. "Try again" adds a new version as a file of
+    /// its own.
+    FileGone,
+    /// The page has another file with this name.
+    FileTaken,
+    /// More than Confluence takes.
+    TooLarge,
     /// Below something that is below it.
     IntoItself,
     /// The API can't do this with a thing of this kind.
@@ -404,6 +427,12 @@ impl fmt::Display for Why {
             Why::AboveIsNew => "Publish the page above this one first",
             Why::NotHere => "Confluence doesn't allow you to make a page here",
             Why::FileChanged => crate::edits::FILE_CHANGED,
+            Why::FileGone => "This file is gone or in the trash, or you can't see it any more",
+            Why::FileTaken => "The page has another file with this name",
+            Why::TooLarge => {
+                "This file is larger than Confluence takes. That is 100 MB, unless an administrator \
+                 of your site changed it"
+            }
             Why::IntoItself => "This would go below itself, because someone moved it",
             Why::InBrowser => "This can only be done in Confluence itself",
             Why::NotInTrash => "This isn't in the trash any more",
@@ -547,6 +576,14 @@ pub enum NotNow {
     NotYours,
     #[error("This comment has replies, so only an administrator of the space can delete it")]
     HasReplies,
+    #[error("Confluence doesn't have this file, or not yet")]
+    NoFile,
+    #[error("Give this file a name first")]
+    NoFileName,
+    #[error("This name is too long. A file can have 255 letters")]
+    LongFileName,
+    #[error("The page has another file with this name")]
+    FileTaken,
     #[error("Jirst doesn't know yet what you may do in this space. Try again in a moment")]
     NotKnown,
 }
@@ -672,6 +709,12 @@ impl Store {
                 rows::set_state(&change, id, &WikiState::Waiting)?;
             }
             if edit.step == CHANGE_ENTRIES && take_theirs(&mut edit.data) {
+                rows::set_data(&change, id, &edit.data)?;
+            }
+            if edit.state == WikiState::Refused(Why::FileGone)
+                && let Some(data) = edit.data.as_object_mut()
+                && data.remove("version_of").is_some()
+            {
                 rows::set_data(&change, id, &edit.data)?;
             }
             if edit.state == WikiState::Refused(Why::NotRestricted) {

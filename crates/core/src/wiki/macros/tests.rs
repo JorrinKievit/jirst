@@ -215,6 +215,7 @@ fn recorded() -> (Copy, Recorded) {
         kind: "text/plain".into(),
         media: "m".into(),
         version: version("2026-12-27T03:54:00Z"),
+        about: Default::default(),
     };
     store.put_files(&[file]).unwrap();
     (copy, recorded)

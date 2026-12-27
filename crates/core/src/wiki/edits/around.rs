@@ -7,10 +7,10 @@ use serde_json::{Value, json};
 use ureq::http::Method;
 
 use super::{
-    ADD_ENTRIES, CATEGORY, CHANGE_ENTRIES, COMMENT, COMMENT_FILE, COVER, DELETE_SPACE,
-    EDIT_COMMENT, EMOJI, FILE, LABEL, LIKE, NotNow, PUBLISH, RENAME, RESTRICT, ROLE, SPACE, STAR,
-    STAR_SPACE, STATUS, WIDTH, Why, WikiEdit, WikiState, refuse, restrictions::shows_more, rows,
-    space_people::opens_up, step,
+    ADD_ENTRIES, CATEGORY, CHANGE_ENTRIES, CHANGE_FILE, COMMENT, COMMENT_FILE, COVER, DELETE_SPACE,
+    EDIT_COMMENT, EMOJI, FILE, LABEL, LIKE, NotNow, PAGE_FILE, PUBLISH, RENAME, RESTRICT, ROLE,
+    SPACE, STAR, STAR_SPACE, STATUS, WIDTH, Why, WikiEdit, WikiState, refuse,
+    restrictions::shows_more, rows, space_people::opens_up, step,
 };
 use crate::{
     store::StoreError,
@@ -302,6 +302,8 @@ pub(super) fn hold_words(
         COMMENT,
         EDIT_COMMENT,
         COMMENT_FILE,
+        PAGE_FILE,
+        CHANGE_FILE,
         ADD_ENTRIES,
         CHANGE_ENTRIES,
     ];

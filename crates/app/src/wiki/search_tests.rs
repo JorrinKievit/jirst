@@ -86,6 +86,7 @@ fn start(cx: &mut TestAppContext) -> TestApp<'_> {
                 number: 1,
                 at: chrono::Utc::now(),
             },
+            about: Default::default(),
         };
         store.put_files(&[file]).unwrap();
         store.set_setting("sync.lists_done", "yes").unwrap();

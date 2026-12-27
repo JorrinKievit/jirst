@@ -20,6 +20,7 @@ pub(crate) mod pictures;
 mod pins;
 mod related;
 pub mod rich_text;
+pub(crate) mod saving_all;
 mod tables;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -99,7 +100,7 @@ use crate::{
     ui::{Lozenge, StatusCategory, name, scroll_to},
     wiki::links::{How, Link, with_shell},
 };
-use attachments::{Attachment, Looks, SavingAll, Transfer};
+use attachments::{Attachment, Looks, Transfer};
 use children::Adding;
 use comments::{Comment, Goal, Order};
 use fields::Field;
@@ -108,6 +109,7 @@ use links::Linked;
 use pictures::{Pictures, Unnamed};
 use pins::{Dragged, Pins};
 use rich_text::{Around, RichText, Source, Title};
+use saving_all::SavingAll;
 use tables::{Over, Tables};
 use worklog::Entry;
 
@@ -415,7 +417,7 @@ pub struct Panel {
     /// Per attachment.
     transfers: HashMap<String, Transfer>,
     looks: Looks,
-    saving: Option<SavingAll>,
+    saving: Option<(u64, Entity<SavingAll>)>,
     /// While someone drags files over the window, whether they are over the panel.
     files_over: Option<bool>,
     width: Pixels,

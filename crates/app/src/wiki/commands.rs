@@ -5,7 +5,7 @@ use gpui_kit::App;
 use crate::{
     palette::Command,
     shell::Shell,
-    wiki::{details, edit, page, search, side, space, space_shortcuts, tree_view},
+    wiki::{details, edit, page, page_files, search, side, space, space_shortcuts, tree_view},
 };
 
 /// Asked when the palette opens and when something changed, and only with a Confluence. A feature
@@ -14,6 +14,7 @@ pub const COMMANDS: &[fn(&Shell, &App) -> Vec<Command>] = &[
     side::commands,
     edit::commands,
     page::commands,
+    page_files::commands,
     details::commands,
     tree_view::commands,
     search::commands,

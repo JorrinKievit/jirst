@@ -12,6 +12,7 @@ mod details;
 pub mod edit;
 mod edit_bar;
 mod entries;
+mod file_forms;
 pub mod finder;
 mod header;
 pub mod home;
@@ -23,6 +24,7 @@ mod macros;
 mod media;
 mod outline;
 pub mod page;
+pub mod page_files;
 mod related;
 pub mod results;
 mod rows;
@@ -43,6 +45,8 @@ mod edit_tests;
 mod home_tests;
 #[cfg(test)]
 mod media_tests;
+#[cfg(test)]
+mod page_files_tests;
 #[cfg(test)]
 mod page_tests;
 #[cfg(test)]

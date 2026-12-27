@@ -294,7 +294,7 @@ Tests: `overlapping`, `select_while_sync_comes`, `narrow`, `hundred_threads`, `u
 
 ### Task 7: Files of a page (C32)
 
-**Files:** Create `crates/app/src/wiki/page_files.rs`. Modify `crates/core/src/wiki/edits/files.rs`.
+**Files:** `crates/app/src/wiki/{page_files,file_forms}.rs` (the list; names, properties, moving and deleting), `crates/app/src/panel/saving_all.rs` ("Save all", also for a work item), `crates/core/src/wiki/edits/{files,page_files}.rs` (sending; the edits and the rows of the list), `crates/core/src/wiki/calls/files.rs`.
 
 **Behaviour**
 - A list as a page and, **with C25**, in the details: name, size, who, when, labels, comment, version. Sort, filter, a picture of each.
@@ -305,7 +305,37 @@ Tests: `overlapping`, `select_while_sync_comes`, `narrow`, `hundred_threads`, `u
 - All files of a space, with a filter on kind and label.
 - Sending goes on in the background with its progress, and after a restart starts again with the file from its place on the computer. When that is gone, it says so.
 
-**Help** (`upload-a-file`, `upload-and-manage-files`, `manage-uploaded-files`). Left out: deleting one version of a file (administrators only).
+**Help** (`upload-a-file`, `upload-and-manage-files`, `manage-uploaded-files`, `configure-attachment-size`)
+
+| Says | Here |
+|---|---|
+| Drag files on a page, choose them with a button, paste them | Built, on the page, in its details and in the list |
+| Name, size, who, when, labels, comment and version, sorted | Built |
+| All files of a space, by kind and label | Built |
+| A file with the same name becomes a new version. Older ones stay | Built, and Jirst asks first. Older versions open and save |
+| Rename, comment, labels, move to another page | Built |
+| Delete to the trash | Built. Putting a file back is for Confluence: the API refuses it |
+| Download all | Built, as a folder with files and not as a zip |
+| The limit is 100 MB, and an administrator can lower it | Built: Confluence names no limit, so Jirst says what it knows |
+| Delete one version | Left out, for administrators only |
+| Change the kind of a file (MIME type) | Left out: the kind comes with the file, and a wrong one breaks its preview |
+| Folders | Left out: C35 has them |
+| A comment while adding a file | Left out: write it in "Properties" once Confluence has the file |
+
+**Decided**
+- A file goes on a thread of its own, one at a time, and every other edit goes on meanwhile. The thread tells the sync thread when it is done. After a restart, the files of the page are stored first, and a file that has arrived already isn't sent again.
+- Confluence takes two files with one name without an error, also when renaming and moving. So Jirst checks the name itself, also against what still waits.
+- A name that an upload can't carry goes with a safe name first, and gets its own name with a second edit.
+- **Renaming a file breaks its picture in the text** (measured), so "Properties" warns when the text uses it. Moving doesn't break it.
+- "Too large" is a 413, or an error on a file above 100 MB while the connection works: Confluence gives a bare 500 after the whole upload.
+- The labels come from a search, which can be half a minute behind. So for three minutes after a change from here, search doesn't count for that file. A file whose labels never came says so in "Properties".
+- What was refused doesn't go out with a later change of the same file. It stays until someone answers, or chooses that same field again.
+- A file that someone else deleted keeps its row while something about it hasn't gone out, with "Add as a new file" for a new version and "Discard".
+- A change that stops is said once in a message, wherever this person is, also after a restart. A file that is added on the page itself gets a message too.
+- A file waits for an earlier change of its page that can decide who sees it. When that one stopped, the row says what it waits for.
+- Whether a file is used, is looked up in the text of its own page only.
+- The comment belongs to a version, as in Confluence. A new version starts without one, and the older versions show theirs.
+- Tried on the test site: properties, moving, deleting and older versions in the Windows app. Adding files (a new version, a name with signs that can't go in a request, and 8 MB with progress) went through the same sync code from a test, because the driver can't drop files or answer the file dialog.
 
 Tests: `same_name`, `restart_while_sending` (not twice), `hundred_files`, `file_changed_on_disk`, `deleted_but_used`, `name_with_strange_letters`, `too_large`.
 

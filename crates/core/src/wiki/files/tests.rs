@@ -104,6 +104,7 @@ fn file(page: u64, id: &str) -> FileOf {
             number: 1,
             at: Utc::now(),
         },
+        about: Default::default(),
     }
 }
 

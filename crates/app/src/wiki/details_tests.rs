@@ -137,6 +137,7 @@ fn fill(app: &mut TestApp) {
                 kind: "application/x".into(),
                 media: "m1".into(),
                 version: version(1),
+                about: Default::default(),
             }])
             .unwrap();
     });

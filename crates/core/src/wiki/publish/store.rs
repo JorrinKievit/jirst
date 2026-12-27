@@ -18,7 +18,7 @@ use crate::{
         merge::{Merge, take_along},
         store::{
             edits::{
-                self as rows, clear_remarks, edits_of, never_arrived, progress, put_remark,
+                self as rows, beside, clear_remarks, edits_of, never_arrived, progress, put_remark,
                 set_progress, set_state, trying, wake_below,
             },
             layers, put_layers, put_text, read_content, read_text, real_id,
@@ -472,21 +472,25 @@ impl Store {
         browser: Option<Text>,
     ) -> Result<(), StoreError> {
         let change = self.change()?;
-        let Some(edit) = edits_of(&change, content)?.into_iter().next() else {
+        let mut all = edits_of(&change, content)?;
+        all.extend(beside(&change, content)?);
+        let Some(edit) = all.into_iter().next() else {
             return Ok(());
         };
-        let browser = browser.map(|text| super::Browser {
-            text,
-            by: None,
-            old: Vec::new(),
-            is_title_old: false,
-            answered: None,
-        });
-        let progress = Progress {
-            browser,
-            ..Progress::default()
-        };
-        set_progress(&change, edit.id, &progress)?;
+        if let Some(text) = browser {
+            let browser = Some(super::Browser {
+                text,
+                by: None,
+                old: Vec::new(),
+                is_title_old: false,
+                answered: None,
+            });
+            let progress = Progress {
+                browser,
+                ..Progress::default()
+            };
+            set_progress(&change, edit.id, &progress)?;
+        }
         set_state(&change, edit.id, state)?;
         Ok(change.commit()?)
     }

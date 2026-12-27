@@ -189,7 +189,7 @@ impl Store {
 
     /// All content that isn't a draft, archived or in the trash, in no order. Without who may do
     /// what with it, because reading that for everything takes too long.
-    pub(crate) fn current(&self) -> Result<Vec<Content>, StoreError> {
+    pub fn current(&self) -> Result<Vec<Content>, StoreError> {
         #[derive(Deserialize)]
         struct Part {
             made_by: Option<String>,
