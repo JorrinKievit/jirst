@@ -51,7 +51,7 @@ fn differs(a: &Value, b: &Value, place: &mut String) -> bool {
 }
 
 /// A node as it would be after saving, without what is only there after saving.
-fn normal(node: &Value) -> Value {
+pub(crate) fn normal(node: &Value) -> Value {
     let Some(fields) = node.as_object() else {
         return node.clone();
     };
@@ -247,7 +247,7 @@ fn size_in_pixels(single: &mut Map<String, Value>) {
 }
 
 /// Puts texts with the same marks that follow each other together.
-pub(super) fn join(nodes: impl IntoIterator<Item = Value>) -> Vec<Value> {
+pub(crate) fn join(nodes: impl IntoIterator<Item = Value>) -> Vec<Value> {
     let mut joined: Vec<Value> = Vec::new();
     for node in nodes {
         match joined.last_mut() {
@@ -261,7 +261,7 @@ pub(super) fn join(nodes: impl IntoIterator<Item = Value>) -> Vec<Value> {
     joined
 }
 
-pub(super) fn is_text(node: &Value) -> bool {
+pub(crate) fn is_text(node: &Value) -> bool {
     kind(node) == "text" && node["text"].is_string()
 }
 

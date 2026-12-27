@@ -1,11 +1,14 @@
 //! Everything of Confluence that has no screen. Its local copy is a file of its own, see ADR 0005.
 
 pub mod calls;
+pub mod compare;
 pub mod cql;
 pub mod databases;
 pub mod import;
+pub mod layers;
 pub mod links;
 pub mod macros;
+pub mod merge;
 pub mod model;
 pub mod store;
 pub mod sync;

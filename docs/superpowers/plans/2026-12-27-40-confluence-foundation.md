@@ -202,7 +202,7 @@ The list in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md)
 
 **Files:** Create `crates/core/src/wiki/{merge,compare,layers}.rs`.
 
-**Public:** `merge(base, mine, theirs) -> Merge { doc, both: Vec<Both { place, base, mine, theirs }> }`; `Merge::choose(n, Choice::{Mine, Theirs, Each})`; `compare(from, to) -> Vec<Change::{Same(Block), Added, Removed, Changed { words }}>`; `follow(layers, site)`, `store(editor)`, `take_out(layer)`, `answer(layer, choices)`, `arrived(sent, made)` on `Layer` of C03.
+**Public:** `merge(base, mine, theirs) -> Merge { title, doc, both: Vec<Both { place, base, mine, theirs, choice }> }` on `Text`, with `Merge::{choose(n, Choice::{Mine, Theirs, Each}), is_answered, lost, text}`; `compare(from, to) -> Vec<Change::{Same, Added, Removed, Changed { from, to, settings, words, inside }}>`; on the layers of a page, with the text of the copy as `site`: `follow(layers, site) -> Followed { conflict, is_editor_changed, lost }`, `question(layers, site) -> Option<(layer, Merge)>`, `answer(layers, site, answered)`, `store(layers, site, editor)`, `close(layers, site)`, `take_out(layers, n)`, `arrived(layers, made, Answer::{Came, Lost, Live})`, `kept(fetched, sent, made, answer)`; `Store::change_layers(id, act)`, and `layers::change_layers` on a transaction, which give both and store what `act` left.
 
 **Behaviour**
 - It works on the JSON of the texts, because `adf::Block` leaves out attributes that it doesn't know.
@@ -212,6 +212,14 @@ The list in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md)
 - Comment marks: a mark that they removed goes, also from a block that I changed. A mark that is only in theirs comes onto my words when those words are the same. If not, the comment goes on the list "lost its place".
 - The result always follows the schema that Confluence takes.
 - A title is merged by the same three: changed by one, that one. Changed by both, a conflict.
+- Attributes and words are merged apart: one person ticks a task and the other changes its words, and both are there. The same attribute, or the words of one line, changed by both is a conflict.
+- A question can't stand between the cells of a row, the columns of a layout, or a picture and its caption. Then the whole row, layout or picture is the question. So is a block that would be empty.
+- **The cells of a row belong together by their place.** When one person adds, removes or moves a column and the other changes the table too, the whole table is the question: a row with equal cells can't tell which column went, and a value would end up below another header. A column with another header and other cells counts as another column, also when someone only corrected both. With only another header it's the same one. The header is the first row with a cell for each column, so not a title above it.
+- A comment in a table that is taken whole goes with its own cell. When there is one more or less of the same cell, it lost its place, because nobody knows which one it was about.
+- Long texts are compared letter by letter for half a second per merge at most. What is left then counts as different: that can cost a comment its place, and never words.
+- A block that someone moved is found by its `localId`, or when it is the same and there only once. Without an id, one that was moved and changed counts as removed and new. So the old place is a question when the other person changed it, and both stay.
+- Between two blocks that are clear, what is left is compared by its words, up to 40,000 pairs. Above that there can be a question too many.
+- **Which comments there are follows theirs,** because only Confluence makes and removes them. One that has no place in its own block goes on its words in a new block, when these are there exactly once: someone split the paragraph. `Merge::lost` depends on the answers.
 - `compare` works on the same pairs and gives the words that differ, also attributes ("picture is smaller", "macro has another setting").
 
 **The layers of a page.** A text only says what I changed when the text it was written on is next to it. So everything of mine is a layer, `Layer { on, text, kind }`, and they lie on each other:
@@ -222,12 +230,19 @@ The list in [confluence.md](../../../.agents/skills/atlassian-api/confluence.md)
 4. The open editor. The words it hasn't stored yet are a layer too.
 
 `on` is the text below at the moment of writing. A title is part of a text. When something below changes, **one function moves everything, `follow`:** from the bottom up, for each layer whose `on` isn't what is below it now, `merge(on, text, below)` becomes the text, and `below` its `on`.
+- What is above a "done" is tried again each time, because typing can solve its conflict too. So a conflict that `follow` reports always has a `question`.
 - A conflict stops it there. That layer and the ones above stay as they are, and **having another `on` than what is below is the conflict.** Nothing else is stored about it, and its three texts are always at hand.
 - An answer for every place gives that layer its new text, and `follow` goes on from there. Only the words of that layer are in the question. So an answer about a waiting publish never brings along what was typed after it.
 - A draft that is `same` as what is below it goes.
 - Everything in one transaction, with the editor's layer included when there is one. Closing the editor stores it and takes its layer away, unless it is in conflict.
 
+**What the caller does.** `change_layers` around everything, so that the text and the layers change together. With an open editor, `store` with its letters comes first, also before `arrived`. Afterwards the editor takes the text and the `on` of the top layer. `answer` takes the `Merge` that was shown, and does nothing when the question is another one by now. **Open for C15:** sync (C14) stores new versions and doesn't call `follow` yet, because nothing makes layers before C15. It has to, in the same transaction, but not while a publish of that page is being sent.
+
+**Open for C15: half an answer in a live doc.** When Confluence takes my new block and keeps one that I removed, the request counts as not arrived. If I then type on in that new block, it is there twice, once as it arrived and once with what I typed. No words are lost, and nothing asks.
+
 **`store`** writes the editor's text into the draft only when the editor's `on` is the text of the draft, or of what is below when there is no draft. Otherwise the draft stays as it is, because its `on` may have words of others that the editor never showed. **The editor's layer is always stored too, with its own `on`,** also in a conflict, so a crash costs at most a second of typing. After a restart the editor opens on that layer.
+
+**`close`** stores the layer that is there first, because after a crash, or when Confluence dropped something, only that layer has all of it.
 
 **`take_out`** is the one way to remove a waiting publish that isn't under way, so also one that was refused: for "Cancel", and when a second "Publish" replaces the last waiting one. The layer above gets its `on`, and without a layer above it is the draft again. It only works when the `on` of the layer above is the text of the layer that goes. Otherwise there is a conflict in between, and giving it another `on` would hide that. Then "Cancel" asks to solve it first, and the second publish stays a layer of its own.
 
@@ -259,9 +274,9 @@ These rules were tried in a small model with 80,000 random orders for pages and 
 | `table_row` | I add a row, you change another cell: both |
 | `reordered` | a moved block isn't there twice |
 | `nothing_disappears` | random edits on both sides, fixed seeds: every inserted word is in `doc` or in `both` |
-| `large` | 2,000 blocks in 200 ms |
+| `large` | 2,000 blocks in 200 ms, in a release build. Measured: 0.35 s in a debug build on a busy computer. The release build isn't measured yet, that is for C59 |
 | `layers_never_lose` | the same random orders with fixed seeds, for pages and live docs, with two kinds of formatting. At each `PUT`: no text of someone else goes that I never replaced myself, nothing that someone removed comes back, and nothing typed after a waiting restriction is in it. At the end every word is on the site, in the draft, or was removed by someone |
-| `the_check_can_fail` | the same test finds each of these mistakes: `made` is the newest version, `made` may have less than what went out, dropped content isn't kept, undo survives `follow`, all layers follow the site instead of the layer below, `store` always writes, `take_out` always works. These are rare by chance, so each has a fixed order: `made` with less in it, a `kept` that only leaves out, a `kept` that looks at what I didn't change, and the rule for pages in a live doc |
+| `the_check_can_fail` | the same test, or for `store` always writing `the_editor_is_in_conflict`, finds each of these mistakes: `made` is the newest version, `made` may have less than what went out, dropped content isn't kept, undo survives `follow`, all layers follow the site instead of the layer below, `store` always writes, `take_out` always works. The seeds are fixed. What `kept` does with a value that I didn't change, and with a third value, is in `kept_after_a_lost_answer` |
 | `cancel_below_a_conflict` | a draft in conflict above a waiting publish: "Cancel" asks to solve it first, and Kim's words are on the site at the end. The same with a second publish |
 | `letters_conflict_with_what_came_in` | the editor is in conflict and I type for a minute, the process is killed, I start again, solve and publish: my letters are there, and Kim's new paragraph too |
 | `conflict_below` | a conflict in a waiting publish asks only about that publish, and then the ones above follow |
@@ -540,7 +555,7 @@ Tests: `every_test` has one line per operator and type; `null_is_not_empty`; `fi
 4. **Lost answer.** Look in the list of versions for the one after the fetched one, by `createdAt`, also when there are newer ones. By this account, and with the same blocks and words as what went out, after the known list of `adf::same`: that is `made`. Marks and attributes may differ, because Confluence drops those. `arrived` finds out which of them are there, so a change of only formatting isn't lost when this version turns out to be something else. **A version by this account with less in it isn't mine:** it can come from the browser or another computer, while the request never arrived. No newer version: send again after two minutes. Something else: back to 1.
 5. **Tidy up,** after an answer and after 4: `arrived(sent, made)`. Then read the text of the version it was based on once more. A comment mark that wasn't in the fetched text came in between, and is put back in the newest version with another `PUT`, which goes under the layers like any version. After **both** answers of step 2, read `get-draft` again. When it still has exactly the text that was shown or taken along, the published text goes over it, because otherwise "Update" in the browser undoes mine. Measured in C09: after publishing the text of the draft, the draft had the added words twice, so it is no longer exactly that text. That counts as the same draft too. When it has more, the page says that someone still has changes on an old version.
 
-**A live doc** can come back with words of others in the same paragraph, so this rule replaces "the same words" of step 4 as well. When every word, mark and attribute that I added or changed is in the answer, and what I removed isn't, it has arrived: `kept` is `sent`, and `made` goes under the layers. Otherwise it hasn't: the layer stays with its own `on`, `made` becomes the bottom, and `follow` sends the rest again or asks. If the same thing is missing twice, it stops and says so, also when Confluence itself changed it. Never does the text that was sent go on top of an answer that has more in it.
+**A live doc** can come back with words of others in the same paragraph, so this rule replaces "the same words" of step 4 as well. There a request also arrives on top of later versions, so after a lost answer every version by this account since the fetched one can be it, not only the next. When every word, mark and attribute that I added or changed is in the answer, and what I removed isn't, it has arrived: `kept` is `sent`, and `made` goes under the layers. Otherwise it hasn't: the layer stays with its own `on`, `made` becomes the bottom, and `follow` sends the rest again or asks. If the same thing is missing twice, it stops and says so, also when Confluence itself changed it. Never does the text that was sent go on top of an answer that has more in it.
 
 **A step that isn't a text** (a tick, status, owner, label) works on what the site has when its turn comes. The version that comes out goes under the layers.
 

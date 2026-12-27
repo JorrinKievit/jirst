@@ -2,7 +2,7 @@
 
 mod macros;
 pub(crate) mod markdown;
-mod same;
+pub(crate) mod same;
 pub(crate) mod synced;
 
 use std::{collections::HashMap, ops::Range};

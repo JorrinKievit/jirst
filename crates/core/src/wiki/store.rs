@@ -23,10 +23,15 @@ use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use serde::{Serialize, de::DeserializeOwned};
 
-pub(crate) use self::{content::read_doc, macros::MacroResult, progress::Known};
 pub use self::{
     content::{Lock, Node, Tree},
     drafts::{Unpublished, Unsent},
+};
+pub(crate) use self::{
+    content::{read_doc, read_text},
+    drafts::{layers, put_layers},
+    macros::MacroResult,
+    progress::Known,
 };
 use crate::store::{DbKey, StoreError, begin, wait_for_others};
 
