@@ -114,6 +114,13 @@ impl RichText {
         cx.notify();
     }
 
+    /// For keys that scroll while the caret isn't in the text.
+    pub fn scroll_by(&mut self, screens: f32, more: Pixels, cx: &mut Context<Self>) {
+        let height = self.list.viewport_bounds().size.height;
+        self.list.scroll_by(height * screens + more);
+        cx.notify();
+    }
+
     /// The first block in view, and where its top is in the window.
     pub fn place(&self) -> Option<(usize, Pixels)> {
         let first = self.row(0);

@@ -237,7 +237,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F206 | Confluence next to Jira in the same window | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/improved-confluence-navigation/) |
 | F207 | Local copy of Confluence, changes and removals | 6 | API | done |  |
 | F208 | CQL engine | 6 | Local | done |  |
-| F209 | Pending edits, writing offline and conflicts of pages | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/edit-content-offline/) |
+| F209 | Pending edits, writing offline and conflicts of pages | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/edit-content-offline/) |
 | F210 | Open an address of Confluence in Jirst | 6 | Local | done | [page](https://support.atlassian.com/confluence-cloud/docs/insert-links-and-anchors/) |
 
 ## Confluence: finding your way
@@ -304,7 +304,7 @@ Features are built in blocks, listed in [blocks.md](blocks.md) and, for Confluen
 | F253 | Emoji, header image and width of a page | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/make-your-page-and-its-title-more-memorable/) |
 | F254 | Page status | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/add-a-status-to-your-page-or-blog/) |
 | F255 | Action items and your tasks | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/add-action-items-and-mentions/) |
-| F256 | Live docs | 7 | API | todo | [page](https://support.atlassian.com/confluence-cloud/docs/create-and-collaborate-in-real-time-with-live-docs/) |
+| F256 | Live docs | 7 | API | done | [page](https://support.atlassian.com/confluence-cloud/docs/create-and-collaborate-in-real-time-with-live-docs/) |
 
 ## Confluence: working together
 

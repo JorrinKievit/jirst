@@ -46,7 +46,7 @@ use jirst_core::{
     session::Session,
     site_changes::Unfinished,
     store::{Store, StoreError, Viewed},
-    sync::{Command, SyncEvent, SyncHandle, chosen_spaces},
+    sync::{Command, SyncEvent, SyncHandle, changes_since, chosen_spaces},
     timeline::Zoom,
     wiki::WikiCommand,
 };
@@ -326,7 +326,8 @@ pub(crate) enum Status {
 }
 
 impl Status {
-    fn text(&self, now: DateTime<Utc>) -> String {
+    /// `copied` is when the local copy was up to date last.
+    fn text(&self, now: DateTime<Utc>, copied: Option<DateTime<Utc>>) -> String {
         match self {
             Status::Starting => "Connecting to Jira".into(),
             Status::Copying { done, total } => {
@@ -336,7 +337,10 @@ impl Status {
             Status::PreparingSearch => "Preparing search".into(),
             Status::Syncing => "Syncing…".into(),
             Status::Synced { at } => format!("Synced {}", ago(*at, now)),
-            Status::Offline => "Offline. Showing what's stored.".into(),
+            Status::Offline => match copied {
+                Some(at) => format!("Offline. Showing what's stored, from {}.", ago(at, now)),
+                None => "Offline. Showing what's stored.".into(),
+            },
             Status::Waiting { until } => {
                 let seconds = (*until - now).as_seconds_f32().ceil().max(0.0);
                 format!("Jira asked us to wait {seconds} s")
@@ -429,6 +433,8 @@ pub struct Shell {
     pub(crate) status: Status,
     /// When everything was up to date last, since the start.
     pub(crate) synced_at: Option<DateTime<Utc>>,
+    /// The same before that, for a start without a connection.
+    copied_at: Option<DateTime<Utc>>,
     /// It takes the place of everything else in the window.
     pub(crate) wallboard: Option<Entity<Wallboard>>,
     /// What the status bar shows now, to redraw only when it changes.
@@ -558,6 +564,7 @@ impl Shell {
         Avatars::start(copy.clone(), pictures, cx);
         new_files::init(copy.clone(), session.clone(), questions.clone(), cx);
         templates::init(copy.clone(), cx);
+        let copied_at = copy.store.borrow().as_ref().and_then(changes_since);
         let board_area =
             cx.new(|cx| BoardArea::new(&session, copy.clone(), questions.clone(), window, cx));
         let watching = cx.subscribe_in(&board_area, window, |this, _, event, window, cx| {
@@ -707,7 +714,7 @@ impl Shell {
             rows: Vec::new(),
             chosen_spaces: None,
             status: Status::Starting,
-            status_text: Status::Starting.text(Utc::now()),
+            status_text: Status::Starting.text(Utc::now(), None),
             sidebar,
             sidebar_filter: None,
             scroll: VirtualListScrollHandle::new(),
@@ -724,6 +731,7 @@ impl Shell {
             has_shortcuts: !shortcuts_off,
             releasing: Vec::new(),
             synced_at: None,
+            copied_at,
             wallboard: None,
             going_on: None,
             versions: RefCell::default(),
@@ -745,6 +753,7 @@ impl Shell {
         shell.show_screen(window, cx);
         shell.read_edits(cx);
         shell.tell_stopped_files(cx);
+        shell.read_wiki_edits(cx);
         shell.read_waiting(cx);
         shell.send_waiting(cx);
         shell.read_releasing(cx);
@@ -2233,7 +2242,9 @@ impl Shell {
     }
 
     pub(crate) fn refresh_status(&mut self, cx: &mut Context<Self>) {
-        let text = self.status.text(Utc::now());
+        let text = self
+            .status
+            .text(Utc::now(), self.synced_at.or(self.copied_at));
         if self.refresh_pending() || text != self.status_text {
             self.status_text = text;
             cx.notify();
@@ -3722,8 +3733,12 @@ mod tests {
             (Status::SignInNeeded, "Sign in again to keep syncing"),
             (failed, "Sync failed: Jira refused this (400)"),
         ] {
-            assert_eq!(status.text(now), text);
+            assert_eq!(status.text(now, None), text);
         }
+        assert_eq!(
+            Status::Offline.text(now, Some(now - Duration::hours(3))),
+            "Offline. Showing what's stored, from 3 h ago."
+        );
     }
 
     #[gpui_kit::test]

@@ -48,7 +48,8 @@ use super::{
     tree_menu, watching,
 };
 use crate::{
-    message::Notification, palette::Command, screens::Screen, shell::Shell, theme::ActiveRoles, ui,
+    message::Notification, palette::Command, releases::OFFLINE, screens::Screen, shell::Shell,
+    theme::ActiveRoles, ui,
 };
 
 /// What only Confluence knows about what is around content. All of it runs on another thread. Tests of
@@ -238,7 +239,16 @@ pub struct Action {
     is_there: fn(&Target) -> bool,
     /// Why it can't be done now. Then it is grey.
     why_not: fn(&Target) -> Option<&'static str>,
+    /// It starts from what Confluence says now, so it's grey without a connection.
+    asks: bool,
     pub run: fn(&mut Shell, u64, &mut Window, &mut Context<Shell>),
+}
+
+impl Action {
+    fn stops(&self, it: &Target, is_offline: bool) -> Option<&'static str> {
+        let asks = self.asks && is_offline && !is_new(it.content.id);
+        (self.why_not)(it).or(asks.then_some(OFFLINE))
+    }
 }
 
 pub const PUBLISH_FIRST: &str = "Publish this first";
@@ -258,6 +268,7 @@ pub const ACTIONS: [Action; 16] = [
         // Only what is in the tree has a row to do it in.
         is_there: |it| it.content.kind != Kind::Blog,
         why_not: tree_menu::no_rename,
+        asks: false,
         run: Shell::start_rename,
     },
     Action {
@@ -265,6 +276,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::ArrowRight,
         is_there: |it| it.content.kind != Kind::Blog,
         why_not: tree_menu::no_move,
+        asks: false,
         run: |shell, id, window, cx| shell.open_move(vec![id], window, cx),
     },
     Action {
@@ -272,6 +284,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::Copy,
         is_there: |it| it.content.kind != Kind::Slides,
         why_not: tree_menu::no_copy,
+        asks: false,
         run: Shell::open_copy,
     },
     Action {
@@ -279,6 +292,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::Archive,
         is_there: |it| it.content.kind == Kind::Page,
         why_not: tree_menu::no_archive,
+        asks: false,
         run: |shell, id, window, cx| shell.ask_archive(vec![id], window, cx),
     },
     Action {
@@ -287,6 +301,7 @@ pub const ACTIONS: [Action; 16] = [
         // A page that is only here has "Delete draft".
         is_there: |it| !(is_new(it.content.id) && has_words(it)),
         why_not: tree_menu::no_trash,
+        asks: false,
         run: |shell, id, window, cx| shell.ask_trash(vec![id], window, cx),
     },
     Action {
@@ -297,6 +312,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::Star,
         is_there: |_| true,
         why_not: |it| it.is_unpublished().then_some(PUBLISH_FIRST),
+        asks: false,
         run: |shell, id, _, cx| shell.press_content_star(id, cx),
     },
     Action {
@@ -304,6 +320,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::Eye,
         is_there: |_| true,
         why_not: |it| it.is_unpublished().then_some(PUBLISH_FIRST),
+        asks: false,
         run: watching::open,
     },
     Action {
@@ -314,6 +331,7 @@ pub const ACTIONS: [Action; 16] = [
             Kind::Link => Some("Only the browser can do this for a smart link"),
             _ => it.no_change(),
         },
+        asks: true,
         run: restrict::open,
     },
     Action {
@@ -321,6 +339,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::Share2,
         is_there: |_| true,
         why_not: |it| it.is_unpublished().then_some(PUBLISH_FIRST),
+        asks: false,
         run: share::by_email,
     },
     Action {
@@ -328,6 +347,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::Flag,
         is_there: has_words,
         why_not: Target::no_change,
+        asks: false,
         run: status::open,
     },
     Action {
@@ -335,6 +355,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::Tag,
         is_there: has_words,
         why_not: Target::no_change,
+        asks: false,
         run: page_labels::open,
     },
     Action {
@@ -342,6 +363,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::User,
         is_there: has_words,
         why_not: owner::no_new_owner,
+        asks: false,
         run: owner::open,
     },
     Action {
@@ -349,6 +371,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::StickyNote,
         is_there: has_words,
         why_not: owner::no_new_level,
+        asks: true,
         run: owner::classify,
     },
     Action {
@@ -356,6 +379,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::FaceSlightlySmiling,
         is_there: has_words,
         why_not: Target::no_change,
+        asks: false,
         run: title_look::choose_emoji,
     },
     Action {
@@ -363,6 +387,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::Image,
         is_there: has_words,
         why_not: Target::no_change,
+        asks: false,
         run: title_look::open_cover,
     },
     Action {
@@ -373,6 +398,7 @@ pub const ACTIONS: [Action; 16] = [
         icon: IconName::ChevronsLeftRight,
         is_there: has_words,
         why_not: Target::no_change,
+        asks: false,
         run: title_look::turn_width,
     },
 ];
@@ -381,7 +407,12 @@ pub const ACTIONS: [Action; 16] = [
 const LINES: [usize; 2] = [3, 5];
 
 /// Adds them to a menu.
-pub fn items(menu: PopupMenu, target: &Target, shell: &WeakEntity<Shell>) -> PopupMenu {
+pub fn items(
+    menu: PopupMenu,
+    target: &Target,
+    is_offline: bool,
+    shell: &WeakEntity<Shell>,
+) -> PopupMenu {
     let id = target.content.id;
     let there = ACTIONS.iter().enumerate();
     let there = there.filter(|(_, it)| (it.is_there)(target));
@@ -393,7 +424,7 @@ pub fn items(menu: PopupMenu, target: &Target, shell: &WeakEntity<Shell>) -> Pop
             false => menu,
         };
         let name = (action.name)(target);
-        if let Some(why) = (action.why_not)(target) {
+        if let Some(why) = action.stops(target, is_offline) {
             let item = PopupMenuItem::element(move |_, cx| {
                 let why = div().text_xs().child(why);
                 let lines = v_flex().text_color(cx.roles().text_muted);
@@ -420,11 +451,12 @@ fn run_at<const AT: usize>(shell: &mut Shell, window: &mut Window, cx: &mut Cont
     if let Some(page) = shell.read_page(window, cx) {
         let (id, action) = (page.read(cx).id, &ACTIONS[AT]);
         // It can have changed since the palette opened.
+        let is_offline = shell.is_offline();
         let why = page.read(cx).about.as_ref().and_then(|it| {
             let is_there = (action.is_there)(&it.target);
             (!is_there)
                 .then_some("This page doesn't have that")
-                .or_else(|| (action.why_not)(&it.target))
+                .or_else(|| action.stops(&it.target, is_offline))
         });
         match why {
             Some(why) => shell.say_not_changed(&Refusal::Said(why.into()), cx),
@@ -463,7 +495,8 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<Command> {
     let target = page.and_then(|it| it.read(cx).about.as_ref().map(|it| &it.target));
     let mut all = Vec::new();
     for (action, run) in ACTIONS.iter().zip(RUNS) {
-        let can = |it: &&Target| (action.is_there)(it) && (action.why_not)(it).is_none();
+        let can =
+            |it: &&Target| (action.is_there)(it) && action.stops(it, shell.is_offline()).is_none();
         if let Some(target) = target.filter(can) {
             let name = (action.name)(target).trim_end_matches('…');
             all.push(Command {
@@ -874,6 +907,7 @@ pub fn more(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opti
     let this = cx.weak_entity();
     let url = page.url().filter(|_| page.is_tight());
     let has_heading = page.heading.is_some() && page.editor.is_none();
+    let is_offline = page.is_offline(cx);
     let button = Button::new("page-actions")
         .ghost()
         .small()
@@ -891,7 +925,7 @@ pub fn more(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opti
                 Some(url) => link_items(menu, url, &shell),
                 None => menu,
             };
-            let menu = items(menu, &target, &shell);
+            let menu = items(menu, &target, is_offline, &shell);
             if !has_heading {
                 return menu;
             }
@@ -913,12 +947,15 @@ pub fn more(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opti
 // What Confluence refused.
 
 /// What a change is about, for those that this file and its neighbours make.
-fn what(edit: &WikiEdit) -> Option<String> {
+pub fn what(edit: &WikiEdit) -> Option<String> {
     let to = &edit.data["to"];
     Some(match &*edit.step {
         "label" if *to == true => format!("The label “{}”", edit.about),
         "label" => format!("Removing the label “{}”", edit.about),
         "star" => "Your star".into(),
+        "star space" => "The star of this space".into(),
+        "like" => "Your like".into(),
+        "tick" => "The action item that you ticked".into(),
         "watch" => "Watching this".into(),
         "watch space" => "Watching this space".into(),
         "watcher" => "The change of who watches".into(),
@@ -944,7 +981,7 @@ pub fn refused(all: &[WikiEdit], content: u64, space: u64) -> Vec<WikiEdit> {
 }
 
 /// Those that are about a space, and show on its pages.
-const SPACE_STEPS: [&str; 2] = ["watch space", "watcher"];
+const SPACE_STEPS: [&str; 3] = ["watch space", "watcher", "star space"];
 
 /// Whether one line can be about both: the same went wrong for the same reason, and there is nothing
 /// to choose for each.

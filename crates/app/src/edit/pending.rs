@@ -286,19 +286,22 @@ pub(super) fn acts(edit: &Edit, now: DateTime<Utc>) -> Vec<Act> {
 }
 
 /// Such as "3 edits pending, 1 needs you". `None` when there is nothing to say.
-/// `others` are changes to dashboards, by when they were made.
+/// `others` are changes to dashboards and in Confluence: when they were made, and whether they
+/// need someone.
 /// `saving` takes the place of the number, while several are on their way together.
 fn summary(
     edits: &[Edit],
-    others: impl Iterator<Item = DateTime<Utc>>,
+    others: impl Iterator<Item = (DateTime<Utc>, bool)>,
     saving: Option<String>,
     now: DateTime<Utc>,
 ) -> Option<String> {
+    let others: Vec<_> = others.collect();
     let need = edits.iter().filter(|it| trouble(it).is_some()).count();
+    let need = need + others.iter().filter(|it| it.1).count();
     // Also when the clock went back.
     let is_old = |made: DateTime<Utc>| (now - made).abs() >= SOON;
     let is_late = |edit: &&Edit| trouble(edit).is_some() || is_old(edit.made);
-    let others = others.filter(|made| is_old(*made)).count();
+    let others = others.iter().filter(|it| it.1 || is_old(it.0)).count();
     let mut text = match edits.iter().filter(is_late).count() + others {
         0 => return None,
         1 => "1 edit pending".to_string(),
@@ -474,7 +477,9 @@ impl Shell {
         let is_connected = !matches!(self.status, Status::Offline | Status::SignInNeeded);
         let edits = &self.editing.edits;
         let saving = is_connected.then(|| many::saving(edits, &self.editing.batches));
-        let others = self.sending.rows.iter().map(|it| it.made);
+        let others = self.sending.rows.iter().map(|it| (it.made, false));
+        let wiki = self.wiki_waits().map(|it| (it.edit.made, it.needs_me()));
+        let others = others.chain(wiki);
         let text = summary(edits, others, saving.flatten(), Utc::now());
         let changed = text != self.editing.pending_text;
         self.editing.pending_text = text;
@@ -492,7 +497,8 @@ impl Shell {
     /// The button in the status bar.
     pub(crate) fn pending_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let text = self.editing.pending_text.clone()?;
-        let needs_you = self.editing.edits.iter().any(|it| trouble(it).is_some());
+        let needs_you = self.editing.edits.iter().any(|it| trouble(it).is_some())
+            || self.wiki_waits().any(|it| it.needs_me());
         let place = self.editing.pending_button.clone();
         let button = Button::new("pending")
             .ghost()
@@ -517,11 +523,16 @@ impl Shell {
     }
 
     pub(super) fn pending_list(&self, _: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.editing.edits.is_empty() && self.sending.rows.is_empty() {
-            return super::note("Everything is saved in Jira", cx);
-        }
         let mut rows = self.pending_rows(cx);
         rows.extend(self.waiting_rows(rows.len(), cx));
+        rows.extend(self.wiki_rows(rows.len(), cx));
+        if rows.is_empty() {
+            let text = match self.confluence {
+                Some(true) => "Everything is saved in Jira and Confluence",
+                _ => "Everything is saved in Jira",
+            };
+            return super::note(text, cx);
+        }
         let list = v_flex()
             .id("pending-list")
             .role(Role::List)
@@ -771,6 +782,11 @@ impl Shell {
         if let Some(open) = &self.editing.floating {
             open.what.focus(window, cx);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_words(&self) -> Option<String> {
+        self.editing.pending_text.clone()
     }
 
     #[cfg(test)]

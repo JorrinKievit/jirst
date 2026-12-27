@@ -32,6 +32,7 @@ use jirst_core::{
         Kind, Layer, Store, Text, WikiCommand, WikiEvent,
         editing::{CantEdit, Opened, Stored, Writing},
         edits::{DraftPlace, Left, MakeAs, NotNow, Spot, Thrown, title_taken_text},
+        live::Goes,
         macros::forms::Settings,
         merge::Merge,
     },
@@ -77,13 +78,14 @@ const LOOKS_AFTER: Duration = Duration::from_millis(400);
 const MUCH_WORK: Duration = Duration::from_secs(60);
 /// Confluence takes no more.
 const LONGEST_TITLE: usize = 255;
+const ONLY_READ: &str = "Only read a live doc, or edit it again";
 pub const NOT_NOW: &str = "Jirst can't change its copy now. Try it again";
 /// How long someone can take back that they threw their changes away.
 pub const TO_UNDO: Duration = Duration::from_secs(10);
 /// How high the row with buttons above the text is.
 pub const TOOLS: Pixels = px(33.);
 
-actions!(wiki_edit, [Edit, Publish, PublishWithComment]);
+actions!(wiki_edit, [Edit, Publish, PublishWithComment, OnlyRead]);
 
 pub const KEYS: Keys = Keys {
     group: Group {
@@ -110,6 +112,13 @@ pub const KEYS: Keys = Keys {
                 keys: &["secondary-shift-enter"],
                 action: || Box::new(PublishWithComment),
             },
+            Shortcut {
+                name: ONLY_READ,
+                side: Some(Side::Confluence),
+                place: Place::AlsoWhileTyping,
+                keys: &["secondary-shift-e"],
+                action: || Box::new(OnlyRead),
+            },
         ],
     },
     act: |root, cx| {
@@ -123,6 +132,9 @@ pub const KEYS: Keys = Keys {
             }))
             .on_action(cx.listener(|shell, _: &PublishWithComment, window, cx| {
                 shell.in_editor(EditPage::ask_comment, window, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &OnlyRead, window, cx| {
+                shell.turn_only_read(window, cx);
             }))
     },
 };
@@ -222,6 +234,21 @@ pub struct EditPage {
     pub knows_lost: bool,
     /// What it is, and in which space. Titles are only taken there.
     of: Option<(Kind, u64)>,
+    /// It is a live doc that Confluence has or gets, so there is nothing to publish.
+    pub is_live: bool,
+    /// Something of it waits to go to Confluence.
+    pub waits: bool,
+    /// What is only here doesn't go by itself, because this person took it back, or wrote it before
+    /// this was a live doc. See [`Stored::is_back`].
+    pub is_back: bool,
+    /// It waits for a pause.
+    is_held: bool,
+    /// See [`edit_bar::way`]. The page fills it in.
+    pub way: edit_bar::Way,
+    /// It opened by itself. Until someone goes into it, their keys do what they do on a page.
+    pub is_resting: bool,
+    /// This person closed the line about what others write. In a live doc it comes all the time.
+    is_news_known: bool,
     /// The title that Confluence has.
     title_there: Option<String>,
     /// The title that the tree has of a page that is only here.
@@ -272,7 +299,7 @@ pub struct EditPage {
     _timer: Option<Task<()>>,
     /// Looks whether the title is free.
     _looking: Option<Task<()>>,
-    _listening: [Subscription; 5],
+    _listening: [Subscription; 7],
 }
 
 impl EditPage {
@@ -292,6 +319,7 @@ impl EditPage {
         };
         let title = Value::String(opened.text.title.clone());
         let title = cx.new(|cx| TextEditor::new(Some(&title), about, window, cx));
+        let is_live = is_live(page);
         let about = editor::About {
             name: "Text of the page".into(),
             hint: "Write something, or type / to insert".into(),
@@ -330,6 +358,8 @@ impl EditPage {
                     this.store_changes(cx);
                 }
             }),
+            cx.on_focus(&focus[0], window, |this, _, _| this.is_resting = false),
+            cx.on_focus(&focus[1], window, |this, _, _| this.is_resting = false),
         ];
         cx.on_release(|this, cx| {
             this.let_go(cx);
@@ -346,6 +376,16 @@ impl EditPage {
             first: page.first,
             knows_lost: false,
             of: content.map(|it| (it.kind, it.space)),
+            is_live,
+            waits: page.publish.is_some(),
+            is_back: is_live && opened.draft.is_some(),
+            is_held: page
+                .publish
+                .as_ref()
+                .is_some_and(|it| it.is_held(Utc::now())),
+            way: edit_bar::Way::Free,
+            is_resting: false,
+            is_news_known: false,
             title_there: content.map(|it| it.title.clone()),
             title_told: opened.text.title.trim().into(),
             title,
@@ -416,6 +456,7 @@ impl EditPage {
 
     /// This person knows what is published now.
     pub fn knows_all(&mut self) {
+        self.is_news_known = true;
         (self.news, self.came_in) = (None, false);
         self.base = published(&self.copy, self.id);
     }
@@ -430,6 +471,7 @@ impl EditPage {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.typed += 1;
+        self.is_resting = false;
         let now = cx.background_executor().now();
         self.worked = Some((self.worked.map_or(now, |it| it.0), now));
         self.find_lost(cx);
@@ -467,18 +509,93 @@ impl EditPage {
         }
         self.is_storing = true;
         self._timer = None;
-        let now = Utc::now();
-        let storing = self.write(false, move |it, store, text| it.store(store, text, now), cx);
+        let goes = self.saves(cx).then_some(Goes::Soon);
+        let storing = self.write(false, saving(self.is_live, goes), cx);
         cx.spawn(async move |this, cx| {
             let answer = storing.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_storing = false;
-                if let Some(stored) = this.answered(answer, cx) {
-                    this.stored(stored, cx);
+                if let Some((number, (stored, is_saved))) = this.answered(answer, cx) {
+                    this.stored((number, stored), cx);
+                    this.saved(is_saved, cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// What was here before the editor goes to Confluence as if someone just typed it. Something that
+    /// they took back stays, see [`EditPage::is_back`].
+    fn goes_as_it_is(&mut self, cx: &mut Context<Self>) {
+        if self.is_live {
+            self.typed += 1;
+            self.store(cx);
+        }
+    }
+
+    /// The page said that everyone sees it when this person goes on with it.
+    fn sends(&mut self, cx: &mut Context<Self>) {
+        // About a page that line says something else, and it can become a live doc later.
+        if self.is_live {
+            self.keeping().writing.sends();
+            self.goes_as_it_is(cx);
+        }
+    }
+
+    /// Whether the copy doesn't have the last letters yet.
+    pub fn is_typing(&self) -> bool {
+        self.typed != self.known_at
+    }
+
+    /// Whether what is stored now goes to Confluence by itself: something that someone typed in a
+    /// live doc, with a title that it can have.
+    fn saves(&self, cx: &App) -> bool {
+        self.is_live && self.typed != self.known_at && self.problem_of_title(cx).is_none()
+    }
+
+    /// Sync hears of it, because only then it knows when it has to go.
+    fn saved(&mut self, is_saved: bool, cx: &mut Context<Self>) {
+        if is_saved {
+            let (id, is_first) = (self.id, !self.waits);
+            (self.waits, self.is_held) = (true, true);
+            let tell = move |shell: &mut Shell, cx: &mut Context<Shell>| {
+                // It is another edit each time, and without a connection sync says nothing about
+                // it. The buttons in the list and on the page would be about one that is gone.
+                match is_first {
+                    true => shell.send_wiki_edits(cx),
+                    false => {
+                        shell.read_wiki_edits(cx);
+                        shell.look_at_wiki_edits();
+                    }
+                }
+                for page in shell.wiki_pages() {
+                    if page.read(cx).id == id {
+                        page.update(cx, |page, cx| page.read_publish(cx));
+                    }
+                }
+            };
+            self.with_shell(tell, cx);
+            cx.notify();
+        }
+    }
+
+    /// A live doc goes to Confluence now, without waiting for a pause.
+    fn save(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        let goes = self.problem_of_title(cx).is_none().then_some(Goes::Now);
+        let saving = self.write(false, saving(self.is_live, goes), cx);
+        let act = move |this: &mut Self,
+                        (number, (stored, is_saved)): (u64, (Stored, bool)),
+                        window: &mut Window,
+                        cx: &mut Context<Self>| {
+            this.stored((number, stored), cx);
+            this.saved(is_saved, cx);
+            this.is_held &= !is_saved;
+            // Someone can have typed on.
+            if then == Then::Leave && number == this.typed {
+                this.leave(window, cx);
+            }
+        };
+        self.then(saving, act, window, cx);
     }
 
     /// Runs this with the letters as they are now, and nothing older after it. After one that `ends`
@@ -582,6 +699,7 @@ impl EditPage {
     fn stored(&mut self, (number, stored): (u64, Stored), cx: &mut Context<Self>) {
         self.is_conflict = stored.is_conflict;
         self.has_draft = stored.has_draft;
+        self.is_back = stored.is_back;
         if !self.is_done && matches!(self.shows, Shows::Editor) {
             // The page can be what asked for this.
             let this = cx.weak_entity();
@@ -629,19 +747,24 @@ impl EditPage {
 
     /// Stores it before going on, for when there is no later. `false` when that didn't work.
     pub fn save_now(&mut self, cx: &App) -> bool {
-        if self.is_done || self.typed == self.known_at {
+        if self.is_done {
             return true;
         }
-        let (number, letters, now) = (self.typed, self.letters(cx), Utc::now());
-        let keeping = self.keeping.clone();
+        if self.typed == self.known_at {
+            let id = self.id;
+            // It is stored already, so sync only has it later when this doesn't work.
+            if self.is_held {
+                let done = self.copy.write_now(|store| store.live_goes(id));
+                self.is_held = !matches!(done, Some(Ok(())));
+            }
+            return true;
+        }
+        let goes = self.saves(cx).then_some(Goes::Now);
+        let (number, letters) = (self.typed, self.letters(cx));
+        let (keeping, is_live) = (self.keeping.clone(), self.is_live);
         let stored = self.copy.write_now(|store| {
-            keep(
-                &keeping,
-                (number, number),
-                letters,
-                store,
-                |it, store, text| it.store(store, text, now),
-            )
+            let saving = saving(is_live, goes);
+            keep(&keeping, (number, number), letters, store, saving)
         });
         match stored {
             Some(Ok(Some((text, _)))) => (self.known, self.known_at) = (Arc::new(text), number),
@@ -657,21 +780,36 @@ impl EditPage {
         if !self.save_now(cx) {
             self.keep_trying(cx);
         }
+        self.send_live(cx);
+    }
+
+    /// Someone went to another screen, and this editor waits behind it. A live doc doesn't.
+    pub(super) fn leave_live(&mut self, cx: &App) {
+        if self.is_live && (self.is_held || self.is_typing()) && self.save_now(cx) {
+            self.send_live(cx);
+        }
+    }
+
+    fn send_live(&self, cx: &App) {
+        if self.is_live {
+            let shell = self.shell.clone();
+            // The main window can be what asks for this.
+            cx.spawn(async move |cx| shell.update(cx, |shell, cx| shell.send_wiki_edits(cx)))
+                .detach();
+        }
     }
 
     /// The editor is gone from the screen, and the copy didn't take its last letters.
     fn keep_trying(&self, cx: &App) {
         let text = Arc::new(self.letters(cx).text());
-        let (number, now) = (self.typed, Utc::now());
-        let keeping = self.keeping.clone();
+        let number = self.typed;
+        let goes = self.saves(cx).then_some(Goes::Now);
+        let (keeping, is_live) = (self.keeping.clone(), self.is_live);
         let act = move |copy: &WikiCopy| {
             let letters = Letters::Known(text.clone());
             let numbers = (number, number);
-            let stored = copy.write_now(|store| {
-                keep(&keeping, numbers, letters, store, |it, store, text| {
-                    it.store(store, text, now)
-                })
-            });
+            let stored = copy
+                .write_now(|store| keep(&keeping, numbers, letters, store, saving(is_live, goes)));
             matches!(stored, Some(Ok(_)))
         };
         try_later(self.id, Rc::new(act), &self.copy, &self.shell, cx);
@@ -744,7 +882,7 @@ impl EditPage {
             if is_me && self.news.is_none() && !self.is_conflict {
                 self.base = published(&self.copy, self.id);
             }
-            if !is_me {
+            if !is_me && !(self.is_live && self.is_news_known) {
                 let who = about.changed_by.clone();
                 self.news = Some(News {
                     who: who.unwrap_or("Someone".into()),
@@ -763,15 +901,27 @@ impl EditPage {
 
     /// Where and as what this page is published can have changed.
     pub fn knows(&mut self, page: &PageView) {
+        let was_new = self.first.is_some_and(|it| it.spot.make == MakeAs::LiveDoc);
         self.first = page.first;
+        self.is_live = is_live(page);
+        // What someone typed while it was being made goes like the rest.
+        if was_new && self.is_live {
+            self.keeping().writing.sends();
+        }
+        self.waits = page.publish.is_some();
         if let Some(content) = page.about.as_ref().map(|it| &it.content) {
             self.of = Some((content.kind, content.space));
             self.title_there = Some(content.title.clone());
         }
     }
 
+    /// The same as far as this knows by now, to draw it.
+    pub fn has_bad_title(&self, cx: &App) -> bool {
+        self.problem.is_some() || problem_of_title(self.title_now(cx)).is_some()
+    }
+
     /// What is wrong with the title, for who wants to publish.
-    fn problem_of_title(&self, cx: &App) -> Option<SharedString> {
+    pub fn problem_of_title(&self, cx: &App) -> Option<SharedString> {
         let title = self.title.read(cx).line().trim();
         if let Some(problem) = problem_of_title(title) {
             return Some(problem.into());
@@ -865,6 +1015,18 @@ impl EditPage {
         if !self.can_publish(window, cx) {
             return;
         }
+        if self.is_live {
+            return match self.is_conflict {
+                true => self.solve(window, cx),
+                false => {
+                    // They ask for it, and the line above the text says what it does.
+                    if self.is_back {
+                        self.keeping().writing.sends();
+                    }
+                    self.save(Then::Stay, window, cx)
+                }
+            };
+        }
         if let Some(place) = self.first_place() {
             return self.ask_where(place, how, window, cx);
         }
@@ -931,9 +1093,8 @@ impl EditPage {
         if self.is_busy || self.is_done {
             return self.say(NOT_NOW, cx);
         }
-        if spot.make == MakeAs::LiveDoc {
-            return self.make_live_doc(spot, how, window, cx);
-        }
+        // Nothing changes for who types in a live doc when Confluence gets it.
+        let stays = how.stays || spot.make == MakeAs::LiveDoc;
         let (id, comment, now) = (self.id, how.comment, Utc::now());
         let publishing = self.write(
             false,
@@ -955,33 +1116,9 @@ impl EditPage {
             // It can have another place in the tree now, or none.
             let news = WikiEvent::Tree(spot.space);
             this.with_shell(move |shell, cx| shell.on_wiki(news, cx), cx);
-            this.published(done, how.stays, window, cx);
+            this.published(done, stays, window, cx);
         };
         self.then(publishing, act, window, cx);
-    }
-
-    /// Nobody can write in a live doc here once it is on its way, so the editor ends before that.
-    fn make_live_doc(&mut self, spot: Spot, how: How, window: &mut Window, cx: &mut Context<Self>) {
-        let now = Utc::now();
-        let storing = self.write(false, move |it, store, text| it.store(store, text, now), cx);
-        let act = move |this: &mut Self,
-                        (number, stored): (u64, Stored),
-                        window: &mut Window,
-                        cx: &mut Context<Self>| {
-            this.stored((number, stored), cx);
-            if number != this.typed {
-                // With what someone typed meanwhile.
-                return this.make_live_doc(spot, how, window, cx);
-            }
-            let id = this.id;
-            this.leave(window, cx);
-            let act = move |store: &mut Store| {
-                let made = store.create(id, &spot, how.comment.trim(), Utc::now())?;
-                Ok(made.map_or_else(|why| Left::Waits(why.to_string()), |_| Left::Made))
-            };
-            this.with_shell(move |shell, cx| shell.put_away(id, true, act, cx), cx);
-        };
-        self.then(storing, act, window, cx);
     }
 
     /// "Publish as", before it is published.
@@ -1087,11 +1224,20 @@ impl EditPage {
         }
         let page = self.page.clone();
         // The page reads this editor.
-        cx.defer(move |cx| _ = page.update(cx, |page, cx| page.read(cx)));
+        cx.defer(move |cx| {
+            let _ = page.update(cx, |page, cx| {
+                page.read(cx);
+                // It can be a live doc of Confluence now.
+                page.tell_editor(cx);
+            });
+        });
     }
 
     /// "Publish with a comment".
     pub fn ask_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_live {
+            return self.publish(How::default(), window, cx);
+        }
         if self.form.is_some() {
             return self.after_form(window, cx, Self::ask_comment);
         }
@@ -1112,6 +1258,9 @@ impl EditPage {
         }
         if self.form.is_some() {
             return self.after_form(window, cx, Self::close);
+        }
+        if self.is_live {
+            return self.save(Then::Leave, window, cx);
         }
         let now = Utc::now();
         let storing = self.write(false, move |it, store, text| it.store(store, text, now), cx);
@@ -1141,9 +1290,14 @@ impl EditPage {
 
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_done = true;
-        let page = self.page.clone();
+        let (page, is_live) = (self.page.clone(), self.is_live);
         window.defer(cx, move |window, cx| {
-            let _ = page.update(cx, |page, cx| page.leave_editor(window, cx));
+            let _ = page.update(cx, |page, cx| {
+                if is_live {
+                    page.only_read.borrow_mut().insert(page.id);
+                }
+                page.leave_editor(window, cx);
+            });
         });
     }
 
@@ -1205,13 +1359,12 @@ impl EditPage {
         }
         if self.typed != self.known_at {
             // The question is about the text as it is now.
-            let now = Utc::now();
-            let storing = self.write(false, move |it, store, text| it.store(store, text, now), cx);
+            let storing = self.write(false, saving(self.is_live, None), cx);
             let act = |this: &mut Self,
-                       stored: (u64, Stored),
+                       (number, (stored, _)): (u64, (Stored, bool)),
                        window: &mut Window,
                        cx: &mut Context<Self>| {
-                this.stored(stored, cx);
+                this.stored((number, stored), cx);
                 // Typing can have solved it.
                 if this.is_conflict {
                     this.ask_to_solve(window, cx);
@@ -1276,6 +1429,7 @@ impl EditPage {
             this.stored((number, stored), cx);
             if is_solved {
                 this.knows_all();
+                this.goes_as_it_is(cx);
             }
         };
         let solving = self.and_give(solving, act, window, cx);
@@ -1556,6 +1710,37 @@ fn keep<T>(
     Ok(Some((text, done)))
 }
 
+/// A live doc that Confluence has or gets, and not one that is only here.
+fn is_live(page: &PageView) -> bool {
+    let content = page.about.as_ref().map(|it| &it.content);
+    page.first.is_none() && content.is_some_and(|it| it.live)
+}
+
+/// Stores what someone wrote. In a live doc, with `goes`, it also goes to Confluence. The answer is
+/// whether something of it waits for that.
+fn saving(
+    is_live: bool,
+    goes: Option<Goes>,
+) -> impl FnOnce(&mut Writing, &mut Store, &Text) -> Result<(Stored, bool), StoreError> + Send + 'static
+{
+    move |it, store, text| {
+        let now = Utc::now();
+        Ok(match is_live {
+            true => {
+                let (stored, saved) = it.save_live(store, text, goes, now)?;
+                (stored, saved == Ok(true))
+            }
+            false => (it.store(store, text, now)?, false),
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    Stay,
+    Leave,
+}
+
 struct Answer<T> {
     sent: u64,
     number: u64,
@@ -1608,7 +1793,6 @@ pub fn why_not(why: CantEdit) -> &'static str {
         CantEdit::ReadOnly => "You can read this page, but not edit it",
         CantEdit::Archived => "This page is archived. Restore it in the browser to edit it",
         CantEdit::Trashed => "This page is in the trash. Restore it from there to edit it",
-        CantEdit::LiveDoc => "Jirst can't edit live docs yet. You can edit it in the browser",
     }
 }
 
@@ -1636,8 +1820,71 @@ fn same_part(from: &Value, at: usize, to: &Value) -> usize {
 impl PageView {
     /// Opens the editor on the place where someone reads.
     pub fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.only_read.borrow_mut().remove(&self.id);
+        self.open_editor(false, window, cx);
+    }
+
+    /// "Go on editing" in the line about a draft. For a live doc it says that everyone sees it then.
+    pub fn go_on_with_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_edit(window, cx);
+        if let Some(editor) = self.editor.clone() {
+            editor.update(cx, |it, cx| it.sends(cx));
+        }
+    }
+
+    /// A live doc opens for editing by itself, unless someone chose to only read it, or came for
+    /// something that is only there while reading.
+    pub(super) fn edit_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_there = is_live(self) && self.place == Where::Main && self.is_plain();
+        if !is_there
+            || self.editor.is_some()
+            // Something here waits for this person, and it can be older than the live doc.
+            || self.draft.is_some()
+            || self.only_read.borrow().contains(&self.id)
+            || self.other_editor(cx).is_some()
+        {
+            return;
+        }
+        let id = self.id;
+        let can = self.copy.read(|store| store.can_edit(id));
+        if matches!(can, Ok(Some(Ok(())))) {
+            self.open_editor(true, window, cx);
+        }
+    }
+
+    /// Until someone goes into a live doc that opened by itself, the keys scroll it.
+    pub(super) fn press_at_rest(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.as_ref().filter(|it| it.read(cx).is_resting) else {
+            return;
+        };
+        if !self.root.is_focused(window) || event.keystroke.modifiers.modified() {
+            return;
+        }
+        let (screens, more) = match event.keystroke.key.as_str() {
+            "down" => (0., px(40.)),
+            "up" => (0., px(-40.)),
+            "pagedown" | "space" => (0.9, px(0.)),
+            "pageup" => (-0.9, px(0.)),
+            // More than any text has.
+            "end" => (1e6, px(0.)),
+            "home" => (-1e6, px(0.)),
+            _ => return,
+        };
+        let text = editor.read(cx).text.clone();
+        text.update(cx, |it, cx| it.scroll_by(screens, more, cx));
+        cx.stop_propagation();
+    }
+
+    fn open_editor(&mut self, is_by_itself: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let had_keyboard = self.has_keyboard(window, cx) || window.focused(cx).is_none();
         if let Some(editor) = self.editor.clone() {
             return editor.update(cx, |it, cx| {
+                it.is_resting = false;
                 it.show_editor(window, cx);
                 it.focus(cx).focus(window, cx);
             });
@@ -1723,10 +1970,22 @@ impl PageView {
                 text.stand_at(part, cx);
             }
         });
-        editor.read(cx).focus(cx).focus(window, cx);
         let doc = editor.read(cx).known.doc.clone();
         self.macros.set_text(Some(&doc), cx);
-        self.editor = Some(editor);
+        match is_by_itself {
+            true => {
+                editor.update(cx, |it, _| it.is_resting = true);
+                self.editor = Some(editor);
+                // What someone types elsewhere stays there.
+                if had_keyboard {
+                    self.focus(cx).focus(window, cx);
+                }
+            }
+            false => {
+                editor.read(cx).focus(cx).focus(window, cx);
+                self.editor = Some(editor);
+            }
+        }
         cx.notify();
     }
 
@@ -1923,6 +2182,13 @@ impl Shell {
         });
     }
 
+    /// The page that someone is writing. One that only opened by itself doesn't count.
+    pub(crate) fn page_in_editor(&self, cx: &App) -> Option<u64> {
+        let page = self.open_page()?.read(cx);
+        let editor = page.editor.as_ref()?.read(cx);
+        (!editor.is_resting).then_some(page.id)
+    }
+
     /// Opens the page with its editor, as soon as the copy has its text.
     pub(crate) fn edit_content(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.open_content(id, None, links::How::Here, Where::Main, window, cx);
@@ -1950,13 +2216,34 @@ impl Shell {
         });
     }
 
-    /// What was changed in the copy can go to Confluence. The lists show it at once, also
-    /// without a connection.
-    pub(super) fn send_wiki_edits(&mut self, cx: &mut Context<Self>) {
-        self.tell_lists(&jirst_core::wiki::WikiEvent::Edits, cx);
+    /// Between editing a live doc and only reading it.
+    fn turn_only_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.read_page(window, cx);
+        let Some(page) = page.filter(|it| is_live(it.read(cx))) else {
+            return cx.propagate();
+        };
+        window.defer(cx, move |window, cx| {
+            let editor = page.read(cx).editor.clone();
+            match editor {
+                Some(editor) => editor.update(cx, |it, cx| it.close(window, cx)),
+                None => page.update(cx, |page, cx| page.start_edit(window, cx)),
+            }
+        });
+    }
+
+    /// Sync looks when the next edit has to go.
+    fn look_at_wiki_edits(&self) {
         if let Some(sync) = self.sync.as_ref().and_then(|it| it.wiki()) {
             sync.look(WikiCommand::Send);
         }
+    }
+
+    /// What was changed in the copy can go to Confluence. The lists show it at once, also
+    /// without a connection.
+    pub(super) fn send_wiki_edits(&mut self, cx: &mut Context<Self>) {
+        self.tell_lists(&WikiEvent::Edits, cx);
+        self.read_wiki_edits(cx);
+        self.look_at_wiki_edits();
     }
 
     /// Of a page without an open editor.
@@ -2037,7 +2324,35 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<palette::Command> {
             Shell::edit_page,
         ));
     }
-    if is_edited {
+    let is_live = |it: &Entity<PageView>| is_live(it.read(cx));
+    if pages.iter().any(is_live) {
+        all.push((
+            match is_edited {
+                true => "Only read this live doc",
+                false => "Edit this live doc again",
+            },
+            match is_edited {
+                true => IconName::BookOpen,
+                false => IconName::Pencil,
+            },
+            Some(ONLY_READ),
+            Shell::turn_only_read,
+        ));
+    }
+    if is_edited && pages.iter().any(is_live) {
+        all.push((
+            "Save this live doc now",
+            IconName::Upload,
+            Some("Publish"),
+            |shell, window, cx| {
+                shell.in_editor(
+                    |it, window, cx| it.publish(How::default(), window, cx),
+                    window,
+                    cx,
+                );
+            },
+        ));
+    } else if is_edited {
         all.push((
             "Publish this page",
             IconName::Upload,
@@ -2107,7 +2422,11 @@ pub fn commands(shell: &Shell, cx: &App) -> Vec<palette::Command> {
         ));
     }
     // One that is only here is deleted, see `drafts::commands`.
-    if is_edited && pages.iter().all(|it| it.read(cx).first.is_none()) {
+    if is_edited
+        && !pages
+            .iter()
+            .any(|it| is_live(it) || it.read(cx).first.is_some())
+    {
         all.push((
             "Discard changes to this page",
             IconName::Trash,

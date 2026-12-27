@@ -246,6 +246,7 @@ impl Shell {
         self.tell_tree(&event, cx);
         if event == WikiEvent::Edits {
             self.tell_refused(cx);
+            self.read_wiki_edits(cx);
         }
         self.wiki
             .finder

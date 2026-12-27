@@ -15,6 +15,7 @@ use crate::{
         CHANGE_FILE, CREATE, MAKE, MAKE_SPACE, Remark, Why, WikiEdit, WikiState,
         comments::{Turn, turn},
     },
+    wiki::live::make_way,
 };
 
 /// `edit` itself is in `drafts.rs`.
@@ -211,12 +212,29 @@ impl Store {
         Ok(known.filter(|it| all.contains(&it.name().into())).collect())
     }
 
-    /// Someone read them, or publishes again.
+    /// Someone read them. That says nothing about what they took back.
     pub fn clear_remarks(&mut self, content: u64) -> Result<(), StoreError> {
-        clear_remarks(&self.db, content)
+        let content = real_id(&self.db, content)?;
+        self.db
+            .prepare_cached("DELETE FROM remark WHERE content = ?1 AND what <> ?2")?
+            .execute(params![content as i64, Remark::TakenBack.name()])?;
+        Ok(())
+    }
+
+    pub(in crate::wiki) fn was_taken_back(&self, content: u64) -> Result<bool, StoreError> {
+        Ok(self.remarks(content)?.contains(&Remark::TakenBack))
+    }
+
+    pub(in crate::wiki) fn forget_taken_back(&mut self, content: u64) -> Result<(), StoreError> {
+        let content = real_id(&self.db, content)?;
+        self.db
+            .prepare_cached("DELETE FROM remark WHERE content = ?1 AND what = ?2")?
+            .execute(params![content as i64, Remark::TakenBack.name()])?;
+        Ok(())
     }
 }
 
+/// This person publishes again, so all of it goes.
 pub(crate) fn clear_remarks(db: &Connection, content: u64) -> Result<(), StoreError> {
     let content = real_id(db, content)?;
     db.prepare_cached("DELETE FROM remark WHERE content = ?1")?
@@ -281,7 +299,9 @@ pub(crate) fn insert(
                VALUES (?1, ?2, ?3, ?4, 'waiting', ?5)";
     let row = params![content as i64, step, about, to_json(data)?, time(now)];
     change.prepare_cached(sql)?.execute(row)?;
-    Ok(change.last_insert_rowid())
+    let id = change.last_insert_rowid();
+    make_way(change, content, step)?;
+    Ok(id)
 }
 
 pub(crate) fn set_data(db: &Connection, id: i64, data: &Value) -> Result<(), StoreError> {

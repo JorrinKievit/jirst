@@ -30,15 +30,15 @@ use crate::{
 
 const SECOND: Duration = Duration::from_millis(1100);
 
-fn editor(app: &mut TestApp) -> Entity<EditPage> {
+pub(super) fn editor(app: &mut TestApp) -> Entity<EditPage> {
     on_page(app, |page, _| page.editor.clone()).expect("the editor is open")
 }
 
-fn is_editing(app: &mut TestApp) -> bool {
+pub(super) fn is_editing(app: &mut TestApp) -> bool {
     on_page(app, |page, _| page.editor.is_some())
 }
 
-fn in_editor<R>(
+pub(super) fn in_editor<R>(
     app: &mut TestApp,
     act: impl FnOnce(&mut EditPage, &mut Context<EditPage>) -> R,
 ) -> R {
@@ -47,14 +47,14 @@ fn in_editor<R>(
 }
 
 /// What the editor has, as plain text.
-fn words(app: &mut TestApp) -> String {
+pub(super) fn words(app: &mut TestApp) -> String {
     in_editor(app, |it, cx| {
         adf::plain(&it.text.read(cx).document().unwrap_or_default())
     })
 }
 
 /// What a page has that isn't published, as its layers from the bottom up.
-fn layers(app: &mut TestApp, id: u64) -> Vec<Text> {
+pub(super) fn layers(app: &mut TestApp, id: u64) -> Vec<Text> {
     let mut all = Vec::new();
     wiki(app, |store| {
         all = store
@@ -68,7 +68,7 @@ fn layers(app: &mut TestApp, id: u64) -> Vec<Text> {
 }
 
 /// Work in the background goes over another thread and a file.
-fn stored(app: &mut TestApp) {
+pub(super) fn stored(app: &mut TestApp) {
     app.wait(SECOND);
     settle(app);
 }

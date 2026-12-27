@@ -128,7 +128,10 @@ pub(in crate::wiki) fn cancel(
 
 /// Has the publishes of a page say whether they are in conflict. `true` when one says something
 /// else now.
-fn mark_conflict(change: &Transaction, content: u64) -> Result<bool, StoreError> {
+pub(in crate::wiki) fn mark_conflict(
+    change: &Transaction,
+    content: u64,
+) -> Result<bool, StoreError> {
     let edits = edits_of(change, content)?;
     let edits: Vec<_> = edits.iter().filter(|it| it.step == PUBLISH).collect();
     if edits.is_empty() {
@@ -495,6 +498,12 @@ impl Store {
     #[doc(hidden)]
     pub fn stand_in_state(&mut self, edit: i64, state: &WikiState) -> Result<(), StoreError> {
         set_state(&self.db, edit, state)
+    }
+
+    /// What sync wrote with it, for tests of the app.
+    #[doc(hidden)]
+    pub fn stand_in_data(&mut self, edit: i64, data: &serde_json::Value) -> Result<(), StoreError> {
+        rows::set_data(&self.db, edit, data)
     }
 
     /// The same for a change in the tree that more people would see.

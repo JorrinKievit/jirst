@@ -14,8 +14,8 @@ use std::{
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::{
     AnyElement, App, Context, DragMoveEvent, Entity, ExternalPaths, FocusHandle, Focusable,
-    IntoElement, ListOffset, Pixels, Render, Role, SharedString, Subscription, Task, WeakEntity,
-    Window,
+    IntoElement, KeyDownEvent, ListOffset, Pixels, Render, Role, SharedString, Subscription, Task,
+    WeakEntity, Window,
     assets::IconName,
     base::TestSupportExt,
     component::{ElementExt, h_flex, live_region::LiveRegion, v_flex},
@@ -318,6 +318,12 @@ pub struct PageView {
     pub edits_soon: bool,
     /// The same for "Publish".
     pub publishes_soon: bool,
+    /// The same for what a publish needs, see [`PageView::ask_about_publish`].
+    pub asks_soon: bool,
+    /// It came on the screen, so a live doc opens for editing.
+    opens_live: bool,
+    /// The live docs that someone chose to only read, until Jirst closes.
+    pub(super) only_read: Rc<RefCell<HashSet<u64>>>,
     /// Where it goes when it is published, for a page that is only here.
     pub first: Option<DraftPlace>,
     /// A file to open when it is on the screen again, because that takes a window.
@@ -346,7 +352,7 @@ pub struct PageView {
     /// The heading that someone is at, by its place in [`Reader::headings`].
     pub heading: Option<usize>,
     /// Around everything, to know where the keyboard is.
-    root: FocusHandle,
+    pub(super) root: FocusHandle,
     pub outline: outline::Outline,
     /// How many words the text on the screen has.
     pub words: usize,
@@ -386,6 +392,7 @@ impl PageView {
         let jira = shell.copy.clone();
         let site = shell.session().credentials.site.clone();
         let places = shell.wiki.places.clone();
+        let only_read = shell.wiki.only_read.clone();
         // Whoever comes by a link goes to the top after this.
         let was = places.borrow().get(&id).copied();
         let is_signed_out = shell.wiki.is_signed_out;
@@ -483,6 +490,9 @@ impl PageView {
                 version_edits: Vec::new(),
                 edits_soon: false,
                 publishes_soon: false,
+                asks_soon: false,
+                opens_live: false,
+                only_read,
                 first: None,
                 opens_soon: None,
                 files_over: false,
@@ -533,7 +543,8 @@ impl PageView {
 
     /// It comes on the screen, for the first time or again.
     pub fn show(&mut self, cx: &mut Context<Self>) {
-        (self.edits_soon, self.publishes_soon) = (false, false);
+        (self.edits_soon, self.publishes_soon, self.asks_soon) = (false, false, false);
+        self.opens_live = true;
         // It heard nothing while it wasn't on the screen.
         self.media.update(cx, |media, _| media.forget_lists(None));
         self.views = self.common_details.views(self.id);
@@ -596,6 +607,16 @@ impl PageView {
         content.map_or("Page", |it| look_of(it.kind, it.live).1)
     }
 
+    pub fn is_offline(&self, cx: &App) -> bool {
+        let shell = self.shell.upgrade();
+        shell.is_some_and(|it| it.read(cx).is_offline())
+    }
+
+    /// Someone came for the page itself, and not for a comment, an old version or a file.
+    pub(super) fn is_plain(&self) -> bool {
+        self.goal.is_none() && self.history.is_none()
+    }
+
     /// It is the first page of its space.
     pub fn is_overview(&self) -> bool {
         let space = self.about.as_ref().and_then(|it| it.space.as_ref());
@@ -608,7 +629,11 @@ impl PageView {
 
     pub fn focus(&self, cx: &App) -> FocusHandle {
         if let Some(editor) = &self.editor {
-            return editor.read(cx).focus(cx);
+            let editor = editor.read(cx);
+            return match editor.is_resting {
+                true => self.root.clone(),
+                false => editor.focus(cx),
+            };
         }
         if let Some(history) = &self.history {
             return history.read(cx).focus(cx);
@@ -733,16 +758,7 @@ impl PageView {
             let steps = [RESTORE_VERSION, DELETE_VERSION];
             let (versions, edits): (Vec<_>, Vec<_>) =
                 edits.partition(|it| steps.contains(&&*it.step));
-            let edits = edits.into_iter();
-            let mut edits: Vec<_> = edits
-                .filter(|it| ["publish", "create", "make"].contains(&&*it.step))
-                .collect();
-            // The first one that waits for someone keeps the later ones from going.
-            let needs_me = edits.iter().position(|it| edit_bar::word_of(it).1);
-            let publish = match needs_me {
-                Some(at) => Some(edits.swap_remove(at)),
-                None => edits.pop(),
-            };
+            let publish = publish_of(edits);
             let remarks = store.remarks(id)?;
             let own = (store.draft_of(id)?, publish, remarks, versions, refused);
             let talks = match &about {
@@ -808,6 +824,19 @@ impl PageView {
         self.load_new_cover(cx);
         self.ask_address(cx);
         self.go_to_goal(cx);
+    }
+
+    /// An editor stored its text, which makes another edit of what waits. Nothing else is different.
+    pub(super) fn read_publish(&mut self, cx: &mut Context<Self>) {
+        let id = self.id;
+        let read = self.copy.read(|store| {
+            let edits = store.edits()?.into_iter();
+            Ok(publish_of(edits.filter(|it| it.content == id).collect()))
+        });
+        if let Ok(Some(publish)) = read {
+            self.publish = publish;
+            cx.notify();
+        }
     }
 
     /// The keyboard stays on the same content when something comes in above it.
@@ -1108,6 +1137,7 @@ impl PageView {
         if let Some(text) = self.newer.take() {
             self.show_text(text, cx);
         }
+        self.opens_live &= goal.is_none();
         self.goal = goal;
         self.go_to_place(ListOffset::default(), cx);
         self.go_to_goal(cx);
@@ -1439,6 +1469,21 @@ impl Render for PageView {
                 });
             });
         }
+        if self.asks_soon && self.publish.is_some() {
+            self.asks_soon = false;
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| {
+                this.update(cx, |this, cx| this.ask_about_publish(window, cx));
+            });
+        }
+        if self.opens_live && self.text.is_some() {
+            self.opens_live = false;
+            let this = cx.weak_entity();
+            // Once it is drawn, the editor knows where someone was.
+            window.on_next_frame(move |window, cx| {
+                let _ = this.update(cx, |this, cx| this.edit_live(window, cx));
+            });
+        }
         if let Some(file) = self.opens_soon.take() {
             let this = cx.weak_entity();
             window.defer(cx, move |window, cx| open_file(&this, &file, window, cx));
@@ -1483,7 +1528,9 @@ impl Render for PageView {
                 // What needs someone is a line in the editor.
                 let publish = self.publish.as_ref();
                 let is_going = publish.is_some_and(|it| !edit_bar::word_of(it).1);
+                let way = edit_bar::way(publish, self.is_offline(cx));
                 let mut bar = editor.update(cx, |editor, cx| {
+                    editor.way = way;
                     (editor.is_tight, editor.is_going) = (is_tight, is_going);
                     let drawn = edit::BAR.iter().filter_map(|slot| slot(editor, window, cx));
                     drawn.collect::<Vec<_>>()
@@ -1578,6 +1625,9 @@ impl Render for PageView {
                 Where::Side => "side-page",
             })
             .track_focus(&self.root)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.press_at_rest(event, window, cx);
+            }))
             .when(self.editor.is_some(), |it| {
                 it.key_context(crate::shortcuts::PAGE_EDITOR)
             })
@@ -1636,6 +1686,7 @@ impl Render for PageView {
                             .min_w_0()
                             .h_full()
                             .child(text)
+                            .children(super::edit_bar::at_rest(self, window, cx))
                             .children(inline::on_selection(self, cx))
                             .children(
                                 self.news(cx)
@@ -1646,6 +1697,17 @@ impl Render for PageView {
                     .children(side)
                     .children(over),
             )
+    }
+}
+
+/// What a page says about its text that waits, from the edits of that page.
+fn publish_of(mut edits: Vec<WikiEdit>) -> Option<WikiEdit> {
+    edits.retain(|it| ["publish", "create", "make"].contains(&&*it.step));
+    // The first one that waits for someone keeps the later ones from going.
+    let needs_me = edits.iter().position(|it| edit_bar::word_of(it).1);
+    match needs_me {
+        Some(at) => Some(edits.swap_remove(at)),
+        None => edits.pop(),
     }
 }
 

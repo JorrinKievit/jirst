@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     fake_wiki::{Trouble, doc},
     wiki::{
-        editing::{CantEdit, Writing},
+        editing::Writing,
         edits::{
             Agreed, Why, WikiState,
             tests::{Page, page},
@@ -258,7 +258,8 @@ fn live_doc_that_waits() {
     assert_eq!(create(&mut page, id), Err(NotNow::NoTitle));
     write(&mut page, id, "Live", doc(&["a"]));
     let edit = create(&mut page, id).unwrap();
-    assert_eq!(page.store().can_edit(id).unwrap(), Err(CantEdit::LiveDoc));
+    // Someone can go on typing while it goes.
+    assert_eq!(page.store().can_edit(id).unwrap(), Ok(()));
     page.store().back_to_draft(edit).unwrap().unwrap();
     assert_eq!(page.store().can_edit(id).unwrap(), Ok(()));
 }

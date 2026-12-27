@@ -1352,6 +1352,7 @@ impl TreeView {
         let (this, shell) = (cx.weak_entity(), self.shell.clone());
         let target = self.copy.read(|store| Target::read(store, id));
         let target = target.ok().flatten().flatten();
+        let is_offline = shell.upgrade().is_some_and(|it| it.read(cx).is_offline());
         let room = window.viewport_size().height * 0.8;
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
             let menu = menu.accessibility_label(label).min_w(px(180.));
@@ -1364,7 +1365,7 @@ impl TreeView {
                 }))
             });
             match &target {
-                Some(target) => actions::items(menu.separator(), target, &shell),
+                Some(target) => actions::items(menu.separator(), target, is_offline, &shell),
                 None => menu,
             }
         });

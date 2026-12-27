@@ -561,13 +561,11 @@ fn typing_while_it_goes(cx: &mut TestAppContext) {
             title.update(cx, |it, cx| it.replace_text_in_range(None, "s", window, cx));
         });
         stored(&mut app);
-        if closes {
-            // It stays open, because someone goes on typing.
-            assert!(is_editing(&mut app));
-            assert_eq!(steps(&mut app).len(), before);
-            click_id(&mut app, "close-editor");
-            settle(&mut app);
-        }
+        // It stays open, because someone goes on typing.
+        assert!(is_editing(&mut app));
+        assert_eq!(steps(&mut app).len(), before + if closes { 0 } else { 2 });
+        click_id(&mut app, if closes { "close-editor" } else { "only-read" });
+        settle(&mut app);
         assert!(!is_editing(&mut app));
         assert_eq!(steps(&mut app).len(), before + 2);
         assert_eq!(title(&mut app, id), if closes { "Ones" } else { "Twos" });

@@ -27,6 +27,10 @@ pub struct Writing {
     on: Option<Text>,
     /// The same for the text that was offered.
     offered: Option<Text>,
+    /// The draft is only what this editor typed in a live doc and couldn't send yet, such as
+    /// without a title. So that goes by itself.
+    pub(super) is_own: bool,
+    pub(super) sends: bool,
 }
 
 /// Where the editor starts, or goes on.
@@ -45,6 +49,9 @@ pub struct Stored {
     pub is_conflict: bool,
     /// There is something to publish.
     pub has_draft: bool,
+    /// Of a live doc: there was a draft that this editor didn't leave, such as one that this person
+    /// took back. It only goes when they say so, see [`Writing::sends`].
+    pub is_back: bool,
     /// The comments that lost their place, by the id of their mark.
     pub lost: Vec<String>,
 }
@@ -61,8 +68,6 @@ pub enum CantEdit {
     ReadOnly,
     Archived,
     Trashed,
-    /// It has no publish step, which the editor doesn't know yet.
-    LiveDoc,
 }
 
 impl Store {
@@ -80,8 +85,6 @@ impl Store {
             _ if !is_new(id) && may.is_some_and(|it| !it.iter().any(|it| it == "update")) => {
                 CantEdit::ReadOnly
             }
-            // One that is only here is a draft like any other, until it goes.
-            _ if content.live && !(is_new(id) && !self.is_being_made(id)?) => CantEdit::LiveDoc,
             _ => match self.on_top(id)? {
                 None => CantEdit::NotHere,
                 Some(text) if is_too_large(&text.doc) => CantEdit::TooLarge,
@@ -108,6 +111,8 @@ impl Store {
     /// "Discard changes": the draft and the layer of the editor go. What waits to be published
     /// stays. Gives them back for [`Store::put_back`].
     pub fn discard(&mut self, content: u64) -> Result<Vec<Layer>, StoreError> {
+        // An editor that opens on it again doesn't send it anyway, because it didn't write it.
+        self.forget_taken_back(content)?;
         self.change_layers(content, |all, _| {
             let mut gone: Vec<Layer> = all.extract_if(.., |it| is_mine(it)).collect();
             // It is only there for what was above it. Alone it would be a draft again.
@@ -153,6 +158,10 @@ fn is_too_large(doc: &Value) -> bool {
 }
 
 impl Writing {
+    pub(super) fn content(&self) -> u64 {
+        self.content
+    }
+
     /// Opens on what this person wrote last: after a crash, or in a conflict, that is the text of
     /// the editor itself. `None` when the copy has no text of this page.
     pub fn open(store: &Store, content: u64) -> Result<Option<(Writing, Opened)>, StoreError> {
@@ -169,6 +178,8 @@ impl Writing {
             content,
             on,
             offered: None,
+            is_own: false,
+            sends: false,
         };
         Ok(Some((writing, Opened { text, draft })))
     }
@@ -196,6 +207,7 @@ impl Writing {
                 text: new.filter(|new| new.title != text.title || new.doc != text.doc),
                 is_conflict: is_conflict || followed.conflict.is_some(),
                 has_draft: has_draft || is_conflict,
+                is_back: false,
                 lost: followed.lost,
             };
             (stored, on)
@@ -245,10 +257,12 @@ impl Writing {
         answered: &Merge,
         now: DateTime<Utc>,
     ) -> Result<(Stored, bool), StoreError> {
+        let had_none = store.draft_of(self.content)?.is_none();
         let mut stored = self.store(store, text, now)?;
         let Some(followed) = store.solve(self.content, answered)? else {
             return Ok((stored, false));
         };
+        self.is_own |= had_none;
         store.change_layers(self.content, close)?;
         stored.lost.extend(followed.lost);
         stored.is_conflict = store.conflict(self.content)?.is_some();
@@ -257,7 +271,7 @@ impl Writing {
             stored.has_draft = opened.draft.is_some();
             stored.text = (new.title != text.title || new.doc != text.doc).then_some(new);
             match stored.text {
-                None => *self = solved,
+                None => (self.on, self.offered) = (solved.on, None),
                 Some(_) => (self.on, self.offered) = (Some(text.clone()), solved.on),
             }
         }

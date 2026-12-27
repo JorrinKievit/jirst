@@ -61,6 +61,7 @@ mod tree_drag;
 mod tree_menu;
 pub mod tree_view;
 mod versions;
+mod waiting;
 mod watching;
 
 #[cfg(test)]
@@ -73,6 +74,8 @@ mod create_tests;
 mod edit_tests;
 #[cfg(test)]
 mod home_tests;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod macro_form_tests;
 #[cfg(test)]
@@ -94,7 +97,12 @@ mod tree_tests;
 #[cfg(test)]
 mod versions_tests;
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui_kit::{
     AnyElement, App, Context, Entity, ListOffset, Role, SharedString, Task, Window,
@@ -152,10 +160,14 @@ pub(crate) struct Wiki {
     pub changing: Option<Task<()>>,
     /// The page that had the keyboard when the palette opened.
     pub palette_page: std::cell::Cell<Option<u64>>,
-    /// The edits that someone was told of because Confluence refused them.
-    pub told: std::collections::HashSet<i64>,
     /// When each message with "Undo" goes.
     pub undos: HashMap<u64, Task<()>>,
+    /// The edits that someone was told of because Confluence refused them.
+    pub told: HashSet<i64>,
+    /// The live docs that someone chose to only read.
+    pub only_read: Rc<RefCell<HashSet<u64>>>,
+    /// What Confluence doesn't have yet, for the list and the number in the status bar.
+    pub waiting: Vec<waiting::Row>,
 }
 
 pub(crate) type Places = Rc<RefCell<HashMap<u64, ListOffset>>>;
@@ -185,6 +197,8 @@ impl Wiki {
             palette_page: Default::default(),
             told: Default::default(),
             undos: HashMap::new(),
+            only_read: Rc::default(),
+            waiting: Vec::new(),
         }
     }
 }
@@ -229,6 +243,13 @@ impl Shell {
     pub(crate) fn screen_changed(&mut self, cx: &mut Context<Self>) {
         self.look_at_open(cx);
         self.leave_drafts(cx);
+        let shown = self.shown_pages();
+        let is_shown = |page: &Entity<PageView>| shown.iter().flatten().any(|it| it == page);
+        for page in self.wiki_pages().iter().filter(|it| !is_shown(it)) {
+            if let Some(editor) = page.read(cx).editor.clone() {
+                editor.update(cx, |it, cx| it.leave_live(cx));
+            }
+        }
     }
 
     /// Has sync keep fresh what is on the screen. The side panel was opened last.

@@ -34,7 +34,7 @@ use super::{
 use crate::{
     panel::{time_text, when},
     shortcuts,
-    theme::{ActiveRoles, lifted_shadow},
+    theme::{ActiveRoles, inner_ring, lifted_shadow},
     ui::{Hint, title},
 };
 
@@ -48,6 +48,7 @@ pub fn state(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Optio
             "Not stored",
             "Jirst can't write in its copy now. It tries again by itself.",
         ),
+        _ if it.is_live => saving(it, cx),
         _ if is_live => (
             "Not in Confluence yet",
             "Only you can see it, on this computer. Close it with a title, and Jirst makes it in \
@@ -91,7 +92,59 @@ pub fn state(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Optio
     Some(row.into_any_element())
 }
 
+/// How far a live doc is on its way to Confluence.
+fn saving(it: &EditPage, cx: &App) -> (&'static str, &'static str) {
+    if it.has_bad_title(cx) {
+        return ("Not saved", "Confluence takes it when the title is right.");
+    }
+    if it.is_conflict || it.way == Way::NeedsMe {
+        return (
+            "Waiting",
+            "Your text is stored on this computer. The line above it says what it needs.",
+        );
+    }
+    if it.is_back {
+        return (
+            "Not sent",
+            "Your text is only on this computer. It goes to Confluence when you send it.",
+        );
+    }
+    match (it.waits || it.is_typing(), it.way) {
+        (false, _) => ("Saved", "Confluence has everything that you typed."),
+        (true, Way::Later) => (
+            "Waiting",
+            "Your text is stored on this computer. It goes to Confluence as soon as that works.",
+        ),
+        (true, _) => (
+            "Saving",
+            "Your text is stored. It goes to Confluence when you stop typing for a moment.",
+        ),
+    }
+}
+
+/// How what is typed in a live doc gets to Confluence now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Free,
+    /// There is no connection, or Confluence gives an error.
+    Later,
+    NeedsMe,
+}
+
+pub fn way(publish: Option<&WikiEdit>, is_offline: bool) -> Way {
+    match publish {
+        Some(it) if word_of(it).1 => Way::NeedsMe,
+        Some(it) if it.is_failing(Utc::now()) => Way::Later,
+        _ if is_offline => Way::Later,
+        _ => Way::Free,
+    }
+}
+
 pub fn preview(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    // Readers see the same as who types.
+    if it.is_live {
+        return None;
+    }
     let is_editor = matches!(it.shows, Shows::Editor);
     let button = Button::new("preview").ghost().small();
     let button = match is_editor {
@@ -148,6 +201,9 @@ fn more_of_new(now: MakeAs, cx: &mut Context<EditPage>) -> AnyElement {
 }
 
 pub fn more(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    if it.is_live {
+        return None;
+    }
     if let Some(now) = makes(it) {
         return Some(more_of_new(now, cx));
     }
@@ -206,6 +262,16 @@ pub fn more(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option
 }
 
 pub fn close(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    if it.is_live {
+        let button = Button::new("only-read")
+            .small()
+            .icon(IconName::BookOpen)
+            .accessibility_label("Only read")
+            .when(!it.is_tight, |button| button.label("Only read"))
+            .tooltip_with_action("Read it without changing it", &edit::OnlyRead, None)
+            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
+        return Some(button.into_any_element());
+    }
     let button = Button::new("close-editor")
         .ghost()
         .small()
@@ -219,6 +285,9 @@ pub fn close(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Optio
 }
 
 pub fn publish(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Option<AnyElement> {
+    if it.is_live {
+        return None;
+    }
     let (label, tooltip) = match makes(it) {
         // It has no versions to publish.
         Some(MakeAs::LiveDoc) => ("Create live doc", "Make it in Confluence"),
@@ -331,6 +400,28 @@ fn all_lines(it: &EditPage, cx: &Context<EditPage>) -> Vec<Line> {
             buttons: vec![ok],
         });
     }
+    if it.is_back && !it.is_conflict {
+        all.push(Line {
+            id: "not-sent",
+            text: "What you wrote is only on this computer. Everyone who can open this live doc \
+                   sees it when you send it."
+                .into(),
+            is_warning: true,
+            buttons: vec![
+                button("discard-live", "Discard", EditPage::ask_discard, cx),
+                button(
+                    "send-live",
+                    "Send",
+                    |it, window, cx| {
+                        it.publish(How::default(), window, cx);
+                        // The button goes with the line.
+                        it.focus(cx).focus(window, cx);
+                    },
+                    cx,
+                ),
+            ],
+        });
+    }
     let news = it.news.as_ref();
     if it.is_conflict {
         let about = page.and_then(|it| it.about.as_ref());
@@ -361,13 +452,14 @@ fn all_lines(it: &EditPage, cx: &Context<EditPage>) -> Vec<Line> {
         });
     } else if let Some(news) = news {
         let ago = when(news.at, Utc::now());
+        let did = if it.is_live { "changed" } else { "published" };
         let merged = match it.came_in {
             true => ". It is in your text now, and undo starts again.",
             false => "",
         };
         all.push(Line {
             id: "news",
-            text: format!("{} published this {ago}{merged}", news.who).into(),
+            text: format!("{} {did} this {ago}{merged}", news.who).into(),
             is_warning: false,
             buttons: vec![
                 button(
@@ -403,26 +495,27 @@ fn all_lines(it: &EditPage, cx: &Context<EditPage>) -> Vec<Line> {
 
 /// What someone has to do about what they published, for as long as they go on editing.
 fn about_publish(edit: &WikiEdit, is_conflict: bool, cx: &Context<EditPage>) -> Option<Line> {
+    let (what, about) = match edit.is_live() {
+        true => ("What you typed", "what you typed"),
+        false => ("What you published", "what you published"),
+    };
     let (text, label) = match &edit.state {
         WikiState::Waiting | WikiState::Sending => return None,
         // The line of the editor says it.
         WikiState::Conflict if is_conflict => return None,
         WikiState::Conflict => (
-            "Someone changed the same place as what you published".into(),
+            format!("The same place as {about} was changed in Confluence too"),
             "Solve",
         ),
         WikiState::Asks => (
-            "What you published waits for an answer about changes in the browser".into(),
+            format!("{what} waits for an answer about changes in the browser"),
             "Answer",
         ),
         WikiState::Unsure => (
-            "Confluence didn't say whether it got what you published".into(),
+            format!("Confluence didn't say whether it got {about}"),
             "See what to do",
         ),
-        WikiState::Refused(why) => (
-            format!("What you published didn't arrive: {why}"),
-            "See what to do",
-        ),
+        WikiState::Refused(why) => (format!("{what} didn't arrive: {why}"), "See what to do"),
     };
     let ask = button(
         "publish-needs",
@@ -503,6 +596,8 @@ pub fn lines(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Optio
     });
     let lines: Vec<_> = lines.collect();
     let is_editor = matches!(it.shows, Shows::Editor);
+    // Such a line is there until someone chose.
+    let stays = it.is_conflict || it.is_back;
     let all = v_flex()
         .id("lines")
         .on_prepaint(move |bounds, window, _| {
@@ -510,7 +605,14 @@ pub fn lines(it: &EditPage, _: &mut Window, cx: &mut Context<EditPage>) -> Optio
             if is_editor && room != free {
                 let text = text.clone();
                 window.on_next_frame(move |_, cx| {
-                    let _ = text.update(cx, |it, cx| it.keep_free(room, cx));
+                    let _ = text.update(cx, |it, cx| {
+                        let was_at_top = it.is_at_top();
+                        it.keep_free(room, cx);
+                        // The title and what it is about would be below it.
+                        if was_at_top && stays {
+                            it.go_to_top(cx);
+                        }
+                    });
                 });
             }
         })
@@ -594,7 +696,14 @@ pub fn draft(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opt
         return Some(new_draft(page, cx));
     }
     let at = page.draft?;
-    let text = format!("You have unpublished changes from {}", moment(at));
+    let is_live = page.about.as_ref().is_some_and(|it| it.content.live);
+    let text = match is_live {
+        true => format!(
+            "What you wrote here at {} isn't in Confluence. When you go on, everyone can see it.",
+            moment(at)
+        ),
+        false => format!("You have unpublished changes from {}", moment(at)),
+    };
     let discard = Button::new("discard-draft")
         .ghost()
         .small()
@@ -610,7 +719,7 @@ pub fn draft(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> Opt
     let go_on = Button::new("edit-draft")
         .small()
         .label("Go on editing")
-        .on_click(cx.listener(|page, _, window, cx| page.start_edit(window, cx)));
+        .on_click(cx.listener(|page, _, window, cx| page.go_on_with_draft(window, cx)));
     Some(note("draft-note", text.into(), vec![discard, go_on], cx))
 }
 
@@ -640,15 +749,17 @@ fn new_draft(page: &PageView, cx: &mut Context<PageView>) -> AnyElement {
 
 /// What there is to know about what this person published.
 fn remark_text(remarks: &[Remark]) -> Option<SharedString> {
-    let text = remarks.iter().map(|it| match it {
-        Remark::ChangedByConfluence => {
+    let text = remarks.iter().filter_map(|it| match it {
+        Remark::ChangedByConfluence => Some(
             "Confluence changed something in what you published. What it left out is still in your \
-             draft."
-        }
-        Remark::OldChangesInBrowser => {
+             draft.",
+        ),
+        Remark::OldChangesInBrowser => Some(
             "Someone has changes in the browser from before your version. Publishing those can undo \
-             yours."
-        }
+             yours.",
+        ),
+        // The line about the draft says it.
+        Remark::TakenBack => None,
     });
     let text = text.collect::<Vec<_>>().join(" ");
     (!text.is_empty()).then(|| text.into())
@@ -663,6 +774,48 @@ pub fn remarks(page: &PageView, _: &mut Window, cx: &mut Context<PageView>) -> O
     Some(note("remarks", text, vec![ok], cx))
 }
 
+/// Over a live doc that opened by itself. The keyboard is on it and not in the text, so it says how
+/// to get there.
+pub fn at_rest(page: &PageView, window: &Window, cx: &App) -> Option<AnyElement> {
+    let editor = page.editor.as_ref()?.read(cx);
+    let shell = page.shell.upgrade()?;
+    let shell = shell.read(cx);
+    let has_ring = page.focus(cx).is_focused(window);
+    // In a field elsewhere the key is a letter.
+    if !editor.is_resting || !(has_ring || shell.focus.is_focused(window)) {
+        return None;
+    }
+    let has_keys = shell.has_shortcuts;
+    let key = shortcuts::keys_of(&edit::Edit, has_keys)?;
+    let roles = cx.roles();
+    let hint = h_flex()
+        .id("rest-hint")
+        .test_support()
+        .absolute()
+        .bottom_3()
+        .right_4()
+        .px_2()
+        .py_1()
+        .gap_1p5()
+        .rounded(cx.theme().radius)
+        .bg(roles.menu)
+        .shadow(lifted_shadow(cx))
+        .text_xs()
+        .text_color(roles.text_muted)
+        .child(Kbd::label(shortcuts::spoken(key)))
+        .child("to type");
+    let ring = div()
+        .absolute()
+        .size_full()
+        .top_0()
+        .left_0()
+        .when(has_ring && window.last_input_was_keyboard(), |it| {
+            it.shadow(vec![inner_ring(roles.accent_text, 2.)])
+        })
+        .child(hint);
+    Some(ring.into_any_element())
+}
+
 /// In a word, and whether someone has to do something.
 pub fn word_of(edit: &WikiEdit) -> (&'static str, bool) {
     // A folder or smart link, which has nothing to publish.
@@ -670,10 +823,12 @@ pub fn word_of(edit: &WikiEdit) -> (&'static str, bool) {
     match edit.state {
         WikiState::Waiting | WikiState::Sending if is_made => ("Not in Confluence yet", false),
         WikiState::Refused(_) if is_made => ("Not made", true),
+        WikiState::Waiting | WikiState::Sending if edit.is_live() => ("Saving", false),
         WikiState::Waiting | WikiState::Sending => ("Publishing", false),
         WikiState::Asks => ("Needs an answer", true),
         WikiState::Conflict => ("Conflict", true),
         WikiState::Unsure => ("Not sure it arrived", true),
+        WikiState::Refused(_) if edit.is_live() => ("Not saved", true),
         WikiState::Refused(_) => ("Not published", true),
     }
 }

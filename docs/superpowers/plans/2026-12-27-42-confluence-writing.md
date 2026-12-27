@@ -217,7 +217,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 **Decided while building**
 - A new page is a row in the copy with a temporary id and one draft, and no waiting change until someone publishes it. When Confluence made it, `WikiEvent::Made` gives the new id, and every screen, way back, side panel and row of the tree that holds the old one gets the new one. An open editor just goes on.
 - "Leaving" is going to another screen, closing the side panel, or "Close". A page that waits on the Jira side or behind the side panel isn't left. Neither is one whose list of files is open. Only a draft without a title, a text and anything around or below it goes away by itself.
-- A live doc has "Create live doc" where a page has "Publish…". It is also made when you leave it with a title. The editor ends before it is made or an empty draft goes, so no letter comes after that. After that Jirst can only show it, until C39. One that Confluence refused waits for you, and doesn't go again each time you leave it.
+- A live doc has "Create live doc" where a page has "Publish…". It is also made when you leave it with a title. When you leave it, the editor ends before it is made or an empty draft goes, so no letter comes after that. With the button you just type on, and what you type then goes as in any live doc (C39). One that Confluence refused waits for you, and doesn't go again each time you leave it.
 - The dialog of the first publish has "Publish as", the place, who can see it there, and a comment. The place opens a list in the dialog itself: the space, its pages, and with words also those of other spaces. Everything is filled in, so Enter publishes. A page can't go below one that isn't published yet, and the dialog says which.
 - With an empty draft open, "Create" makes the next one beside it. Below it, the empty one could never go away.
 - A title counts as taken whatever its capitals, by kind and space, as Confluence does it. Accents make another title. The editor looks 0.4 seconds after the last letter. For a page that Confluence has, "Publish" stops there. For a new one the dialog says it, because another space or kind can be the answer.
@@ -245,7 +245,7 @@ The global constraints of plan 40 hold here. What Confluence really does is in [
 | "Publish…" asks for the location, the access and a comment | Built |
 | Publish as a page or a blog post, and live docs | Built |
 | Every space has a blog, also a personal one | Built |
-| Live docs have no drafts, and everyone sees each change | Said in the dialog. Editing one is for C39 |
+| Live docs have no drafts, and everyone sees each change | Said in the dialog. Editing one is built in C39 |
 | Whiteboards, databases and slides | In the browser |
 | Smart links and folders | Built |
 | Templates while you create | C43 |
@@ -548,7 +548,7 @@ Tests: `status_in_another_language`, `labels`, `restricted_parent`, `locks_you_o
 - Of a page that has been in the trash for a while, Jirst doesn't know any more who could see it. Restoring then waits with "Answer…", as C27 decided: not knowing isn't the same as nobody.
 - When another page has the title by now, Confluence can't restore under another one. "Make a copy with another title…" does the same with a new page.
 - A title that can't be stays in its row with the reason after Enter. After a click elsewhere the old one is back and a message says why.
-- The progress of a long task is below the tree. **With C39:** also in the list of waiting changes.
+- The progress of a long task is below the tree, and in the list of waiting changes (C39).
 - Restrictions and archiving were tried with a fake only, because the test site has a free plan.
 
 **Help** (read sentence by sentence on 2026-12-27)
@@ -642,18 +642,60 @@ Tests: `picture_then_publish_offline`, `delete_and_undo_a_new_picture`, `same_pi
 
 ### Task 14: Live docs, offline and conflicts on screen (C39)
 
-**Files:** Create `crates/app/src/wiki/{live,waiting}.rs`. Modify `crates/app/src/waiting_dialog.rs` by one source.
+**Files:** Create `crates/core/src/wiki/live.rs` and `crates/app/src/wiki/waiting.rs`. Modify `crates/app/src/edit/pending.rs`, which has the list, by one source, and `crates/app/src/wiki/{edit,edit_bar}.rs`.
 
 **Behaviour**
 - A live doc starts from the published text. In the browser that is about 30 seconds behind what someone types there, and Confluence merges what Jirst sends into it (measured). So Jirst never takes `get-draft` as the start of an edit, or words would come twice.
 - A live doc opens for editing, as in Confluence, with "Only read" to switch (Ctrl+Shift+E). It has no "Publish". It is sent after 30 seconds without typing, when you leave it, and at the latest after 5 minutes of typing. "Saved", "Saving", "Waiting" are next to the title.
 - Versions of others come in while you type: merged when it can, otherwise the block shows both.
 - A change that Confluence refused says why. Until then the star of a space goes back without a word (C26).
-- The list of waiting changes shows those of Confluence with their page: try again, look at it, take my text along, drop. The number in the sidebar counts both sides.
+- The list of waiting changes shows those of Confluence with their page: try again, look at it, take my text along, drop. The number in the status bar counts both sides.
 - Offline: a line that says so, with the time of the copy. Everything that waits is counted. What can't be done offline is grey with the reason.
 - A login that expired while a draft is open: sign in on top of it, and the text is still there.
 
-**Help** (`create-and-collaborate-in-real-time-with-live-docs`, `configure-live-docs-in-confluence`, `edit-content-offline`). Left out: seeing others type, turning into a page.
+**Decided while building**
+- Each time the editor stores a live doc, its text is also a publish in the queue, with the moment on which it may go. A crash, closing Jirst and a day offline need nothing of their own then. Leaving, closing the window and Ctrl+Enter take that moment away.
+- Another change of the same doc takes it away too, or a label would wait until you stop typing. Restrictions go before the text and its pictures, whatever these wait for: what you typed just before you chose who can see it was meant for those people.
+- A live doc that Confluence refused keeps the newest text and isn't sent again while you type. "Try again" does that. After an error of Confluence, typing doesn't bring the next try closer.
+- Without a title, or with one that is too long, nothing goes. "Not saved" stands beside the title.
+- It opens with the keyboard on the page and not in the text. The arrows, Page Up, Page Down and space scroll, and other keys type nothing until you click in it or press `E`. Everyone sees what you type, so a stray key matters more than in a draft.
+- It opens to read in the side panel, after a link to a comment, an old version or a file, when you can't change it, and when the page is already in another editor. "Only read" counts for that doc until Jirst closes. Comments, the outline and the details are there while you only read.
+- Something you wrote can be here and not in the queue: from before a page became a live doc, after "Don't send", or because the page can be seen by more people than when you typed it. Then it opens to read with a line about that, and in an editor it says "Not sent", with "Send" and "Discard". Typing on, leaving and "Only read" don't send it. "Send", "Go on editing" in the line on the page and Ctrl+Enter do. The guard is in `Writing::save_live`.
+- "Sam changed this" comes once. After you close it, later changes come in without a word.
+- What two people changed in the same place is a line above the text. "Solve" shows both texts, as for a page.
+- The list doesn't have what you type in a live doc while there is a connection, because that goes by itself within five minutes. Offline it counts.
+- "Discard" in the list asks first when it takes away something you typed: a comment, the values of an entry, a title, or the name and description of a space. "Use theirs" does too, except for a title, because then you see both.
+- The time in the offline line is that of the copy of Jira. Both are kept up to date together, and when only Confluence doesn't answer, its screens say that.
+- The list draws at most 100 changes of Confluence, and says how many more there are.
+- "Restrictions" and "Classification" start from what Confluence says now, so they are grey without a connection. The other actions wait in the queue.
+- After signing in again, the page that you were writing is open in its editor.
+
+**Help** (`create-and-collaborate-in-real-time-with-live-docs`, `configure-live-docs-in-confluence`, `edit-content-offline`), read on 2026-12-27.
+
+| In Confluence | Here |
+|---|---|
+| Edit without publishing, and everyone sees it | Built, half a minute after you stop |
+| Make one with "Create" or `+` | Built in C29 |
+| It opens for editing | Built |
+| Viewing mode, in the menu and with Ctrl+Shift+E, and `E` to edit | Built as "Only read" |
+| An icon that says whether it is saved | Built as "Saved", "Saving", "Waiting" and "Not saved" |
+| Toolbar, `/`, undo and redo | Built in C27 and C28 |
+| Find and replace | C49 |
+| Comments in the text and in a panel | Built, in "Only read" |
+| Labels, status, owner, restrictions, sharing and copying the link | Built in C34 |
+| Move and copy | Built in C35 |
+| Version history, comparing and restoring | Built in C33 |
+| Confluence closes a version 10 to 15 minutes after the last change | Confluence does that itself. Each time Jirst sends makes a version |
+| Who contributed in the last 28 days | Left out, the API doesn't say who typed what |
+| See others type, their avatars, and at most 40 people | Left out, no API |
+| Turn a page into a live doc and back, also many at once | Left out, the API ignores it |
+| Turn live docs on or off for a space | In the browser |
+| Buttons of Marketplace apps | Left out |
+| Edit pages, live docs and blog posts offline | Built |
+| It is kept on the computer and goes when the connection is back | Built. Jirst keeps it as long as it takes, and Confluence 7 or 30 days |
+| New content can't be made offline | Built, Jirst can |
+| Formatting works offline. Rovo, macros and media from elsewhere don't | The same. Rovo is left out |
+| After a conflict: keep mine, keep theirs, or combine | Built in C28, also for live docs |
 
 | Test | Asserts |
 |---|---|

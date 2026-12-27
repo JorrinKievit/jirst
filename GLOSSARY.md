@@ -162,7 +162,7 @@ A text that people edit and then publish. Readers see the last published version
 _Avoid_: Document, article
 
 **Live doc**:
-A text without a publish step: every save is visible at once.
+A text without a publish step: what someone types is in Confluence soon after they stop, and everyone sees it. In Jirst it opens for editing, unless you choose **Only read**.
 
 **Blog post**:
 A page that belongs to a date and has no place in the tree.

@@ -155,7 +155,7 @@ const EMOJI: &str = "emoji";
 const WIDTH: &str = "width";
 const COVER: &str = "cover";
 pub(super) const TICK: &str = "tick";
-const RESTRICT: &str = "restrict";
+pub(super) const RESTRICT: &str = "restrict";
 const CLASSIFICATION: &str = "classification";
 pub(super) const MOVE: &str = "move";
 pub(super) const COPY: &str = "copy";
@@ -486,15 +486,23 @@ pub enum Remark {
     /// Someone still has changes in the browser that started from an older version. Publishing
     /// those can undo this one.
     OldChangesInBrowser,
+    /// What someone typed in a live doc doesn't go any more, because they took it back or because
+    /// more people can see it now. Only here until they send it.
+    TakenBack,
 }
 
 impl Remark {
-    pub(super) const ALL: [Remark; 2] = [Remark::ChangedByConfluence, Remark::OldChangesInBrowser];
+    pub(super) const ALL: [Remark; 3] = [
+        Remark::ChangedByConfluence,
+        Remark::OldChangesInBrowser,
+        Remark::TakenBack,
+    ];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Remark::ChangedByConfluence => "changed by confluence",
             Remark::OldChangesInBrowser => "old changes in browser",
+            Remark::TakenBack => "taken back",
         }
     }
 }
@@ -519,7 +527,43 @@ pub struct WikiEdit {
     pub(crate) tries: u32,
 }
 
+/// The names of all steps, for tests of the app.
+#[doc(hidden)]
+pub fn all_steps() -> impl Iterator<Item = &'static str> {
+    STEPS.iter().map(|it| it.0)
+}
+
 impl WikiEdit {
+    /// One that nobody made, for tests of the app.
+    #[doc(hidden)]
+    pub fn stand_in(step: &str) -> WikiEdit {
+        WikiEdit {
+            id: 1,
+            content: 1,
+            step: step.into(),
+            about: String::new(),
+            data: Value::Null,
+            state: WikiState::Waiting,
+            made: DateTime::UNIX_EPOCH,
+            next_try: None,
+            last_try: None,
+            may_have_arrived: false,
+            tries: 0,
+        }
+    }
+
+    /// Confluence gave an error on it, and it waits for its next try.
+    pub fn is_failing(&self, now: DateTime<Utc>) -> bool {
+        self.state == WikiState::Waiting
+            && self.tries > 0
+            && self.next_try.is_some_and(|at| at > now)
+    }
+
+    /// It is about a comment or file, so it doesn't wait for the other edits of its page.
+    pub fn goes_beside(&self) -> bool {
+        rows::is_beside(&self.step)
+    }
+
     /// Whether it can still be taken back or replaced.
     pub(super) fn is_here(&self) -> bool {
         !self.may_have_arrived && self.state != WikiState::Sending
@@ -851,6 +895,9 @@ fn drop(change: &Transaction, edit: &WikiEdit) -> Result<Result<(), NotNow>, Sto
             return Ok(Err(why));
         }
         rows::remove(change, publish.id)?;
+        if publish.is_live() {
+            rows::put_remark(change, edit.content, Remark::TakenBack)?;
+        }
     }
     if let Some(create) = create
         && is_text

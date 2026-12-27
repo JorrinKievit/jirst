@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use ureq::http::Method;
 
 pub use self::store::{BrowserAnswer, BrowserChanges};
-pub(super) use self::store::{cancel, fetched_for, publish, sent_as_first, start_first};
+pub(super) use self::store::{
+    cancel, fetched_for, mark_conflict, publish, sent_as_first, start_first,
+};
 use super::{
     Asked, Content, PageStatus, Text, Version,
     calls::{

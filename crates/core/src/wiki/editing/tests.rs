@@ -327,7 +327,6 @@ fn who_can_edit() {
         CantEdit::Archived
     );
     assert_eq!(changed(&|it| it.status = Life::Trashed), CantEdit::Trashed);
-    assert_eq!(changed(&|it| it.live = true), CantEdit::LiveDoc);
     assert_eq!(changed(&|it| it.kind = Kind::Folder), CantEdit::NoText);
     assert_eq!(page.store().can_edit(1).unwrap(), Err(CantEdit::NotHere));
     let large = Text {

@@ -157,6 +157,8 @@ pub struct Jirst {
     /// Sync that has to stop before anything else uses the local copy. It can be sending an edit,
     /// and a second one would send that again.
     closing: Option<SyncHandle>,
+    /// The page of Confluence that someone was writing when they had to sign in again, and who.
+    writing: Option<(String, u64)>,
     _screen: Option<Subscription>,
     _renewing: Option<Subscription>,
     _appearance: Subscription,
@@ -169,6 +171,7 @@ impl Jirst {
             // Replaced below, before anything is drawn.
             state: State::SigningOut(Task::ready(())),
             closing: None,
+            writing: None,
             _screen: None,
             _renewing: None,
             _appearance: cx.observe_window_appearance(window, |_, window, cx| {
@@ -257,7 +260,13 @@ impl Jirst {
                 return cx.notify();
             }
         };
+        let me = session.account.account_id.clone();
         let shell = cx.new(|cx| Shell::new(session, store, sync, events, window, cx));
+        if let Some((who, page)) = self.writing.take()
+            && who == me
+        {
+            shell.update(cx, |shell, cx| shell.edit_content(page, window, cx));
+        }
         self._screen =
             Some(cx.subscribe_in(
                 &shell,
@@ -316,6 +325,9 @@ impl Jirst {
                               window: &mut Window,
                               cx: &mut Context<Jirst>| {
             window.close_dialog(cx);
+            let page = shell.read(cx).page_in_editor(cx);
+            let me = shell.read(cx).session().account.account_id.clone();
+            this.writing = page.map(|page| (me, page));
             this.close(&shell, cx);
             this.open_next(session.clone(), Some(shell.clone()), window, cx);
         };

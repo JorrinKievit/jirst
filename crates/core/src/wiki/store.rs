@@ -142,7 +142,7 @@ fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, StoreError> {
 }
 
 /// Confluence gives milliseconds. This keeps more, so what is stored equals what came in.
-fn time(at: DateTime<Utc>) -> i64 {
+pub(super) fn time(at: DateTime<Utc>) -> i64 {
     at.timestamp_micros()
 }
 

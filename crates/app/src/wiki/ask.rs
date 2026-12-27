@@ -911,6 +911,11 @@ impl PageView {
                     return self.look_again(cx);
                 };
                 let page = this.clone();
+                let done = if edit.is_live() {
+                    "Use this"
+                } else {
+                    "Publish"
+                };
                 let act = move |merge: Merge, _: &mut Window, cx: &mut App| {
                     answer(&page, cx, move |store| {
                         Ok(match store.solve(id, &merge)? {
@@ -920,7 +925,7 @@ impl PageView {
                     })
                 };
                 window.defer(cx, move |window, cx| {
-                    conflict(&this, merge, "Publish", act, window, cx)
+                    conflict(&this, merge, done, act, window, cx)
                 });
             }
             WikiState::Asks => self.ask_about_browser(edit.id, window, cx),
@@ -929,8 +934,12 @@ impl PageView {
                 window.defer(cx, move |window, cx| {
                     let title = match state.edit.state {
                         _ if state.edit.step == MAKE => "This isn't in Confluence",
+                        WikiState::Waiting | WikiState::Sending if state.edit.is_live() => {
+                            "Saving this live doc"
+                        }
                         WikiState::Waiting | WikiState::Sending => "Publishing this page",
                         WikiState::Unsure => "Did this arrive?",
+                        _ if state.edit.is_live() => "This isn't saved in Confluence",
                         _ => "This isn't published",
                     };
                     open(title, 440., state, window, cx);
@@ -1171,7 +1180,11 @@ impl Render for State {
         let button = |id: &'static str, label: &'static str| Button::new(id).label(label);
         let is_waiting = matches!(self.edit.state, WikiState::Waiting | WikiState::Sending);
         let (page, id) = (self.page.clone(), self.edit.content);
-        let words_back = if is_made { "Delete" } else { "Back to draft" };
+        let words_back = match is_made {
+            true => "Delete",
+            false if self.edit.is_live() => "Don't send",
+            false => "Back to draft",
+        };
         let take_back = button("take-back", words_back).on_click(move |_, window, cx| {
             window.close_dialog(cx);
             if is_made {
